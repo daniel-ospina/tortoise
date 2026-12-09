@@ -283,7 +283,11 @@ the amount pre-filled.
 ⚠️ **Internal term vs customer term.** This document says **fast layer**; the customer-facing noun is **graph**, and
 the sentence that earns it is *"We mirror some of your data to a graph for faster search."* A word that explains
 itself in the same breath beats both "fast layer" (cryptic) and "search cache" (assumes the reader knows what a cache
-is). Internal documents keep the internal term; nothing a customer reads uses it.
+is). Internal documents keep the internal term. ⚠️ **No shipped string uses it, but the changed copy has not
+shipped:** `tortoise/capacity_notice.py:195` still renders *"If you want everything in the fast layer, you can add
+capacity at any time."* and `:223` / `:229` *"Items outside the fast layer will be fetched when you search…"* —
+owner-approved **verbatim** (2026-11-20) and guarded by a vocabulary test, so retiring the term is an approved-copy
+change plus a golden-file regeneration, not a refactor. That is **`#15033`**, and it must land with this model.
 
 ### 5.2 The five states a customer can be in, per dimension, per cycle
 
@@ -383,7 +387,8 @@ longer on average than §2.1's 489-session capture sample** — as a **mean per 
 **250 tokens of text** — a twentieth of the median document — so it spends about what a median document spends,
 **not in proportion to its size**. On the measured per-stage shape (two of the three stages near-constant) the fits
 put it near **69 k extractor tokens**, i.e. **~2.3 % of a solo plan's recommended 3 M allowance** — and the reading
-this replaces, which treats the 1 M of consumed context as 1 M of extraction input, would be **60 % of it**. The
+this replaces, which treats the 1 M of consumed context as 1 M of extraction input, would be **over 80 % of it** —
+`2.16 M` in plus `0.18 M` out on the same fits. The
 figure is a fit-based estimate, not a measurement: nothing that small is in the measured set (§6.1).
 
 The cost driver is **the number of items, not the size of the context**: per-item overhead dominates every small

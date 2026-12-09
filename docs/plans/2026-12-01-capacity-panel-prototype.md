@@ -126,14 +126,14 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 │                                                                              │
 │  [36] A one-off amount adds to your balance. Unused money carries forward.   │
 │                                                                              │
-│      [30b] Amount      $ 14.00                                               │
-│      [31] covers this cycle's shortfall                                      │
+│      [30b] Amount      $ 15.00                                               │
+│      [31] covers this cycle's shortfall — $14.00 exact                       │
 │                                                                              │
-│  [32] Your balance would become $34.00.                                      │
+│  [32] Your balance would become $35.00.                                      │
 │                                                                              │
 │  [30] Set up a monthly amount instead                                        │
 │                                                                              │
-│                              [28] Cancel      [33] Add $14.00 once           │
+│                              [28] Cancel      [33] Add $15.00 once           │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -166,10 +166,10 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 | 28 | `Cancel` |
 | 29 | `Set to $34.00 / month` |
 | 30 | `Set up a monthly amount instead` (secondary link — the recurring charge is never inferred from a top-up) in Mode A; `Use a one-off amount instead` in Mode B |
-| 30b | `Amount` |
+| 30b | `Amount` — pre-filled with the gap **rounded up to the nearest $5** ($14 → $15), with `[31]` carrying the exact figure beside it (`#14245`, 2026-12-02) |
 | 31 | `covers this cycle's shortfall` |
-| 32 | `Your balance would become $34.00.` |
-| 33 | `Add $14.00 once` |
+| 32 | `Your balance would become $35.00.` |
+| 33 | `Add $15.00 once` |
 | 34 | `Add capacity` (one-off mode title — the default) |
 | 35 | `Add capacity` (monthly mode title) |
 | 36 | `A one-off amount adds to your balance. Unused money carries forward.` |
@@ -257,11 +257,11 @@ search, so they can take a moment longer. Nothing is lost.`
 
 | caps reached | message |
 |---|---|
-| **storage** | `You've reached the overage cap you set for storage. No more data can be added to memory. Raise the storage cap to continue — deleting data cannot lower this cycle's charge, because storage is billed on its peak.` **`→ Buy storage`** |
+| **storage** | `You've reached the overage cap you set for storage. No more data can be added to memory. Raise the storage cap to continue — deleting data cannot lower this cycle's charge, because storage is billed on its peak.` **`→ Raise the storage cap`** |
 | **processing** | `You've reached the overage cap you set for processing. Nothing new is extracted from your data sources. It resumes at the start of the next billing cycle, or you can raise your spending cap and add credits to resume now.` **`→ Add credits and raise the cap`** |
 | **graph** | `You've reached the overage cap you set for the graph. Search keeps working, but your least-used data will be slower to come back. Purchase more credits and raise the graph cap for faster search now.` **`→ Raise the graph cap`** |
 | **storage + processing** | `You've reached the overage caps you set for storage and processing. No more data can be added to memory, and nothing new is extracted from your data sources. Processing resumes at the start of the next billing cycle; storage does not reset, and deleting data cannot lower this cycle's charge — raise the storage cap to keep the headroom you have paid for.` |
-| **storage + graph** | `You've reached the overage caps you set for storage and the graph. No more data can be added to memory, and search will be slower for your least-used data. Neither resets on its own — purchase more capacity to continue.` |
+| **storage + graph** | `You've reached the overage caps you set for storage and the graph. No more data can be added to memory, and search will be slower for your least-used data. Neither resets on its own — raise the storage cap and buy graph capacity to continue.` |
 | **processing + graph** | `You've reached the overage caps you set for processing and the graph. Nothing new is extracted from your data sources until the next billing cycle (or raise the cap and add credits to resume now), and search will be slower for your least-used data.` |
 | **storage + processing + graph** | `You've reached the overage caps you set for storage, processing and the graph. No more data can be added to memory, nothing new is extracted from your data sources, and search will be slower for your least-used data. Only processing resumes at the start of the next billing cycle — storage and the graph do not reset, so both need more capacity to continue.` |
 
@@ -269,11 +269,11 @@ search, so they can take a moment longer. Nothing is lost.`
 
 | caps in effect | message |
 |---|---|
-| **storage + processing** | `No more data can be added to memory, and nothing new is extracted from your data sources. Processing resumes at the start of the next billing cycle, or you can raise the cap and add credits to resume now. Storage does not reset, and deleting data cannot lower this cycle's charge — add credits and raise the storage cap to resume.` |
+| **storage + processing** | `No more data can be added to memory, and nothing new is extracted from your data sources. Processing resumes at the start of the next billing cycle, or you can add credits to resume now. Storage does not reset, and deleting data cannot lower this cycle's charge — add credits to resume.` |
 | **storage only** | `No more data can be added to memory. Add credits to resume now — nothing frees up by waiting, and deleting data does not free this cycle's capacity, because storage is billed on its peak.` |
-| **processing only** | `Nothing new is extracted from your data sources. It resumes at the start of the next billing cycle, or you can raise the cap and add credits to resume now.` |
+| **processing only** | `Nothing new is extracted from your data sources. It resumes at the start of the next billing cycle, or you can add credits to resume now.` |
 | **storage + graph** | `No more data can be added to memory, and search will be slower for your least-used data. Add credits and buy graph capacity to resume — deleting data cannot lower this cycle's charge, because storage is billed on its peak.` |
-| **processing + graph** | `Nothing new is extracted from your data sources, and search will be slower for your least-used data. Processing resumes at the start of the next billing cycle, or you can raise the caps and add credits to resume now.` |
+| **processing + graph** | `Nothing new is extracted from your data sources, and search will be slower for your least-used data. Processing resumes at the start of the next billing cycle, or you can add credits and buy graph capacity to resume now.` |
 | **graph** | `Your graph allowance is maxed out. We mirror some of your data to a graph for faster search. Continuing as things are will make search slightly slower for your least-used data, or purchase more credits and raise the overage cap for faster search now.` |
 | **storage + processing + graph** | `No more data can be added to memory, nothing new is extracted from your data sources, and search will be slower for your least-used data. Processing resumes at the start of the next billing cycle; storage and the graph do not reset, so both need credits or more capacity to continue.` |
 | **any pair or all three** | **every subset above has its own row and its own `[62]`** — all seven are enumerated, so there is no composed variant to approve and none is rendered |
