@@ -552,11 +552,11 @@ node TOPOLOGY (two addresses for one document), not merely the edge.
 **extent**: `startedAt` and `endedAt` bound when it began and ended. A `decision` additionally carries `selectedIn` edges — one per option it chose, zero or more,
 and its legal states are the table in §5, plus the all-absent record a legacy write may still carry.
 
-**An event's lifecycle word is never changed by editing it.** A later event corrects an earlier one: the payload
-and `startedAt` of a past event are never edited, and a revised decision is a NEW decision event. The word moves
-only two ways: a replacement writes it (and `endedAt`, if it had not ended) on the earlier decision so a replaced
-decision is findable AS replaced — supersession's carve-out — or the word is written through its own door, which is
-a state write and not an edit.
+**Editing an event never changes its `status`.** A correction to what happened edits the event's content and times.
+Whether the record still stands is its `status` — `draft`, `live`, `deprecated` or `superseded` — and that is written
+by a lifecycle write, not by an edit; a replacement writes `superseded` on the earlier decision, plus `endedAt` if it
+had not ended, so a replaced decision is findable as replaced. Correcting content that changes what the record
+supports marks the belief network for recalculation.
 
 **The decision state table (`eventKind: decision`).** `status` and `endedAt` decide the
 state, and any combination outside this table is **refused at the write door**
