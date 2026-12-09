@@ -270,6 +270,36 @@ def test_an_api_key_with_a_workspace_target_is_refused(tmp_path):
         assert not ag.workspace_config_path(workspace).exists()
 
 
+def test_a_non_tortoise_api_key_is_refused_and_writes_nothing(tmp_path):
+    """⛔ A pasted-wrong secret must not land in the user's global config.
+
+    An earlier revision of `merge_config_text`'s docstring claimed the value
+    was "caller-checked (the CLI refuses anything else)". No caller checked it,
+    so `--api-key ghp_…` was written into `~/.gemini/config/mcp_config.json` at
+    0600, reported as `added mcpServers.tortoise (a bearer header)`, and the
+    only symptom was an opaque MCP auth refusal later — nothing pointed back at
+    install time. This test asserts the refusal on the value itself, and that
+    the families the MCP boundary accepts (`tt_`, `tk_`, `oat_` —
+    `tortoise/mcp_auth.py`) still pass.
+
+    Mutation: drop the prefix check at the top of `merge_config_text` — the
+    bogus values are written and every `not result.ok` below REDs.
+    """
+    home = tmp_path / "home"
+    for bogus in ("ghp_not_a_tortoise_key", "not-a-key", "tt", "tk"):
+        result = ag.install_mcp_entry(home=home, scope="global", api_key=bogus)
+        assert not result.ok, bogus
+        assert "not a Tortoise key" in result.refusal, result.refusal
+        assert not ag.global_config_path(home).exists(), (
+            f"a refused key must write nothing at all ({bogus!r})")
+
+    for good in ("tt_live_key", "tk_graph_key", "oat_oauth_token"):
+        a_home = tmp_path / f"home-{good[:3]}"
+        result = ag.install_mcp_entry(home=a_home, scope="global", api_key=good)
+        assert result.ok, (good, result.refusal)
+        assert f'"Bearer {good}"' in ag.global_config_path(a_home).read_text()
+
+
 def test_a_token_is_never_written_world_readable(tmp_path):
     """A live `tt_`/`tk_` key must not land 0644 on a 0755-`$HOME` host.
 

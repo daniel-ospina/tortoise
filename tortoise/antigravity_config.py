@@ -315,10 +315,30 @@ def merge_config_text(text: str, *, api_key: str | None = None,
     token is the user's call, not an upgrade's.
 
     ``api_key`` is written into the entry's ``headers`` only on this call's
-    FIRST creation. It is a caller-checked ``tt_``/``tk_`` value (the CLI refuses
-    anything else); this function does not re-validate the prefix because the
-    authority on the accepted families is ``tortoise/mcp_auth.py``.
+    FIRST creation, and ⛔ **its FAMILY is checked HERE** — this function is the
+    one place the secret enters a document, so checking it here covers the
+    write path, the dry-run path and any future caller. The accepted families
+    are the MCP boundary's own: ``tortoise/auth.py::API_KEY_PREFIXES``
+    (``tt_``/``tk_``) plus ``oat_`` OAuth access tokens, exactly the set
+    ``tortoise/mcp_auth.py`` accepts. (An earlier revision of this paragraph
+    claimed the CLI did this check. No caller did, so ``--api-key ghp_…`` was
+    silently written into the user's global config and reported as a
+    successful install, surfacing later only as an opaque MCP auth refusal.)
     """
+    if api_key is not None:
+        # Lazy import: `tortoise.auth` runs pepper env checks at module import,
+        # which must not become an import-time failure of this module (the same
+        # reason `tortoise/mcp_auth.py` imports it lazily).
+        from tortoise.auth import API_KEY_PREFIXES
+
+        if not (api_key.startswith(API_KEY_PREFIXES)
+                or api_key.startswith("oat_")):
+            return text, MergeResult(refusal=(
+                "the value given for --api-key is not a Tortoise key or an "
+                "OAuth access token (expected a `tt_…` personal key, a "
+                "`tk_…` graph/scoped key, or an `oat_…` token) — refusing "
+                "rather than writing it into the config, where it could only "
+                "fail later as an opaque MCP auth error"))
     try:
         data = _load(text)
     except ValueError as exc:
