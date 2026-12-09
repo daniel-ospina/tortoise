@@ -8815,6 +8815,32 @@ class TestAReportIsNotAClaim:
             "According to his lawyer, the rent is 1200.")
         assert same_possessor is not None, same_possessor
         assert same_possessor["verdict"] == NLI_CONTRADICTION, same_possessor
+        # ⛔ A SENTENCE-INITIAL PARTICIPLE IS NOT ALWAYS ATTRIBUTIVE (#15652 review 22,
+        # measured): with an AGENT after it (`recorded BY Alice`, `reported BY Alice`) it is a
+        # reduced PASSIVE, and skipping it let the backward window run past the clause — two
+        # witnesses collapsed into one identity (`Recorded by Alice; the very detailed
+        # quarterly finance lease says …` / `… by Bob …` wrote a NAND with no rung armed) or
+        # left the pair to the rung (`Reported by Alice, the office is in Lisbon.` / `… Bob …
+        # Porto.` — `held` unarmed, `contradiction` with a decider). Both are pinned on the
+        # CAUSE, because `None` is the rung hole this arm exists to close.
+        for a, b in (
+                ("Reported by Alice, the office is in Lisbon.",
+                 "Reported by Bob, the office is in Porto."),
+                ("Recorded by Alice; the very detailed quarterly finance lease says the rent "
+                 "is 1000.",
+                 "Recorded by Bob; the very detailed quarterly finance lease says the rent "
+                 "is 1200.")):
+            passive = attribution_decision(a, b)
+            assert passive is not None, (a, b)
+            assert passive["verdict"] == NLI_NEUTRAL, (a, b, passive)
+            assert not writes_nand(passive), (a, b, passive)
+        assert claim_type(
+            "Reported by Alice, the office is in Lisbon.").anonymous_cause == _CAUSE_UNSTATED
+        # …and the ATTRIBUTIVE spelling still types, which is why the guard reads the token
+        # AFTER the participle rather than refusing every sentence-initial one.
+        assert claim_type(
+            "Recorded minutes say the rent is 1000.").source_class == "record"
+
         # ⛔ A SPANNED VERB IS REFUSED ON THE FORWARD FRAME ONLY (#15652 review 19/21): the
         # forward scan can run past a reporting verb (`according to Alice said the lease`
         # typed the source `alice said`, so a matching pair of names would compare as ONE

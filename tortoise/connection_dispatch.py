@@ -3095,6 +3095,14 @@ _SOURCE_MAX_TOKENS = 6
 #: with no stated source, a source phrase LONGER than :data:`_SOURCE_MAX_TOKENS` (whose identity
 #: is deliberately not typed rather than compared from a truncation), a statement whose subject
 #: is UNSTATED (a pronoun), and a FORWARD identity that spans a reporting predicate.
+#: The tokens after a SENTENCE-INITIAL reporting participle that prove it GOVERN something —
+#: a preposition (its object: *"recorded **by** Alice"*) or an auxiliary — so the participle is
+#: a reduced-passive VERB and not an attributive modifier of the noun that follows
+#: (*"recorded minutes"*). See the empty-phrase arm of :func:`_attribution_frame`.
+_ATTRIBUTIVE_BLOCKERS: frozenset[str] = (
+    _SOURCE_INTERNAL_PREPOSITIONS | _AUXILIARIES
+    | frozenset({"by", "from", "of", "to", "for", "as", "than", "at", "in", "on"}))
+
 _CAUSE_PASSIVE = "passive"
 _CAUSE_TOO_LONG = "source-too-long"
 _CAUSE_UNSTATED = "source-unstated"
@@ -3220,12 +3228,19 @@ def _attribution_frame(words: Sequence[str],
                 # said "the SAME source". The empty phrase is the ANONYMOUS report (the answer
                 # the cut and over-long arms give), so the pair is never handed to a rung that
                 # an armed decider can answer with a write.
-                # ⛔ ONLY WHEN THE PREDICATE HAS A PRECEDING TOKEN: a SENTENCE-INITIAL
-                # participle is ATTRIBUTIVE, not a frame — *"Recorded minutes say …"* IS a
-                # record's statement, and consuming its `recorded` as an unattributable frame
-                # turned a RECORD-vs-RECORD contradiction into a neutral (measured). There the
-                # scan continues, which is the pre-existing arm that reads the real predicate.
-                if not i:
+                # ⛔ A SENTENCE-INITIAL PARTICIPLE MAY BE ATTRIBUTIVE *OR* A REDUCED PASSIVE,
+                # and only the ATTRIBUTIVE one may be skipped (#15652 review 22, measured):
+                # *"Recorded minutes say …"* opens a record's statement (the participle
+                # modifies the noun), so consuming it as an unattributable frame turned a
+                # RECORD-vs-RECORD contradiction into a neutral. But *"Recorded **by** Alice;
+                # the lease says …"* / *"Reported **by** Alice, the office is …"* is a passive
+                # with an AGENT — skipping it let the backward window run past the clause and
+                # collapse two witnesses into one identity (a NAND, no rung armed), or left the
+                # pair to the rung. The token AFTER the participle decides: a preposition or an
+                # auxiliary means the participle governs something (passive), anything else
+                # means it modifies the noun that follows (attributive).
+                if not i and (i + 1 >= len(words)
+                              or words[i + 1] not in _ATTRIBUTIVE_BLOCKERS):
                     continue
                 return "", i + 1, _CAUSE_UNSTATED
             return phrase, i + 1, ""
@@ -3750,8 +3765,9 @@ def attribution_decision(text_a: object, text_b: object, *,
                       '"according to Alice said the lease …"), so the noun phrase was cut in '
                       'the wrong place and no identity is typed from it')
         elif causes == {_CAUSE_UNSTATED}:
-            detail = ('one side\'s subject is UNSTATED (a pronoun: "he said …"), so the '
-                      'report names no source identity at all')
+            detail = ('one side\'s subject is UNSTATED — no source identity is named at all '
+                      '(a pronoun, or a sentence-initial participle with an agent, '
+                      '"recorded by Alice")')
         else:
             detail = ('one side reports an UNIDENTIFIED source — a passive, a phrase longer '
                       'than the identity window, an unstated subject, or a forward identity '
