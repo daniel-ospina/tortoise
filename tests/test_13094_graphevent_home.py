@@ -1480,9 +1480,10 @@ def test_the_export_scan_cites_open_on_the_statements_they_name():
     function — on the membership-role endpoint — with every gate green: the
     `readers.json == the verb's bytes` arm compares ARTIFACT to TOOL (both carried
     the same wrong numbers, because the numbers are prose), and
-    `test_docs_citation_refs.py` is presence-and-blank-line only, so "a shift onto a
-    DIFFERENT non-blank line stays green". A cite is a claim about a line; only
-    opening the line grades it.
+    `test_docs_citation_refs.py` was presence-and-blank-line only, so "a shift onto
+    a DIFFERENT non-blank line stayed green" — and that file is GONE (#15330), so at
+    this head nothing GENERAL grades a cite; only arms like this one do. A cite is a claim about
+    a line; only opening the line grades it.
 
     DERIVED from the README, never hardcoded: the addresses are read out of the
     sentence that makes the claim, so a legitimate re-derivation of all three
@@ -1525,7 +1526,8 @@ def test_the_export_scan_cites_open_on_the_statements_they_name():
     # the export endpoint reading the old home"). Re-pointing only `:75` or only `:393` leaves
     # every other gate green: `hosted_api_cite_census.py --check` moves only when the bad number
     # is a NEW distinct target (so a re-point onto an address cited elsewhere in the tree is
-    # invisible to it), and `test_docs_citation_refs.py` is presence-only. Asserted as the
+    # invisible to it), and the line-citation grading (`test_docs_citation_refs.py`,
+    # DELETED in #15330) was presence-only. Asserted as the
     # population it is, so a carrier cannot be dropped silently either.
     all_cites = [int(n) for n in re.findall(r"hosted_api\.py:(\d+)", readme)]
     assert len(all_cites) == 3, (

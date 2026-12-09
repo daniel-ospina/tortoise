@@ -94,9 +94,9 @@ flags → the `jev+llm` row, and Jev answers every pair, so the escalation rung 
 consulted: what runs is Jev, i.e. the `jev` row. ⚠️ Before `#15646` those two
 profiles had DIFFERENT false alarms (`report-001` only on the decider rung), which is
 why the report half of the guard was once attributed to Jev rather than to the escalate
-rung. That distinction is now MOOT for this corpus: every armed row records the same two
-false alarms, both aesthetic, and no row records a report. Read the row for the
-configuration you are arming; do not inherit the pre-`#15646` reading of it.
+rung. That distinction is now MOOT for the corpus this PR measures: every armed row
+records the same two false alarms, both aesthetic, and no row records a report. Read the
+row for the configuration you are arming; do not inherit the pre-`#15646` reading of it.
 
 ⚠️ **A credential that is PRESENT but cannot succeed is refused too, not scored.**
 The variable check is necessary and not sufficient: an expired or scope-limited key, a
@@ -110,30 +110,38 @@ printing the no-model baseline under the model's name.
 
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
-none          12/17      5/5        0/48      23      0          -      free  0.4-4 s
-jev           16/17      5/5        2/39†      0     69          -  unpriced   18-25 s
-llm           15-16/17   5/5        2/39†      0     69    0.00142    priced   38-140 s
-llm-escalate  15-16/17   5/5        2/39†      0     23    0.00047    priced   13-49 s
-jev+llm       16/17      5/5        2/39†      0     69          -  unpriced   17-24 s
+none          12/17     10/10       0/56      31      0          -      free  0.4-4 s
+jev            9/11       8/8        4/35‡      7     90          -  unpriced   20-26 s
+llm            8/11       8/8        3/35‡      7     90    0.00186    priced   64-140 s
+llm-escalate   9/11       8/8        3/35‡      7     30    0.00062    priced   21-49 s
+jev+llm        9/11       8/8        4/35‡      7     90          -  unpriced   18-26 s
 ```
 
-† **The armed rows are CARRIED, not re-measured: they were taken on the 61-case corpus, whose
-`nothing` population was `39`** (this box has no model credential — `run.py --mechanism jev`
-refuses, which is the documented fail-closed behaviour). The corpus is `70` items / `48`
-`nothing` here, so an armed row re-measured today would print `…/48`; the `none` row IS
-re-measured at this head (`0/48`, it needs no credential). The numerator cannot move with the
-denominator: the added `report-022`…`028` cases are all `want: nothing` and are decided by the
-attribution LEG, which runs before any rung under every mechanism — no rung is asked for them,
-so `calls` cannot move either. Re-run the armed rows where a key resolves before quoting a new
-one.
+⛔ **THE CORPUS GREW TWICE, AND THE COLUMNS ARE NOT COMPARABLE ACROSS THOSE STEPS** —
+41 cases at `#15645`'s parent, **54** after `#15645` (the thirteen `continuity-0NN`
+classes: the seven measured classes of the `#15630` guard plus a control), **83** after
+`#15646` (the 29 `report-*`/`hedge-*` cases). Read the pair, not the rate.
 
-⚠️ **The two chat-model rows move by ±1 CASE between runs** (measured after `#15646`:
-`llm` 15 and 16, `llm-escalate` 15 and 16, false alarms 2/39 in all; the provider is not
-deterministic at temperature 0, and the escalate rung asks ONCE with no 2-of-3 vote). Quote
-the range, never one digit as if it were a fixed property. **`none` was identical in every
-run** (6 caught before, 12 after); an ARMED row's BEFORE column also wobbles by ±1 (the
-pre-change `jev` measured 13 caught on one run and 12 on another), so quote the after column
-as the fixed one and treat a ±1 in the before column as the same provider noise.
+| corpus | `none` caught | `none` replaced | `none` false alarms | `none` held |
+|---|---|---|---|---|
+| 41 cases (parent) | 5/11 | 3/3 | 0/27 | 29 |
+| 54 cases (`#15645`) | 5/11 | 8/8 | 0/35 | 37 |
+| 83 cases (this tree, both packs) | **12/17** | **10/10** | **0/56** | **31** |
+
+The 83-case row is RE-MEASURED here, and it is the two legs adding, not trading: the
+attribution leg answers six of the seventeen conflict pairs the band could not
+(`report-002/003/007/009/010/020`), the continuity guard keeps its replacements, and
+neither leg asks a rung. With the attribution leg forced `False` on the same 83-case
+corpus the `none` row reads `6/17`, `10/10`, `0/56`, `63 held` — so the leg is worth
++6 caught and −32 held at no cost, and it loses nothing the band had.
+
+⚠️ **The armed rows carry a `‡`: they were measured on `#15645`'s 54-case corpus, BEFORE
+this branch's attribution leg was merged into it, and they are NOT re-measured** — no Jev
+or chat-model credential resolves on this box and `run.py --mechanism jev` refuses rather
+than scoring a rung it could not ask (the documented fail-closed behaviour). The leg can
+only IMPROVE them: a pair the attribution leg decides is never offered to a rung, so
+`calls` can only fall and `caught` can only rise; neither figure can be restated from
+this box. Re-run them where a key resolves before quoting one.
 ⛔ **The WALL CLOCK is a range for the same reason and a wider one** — the same `llm`
 COMMAND measured 38 s and 140 s across runs on this box without any code change, so the
 column above
@@ -154,7 +162,7 @@ closed-choice rung's 3-round rule or the escalation rung. Its `deterministic 31/
 and its `+ rung 38/41` measured a LOOKALIKE of the product — which is also why it
 reported "no model catches 0 of 11": the product's mechanical band catches FIVE of
 them with no model at all (a stated denial, the arithmetic leg) and the state leg
-catches all three replacements. ⛔ `#15646` moved the catch count again, and the reason
+catches all ten replacements. ⛔ `#15646` moved the catch count again, and the reason
 is the same discipline one layer further out: the ATTRIBUTION leg decides six of the
 seventeen conflict-labelled pairs the band could not, so the no-model path now catches
 TWELVE of seventeen.
@@ -171,19 +179,23 @@ The columns, so they cannot be read as more than they are:
   a MISS on the others.
 - **cost** — `reported` is the vendor's own charge; `priced` is this repo's
   `token_rates` row applied to the MEASURED tokens, because the DeepSeek-direct
-  route reports no charge. Jev reports TOKENS, not money (30,414 input tokens for
-  69 calls across 23 pairs), so its cost is left unpriced rather than invented.
-- **the per-capture figure**: 23 ambiguous pairs cost 69 calls (3 rounds each) — 30,414
-  Jev input tokens, or for the chat model 9,891 in / ~117 out and `$0.00142` priced. The
-  WALL CLOCK varies by tens of seconds, not a few — the `llm` row above spans 38-140 s on
-  this box with no code change — and the COMPLETION-token count by a few units between
-  runs; `calls` and the INPUT-token counts did not move.
-  Per ambiguous pair that is 1,322 Jev input tokens or 430 in / ~5 out chat-model
+  route reports no charge. Jev reports TOKENS, not money (38,385 input tokens for
+  90 calls across 30 pairs), so its cost is left unpriced rather than invented.
+- **the per-capture figure**: 30 ambiguous pairs cost 90 calls (3 rounds each; the WALL
+  CLOCK varies by tens of seconds, not a few — the `llm` row above spans 64-140 s on
+  this box with no code change, and a later run measured 113 s; the COMPLETION-token
+  count varies by a few units — the same runs read `llm` 12,501 in / 137, 139, 141,
+  141, 143 out. `calls` and `input_tokens` did not move: 87 / 12,501 on every run.
+  ⛔ An earlier cut of this parenthetical said "wall clock varies by a few seconds …
+  the counts do not", which understated the wall clock by ~25× and contradicted the
+  range published 30 lines above: the same half-fix this bullet records for the
+  token count had not been applied to the clock).
+  Per ambiguous pair that is 1,323 Jev input tokens or 431 in / 5 out chat-model
   tokens — measured **$0.0000617/pair** for the chat model at the priced row
   (`0.00142 / 23`) — and for
   Jev a token count rather than a price.
   - **The escalate rung is a third of that**, and it is the shape the capture flag
-    arms: 23 pairs → 23 calls, 3,297 in / 39-41 out tokens, `$0.00047` priced =
+    arms: 30 pairs → 30 calls, 4,323 in / 50 out tokens, `$0.000619` priced =
     `$0.0000206` per pair. Ten ambiguous pairs cost about **$0.0006** with the
     3-round decider and **$0.0002** with the single-shot escalate.
 
@@ -214,7 +226,7 @@ question (`singleOwner`), which the mechanical legs do not answer. The rung answ
 
 What the figures say about the DECISION STEP, as against the legs around it:
 
-- **The no-model path is not empty.** It catches 12 of 17 conflicts and all 5
+- **The no-model path is not empty.** It catches 12 of 17 conflicts and all 10
 replacements, and it never writes a false alarm. That is
 the band `#14924`'s audit said was absent from real captures — the absence was the
 FLAG, not a missing capability.

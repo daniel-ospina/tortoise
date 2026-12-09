@@ -517,12 +517,24 @@ def test_the_merge_experiment_reports_three_surfaces_and_three_levels():
     text = _run("--variants", "clusters")
     assert text.returncode == 0, text.stderr
     assert "never averaged" in text.stdout and "op (of cluster)" in text.stdout, text.stdout
-    # ⛔ The merged rows must print `—` for the bands on this transport, not `0/38`. The ranker
-    # emits no `op`, so its clustered trials are STRUCTURAL misses; printing them as a score read
-    # as "merging destroys selection" where the merge was never measured — and the note two lines
-    # later says exactly that the row shows `—`, so the false number also contradicted its own
-    # caption.
-    assert "0/38" not in text.stdout, text.stdout
+    # ⛔ The merged rows must print `—` for the bands on this transport, not a numeric score. The
+    # ranker emits no `op`, so its clustered trials are STRUCTURAL misses; printing them as a score
+    # read as "merging destroys selection" where the merge was never measured — and the note two
+    # lines later says exactly that the row shows `—`, so the false number also contradicted its
+    # own caption.
+    #
+    # ⛔ Assert the ROWS, not a literal `"0/38"`: that string is a SUBSTRING of a perfectly
+    # legitimate shipped score (`10/38`, the confusable band on the scripted transport), so the
+    # literal reddened on the band's DENOMINATOR rather than on the defect it was written for.
+    # Scoped to the band table — the per-cluster and merge tables below carry real numbers.
+    band_table = text.stdout.partition("⛔ merged rows show")[0].rsplit("condition", 1)[-1]
+    merged_band_rows = [ln for ln in band_table.splitlines()
+                        if ln.split() and ln.split()[0].startswith("clusters")]
+    assert len(merged_band_rows) == 4, text.stdout  # shipped is not one; the 4 merged arms are
+    for row in merged_band_rows:
+        cells = row.split()
+        # surface · easy · confusable · args ok · our tok · share
+        assert cells[1] == "—" and cells[2] == "—", row
     assert "merged rows show `—`" in text.stdout, text.stdout
     # ...and the JSON must not ship the same structural zeros as measurements. `graded: false`
     # does not say it: the shipped scripted rows carry that flag and ARE ranker readings, so the

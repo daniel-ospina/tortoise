@@ -58,8 +58,14 @@ EVAL = REPO / "evals" / "claim-relations" / "run.py"
 #: nothing, so they move `nothing` and the item count and NOT the outcome floors: the leg
 #: already answered every one of them safely, which is exactly why the corpus had to pin
 #: them — a regression there is a false NAND, the one direction a miss cannot compensate.
-BASELINE = {"caught_min": 12, "conflicts": 17, "replaced_min": 5, "replaces": 5,
-            "false_alarms": 0, "nothing": 48, "held_max": 23}
+#: ⛔ AND THE CORPUS GREW TO 83 WHEN BOTH PACKS LANDED (`#15646` adds the 29
+#: report/hedge cases, `#15645` the 13 continuity classes): the corpus counts below are
+#: the MERGED pack's own arithmetic (17 + 10 + 56 = 83), and the outcome floors are the
+#: merged run's — `caught 12`, `replaced 10`, `false alarms 0`, `held 31` — measured with
+#: the attribution leg and the pre-#15645 guard BOTH in place (a pair the attribution leg
+#: answers is never asked of the state leg, so the two legs' wins add).
+BASELINE = {"caught_min": 12, "conflicts": 17, "replaced_min": 10, "replaces": 10,
+            "false_alarms": 0, "nothing": 56, "held_max": 31}
 
 
 def _load_eval():
@@ -77,7 +83,7 @@ def run():
 
 class TestTheEvalDrivesTheProductionPath:
     def test_every_case_is_decided_by_triage_pairs(self, run, monkeypatch):
-        """A spy on the PRODUCTION function sees all 70 cases, with real scopes."""
+        """A spy on the PRODUCTION function sees all 83 cases, with real scopes."""
         from tortoise import connection_dispatch
 
         seen: list[dict] = []
@@ -92,7 +98,7 @@ class TestTheEvalDrivesTheProductionPath:
         monkeypatch.setattr(connection_dispatch, "triage_pairs", spy)
         report = run.evaluate("none")
 
-        assert len(seen) == report["items"] == 70
+        assert len(seen) == report["items"] == 83
         for call in seen:
             # ⛔ AN EMPTY CANDIDATE SET IS A REAL PRODUCTION OUTCOME, not a defect: the
             # recall-first generators (`nand_candidates`) refuse a pair they cannot
@@ -135,7 +141,7 @@ class TestTheEvalDrivesTheProductionPath:
         report = run.evaluate("none")
         assert {row["rung"] for row in report["rows"]} == {"spy"}
         # every `want: conflict` is now caught and every `want: nothing` is a
-        # false alarm — because the VERDICT came from the spy, for all 70.
+        # false alarm — because the VERDICT came from the spy, for all 83.
         assert report["caught_count"] == BASELINE["conflicts"]
         assert report["false_alarm_count"] == BASELINE["nothing"]
 

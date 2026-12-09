@@ -10473,6 +10473,16 @@ surfaces:
   # file that no surface owns, which is exactly how a DELETE-the-record regression
   # in a one-shot migration would otherwise land with nobody running its suite.
   - test_15195_migrate_outcome.py
+  # #15389: the part-whole deprecation CASCADE on top of that engine — the preview
+  # counts the couplings without writing, the confirmed call ends exactly one set and
+  # deletes exactly its pair operators, a part survives while any whole is live, and a
+  # second run is a no-op. `core` for the same reason as the two siblings above: it
+  # builds its OWN embedded database per test (`TortoiseSDK(db_path=...)`) and drives
+  # the shipped write path, so it needs no docker leg. ⛔ REGISTERING IT IS NOT
+  # COSMETIC: #15653 added the file without a row here, so `--integrity` refused it
+  # and `manifest-integrity` went red on `main` (#15644) — an unowned file is a suite
+  # no leg collects, which is how a cascade regression could ship unrun.
+  - test_15389_deprecation_cascade.py
   # #2725: venture domain pack — manifest scope, corpus kind coverage, the
   # Objects-hold-state/supersede shape, and the two orthogonal pack-fit layers
   # (per-graph approval vs per-item classification). Mostly DB-free; the

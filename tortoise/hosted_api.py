@@ -57568,8 +57568,9 @@ _report_gates()
 # them then names the line 8 rows early. (The cites that name an EARLIER line
 # cannot move, and did not.) Measured, and invisible to both
 # ``hosted_api_cite_census.py --check`` (which grades figures, not addresses)
-# and ``tests/test_docs_citation_refs.py`` (a shift onto a different non-blank
-# line stays green). The field carries a one-line pointer instead.
+# and ``tests/test_docs_citation_refs.py`` while it lived (a shift onto a different
+# non-blank line stayed green); that grading is DELETED (#15330). The field carries
+# a one-line pointer instead.
 
 
 def _gotrue_path_segment(user_id: str) -> str:
