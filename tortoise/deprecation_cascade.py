@@ -340,7 +340,8 @@ def _live_below(proj, states: list[SetState], nodes: dict, load, start: str) -> 
 
 
 def _bounds_live_whole(proj, states: list[SetState], nodes: dict, load, planned: dict,
-                       part: str) -> tuple[bool, str | None]:
+                       part: str, cut: frozenset[str] | set[str] = frozenset()
+                       ) -> tuple[bool, str | None]:
     """``(a deeper walk would end it, the live whole holding it)`` for one part.
 
     The `live_wholes` predicate of the bound branch, factored out so the ended
@@ -353,15 +354,23 @@ def _bounds_live_whole(proj, states: list[SetState], nodes: dict, load, planned:
     and would be filtered out as “not live” — which reads as “nothing holds it”
     and restores the very over-claim this exists to remove (measured: without it,
     `mid`/`leaf`/live `gamma` still reported `bounded=True`).
+
+    ⛔ `cut` IS THE ROUND'S BOUND-CUT SET, and it is not decoration: a whole that
+    THIS round spares as bound-cut is one a deeper walk ENDS, so a part held by it
+    is a part a deeper walk reaches — judging it against `planned` alone reported
+    the bound withheld and that whole named as “(live)” while the receipt one row
+    above disclosed that same whole as cut (measured: `mid` held by a
+    bound-cut `wholesaler` read “still used by feature:wholesaler (live)” at
+    `max_depth=1`, when `max_depth=3` ends `wholesaler` AND the part).
     """
     wholes = [w for _p, w in _bare_parents(proj, [part])]
     wholes.extend(_set_parents(states, part))
     wholes = list(dict.fromkeys(w for w in wholes if w))
     load(wholes)
     live = [w for w in wholes if w in nodes and _currency(nodes[w])[0]]
-    if not live or all(w in planned for w in live):
+    if not live or all(w in planned or w in cut for w in live):
         return True, None
-    return False, next(w for w in live if w not in planned)
+    return False, next(w for w in live if w not in planned and w not in cut)
 
 
 # ── the walk ───────────────────────────────────────────────────────────────
@@ -641,7 +650,8 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                         #                                    does not exist), and do not bound
                         below = _live_below(proj, has_part, nodes, load, part)
                         verdicts = [_bounds_live_whole(proj, has_part, nodes, load,
-                                                       planned, b) for b in below]
+                                                       planned, b, cut_here)
+                                    for b in below]
                         if any(endable for endable, _ in verdicts):
                             spared[part] = (
                                 _rendered(node, part),
@@ -679,7 +689,13 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                         f"deeper than the cascade bound (max_depth={max_depth})")
                     bounded = True
                 else:
-                    holding = next(w for w in live_wholes if w not in planned)
+                    # ⛔ The bookkeeping that keeps this row's reason TRUE: a whole
+                    # this round CUTS BY THE BOUND is not “(live)” in the sense
+                    # this sentence means — a deeper walk ends it, and the part
+                    # with it. `part not in cut_here` is what guarantees a
+                    # non-empty `planned`-free, `cut`-free whole exists here.
+                    holding = next(w for w in live_wholes
+                                   if w not in planned and w not in cut_here)
                     spared[part] = (
                         _rendered(node, part),
                         f"still used by {_rendered(nodes.get(holding), holding)} "

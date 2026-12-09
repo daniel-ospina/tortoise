@@ -655,10 +655,25 @@ def test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut(lane):
     lane.link(acme, beta)
     lane.link(acme, feat)
     lane.link(beta, feat)
+    # ⛔ `feat` MUST HAVE A PART for this case to exercise the guard it names.
+    # Without one, `feat` is a LEAF and `_has_parts` alone suppresses the
+    # disclosure, so `part not in expanded` is never reached — MEASURED: a mutant
+    # deleting only that guard left the whole file GREEN (`30 passed`, no
+    # FAILED). The leaf is held by a LIVE whole OUTSIDE the cascade on purpose:
+    # that is the shape where the `expanded` guard is the ONLY thing that keeps
+    # the row off, and where `bounded` must stay False because no deeper bound
+    # ends anything new.
+    leaf = lane.feature("session token")
+    gamma = lane.product("gamma")
+    lane.link(feat, leaf)
+    lane.link(gamma, leaf)                    # a live whole outside the cascade
+    # ⛔ `leaf` stays LIVE and `gamma` stays LIVE: `_live_below` collects only a
+    # LIVE bottom row, so deprecating the leaf empties `below` and the disclosure
+    # branch is never reached at all (measured: the mutant stayed green with a
+    # deprecated leaf and only reddens with a live one).
     lane.sdk.update_knowledge(feat, status="deprecated")
 
     cut = lane.preview(acme, max_depth=1)
-
     # nothing was cut by the bound, so no row and no retry invitation
     assert feat not in {row["id"] for row in cut["would_not"]}
     # ⛔ no receipt check here: the "(the walk stopped at the depth bound)" suffix
@@ -727,6 +742,105 @@ def test_a_part_held_by_a_whole_the_bound_cut_is_told_the_bound_not_that_whole(l
     full = lane.preview(r, max_depth=3)
     assert p in _ids(full["would_end"])
     assert full["bounded"] is False
+
+
+def _no_live_reason_names_a_bound_cut(preview: dict) -> None:
+    """The invariant both new tests below turn on, asserted as a BEHAVIOUR.
+
+    A row spared `… (live)` names a whole that holds it up. The receipt must never
+    name, in the same breath, a whole THIS call reports as cut by the bound: a
+    deeper walk ends that whole (and the part with it), so `(live)` is false and
+    the two rows contradict each other. Phrased over the rendered receipt rather
+    than over ids, because the contradiction is what a human reads.
+    """
+    rows = preview["would_not"]
+    cut = {row["entity"] for row in rows
+           if row["reason"].startswith("deeper than the cascade bound")}
+    for row in rows:
+        if not row["reason"].endswith("(live)"):
+            continue
+        # ⛔ BOTH wordings the two branches emit, so this stays a real check after
+        # the held-up row was reworded: "still used by X (live)" (a holder of the
+        # PART) and "already ended; a part below it is still used by X (live)"
+        # (a holder of a part BELOW). Parse on the marker, not on the prefix.
+        marker = "still used by "
+        assert marker in row["reason"], (
+            f"a `(live)` row that does not say who holds it: {row['reason']!r}")
+        named = row["reason"].split(marker, 1)[1].removesuffix(" (live)")
+        assert named not in cut, (
+            f"{row['entity']!r} is spared as held by {named!r} (live), but the same "
+            f"receipt reports {named!r} as cut by the bound — a deeper walk ends it, "
+            f"and this part with it. Reason: {row['reason']!r}")
+
+
+def test_a_live_whole_that_is_itself_bound_cut_is_not_named_as_the_live_holder(lane):
+    """`(live)` must name a whole the bound did NOT cut, even when several wholes exist.
+
+    `R -> W1 -> W2 -> P`, `W1 -> W3`, `W1 -> P`, `W2 -> P`, `W3 -> P`, with `W3` held
+    by a live `gamma` outside the cascade. At `max_depth=1` the walk plans `R` and
+    `W1`; `W2` is spared as bound-cut (only whole `W1` is planned) while `W3` is NOT
+    (its live whole `gamma` is untouched by the cascade). `P` is therefore not
+    cut — but the pre-fix picker was `next(w for w in live_wholes if w not in
+    planned)`, which can land on the CUT `W2` and report "still used by W2 (live)"
+    with `W2` disclosed as cut one line above.
+    """
+    r = lane.product("acme")
+    w1, w2, w3 = lane.feature("beta"), lane.feature("mid"), lane.feature("delta")
+    p = lane.feature("leaf")
+    gamma = lane.product("gamma")
+    lane.link(r, w1)
+    lane.link(w1, w2)
+    lane.link(w1, w3)
+    lane.link(w1, p)
+    lane.link(w2, p)
+    lane.link(w3, p)
+    lane.link(gamma, w3)                      # W3 is held by something outside the cascade
+
+    cut = lane.preview(r, max_depth=1)
+
+    reasons = {row["id"]: row["reason"] for row in cut["would_not"]}
+    assert reasons[w2] == "deeper than the cascade bound (max_depth=1)"
+    assert w3 not in reasons or not reasons[w3].startswith("deeper than"), (
+        "W3 must stay live — its holder is outside the cascade")
+    _no_live_reason_names_a_bound_cut(cut)
+    assert reasons[p].endswith("(live)"), reasons[p]
+
+
+def test_an_ended_spine_is_judged_with_the_same_cut_set_as_a_live_part(lane):
+    """The ended spine asks the bound question with the SAME `cut` set — not `planned` alone.
+
+    `acme -> beta`, `beta -> mid` (ALREADY ENDED), `beta -> wholesaler`,
+    `mid -> leaf`, `wholesaler -> leaf`. At `max_depth=1` the walk plans `acme` and
+    `beta`; `wholesaler` is spared as bound-cut, and `leaf` — live, held up by
+    `wholesaler` — is exactly what a deeper walk reaches. So the truncation at
+    `mid` is REAL and must be disclosed. Judged against `planned` alone, `leaf`
+    looked held by a live whole, the bound was withheld and `wholesaler` was named
+    as live while the receipt disclosed it as cut.
+    """
+    acme = lane.product("acme")
+    beta = lane.feature("beta")
+    mid, wholesaler, leaf = (lane.feature("mid"), lane.feature("wholesaler"),
+                             lane.feature("leaf"))
+    lane.link(acme, beta)
+    lane.link(beta, mid)
+    lane.link(beta, wholesaler)
+    lane.link(mid, leaf)
+    lane.link(wholesaler, leaf)
+    lane.sdk.update_knowledge(mid, status="deprecated")
+
+    cut = lane.preview(acme, max_depth=1)
+
+    reasons = {row["id"]: row["reason"] for row in cut["would_not"]}
+    assert reasons[wholesaler] == "deeper than the cascade bound (max_depth=1)"
+    assert reasons[mid] == (
+        "already ended — the walk stopped at the depth bound (max_depth=1) "
+        "before its parts"), reasons[mid]
+    assert cut["bounded"] is True
+    _no_live_reason_names_a_bound_cut(cut)
+
+    # the deeper walk really does end something new, which is what `bounded` claims
+    deeper = lane.preview(acme, max_depth=3)
+    assert {wholesaler, leaf} <= set(_ids(deeper["would_end"]))
 
 
 def test_a_node_already_walked_that_returns_through_a_cycle_is_not_reported_as_cut(lane):
