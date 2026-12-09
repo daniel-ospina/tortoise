@@ -253,8 +253,8 @@ The columns, so they cannot be read as more than they are:
   token count had not been applied to the clock).
   Per ambiguous pair that is 1,324 Jev input tokens or 431 in / ~5 out chat-model
   tokens — measured **$0.000062/pair** for the chat model at the priced row
-  (`0.00148 / 24`), which IS the row above divided by this corpus's own pair count
-  (24 × `$0.000062` = the row's `0.00148`) — and for
+  (`0.00148 / 24` = `$0.0000617`, rounded above to six places), and the basis is this
+  corpus's own pair count, so the per-pair figure and the row cannot drift apart — and for
   Jev a token count rather than a price.
   - **The escalate rung is a third of that**, and it is the shape the capture flag
     arms: 24 pairs → 24 calls, 3,453 in / 40 out tokens, `$0.000495` priced =
