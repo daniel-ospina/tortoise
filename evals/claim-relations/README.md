@@ -292,7 +292,8 @@ FLAG, not a missing capability.
   (`report-021` pins the earlier-side ordering), including a marker ANYWHERE
   (`"the logo was revised yesterday"` defers a pair to the state leg), which is the
   state leg's own pre-existing breadth (#15630 residuals (i)/(ii)), not a new read.
-  ⛔ **FIVE OF THESE ARE A WRITE, not a miss, and are named rather than left to be discovered:**
+  ⛔ **FIVE OF THESE ARE A WRITE, not a miss, and are named rather than left to be discovered**
+  (residual **6** below is the one exception — it is a MISS, and it says so):
 
   1. **Two RESOLVED identities that are compatible** — a pair of names the graph HAS resolved,
      whose CONTAINMENT or ALIAS relation the graph does not hold, is a slot swap to this leg.
@@ -383,6 +384,27 @@ FLAG, not a missing capability.
      cover it;
      `tests/test_14924_nand_constraint.py` carries it as an `xfail(strict=True)` against the
      behaviour that SHOULD hold.
+  6. **A SENTENCE-INITIAL reporting participle that heads its own clause** (`"Recorded in
+     March, the lease says the rent is 1000."` / `"… 1200."`) — the participle clause is not
+     part of the subject, so the statement is typed as an UNIDENTIFIED source and the pair is
+     `neutral` (measured). It is a MISS, never a write, and it is deliberate: the alternative
+     reads the source as `recorded in march the lease` — a verbal clause inside the identity,
+     which is how *"Recorded by Alice; … says …"* / *"… by Bob …"* collapsed two witnesses into
+     ONE record and wrote a NAND with no rung armed (measured on main before this fix). The
+     discriminator is POSITIONAL, not the single word after the participle: the participle is
+     attributive only while nothing GOVERNS it — no clause separator, no preposition and no
+     auxiliary between it and the next reporting predicate. Looking at one word is defeated by
+     one interposed adverb (`recorded today by Alice`, pinned), and a temporal PP
+     (`recorded in March`) heads its own clause without naming an agent.
+
+     ⚠️ The preposition table is FINITE: an unrecognised one (`regarding`, `concerning`,
+     `notwithstanding`) still reads as attributive, so those spellings keep the PRE-EXISTING
+     write (*"Recorded regarding Alice the lease says the rent is 1000."* / *"… concerning Bob …
+     1200."* → `contradiction`, source `recorded regarding alice the lease`, measured on the
+     tree before this change). That is a WRITE class and it is declared here rather than
+     implied closed; closing it needs a structural read of the participle's own clause, which
+     changes what the typer treats as `core` — the same blast radius that leaves residual 5
+     with #15667.
   ⛔ A hedge does NOT outrank a state change: the deferral runs first, so `"the limit is
   roughly 24 hours"` / `"the limit is now 4 hours"` still SUPERSEDES — the hedge rule only
   decides the pairs no change argument claims.

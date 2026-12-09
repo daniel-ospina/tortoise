@@ -8823,21 +8823,45 @@ class TestAReportIsNotAClaim:
         # left the pair to the rung (`Reported by Alice, the office is in Lisbon.` / `… Bob …
         # Porto.` — `held` unarmed, `contradiction` with a decider). Both are pinned on the
         # CAUSE, because `None` is the rung hole this arm exists to close.
+        # ⛔ AND THE GUARD IS NOT A WORD LIST (#15652 review 23, measured): reading only the
+        # token after the participle let ONE interposed adverb (`recorded today BY Alice`) or
+        # an unlisted preposition (`recorded THROUGH Alice`) restore the same witness NAND,
+        # so every spelling below is a live regression test for the RULE, not for a string.
         for a, b in (
                 ("Reported by Alice, the office is in Lisbon.",
                  "Reported by Bob, the office is in Porto."),
                 ("Recorded by Alice; the very detailed quarterly finance lease says the rent "
                  "is 1000.",
                  "Recorded by Bob; the very detailed quarterly finance lease says the rent "
-                 "is 1200.")):
+                 "is 1200."),
+                ("Recorded today by Alice; the very detailed quarterly finance lease says "
+                 "the rent is 1000.",
+                 "Recorded today by Bob; the very detailed quarterly finance lease says "
+                 "the rent is 1200."),
+                ("Recorded and filed by Alice; the very detailed quarterly finance lease "
+                 "says the rent is 1000.",
+                 "Recorded and filed by Bob; the very detailed quarterly finance lease "
+                 "says the rent is 1200."),
+                ("Recorded through Alice; the very detailed quarterly finance lease says "
+                 "the rent is 1000.",
+                 "Recorded through Bob; the very detailed quarterly finance lease says "
+                 "the rent is 1200."),
+                ("Reported by Alice the office is in Lisbon.",
+                 "Reported by Bob the office is in Porto."),
+                ("reported by alice the office is in lisbon",
+                 "reported by bob the office is in porto")):
             passive = attribution_decision(a, b)
             assert passive is not None, (a, b)
             assert passive["verdict"] == NLI_NEUTRAL, (a, b, passive)
             assert not writes_nand(passive), (a, b, passive)
         assert claim_type(
             "Reported by Alice, the office is in Lisbon.").anonymous_cause == _CAUSE_UNSTATED
-        # …and the ATTRIBUTIVE spelling still types, which is why the guard reads the token
-        # AFTER the participle rather than refusing every sentence-initial one.
+        # …and the ATTRIBUTIVE spelling still types, which is why the guard reads what
+        # GOVERNS the participle (a separator, a preposition, an auxiliary) rather than
+        # refusing every sentence-initial one.
+        # ⛔ THE PUNCTUATION-LESS SPELLING IS PINNED TOO (#15652 review 23, measured): with no
+        # comma or semicolon the separator arm cannot see it, so the GOVERNING tokens carry it —
+        # and ASR emits exactly this shape.
         assert claim_type(
             "Recorded minutes say the rent is 1000.").source_class == "record"
 

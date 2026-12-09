@@ -2966,8 +2966,9 @@ class ClaimType:
     #: with another report either. FOUR causes set it: a PASSIVE with no stated source
     #: (*"the office is said to be in Lisbon"*), a source phrase LONGER than
     #: :data:`_SOURCE_MAX_TOKENS`, which is not typed at all rather than compared from a
-    #: truncated identity (#15652 review 12), an UNSTATED subject — a pronoun, whose own
-    #: account the leg cannot name (#15652 review 19) — and a candidate identity that SPANS
+    #: truncated identity (#15652 review 12), an UNSTATED subject — a pronoun, or a reporting
+    #: participle that heads a clause of its own, so no identity is stated — and a candidate
+    #: identity that SPANS
     #: a reporting predicate on the FORWARD frame (#15652 review 19/21).
     anonymous: bool = False
     #: Which arm produced :attr:`anonymous` — :data:`_CAUSE_PASSIVE`, :data:`_CAUSE_TOO_LONG`,
@@ -3094,14 +3095,33 @@ _SOURCE_MAX_TOKENS = 6
 #: that actually fired instead of listing both (#15652 review 16). Four arms reach it: a PASSIVE
 #: with no stated source, a source phrase LONGER than :data:`_SOURCE_MAX_TOKENS` (whose identity
 #: is deliberately not typed rather than compared from a truncation), a statement whose subject
-#: is UNSTATED (a pronoun), and a FORWARD identity that spans a reporting predicate.
-#: The tokens after a SENTENCE-INITIAL reporting participle that prove it GOVERN something —
-#: a preposition (its object: *"recorded **by** Alice"*) or an auxiliary — so the participle is
-#: a reduced-passive VERB and not an attributive modifier of the noun that follows
-#: (*"recorded minutes"*). See the empty-phrase arm of :func:`_attribution_frame`.
-_ATTRIBUTIVE_BLOCKERS: frozenset[str] = (
-    _SOURCE_INTERNAL_PREPOSITIONS | _AUXILIARIES
-    | frozenset({"by", "from", "of", "to", "for", "as", "than", "at", "in", "on"}))
+#: is UNSTATED (a pronoun, or a reporting participle that heads a clause of its own), and a
+#: FORWARD identity that spans a reporting predicate.
+#: The tokens that prove a SENTENCE-INITIAL reporting participle GOVERNS something rather than
+#: modifying the noun after it: a preposition (the participle then heads a clause of its own —
+#: *"recorded **by** Alice"*, *"recorded **in** March"*, *"recorded **through** Alice"*) or an
+#: auxiliary. Read together with the clause separators, and scanned over the whole span up to
+#: the next reporting predicate — see the empty-phrase arm of :func:`_attribution_frame` for why
+#: looking at one word is not enough.
+#:
+#: ⚠️ THIS TABLE IS NOT THE LANGUAGE'S PREPOSITION SET and must not be described as one: an
+#: unrecognised preposition (*regarding*, *concerning*, *notwithstanding*) is not in it, so the
+#: participle reads as ATTRIBUTIVE and the identity absorbs the clause — the pre-existing
+#: behaviour, MEASURED as a WRITE on the tree before this change
+#: (*"Recorded regarding Alice the lease says the rent is 1000."* / *"… concerning Bob … 1200."*
+#: → `contradiction`, source `recorded regarding alice the lease`). Adding a word here narrows
+#: that hole by one spelling; it does not close it. A structural fix (does the participle's
+#: clause have its own subject?) is NOT attempted here — it changes what the typer treats as
+#: `core`, the same blast radius #15667 was filed rather than folded in for.
+_PREPOSITIONS: frozenset[str] = frozenset({
+    "about", "above", "across", "after", "against", "along", "among", "around", "as", "at",
+    "before", "behind", "below", "beneath", "beside", "between", "beyond", "by", "circa",
+    "despite", "down", "during", "except", "for", "from", "in", "inside", "into", "like",
+    "near", "of", "off", "on", "onto", "out", "outside", "over", "past", "per", "since",
+    "than", "through", "throughout", "to", "toward", "towards", "under", "until", "up",
+    "upon", "via", "with", "within", "without",
+})
+_GOVERNING_TOKENS: frozenset[str] = _PREPOSITIONS | _AUXILIARIES
 
 _CAUSE_PASSIVE = "passive"
 _CAUSE_TOO_LONG = "source-too-long"
@@ -3229,18 +3249,29 @@ def _attribution_frame(words: Sequence[str],
                 # the cut and over-long arms give), so the pair is never handed to a rung that
                 # an armed decider can answer with a write.
                 # ⛔ A SENTENCE-INITIAL PARTICIPLE MAY BE ATTRIBUTIVE *OR* A REDUCED PASSIVE,
-                # and only the ATTRIBUTIVE one may be skipped (#15652 review 22, measured):
+                # and only the ATTRIBUTIVE one may be skipped (#15652 review 22-23, measured):
                 # *"Recorded minutes say …"* opens a record's statement (the participle
                 # modifies the noun), so consuming it as an unattributable frame turned a
-                # RECORD-vs-RECORD contradiction into a neutral. But *"Recorded **by** Alice;
-                # the lease says …"* / *"Reported **by** Alice, the office is …"* is a passive
-                # with an AGENT — skipping it let the backward window run past the clause and
-                # collapse two witnesses into one identity (a NAND, no rung armed), or left the
-                # pair to the rung. The token AFTER the participle decides: a preposition or an
-                # auxiliary means the participle governs something (passive), anything else
-                # means it modifies the noun that follows (attributive).
-                if not i and (i + 1 >= len(words)
-                              or words[i + 1] not in _ATTRIBUTIVE_BLOCKERS):
+                # RECORD-vs-RECORD contradiction into a neutral. But *"Recorded by Alice; the
+                # lease says …"* / *"Reported by Alice, the office is …"* heads a clause of its
+                # OWN — skipping it let the backward window run past that clause and collapse
+                # two witnesses into one identity (a NAND, no rung armed), or left the pair to
+                # the rung.
+                # ⛔ THE DISCRIMINATOR IS NOT THE NEXT WORD. A list read off `words[i + 1]` is
+                # defeated by one interposed adverb (*"recorded today BY Alice"*) or one
+                # unlisted preposition (*"recorded THROUGH Alice"*), and a temporal PP
+                # (*"recorded IN March"*) heads its own clause without naming an agent. The
+                # rule is therefore structural — the participle is ATTRIBUTIVE only while
+                # nothing GOVERNS it: no clause separator, and no preposition or auxiliary,
+                # between it and the next reporting predicate. That covers the punctuation-less
+                # ASR spelling too (*"reported by alice the office is in lisbon"*).
+                later = next((index for index in range(i + 1, len(words))
+                              if words[index] in REPORT_PREDICATES), len(words))
+                governed = any(
+                    (breaks[index] if index < len(breaks) else False)
+                    or words[index] in _GOVERNING_TOKENS
+                    for index in range(i + 1, later))
+                if not i and not governed:
                     continue
                 return "", i + 1, _CAUSE_UNSTATED
             return phrase, i + 1, ""
@@ -3765,9 +3796,10 @@ def attribution_decision(text_a: object, text_b: object, *,
                       '"according to Alice said the lease …"), so the noun phrase was cut in '
                       'the wrong place and no identity is typed from it')
         elif causes == {_CAUSE_UNSTATED}:
-            detail = ('one side\'s subject is UNSTATED — no source identity is named at all '
-                      '(a pronoun, or a sentence-initial participle with an agent, '
-                      '"recorded by Alice")')
+            detail = ('one side\'s subject is UNSTATED — there is no source identity the '
+                      'leg can compare: a pronoun ("he said …"), or a reporting participle '
+                      'that heads a clause of its own ("recorded by Alice; the lease says …", '
+                      '"recorded in March, the lease says …")')
         else:
             detail = ('one side reports an UNIDENTIFIED source — a passive, a phrase longer '
                       'than the identity window, an unstated subject, or a forward identity '
