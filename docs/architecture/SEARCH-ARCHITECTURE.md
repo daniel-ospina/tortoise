@@ -100,7 +100,7 @@ each be about a different label, which is the shape that produces a confident "d
 **⛔ And *"everything"* needs a ruler, because the code carries two label lists that disagree.** The set the search can be **asked** for is the seven lowercase types gated in `security.VALID_ENTITY_TYPES` and again in `sdk.py`'s `entity_type` check — `point`, `event`, `subject`, `document`, `object`, `operator`, `source`. The pack registry declares a **different** seven, capitalized, in `pack_registry.VALID_ENTITY_TYPES` — `Subject`, `Object`, `Action`, `Point`, `Event`, `Document`, `Source`. They differ in both directions: `operator` is searchable (and record-served) yet absent from the registry list, while **`Action` is in the registry list and is not searchable at all** — it appears **zero** times in `search_engine.py` and has no `LABEL_SERVED` key. So the per-label table above is total over the **search** set (five served + the two gated), and *"everything armed"* means that set: a registry-typed entity the search cannot be asked for is not an unarmed label, it is a label outside this question. Naming the ruler matters because the two lists will drift — a launch that adds an eighth search type without touching either list is the shape that makes *"everything"* unfalsifiable.
 
 **Sibling documents:** `STORAGE-ARCHITECTURE.md` owns authority per layer (§2.0/§3) and the cost model
-(§17.4); `CONSUMPTION-MODEL.md` owns metering; **this document owns where each search leg executes, and
+(§17.4); `USAGE-AND-OVERAGE.md` owns metering; **this document owns where each search leg executes, and
 what the graph engine holds.**
 
 ---
@@ -609,7 +609,7 @@ content"* (`docs/retention-and-deletion.md` §"A different axis: the product-usa
 retaining user **content** for any length"*) — is untouched: §4
 records that `FalkorDB` is a derived cache, never authoritative, so §11 excludes retention because there
 is **none here**. Read §7 as sizing what is *resident*, never as a TTL on what is *kept* — a per-node TTL
-is the bound `docs/architecture/CONSUMPTION-MODEL.md` forbids as *"any bound that shrinks what a customer
+is the bound `docs/architecture/CONSUMPTION-MODEL-CHANGELOG.md` forbids as *"any bound that shrinks what a customer
 may keep, however it is denominated"*, and it is not this.
 
 **The policy, as researched:**
