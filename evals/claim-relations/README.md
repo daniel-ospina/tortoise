@@ -519,6 +519,12 @@ FLAG, not a missing capability.
        the lease` reason quoted above does NOT apply to it — main types the CORRECT noun
        phrase (`the very detailed quarterly finance lease`) and records a TRUE contradiction,
        so on that spelling the arm's cost is a lost contradiction, not an absorbed identity.
+       ⚠️ The boundary between the two is `_SOURCE_MAX_TOKENS`, not the punctuation: main
+       absorbs the participle for every shorter phrase (`Recorded, the lease says …` →
+       `recorded the lease`, `Recorded, the very detailed quarterly lease says …` →
+       `recorded the very detailed quarterly lease`) and reads the NP correctly only where the
+       phrase alone fills the six-token window, so there is no length-independent rule to
+       narrow to — measured on `main` at four phrase lengths.
        The trade is measured over a 784-shape sweep (4 participles × 7 separator spellings × 7
        middles × 3 tails = 588, plus 196 same-subject controls): with signal (b) removed the
        tree is behaviourally IDENTICAL to `origin/main` on every one of the 784 (0
