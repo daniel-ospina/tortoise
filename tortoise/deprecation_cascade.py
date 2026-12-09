@@ -290,32 +290,25 @@ def _set_parents(states: list[SetState], part: str) -> list[str]:
     return [state.source for state in states if part in state.live]
 
 
-def _has_parts(proj, states: list[SetState], part: str) -> bool:
-    """Does ``part`` have parts of its OWN — a `hasPart` set or a bare edge?
-
-    ⛔ AN EARLY EXIT, NOT A RULE. Correctness does not rest on it: `_live_below`
-    returns ``[]`` for a leaf and both the row and `bounded` are gated on `below`, so
-    an ended leaf is refused either way (measured — deleting this call changes no
-    verdict, only one wasted query per boundary candidate). It is kept because a
-    leaf is the common case and the check is one query where the descent may be
-    many. ⛔ An earlier comment here claimed it PREVENTED the ended-leaf over-claim;
-    that was true of the version before the descent and is false now, and a comment
-    that names a guard as load-bearing when it is inert sends the next lane to the
-    wrong place.
-    """
-    return bool(_set_parts(states, part)) or bool(_bare_children(proj, [part]))
-
-
 def _live_below(proj, states: list[SetState], nodes: dict, load, start: str) -> list[str]:
     """The LIVE structure nodes at the bottom of ``start``'s ended subtree.
 
-    ⛔ `_has_parts` answers “does it have parts”, which is NOT “could a deeper walk
-    end something below it”. A subtree of ended nodes ending in parts that a LIVE
-    whole holds up is one no deeper bound can do anything about — the same
-    question the `live_wholes` branch asks one level up, asked through the ended
-    spine instead of assumed. Descends only through NON-current structure (that is
-    the only way an ended part can hide a live orphan), so the cost is bounded by
-    the ended subtree under ONE boundary candidate, not by the graph.
+    ⛔ THIS IS THE WHOLE QUESTION — “does it have parts” is not the same as “could a
+    deeper walk end something below it”, and the descent answers the second one for
+    free. A subtree of ended nodes ending in parts that a LIVE whole holds up is one
+    no deeper bound can do anything about — the same question the `live_wholes`
+    branch asks one level up, asked through the ended spine instead of assumed.
+    Descends only through NON-current structure (that is the only way an ended part
+    can hide a live orphan), so the cost is bounded by the ended subtree under ONE
+    boundary candidate, not by the graph.
+
+    ⛔ IT IS ALSO WHY THERE IS NO CHEAPER GUARD IN FRONT OF IT: an earlier revision
+    called a `_has_parts` check before this one, on the theory that a leaf is the
+    common case and the check saves queries. For a leaf this descent IS a single
+    `_bare_children` call — the same one `_has_parts` made — so the guard saved
+    nothing and cost one query per boundary candidate. It was deleted, and nothing
+    depends on its absence: the row and `bounded` are both gated on this returning a
+    non-empty list.
     """
     seen = {start}
     found: list[str] = []
@@ -611,11 +604,11 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
             #     claiming “stopped … before its parts” claims a truncation of
             #     parts the walk is enumerating RIGHT NOW, and the `bounded` it
             #     sets invites a retry that ends exactly the same entities.
-            #   * `_has_parts(part)` — it has parts to stop short of. An ended
-            #     LEAF beyond the bound was never truncated by anything, so the
-            #     sentence names a cut that did not happen and the `bounded`
-            #     flag promises a retry that can end nothing new — the very
-            #     over-claim the `live_wholes` branch below exists to refuse.
+            #   * and `_live_below` finds a live node below that a deeper walk would
+            #     end. An ended LEAF yields nothing, so the sentence would name a cut
+            #     that did not happen and `bounded` would promise a retry that can end
+            #     nothing new — the very over-claim the `live_wholes` branch below
+            #     exists to refuse.
             #   * The cycle spelling is the same rule: `root <-> bee` at
             #     `max_depth=1` sends the ROOT back past the bound, and the root
             #     is always in `expanded` (it opens the walk), so no cut is
@@ -627,10 +620,9 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
             # _reported_as_cut.
             if not _currency(node)[0]:
                 if beyond_bound:
-                    if part not in expanded and _has_parts(proj, has_part, part):
+                    if part not in expanded:
                         # ⛔ …AND only where a deeper walk could actually END something
-                        # below. `_has_parts` answers “it has parts”, which is not the
-                        # same question: an ended subtree whose bottom rows are held up
+                        # below. An ended subtree whose bottom rows are held up
                         # by a LIVE, unplanned whole is one no deeper bound can do
                         # anything about — exactly the shape the `live_wholes` branch
                         # below refuses for a live part, and refusing it only one level
