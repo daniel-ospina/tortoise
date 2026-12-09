@@ -112,7 +112,9 @@ balance — §5 charges the peak, because a period that spikes and then cleans u
 ### 2.3 The fast layer — what we do **not** bill
 
 The fast layer is the resident, searchable slice that makes queries quick. It is a **performance tier**,
-not a storage product:
+not a storage product. Its rate is **`$85` per GB-month** (`product/pricing.json` →
+`billing.storage.dimensions.graph_storage.overage_price_usd_per_gb_month`), roughly 283× the durable store's
+`$0.30` — which is why it is a plan size first and a purchase second:
 
 - Its size comes with the plan. A bigger one is an **add-on** the customer can buy, priced like extra
   capacity, effective immediately.
@@ -608,7 +610,8 @@ does not roll over.
 
 **Related:** this document's **structure** — the census of what exists by symbol, the dimension argument, the door
 inventory, the boundary ruling and the instrument seams — is drawn from the working analysis in
-`CONSUMPTION-MODEL-CHANGELOG.md`; its **numbers** are not, because that file carries no rate and no measured token
+`CONSUMPTION-MODEL-CHANGELOG.md`; its **numbers** are not, because that file carries no rate for either metered
+dimension (its only rate is the retired `write_ops` one) and no measured token
 size (§6.4 derives the cost from the provider's peak rates over §2.1's measured sizes; `product/pricing.json`
 supplies only the customer-facing storage and graph rates). The physical storage design is
 `STORAGE-ARCHITECTURE.md`; the search

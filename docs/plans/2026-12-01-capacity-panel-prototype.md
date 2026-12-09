@@ -266,7 +266,7 @@ search, so they can take a moment longer. Nothing is lost.`
 | caps in effect | message |
 |---|---|
 | **storage + processing** | `No more data can be added to memory, and nothing new is extracted from your data sources. Processing resumes at the start of the next billing cycle, or you can raise the cap and add credits to resume now. Storage does not reset — ask your agent to delete data, or purchase more storage capacity.` |
-| **storage only** | `No more data can be added to memory. Add credits to resume now — nothing frees up by waiting. Or delete data to make room.` |
+| **storage only** | `No more data can be added to memory. Add credits to resume now — nothing frees up by waiting, and deleting data does not free this cycle's capacity, because storage is billed on its peak.` |
 | **processing only** | `Nothing new is extracted from your data sources. It resumes at the start of the next billing cycle, or you can raise the cap and add credits to resume now.` |
 | **storage + graph** | `No more data can be added to memory, and search will be slower for your least-used data. Add credits to resume — storage does not reset, so nothing frees up by waiting. Delete data to make room, or buy graph capacity.` |
 | **processing + graph** | `Nothing new is extracted from your data sources, and search will be slower for your least-used data. Processing resumes at the start of the next billing cycle, or you can raise the caps and add credits to resume now.` |

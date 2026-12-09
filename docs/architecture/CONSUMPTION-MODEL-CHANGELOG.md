@@ -26,8 +26,9 @@ aboutObjects: consumption model analysis, product/pricing.json, tortoise/meterin
 > Its **structural findings are still live** and are the derivation of record for their points — the census of what
 exists by symbol (§1), the dimension argument (§2), the door inventory (§3), the boundary ruling on why nothing
 refuses on a consumption dimension (§5), and the instrument seams (§6). ⚠️ **Its numbers are not**: this file carries
-no provider rate, no measured per-item token size and no cost arithmetic — every figure in its tier × dimension
-matrix (§4) is still `TBD-BY-MEASUREMENT`, and the only rate in it is the retired `$5`/10k `write_ops`. The costing
+no provider rate, no measured per-item token size and no cost arithmetic — the storage and extraction columns of its
+tier × dimension matrix (§4) are still `TBD-BY-MEASUREMENT` (only the `write_ops` column carries live numbers, and
+its `$5`/10k rate is the retired one). The costing
 that the canonical document rests on is derived in `USAGE-AND-OVERAGE.md` §6.4 — from the provider's peak rates over
 the §2.1 measured sizes, with `product/pricing.json` supplying only the customer-facing storage and graph rates.
 
@@ -297,8 +298,8 @@ and an allowance cannot be enforced against a reader nothing is allowed to call 
 **one** consumer, reached from `quota.enforce_org_limit` on both the REST and MCP capture doors, and the pin names
 that consumer EXACTLY (`offenders == ["allowance_gate.py"]`) rather than relaxing to a blanket exemption.
 
-Why the reader had to grow a presence fact at the same time: this document is where the "zero is a measurement"
-rule lives (§4 — a capture that reported no provider usage records ZERO tokens), while the gate needs the opposite
+Why the reader had to grow a presence fact at the same time: the "zero is a measurement" rule applies here — a
+capture that reported no provider usage records ZERO tokens, not a missing value — while the gate needs the opposite
 half — an unreadable ledger is NOT a zero. A reader that degraded every failure to a zero view is the `#4493`
 shape pointed the other way: a cap wired to it fails OPEN for exactly the tenant whose meter is broken. Hence
 `measured` / `unmeasured_reason` on the same reader, with `absent` (a cumulative FLOW's real zero) decided by the
