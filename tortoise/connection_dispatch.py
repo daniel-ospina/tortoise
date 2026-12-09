@@ -2297,8 +2297,12 @@ def _states_a_value(token: str) -> bool:
 
 
 def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
-                                     earlier: frozenset[str]) -> bool:
-    """Whether a clause that MATCHED a continuity cue REPLACES the value the earlier claim stated.
+                                     earlier: frozenset[str]) -> set[str]:
+    """The numerals a CONTINUITY cue's own clause states that the EARLIER claim does not.
+
+    ⛔ RECORD-ONLY: this does NOT decide anything (see :func:`_triage_one`). It exists so the
+    refusal's evidence sentence can NAME a competing value instead of implying that the pair
+    agreed, and it is read for that sentence and nothing else.
 
     ``claims`` is :func:`_continuity_cues_in`'s per-clause map, so only the clauses a cue
     actually matched in are read — a value anywhere else in the statement is a different
@@ -2306,78 +2310,46 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
 
     ``earlier`` is the EARLIER STATEMENT'S OWN content tokens (``a_tokens``), not its
     ``answer`` set: an answer is what is left after the pair's SHARED vocabulary is
-    subtracted, so the numerals the two statements share are removed from it by
-    construction — measured, ``answer_a`` for *"The support target is 24 hours for all
-    tiers."* is ``{'all', 'tiers'}``, with ``24`` gone because `b` repeats it.
+    subtracted, so the numerals the two statements share are removed from it by construction
+    — measured, ``answer_a`` for *"The support target is 24 hours for all tiers."* is
+    ``{'all', 'tiers'}``, with ``24`` gone because `b` repeats it.
 
-    ⛔ WHY THE CUE STOPS BEING EVIDENCE HERE (review of 57565a6d1f, P2 — MEASURED, and this
-    is the shape a decisive refusal makes invisible): *"Support is 24 hours for all tiers."*
-    / *"Support is unchanged at 48 hours."* is refused with
-    ``continuity_refused=['unchanged']`` — *"about this pair, so nothing was replaced"* —
-    and the rung is never asked, so two DIFFERENT durations for one attribute are recorded
-    as agreement. Same shape with *"The policy is 30 days."* / *"The policy has not changed
-    from 60 days."*: the later statement's continuity is relative to a value the earlier one
-    never stated. ⛔ `origin/main` REFUSES BOTH PAIRS TOO — that is the bug being fixed, not a
-    difference from it; only the PRE-#15630 base reached the rung, which is why the release
-    below sends the pair back to where it was decided before that guard.
+    ⛔ WHAT THIS WAS ORIGINALLY FOR, AND WHY IT NO LONGER RELEASES THE REFUSAL (review of
+    57565a6d1f and three review cycles of the fix, ALL MEASURED). The finding was that
+    *"Support is 24 hours for all tiers."* / *"Support is unchanged at 48 hours."* is refused
+    as *"about this pair, so nothing was replaced"*, so two DIFFERENT durations for one
+    attribute are recorded as agreement; same shape with *"The policy is 30 days."* /
+    *"The policy has not changed from 60 days."* (⛔ and `origin/main` REFUSES both of those
+    too — that is the defect, not a difference from it; only the PRE-#15630 base reached the
+    rung). The obvious repair — let the pair through to the band and the rung when the cue's
+    clause states another value — was implemented, then measured, then WITHDRAWN: every
+    spelling-level test of "another value" released a RESTATEMENT, and a released continuity
+    pair reaches a `contradiction`-answering rung and the NAND path, which this module records
+    as strictly worse than the refusal. The three shapes that broke it, each reproducing as a
+    WRITTEN NAND where `origin/main` refuses and writes nothing:
 
-    ⛔ THE REFERENCE SET IS ``earlier``, NOT ``answer_a | answer_b`` (measured: the union
-    cannot fire). An answer is the tokens its own statement asserts, so the value `b`
-    STATES is always in `answer_b` by construction — `48` is in `answer_b` and `60` is in
-    `answer_b` — which would make the union test vacuous for exactly the two pairs this
-    exists for. `answer_a` is the earlier statement's answer REMAINDER, not its values: a
-    numeral the two statements SHARE is absent from it, so an `answer_a` reference loses the
-    restatement the twin below pins (``unchanged at 24 hours``) — measured.
+        *"…unchanged at 24 hours in 48 markets."*   — a restatement plus a COUNT (the
+            numeral-repeat test did not catch it: no numeral is repeated)
+        *"…unchanged in 48 markets."*               — the same, value elided
+        *"…unchanged for all 48 tiers."*            — the count's head noun is a token `a`
+            carries, so unit ADJACENCY could not tell it from a duration
+        and the value-identity ones, which are worse because the two statements AGREE:
+        *"Support is twenty-four hours."* / *"…unchanged at 24 hours."* (word numeral),
+        *"The plan is 1,500 hours."* / *"…unchanged at 1500 hours."* (digit grouping).
 
-    ⛔ AND THE CLAUSE MUST NOT ALSO REPEAT THE EARLIER VALUE (review of this fix, P1 —
-    MEASURED): firing on any numeral `a` does not carry read a RESTATEMENT PLUS A COUNT as a
-    competing answer. *"Support is unchanged at 24 hours in 48 markets."* states the pair's
-    own 24 hours and an unrelated market count; with the looser test the refusal was released,
-    the rung was asked, and a `contradiction`-answering decider put a pair against its own
-    restatement on the NAND path — strictly worse than the false supersession the refusal
-    exists to prevent. A SUBSTITUTION REPLACES the value: it states one `a` does not, and
-    none that it does.
-
-    ⛔ AND THAT IS STILL NOT ENOUGH ON ITS OWN (second review of this fix, P1 — MEASURED, and
-    the shape was one clause-shortening away from the one above): *"Support is unchanged in 48
-    markets."* repeats NO numeral, so "novel numeral and no repeat" fires — but `b` restates
-    the pair's own answer and adds a COUNT OF SOMETHING ELSE, and the released pair reaches a
-    `contradiction`-answering rung and the NAND path over its own restatement. The novel
-    numeral must therefore MEASURE THE EARLIER ATTRIBUTE: at least one of its NEIGHBOURS in
-    the clause is a token the earlier statement carries (`48 hours` with `hours` in `a`;
-    `60 days` with `days` in `a`). Adjacency, not vocabulary membership, because the clause
-    has already been scoped to the pair by :func:`_clause_carries` — what is in question here
-    is which VALUE it states, and a value is spelled numeral-plus-unit.
-    ⚠️ Stated cost, all in the refusal direction this read is allowed to lose: *"unchanged at
-    $48"* with no unit token keeps the refusal, and *"24 hours at $10"* / *"unchanged at 24
-    hours at $12"* keeps it too, because the clause repeats `24`.
-
-    ⚠️ AND ``earlier`` IS STATEMENT-WIDE, so a competing value that ALSO appears elsewhere in
-    `a` keeps the refusal: *"Support is 24 hours, priced at 48 EUR."* / *"Support is unchanged
-    at 48 hours."* is still refused with the 24-vs-48-hours conflict recorded as agreement
-    (`origin/main` behaves identically, so this is a residual of the fix rather than a
-    regression). Closing it needs an attribute alignment the matcher does not have.
-
-    ⛔ AND IT ONLY *RELEASES* THE DECISIVE ARMS, IT DOES NOT ASSERT A CONTRADICTION. A pair
-    the refusal no longer covers is neither refused nor superseded — it falls through to the
-    band and then to the rung, which is where it was decided before #15630; with nothing
-    armed it is still ``held``.
+    ⛔ SO THE REFUSAL STAYS DECISIVE — it is the fail-closed side of an asymmetric pair: a
+    refusal costs a missed conflict (recall, in the direction this module says it may lose),
+    while a release can fabricate a constraint between two claims that agree. What the fix
+    delivers instead is that the RECORD tells the truth: the evidence names the numeral, so a
+    NAND-audit reader is not told the pair agreed. Reconciling the two values needs a
+    VALUE comparison this module does not have (word numerals, digit grouping, attribute
+    alignment); it is filed as its own issue rather than approximated here.
     """
     clauses = _clauses(text)
-    numerals: set[str] = set()
-    measures_the_earlier_attribute = False
-    for index in claims:
-        clause = clauses[index]
-        for position, token in enumerate(clause):
-            if not _states_a_value(token):
-                continue
-            numerals.add(token)
-            neighbours = clause[max(position - 1, 0):position] + clause[position + 1:position + 2]
-            if any(neighbour in earlier for neighbour in neighbours):
-                measures_the_earlier_attribute = True
-    return (measures_the_earlier_attribute
-            and bool(numerals - earlier)
-            and not (numerals & earlier))
+    return {token
+            for index in claims
+            for token in clauses[index]
+            if _states_a_value(token) and token not in earlier}
 
 
 def _subject_elided(clause: Sequence[str], *, ignore: Iterable[str] = ()) -> bool:
@@ -3095,37 +3067,34 @@ def _triage_one(
     # fabrication, because `b` never denied anything. `denial` stays PAIR-wide for `state_leg`,
     # where it belongs: a supersession is a claim about both statements.
     denial_in_b = cue_b & _unclaimed_denials(b.get("content"), claims=b_claims)
-    # ⛔ A CONTINUITY CLAUSE THAT REPLACES THE EARLIER VALUE IS NOT EVIDENCE OF NO CHANGE
-    # (review of 57565a6d1f, P2 — measured; see :func:`_cue_clause_states_another_value`).
-    # The refusal's claim is "`b` says nothing changed about this pair"; when the clause the
-    # cue matched in states a numeral `a` does not AND repeats none that it does, `b` is
-    # substituting a competing answer and the refusal would record a conflict as agreement.
-    # Read only when a cue matched (~13 of 108 eval statements carry one), so the extra clause
-    # read rides on the rare path.
-    another_value_in_b = bool(continuity) and _cue_clause_states_another_value(
+    # ⛔ THE NUMERALS A CONTINUITY CLAUSE STATES THAT THE EARLIER CLAIM DOES NOT — recorded in
+    # the refusal's evidence, NOT used to decide (review of 57565a6d1f, P2; see
+    # :func:`_cue_clause_states_another_value` for why releasing the refusal was measured and
+    # withdrawn). Read only when a cue matched (~13 of 108 eval statements carry one), so the
+    # extra clause read rides on the rare path.
+    another_value_in_b = (_cue_clause_states_another_value(
         b.get("content"), claims=continuity_claims, earlier=a_tokens)
+        if continuity else frozenset())
     same_source = (bool(change_marker) or bool(continuity)) and _same_source(a, b, scope)
-    # ⛔ AND THAT PAIR IS NEITHER REFUSED NOR SUPERSEDED — IT GOES TO THE RUNG (measured: the
-    # release alone let `"The policy is 30 days."` / `"…has not changed from 60 days."`
-    # SUPERSEDE, because `changed` is itself a declared change marker and the cue had claimed
-    # its `not`, so `state_leg` fired on the continuity statement's own spelling — a false
-    # replacement, worse than the refusal it replaced). Both decisive arms stand aside: what
-    # the pair states is a COMPETING VALUE, and which label it earns is the closed-choice
-    # question the pre-#15630 base answered there — `held` when nothing is armed.
-    state_leg = (bool(change_marker) and not denial and same_source
-                 and not another_value_in_b)
+    state_leg = bool(change_marker) and not denial and same_source
     # ⛔ A CONTINUITY ASSERTION NEEDS NO CHANGE MARKER TO REFUSE (#15645 class (v)): *"the
     # support target is 24 hours with no change"* carries no marker at all, and under the
     # old gate it fell through to the model rung and came back `contradiction`. Continuity
     # is direct evidence that nothing was replaced, so it is decisive on its own — and the
     # `not denial_in_b` term keeps the guard narrow: the REPLACING statement that ALSO denies
     # something (`still 4 hours, not 24`) is decided by the band or the rung, not refused here.
-    # ⛔ AND THE REFUSAL IS GATED ON THE CUE'S CLAUSE AGREEING WITH THE EARLIER VALUE
-    # (`not another_value_in_b`): a continuity cue whose own clause states a value the
-    # earlier claim does not is a COMPETING answer, not a restatement, so it must reach the
-    # band and the rung rather than be decided here (review of 57565a6d1f, P2).
-    continuity_is_evidence = (bool(continuity) and not denial_in_b and same_source
-                              and not another_value_in_b)
+    # ⛔ AND THE REFUSAL IS NOT RELEASED BY A COMPETING VALUE — DELIBERATELY, ON MEASUREMENT
+    # (review of 57565a6d1f, P2, and three review cycles of the fix). Releasing it when the
+    # cue's clause states another value was implemented and WITHDRAWN: every spelling-level
+    # test of "another value" also released a RESTATEMENT, and a released continuity pair
+    # reaches a `contradiction`-answering rung and the NAND path — measured, `dispatch_
+    # connections` WRITES a NAND where `origin/main` refuses and writes nothing, including
+    # over two statements that AGREE ("twenty-four hours" / "unchanged at 24 hours"). The
+    # helper docstring lists every shape that broke it. A refusal costs a missed conflict; a
+    # release fabricates one, and this module's own record calls the fabricated one strictly
+    # worse. What the fix does instead is make the RECORD name the competing value — see the
+    # `another_value_in_b` sentence in the evidence below.
+    continuity_is_evidence = bool(continuity) and not denial_in_b and same_source
     same_answer = answer_a == answer_b
     if same_answer:
         # A RESTATEMENT with high lexical overlap: the pair a similarity
@@ -3252,14 +3221,23 @@ def _triage_one(
             # trust the sentence. (Gating the REFUSAL on a non-empty anchor instead was
             # measured and rejected: it lets the empty-anchor marker read through and the
             # cross-subject pair SUPERSEDES, which is worse than an unscoped reason.)
+            # ⛔ THE SENTENCE IS CHOSEN BY WHAT THE CUE'S CLAUSE ESTABLISHED, in this order:
+            # a stated value the earlier claim does not carry (the record must not imply the
+            # pair agreed), then a pair-scoped refusal, then the unscoped arm below.
             "evidence": ("the replacing statement carries a CONTINUITY cue "
-                         f"({sorted(continuity)}) "
-                         + ("about this pair, so nothing was replaced "
-                            "— held, and nothing is written"
-                            if shared_answer_vocab else
-                            "and the pair shares no answer vocabulary to scope it to, "
-                            "so the refusal is recorded as unscoped — held, and "
-                            "nothing is written")),
+                         f"({sorted(continuity)}) " + (
+                             "about this pair AND STATES A NUMERAL THE EARLIER CLAIM DOES "
+                             f"NOT ({sorted(another_value_in_b)}): held, nothing is written, "
+                             "and whether the two CONFLICT is not decided here — the cue is "
+                             "decisive, and reconciling values needs a comparison this read "
+                             "does not have"
+                             if another_value_in_b else
+                             "about this pair, so nothing was replaced — held, and nothing "
+                             "is written"
+                             if shared_answer_vocab else
+                             "and the pair shares no answer vocabulary to scope it to, so "
+                             "the refusal is recorded as unscoped — held, and nothing is "
+                             "written")),
         }
         stats["held"] += 1
     elif state_leg:

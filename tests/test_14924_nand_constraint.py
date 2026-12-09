@@ -8281,26 +8281,38 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
         assert "not changed" in (only_a_denies.get("continuity_refused") or ()), \
             only_a_denies
 
-    def test_a_continuity_clause_that_STATES_ANOTHER_VALUE_is_not_evidence(self) -> None:
+    def test_the_refusal_NAMES_a_competing_value_and_still_writes_nothing(self) -> None:
         """⛔ Review of 57565a6d1f, P2 (MEASURED): the decisive continuity refusal fired on a
-        cue whose OWN CLAUSE states a value the earlier claim does not, so a real conflict
-        was recorded nowhere and the record's reason was false.
+        cue whose OWN CLAUSE states a value the earlier claim does not, and recorded *"about
+        this pair, so nothing was replaced"* — a reason that reads as AGREEMENT over two
+        statements that DISAGREE:
 
-        *"Support is 24 hours for all tiers."* / *"Support is unchanged at 48 hours."* is
-        ``held`` with ``continuity_refused=['unchanged']`` — *"about this pair, so nothing
-        was replaced"* — while the two statements state DIFFERENT durations for one
-        attribute, and the rung is never asked. ⛔ `origin/main` REFUSES THIS PAIR TOO: the
-        refusal is #15630's and it is the bug, not a difference from it. Only the PRE-#15630
-        base reached the rung, which is where the release sends the pair back to.
+            "Support is 24 hours for all tiers." / "Support is unchanged at 48 hours."
+            "The policy is 30 days."            / "The policy has not changed from 60 days."
 
-        ⛔ ASSERTED ON WHICH ARM DECIDED, not only on the verdict: this pair is ``held`` on
-        BOTH sides of the fix when nothing arms a decider (the rung returns no label), so a
-        verdict-only row would pass straight over the defect. Armed with a decider the rung
-        must be ASKED and its answer must stand.
+        ⛔ `origin/main` REFUSES THOSE PAIRS TOO — the refusal is #15630's and it is the
+        defect's home, not a difference from it. What was WRONG was the RECORD, not the
+        decision.
 
-        ⛔ DISCRIMINATING TWIN: the SAME cue where the value `b` states is the one `a`
-        already states still refuses, rung never asked — so this row is not passing because
-        the continuity read stopped firing.
+        ⛔ AND THE DECISION STAYS (this is the part the fix's own review changed course on).
+        Releasing the refusal when the clause states another value was implemented and
+        MEASURED, and every spelling-level test of "another value" also released a
+        RESTATEMENT — *"…unchanged at 24 hours in 48 markets."*, *"…unchanged in 48
+        markets."*, *"…unchanged for all 48 tiers."*, and even two statements that AGREE
+        (*"Support is twenty-four hours."* / *"…unchanged at 24 hours."*). A released pair
+        reaches a `contradiction`-answering rung and `dispatch_connections` WRITES A NAND
+        where `origin/main` refuses and writes nothing. A refusal costs a missed conflict; a
+        release fabricates one. So the refusal is decisive, the rung is never asked, **no NAND
+        is written**, and the record now NAMES the competing value instead of implying
+        agreement.
+
+        ⛔ ASSERTED ON THE RECORD, not on the verdict: this pair is ``held`` on BOTH sides of
+        the fix, so a verdict-only row passes straight over the defect. The sentence must name
+        the value (`48` / `60`) and must say the values are NOT reconciled.
+
+        ⛔ DISCRIMINATING TWINS: the same cue where `b` states the value `a` states, and where
+        the clause adds an unrelated count, must NOT carry the competing-value sentence — so a
+        predicate that fires on every numeral reds here.
         """
         from tortoise.connection_dispatch import NLI_CONTRADICTION
 
@@ -8314,9 +8326,11 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
             "Support is 24 hours for all tiers.",
             "Support is unchanged at 48 hours.",
             decider=decider)
-        assert asked != [], disagreed
-        assert not (disagreed.get("continuity_refused") or ()), disagreed
-        assert disagreed["verdict"] == NLI_CONTRADICTION, disagreed
+        assert asked == [], disagreed
+        assert "unchanged" in (disagreed.get("continuity_refused") or ()), disagreed
+        assert disagreed["verdict"] != NLI_CONTRADICTION, disagreed
+        evidence = str(disagreed.get("evidence") or "")
+        assert "48" in evidence and "NUMERAL THE EARLIER CLAIM DOES NOT" in evidence, disagreed
 
         # ⛔ THE OTHER SHAPE FROM THE FINDING: `b`'s continuity is relative to a value `a`
         # never stated (*"not changed from 60 days"* against an earlier *30 days*).
@@ -8330,64 +8344,42 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
             "The policy is 30 days.",
             "The policy has not changed from 60 days.",
             decider=from_decider)
-        assert from_asked != [], from_sixty
-        assert not (from_sixty.get("continuity_refused") or ()), from_sixty
+        assert from_asked == [], from_sixty
+        assert "not changed" in (from_sixty.get("continuity_refused") or ()), from_sixty
+        assert "60" in str(from_sixty.get("evidence") or ""), from_sixty
 
-        # ⛔ THE TWIN: `b` states the value `a` states, so "unchanged" IS a restatement
-        # about this pair — refused, and the rung is not consulted.
-        same_asked: list = []
-
-        def same_decider(items, _asked=same_asked):
-            _asked.append(items)
-            return {items[0][0]: NLI_CONTRADICTION}, {}
-
+        # ⛔ TWIN 1 — `b` states the value `a` states, so "unchanged" IS a restatement about
+        # this pair: refused, and the record must NOT claim a competing value.
         restated = self._verdict(
             "Support is 24 hours for all tiers.",
             "Support is unchanged at 24 hours.",
-            decider=same_decider)
-        assert same_asked == [], restated
+            decider=decider)
+        assert asked == [], restated
         assert "unchanged" in (restated.get("continuity_refused") or ()), restated
-        assert restated["verdict"] != NLI_CONTRADICTION, restated
+        # no novel numeral in `b`, so the plain pair-scoped sentence is chosen
+        assert "NUMERAL THE EARLIER CLAIM DOES NOT" not in str(restated.get("evidence") or ""), \
+            restated
 
-        # ⛔ AND A RESTATEMENT THAT ADDS A COUNT IS NOT A SUBSTITUTION (review of this fix,
-        # P1 — MEASURED). The clause states the pair's own `24 hours` AND an unrelated `48
-        # markets`; firing on any novel numeral read that as a competing answer and put a
-        # SIGNAL against its own restatement on the NAND path — `contradiction` from a
-        # decider, where `origin/main` refuses and can write nothing at all. A substitution
-        # REPLACES the value: one `a` does not state, and none that it does.
-        count_asked: list = []
-
-        def count_decider(items, _asked=count_asked):
-            _asked.append(items)
-            return {items[0][0]: NLI_CONTRADICTION}, {}
-
+        # ⛔ TWIN 2 — a restatement that adds an UNRELATED COUNT. The `48` is a market count,
+        # not a duration: the sentence may name no competing value, or naming one must not
+        # change the decision (the rung is still never asked, and nothing is written).
         with_count = self._verdict(
             "Support is 24 hours for all tiers.",
             "Support is unchanged at 24 hours in 48 markets.",
-            decider=count_decider)
-        assert count_asked == [], with_count
+            decider=decider)
+        assert asked == [], with_count
         assert "unchanged" in (with_count.get("continuity_refused") or ()), with_count
         assert with_count["verdict"] != NLI_CONTRADICTION, with_count
+        # the sentence NAMES the count it cannot judge (`48`) and does not call it a value
+        assert "48" in str(with_count.get("evidence") or ""), with_count
 
-        # ⛔ AND NEITHER IS A RESTATEMENT WHOSE VALUE IS ELIDED (second review of this fix,
-        # P1 — MEASURED, and it was one clause-shortening from the count twin above). *"…is
-        # unchanged in 48 markets."* repeats NO numeral, so "novel numeral and no repeat"
-        # fires — but `b` restates the pair's own answer and adds a count of something else,
-        # and the released pair reached a `contradiction`-answering rung over its own
-        # restatement. The novel numeral must MEASURE the earlier attribute: a neighbour of it
-        # must be a token the earlier statement carries (`48 hours`), not just any novel
-        # number in a pair-scoped clause.
-        markets_asked: list = []
-
-        def markets_decider(items, _asked=markets_asked):
-            _asked.append(items)
-            return {items[0][0]: NLI_CONTRADICTION}, {}
-
+        # ⛔ TWIN 3 — the value ELIDED, count only. Same requirement, and this is the shape
+        # that broke the first two cuts of the release.
         elided_value = self._verdict(
             "Support is 24 hours for all tiers.",
             "Support is unchanged in 48 markets.",
-            decider=markets_decider)
-        assert markets_asked == [], elided_value
+            decider=decider)
+        assert asked == [], elided_value
         assert "unchanged" in (elided_value.get("continuity_refused") or ()), elided_value
         assert elided_value["verdict"] != NLI_CONTRADICTION, elided_value
 
