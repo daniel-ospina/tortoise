@@ -295,9 +295,10 @@ no invoice. Those all still hold.
 `#4051` §1b recorded that this reader was MEASUREMENT ONLY, with zero call sites, and
 `tests/test_metering_capture_usage_reader.py` pinned that by scanning every module under `tortoise/`. The
 `#9567` change arms the `capture_extraction` dimension the owner ruled (2026-09-26: extraction bills in tokens),
-and an allowance cannot be enforced against a reader nothing is allowed to call — so `allowance_gate.py` and
-`hosted_api.py` (the `#14219` batch estimate) are its consumers, reached from `quota.enforce_org_limit` on both the
-REST and MCP capture doors, and the pin names them EXACTLY — `set(offenders) == _ENFORCEMENT_CONSUMERS`, per call
+and an allowance cannot be enforced against a reader nothing is allowed to call — so it has two consumers, and
+the pin names them EXACTLY: `allowance_gate.py`, reached from `quota.enforce_org_limit` on both the REST and MCP
+capture doors, and `hosted_api.py`'s `create_batch`, which reads the same meter directly on the batch route for
+the acceptance estimate only and **never enforces** it — `set(offenders) == _ENFORCEMENT_CONSUMERS`, per call
 site as `_ENFORCEMENT_CALL_SITES` (`#14415`) — rather than relaxing to a blanket exemption.
 
 Why the reader had to grow a presence fact at the same time: the "zero is a measurement" rule applies here — a

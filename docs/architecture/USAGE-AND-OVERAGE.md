@@ -326,16 +326,19 @@ the next cycle" over a storage or graph cap is wrong.
 |---|---|---|
 | **RAM** | 80 % / 100 % of the fast-search capacity (**tier + cap**) | **no** — the excess serves from the record; reads never fail, they stop being resident |
 | **Storage** | 80 % / 100 % of the storage capacity (**tier + cap**) | **only at a cap they set** — on an account with no way to bill it, at the allowance; or when the balance and its credit line are both spent (§5.2 E); otherwise the overage rate applies and writes continue (§1) |
-| **Extraction** | 80 % / 100 % of **contracted capacity** — which for extraction only exists once a cap does, so it is never the tier alone (§5.3 rules 1–2) | **no, but work is deferred** — data is still stored and processed later |
+| **Extraction** | 80 % / 100 % of **the cap the customer set** — never of a tier allowance (`#14245`, 2026-12-02 §6), so it does not exist on an account with no cap | **no, but work is deferred** — data is still stored and processed later |
 
 Three rules that keep this coherent with everything else in this document:
 
-1. **The denominator is `tier + cap`, never the tier alone.** The two shipped capacity notices read the tier number
-   and say *"included in your plan"*; both change, because part of the allowance is bought.
-2. **All three fire on the *contracted capacity* — the allowance plus any cap — because that is the customer's own
-   number.** What differs is the denominator's *meaning*: for RAM and storage it is a quantity held, so the percentage
-   is always meaningful; for extraction it is a flow, so the percentage only says something once a cap exists. A bare
-   tier allowance is never the denominator on its own **for extraction** (§6.7).
+1. **The denominator is `tier + cap` for RAM and storage, and the cap alone for extraction — never the tier alone.**
+   The two shipped capacity notices read the tier number and say *"included in your plan"*; both change, because
+   part of the allowance is bought.
+2. **RAM and storage fire on the *contracted capacity* — the allowance plus any cap — because that is the customer's
+   own number; extraction fires on the cap the customer set and never on a tier allowance** (`#14245`, 2026-12-02
+   §6: *"80 % / 100 % of a cap the customer set — never of a tier allowance"*, and rule 1 there: *"it must never be
+   measured against a tier allowance"*). What differs is the denominator's *meaning*: for RAM and storage it is a
+   quantity held, so the percentage is always meaningful; for extraction it is a flow, and a percentage of a tier
+   allowance is meaningless because the allowance is not yet a number (§9 decision 1).
 3. **The RAM alert must never imply that anything stopped.** It is the only one of the three where maxing out is a
    speed event, not a work event.
 
@@ -655,7 +658,7 @@ These are the owner's. The design is complete without them; each is a number or 
 
 | # | decision | recommendation |
 |---|---|---|
-| 1 | **The extraction rate and the included extraction allowance** | the rate **this design carries is $1.50 per million extractor tokens** (§6.6; stated in `#14245`'s consolidated capacity spec, and still **awaiting the owner's word** on `#14275`); the *included allowance* per tier is undecided. ⛔ **Until both exist the extraction gauge ships READ-ONLY — consumption only, no cap slider and no dollar translation** (`#14275`, 2026-12-02 §5: *"the capacity panel ships with the extraction gauge showing consumption only … because the measurement exists but the two numbers do not"*). The rate-derived cap, the tokens-and-documents translation and the percentage of a tier allowance are the **target once decision 1 lands** — not the ship state, and not to be rendered meanwhile. The ingest alert's percentage is gated with it. **So is the credit line**, whose base is `0.20 × (tier allowance + cap)` (§5.1) — with the allowance undecided its value is unevaluable, so extraction's hard stop and states C/E ship gated too, or on a `0.20 × cap` fallback if the owner prefers that. Inventing a tier allowance would be the one number we would have to walk back |
+| 1 | **The extraction rate and the included extraction allowance** | the rate **this design carries is $1.50 per million extractor tokens** (§6.6; stated in `#14245`'s consolidated capacity spec, and still **awaiting the owner's word** on `#14275`); the *included allowance* per tier is undecided. ⛔ **Until both exist the extraction gauge ships READ-ONLY — consumption only, no cap slider and no dollar translation** (`#14275`, 2026-12-02 §5: *"the capacity panel ships with the extraction gauge showing consumption only … because the measurement exists but the two numbers do not"*). The rate-derived cap, the tokens-and-documents translation and the percentage of the **extraction cap** are the **target once decision 1 lands** — not the ship state, and not to be rendered meanwhile. The ingest alert's percentage is gated with it. **So is the credit line**, whose base is `0.20 × (tier allowance + cap)` (§5.1) — with the allowance undecided its value is unevaluable, so extraction's hard stop and states C/E ship gated too, or on a `0.20 × cap` fallback if the owner prefers that. Inventing a tier allowance would be the one number we would have to walk back |
 | 2 | **The per-tier included amounts — the storage allowance in money, and the resident graph size in MB** | the rates are decided; neither included amount is confirmed. `product/pricing.json` records both as `DERIVED, NOT OWNER-CONFIRMED`. The storage figure is needed because the credit line's base is `tier + cap` **in money**; the graph figure is the RAM notice's denominator (§5.3 rule 1) |
 | 3 | **Whether the free tier gets a one-off processing bundle** | yes, small and non-renewing — it is how a trial user finds out what the product does |
 | 4 | **Whose inbox the alerts reach** | the account owner; admin copied where an admin role exists (team). Solo and pro have no admin role, so the owner is the only recipient |

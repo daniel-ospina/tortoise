@@ -298,7 +298,7 @@ why `[44]`/`[45]` are written against `{cap}` and ship with the allowance (§9 o
 
 #### Ingest
 
-> **Subject:** `[44] Processing is at {n}% of your contracted capacity`
+> **Subject:** `[44] Processing is at {n}% of your {cap} processing capacity`
 > **Body:** `[45] You've used {spent} of your {cap} processing capacity this cycle — {n}%. At this rate you will
 > reach your ceiling around {date}. Your data is still saved, and it stops being processed once the cap is reached;
 > processing resumes at the start of the next billing cycle, on the {day} of the month. To keep processing now, add
