@@ -187,10 +187,13 @@ def test_the_per_leg_query_split_is_written_not_inferred():
 #  1. `classify_consolidation` scans the WHOLE prior set per candidate — there is
 #     no cap on `priors` (only the RENDER of the prompt is capped, and the
 #     classifier never reads the render). So "looked at 2 of 192" cannot be the
-#     prior set: it is the count of ADJUDICATED CANDIDATE-SURFACE rows
-#     (`candidates`, `#15428`) — one per candidate PER SURFACE, so on the point leg
-#     it is an UPPER BOUND on the statements the capture extracted, not their
-#     count (`operator_endpoint` rows are minted for endpoints too).
+#     prior set: it is a count of ROWS (`candidates`, `#15428`) — one per
+#     adjudicated candidate PER SURFACE (`point`, `operator_endpoint`) — and not a
+#     count of the statements the capture extracted. A candidate the point loop
+#     SKIPS mints no row at all (its drop doors `continue` before the row is
+#     appended, e.g. the intra-batch duplicate door), so the point rows are at
+#     most the extracted statements and the row total says nothing on its own
+#     about how many statements there were.
 #  2. On `ADD` the row's `overlap` is the RECORD DEFAULT (0.0), not a
 #     measurement — so "both scored as unrelated (zero overlap)" is what every
 #     ADD row says, including an ADD whose closest prior overlapped 0.86.
@@ -263,9 +266,9 @@ def test_the_pair_shapes_decide_and_record_why():
     # pair that shares nothing with its prior is refused at ZERO overlap. Before
     # #15628 all four printed `overlap=0.0`. ⚠️ `far` is a REFUSAL at 0.0, not an
     # absence — and NOT an entity-gate one: `_entity_gate` returns True for this
-    # pair, and the code it carries is `identity`, minted by `_boundary` (the
-    # #5080 substituted-value boundary). The absence shape (`near_miss is None`)
-    # is a different test.
+    # pair, and the code it carries is `identity`, minted by `_boundary`'s
+    # substitution dimension (`substituted_content`; see `_identity_differences`).
+    # The absence shape (`near_miss is None`) is a different test.
     assert negation.near_miss["overlap"] >= 0.6, negation.near_miss
     assert substitution.near_miss["overlap"] >= 0.6, substitution.near_miss
     assert far.near_miss["overlap"] == 0.0, far.near_miss
