@@ -25,6 +25,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -50,21 +51,98 @@ def live_descriptions() -> dict[str, str]:
 
 # --- the SHORT variant ---------------------------------------------------------
 # Text earns context if omitting it would cause a WRONG TOOL CHOICE or a REFUSED
-# CALL. Keep the lead paragraph (what the tool is, its dispatch values, its sibling
-# pointer); drop the `⛔` how-to block (routing tables, worked examples, refused knobs)
-# and the declared response shape. Deliberately blunt: a door carrying no manual is
-# unchanged, so the variant moves only where a manual exists — the honest shape of
+# CALL. Keep the identity sentence (what the tool IS) plus any sentence that carries
+# a dispatch value; drop the rest, the `⛔` how-to block and the declared response
+# shape. Deliberately blunt: a door already reduced to one such sentence is
+# unchanged, so the variant moves only where prose exists — the honest shape of
 # "are the how-to tokens load-bearing for SELECTION".
+#
+# ⛔ THE PROJECTION MOVED WITH THE PRODUCT (#15563). It used to be "keep the lead
+# paragraph, drop the `⛔` block", which worked only while the shipped surface
+# CARRIED manuals: after the trim, 26 of 28 doors have none, so the split removed
+# 4.7% of the corpus and the self-check below correctly refused the table as
+# `long` measured against itself. The contrast is now the one the trimmed surface
+# still supports — everything after the identity sentence — and the guard is NOT
+# unchanged: #15595 (`9060ebe661`) replaced the whole-corpus ratio with non-vacuity
+# anchored on the doors the variant TREATS, which still refuses to measure a
+# projection that stops shrinking. Naming the replacement rather than calling the
+# guard unchanged is the #15583 review's P2: the two claims below CANNOT both be
+# true, and a comment that says the guard never moved sends the next reader looking
+# for the corpus ratio that is no longer there.
+#
 # ⛔ NOT the final wording: lane E1 owns the authored short descriptions, and
 # `--short-file` takes its `{tool: description}` output in place of this projection.
 _MANUAL = re.compile(r"\n?\s*⛔")
 _RETURN_SHAPE = re.compile(r"\s*Returns \{[^}]*\}")
+#: A sentence boundary, minus the abbreviations this prose actually uses — a split
+#: after `e.g.` would leave a variant reading `… (e.g.` , which is a ruin.
+#:
+#: ⛔ THE LOOKBEHIND MUST INCLUDE THE ABBREVIATION'S FINAL DOT (#15563 review, P2 —
+#: measured). At a split point the text before the space ends `e.g.`, so `(?<!e\.g)` —
+#: satisfied by that trailing `g.` — could NEVER fire: all three guards were dead code,
+#: and the shipped corpus really did serve `… runs the other way, i.e. Both are returned
+#: …` — the clause behind the abbreviation cut. The probes in `check()` now redden on a
+#: regex without the dots, which is the only way a lookbehind can be shown to work.
+_SENTENCE = re.compile(r"(?<!e\.g\.)(?<!i\.e\.)(?<!etc\.)(?<=[.!?])\s+")
+#: What must SURVIVE a projection: a named argument/value pair (`operation=a|b`,
+#: `kind=`, `mode=`, a property filter). A variant that cuts one is a ruin, not a
+#: short description — the self-check's probe pins exactly this.
+#:
+#: ⛔ `name=value` IS ONLY ONE OF THE THREE SPELLINGS THE SHIPPED SURFACE USES (#15563
+#: review, P2 — measured). Requiring it dropped `tortoise_search_knowledge` to its
+#: identity sentence, losing the whole `mode` enumeration — the one dispatch axis that
+#: decides whether to call that door at all — and cost `tortoise_list_knowledge` its
+#: `kind` arms and `tortoise_graph_overview` its 15 `section` values. The other two
+#: spellings are pinned below.
+_DISPATCH_VALUE = re.compile(r"\b[a-z_]+=[^\s,.;)]+")
+#: Spelling 2 — an ALTERNATIVE LIST: two or more `|`-separated names, e.g.
+#: `section: taxonomy|structure|…`, `type` `(point | entity | operator)`,
+#: `file_type`: `auto | agent_session | meeting | doc`.
+#:
+#: ⛔ NO `.` IN THE NAME CLASSES (#15583 review, P2 — measured): `.` is in the SENTENCE
+#: terminator set, so allowing it inside a name made the match swallow the sentence's
+#: own final period (`['add | retire | merge.']`), and it made the pattern quadratic on
+#: a text with no pipe at all (`'a.'*50_000` took 204 s, because every name start became
+#: a valid `\b` that backtracked the whole run). 7 ms on the longest shipped sentence,
+#: so it was a shape to fix rather than a live break — but a projection that runs on
+#: every door in the corpus must not degrade like that on one description edit. No live
+#: value set uses a dotted name, so nothing is lost.
+_ALTERNATIVES = re.compile(r"\b[\w`][\w`-]*(?:\s*\|\s*[\w`][\w`-]*)+")
+#: Spelling 3 — an ENUMERATION, `name [= (default)] = what it does` repeated per value:
+#: `hybrid (default) = meaning-ranked …; full_text = exact …`. TWO OR MORE such pairs in
+#: one sentence is an enumeration; a SINGLE pair is prose in this corpus — the one shipped
+#: instance is `… unique corpus_name (default = directory basename) …` in
+#: `tortoise_index_sources_from_directory`, which is a parenthetical, not a value set.
+#:
+#: ⛔ `.` IS NOT A NAME CHARACTER HERE EITHER (#15583 review, P2 — measured). The same
+#: class that made `_ALTERNATIVES` quadratic lives in this pattern: on `'a.'*20_000` it
+#: took 19.6 s, because every `.` re-opens a name start that then has to backtrack to
+#: fail on `=`. No shipped enumeration name contains a dot (checked against the whole
+#: corpus), so dropping it costs nothing.
+_ENUMERATION = re.compile(r"\b[\w`][\w`-]*(?:\s+\([^)]*\))?\s*=\s")
+
+
+def _carries_a_dispatch_value(sentence: str) -> bool:
+    """Does this sentence name a dispatch AXIS — an argument, or its value set?
+
+    ONE predicate for the three spellings above, so `shorten()` and its probes cannot
+    disagree about what "carries a dispatch value" means. A sentence that names an
+    argument's alternatives is selection material: cutting it removes the reason to
+    choose this door over its neighbour, which is the opposite of a short description.
+    """
+    return bool(_DISPATCH_VALUE.search(sentence)
+                or _ALTERNATIVES.search(sentence)
+                or len(_ENUMERATION.findall(sentence)) >= 2)
 
 
 def shorten(desc: str) -> str:
     head = _MANUAL.split(desc.strip(), maxsplit=1)[0]
-    head = _RETURN_SHAPE.sub("", head).replace(". — ", ". ").replace("..", ".")
-    return head.strip()
+    head = _RETURN_SHAPE.sub("", head).replace(". — ", ". ").replace("..", ".").strip()
+    parts = [p for p in _SENTENCE.split(head) if p.strip()]
+    if len(parts) < 2:
+        return head
+    kept = [parts[0]] + [p for p in parts[1:] if _carries_a_dispatch_value(p)]
+    return " ".join(k.strip() for k in kept)
 
 
 def build_catalogue(variant: str, with_distractors: bool, short: dict[str, str]) -> list[tuple[str, str]]:
@@ -300,6 +378,43 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> li
         bad.append("shorten() kept the declared response shape — the variant measures nothing")
     if "operation=a|b" not in shorten('Lead. operation=a|b. Returns {"ok": 1}'):
         bad.append("shorten() cut a dispatch value (operation=a|b) — the variant is a ruin")
+    # ⛔ THE OTHER TWO SPELLINGS, EACH ITS OWN PROBE (#15563 review, P2 — measured on the
+    # shipped corpus). A rule that claims to keep "a sentence that carries a dispatch value"
+    # while only recognising `name=value` silently cut `mode selects: hybrid = …; full_text
+    # = …` and `section: taxonomy|structure|…` from the very doors the projection exists to
+    # compare. Each spelling gets a probe that FAILS when its branch is removed.
+    if "a | b | c" not in shorten("Lead. mode selects: a | b | c. Trailing prose with nothing to dispatch."):
+        bad.append("shorten() cut a `|` alternative list — the variant is a ruin")
+    # ⛔ THE ALTERNATIVE-LIST MATCH MUST STOP AT THE SENTENCE'S OWN PERIOD (#15583 review,
+    # P2 — measured). `.` is a SENTENCE terminator, and allowing it inside a name made the
+    # match swallow the full stop (`['add | retire | merge.']`) — and made the pattern
+    # quadratic on a text with no pipe at all (`'a.'*50_000` took 204 s). This probe
+    # reddens if `.` returns to either name class.
+    _alt = _ALTERNATIVES.search("Lead. kind: add | retire | merge. Trailing prose.")
+    if _alt is None or _alt.group(0).endswith("."):
+        bad.append(f"the alternative-list match swallowed the sentence's final period: "
+                   f"{None if _alt is None else _alt.group(0)!r} — `.` must not be a "
+                   f"name character")
+    # ⛔ AND THE ENUMERATION PATTERN IS BOUNDED TOO (#15583 review, P2 — measured): the
+    # same `.`-in-a-name-class shape made it quadratic (19.6 s on `'a.'*20_000`). A
+    # dotted run is the pathological input; it must complete in milliseconds.
+    _t0 = time.monotonic()
+    _ENUMERATION.search("a." * 20_000)
+    if time.monotonic() - _t0 > 0.5:
+        bad.append(f"_ENUMERATION is quadratic on a dotted run "
+                   f"({time.monotonic() - _t0:.1f} s) — `.` must not be a name character")
+    if "full_text = exact" not in shorten("Lead. mode: hybrid = ranked; full_text = exact. Trailing prose."):
+        bad.append("shorten() cut a `name = what it does` enumeration — the variant is a ruin")
+    # ⛔ THE ABBREVIATION GUARD IS A LOOKBEHIND ON THE FINAL DOT (#15563 review, P2 —
+    # measured). At a split point the text before the space ends `e.g.`, so `(?<!e\.g)` was
+    # satisfied by that trailing `g.` and could never fire — the shipped corpus served
+    # `… runs the other way, i.e. Both are returned …`, the clause behind the abbreviation
+    # cut. The clause here carries no dispatch value, so ONLY the lookbehind can save it.
+    for _abbrev in ("e.g.", "i.e.", "etc."):
+        _cut = shorten(f"Lead. Pass operation=x, {_abbrev} a clause that must survive.")
+        if "must survive" not in _cut:
+            bad.append(f"shorten() split after {_abbrev!r} — the clause behind the "
+                       f"abbreviation was cut: {_cut!r}")
     # ⛔ NON-VACUITY IS MEASURED ON THE DOORS THE VARIANT TREATS, NOT ON THE WHOLE CORPUS
     # (#15595). `shorten()` is a PROVISIONAL projection — lane E1 owns the authored short
     # descriptions and `--short-file` supersedes it — so this guard is about the PLACEHOLDER
@@ -318,10 +433,20 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> li
     #     is empty by construction (that text has no `⛔` left) and the `uncut` arm dies silently;
     #   * every door carrying one IS moved, PER DOOR — the exact regression this projection
     #     exists to catch, and it hides behind any aggregate because the other doors carry it;
-    #   * the doors it moves are moved materially — the same 95% bound, but AGGREGATE:
-    #     `tortoise_create_entity` keeps 95.5% and passes only on the manual doors' weight
-    #     (2802/3636 = 77.1%). The corpus share is REPORTED, never gated: it falls as the surface
-    #     gets leaner, which is the direction the product chose.
+    #   * the doors it moves are moved materially — the SAME 95% bound, applied to the
+    #     AGGREGATE over every door the projection can cut (`moved_short < moved_long * 0.95`,
+    #     just below). ⛔ NO FIGURE IS GATED HERE — the only bound is that live arithmetic, and
+    #     the reach line PRINTS the live keep-ratios, so this bullet must not become a second
+    #     source for them: an earlier cut claimed 95.5% per door and 2802/3636 = 77.1% aggregate
+    #     while `--check` printed 53.1% on its own `self-checks OK — …` line, derived from the
+    #     SAME `_variant_reach` arithmetic described here (#15583 review, P2; an earlier cut of
+    #     this sentence cited a line DISTANCE between the two — ~285 when written, never the
+    #     "two dozen" it claimed — and a distance is exactly what its own edits move: cite the
+    #     site, never a distance). It carries ONE DATED RECORD, clearly labelled as such and
+    #     never as current output — measured at `e92080bda9` when this bullet was corrected:
+    #     9077/17108 = 53.1% aggregate, `tortoise_create_entity` 570/868 = 65.7% per door. The
+    #     corpus share is REPORTED, never gated: it falls as the surface gets leaner, which is
+    #     the direction the product chose.
     #
     # ⛔ The arms measure the projection UNSCOPED — every door `shorten()` can cut — and are
     # skipped only when it resolves NONE (an all-authored `--short-file`, where `build_catalogue`

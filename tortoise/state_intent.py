@@ -103,6 +103,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 # ── the populations a question may select ───────────────────────────────────
@@ -130,19 +131,31 @@ POPULATIONS: dict[str, str] = {
 #: still reaches the ended population), but the word is the CONTRACT — which is
 #: what lets the served description shed the worked phrasings (#15521).
 #:
-#: ``SCOPE_CURRENT`` is the default and is EXACTLY the read an existing caller
-#: gets: the live graph, and the state router still fires on a history-shaped
-#: question because that was the shipped behaviour of the default call
-#: (#13557/#13558). It is not a behaviour change; it is the same silence made
-#: sayable in one line (:data:`SCOPE_OMITTED_LINE`).
+#: ``SCOPE_CURRENT`` is what an OMITTED word means: EXACTLY the read an existing
+#: caller gets, in which the state router still fires on a history-shaped question
+#: because that was the shipped behaviour of the default call (#13557/#13558).
+#: It is not a behaviour change; it is the same silence made sayable in one line
+#: (:data:`SCOPE_OMITTED_LINE`). ⛔ Passed EXPLICITLY, ``current`` means what the
+#: served help advertises — the LIVE graph, no routing of the ENDED population — so a
+#: caller who names the word to force a live read gets one. That distinction is why the
+#: read path takes ``None`` for "not given" rather than defaulting the word in the
+#: signature. ⛔ IT IS THE **ENDED** ROUTE ONLY (#15583 review, P1 — measured): the
+#: router serves TWO populations and the COMMITMENTS one is LIVE, so a commitment
+#: question still routes under this word — the word names the LIVE graph, and that
+#: population IS live.
 SCOPE_CURRENT = "current"
 #: The ended population — every record the shared currency predicate treats as
-#: ended, with how each ended. The population :data:`ENDED` names.
+#: ended, with how each ended. The population :data:`ENDED` names. ⛔ It is an
+#: EVOLUTION/enumeration read, so it cannot carry a `query` — see
+#: :func:`history_with_query_refusal`.
 SCOPE_HISTORY = "history"
 #: Both, mixed: the live read widened to INCLUDE the ended rows. This is what
-#: the door's own ``include_retracted=True`` has always forwarded as.
+#: the door's own ``include_retracted=True`` has always forwarded as, and it is
+#: the value that answers a TEXT question across both populations.
 SCOPE_ALL = "all"
-#: The closed set, in the order a refusal names it.
+#: The closed set, in the order a refusal names it. ONE home: the served schema's
+#: `enum` is read from here, so the advertised set and the accepted set cannot
+#: drift apart.
 SCOPES: tuple[str, ...] = (SCOPE_CURRENT, SCOPE_HISTORY, SCOPE_ALL)
 
 #: The one line a reply carries when a history-shaped question was answered and
@@ -154,19 +167,203 @@ SCOPES: tuple[str, ...] = (SCOPE_CURRENT, SCOPE_HISTORY, SCOPE_ALL)
 #: is the only place they are certain to read. ONE line, not a paragraph — the
 #: router's eight-hundred-token how-to is what #15521 removed from the surface,
 #: and re-introducing it here would hand it straight back.
+#:
+#: ⛔ AND IT OFFERS ONLY WHAT WILL WORK (#15563 review, P1). The note fires on a
+#: call that CARRIES a query, and `scope='history'` refuses a query (it is an
+#: enumeration) — so the first cut's remedy was a call the door then refused,
+#: which is worse than no note. `all` is the value that answers a text question
+#: across both populations, so that is what the note prescribes.
 SCOPE_OMITTED_LINE = (
     f"`scope` was not given and this looks like a history question: "
-    f"`scope='{SCOPE_HISTORY}'` answers from the ended population, "
-    f"`scope='{SCOPE_ALL}'` includes both.")
+    f"`scope='{SCOPE_ALL}'` searches both populations, and "
+    f"`scope='{SCOPE_HISTORY}'` ENUMERATES the ended records (omit `query` and any "
+    f"ranking knob for it).")
+
+#: The one line a reply carries when a history-shaped question was answered with an
+#: EXPLICIT ``scope='current'`` — the same silence, closed for the other spelling.
+#:
+#: ⛔ IT EXISTS BECAUSE THE SERVED SCHEMA ADVERTISES `current` AS THE `default`
+#: (#15563 review, P1 — measured). `current` is the schema's `default: "current"`, so a
+#: client that MATERIALISES the advertised default sends the EXPLICIT word — and an
+#: explicit ``current`` suppresses the ENDED route (#15583 review, P1: the LIVE
+#: commitments population still routes), while an omission keeps it. Two
+#: spellings of "the default" therefore get two different reads, and the first cut said
+#: nothing about the difference on the reply: measured through the live door,
+#: ``omitted -> scopeNote: "`scope` was not given …"`` against
+#: ``explicit current -> scopeNote: None``. That is condition 1's silence
+#: ("omitting it must never be wrong silently") reintroduced one spelling over.
+#:
+#: ⛔ NOT :data:`SCOPE_OMITTED_LINE`. That line BEGINS "`scope` was not given", which is
+#: FALSE for this caller — and a wrong cause is worse than no note, the same rule that
+#: keeps the notice from claiming the ended population was read. This line names the
+#: word the caller forced, so the reply says which read they are holding.
+SCOPE_CURRENT_LINE = (
+    # ⛔ IT DOES NOT SAY **WHY** (#15583 review, P2 — measured): the note also fires on a
+    # call carrying a ranking knob, and a knob keeps the read un-routed whatever the
+    # caller named — so "was not routed" as a CAUSE would be false there. What is
+    # certain is the read: naming this word means the ended records are not served.
+    f"`scope='{SCOPE_CURRENT}'` names the LIVE graph, so a history-shaped question "
+    f"is NOT served from the ended records: "
+    f"`scope='{SCOPE_ALL}'` searches both populations, and "
+    f"`scope='{SCOPE_HISTORY}'` ENUMERATES the ended records (omit `query` and any "
+    f"ranking knob for it).")
 
 #: `include_retracted` is this door's OLD spelling of ``scope='all'``. It stays
 #: served for a deprecation window so an existing call keeps its read, and the
 #: schema help says both things (that it works, and that it is the old spelling)
 #: — an unlabelled second spelling is the overlap that costs an agent accuracy
 #: (owner decision 2026-12-07, condition 2).
+#:
+#: ⛔ This constant IS the served label (`tool_registry` reads it) — one home, so
+#: the deprecation note and the value it names cannot drift.
+#:
+#: ⛔ IT IS SCOPED TO THE ARM WHERE THE REPLACEMENT EXISTS (#15583 review, P2 —
+#: measured). "prefer `scope=`" was FALSE on the two enumeration arms: `full_text` and
+#: `tag` APPLY `include_retracted` and REFUSE `scope=`, so the label sent a caller to a
+#: call the same tool rejects. A label has to say where the synonym is a synonym.
+#:
+#: ⛔ AND "REFUSE `scope=`" WAS ITSELF TOO BROAD (#15583 review round 3, P2 —
+#: measured). Those arms refuse `scope='all'` and `scope='history'`, but they SERVE
+#: `scope='current'` — the schema's advertised `default`, which an arm without
+#: `scope` already answers (see `search_knowledge`'s `_scope_as_guard`, which is
+#: cleared for exactly that word) and which `main` served. So the reason clause names
+#: the two values it actually refuses, because a caller who materialises the
+#: advertised default must not read this sentence as "my call will error".
 INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS = (
-    f"DEPRECATED spelling of `scope='{SCOPE_ALL}'` — same read, kept for a "
-    f"deprecation window; prefer `scope=`.")
+    f"DEPRECATED spelling of `scope='{SCOPE_ALL}'` in `mode='hybrid'` — same read "
+    f"there; on the enumeration arms (`full_text`/`tag`) it is the ONLY ended-rows "
+    f"switch, because those arms refuse `scope='{SCOPE_ALL}'` and "
+    f"`scope='{SCOPE_HISTORY}'` (the advertised default `scope='{SCOPE_CURRENT}'` is "
+    f"served there and reads the live graph). Kept for a deprecation window.")
+
+
+def history_with_query_refusal(include_retracted: bool = False) -> str:
+    """The three-part refusal for ``scope='history'`` carried with a `query`.
+
+    ⛔ THE REFUSAL IS THE HONEST ANSWER, not a defect (#15563 review, P1 measured
+    the alternative). `history` maps to the SDK's ``ended_scope``, which is a STATE
+    ENUMERATION: it answers "what ended, and how" from the records' own state, so
+    there is no text leg to rank a query with. Serving the query anyway would be
+    the #15429 accepted-and-dropped class — a plausible page for a question that
+    was never asked — and answering relevance-rows-with-ended-included instead
+    would silently answer a DIFFERENT question. So it refuses, and the third part
+    names the value that does what the caller wanted.
+
+    ⛔ ONE home, so the door and the SDK cannot word it differently. Without it the
+    caller met the SDK's internal `ended_scope` sentence, which names a parameter
+    this door does not expose and never mentions `scope`.
+
+    ⛔ AND THE ENUMERATION REMEDY NAMES A KNOB AND AN ALIAS THAT MAY BE IN THE WAY
+    (#15583 review, P2 — measured): "keep `scope='history'` and OMIT `query`" is
+    refused for a caller who ALSO carries a ranking knob, and for a caller who also
+    carried the deprecated `include_retracted=True` it lands in the conflict sentence
+    (that alias and a named `history` ask for two populations at once). Following a
+    remedy must not lead to another refusal THIS FAMILY CAN SEE: `offset` is outside it
+    (no `hybrid` read applies one) and is covered by the arm guard's own message, which
+    names where it IS applied.
+    """
+    # ⛔ NAMES WHAT ELSE IS IN THE WAY, not only `query` (#15583 review, P2 — measured):
+    # a caller who also carries the alias is sent to the conflict sentence by the
+    # "keep `history`" remedy, i.e. into a second refusal.
+    drop = ("OMIT `query`, any ranking knob and `include_retracted`"
+            if include_retracted else "OMIT `query` and any ranking knob")
+    return (
+        f"`scope='{SCOPE_HISTORY}'` was refused: it is an ENUMERATION of the "
+        f"ended records, so it cannot apply a text `query` — there is no "
+        f"relevance leg over that population. To search text across both "
+        f"populations pass `scope='{SCOPE_ALL}'`; to page the ended records "
+        f"themselves, keep `scope='{SCOPE_HISTORY}'` and {drop} (that read "
+        f"is not ranked; narrow with `entity_type=`/`kind=`, bound with `limit=`).")
+
+
+def history_with_family_refusal(entity_type: object,
+                                families: Iterable[str]) -> str:
+    """The three-part refusal for ``scope='history'`` on a family it does not serve.
+
+    ⛔ IT NAMES THE WORD THE CALLER PASSED (#15583 review, P2 — measured). The read's
+    own sentence begins "ended_scope answers for the knowledge kinds that have a
+    lifecycle …", and `scope='history'` puts that parameter on a surface that does not
+    expose it — the same defect the ranking-knob sentence was given for, left live on
+    the family axis.
+
+    ``families`` is an ARGUMENT rather than an import: this module is stdlib-only on
+    purpose (``tortoise.ended`` is the one home of that table, and importing it here
+    would put a read module on this module's import path for a sentence).
+    """
+    return (
+        f"`scope='{SCOPE_HISTORY}'` was refused: the ended population exists only for "
+        f"the knowledge kinds that have a lifecycle "
+        f"({', '.join(sorted(families))}) — not {entity_type!r}. An Event's ending is "
+        f"the DECISION lifecycle's (`endedAt`/`status`), and an Operator, a Source or a "
+        f"Document (which IS a Source) has no ending here at all. Pass one of those "
+        f"`entity_type=` values "
+        f"(with `query` and any ranking knob omitted — that population is "
+        f"enumerated, not searched), or ask a relevance question with "
+        f"`scope='{SCOPE_ALL}'`.")
+
+
+def history_with_knobs_refusal(applied: list[str]) -> str:
+    """The three-part refusal for ``scope='history'`` carried with a RANKING knob.
+
+    ⛔ IT NAMES THE WORD THE CALLER PASSED (#15583 review, P1 — measured). The SDK's
+    ``ended_scope`` sentence was the only one for this case, and `scope='history'` puts
+    that parameter on a surface that does not expose it: a caller who sent
+    ``scope='history'`` + ``min_confidence=0.5`` was told to "drop ended_scope", a word
+    they never used. The door carries no `scope`-level guard for these knobs on
+    purpose: the list of retrieval knobs has ONE home (the SDK's ``_retrieval_knobs``),
+    and a second list at the door is the #2901 defect this codebase refuses.
+
+    ⛔ SEPARATE FROM :func:`history_with_query_refusal`, because the remedy differs. A
+    `query` beside `history` has a text answer (`scope='all'` searches both); a ranking
+    knob has NO meaning over an enumeration — that population is not ranked — so the
+    only fixes are to drop the knob or ask a relevance question.
+
+    ONE home, so the SDK — the only site that can see the knob list — cannot word it
+    differently from anything else.
+    """
+    names = ", ".join(f"`{name}=`" for name in applied)
+    one = len(applied) == 1
+    return (
+        f"`scope='{SCOPE_HISTORY}'` was refused: it is an ENUMERATION of the ended "
+        f"records, so it cannot apply {names} — that population is not ranked. Drop "
+        f"{'that knob' if one else 'those knobs'} and keep "
+        f"`scope='{SCOPE_HISTORY}'` (narrow with `entity_type=`/`kind=`, bound with "
+        f"`limit=`), or ask a text question with `scope='{SCOPE_ALL}'`.")
+
+
+def include_retracted_conflict_refusal(value: object,
+                                       history_served: bool = True) -> str:
+    """The three-part refusal for ``include_retracted=True`` beside a scope it contradicts.
+
+    `include_retracted` is the deprecated spelling of ``scope='all'``, so naming a
+    DIFFERENT population beside it asks for two things at once. Picking one silently
+    is the wrong-answer class the arm guard refuses elsewhere (#15563 review, P2:
+    only the `history` pair was refused, and `current` was silently overridden to
+    `all`).
+
+    ⛔ IT DOES NOT FIRE FOR ``current`` (#15563 review, P1 — measured). ``current`` is
+    the schema's advertised ``default``, so a client that MATERIALISES that default
+    named nothing of its own — and `main` served the pair as ``all``. Refusing it broke
+    a call that worked, against owner decision condition 2, so the advertised default
+    is resolved as it always was and this sentence is reserved for a value no client
+    can restate by materialising a default.
+    ⛔ ITS SECOND REMEDY IS OFFERED ONLY WHERE IT WORKS (#15583 review, P2 —
+    measured). "drop `include_retracted` and keep the scope you named" sends a caller
+    whose `scope='history'` meets an unserved family (`event`/`operator`/`source`) to a
+    call `enumerate_ended` refuses — the two-hop repair this whole family of sentences
+    exists to remove. The guard itself must still fire there (dropping it would serve
+    the `all` read silently), so the fix is the WORDING: one remedy, which always works.
+    """
+    # ⛔ AND THE SECOND REMEDY NAMES EVERYTHING IT NEEDS (#15583 review, P2 — measured):
+    # `scope='history'` beside a RANKING KNOB is refused, so "keep the scope you named"
+    # alone lands the caller in that sentence — the same two-hop its sibling sentences
+    # were given their clause for.
+    keep = (", or drop `include_retracted` and keep the scope you named (with `query` "
+            "and any ranking knob removed)" if history_served else ".")
+    return (
+        f"conflicting populations: `include_retracted=True` is the deprecated "
+        f"spelling of `scope='{SCOPE_ALL}'`, but `scope={value!r}` names a "
+        f"different one. Pass `scope='{SCOPE_ALL}'` for both{keep}")
 
 
 def unknown_scope_refusal(value: object) -> str:
@@ -180,10 +377,10 @@ def unknown_scope_refusal(value: object) -> str:
         f"`scope` was refused: {value!r} is not a population this read can "
         f"answer from. Valid values: "
         f"{', '.join(repr(s) for s in SCOPES)} "
-        f"(`{SCOPE_CURRENT}` = the live graph, the default; "
-        f"`{SCOPE_HISTORY}` = the ended population; "
+        f"(`{SCOPE_CURRENT}` = the live graph; "
+        f"`{SCOPE_HISTORY}` = the ended records, enumerated; "
         f"`{SCOPE_ALL}` = both). Pass one of those, or omit `scope` for the "
-        f"live read.")
+        f"default read.")
 
 # ── the cue table ───────────────────────────────────────────────────────────
 #: The ENDING words of the model, as a spelling family — every member in its
@@ -1235,12 +1432,16 @@ word, optionally behind one of 9 fixed determiners (`our` `the` `all` `your` `th
 keep the relevance read. And it has to be a PLAIN question: a call carrying a retrieval
 knob at a value other than its default (`min_confidence`, `threshold`, `order_by`,
 `relationship_filter`, `traversal_path`) keeps the read it
-asked for \u2014 un-routed and un-reported, and so does `include_retracted=True`:
-this door's only switch that forwards as `include_terminal`, and now a DEPRECATED
-spelling of `scope='all'`. A `scope=` other than the default likewise keeps the
-read you asked for. The read's other knobs
-(`fusion_*`, `time_aware`, \u2026) are SDK-only: naming one here is REFUSED, as are
-`ended_scope=` and `include_terminal=`, which are parameters of the SDK's own read.
+asked for \u2014 un-routed and un-reported, and so does `include_retracted=True`
+\u2014 a DEPRECATED spelling of `scope='all'` that still forwards as `include_terminal`.
+A `scope=` other than the default likewise keeps the read you asked for, and
+NAMING the default (`scope='current'`) stops the ended route \u2014 the word is a
+CHOICE, not a no-op, and the schema advertises it as the `default`, so a client that
+materialises that default holds a live-only read \u2014 unless it ALSO sets
+`include_retracted=True`, whose `all` read above wins. The read's
+other knobs (`fusion_*`, `time_aware`, \u2026) are SDK-only: naming one here is
+REFUSED, as are `ended_scope=` and `include_terminal=`, which are parameters of the
+SDK's own read.
 
   ROUTES \u2014 rows from the ended population (in `mode='hybrid'`), each carrying how it ended:
     `has anything we relied on been withdrawn`
@@ -1255,9 +1456,10 @@ read you asked for. The read's other knobs
 
 \u26d4 SO A STATE QUESTION THAT DOES NOT ROUTE BEHAVES EXACTLY LIKE A NORMAL
 SEARCH. No second attempt, no fallback: the matched rows may be empty or unrelated
- \u2014 an EMPTY ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS ENDED. No
-argument forces the ended read; only the wording gets you there. \u26d4 A ROUTED READ IS NOT ANNOUNCED IN THE
-ROWS either \u2014 this reply is the rows alone. It is NOT reported on every surface: the report rides the
+ \u2014 an EMPTY ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS ENDED. \u26d4 A PARAMETER DOES FORCE IT, in `mode='hybrid'`: `scope='history'` ENUMERATES the ended records
+(omit `query` and any ranking knob, and use `entity_type='point'|'object'|'subject'`), and `scope='all'` searches both populations. ⛔ A ROUTED READ IS NOT ANNOUNCED IN THE
+ROWS either \u2014 the ROWS carry no such label; the reply may also carry the one-line `scope` NOTICE
+that the `scope` help describes. It is NOT reported on every surface: the report rides the
 HOSTED `GET /v1/search` response body \u2014 a SELF-HOST `/v1/search` runs the
 same ended read and answers with the rows alone, unreported \u2014 and the SDK's
 caller-owned state-question sink (a private keyword argument, so it is reachable
@@ -1311,11 +1513,11 @@ ROUTING_URL = f"https://github.com/daniel-ospina/tortoise/blob/main/{ROUTING_DOC
 #: names and asserts the served skill carries the identical URL, so a moved or renamed
 #: page reds here instead of leaving a caller with an unexplained warning.
 ROUTING_POINTER = (
-    f"\u26d4 `scope=` names the population: `{SCOPE_CURRENT}` (default) = live "
-    f"graph, `{SCOPE_HISTORY}` = ended records, `{SCOPE_ALL}` = both. Ending "
-    "questions (\"what ended\") also answer from the ended population by default "
-    f"\u2014 wordings at {ROUTING_URL}; any other phrasing "
-    "gets relevance rows, so an EMPTY reply is NOT evidence nothing ended."
+    f"\u26d4 `scope=` names the population: `{SCOPE_CURRENT}` = live only, "
+    f"`{SCOPE_HISTORY}` = ended records ENUMERATED (no `query`), "
+    f"`{SCOPE_ALL}` = both. Omitted, `mode='hybrid'` still routes a history "
+    f"question to the ended population \u2014 wordings: {ROUTING_URL}; other "
+    "phrasings get relevance rows: an EMPTY reply is NOT evidence nothing ended."
 )
 
 
@@ -1721,10 +1923,15 @@ __all__ = [
     "SCOPES",
     "SCOPE_ALL",
     "SCOPE_CURRENT",
+    "SCOPE_CURRENT_LINE",
     "SCOPE_HISTORY",
     "SCOPE_OMITTED_LINE",
     "StateQuestion",
     "detect_state_question",
+    "history_with_family_refusal",
+    "history_with_knobs_refusal",
+    "history_with_query_refusal",
+    "include_retracted_conflict_refusal",
     "missed_route_payload",
     "routed_payload",
     "state_cue",

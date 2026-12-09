@@ -34,12 +34,16 @@ word, optionally behind one of 9 fixed determiners (`our` `the` `all` `your` `th
 keep the relevance read. And it has to be a PLAIN question: a call carrying a retrieval
 knob at a value other than its default (`min_confidence`, `threshold`, `order_by`,
 `relationship_filter`, `traversal_path`) keeps the read it
-asked for — un-routed and un-reported, and so does `include_retracted=True`:
-this door's only switch that forwards as `include_terminal`, and now a DEPRECATED
-spelling of `scope='all'`. A `scope=` other than the default likewise keeps the
-read you asked for. The read's other knobs
-(`fusion_*`, `time_aware`, …) are SDK-only: naming one here is REFUSED, as are
-`ended_scope=` and `include_terminal=`, which are parameters of the SDK's own read.
+asked for — un-routed and un-reported, and so does `include_retracted=True`
+— a DEPRECATED spelling of `scope='all'` that still forwards as `include_terminal`.
+A `scope=` other than the default likewise keeps the read you asked for, and
+NAMING the default (`scope='current'`) stops the ended route — the word is a
+CHOICE, not a no-op, and the schema advertises it as the `default`, so a client that
+materialises that default holds a live-only read — unless it ALSO sets
+`include_retracted=True`, whose `all` read above wins. The read's
+other knobs (`fusion_*`, `time_aware`, …) are SDK-only: naming one here is
+REFUSED, as are `ended_scope=` and `include_terminal=`, which are parameters of the
+SDK's own read.
 
   ROUTES — rows from the ended population (in `mode='hybrid'`), each carrying how it ended:
     `has anything we relied on been withdrawn`
@@ -54,9 +58,10 @@ read you asked for. The read's other knobs
 
 ⛔ SO A STATE QUESTION THAT DOES NOT ROUTE BEHAVES EXACTLY LIKE A NORMAL
 SEARCH. No second attempt, no fallback: the matched rows may be empty or unrelated
- — an EMPTY ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS ENDED. No
-argument forces the ended read; only the wording gets you there. ⛔ A ROUTED READ IS NOT ANNOUNCED IN THE
-ROWS either — this reply is the rows alone. It is NOT reported on every surface: the report rides the
+ — an EMPTY ANSWER HERE IS NOT EVIDENCE THAT NOTHING HAS ENDED. ⛔ A PARAMETER DOES FORCE IT, in `mode='hybrid'`: `scope='history'` ENUMERATES the ended records
+(omit `query` and any ranking knob, and use `entity_type='point'|'object'|'subject'`), and `scope='all'` searches both populations. ⛔ A ROUTED READ IS NOT ANNOUNCED IN THE
+ROWS either — the ROWS carry no such label; the reply may also carry the one-line `scope` NOTICE
+that the `scope` help describes. It is NOT reported on every surface: the report rides the
 HOSTED `GET /v1/search` response body — a SELF-HOST `/v1/search` runs the
 same ended read and answers with the rows alone, unreported — and the SDK's
 caller-owned state-question sink (a private keyword argument, so it is reachable

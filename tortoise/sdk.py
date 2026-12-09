@@ -151,8 +151,11 @@ from .search_engine import belief_value, VECTOR_LEG_BUDGET_MS  # #11702; #11691
 # have ONE home instead of a local copy at the call site.
 from .state_intent import (
     SCOPE_ALL,
+    SCOPE_CURRENT,
     SCOPE_HISTORY,
     SCOPES,
+    history_with_query_refusal,
+    include_retracted_conflict_refusal,
     unknown_scope_refusal,
 )
 from .live import ACCEPTED_DIRECTION_VALUES  # #7852 Layer-1 four-value direction set
@@ -32529,7 +32532,7 @@ class TortoiseSDK:
                          limit: int | None = None,
                          offset: int = 0,
                          include_retracted: bool = False,
-                         scope: str = "current",
+                         scope: str | None = None,
                          min_confidence: float = 0.0,
                          order_by: str = "relevance",
                          threshold: float = 0.0,
@@ -32581,6 +32584,55 @@ class TortoiseSDK:
           issue_insight — the "there is more in the graph" read for a would-be
               issue (``title``, ``body``, ``repo``); call it BEFORE filing.
 
+        ``scope`` names the POPULATION (owner decision 2026-12-07, #4282):
+
+          None (default) — the read an existing caller already gets, including the
+              state router: a history-shaped question ("what ended") is answered
+              from the ended population (#13557/#13558).
+          current — the LIVE graph, and no routing of the ENDED population. Naming
+              the word is how a caller forces a live read; it is the one spelling
+              that suppresses the ended route (the LIVE commitment population still
+              routes — it is live, and `main` served it for both spellings).
+              It is also the schema's advertised ``default``, so it is SERVED on
+              every arm: the arms without a population switch of their own have no
+              word to name, so ``current`` names what they mean (and this PR made
+              that true where it was not — ``issue_insight``'s inner search and
+              ``entry_points``' two stages answered the ended population until the
+              word was threaded into them), and refusing the word a client
+              materialises from the default would break a call that works today.
+          history — the ENDED records, ENUMERATED (``ended_scope``). It is a state
+              enumeration, not a relevance read, so it cannot carry a ``query``;
+              one passed anyway is REFUSED naming ``scope='all'``.
+          all — both populations, the live read widened to include the ended rows
+              (``include_terminal``). This is the value that answers a TEXT question
+              across both, and what the deprecated ``include_retracted=True``
+              forwards as.
+
+        An unknown value is refused with all three parts (#10183 Rule 2), and the
+        sentence is shared with the MCP door so the two cannot disagree.
+        ``include_retracted=True`` is the DEPRECATED spelling of ``scope='all'`` for
+        a deprecation window; naming a DIFFERENT population beside it is refused
+        rather than silently resolved to one of the two. ⛔ The advertised default is
+        not "different": ``include_retracted=True`` beside ``scope='current'`` — the
+        pair every client that materialises the schema's ``default`` sends — resolves
+        to ``all``, exactly as ``main`` did (#15563 review, P1).
+
+        ⛔ A call carrying a history-shaped query may also be handed a
+        ``scopeNote`` in the reply (the MCP door adds it), and the LINE DIFFERS by
+        spelling (#15563/#15583 review, P1): an OMITTED ``scope`` gets
+        :data:`state_intent.SCOPE_OMITTED_LINE`, an EXPLICIT ``scope='current'`` gets
+        :data:`state_intent.SCOPE_CURRENT_LINE` — because naming the word suppresses
+        the ended route, so it must say so rather than claim the word was not given.
+        Either line names ``scope='all'`` for a text search and ``scope='history'``
+        for the enumeration.
+        It is added ONLY on the arm that applies ``scope``, ONLY for a family
+        ``scope='history'`` serves, and NOT beside ``include_retracted`` (which
+        already resolves to ``all``, so both lines would describe a read the caller
+        does not have) — on any of those paths there is no silence to close, and the
+        prescription would be refused there. It is a NOTICE, never
+        a report that the read was routed — branch on the rows, and on the hosted
+        route's ``state_question`` where it exists.
+
         ``mode='full_text'`` is a DELEGATION to :meth:`list_knowledge` — the two
         approved documents disagree about which container owns the exact claim
         list (`docs/product/bridge-table.md` §D4 records it, and resolving it is
@@ -32612,42 +32664,141 @@ class TortoiseSDK:
                 f"{', '.join(self.SEARCH_KNOWLEDGE_MODES)}")
         # ── `scope=` — the caller-named population (owner decision 2026-12-07) ──
         #
-        # ONE word names what the router used to GUESS: `current` (default, the
-        # live graph and exactly the read an existing caller gets), `history` (the
-        # ended population) and `all` (both). The router stays as a safety net for a
-        # caller who omits it; this is the contract. #4282's block was about two
-        # NAMES on the MCP surface, and this is one defaulted PARAMETER — the
-        # approval and its OVERRIDES line are on #4282's decision comment.
+        # ONE word names what the router used to GUESS: `current` (the live graph),
+        # `history` (the ended records, enumerated) and `all` (both). The router stays
+        # as a safety net for a caller who omits it; this is the contract. #4282's
+        # block was about two NAMES on the MCP surface, and this is one defaulted
+        # PARAMETER — the approval and its OVERRIDES line are on #4282's comment.
+        #
+        # ⛔ THE DEFAULT IS `None`, NOT `"current"`, AND THAT IS THE FEATURE
+        # (#15563 review, P2). `None` means "the caller never named a word", which is
+        # exactly today's read: the router still fires on a history-shaped question
+        # (#13557/#13558). An EXPLICIT `"current"` means what the served help
+        # advertises — the LIVE graph, no routing of the ENDED population — so a caller who names the word to
+        # force a live read gets one instead of being routed anyway. With `"current"`
+        # in the signature the two cases were indistinguishable, so the advert was
+        # false for the explicit spelling.
         #
         # ⛔ VALIDATED BEFORE the arm guard below, so an unknown value gets the
         # three-part `scope` refusal (#10183 Rule 2) rather than whichever arm's
-        # "this arm cannot apply scope" sentence — the value being wrong is the
-        # more actionable fact, and it is wrong on every arm.
+        # "this arm cannot apply scope" sentence — the value being wrong is the more
+        # actionable fact, and it is wrong on every arm.
         #
         # ⛔ NOT-SET SPELLINGS STAY SERVED: `None`/`""` are how a migrated caller
         # whose argument list carries a default spells "absent" — the same rule as
-        # every named argument in the guard below. An EXPLICIT `"current"` is the
-        # documented default and is served identically.
-        scope_word = (scope or "").strip().lower() if isinstance(scope, str) else scope
-        if scope_word in (None, ""):
-            scope_word = "current"
+        # every named argument in the guard below.
+        # ⛔ BUT A NON-STRING IS NOT A NOT-SET SPELLING (#15563 review, P2 — measured).
+        # `isinstance(scope, str) and bool(scope.strip())` collapsed EVERY non-str to
+        # "never named", so `scope=123` / `True` / `['current']` were served as the
+        # default read with nothing said — where `origin/main` refused them with the
+        # three-part sentence. That is #10183 Rule 2's silence class, on the one value
+        # no enum can describe. A sent-but-empty STRING is still absent; anything sent
+        # that is not a string is refused below.
+        _scope_given = not (scope is None or (isinstance(scope, str)
+                                             and not scope.strip()))
+        if _scope_given and not isinstance(scope, str):
+            raise ValueError(unknown_scope_refusal(scope))
+        scope_word = scope.strip().lower() if _scope_given else SCOPE_CURRENT
+        #: What the CALLER named, before `include_retracted` rewrites `scope_word` to
+        #: `all`. The arm guard reads THIS, so a materialised advertised default is not
+        #: reported as a dropped `scope` (#15583 review, P2 — measured).
+        _scope_named = scope_word
         if scope_word not in SCOPES:
             raise ValueError(unknown_scope_refusal(scope))
-        # `include_retracted=True` is the DEPRECATED spelling of `scope='all'` and
-        # the schema help says so (owner decision 2026-12-07, condition 2). It stays
+        # ⛔ `history` IS AN ENUMERATION AND CANNOT CARRY A `query` (#15563 review,
+        # P1 — measured: the first cut let this reach the arm, where `ended_scope`
+        # refused it with a sentence naming a parameter this door does not expose and
+        # never mentioning `scope`). Refused HERE, through the shared three-part
+        # sentence, so the caller is told about the word they passed and what to pass
+        # instead.
+        #
+        # ⛔ `query is not None`, not truthiness: `""` was SENT, and `_retrieval_knobs`
+        # counts it as sent, so a truthy gate let `query=""` reach the arm and meet
+        # the `ended_scope` sentence naming a parameter this method does not expose
+        # (#15563 review, P2).
+        #
+        # ⛔ AND ONLY WHERE `scope` IS APPLIED (#15563 review, P2 — measured). This
+        # guard sits ABOVE the arm guard, so on `sessions`/`entry_points`/
+        # `issue_insight` it pre-empted the one sentence a caller can act on: its own
+        # remedy (`scope='all'`) is refused on those arms too, making a TWO-hop repair
+        # where `main` gave one. There the arm guard below speaks instead, and it names
+        # the mode.
+        # ⛔ AND ONLY FOR A FAMILY THE ENDED READ SERVES (#15583 review, P2 — measured):
+        # `history` maps to `enumerate_ended`, which REFUSES a family with no lifecycle,
+        # so for `entity_type='event'` this sentence's remedy ("keep `scope='history'`,
+        # omit `query`") is a call the arm rejects. There the family refusal below is
+        # the one-hop answer; here it must not be pre-empted.
+        from .ended import FAMILIES as _ENDED_FAMILIES
+        # ⛔ TYPED BEFORE IT HASHES (#15583 review, P2 — measured): `in` on a dict hashes
+        # its operand, so `entity_type=['point']` raised `TypeError: unhashable type` here
+        # and through the door became a refusal naming nothing — where `main` reached the
+        # arm's own `entity_type must be 'point', …` sentence. A non-str names no family.
+        if (scope_word == SCOPE_HISTORY and query is not None
+                and "scope" in self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())
+                and isinstance(entity_type, str)
+                and entity_type in _ENDED_FAMILIES):
+            raise ValueError(history_with_query_refusal(
+                include_retracted=bool(include_retracted)))
+        # `include_retracted=True` is the DEPRECATED spelling of `scope='all'` and the
+        # schema help says so (owner decision 2026-12-07, condition 2). It stays
         # honoured for the deprecation window, so an existing call keeps its read.
-        # A caller who ALSO named `history` has asked for two different populations;
-        # picking one silently is the wrong-answer class this door refuses elsewhere,
-        # so the contradiction is refused with its fix.
+        # ⛔ A caller who ALSO named a DIFFERENT population has asked for two things at
+        # once; picking one silently is the wrong-answer class this door refuses
+        # elsewhere. `history` is that case and is refused, through ONE sentence.
+        #
+        # ⛔ `history` IS THE ONLY REACHABLE CONFLICT, so the guard names that value
+        # (#15583 review, P2): an OMITTED word IS `SCOPE_CURRENT` and `all` agrees with
+        # the alias, so `not in (all, current)` was two conjuncts saying what one value
+        # says — a reader could not tell which of them was the rule.
+        #
+        # ⛔ BUT `current` IS NOT A "DIFFERENT POPULATION" (#15563 review, P1 —
+        # measured). It is the schema's advertised `default`, so a client that
+        # MATERIALISES that default sends `current` beside `include_retracted=True`,
+        # having named nothing of its own — and `main` SERVED that call (resolving it to
+        # `all`). Refusing it made the advertised default error on a call that worked,
+        # which is condition 2 inverted: the deprecated spelling must keep an existing
+        # call's read. So the advertised default resolves to `all` exactly as it always
+        # did, and only a NAMED population `include_retracted` cannot widen (`history`)
+        # conflicts.
+        # ⛔ AND ONLY WHERE `scope` IS APPLIED, for the same reason as the sibling guard
+        # above (#15563 review, P2 — measured): on an arm that refuses `scope`, this
+        # sentence's remedy (`scope='all'`) is refused too, while the arm's own "cannot
+        # be applied on mode" sentence is the one-hop repair. (`full_text`/`tag` DO apply
+        # `include_retracted` but not `scope`, so "the arm refuses both anyway" is NOT the
+        # reason — the arm guard names `scope=`'s own mode, which is the honest answer.)
+        if (include_retracted and scope_word == SCOPE_HISTORY
+                and "scope" in self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())):
+            raise ValueError(include_retracted_conflict_refusal(
+                scope, history_served=(isinstance(entity_type, str)
+                                       and entity_type in _ENDED_FAMILIES)))
         if include_retracted:
-            if scope_word == SCOPE_HISTORY:
-                raise ValueError(
-                    f"conflicting populations: `include_retracted=True` is the "
-                    f"deprecated spelling of `scope='{SCOPE_ALL}'`, but "
-                    f"`scope='{SCOPE_HISTORY}'` names the ended population ALONE. "
-                    f"Pass `scope='{SCOPE_ALL}'` for both, or `scope="
-                    f"'{SCOPE_HISTORY}'` on its own.")
             scope_word = SCOPE_ALL
+        # ⛔ `SCOPE_CURRENT` IS NOT A REFUSABLE WORD (#15563 review, P2 — measured).
+        # It is the schema's advertised `default`, and it means "the live graph",
+        # which is exactly what an arm WITHOUT `scope` already answers — so there is
+        # nothing for such an arm to drop. Refusing it made `main`'s working calls
+        # (`full_text`, `tag`, `sessions`, `entry_points`, `issue_insight` with
+        # `scope="current"`) error, i.e. the ONE spelling every client that
+        # materialises the advertised default sends. The other two values are still
+        # refused there, because serving them would answer as if they had applied.
+        #
+        # ⛔ READ FROM THE WORD THE CALLER NAMED, NOT FROM THE REWRITTEN ONE (#15583
+        # review, P2 — measured). `include_retracted` floors `scope_word` to `all` one
+        # line up, so computing this AFTER that rewrite reported a materialised
+        # `scope='current'` as a dropped `scope` on `full_text`/`tag` — arms that APPLY
+        # `include_retracted` but not `scope`, and that `main` SERVED for this exact
+        # call. Same class as the advertised-default fix above, one arm over.
+        #
+        # ⛔ THE RULE IS "A VALUE THAT NORMALISES TO `current`", and that is DELIBERATELY
+        # wider than `main`'s literal comparison (#15583 review, P2 — `main`'s tuple was
+        # `("scope", scope, "current")`, so a padded `" CURRENT "` was refused on those
+        # arms). The wider rule is the right one because the SDK NORMALISES the word
+        # before it means anything (§`scope_word` above): `" CURRENT "` is not a different
+        # population, it is the same one spelled untidily, and refusing it would refuse
+        # the spelling the SDK's own `.strip().lower()` fold — and, on the MCP path, the
+        # door's — accepts, while the guard's job is only to refuse a population the arm
+        # cannot apply.
+        _scope_as_guard = None if _scope_named == SCOPE_CURRENT else scope
         # ⛔ #12500 / #12372 / #12455 / #15429 — THE ARM-ARGUMENT GUARD.
         #
         # Carried from the archived `tortoise_query` (#11609 lane P12): an argument
@@ -32688,7 +32839,7 @@ class TortoiseSDK:
                 ("entity_type", entity_type, "point"),
                 ("offset", offset, 0),
                 ("include_retracted", include_retracted, False),
-                ("scope", scope, "current"),
+                ("scope", _scope_as_guard, None),
                 ("min_confidence", min_confidence, 0.0),
                 ("order_by", order_by, "relevance"),
                 ("threshold", threshold, 0.0),
@@ -32787,7 +32938,9 @@ class TortoiseSDK:
                 relationship_filter=relationship_filter,
                 traversal_path=traversal_path,
                 include_terminal=(include_retracted or scope_word == SCOPE_ALL),
-                ended_scope=(scope_word == SCOPE_HISTORY))
+                ended_scope=(scope_word == SCOPE_HISTORY),
+                suppress_ended_route=_scope_given,
+                _scope_word=_scope_named if _scope_given else None)
         if mode == "full_text":
             return self.list_knowledge(
                 "claim", point_kind=kind, limit=20 if limit is None else limit,
@@ -32853,16 +33006,33 @@ class TortoiseSDK:
                 raise ValueError(
                     "search_knowledge(mode='entry_points') requires query= — "
                     "entity resolution is text-driven")
+            # ⛔ A NAMED `scope='current'` REACHES THIS ARM TOO (#15583 review, P1 —
+            # measured): `_suggest_entry_points` runs its own substring query AND an
+            # embedding fallback that reaches the state router, so the word must decide
+            # both — otherwise `current` answered from the ended population (whose rows
+            # carry no `scores`, so the read returned an authoritative EMPTY page) or
+            # matched a retracted claim by name. `_scope_given` is exactly "the caller
+            # named a word": `history`/`all` are refused by the arm guard above, so the
+            # only word that arrives here is `current`.
             return self._suggest_entry_points(
-                query, limit=5 if limit is None else limit, kind_filter=kind)
+                query, limit=5 if limit is None else limit, kind_filter=kind,
+                live_only=_scope_given)
         # mode == "issue_insight"
         subject = title or query
         if not subject:
             raise ValueError(
                 "search_knowledge(mode='issue_insight') requires title= (or "
                 "query=) — the insight is matched against a would-be issue")
+        # ⛔ `scope='current'` MUST REACH THIS ARM'S INNER SEARCH TOO (#15583 review, P1 —
+        # measured). `_issue_insight` runs a hybrid search of its own, so the state router
+        # fires there: a history-shaped title/body could be answered from the ENDED
+        # population and pass the relevance gate, i.e. a caller who named `current` to
+        # force a live read was served a RETRACTED claim as "prior knowledge" — the
+        # wrong-population class this whole parameter removes, and the reason the served
+        # help's "`current` = the live graph only" is true only when the flag is threaded.
         return self._issue_insight(
-            subject, body=body, repo=repo, limit=2 if limit is None else limit)
+            subject, body=body, repo=repo, limit=2 if limit is None else limit,
+            suppress_ended_route=_scope_given)
 
     #: The `kind=` values :meth:`list_knowledge` dispatches on.
     LIST_KNOWLEDGE_KINDS = (
@@ -47325,7 +47495,8 @@ class TortoiseSDK:
 
     def _suggest_entry_points(self, query: str, *, limit: int = 5,
                              kind_filter: str | None = None,
-                             graph_ranker=None) -> list[dict]:
+                             graph_ranker=None,
+                             live_only: bool = False) -> list[dict]:
         """Entity resolution — NL query → matching entities from the graph.
 
         String match on content (Cypher CONTAINS) + embedding fallback.
@@ -47341,6 +47512,15 @@ class TortoiseSDK:
         graph_ranker: optional GraphRanker (tortoise.ranking) to rerank the
         results with graph signals (persisted EP confidence, connectivity,
         recency) — #25. Off by default for backward compatibility.
+        live_only (#15583 review, P1 — measured): the caller NAMED
+        `scope='current'`, so the page is the LIVE graph on both stages. The
+        string arm had NO currency filter (its Cypher is a bare CONTAINS), so a
+        retracted Point matched by name was returned as an entity match — and the
+        embedding fallback reaches the state router, so a history-shaped query was
+        answered from the ENDED population, whose rows carry no `scores`, which
+        made `max_rrf` 0 and returned an authoritative EMPTY page. Naming the word
+        now excludes terminal rows and suppresses that route; an OMITTED word keeps
+        today's read, which is the owner's condition 1.
         """
         if limit < 1:
             raise ValueError(f"limit must be >= 1, got {limit}")
@@ -47351,6 +47531,12 @@ class TortoiseSDK:
         proj = self._get_proj()
         clauses = ["n.is_operator = false",
                    "toLower(n.content) CONTAINS toLower($q)"]
+        if live_only:
+            # ⛔ THE SHARED PREDICATE, not a hand-written status list (#15583 review,
+            # P2 — measured): this arm's Cypher had NO currency filter at all, so a
+            # caller who named `scope='current'` could be handed a RETRACTED claim as
+            # an entity match.
+            clauses.append(_terminal_excluded("n.status"))
         params = {"q": q}
         if kind_filter:
             clauses.append("n.pointKind = $kf")
@@ -47385,12 +47571,15 @@ class TortoiseSDK:
 
         results.sort(key=lambda r: r["confidence"], reverse=True)
         results = results[:limit]
-        # #14853 (the #14721 remainder): this arm has NO status filter (the
-        # clauses above match on content only) and its score is match DENSITY
+        # #14853 (the #14721 remainder): on the DEFAULT read this arm has NO status
+        # filter (the clauses match on content only) and its score is match DENSITY
         # (`0.5 + 0.5 * len(q)/len(content)` above), so a SHORTER replaced claim
         # is the tighter match and LEADS — on the current view too, not just the
         # complete one. Its rows are built four-key and carry no carrier, so the
         # ordering call at the return would be inert here until one is attached.
+        # ⛔ A CALLER-NAMED `scope='current'` IS THE EXCEPTION (#15583 review, P2): that
+        # path adds `_terminal_excluded("n.status")` above, so a replaced claim cannot
+        # be on the page at all.
         #
         # ONE bounded read of the SERVED page (<= ``limit`` ids), from the same
         # producer ``_tortoise_fts_query`` uses — the incoming CORRECTS edge, not
@@ -47446,7 +47635,11 @@ class TortoiseSDK:
                 # band below, so this is another candidate pool whose order the
                 # caller re-owns.
                 _valid_time_rerank=False,
-                _rerank_candidates=False)  # #12297: same re-owned order
+                _rerank_candidates=False,  # #12297: same re-owned order
+                # #15583 review P1: a named `scope='current'` must not be routed to
+                # the ended population here either — the ended rows carry no `scores`,
+                # so `max_rrf` is 0 and the caller receives an authoritative EMPTY page.
+                suppress_ended_route=live_only)
             results = []
             max_rrf = max(
                 (r.get("scores", {}).get("rrf", 0.0) for r in fts_results),
@@ -47569,7 +47762,8 @@ class TortoiseSDK:
     _ISSUE_INSIGHT_TOKEN_RE = re.compile(r"[a-z0-9']+")
 
     def _issue_insight(self, title: str, body: str | None = None,
-                      repo: str | None = None, limit: int = 2) -> dict:
+                      repo: str | None = None, limit: int = 2,
+                      suppress_ended_route: bool = False) -> dict:
         """Return a compact 'there's more in the graph' insight for a would-be issue.
 
         Surface (b) of #1196: called by the creating agent at issue-creation time
@@ -47684,6 +47878,10 @@ class TortoiseSDK:
             pool_limit = max(limit * 5, 20)
             semantic_hits = self._tortoise_fts_query(
                 text, entity_type="point", limit=pool_limit,
+                # #15583 review P1: an explicit `scope='current'` on the door must not
+                # be routed to the ended population here either — a retracted claim
+                # passing this stage's relevance gate IS the wrong-population answer.
+                suppress_ended_route=suppress_ended_route,
                 _record_reads=False,  # #7983: a candidate pool
                 _valid_time_rerank=False,  # #8487: caller re-owns the order
                 _rerank_candidates=False,  # #12297: same re-owned order
@@ -48159,6 +48357,20 @@ class TortoiseSDK:
         # ``exclude_status``. Default None = byte-identical to pre-#4509.
         exclude_turn_echo_session: str | None = None,
         include_terminal: bool = False,
+        # #15563 review P2: an EXPLICIT `scope='current'` must mean the LIVE graph,
+        # which is what the served help advertises. `False` (the caller never named a
+        # word — the door forwards `None` as `False` here) keeps today's behaviour,
+        # router included. This is a read-path internal, not a caller-facing knob.
+        #
+        # ⛔ IT SUPPRESSES THE *ENDED* POPULATION ONLY (#15583 review, P1 — measured).
+        # The router serves TWO populations and only one of them is not "the live
+        # graph": `COMMITMENTS` is `enumerate_live_commitments`, i.e. LIVE rows. Gating
+        # the whole router here meant the ONE spelling every client that materialises
+        # the served `default: "current"` sends lost the commitment population — and
+        # got relevance rows instead, with nothing said (the door's notice covers the
+        # ended route only). `main` served it for both spellings, and the served help
+        # says the word stops a HISTORY-shaped question being routed, not a live one.
+        suppress_ended_route: bool = False,
         # #13302: the ENDED SCOPE — the read whose QUESTION is "what ended, and
         # how?". Default False = the current-picture read it has always been, WITH
         # ONE ADDITION (#13558): a plain question about endings reaches this same
@@ -48335,6 +48547,22 @@ class TortoiseSDK:
         # those keep the read, no route, no report. NOT flag-gated (#8447: a default-off marker preserves
         # its defect); ``state_intent.py`` owns `state_question`; default None = not computed.
         _state_question_out: dict | None = None,
+        # #15583 review P1: PRIVATE — the `scope` WORD the caller named, for the
+        # REFUSAL's wording only. `search_knowledge` maps `scope='history'` onto
+        # `ended_scope=True`, so without this the ended-knob refusal tells a caller to
+        # "drop ended_scope" — a parameter neither the door nor that caller used. None
+        # = nobody named a word (an `ended_scope=`/`include_terminal=` caller, or the
+        # router itself), which keeps the `ended_scope` wording that IS theirs.
+        # ⛔ AN OMISSION IS `None` HERE, NOT `current` (#15583 review, P2 — measured):
+        # `search_knowledge` resolves an omitted word to `SCOPE_CURRENT`, so a caller
+        # who never named one would arrive carrying the resolved word — and "did the
+        # caller NAME one" is the distinction this parameter exists to record.
+        # ⛔ NO READER OBSERVES THE DIFFERENCE TODAY, so this is a CONTRACT, not a
+        # behaviour change, and it is written down rather than left to be guessed:
+        # both consumers compare `== SCOPE_HISTORY` (the family refusal and the knob
+        # refusal), so `None` and `SCOPE_CURRENT` take the same branch and every
+        # sentence a caller sees is identical. Only `history` changes a sentence.
+        _scope_word: str | None = None,
     ) -> list[dict]:
         """Hybrid search with RRF fusion + EP annotation.
 
@@ -48820,6 +49048,11 @@ class TortoiseSDK:
             _state_question_out.pop("state_question", None)
         _scope_from_question: str | None = None
         _commitment_scope = False
+        # ⛔ `suppress_ended_route` IS NOT ON THIS GATE (#15583 review, P1 — measured).
+        # It used to be, which suppressed the COMMITMENTS arm as well — a LIVE
+        # population — so an explicit `scope='current'` (the served schema's advertised
+        # default) answered a commitment question with relevance rows and said nothing.
+        # The flag now gates the ENDED arm alone, below.
         if (query is not None and not ended_scope and not include_terminal
                 and not [k for k in _retrieval_knobs() if k != "query"]):
             from .state_intent import (
@@ -48832,14 +49065,47 @@ class TortoiseSDK:
                 state_cue,
             )
             _state_q = detect_state_question(query)
+            # ⛔ A SUPPRESSED ENDED QUESTION IS NOT A "MISSED ROUTE" (#15583 review, P1 —
+            # measured): the caller named `scope='current'`, so the ended population was
+            # not served BY THEIR CHOICE, and the `missed_route` sentence below ("a
+            # strong ENDING cue was seen … but no state-question shape applied") would
+            # name a cause that is not the reason. The door's `SCOPE_CURRENT_LINE` is
+            # what tells that caller, and it names the read they forced.
+            #
+            # ⛔ BUT A FAMILY DECLINE IS STILL REPORTED UNDER SUPPRESSION (#15583
+            # review, P2 — measured). No `scope` word can give an Event an ended arm,
+            # so that cause is true whatever the caller named — and with `event` the
+            # door says nothing either (its note is gated on the same family table),
+            # which left the caller with silence where the unsuppressed read gives an
+            # actionable decline. (The suppression itself lives on the ENDED branch
+            # below: the generic "no shape applied" decline is never reached for a
+            # suppressed question, because the ENDED branch has already handled it.)
+            from .ended import FAMILIES as _ENDED_FAMILIES
+
             if _state_q.population == ENDED:
                 # The ended population exists for the families with a lifecycle
                 # (an Event has none — design §8). For any other family the
                 # question keeps the relevance read rather than being answered
                 # with a population that does not exist for it.
-                from .ended import FAMILIES as _ENDED_FAMILIES
-
-                if entity_type in _ENDED_FAMILIES:
+                # ⛔ TYPED BEFORE IT HASHES (#15583 review, P2 — pre-existing here, measured:
+                # `entity_type=['point']` raised `TypeError: unhashable type` out of this
+                # router, so the caller never reached the arm's own `entity_type must be
+                # …` sentence. A non-str names no family.)
+                if not isinstance(entity_type, str) or entity_type not in _ENDED_FAMILIES:
+                    if _state_question_out is not None:
+                        # #14033: a shape DID fire and the family refusal below is what
+                        # declined it. That is a different remedy from "no shape
+                        # applied" (the caller already asked a recognised question, so
+                        # telling them to ask one would be a runaround), which is why
+                        # the reason is its own closed token rather than the generic
+                        # hint — and it is reported whether or not the route was
+                        # suppressed, because no `scope` word gives an Event an arm.
+                        _state_question_out["state_question"] = missed_route_payload(
+                            _state_q.cue or "", "family")
+                # ⛔ `suppress_ended_route` IS THE WHOLE TEST here: this branch has already
+                # established `population == ENDED` and a served family, so naming the
+                # variable `_ended_suppressed` would only restate the flag.
+                elif not suppress_ended_route:
                     ended_scope = True
                     _scope_from_question = query
                     # #14033: a ROUTED read says so. The population is served, and a
@@ -48847,14 +49113,6 @@ class TortoiseSDK:
                     # to know the words selected a population rather than ranked them.
                     if _state_question_out is not None:
                         _state_question_out["state_question"] = routed_payload(_state_q)
-                elif _state_question_out is not None:
-                    # #14033: a shape DID fire and the family refusal below is what
-                    # declined it. That is a different remedy from "no shape applied"
-                    # (the caller already asked a recognised question, so telling them
-                    # to ask one would be a runaround), which is why the reason is its
-                    # own closed token rather than the generic hint.
-                    _state_question_out["state_question"] = missed_route_payload(
-                        _state_q.cue or "", "family")
             elif _state_q.population == COMMITMENTS:
                 # The commitment kinds are OBJECT kinds (ONTOLOGY §5), and the
                 # arm below intersects them with the caller's own `kind` — so a
@@ -48900,6 +49158,22 @@ class TortoiseSDK:
                         _cue, "shape")
 
         if ended_scope:
+            from .ended import FAMILIES as _SERVED_FAMILIES
+            # ⛔ THE FAMILY REFUSAL IS WORDED WITH THE CALLER'S WORD (#15583 review, P2 —
+            # measured). `enumerate_ended`'s own sentence begins "ended_scope answers for
+            # the knowledge kinds that have a lifecycle", and `scope='history'` puts that
+            # parameter on a surface that does not expose it. A caller who passed
+            # `ended_scope=` (or was routed) keeps the read's wording, which IS theirs.
+            # ⛔ IT SITS ABOVE THE KNOB REFUSAL because fixing the family is what makes
+            # the knob question matter — and that sentence's remedy ("keep
+            # `scope='history'`") is refused for a family the ended read does not serve.
+            if (isinstance(entity_type, str)
+                    and entity_type not in _SERVED_FAMILIES
+                    and _scope_word == SCOPE_HISTORY):
+                from .state_intent import (
+                    history_with_family_refusal as _family_refusal,
+                )
+                raise ValueError(_family_refusal(entity_type, _SERVED_FAMILIES))
             _refused_ended = _retrieval_knobs()
             # ⛔ A `query` is refused beside an EXPLICIT scope and NOT when this
             # read derived the scope from it: in the second case the text was
@@ -48908,7 +49182,30 @@ class TortoiseSDK:
             # caller's special words is not a read surface.
             if _scope_from_question is not None:
                 _refused_ended = [k for k in _refused_ended if k != "query"]
-            if _refused_ended:
+            # ⛔ A FAMILY THE ENDED READ DOES NOT SERVE IS REFUSED BY THE READ ITSELF
+            # (#15583 review, P2 — measured). `enumerate_ended` raises for
+            # `event`/`operator`/`source` and NAMES the families it does answer, which is
+            # the one-hop repair. Refusing here instead names this internal parameter,
+            # and for an explicit `scope='history'` it would prescribe "omit query" — a
+            # call the read then rejects for the family anyway. Falling through is not a
+            # silent drop: the arm below raises.
+            from .ended import FAMILIES as _ENDED_FAMILIES
+            # ⛔ TYPED BEFORE IT HASHES (#15583 review, P2 — measured: `entity_type=['point']`
+            # raised `TypeError: unhashable type: 'list'` HERE, one block below the guard
+            # this round type-guarded — so the door funnelled a refusal naming nothing).
+            if (_refused_ended and isinstance(entity_type, str)
+                    and entity_type in _ENDED_FAMILIES):
+                # ⛔ NAME THE WORD THE CALLER PASSED (#15583 review, P1 — measured).
+                # `ended_scope` is an internal parameter, and `scope='history'` puts
+                # this refusal on a surface that does not expose it: a caller who sent
+                # `scope='history'` + `min_confidence=0.5` was told to "drop
+                # ended_scope", a word they never used. The shared sentence names
+                # `scope`, so the two doors cannot disagree.
+                if _scope_word == SCOPE_HISTORY:
+                    from .state_intent import (
+                        history_with_knobs_refusal as _knob_refusal,
+                    )
+                    raise ValueError(_knob_refusal(_refused_ended))
                 raise ValueError(
                     f"ended_scope is a STATE enumeration, not a relevance read, "
                     f"so it cannot apply {', '.join(_refused_ended)}. It answers "
