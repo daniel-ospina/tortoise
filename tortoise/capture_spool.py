@@ -2325,6 +2325,12 @@ def _normalise_lane(value: object) -> str | None:
 SESSION_HARNESSES = frozenset({
     "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
     "openclaw", "hermes",
+    # #15607 stage 2: the Antigravity seam. A harness the server's session
+    # literal does not carry cannot be filed AT ALL — the POST 422s at the
+    # Pydantic boundary, which is not in `classify_failure`'s transient family,
+    # so the turns are neither stored nor spooled and the session is lost
+    # rather than deferred (the OpenClaw/Hermes lesson, in one place).
+    "antigravity",
 })
 
 #: The CLI alias `sessions import --harness desktop` resolves to the canonical

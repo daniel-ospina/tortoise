@@ -70,23 +70,64 @@ _WRITE_LOCK = threading.RLock()
 
 # ── §3 · the grammar ────────────────────────────────────────────────────────
 #
-# The six words are CLOSED and each maps to exactly ONE charge, which is why the
-# write path takes no `charge` argument (a caller could otherwise supply a
-# contradicting one) and why a charge can never change in place: changing the
-# charge means a different word, i.e. `retire` + `add`.
+# THREE words, ONE per operator kind — the smallest complete grammar. The word
+# decides the belief, so the write path takes no `charge` argument (a caller
+# could otherwise supply a contradicting one) and a charge can never change in
+# place: a different charge is a different word, i.e. `retire` + `add`.
+#
+# Each word is a relation the ontology already has:
+#   mutuallyExclusive  NAND  — they cannot both hold (pick one). ONTOLOGY §8's
+#                              Layer-2 `mutuallyExclusive`; a company's RIVALS and
+#                              a decision's ALTERNATIVES are both this word.
+#   hasPart            IMPL  — composition (the parent is made of these).
+#                              `dcterms:hasPart`, BFO/Commons parthood, TRANSITIVE.
+#   hasMember          none  — membership of a collection. OMG Commons/FIBO/
+#                              schema.org/ORG. NON-transitive; a market's
+#                              participants are exactly this (`hasMember` from
+#                              the market), which is why there is no separate
+#                              "participants" relation.
 WORD_CHARGES: dict[str, str] = {
-    "competesWith": "NAND",
-    "options": "NAND",
+    "mutuallyExclusive": "NAND",
     "hasPart": "IMPL",
-    "participants": "none",
-    "partner": "none",
-    "chosen": "none",
+    "hasMember": "none",
 }
 
 #: Ordered, so an error message lists the closed set in a stable order.
 WORDS: tuple[str, ...] = tuple(WORD_CHARGES)
 
 NONE_CHARGE = "none"
+
+#: SYNONYMS, normalised on write and ECHOED in the reply (AX rule 1 class 2: a
+#: meaning we supply is never silent). They exist so a caller who reaches for the
+#: older, narrower spelling still lands on the relation that says the same thing.
+#: ⛔ This is not a second vocabulary: the write stores the CANONICAL word, and the
+#: reply names what it became.
+WORD_SYNONYMS: dict[str, str] = {
+    # a company's rivals and a decision's alternatives are one relation; the
+    # SOURCE decides which reading applies.
+    "competesWith": "mutuallyExclusive",
+    "options": "mutuallyExclusive",
+    # a market's members ARE members: `hasMember` from the market.
+    "participants": "hasMember",
+    # ⛔ `partner` is MEMBERSHIP, not its own relation: "these collaborate with the
+    # source" is `hasMember` read as collaboration — which is what keeps
+    # co-opetition expressible over ONE source (rival in one set, collaborator in
+    # another). When the PARTNERSHIP ITSELF must be a thing (its own dates, terms,
+    # a name other systems reference), FIBO's shape is the answer: make the
+    # collaboration an entity and give it both parties as `hasMember`s.
+    "partner": "hasMember",
+}
+
+#: WORDS WITH NO RELATION BEHIND THEM — refused, with a third part that is
+#: performable. Each names the model that already holds the fact.
+WORD_REDIRECTS: dict[str, str] = {
+    "chosen": (
+        "`chosen` is not a set word: what a decision settled is its `selectedIn` "
+        "EDGES (one per chosen option, any number). WHAT TO DO: "
+        "`link_entities('selectedIn', <option>, <the decision Event>)` — which "
+        "also concludes the decision — and read it back with "
+        "`graph_overview(section='choices', read='decision', decision=<id>)`."),
+}
 
 #: The three source buckets the closed table distinguishes (§3). ``entity``
 #: covers product AND organisation, which the table gives the SAME three
@@ -96,18 +137,14 @@ DECISION = "decision"
 ENTITY = "entity"
 
 PERMITTED: dict[str, frozenset[tuple[str, str]]] = {
-    MARKET: frozenset({(NONE_CHARGE, "participants")}),
-    DECISION: frozenset({
-        ("NAND", "options"),
-        # feature-vs-feature exclusion sources at the DECISION EVENT, never at
-        # the product whose (product, feature) pair already carries `hasPart`.
-        ("NAND", "competesWith"),
-        (NONE_CHARGE, "chosen"),
-    }),
+    # a market's members are its members; nothing is asserted about them.
+    MARKET: frozenset({(NONE_CHARGE, "hasMember")}),
+    # a decision's alternatives exclude each other; what it CHOSE is `selectedIn`.
+    DECISION: frozenset({("NAND", "mutuallyExclusive")}),
     ENTITY: frozenset({
-        ("NAND", "competesWith"),
+        ("NAND", "mutuallyExclusive"),
         ("IMPL", "hasPart"),
-        (NONE_CHARGE, "partner"),
+        (NONE_CHARGE, "hasMember"),
     }),
 }
 
@@ -146,6 +183,11 @@ REFUSAL_UNKNOWN_SET = "unknown set or word"
 REFUSAL_MEMBER_UNRESOLVED = "member unresolved"
 REFUSAL_SOURCE_UNRESOLVED = "source unresolved"
 REFUSAL_SOURCE_AS_MEMBER = "source listed as a member"
+#: ⛔ RETIRED AS A REFUSAL (#15195). "a decision may ratify several only when it
+#: records no `NAND` options set" was a workaround for the single-valued `outcome`
+#: field; selection is now `selectedIn` edges, so ratifying several is ordinary and
+#: there is nothing to refuse. The name is kept — and NOT in the state list — so a
+#: reader searching for it finds where it went.
 REFUSAL_TWO_RATIFIED = "two ratified options"
 REFUSAL_MARKET_CHARGED = "market source charged"
 REFUSAL_PAIR_PRICED = "pair already priced"
@@ -938,6 +980,43 @@ def _create_pair_operator(sdk, pair: tuple[str, str], charge: str,
     return str(created.get("id") or "") or None
 
 
+# ── the pair PROJECTION, shared by the currency hook and the #15389 preview ──
+#
+# ⛔ ONE HOME FOR THE STALE-PAIR QUESTION. `rederive_for_currency` deletes "the
+# pairs the fold no longer produces", and #15389's preview must name EXACTLY the
+# couplings that write will delete — #15195's verification row says the preview's
+# count and the deletions performed must agree, or the preview is decorative.
+# Two copies of this arithmetic would drift silently in the safe-looking
+# direction (a preview that under-counts), so the hook and the preview call the
+# same three helpers below.
+
+def desired_pairs(state: SetState, members: list[str]) -> list[tuple[str, str]]:
+    """The pairs this set prices over ``members`` (§6.1) — its projection."""
+    return _pairs_for_charge(state.charge, state.source, members)
+
+
+def owned_pair_index(proj, state: SetState) -> dict[frozenset, list[str]]:
+    """``{pair: [operator ids]}`` over the operators THIS SET owns.
+
+    Restricted to the journal's own ids (never a shape read over the endpoints):
+    a peer set over the same pair carries the same label and mechanism, so a
+    shape read would let one set's DIFF delete the other's coupling.
+    """
+    index: dict[frozenset, list[str]] = {}
+    for op_id, pairs in _priced_pairs_of_operator(proj, state.inventory).items():
+        for pair in pairs:
+            index.setdefault(frozenset(pair), []).append(op_id)
+    return index
+
+
+def stale_operators(desired: list[tuple[str, str]],
+                    owned: dict[frozenset, list[str]]) -> list[str]:
+    """The owned operators the projection no longer produces — the DIFF's delete half."""
+    wanted = {frozenset(p) for p in desired}
+    return sorted({op_id for pair, op_ids in owned.items()
+                   if pair not in wanted for op_id in op_ids})
+
+
 def _mitigations_of(proj, operator_ids: Iterable[str]) -> set[str]:
     """Distinct mitigation Points reached FROM these operators (§6.2).
 
@@ -1137,6 +1216,17 @@ def set_write(sdk, **kwargs) -> dict:
         return _set_write(sdk, **kwargs)
 
 
+def _with_echo(result: dict, echo: dict) -> dict:
+    """Attach the synonym echo to a successful reply.
+
+    ⛔ A refused write keeps its refusal SHAPE untouched: the echo describes a word
+    we normalised, and a refusal has no stored word to describe.
+    """
+    if echo and isinstance(result, dict) and result.get("ok"):
+        return {**result, **echo}
+    return result
+
+
 def _set_write(sdk, *, operation: str = "add", word: str | None = None,
               source: str | None = None, members: list[str] | None = None,
               retire: list[str] | None = None,
@@ -1170,10 +1260,22 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
         raise SchemaUsageError(
             f"`word` is required unless `set` is given (closed set: "
             f"{', '.join(WORDS)})")
+    # ── the closed word list, its SYNONYMS and its REDIRECTS ───────────
+    # A synonym is normalised to the canonical word it means and ECHOED back (AX
+    # rule 1 class 2: a meaning we supply is never silent). A redirect names a
+    # model that already holds the fact, and its refusal carries the call to make.
+    word_echo: str | None = None
+    if word is not None and word in WORD_REDIRECTS:
+        raise SchemaUsageError(
+            f"`{word}` is not a set word. {WORD_REDIRECTS[word]}")
+    if word is not None and word in WORD_SYNONYMS:
+        word_echo, word = word, WORD_SYNONYMS[word]
     if word is not None and word not in WORD_CHARGES:
         raise SchemaUsageError(
             f"unknown word {word!r} — the word list is closed: "
-            f"{', '.join(WORDS)}")
+            f"{', '.join(WORDS)} (synonyms accepted: "
+            f"{', '.join(WORD_SYNONYMS)}; `partner` and `chosen` are not words "
+            f"here — see their refusal)")
     if set_id is None and not source and word is None:
         raise SchemaUsageError("`source` or `word` is required")
 
@@ -1203,6 +1305,10 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
     sets = fold_journal(rows)
 
     charge = WORD_CHARGES[word] if word else None
+    # ⛔ THE SYNONYM ECHO rides the RESULT, not a receipt clause: the receipt grammar
+    # (§6.3) is pinned, so a word change is reported beside it — the caller sees
+    # which relation its spelling became without changing a single pinned string.
+    _echo = {"word_echo": {"asked": word_echo, "stored": word}} if word_echo else {}
 
     # ── addressing ────────────────────────────────────────────────────────
     if set_id is not None:
@@ -1210,7 +1316,7 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
         if state is None or (word is not None and state.word != word):
             return {"ok": False, "receipt": _unknown_set(set_id, word)}
         if operation == "retire":
-            return _retire(sdk, proj, state, retire, sets)
+            return _with_echo(_retire(sdk, proj, state, retire, sets), _echo)
         # `set` reaches only `retire` (guarded above).
     if not source:
         anchor, refusal = _resolve_anchor(proj)
@@ -1267,10 +1373,11 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
                        if s.source == source_id and s.word == word
                        and not s.live]
             if drained:
-                return _retire(sdk, proj, drained[0], retire, sets)
+                return _with_echo(
+                    _retire(sdk, proj, drained[0], retire, sets), _echo)
             return {"ok": False, "receipt": _unknown_set(
                 f"({source_id}, {word})", word)}
-        return _retire(sdk, proj, live_sets[0], retire, sets)
+        return _with_echo(_retire(sdk, proj, live_sets[0], retire, sets), _echo)
 
     # ── resolution, which runs BEFORE either half of a write ──────────────
     unresolved: list[str] = []
@@ -1299,25 +1406,11 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
     if refusal:
         return {"ok": False, "receipt": refusal}
 
-    if word == "chosen":
-        # §5/§7.6 — a decision may ratify SEVERAL options only when it records no
-        # `NAND` options set (a pool). The check is on the state the write would
-        # LEAVE, so it fires before anything is touched. ⛔ It runs for `merge`
-        # TOO: `merge` adds `members` to the same set, so a merge that leaves two
-        # option-members ratified is the same grammar state, and §7.6's precedence
-        # judges grammar states before any write on EVERY operation.
-        candidates_for_state = [c for c in candidates if c.word == word]
-        refusal = _two_ratified(source_id, sets,
-                                [m for m in resolved if m not in set(retire or ())],
-                                candidates_for_state,
-                                dropping=set(retire or ()))
-        if refusal:
-            return {"ok": False, "receipt": refusal}
     if operation == "merge":
-        return _merge(sdk, proj, source_id, word, charge, resolved, retire,
-                      candidates, sets, unresolved)
-    return _add(sdk, proj, source_id, word, charge, resolved, candidates,
-                sets, unresolved)
+        return _with_echo(_merge(sdk, proj, source_id, word, charge, resolved,
+                                 retire, candidates, sets, unresolved), _echo)
+    return _with_echo(_add(sdk, proj, source_id, word, charge, resolved,
+                           candidates, sets, unresolved), _echo)
 
 
 def _unknown_set(addressed: str, word: str | None) -> str:
@@ -1379,7 +1472,7 @@ def _member_kind_refusal(bucket: str, word: str, source_node: NodeInfo | None,
     the journal's own knowledge (a member of a live ``hasPart`` set over this
     source), so an unkinded feature is caught by the second.
     """
-    if bucket != ENTITY or word != "competesWith":
+    if bucket != ENTITY or word != "mutuallyExclusive":
         return None
     if not any(m.kind == "feature" for m in members.values()):
         return None
@@ -1644,10 +1737,10 @@ def read_choices(sdk, *, read: str, source: str | None = None,
             f"the graph could not be read ({type(exc).__name__}: {exc})",
             "retry; persistent = outage")}
     if read == "competitors":
-        return _read_competitors(proj, sets, source, set_id, "competesWith")
+        return _read_competitors(proj, sets, source, set_id, "mutuallyExclusive")
     if read == "participants":
         return _read_participants(proj, sets, source, set_id)
-    return _read_decision(proj, sets, decision, set_id)
+    return _read_decision(sdk, proj, sets, decision, set_id)
 
 
 def _set_by_id(sets: dict[str, SetState], set_id: str,
@@ -1676,7 +1769,7 @@ def _read_browse(sdk) -> dict:
         return {"ok": True, "receipt": (
             'no sets recorded · start one with '
             'set(operation="add", source=<your product>, members=[…], '
-            'word="competesWith")'), "lines": []}
+            'word="mutuallyExclusive")'), "lines": []}
     resolvable.sort(key=lambda s: (s.word, s.source, s.set_id))
     nodes = read_nodes(proj, [s.source for s in resolvable])
     members_all = [m for s in resolvable for m in s.live]
@@ -1816,12 +1909,12 @@ def _display(node_id: str, nodes: dict[str, NodeInfo], proj) -> str:
 
 def _read_participants(proj, sets: dict[str, SetState], source: str | None,
                        set_id: str | None) -> dict:
-    """``N candidates · not competitors`` + ``<member> · in participants (<source>)``.
+    """``N candidates · not competitors`` + ``<member> · in <the set's word> (<source>)``.
 
     The candidate form keeps its DISCRIMINATOR so a candidate count cannot be read
     as a competitor count; the zero form is ``0 candidates · not competitors``.
     """
-    state, refusal = _addressed_set(proj, sets, source, set_id, "participants")
+    state, refusal = _addressed_set(proj, sets, source, set_id, "hasMember")
     if refusal:
         return {"ok": False, "receipt": refusal}
     if state is None:
@@ -1834,24 +1927,28 @@ def _read_participants(proj, sets: dict[str, SetState], source: str | None,
     lines = [f"{len(current)} candidates · not competitors"]
     for member in current:
         shown = nodes[member].display if member in nodes else member
-        lines.append(f"{shown} · in participants ({shown_source})")
+        # ⛔ the word is the SET's, not the selector's: after the 2026-12-08 collapse
+        # a market's members are `hasMember`, and the line says what was stored.
+        lines.append(f"{shown} · in {state.word if state else 'hasMember'} "
+                     f"({shown_source})")
     clause = _hidden_clause(hidden)
     if clause:
         lines.append(clause)
     return {"ok": True, "receipt": "\n".join(lines), "lines": lines}
 
 
-def _read_decision(proj, sets: dict[str, SetState], decision: str | None,
+def _read_decision(sdk, proj, sets: dict[str, SetState], decision: str | None,
                    set_id: str | None) -> dict:
-    """``options: N (nand) · chosen: M — a, b`` + one line per option.
+    """``alternatives: N (mutuallyexclusive) · selected: M — a, b`` + one per line.
 
-    ⛔ A ``set``-addressed read resolves the decision EVENT from that set's
-    ``setCreated.source`` and reads ``chosen`` at that source, so the receipt
-    always carries BOTH halves. A supplied ``decision`` is ignored then — ``set``
-    is the only addressing input.
+    ⛔ This read answers from the DECISION MODEL, not from a set: the menu is the
+    ``consideredIn`` edges and the selection is the ``selectedIn`` edges (#15195),
+    so several chosen options — and none — are both ordinary. An exclusion set
+    over the decision, when one exists, supplies the COUNT of alternatives; the
+    selection always comes from the edges, because that is the one model of it.
     """
     if set_id is not None:
-        state, refusal = _set_by_id(sets, set_id, "options")
+        state, refusal = _set_by_id(sets, set_id, "mutuallyExclusive")
         if refusal:
             return {"ok": False, "receipt": refusal}
         decision_id = state.source
@@ -1862,40 +1959,46 @@ def _read_decision(proj, sets: dict[str, SetState], decision: str | None,
                 REFUSAL_SOURCE_UNRESOLVED,
                 f"the decision {decision!r} matched "
                 f"{'2+ entities' if ambiguous else 'no entity'}",
-                "pass an entity id, or address the options set with `set`")}
-    options = [s for s in _resolvable(proj, _existing_sets_for(
-        sets, decision_id, "options"))]
-    if len(options) > 1:
-        return {"ok": False, "receipt": _ambiguous_set(options, "read")}
-    option_state = options[0] if options else None
-    chosen_states = [s for s in _resolvable(proj, _existing_sets_for(
-        sets, decision_id, "chosen"))]
+                "pass an entity id, or address the alternatives set with `set`")}
+
+    from .decide_wiring import participation_roles
+
+    derived = participation_roles(sdk, decision_id)
+    selected_members: list[str] = list(derived["selected"])
+    alternatives = [s for s in _resolvable(proj, _existing_sets_for(
+        sets, decision_id, "mutuallyExclusive"))]
+    if len(alternatives) > 1:
+        return {"ok": False, "receipt": _ambiguous_set(alternatives, "read")}
+    option_state = alternatives[0] if alternatives else None
 
     option_members: list[str] = []
     hidden: dict[str, int] = {}
     if option_state is not None:
         option_members, hidden = _member_buckets(proj, option_state)
-    chosen_members: list[str] = []
-    for state in chosen_states:
-        current, more = _member_buckets(proj, state)
-        chosen_members.extend(current)
-        for word, count in more.items():
-            hidden[word] = hidden.get(word, 0) + count
-    chosen_members = list(dict.fromkeys(chosen_members))
-
-    nodes = read_nodes(proj, option_members + chosen_members)
-    charge = (option_state.charge if option_state else WORD_CHARGES["options"])
-    head = f"options: {len(option_members)} ({charge.lower()})"
-    if chosen_members:
-        names = ", ".join(nodes[m].display if m in nodes else m
-                          for m in chosen_members)
-        head += f" · chosen: {len(chosen_members)} — {names}"
     else:
-        head += " · chosen: none"
+        # ⛔ NO exclusion set: the MENU is still the alternatives. Reading only a
+        # set would answer `0 alternatives` for a decision that plainly weighed
+        # three, which is the flattening AX rule 2 forbids.
+        menu = [m for m in derived["roles"]]
+        nodes_menu = read_nodes(proj, menu)
+        option_members = [m for m in menu
+                          if m in nodes_menu and _priceable(nodes_menu[m])]
+
+    nodes = read_nodes(proj, option_members + selected_members)
+    charge = (option_state.charge if option_state
+              else WORD_CHARGES["mutuallyExclusive"])
+    head = f"alternatives: {len(option_members)} ({charge.lower()})"
+    if selected_members:
+        names = ", ".join(nodes[m].display if m in nodes else m
+                          for m in selected_members)
+        head += f" · selected: {len(selected_members)} — {names}"
+    else:
+        head += " · selected: none"
     lines = [head]
     for member in option_members:
         shown = nodes[member].display if member in nodes else member
-        lines.append(f"{shown} · in options ({option_state.set_id})")
+        mark = " · selected" if member in set(selected_members) else ""
+        lines.append(f"{shown}{mark}")
     clause = _hidden_clause(hidden)
     if clause:
         lines.append(clause)
@@ -2008,18 +2111,12 @@ def rederive_for_currency(sdk, node_id: str,
     with _cache_write_authorized(WRITE_LANE):
         for state in touched.values():
             current = _current_member_ids(proj, state)
-            desired = _pairs_for_charge(state.charge, state.source, current)
-            wanted = {frozenset(p) for p in desired}
+            desired = desired_pairs(state, current)
             own = set(state.inventory)
-            priced = _priced_pairs_of_operator(proj, own)
-            have: dict[frozenset, list[str]] = {}
-            for op_id, pairs in priced.items():
-                for pair in pairs:
-                    have.setdefault(frozenset(pair), []).append(op_id)
+            have = owned_pair_index(proj, state)
             # delete only the pairs the fold no longer produces — the DIFF, so a
             # pair that stays keeps its operator id and its mitigations.
-            stale = sorted({op_id for pair, op_ids in have.items()
-                            if pair not in wanted for op_id in op_ids})
+            stale = stale_operators(desired, have)
             if stale:
                 lost |= _mitigations_of(proj, stale)
                 n, _m = _delete_operators(sdk, stale)
@@ -2044,38 +2141,6 @@ def rederive_for_currency(sdk, node_id: str,
     return _receipt(couplings_added=added, removed=removed,
                     mitigations=len(lost), skipped=skipped,
                     label=_op_label(verb, node_id))
-
-
-def _two_ratified(source_id: str, sets: dict[str, SetState],
-                  resolved: list[str],
-                  chosen_candidates: list[SetState],
-                  dropping: set[str] | None = None) -> str | None:
-    """``two ratified options`` — evaluated on the state the write would LEAVE.
-
-    §5: a POOL approves several at once and excludes nothing — it records
-    ``chosen`` with several members and NO ``options`` set, which is why this
-    refusal applies ONLY to a decision whose ``chosen`` members are themselves
-    members of its ``NAND`` ``options`` set.
-    """
-    options = [s for s in sets.values()
-               if s.source == source_id and s.word == "options" and s.live]
-    if not options:
-        return None
-    option_members = set(options[0].live)
-    chosen = set(resolved)
-    if chosen_candidates:
-        chosen |= set(chosen_candidates[0].live)
-    # A `merge`'s retire half leaves the set: the state the write would LEAVE is
-    # the reason this is evaluated here and not on the journal as it stands.
-    chosen -= set(dropping or ())
-    ratified = sorted(option_members & chosen)
-    if len(ratified) < 2:
-        return None
-    return _refusal(
-        REFUSAL_TWO_RATIFIED,
-        f"`chosen` names {', '.join(ratified)}, all members of this decision's "
-        f"NAND options set",
-        "pick one — for a pool, record no `options` set")
 
 
 def _current_member_ids(proj, state: SetState) -> list[str]:

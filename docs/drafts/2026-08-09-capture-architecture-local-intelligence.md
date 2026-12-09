@@ -108,5 +108,5 @@ sent
 
 - docs/drafts/2026-08-09-value-first-extraction-pipeline.md (the extraction pipeline)
 - docs/drafts/2026-08-09-state-epistemic-separation.md (three-layer model)
-- docs/drafts/2026-08-09-mvp-scope-economics.md (pricing/cost framing)
+- docs/drafts/2026-08-09-mvp-scope-economics.md (pricing/cost framing — ⚠️ moved to the private company repo with `tortoise#15536`, 2026-12-07)
 - Issue #312 (hosted capture), #753 (design review gate)

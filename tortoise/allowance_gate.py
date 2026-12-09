@@ -1007,28 +1007,31 @@ DIMENSIONS: tuple[AllowanceDimension, ...] = (
         # slice's decision (#13082); the numbers themselves are the artifact's to
         # revise, and a revision lands here with no code change.
         #
-        # ⚠️ IT IS NOT A DIVISION OF THE 30 % BUDGET BY $74/GB-MONTH — that
+        # ⚠️ IT IS NOT THE TIER'S 30 % TARGET DIVIDED BY A PER-GB RATE — that
         # shortcut reproduces only solo and is what a reader re-running it
-        # disputes (#13102 F4: $7.50/74 = 101.4, $44.70/74 = 604.1, against the
-        # 102/615 this gate enforces). The cap comes from
+        # disputes (#13102 F4: it yields 101.4 and 604.1 against the 102/615
+        # this gate enforces). The cap comes from
         # ``docs/architecture/SEARCH-ARCHITECTURE.md`` §8, which solves the
         # window TOGETHER WITH DENSITY because the shared project line
-        # ($85 ÷ tenants) is part of the same budget, and then applies the 75 %
-        # occupancy of provisioned RAM:
+        # (plan + compute ÷ tenants) is part of the same budget, and then
+        # applies the 75 % occupancy of provisioned RAM:
         #
-        #     provisioned MB  p = (0.30·P − $0.125) ÷ ($43.75/1000 + $85/8000)
+        #     provisioned MB  p = (0.30·P − R_record) ÷ (R_ram + R_shared)
         #     hot window        = 0.75 · p
         #
         #     solo  $19  → p 102.5 MB → 0.75p = 76.9 → **77 MB**
         #     pro   $25  → p 135.6 MB → 0.75p = 101.7 → **102 MB**
         #     team  $149 → p 819.8 MB → 0.75p = 614.8 → **615 MB**
         #
-        # ($0.125 is the 1 GB record allowance at $0.125/GB-month; $43.75/1000
-        # is RAM per provisioned MB; $85/8000 is the shared project line per
-        # provisioned MB.) The artifact carries 77/102/615 and the ARTIFACT
+        # Every R is a rate printed on the vendor's own card (R_record the
+        # record rate, R_ram the provisioned rate per MB, R_shared the plan +
+        # compute lines per MB); §8 gives the symbolic form. ⛔ The per-GB cost
+        # basis those rates imply is internal business material and is NOT
+        # restated here (#15536/#15605;
+        # ``finance-accounting/model/pricing-cost-basis.md``). The artifact
+        # carries 77/102/615 and the ARTIFACT
         # WINS, because two numbers for one allowance is how a cap and a price
-        # drift apart. (The issue quotes "solo ≈ 78 MB", the same figure at
-        # $73/GB-month.)
+        # drift apart.
         meter=_graph_storage_mb,
         stale_after_seconds=STALE_AFTER_SECONDS,
         # ⚠️ THE ESTIMATE RULE — the reason this dimension is armable at all, and
@@ -1277,7 +1280,7 @@ DIMENSIONS: tuple[AllowanceDimension, ...] = (
         # OVERRIDES: the recorded "postgres_storage is armable once the free/anon
         # included amounts are decided" (cost_dimensions.py, postgres_bytes.py,
         # metering.py, docs/ops/postgres-storage-measurement.md,
-        # docs/architecture/CONSUMPTION-MODEL.md) — the NARROWING that stood here
+        # docs/architecture/CONSUMPTION-MODEL-CHANGELOG.md) — the NARROWING that stood here
         # is now SATISFIED, so this reason states exactly that decision again. The
         # OVERRIDES line stays visible because the gauge it added is load bearing:
         # an arming lane reading only the amounts would need to know a meter is
@@ -1521,7 +1524,7 @@ def carry_resolved_allowances(
     except Exception as e:  # mapped below, never an unmapped 500
         _logger.error(
             "team allowances unresolvable (fail-closed): team=%s error=%r",
-            org_id, e)
+            org_id, e, exc_info=True)
         raise QuotaCheckError(
             f"the team allowances could not be resolved for {org_id!r} "
             "— refusing to read an uncarried allowance as unlimited") from e

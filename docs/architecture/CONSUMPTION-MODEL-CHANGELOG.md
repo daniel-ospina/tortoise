@@ -1,17 +1,39 @@
 ---
-title: "The consumption model — every door, two dimensions, no invented numbers (#4051)"
+title: "The consumption model — working analysis and measurements (superseded by USAGE-AND-OVERAGE.md)"
 type: engineering
 domain: platform
-doc_status: draft
+doc_status: superseded
 created: 2026-11-02
 subjects.team: epistemic-team
 aboutSubjects: Tortoise memory graph
-aboutObjects: CONSUMPTION-MODEL.md, product/pricing.json, tortoise/metering.py, tortoise/cost_dimensions.py
+aboutObjects: consumption model analysis, product/pricing.json, tortoise/metering.py, tortoise/cost_dimensions.py
 ---
 
-# The consumption model — every door, two dimensions, no invented numbers
+# The consumption model — working analysis and measurements
 
-**Status:** design. **This document sets the SHAPE of what a customer consumes. It sets no number, no price, no
+> ## ⛔ THE CANONICAL DESIGN IS `docs/architecture/USAGE-AND-OVERAGE.md` — READ THAT FIRST
+>
+> This file is the **working analysis** behind it, kept for what a design document should not carry:
+> the derivation of each number, the design options that were measured and rejected, the door
+> inventory, and the record of which recorded owner decisions the design sits on.
+>
+> ⚠️ **It predates the single-processing-unit design.** Its §2 argues for **two** billable dimensions
+> (storage bytes + extraction tokens) and keeps `write_ops` as a transition unit. The canonical design
+> **retires the write-op unit in favour of the extraction-token unit** (one processing unit) and demotes the
+> fast layer from a billed dimension to a plan-sized add-on. The two documents therefore differ on the
+> *dimension set*, and this one is the older answer.
+>
+> Its **structural findings are still live** and are the derivation of record for their points — the census of what
+exists by symbol (§1), the dimension argument (§2), the door inventory (§3), the boundary ruling on why nothing
+refuses on a consumption dimension (§5), and the instrument seams (§6). ⚠️ **Its numbers are not**: this file carries
+no provider rate, no measured per-item token size and no cost arithmetic — the storage and extraction columns of its
+tier × dimension matrix (§4) are still `TBD-BY-MEASUREMENT` (only the `write_ops` column carries live numbers, and
+its `$5`/10k rate is the retired one). The costing
+that the canonical document rests on is stated there as **what the extractor spends** per shape (`USAGE-AND-OVERAGE.md`
+§6.1/§6.4) and measured in `docs/evidence/14277-extractor-cost/report.md`; the *cost* derivation is private
+(`CONTRIBUTING.md`, `#15536`) and lives in `premise-labs`, not in this repository.
+
+**Original status line (2026-11-02):** design. **This document sets the SHAPE of what a customer consumes. It sets no number, no price, no
 cap and no code on any request path.** Every figure below is either a *measurement already landed* or
 `TBD-BY-MEASUREMENT(...)`.
 
@@ -81,7 +103,7 @@ is, its unit, and its declared holes is `tortoise/cost_dimensions.py` (#5045), q
    `scope['state']` at the ASGI layer; MCP resolves its org in a ContextVar that layer cannot see, so MCP traffic
    lands on the `""` child. A door that is not attributable is not metered, whatever the ledger says.
 
-**What the docs already promise** (these are recorded decisions, and §10 tests this document against them): storage
+**What the docs already promise** (these are recorded decisions, and §8 tests this document against them): storage
 is billed in **MB/GB**; extraction usage is billed in **tokens**; overage is **purchased with prepaid credits**;
 tiers price **features**; prices are **calibrated after beta** from measured consumption.
 
@@ -95,7 +117,7 @@ the three candidates is not measurable as a per-tenant figure at all.
 
 | DIMENSION | cost-driver? | controllable? | measurable-today? | meter-as-cap | meter-as-overage | verdict |
 |---|---|---|---|---|---|---|
-| **FalkorDB RAM** | **yes** — resident memory on a shared instance we fund; `pricing.json` `cost_basis.falkordb_per_gb` = 73.0 and `docs/research/2026-08-08-event-log-subscriptions.md` records FalkorDB Cloud billed by instance memory | **yes, indirectly** — it moves with what the tenant keeps, not with how often they call | **partially** — `graph_storage_mb` is per-org and live, but a *sampling estimate* blind to the vector index, on a **shared** instance | **no** | **no, not as its own meter** | **KEEP as the substrate of the STORAGE dimension** — its MB figure *is* the storage unit, so it is not "not metered"; it is metered *under the storage name* |
+| **FalkorDB RAM** | **yes** — resident memory on a shared instance we fund; its per-GB cost basis is a recorded figure that moved OUT of the published `pricing.json` with `#15536` (it is internal business material — see `product/pricing.json`'s `billing.storage._internal_basis`), and `docs/research/2026-08-08-event-log-subscriptions.md` records FalkorDB Cloud billed by instance memory | **yes, indirectly** — it moves with what the tenant keeps, not with how often they call | **partially** — `graph_storage_mb` is per-org and live, but a *sampling estimate* blind to the vector index, on a **shared** instance | **no** | **no, not as its own meter** | **KEEP as the substrate of the STORAGE dimension** — its MB figure *is* the storage unit, so it is not "not metered"; it is metered *under the storage name* |
 | **Postgres bytes** | **yes** — durable storage that persists and grows (the record is the system of record, `STORAGE-ARCHITECTURE.md` §2.0) | **yes** — writes and retention | **yes, per tenant as of `#12762`** — `sum(pg_column_size(row))` over the org's own journal rows, measured at write time and audited per org; the database-grain footprint stays database-grain, and index/dead-tuple/page-slack/TOAST-chunk overhead rides a labelled residual. Rows *are* exact per-org | **no** | **no** | **FOLD into the STORAGE dimension** — same unit, second substrate; the meter exists now, **and** so does the gauge the gate reads (`#9559`: `org_postgres_residency`, one row by primary key, snapshotted offline from the whole-table audit and aged by `stale_after_seconds`). One thing still blocks arming, and it is the owner's decision, not an instrument: the **included amounts** are `DERIVED, NOT OWNER-CONFIRMED` before it can carry a billable number — the gate declares the live state in `allowance_gate.RELEASE_CONDITIONS`. Arming is a separate owner-gated change |
 | **Extractor usage** | **yes** — the only genuinely variable marginal cost: a provider bills us per token | **yes** — strongly: capture volume, batching, escalation, the salience gate all move it | **yes** — `capture_tokens_in/out` + `capture_calls` + `capture_cost_usd`, written per capture since `#5045`, plus per-stage detail in `extraction-cost-metrics.md` | **no** | **yes** | **KEEP as the second billable dimension** (tokens) |
 | *write_ops* (today's billed unit) | **yes**, but it is a **proxy**: 1 API call, while a capture issues a measured **median ~441 FalkorDB operations** (`metering.py` `#3359`) | yes | yes | **no** | **yes** (today's `$5 / 10k`) | **KEEP during the transition**, and **RETIRE** as the *only* unit once §2.1's two are live — it cannot express LLM work at all |
@@ -221,7 +243,8 @@ either existing number.
 
 **The one carve-out is `free` and `anon` in the PRICING table — and it is recorded, not assumed.** `#4815`'s ruling is
 scoped to paid tiers, and it keeps the two unpaid tiers at `overage: false` — which, on `main` today, is a **refusal
-at the cap** (`max_graph_nodes`, enforced at `tortoise/billing.py:1178`; §4's `STORAGE overage` / `EXTRACTION
+at the cap** (`max_graph_nodes`, read from the ladder at `tortoise/billing.py:1178` and enforced on a `points` write
+by `tortoise/quota.py`'s `enforce_org_limit`, which refuses it as a 402; §4's `STORAGE overage` / `EXTRACTION
 overage` cells say `none` for exactly this reason). This document neither reverses that carve-out nor relies on it: the
 three behaviours above describe a tier whose allowance can be **exceeded**; a `free`/`anon` tenant's allowance is
 instead **reached and refused**, which is what `product/pricing.json` (`owner_confirmed 2026-08-07`) still says and
@@ -229,10 +252,10 @@ what `#4815` explicitly preserves. Whether the unpaid tiers keep a refusal once 
 is the owner's call in the measurement pass (§4), and until he rules it stays as recorded.
 
 **⚠️ And the carve-out is *wider* than `free`/`anon` in the code, which is the defect, not a second decision.**
-`max_points` is set from `max_graph_nodes` for **every** tier (`apply_limits`, `tortoise/billing.py:702`), so the
-node stock refuses a **paying** tenant too, on capture (`tortoise/hosted_api.py:16033-16076` returns `402` when
+`max_points` is set from `max_graph_nodes` for **every** tier (`apply_limits`, `tortoise/billing.py`), so the
+node stock refuses a **paying** tenant too, on capture (`_capture_session_impl` returns `402` when
 `count + est > max_points`, with no overage bypass) and on the points-gated write doors (`_check_org_limit(org,
-"points")` — `:10639`, `:10701`, `:10740`, and every other points door, each via `enforce_org_limit`). `#4815`
+"points")` — `_commit_region`, `_seed_demo_sync`, and every other points door, each via `enforce_org_limit`). `#4815`
 itself says so: *"`max_graph_nodes` is a stock enforced as a write
 refusal (402) … the node cap binds before the ops allowance, making ~93% of free's and **~83% of solo's** monthly
 allowance unusable"* — solo is a paid tier. That is `#4495`'s **model defect** (a stock cap the flow cannot reach),
@@ -273,12 +296,14 @@ no invoice. Those all still hold.
 `#4051` §1b recorded that this reader was MEASUREMENT ONLY, with zero call sites, and
 `tests/test_metering_capture_usage_reader.py` pinned that by scanning every module under `tortoise/`. The
 `#9567` change arms the `capture_extraction` dimension the owner ruled (2026-09-26: extraction bills in tokens),
-and an allowance cannot be enforced against a reader nothing is allowed to call — so `allowance_gate.py` is now its
-**one** consumer, reached from `quota.enforce_org_limit` on both the REST and MCP capture doors, and the pin names
-that consumer EXACTLY (`offenders == ["allowance_gate.py"]`) rather than relaxing to a blanket exemption.
+and an allowance cannot be enforced against a reader nothing is allowed to call — so it has two consumers, and
+the pin names them EXACTLY: `allowance_gate.py`, reached from `quota.enforce_org_limit` on both the REST and MCP
+capture doors, and `hosted_api.py`'s `create_batch`, which reads the same meter directly on the batch route for
+the acceptance estimate only and **never enforces** it — `set(offenders) == _ENFORCEMENT_CONSUMERS`, per call
+site as `_ENFORCEMENT_CALL_SITES` (`#14415`) — rather than relaxing to a blanket exemption.
 
-Why the reader had to grow a presence fact at the same time: this document is where the "zero is a measurement"
-rule lives (§4 — a capture that reported no provider usage records ZERO tokens), while the gate needs the opposite
+Why the reader had to grow a presence fact at the same time: the "zero is a measurement" rule applies here — a
+capture that reported no provider usage records ZERO tokens, not a missing value — while the gate needs the opposite
 half — an unreadable ledger is NOT a zero. A reader that degraded every failure to a zero view is the `#4493`
 shape pointed the other way: a cap wired to it fails OPEN for exactly the tenant whose meter is broken. Hence
 `measured` / `unmeasured_reason` on the same reader, with `absent` (a cumulative FLOW's real zero) decided by the
@@ -355,7 +380,9 @@ output, not its input.
 
 **Nothing.** No MCP tool is added or removed, no public SDK method is added or removed, and no existing result
 shape changes. `metering.get_capture_usage` is a module-level function in an internal module with **no** registry
-entry, **no** MCP tool, **no** SDK method and **no** route; nothing in `tortoise/hosted_api.py` calls it. Per the
+entry, **no** MCP tool, **no** SDK method and no route of its own — it has two pinned consumers, `allowance_gate.py`
+reached from `quota.enforce_org_limit` on the REST and MCP capture doors, and `hosted_api.py`'s `create_batch` on
+`POST /v1/batches`, which reads it for the acceptance estimate only and never enforces on it (§6 S1). Per the
 MCP/SDK surface rule, a *field on an existing result* would not need approval either — this change does not even do
 that.
 

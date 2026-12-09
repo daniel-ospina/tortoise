@@ -14,6 +14,7 @@ import {
   HARNESS_CAPTURE_LAST_ATTEMPT,
   HARNESS_CAPTURE_STATUS_LABEL,
   HARNESS_CAPTURE_SUPPORT,
+  HARNESS_RECORDER,
 } from './harnesses.js'
 
 // Canonical state vocabulary (Task 16): the SAME names the wizard step-1,
@@ -223,6 +224,64 @@ export function captureActionForHarness(state, harness) {
 //   'none'    — print no capture sentence at all: the harness has no capture
 //               install path, or the resolved status is `off` (the team's
 //               recording off-switch, or no projection loaded yet).
+// ── #14907 wave 3 (DECISION 12): PER-HARNESS CONNECTION EVIDENCE ───────────
+//
+// The harness step's status strip, its checkmarks and its advance warning all
+// ask ONE question — "has this harness ever reached Tortoise?" — and this is the
+// one place that answers it. It is deliberately NOT `captureStatusForHarness`:
+// that derivation starts at the Organization's recording switch (`off` whenever
+// `session_recording` is false), because it answers a DIFFERENT question ("are
+// sessions being recorded"). A user who has connected their harness but turned
+// recording off is connected, and this predicate must not deny it.
+//
+// WHAT COUNTS AS SEEN (owner-specified, DECISION 12; not invented here):
+//   * a RECORDER harness (`HARNESS_RECORDER` — claude, codex, codexDesktop,
+//     cursor, pi) whose projection carries an install probe
+//     (`install_probe_<h>`) or a capture receipt (`session_capture_receipt_<h>`);
+//   * ⛔ nothing else. NOT another harness's evidence (never infer one harness
+//     from another), and NOT a self-reported client name: the MCP specification
+//     says `clientInfo` is not verified and `tortoise/client_identity.py` already
+//     refuses to trust a self-asserted `client_name` (consent fixation, #8218).
+//     The OAuth attribution that would let Claude Web / Desktop / ChatGPT have a
+//     TRUE checkmark is out of scope for this lane (PR body describes the seam).
+//
+// ⚠️ HONESTY, stated where the predicate lives rather than in a PR description:
+// both keys embed a harness the CALLER declared (#3700) — no credential→harness
+// binding exists — so "seen" means "a credential reached us and declared this
+// harness", which is exactly what the product stores and the most the server can
+// support. It is strictly stronger than a click and strictly weaker than a
+// verified client identity.
+//
+// The LEAF is resolved to its RECORDER SEAM first (the #14918-cycle-20 lesson):
+// the server writes `session_capture_receipt_codex`, never
+// `session_capture_receipt_codexDesktop`, so asking with the leaf would read a
+// key nothing writes — the defect that froze the old done screen for that leaf.
+// ⛔ code-review P2: there is NO `|| harness` fallback, and there must not be.
+// A leaf that IS its own seam is an entry in `HARNESS_RECORDER`, so the map
+// lookup already returns it; a leaf with no entry returns `false` rather than
+// reading a key the server never writes. (The comment here used to describe a
+// fallback the code does not have.)
+export function harnessConnectionEvidence(state, harness) {
+  if (!state || !harness) return false
+  const seam = HARNESS_RECORDER[harness]
+  if (!seam) return false
+  return Boolean(state[`install_probe_${seam}`] || state[`session_capture_receipt_${seam}`])
+}
+
+// ⚠️ #14907 wave 3 (code-review P2): NO PRODUCT CALLER — DECISION 12 deleted the
+// done screen's capture-claim sentence, which was the only one. It is recorded
+// rather than silently left behind because the PR's own rule is the opposite
+// ("leaving it behind is how a deleted claim gets re-asserted by the next
+// reader"). The removal is not a one-line deletion — its test blocks are the only
+// readers of the claim VOCABULARY (`present`/`future`/`install-pending`/`none`) —
+// so it is a small refactor in its own right, tracked on #14931 (commented there
+// with this measurement: the seam/leaf domain fix and this function's fate are
+// one decision, and deletion may be cheaper than a seam resolver).
+// ⛔ Scope, corrected: `HARNESS_CAPTURE_SUPPORT` does NOT depend on this function —
+// it is still read by `captureActionForHarness` (this file), `harnessStatusCard.jsx`
+// and `harnesses.js`, so deleting `captureClaimForHarness` leaves that map live.
+// Until #14931 lands it is DEAD CODE kept alive by its tests, and nothing may
+// treat it as a live claim.
 export function captureClaimForHarness(state, harness) {
   if (!HARNESS_CAPTURE_SUPPORT[harness]) return 'none'
   const status = captureStatusForHarness(state, harness)

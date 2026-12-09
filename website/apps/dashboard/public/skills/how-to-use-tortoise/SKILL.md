@@ -7,7 +7,7 @@ status: live
 tags: [tortoise, graph, epistemology, knowledge-graph, operations, search, entity-type, pack, decision-comparison, discovery]
 summary: "Safe Tortoise graph write operations — teaches edge semantics (IMPL vs NAND), mitigation ranges, supersession cleanup, sourceKind taxonomy, annotation rules, decision comparison workflow, structural discovery, and ID fragmentation. Routed for hosted (MCP tools) and self-hosted (SDK) invocation."
 created: 2026-07-14
-updated: 2026-08-23
+updated: 2026-12-08
 allowed-tools: read write edit bash grep find
 ---
 
@@ -331,22 +331,45 @@ Generic decision comparison tool — accepts criteria/options/findings as struct
 
 Tortoise supports two search modes for different use cases.
 
-## Two Search Modes
+## One search door — six modes
 
-| Mode | Tool | What It Does | When to Use |
-|------|------|-------------|-------------|
-| **Full-scan** | `tortoise_query` (kind only, no query) | Returns ALL Points of a given pointKind | Graph review, finding weak spots, integrity checks, duplicate detection |
-| **Best-match** | `tortoise_search` (with query string) | Returns top-N Points ranked by RRF fusion | Agent context retrieval, entity resolution, "what does the graph believe about X?" |
+`tortoise_search_knowledge` (self-hosted: `sdk.search_knowledge(...)`) is the ONE search door.
+`mode=` selects the question, and each mode answers with the rows its own read returned:
 
-**Key rule:** Full-scan mode **never filters by confidence** — low-confidence points are exactly what reviewers need to see. Best-match mode annotates confidence but defaults to no filter.
+| mode | What it answers | Notes |
+|------|-----------------|-------|
+| `hybrid` (default) | meaning-ranked retrieval: RRF fusion of the full-text, vector and structural legs, EP-annotated | omit `query` and set `kind` to ENUMERATE that kind; takes `entity_type`, `min_confidence`, `order_by`, `threshold`, `relationship_filter`, `traversal_path` |
+| `full_text` | exact `pointKind`/property matching, **no ranking**, paged over a total order → `{results,total,hasMore}` | an ENUMERATION, not a search: `query=` is REFUSED here; a property filter goes in as the property's own keyword (`status="live"`), never as `filters=` |
+| `tag` | the Points reachable through one `tag=` | sliced from a full scan, so a walked page is APPROXIMATE; `include_retracted=True` to see ended rows |
+| `sessions` | indexed agent sessions | needs `query=`; narrows by `agent`, `topics`, `after`, `before` |
+| `entry_points` | entity resolution: a natural-language `query` → matching entities | needs `query=` |
+| `issue_insight` | "there is more in the graph" for a would-be issue | takes `title`/`body`/`repo`; call it BEFORE filing |
 
-## Which Tool to Use
+**Key rule:** no mode filters by confidence **by default** — `min_confidence` is `0.0`, so an enumeration
+(`hybrid` with `kind=` and no `query`) returns the low-confidence points too, and that is what a reviewer needs to
+see. Narrowing is always YOUR call: `min_confidence=0.5`, or `order_by="confidence"`, on the `hybrid` read.
 
-| Tool | Use When |
-|------|----------|
-| `tortoise_search` | You have a text query and want ranked, relevant results. Returns RRF-fused results from FTS + vector + structural indexes with full EP breakdown. |
-| `tortoise_query` | You want to filter by kind without text search. Use `text` param for hybrid search. Supports `order_by` (relevance/confidence) and `min_confidence`. |
-| `tortoise_suggest_entry_points` | You need to resolve an entity name from natural language (e.g., "what entities relate to pricing?"). Uses hybrid search for semantic matching. |
+⛔ **An argument the selected arm cannot apply is REFUSED, never dropped** (#15429). The error tells you which
+mode applies it, so read the error instead of retrying the same call: `query=` and the ranking/filter knobs belong
+to `hybrid`; a property filter belongs to `full_text`; `agent`/`topics`/`after`/`before` to `sessions`;
+`title`/`body`/`repo` to `issue_insight`. `include_retracted` is this door's only ended-rows switch — the read's
+other knobs (`ended_scope`, `include_terminal`, `fusion_*`, `time_aware`) are SDK-only and are not declared here.
+
+## State questions — which wordings reach the ended population
+
+An ENDING question ("what ended", "is the onboarding flow retired?", "which claims were withdrawn") is answered
+from the ENDED records only when the ending word is the question's own **predicate**, and only in `mode='hybrid'`.
+Every other phrasing answers the ordinary relevance read — and **an empty reply there is NOT evidence that nothing
+has ended**.
+
+The full rule — the wordings that route, the four that look like they should and do not, the nine fixed
+determiners, the retrieval knobs that suppress the route, and the `{routed, population, cue}` report contract —
+is published in the Tortoise repo alongside the detector it describes:
+
+**→ [`docs/ax/state-question-routing.md`](https://github.com/daniel-ospina/tortoise/blob/main/docs/ax/state-question-routing.md)**
+
+Read it before relying on a state question; `include_retracted=True` is the switch that keeps a relevance read
+from being routed.
 
 ## EP Breakdown Fields
 
@@ -376,7 +399,7 @@ Every search result includes an `ep` object with:
 
 ## Entity Types
 
-`tortoise_search` and `tortoise_query` support cross-entity search via `entity_type`:
+`tortoise_search_knowledge(mode="hybrid")` supports cross-entity search via `entity_type`:
 
 | entity_type | Searches | ID Field | Kind Field | FTS Index |
 |------------|----------|----------|------------|-----------|
@@ -393,7 +416,7 @@ Kind values are expanded through pack registries before queries execute. When yo
 - **subclassOf**: Subclasses registered in packs (e.g., `dev:issue`, `pm:issue`)
 - **equivalentTo**: Bidirectional equivalents (e.g., `dev:issue` ↔ `pm:issue`)
 
-This means `tortoise_search(query="auth bug", kind="WorkItem")` matches both dev and PM work items automatically. No manual kind expansion needed.
+This means `tortoise_search_knowledge(query="auth bug", kind="WorkItem")` matches both dev and PM work items automatically. No manual kind expansion needed.
 
 Pack relations are queryable via `list_relations()`, which returns declared edge schemas with fromKind/toKind/mechanism triplets across all installed packs.
 

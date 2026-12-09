@@ -4365,7 +4365,12 @@ class TestSessionList:
         # here" from a claim into a fact — a column ADDED to either handler
         # (the likely drift direction) reddens these lines.
         assert set(read) == set(detail) == set(SESSION_READ_FIELDS) | {
-            "actor_display", "turn_points", "extracted_points", "source"}
+            "actor_display", "turn_points", "extracted_points", "source",
+            # #15541: the capture diagnostic is DETAIL-only — served by the
+            # hosted by-id handler AND by the SDK read that mirrors it, and
+            # deliberately NOT by the list (`served`, asserted without it on the
+            # next line). It is in this union because both detail doors carry it.
+            "capture_diagnostics"}
         assert set(served) == set(SESSION_READ_FIELDS) | {"actor_display"}
         for field in SESSION_READ_FIELDS:
             # #3555: `extracted` is compared on ALL THREE surfaces now. It was
@@ -6522,22 +6527,22 @@ class TestBackupEndpoints:
             assert marker not in list_detail, list_detail
         assert re.search(r"err_[0-9a-f]{12}", list_detail), list_detail
 
-        # The RESTORE arm (review P2): the THIRD `except StorageUnavailable`, on
-        # the destructive route. `restore_backup` wraps `R2Storage.download`, so
-        # its message names the bucket and the object key — the exact text a
-        # tenant must not receive. This arm is a separate `except` from the
-        # create/list rows above, so reverting it left every other row green.
-        def _restore_storage_fault(*_args, **_kwargs):
+        # The RESTORE arm — the third `except StorageUnavailable`, on a third
+        # route (review round 10 P2: reverting it to `detail=f"Restore failed:
+        # {e}"` left every suite green, so this arm's leak was unpinned while
+        # the create/list rows stayed red-catchable). `restore_backup` is the
+        # seam `R2Storage.download` raises through, and its message carries the
+        # object key and the bucket.
+        def _restore_fault(*_args, **_kwargs):
             raise StorageUnavailable(
                 "R2 download failed for backups/team-001/default/"
                 "20260101T000000Z_aaaa/dump.enc: An error occurred "
                 "(AccessDenied): s3://acme-prod-backups")
 
-        monkeypatch.setattr(_ha, "restore_backup", _restore_storage_fault)
+        monkeypatch.setattr(_ha, "restore_backup", _restore_fault)
         r = pro_client.post(
             "/backups/restore",
-            json={"backup_key":
-                  f"backups/{TEST_ORG_ID}/20260101T000000Z/dump.enc",
+            json={"backup_key": f"backups/{TEST_ORG_ID}/20260101T000000Z/dump.enc",
                   "confirm": True},
         )
         assert r.status_code == 503, r.text

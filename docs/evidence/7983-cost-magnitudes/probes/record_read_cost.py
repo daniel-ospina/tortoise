@@ -186,6 +186,12 @@ MIGRATIONS = [
     # in EQUALITY (#9550): the probe must stand up the SHIPPED schema, and the index is
     # what decides whether the tail is a GIN scan or a sequential scan.
     "20261206000001_record_text_search_index.sql",
+    # #15597 — the two fulltext GIN indexes the TEXT MOVE needed (`:Event`,
+    # `:Source`). Listed because this list is `record_projection.RECORD_MIGRATIONS`
+    # in EQUALITY (#9550): the probe must stand up the SHIPPED schema, and since
+    # #15597 this index IS the primary lexical surface — the graph answers only
+    # when the record could not.
+    "20261209000001_record_text_search_all_labels.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and

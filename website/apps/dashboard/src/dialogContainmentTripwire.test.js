@@ -66,8 +66,18 @@ test('#2577: all four dialogs wrap Tab/Shift+Tab via containTabFocus', () => {
   // pins for the remainder live in dialogContainmentRemainderTripwire.test.js —
   // this count is the tripwire that a new aria-modal call site cannot land
   // unwired without reddening a test.
-  assert.equal(count(mainJsx, 'containTabFocus(e.currentTarget'), 7,
-    'create-team + reveal-key + configured-packs + the four #8670 surfaces must each call containTabFocus on Tab')
+  // #14907 wave 3 added the wizard's ADVANCE WARNING (the one dialog in the
+  // wizard): it is a real modal, so it owes the same containment, and the count
+  // moves 7 → 8 rather than the new surface slipping in unwired.
+  assert.equal(count(mainJsx, 'containTabFocus(e.currentTarget'), 8,
+    'create-team + reveal-key + configured-packs + the four #8670 surfaces + the #14907 advance warning '
+    + 'must each call containTabFocus on Tab')
+  assert.match(windowFrom(mainJsx, 'aria-labelledby="wizard-advance-warn-title"', 900),
+    /containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)/,
+    '#14907 advance warning: Tab containment')
+  assert.match(windowFrom(mainJsx, 'aria-labelledby="wizard-advance-warn-title"', 260),
+    /tabIndex=\{-1\}/,
+    '#14907 advance warning: the dialog container can hold focus while it loads')
   // anchored on each dialog's own identity, not on attribute adjacency: a new
   // attribute must not be able to red this wiring pin
   assert.ok(mainJsx.includes('ref={createTeamDialogRef}'), 'create-team inert ref present')
@@ -112,7 +122,9 @@ test('#2577: all four dialogs make the background inert while open, cleanup-guar
   // accountDeletion.js): their inert effect is the parent's, so it lands here.
   // Tab containment for those two is the module's own half and is pinned by
   // dialogContainmentRemainderTripwire.test.js.
-  assert.equal(count(mainJsx, 'applyBackgroundInert(el, document)'), 9)
+  // #14907 wave 3: 9 → 10 for the wizard's advance warning (keyed on the DERIVED
+  // `wizardAdvanceWarnArmed`, so the release runs on close).
+  assert.equal(count(mainJsx, 'applyBackgroundInert(el, document)'), 10)
   assert.equal(count(profileJsx, 'applyBackgroundInert(el, document)'), 1)
   // each effect is guarded on a real document (node/SSR) and returns a
   // cleanup — a missing cleanup leaves the page inert forever

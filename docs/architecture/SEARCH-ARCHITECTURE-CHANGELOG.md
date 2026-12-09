@@ -34,6 +34,62 @@ aboutObjects: SEARCH-ARCHITECTURE.md, absent belief state, search design revisio
 
 ---
 
+## `#15597` — the TEXT index moves to Postgres, and every label is measured
+
+**What changed.** `SEARCH-ARCHITECTURE.md` §6.2's decision item 2 (*"the text index stays in the
+graph"*) was **reversed by the owner on 2026-12-07**, verbatim: *"most likely text search needs to
+move to postgres … generally we only want to do in FalkorDB what justifies paying for FalkorDB
+(postgres is way way cheaper)."* The move shipped:
+
+- `record_lexical` is the text leg's **primary** surface and now serves **all five** fulltext labels
+  (`:Event` and `:Source` were unserved — dropping the graph index without them would have been a
+  silent capability loss);
+- `graph_text_index` decides the placement: a store **with** a record keeps no graph fulltext index;
+  a store **with no record** keeps it, because it has nowhere else to answer from. An existing graph
+  is retired once, marked in the graph;
+- `search_engine.run_fts_query` asks the record first and falls back to the graph on
+  empty/declining/unreachable, so a projection lag is not an invisible miss;
+- a migration adds the two missing GIN indexes (`event`, `source`).
+
+**Why, and what it is worth.** Two separate reasons, both measured:
+
+1. **Restore.** The index is what makes a graph-key bulk restore block the whole FalkorDB instance.
+   Re-measured with `docs/evidence/12766-fulltext-restore/`'s own harness: at 90 000 nodes RESTORE
+   **1.412 s → 0.034 s** (41×) and the worst bystander `PING` **1388 ms → 43 ms** (32×). The committed
+   `#12766` figures (1.585 s / 1535.2 ms kept, 0.032 s / 41.2 ms dropped) are the same direction.
+2. **Cost.** Postgres is ~467× cheaper per GB than provisioned FalkorDB RAM (§2), and the text index
+   was the remaining in-graph search index after the vector move.
+
+**Quality: measured per label, not asserted.** `docs/research/2026-12-09-15597-text-move/` (artifact +
+pinned population + instrument `tools/pg_text_parity_15597.py`). `recall@k`, paired McNemar, n = 300
+per label, **zero lost rows in all twenty cells**:
+
+| label | graph @3 | record @3 | Δ @3 | p |
+|---|---|---|---|---|
+| `:Object` | 0.9633 | 0.9933 | +3.00 | 0.0039 |
+| `:Subject` | 0.9633 | 0.9933 | +3.00 | 0.0039 |
+| `:Event` | 0.9533 | 1.0000 | +4.67 | 0.0001 |
+| `:Point` | 0.0200 | 0.9300 | +91.00 | <0.001 |
+| `:Source` | 0.4100 | 0.9967 | +58.67 | <0.001 |
+
+**What the measurement corrected, so it is not rediscovered.** A naive port — hand Postgres OUR term
+list and OR-rank it — **loses** (−6.33 pts @3, −10.00 at every width ≥ 10). Two causes: (a) Postgres
+indexes `tools/test_lane.py` as ONE `file` lexeme, which a split term list cannot address — all 30
+`path` rows lost, so the read asks for `plainto_tsquery(query)` **∪** our terms; (b) `ts_rank_cd` has
+no IDF, so an OR-only ranking rewards matching MORE common terms — so the exact tier is ranked above
+the union tier. Both are in `record_lexical.text_statement`.
+
+⛔ **What did NOT change.** No response shape, no MCP/SDK surface, and no other index. The `#689`
+terminal cage and `:Source`'s D10 split still apply (now in SQL, using the real `document_kind`
+column rather than `props`). The residency fault-in label is unchanged — and a demoted node is now
+findable because the record answers FIRST, not only as a tail.
+
+⚠️ **`#13103`'s `pg_search` arm (0.9500 @3, −1.33 pts, p = 0.557) is not the arm that ships** — the
+posture is built-in `ts_rank` (no extension, no preload, no worker, no AGPL; `#13099` §6). The shipped
+arm was measured separately and is the table above.
+
+---
+
 ## `#11702` — absent belief state is `null` with `ep_state: "absent"`, never the neutral 0.5
 
 Landed by `#11803` (`fix(11702): absent belief state is null with ep_state, never 0.5`), which added the
