@@ -105,6 +105,9 @@ balance — §5 charges the peak, because a period that spikes and then cleans u
 - It is cheap by design, and it is expected to bind rarely. Its purpose is to make the promise
   *"nothing is ever deleted for space"* payable, not to be a revenue line.
 - The period is the subscription's own billing window, not a calendar month.
+- **The rate is decided: `$0.30` per GB-month** (`product/pricing.json` →
+  `billing.storage.dimensions.postgres_storage.overage_price_usd_per_gb_month`). The *included* amount per tier is
+  not (§9 decision 2), so the meter and the rate are settled while the free allowance is not.
 
 ### 2.3 The fast layer — what we do **not** bill
 
@@ -196,7 +199,7 @@ feature needs.
 | 7 | **the fast layer at 80 % / 100 %** | one notice each: nothing is lost, what a full layer means, how to add capacity | imply search has stopped working |
 | 8 | **at any time** | one usage view, **money first**: tokens processed this period, the charge so far, the projection, then the fast-layer gauge and the storage figure | show a percentage without the unit; show two numbers that can disagree |
 | 9 | **a refusal** | the quantity, the number, the reset, and the two real actions — *add capacity* or *buy credits* | "upgrade your plan" |
-| 10 | **the invoice** | the funding charge for the period — plus any outstanding debt, invoiced on cancellation (§5.2) — with the per-unit debits carried as a statement reconciling exactly to the usage view | an invoice line the usage view cannot explain |
+| 10 | **the invoice** | the funding charge for the period — plus any outstanding debt, invoiced on cancellation (§9) — with the per-unit debits carried as a statement reconciling exactly to the usage view | an invoice line the usage view cannot explain |
 
 **Vocabulary, everywhere.** *Nothing is lost.* *Add capacity.* *Data processed.* *Stored.* Never:
 *allowance reached*, *upgrade*, *may miss*, *exact match*, or a bare percentage.
@@ -270,8 +273,8 @@ action.
 | **A · included** | within the tier allowance | free | nothing |
 | **B · balance** | past included, inside the cap, balance covers it | debited from the balance | nothing |
 | **C · overdraft** | past included, **inside the cap**, balance spent | up to `20 % × (included + cap)` as **debt**, settled next cycle | *add credits*, or reduce the caps |
-| **D · cap** | the cap is reached | stops, per dimension | *raise the cap* |
-| **E · overdraft spent** | balance and overdraft both gone, cap not reached | stops | *add credits* |
+| **D · cap** | the cap is reached | stops where the dimension *can* stop work — processing and storage; the **graph** only slows, and reads never fail (§5.3) | *raise the cap* |
+| **E · overdraft spent** | balance and overdraft both gone, cap not reached | stops, on the same two dimensions as D | *add credits* |
 
 **And not everything resets by waiting**, which is why D and E need per-dimension copy rather than one line:
 **extraction** renews at the start of the next billing cycle; **storage** and **graph** do not — storage is held data
@@ -283,8 +286,8 @@ the next cycle" over a storage or graph cap is wrong.
 | alert | fires at | does maxing it stop the product? |
 |---|---|---|
 | **RAM** | 80 % / 100 % of the fast-search capacity (**tier + cap**) | **no** — the excess serves from the record; reads never fail, they stop being resident |
-| **Storage** | 80 % / 100 % of the storage capacity (**tier + cap**) | **only at a cap they set** — on an account with no way to bill it, at the allowance; otherwise the overage rate applies and writes continue (§1) |
-| **Extraction** | 80 % / 100 % **of a cap the customer set** — never of a tier allowance | **no, but work is deferred** — data is still stored and processed later |
+| **Storage** | 80 % / 100 % of the storage capacity (**tier + cap**) | **only at a cap they set** — on an account with no way to bill it, at the allowance; or when the balance and its credit line are both spent (§5.2 E); otherwise the overage rate applies and writes continue (§1) |
+| **Extraction** | 80 % / 100 % of **contracted capacity** — which for extraction only exists once a cap does, so it is never the tier alone (§5.3 rules 1–2) | **no, but work is deferred** — data is still stored and processed later |
 
 Three rules that keep this coherent with everything else in this document:
 
@@ -339,7 +342,8 @@ could be, and the phrase *"this is an estimate"* — never a quote.
 
 ⛔ **"A session that fills a 1 M-token context" is NOT 1 M tokens of text, and reading it as one overstates the cost by
 three orders of magnitude.** A session *consumes* context by re-sending the same material every turn; what we extract
-is the **transcript**, which is a small fraction of it. Measured over 1,297 real sessions: **11.8 M tokens consumed,
+is the **transcript**, which is a small fraction of it. Measured over 1,297 real sessions, as a **mean per session**:
+**11.8 M tokens consumed,
 2.9 k tokens of transcript** — about **0.025 %**. So a session that burned a full 1 M of context hands us roughly
 **250 tokens of text**, i.e. ~7.4 k extractor tokens — **0.3 % of a solo plan's extraction budget, not 60 %**.
 
@@ -378,7 +382,7 @@ money**, plus the multiplier that produced them.
 
 **A — by documents.** How many documents, plus one slider for average length with the six stops above. **The
 slider drives the multiplier as well as the size** — a short article is ~8× because a 1 k-token item is dominated
-by the fixed prompt, an median document ~3×, a book chapter ~2.75×. Output: data tokens → × that multiplier →
+by the fixed prompt, a median document ~3×, a book chapter ~2.75×. Output: data tokens → × that multiplier →
 extractor tokens → money.
 
 > 1,000 short articles (1.06 M tokens) → ≈8.8 M extractor tokens → **≈$13.20** at $1.50 per million.
@@ -588,7 +592,7 @@ These are the owner's. The design is complete without them; each is a number or 
 
 | # | decision | recommendation |
 |---|---|---|
-| 1 | **The extraction rate and the included extraction allowance** | the rate is **decided: $1.50 per million extractor tokens** (§6.6, owner 2026-11-25); the *included allowance* per tier is undecided. We **measure** extraction consumption today — the **allowance value** is the missing number, and until it exists the extraction gauge ships **rate-derived only**: consumption and the cap, in money, with the tokens-and-documents translation the decided $1.50 rate fully determines — but **no percentage of a tier allowance**, no "included in your plan" figure, and no tier-allowance translation, because that percentage's denominator is precisely the missing number. The ingest alert's percentage is gated with it. Inventing a tier allowance would be the one number we would have to walk back |
+| 1 | **The extraction rate and the included extraction allowance** | the rate is **decided: $1.50 per million extractor tokens** (§6.6, owner 2026-11-25); the *included allowance* per tier is undecided. We **measure** extraction consumption today — the **allowance value** is the missing number, and until it exists the extraction gauge ships **rate-derived only**: consumption and the cap, in money, with the tokens-and-documents translation the decided $1.50 rate fully determines — but **no percentage of a tier allowance**, no "included in your plan" figure, and no tier-allowance translation, because that percentage's denominator is precisely the missing number. The ingest alert's percentage is gated with it. **So is the credit line**, whose base is `0.20 × (tier allowance + cap)` (§5.1) — with the allowance undecided its value is unevaluable, so extraction's hard stop and states C/E ship gated too, or on a `0.20 × cap` fallback if the owner prefers that. Inventing a tier allowance would be the one number we would have to walk back |
 | 2 | **The included storage allowance, in money** | the rate is decided; the included amount is not. Needed because the credit line's base is `tier + cap` **in money** |
 | 3 | **Whether the free tier gets a one-off processing bundle** | yes, small and non-renewing — it is how a trial user finds out what the product does |
 | 4 | **Whose inbox the alerts reach** | the account owner; admin copied where an admin role exists (team). Solo and pro have no admin role, so the owner is the only recipient |

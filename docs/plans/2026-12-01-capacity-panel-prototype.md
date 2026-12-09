@@ -20,6 +20,13 @@ per screen** — a reply is `S3-25 yes`, `S2-17 change to …`. The approval lis
 *processing · storage · graph*, because an alert is a sentence and the panel is a label. Either way: never "upgrade",
 never "allowance reached", never "limit exceeded". Capacity before tier. Numbers in USD.
 
+⚠️ **Every figure on these screens assumes the tier allowance is `$0`.** That is the only assumption under which the
+`used` values below are derivable from the decided rates alone (`$1.50`/M extractor tokens, `$0.30`/GB-month,
+`$85`/GB-month). The **included allowance per tier is undecided** (`USAGE-AND-OVERAGE.md` §9 decisions 1–2), and when
+it lands the arithmetic moves: `used` is net of it, so storage at a 13.3 GB peak with a 1.3 GB included amount reads
+`$3.60`, not `$4.00`, and the aggregate moves with it. The **copy, the numbering and the layout do not** — those are
+what this document exists to settle.
+
 ---
 
 ## S1 · The capacity page (normal state)
@@ -271,19 +278,20 @@ breath, which neither of the alternatives did.
 
 #### Ingest
 
-> **Subject:** `[44] Processing is at {n}% of your capacity`
+> **Subject:** `[44] Processing is at {n}% of your contracted capacity`
 >
-> **Body:** `[45] You've used {n}% of the processing capacity in this monthly billing cycle. Your included allowance
-> resets on the {day} of each month (next: {date}). If you go past your contracted capacity, your data is still
-> saved but not processed until the next cycle. To keep processing now, add credits to your balance and raise your
-> spending cap on processing.` **`[46] → Add credits and raise the cap`**
+> **Body:** `[45] You've used {spent} of your {cap} processing capacity this cycle — {n}%. At this rate you will
+> reach your ceiling around {date}. Your data is still saved, but it stops being processed once the cap is reached;
+> the renewal on the {day} of the month does not bring it forward. To keep processing now, add credits to your
+> balance and raise your spending cap on processing.` **`[46] → Add credits and raise the cap`**
 
 #### Store
 
 > **Subject:** `[42] Your storage is at {n}%`
 >
-> **Body:** `[43] Your stored data is at {n}% of the capacity in this monthly billing cycle. When it reaches the cap
-> you set, new data stops being accepted.` **`[47] → Raise the storage cap`**
+> **Body:** `[43] Your stored data is at {n}% of the capacity in this monthly billing cycle. Once it reaches a cap you
+> have set, new data stops being accepted. If you have not set a cap, storage past your allowance is simply billed at
+> your per-GB rate and nothing stops.` **`[47] → Raise the storage cap`**
 
 #### Speed
 
