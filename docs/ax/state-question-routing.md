@@ -39,7 +39,8 @@ asked for — un-routed and un-reported, and so does `include_retracted=True`
 A `scope=` other than the default likewise keeps the read you asked for, and
 NAMING the default (`scope='current'`) stops the ended route — the word is a
 CHOICE, not a no-op, and the schema advertises it as the `default`, so a client that
-materialises that default holds a live-only read. The read's
+materialises that default holds a live-only read — unless it ALSO sets
+`include_retracted=True`, whose `all` read above wins. The read's
 other knobs (`fusion_*`, `time_aware`, …) are SDK-only: naming one here is
 REFUSED, as are `ended_scope=` and `include_terminal=`, which are parameters of the
 SDK's own read.
