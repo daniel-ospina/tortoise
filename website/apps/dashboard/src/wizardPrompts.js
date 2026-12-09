@@ -69,6 +69,13 @@ export const ADVERTISED_VERIFY_FILE_STEP_TEXT = `Call tortoise_graph_overview(se
 //: its step 2 must carry.
 export const LEGACY_VERIFY_HARNESSES = Object.freeze([
   'pi', 'cursor', 'claude', 'codex', 'claude-desktop', 'claude-web', 'hermes',
+  // #15607: Antigravity is a get_tool client on its DEFAULT (lazy) MCP path —
+  // `call_mcp_tool` reaches the server by tool NAME, so the retired alias is
+  // answered there exactly as it is for the leaves above. It keeps the shared
+  // body; the prompt's own note says to reach the tools through
+  // `call_mcp_tool`, and the installer writes no `eager` entries (an eager
+  // tool would be declared from `tools/list`, where the alias is absent).
+  'antigravity',
 ])
 
 export const verifyFileStepText = (harness) => (
@@ -204,6 +211,33 @@ export function wizardPromptText(harness, step, key, mode) {
   // #2827: both filesystem-less harnesses (Claude Desktop/Web) need only the
   // verify/file step in the conversation; the workflows body rides
   // wizardWorkflowsText below.
+  if (harness === 'antigravity') {
+    // #15607 stage 3: the same two-block handshake as Claude/Codex/Hermes
+    // (#3232) — config first, restart, then verify + first memory. Antigravity is
+    // a local config-writing agent (its `mcp_config.json` holds
+    // `mcpServers.tortoise` and `hooks.json` holds the capture pair), so the
+    // prompt names the MCP entry and the key, and the AGENT works out the
+    // mechanics.
+    //
+    // ⛔ WHY IT KEEPS THE SHARED LEGACY BODY (`LEGACY_VERIFY_HARNESSES`).
+    // Antigravity builds its tool surface from the server TWICE, and the default
+    // path is the one that keeps the retired names reachable: MCP tools are
+    // LAZY-loaded unless an entry sets `"eager": true`, and a lazy call goes
+    // through the built-in `call_mcp_tool(ServerName, ToolName, Arguments)` —
+    // a get_tool-by-name path, which is exactly the client class this list
+    // exists for (the retired name is stripped from `tools/list` but still
+    // answered on `get_tool`). The EAGER path would declare
+    // `mcp_tortoise_<tool>` from `tools/list` and would NOT see a retired name —
+    // which is why the install writes NO `eager` entries, and why the note below
+    // says how to reach the tools instead of promising a listing.
+    //
+    // ⛔ AND WHY STEP 1 NAMES NO SERVER CALL. The verify/file calls only work in
+    // a session that has loaded the config this prompt writes, so they live in
+    // the LATER block (#3232) — the tripwire test enforces that for every
+    // self-install leaf.
+    if (step === 1) return `Add Tortoise MCP at ${url}.\n${keyLine}\nSave it to my shell profile (export TORTOISE_API_KEY=…).\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\nAntigravity lazy-loads MCP tools: reach them through call_mcp_tool with ServerName "tortoise".\n${restartCue('antigravity')}\n${docs}`
+    if (step === 2) return WIZARD_STEP2_TEXT
+  }
   if (harness === 'claude-desktop' || harness === 'claude-web') {
     if (step === 2) return WIZARD_STEP2_TEXT
   }

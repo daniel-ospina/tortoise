@@ -603,6 +603,26 @@ class HarnessLayout:
     (``{"command": …, "timeout": …}``) and its own validator REJECTS a nested
     entry (``Hook script command must be a string``), which invalidates the
     WHOLE config so Cursor loads no hooks at all — a silent no-capture (#3819).
+
+    ``hook_container`` names the top-level key of the registration document
+    whose value maps EVENT → entry list.  Claude, Codex and Cursor all call it
+    ``hooks``; Antigravity's ``hooks.json`` is instead keyed by HOOK NAME, so
+    OUR registration is a named hook and the event map lives under that name
+    (``{"tortoise": {"Stop": [handler, …]}}``). Naming it here is what keeps
+    ONE reader (``_entry_command_dicts``/``registered_commands``) and ONE
+    writer for both shapes: the named shape differs ONLY in which key the event
+    map hangs from, and every consumer that hard-coded ``"hooks"`` would
+    silently read the Antigravity document as containing no registrations —
+    the "installed but reported absent" class this module exists to remove.
+
+    ``flat_entry_cursor_contract`` declares the two EXTRA requirements Cursor's
+    ``hooks.json`` carries ON TOP of the flat entry shape: a top-level
+    positive-integer ``version``, and a validator that rejects any entry it
+    cannot parse — thereby invalidating the whole file.  Both are Cursor's, not
+    the flat shape's: Antigravity is ALSO a flat-handler document and writing
+    Cursor's ``version`` key into it would add a top-level key Antigravity reads
+    as a hook definition.  Declared, never inferred from ``flat_entry``, so a
+    third flat harness cannot inherit Cursor's file format by accident.
     """
 
     harness: str
@@ -614,6 +634,16 @@ class HarnessLayout:
     root_env: str | None = None
     root_home_default: str | None = None
     flat_entry: bool = False
+    #: The top-level key of the registration document whose value is the
+    #: event → entry-list map. ``"hooks"`` for Claude/Codex/Cursor; Antigravity
+    #: keys its document by HOOK NAME, so ours lives under ``"tortoise"``.
+    hook_container: str = "hooks"
+    #: Cursor's TWO extra flat-document requirements (a positive-integer
+    #: ``version`` and a validator that invalidates the whole file on one bad
+    #: entry). Declared, never inferred from ``flat_entry`` — see the class
+    #: docstring: Antigravity is a flat-handler document WITHOUT them, and
+    #: writing ``version`` into it would add a key it reads as a hook.
+    flat_entry_cursor_contract: bool = False
     #: Whether this harness's SHIPPED hooks write a local ``hook-run``
     #: observation (``~/.tortoise/hook-runs/<harness>.json``) when they run.
     #: Only the Claude ``session-start.sh`` seam does (#3797): the reader
@@ -737,6 +767,11 @@ def _cursor_layout() -> HarnessLayout:
         root_env=None,
         root_home_default=".cursor",
         flat_entry=True,
+        # Cursor's two EXTRA file-format requirements (a positive-integer
+        # `version`, a validator that invalidates the WHOLE file on one entry it
+        # cannot parse). Declared explicitly so a flat-shaped harness that has
+        # neither — Antigravity — does not inherit them.
+        flat_entry_cursor_contract=True,
         scripts=(
             HookScriptSpec(
                 "tortoise-session-end.sh", "sessionEnd", None,
@@ -781,12 +816,86 @@ def _codex_layout() -> HarnessLayout:
     )
 
 
+def _antigravity_layout() -> HarnessLayout:
+    """The Google Antigravity capture seam as a layout (#15607 stage 2).
+
+    Antigravity reads lifecycle hooks from ``hooks.json`` — GLOBAL
+    ``~/.gemini/config/hooks.json`` or WORKSPACE ``<root>/.agents/hooks.json``
+    (docs ``antigravity.google/docs/hooks``, read 2026-12-08). The GLOBAL file
+    is the one this layout describes: ``root_home_default`` is
+    ``.gemini/config``, and there is NO config-dir env var (the docs name none,
+    unlike Codex's ``$CODEX_HOME``), so ``root_env`` stays ``None``.
+
+    ⛔ THE DOCUMENT IS KEYED BY HOOK NAME, NOT BY EVENT — the one shape fact
+    that differs from every sibling seam. ``{"tortoise": {"Stop": [handler]}}``
+    is our registration; ``hook_container="tortoise"`` is what makes the ONE
+    reader/writer pair (``_entry_command_dicts`` / ``_merge_capture_hooks``)
+    find it, and it is also the name Antigravity's ``/hooks`` inspector shows.
+
+    The handlers themselves are FLAT (``{"type": "command", "command": …}``)
+    directly under the event key — no matcher group, because for
+    ``SessionStart``/``Stop`` the docs say the matcher is ignored and the
+    structure is "a list of handlers directly under the event key". The
+    command is registered by ABSOLUTE path (the handler runs from the agent's
+    ``cwd``, not from the install dir). ⛔ NO ``timeout`` IS DECLARED, for
+    Cursor's and Codex's reason: Antigravity's documented default is 30 s and
+    both handlers return in milliseconds (they read stdin, hand off to a
+    detached worker and exit), so a pinned budget would be a number this repo
+    must defend against a client it has never run. ``None`` means "an entry
+    WITHOUT a timeout is current, not drift"; the field stays available for the
+    day a real budget must be pinned.
+    ⛔ It is NOT Cursor's flat contract: Antigravity's document has no
+    ``version`` key and no whole-file validator, so
+    ``flat_entry_cursor_contract`` stays False. Writing ``version`` into this
+    file would define a hook named "version".
+
+    TWO scripts, because both documented events are useful and each carries a
+    different half (the same accounting rule as Cursor's #2122 pair):
+
+    * ``Stop`` — the capture half. Its stdout is parsed as JSON, which is why
+      the shipped script prints exactly one JSON object and nothing else.
+    * ``SessionStart`` — the install-probe half (harness + timestamp, zero
+      content): the only SERVER-VISIBLE signal that the seam is installed on
+      this machine, since the browser cannot stat the user's filesystem.
+
+    ⚠️ UNVERIFIED AGAINST A LIVE CLIENT (#15607): no Antigravity install exists
+    on the machine this was written on. The event names, the file locations and
+    the payload field names are read from the docs; the transcript SCHEMA is
+    undocumented, which is why the parser is tolerant rather than
+    shape-claiming.
+    """
+    return HarnessLayout(
+        harness="antigravity",
+        hooks_dir="hooks",
+        settings_file="hooks.json",
+        absolute_command=True,
+        matcher=False,
+        root_env=None,
+        root_home_default=".gemini/config",
+        flat_entry=True,
+        hook_container="tortoise",
+        scripts=(
+            HookScriptSpec(
+                "tortoise-session-end.sh", "Stop", None,
+                "hooks/tortoise-session-end.sh",
+                source_subdir="antigravity-hooks", source_name="session-end.sh",
+            ),
+            HookScriptSpec(
+                "tortoise-session-start.sh", "SessionStart", None,
+                "hooks/tortoise-session-start.sh",
+                source_subdir="antigravity-hooks", source_name="session-start.sh",
+            ),
+        ),
+    )
+
+
 #: Shipped layouts.  Every seam with an installer is registered here, so it
 #: is drift-checked and upgradeable like Claude's (#3818, #3819).
 HARNESS_LAYOUTS: dict[str, HarnessLayout] = {
     "claude": _claude_layout(),
     "codex": _codex_layout(),
     "cursor": _cursor_layout(),
+    "antigravity": _antigravity_layout(),
 }
 
 
@@ -1352,6 +1461,22 @@ MANUAL_FIX_KINDS = frozenset({
     "foreign-artifact",
 })
 
+#: Blocking finding kinds a repair run DOES improve but cannot clear, so the
+#: only honest footer is "run it, then decide": merging our registration beside
+#: a foreign handler is worth doing, while switching the shared definition on
+#: starts that handler — the user's call, never a machine's. Naming them apart is
+#: what stops both wrong footers: "a manual fix before upgrade can run" is false,
+#: and the plain recommendation LOOPS (upgrade runs, the finding is
+#: byte-identical afterwards, and the footer repeats itself) — #15626 review.
+PARTIAL_FIX_KINDS = frozenset({
+    "settings-hook-disabled-foreign",
+})
+
+
+def is_partial_fix(kind: str) -> bool:
+    """Whether a repair run helps with ``kind`` but leaves the decision open."""
+    return kind in PARTIAL_FIX_KINDS
+
 
 def is_manual_fix(kind: str) -> bool:
     """Whether a finding of ``kind`` needs a human fix before any repair run.
@@ -1417,6 +1542,21 @@ _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 #: executed), not an option value.  Only valid for :data:`_SHELLS`: ``sudo -c``
 #: is ``--close-from`` (an option VALUE) and must not be recursed into.
 _SHELL_COMMAND_FLAGS = frozenset({"-c", "-lc", "-cl", "-ic"})
+
+#: The same question, answered the way bash does: a short-option CLUSTER
+#: containing ``c`` (``-ec``, ``-xc``, ``-euc``) is a command string too, and an
+#: enumerated set misses every cluster nobody thought of. ``--``-prefixed words
+#: are long options and never carry it.  Used by BOTH the ownership predicate and
+#: ``_invokes_script``'s recursion, because they must agree: when they did not,
+#: `bash -ec "<ours>; theirs"` was certified ours AND read the string's argv0 as
+#: the executed command.
+_REPARSING_COMMANDS = frozenset({"eval", ".", "source"})
+
+
+def _is_shell_command_flag(tok: str) -> bool:
+    """Whether ``tok`` is a shell flag whose NEXT token is a command string."""
+    return tok in _SHELL_COMMAND_FLAGS or (
+        not tok.startswith("--") and tok.startswith("-") and "c" in tok[1:])
 
 #: Shell separators that start a new command within a compound command line.
 _SEPARATORS = frozenset({"&&", "||", ";", "|", "&"})
@@ -1889,7 +2029,8 @@ def _dir_suffix_matches(tok: str, hooks_dir: str) -> bool:
 
 def _token_is_our_script(tok: str, script_name: str, hooks_dir: str | None,
                          root: str | os.PathLike[str] | None = None,
-                         *, lead_literal: bool = False) -> bool:
+                         *, lead_literal: bool = False,
+                         require_absolute: bool = False) -> bool:
     """True when a single EXECUTED token names our script under ``hooks_dir``.
 
     ``lead_literal`` says the token's first character is a ``$`` bash does NOT
@@ -1899,8 +2040,17 @@ def _token_is_our_script(tok: str, script_name: str, hooks_dir: str | None,
 
     Basename alone is not enough; the rejected forms are documented in
     :func:`_invokes_script`.
+
+    ``require_absolute`` is the OWNERSHIP-GATE switch (``absolute_command``
+    layouts): the handler runs from the AGENT's cwd, not the install root, so a
+    relative or ``$VAR``-prefixed token resolves against a directory this
+    module cannot know and is therefore never certifiably ours.  Drift
+    detection leaves it False — it must still recognise the ``$PWD``/relative
+    spellings so it can flag and repair them.
     """
     if Path(tok).name != script_name:
+        return False
+    if require_absolute and (tok.startswith("$") or not os.path.isabs(tok)):
         return False
     if hooks_dir is None:
         return True
@@ -1949,7 +2099,8 @@ def _token_is_our_script(tok: str, script_name: str, hooks_dir: str | None,
 def _invokes_script(command: str, script_name: str,
                     hooks_dir: str | None,
                     root: str | os.PathLike[str] | None = None,
-                    *, matched: list[str] | None = None) -> bool:
+                    *, matched: list[str] | None = None,
+                    require_absolute: bool = False) -> bool:
     """True when a command line EXECUTES our script under ``hooks_dir``.
 
     ``matched``, when given, receives the raw token the classifier resolved as
@@ -2182,7 +2333,8 @@ def _invokes_script(command: str, script_name: str,
             # unknowable, and a conditional RHS behind it is judged foreign.
             query_operand_pending = False
             if _token_is_our_script(tok, script_name, hooks_dir, root,
-                                    lead_literal=lead_literal):
+                                    lead_literal=lead_literal,
+                                    require_absolute=require_absolute):
                 query_list_status = ("failure" if query == "negated"
                                      else "success")
             continue
@@ -2194,7 +2346,8 @@ def _invokes_script(command: str, script_name: str,
             # shell's positional args ($0, $1, …), not commands.
             expect_cmd = False
             if _invokes_script(tok, script_name, hooks_dir, root,
-                               matched=matched):
+                               matched=matched,
+                               require_absolute=require_absolute):
                 return True
             continue
         if skip_next:
@@ -2297,7 +2450,7 @@ def _invokes_script(command: str, script_name: str,
             options = _OPTIONS_WITH_ARG.get(launcher_word, frozenset())
             long_booleans = _BOOLEAN_LONG.get(launcher_word, frozenset())
             short_booleans = _BOOLEAN_SHORT.get(launcher_word, frozenset())
-            if launcher_word in _SHELLS and tok in _SHELL_COMMAND_FLAGS:
+            if launcher_word in _SHELLS and _is_shell_command_flag(tok):
                 # A shell's ``-c`` argument is a command STRING to re-parse.
                 recurse_next = True
             elif tok == "--":
@@ -2345,7 +2498,8 @@ def _invokes_script(command: str, script_name: str,
             continue
         expect_cmd = False
         if _token_is_our_script(tok, script_name, hooks_dir, root,
-                                lead_literal=lead_literal):
+                                lead_literal=lead_literal,
+                                require_absolute=require_absolute):
             if matched is not None:
                 matched.append(tok)
             return True
@@ -2479,10 +2633,11 @@ def registered_commands(root: str | os.PathLike[str],
     settings_path = layout.settings_path(Path(root))
     if settings_path is None:
         return []
-    data, _refusal = _load_settings(settings_path)
+    data, _refusal = _load_settings(
+        settings_path, layout.hook_container)
     if not isinstance(data, dict):
         return []
-    hooks = data.get("hooks")
+    hooks = data.get(layout.hook_container)
     if not isinstance(hooks, dict):
         return []
     commands: list[tuple[str, str]] = []
@@ -2500,8 +2655,16 @@ def registered_commands(root: str | os.PathLike[str],
     return commands
 
 
-def _load_settings(path: Path | None) -> tuple[dict | None, str | None]:
+def _load_settings(path: Path | None,
+                   container: str = "hooks") -> tuple[dict | None, str | None]:
     """Load a settings file.  Returns ``(data, error)`` — never raises.
+
+    ``container`` is the layout's top-level key for the event map
+    (``HarnessLayout.hook_container``): ``"hooks"`` for every nested/flat
+    document, ``"tortoise"`` for Antigravity's hook-name-keyed one. It only
+    decides WHICH key the shape check below reads — the document is otherwise
+    validated identically, so a named-hook document cannot slip past a check
+    the ``"hooks"`` document is held to.
 
     "Never raises" is the contract the entry points that route through this
     loader state in their own words (``registered_commands`` and
@@ -2554,9 +2717,10 @@ def _load_settings(path: Path | None) -> tuple[dict | None, str | None]:
                       f"({e.__class__.__name__}) — refusing to touch it")
     if not isinstance(data, dict):
         return None, f"{path} top level is not a JSON object — refusing to touch it"
-    hooks = data.get("hooks")
+    hooks = data.get(container)
     if hooks is not None and not isinstance(hooks, dict):
-        return None, f'{path} "hooks" is not a JSON object — refusing to touch it'
+        return None, (f'{path} "{container}" is not a JSON object — refusing '
+                      "to touch it")
     return data, None
 
 
@@ -2805,12 +2969,241 @@ def _flat_structure_refusal(data: dict) -> str | None:
     return None
 
 
+#: The field Antigravity's hook definition carries to switch a hook off WITHOUT
+#: removing it — ``"enabled": false`` (docs ``antigravity.google/docs/hooks``,
+#: "Set to false to disable the hook without removing it. Defaults to true").
+#: A named-hook document (``harness.hook_container != "hooks"``) therefore has a
+#: state in which our registration is PRESENT and the client will NEVER RUN it.
+#: ⛔ Nothing else in this module could see that state, and both readers would
+#: call it healthy: ``detect_install`` finds the command, and
+#: ``session_verify`` FIRES THE SCRIPT ITSELF (``HEADLESS_FIRABLE``) and reports
+#: the session captured — a false PASS over an inert seam.
+_HOOK_ENABLED_KEY = "enabled"
+
+
+def _named_hook_disabled(layout: HarnessLayout, data: dict) -> bool:
+    """Whether a NAMED-hook document holds our hook switched off.
+
+    Always ``False`` for the event-keyed documents (``hook_container ==
+    "hooks"``): Claude/Codex/Cursor have no per-hook ``enabled`` sibling — their
+    ``hooks`` value IS the event map — so reading one there would be inventing
+    a field the harness never writes.
+    """
+    if layout.hook_container == "hooks":
+        return False
+    container = data.get(layout.hook_container)
+    if not isinstance(container, dict):
+        return False
+    return container.get(_HOOK_ENABLED_KEY) is False
+
+
+def _command_opens_shell_command_string(
+        tokens: list[tuple[str, bool, bool]], index: int) -> bool:
+    """Whether the CURRENT command opened a shell command string before
+    ``tokens[index]`` — i.e. a shell word followed by one of its `-c` flags.
+
+    The token at ``index`` is a quoted span; this answers "is it that string?".
+    A shell's options may sit between the two (`bash -e -c`, `bash --norc -c`),
+    and a launcher may precede them (`env bash -e -c`), so this scans the current
+    command instead of looking two tokens back — the adjacency test it replaces
+    certified every one of those compounds as ours.
+    """
+    sees_shell = False
+    for j in range(index):
+        tok, quoted, _lead = tokens[j]
+        if not quoted and (tok in _SEPARATORS or tok in _GROUP):
+            sees_shell = False  # a new command started: forget the shell
+            continue
+        # ⛔ THE SHELL WORD MAY ITSELF BE QUOTED. `_as_launcher` deliberately
+        # accepts a quoted launcher (`'/bin/bash' -c …`), so skipping every
+        # quoted token here made that spelling certify as ours while bash ran
+        # the string. Only the FLAG keeps its unquoted requirement, matching
+        # `_invokes_script`, which does not recurse into a quoted `-c`.
+        word = tok.rsplit("/", 1)[-1]
+        if word in _SHELLS:
+            sees_shell = True
+        elif (sees_shell and not quoted and _is_shell_command_flag(tok)):
+            return True
+    return False
+
+
+def _named_container_is_all_ours(layout: HarnessLayout, container: object,
+                                 root: str | os.PathLike[str] | None) -> bool:
+    """Whether every handler in a NAMED hook's event lists is one of OUR scripts.
+
+    ⛔ THIS IS THE OWNERSHIP TEST FOR SWITCHING A HOOK BACK ON. Antigravity's
+    ``enabled`` is a property of the hook NAME, so a user's own hook that happens
+    to be called ``tortoise`` (the most natural name for a hand-written install)
+    is the same container ours lives in. Flipping it on without checking what is
+    INSIDE would silently start a script Tortoise never wrote — and nothing would
+    say so. A container we cannot classify (a non-list event, a handler with no
+    string command) is not one we may switch on either: "cannot tell" resolves to
+    "leave it alone".
+
+    An EMPTY container is all-ours (vacuously): it holds no foreign handler, so
+    re-arming it only affects the definition we created.
+
+    ⛔ ``absolute_command`` LAYOUTS RUN FROM THE AGENT'S CWD. A relative or
+    ``$VAR``-prefixed command in such a layout resolves against the cwd, not
+    the install root, so it is declined outright (``require_absolute``) —
+    certifying it would switch on a script at a path this module cannot prove
+    is ours.
+    """
+    if not isinstance(container, dict):
+        return False
+    for event, entries in container.items():
+        if event == _HOOK_ENABLED_KEY:
+            continue
+        if not isinstance(entries, list):
+            return False
+        for entry in entries:
+            # ⛔ AN ENTRY WE CANNOT READ IS NOT AN ENTRY WE MAY SWITCH ON. A bare
+            # string, a nested wrapper, a prompt hook — `_entry_command_dicts`
+            # yields NOTHING for all of them, and the loop below would then add
+            # no evidence either way and call the container ours. "Cannot tell"
+            # resolves to "leave it alone", which is what this docstring says
+            # and what the rest of the guard block already does for every
+            # interpreter it is about to execute.
+            inners = list(_entry_command_dicts(entry, flat=layout.flat_entry))
+            if not inners:
+                return False
+            for inner in inners:
+                command = inner.get("command")
+                if not isinstance(command, str):
+                    return False
+                # ⛔ ONE HANDLER PER ENTRY, OR WE CANNOT CERTIFY IT. The question
+                # `_invokes_script` answers is "does this line EXECUTE our hook",
+                # which a COMPOUND line ("/usr/local/bin/theirs.sh && <our hook>")
+                # satisfies — so a shape-blind "ours" verdict would switch the
+                # definition back on and start the user's script. This is the
+                # missing half, asked of the SAME TOKENIZER (never a second
+                # parser: a substring or hand-rolled scan got this wrong twice —
+                # it called a shlex-quoted path chained, and it missed a compound
+                # hidden inside double quotes, where bash still substitutes).
+                tokens = _split_command(command)
+                if not tokens:
+                    return False  # unterminated quote: nothing executes
+                # ⛔ ARITHMETIC IS NOT INERT, AND THE TOKENIZER DROPS IT. bash
+                # substitutes inside `$(( … ))` — `$(( 1 + $(theirs) ))` RUNS
+                # theirs — and `_split_command` removes the whole expansion from
+                # the stream, so no token-level test can see it. `(( … ))` (the
+                # arithmetic COMMAND) disappears the same way. Neither shape
+                # belongs in a hook registration, so "cannot tell" → refuse.
+                if "$((" in command or "((" in command:
+                    return False
+                # ⛔ TWO SHAPES A HOOK REGISTRATION NEVER NEEDS AND A DENYLIST
+                # CANNOT FOLLOW. `eval`/`.`/`source` RE-PARSE their arguments, so
+                # a quoted separator after them is not inert (`eval <ours> ';'
+                # theirs` runs theirs) — they cannot be prefix-transparent. And
+                # `$'…'` (ANSI-C quoting) can encode any separator invisibly to
+                # the token text. Both decline.
+                if any(not q and t.rsplit("/", 1)[-1] in _REPARSING_COMMANDS
+                       for t, q, _ in tokens):
+                    return False
+                if any("'" in t[1:] and t.startswith("$") for t, _, _ in tokens):
+                    return False
+                for index, (tok, quoted, lead_literal) in enumerate(tokens):
+                    ours_here = any(
+                        _token_is_our_script(tok, spec.name, layout.hooks_dir,
+                                             root, lead_literal=lead_literal,
+                                             require_absolute=layout.absolute_command)
+                        for spec in layout.scripts)
+                    if quoted:
+                        # ⛔ A QUOTED SPAN IS NOT AUTOMATICALLY INERT, AND NOT
+                        # AUTOMATICALLY LIVE — it depends what is inside it:
+                        #   * our own (`shlex.quote`d) path → ours, separators
+                        #     inside it are literal;
+                        #   * `$(…)` / a backtick → bash SUBSTITUTES inside
+                        #     double quotes, so a command runs as an argument;
+                        #   * `;`/`|`/`&`/newline → inert in an ARGUMENT, but
+                        #     live in a shell's `-c` COMMAND STRING;
+                        #   * anything else → an ordinary argument.
+                        # Refusing every quoted span with `&` (the first cut)
+                        # made a legitimate registration impossible to re-arm;
+                        # accepting every quoted span certified a compound
+                        # hidden in `bash -c "…"`.
+                        if ours_here:
+                            continue
+                        if "$(" in tok or "`" in tok:
+                            return False
+                        # ⛔ NOT AN INDEX LOOKBACK. `bash -e -c "…; …"`, `bash
+                        # --norc -c …`, `env bash -e -c …` put options between
+                        # the shell and `-c`; an adjacency test missed every one
+                        # of them and certified the compound as ours. The
+                        # question is "did a shell's command-string flag open
+                        # this command?", answered by the tokens of the CURRENT
+                        # command only.
+                        if (_command_opens_shell_command_string(tokens, index)
+                                and any(ch in tok for ch in
+                                        (";", "|", "&", "\n"))):
+                            return False
+                        continue
+                    if tok in _SEPARATORS or tok == "`":
+                        # ⛔ ONLY THE DESCRIPTOR-DUP SPELLING, FOR ANY FD. The
+                        # test must be an EXACT, UNQUOTED `N>` operator followed
+                        # by an fd number: a PREFIX regex also matched
+                        # `>/dev/null` (so `<hook> >/dev/null & theirs` passed),
+                        # and membership in `_REDIRECT_OPS` only covers fds 1/2
+                        # (so a hand-edited `<hook> 3>&1` could never converge).
+                        if tok == "&" and index >= 1:
+                            prev_tok, prev_quoted, _ = tokens[index - 1]
+                            next_tok = (tokens[index + 1][0]
+                                        if index + 1 < len(tokens) else "")
+                            if (not prev_quoted
+                                    and re.fullmatch(r"\d*>", prev_tok)
+                                    and next_tok.isdigit()):
+                                continue
+                        return False
+                    # ⛔ SUBSTITUTION IS NOT OWN-TOKEN. `_split_command` only
+                    # emits a STANDALONE `$`/`<`/`>` when the character starts a
+                    # token; mid-token (`x=$(…)`, `--tag=$(…)`) and `${…:-$(…)}`
+                    # spellings arrive glued to their neighbour, and an
+                    # equality test missed all of them (a foreign script ran
+                    # while the container certified as ours).
+                    if "$(" in tok or "`" in tok:
+                        return False
+                    if tok[-1:] in ("$", "<", ">") \
+                            and index + 1 < len(tokens) \
+                            and tokens[index + 1][0] == "(" \
+                            and not tokens[index + 1][1]:
+                        # `x=$(…)`, `<(...)`, `>(...)`: a command runs too.
+                        return False
+                if not any(_invokes_script(command, spec.name,
+                                           layout.hooks_dir, root,
+                                           require_absolute=layout.absolute_command)
+                           for spec in layout.scripts):
+                    return False
+    return True
+
+
 def _settings_findings(layout: HarnessLayout, data: dict,
                        root: str | os.PathLike[str] | None = None,
                        ) -> list[Finding]:
-    hooks = data.get("hooks") or {}
+    hooks = data.get(layout.hook_container) or {}
     findings: list[Finding] = []
-    if layout.flat_entry:
+    if _named_hook_disabled(layout, data):
+        # ⛔ WHO OWNS THE CONTAINER DECIDES WHO REPAIRS IT. When it also holds a
+        # handler Tortoise did not write, switching the definition on would
+        # start that script — a decision only the user can make — so the state
+        # is reported under its OWN kind, with the reason in the message.
+        # ⛔ IT IS NOT A `MANUAL_FIX_KINDS` MEMBER: `hooks upgrade` still runs
+        # for it (it merges our handlers beside theirs and declines only the
+        # re-arm), so suppressing the recommendation would steer the user away
+        # from the command that does the part it can do.
+        ours_only = _named_container_is_all_ours(
+            layout, data.get(layout.hook_container), root)
+        findings.append(Finding(
+            "settings-hook-disabled" if ours_only
+            else "settings-hook-disabled-foreign",
+            f"{layout.harness} hooks.json holds our hook "
+            f"{layout.hook_container!r} with \"enabled\": false — the harness "
+            "will never run it, so this seam captures nothing"
+            + ("" if ours_only else ". That definition also holds a handler "
+               "Tortoise did not write, so `hooks upgrade` merges our "
+               "registration beside it and leaves the definition off — "
+               "re-enabling it (which starts their script too) is your call"),
+        ))
+    if layout.flat_entry_cursor_contract:
         # Cursor's validator rejects the WHOLE document — after which NO hook
         # fires — on a missing/non-positive `version`, an unknown event key, a
         # non-list event value, or any entry it cannot parse (verified live
@@ -2845,7 +3238,7 @@ def _settings_findings(layout: HarnessLayout, data: dict,
                 script=spec.name, event=spec.event,
             ))
             continue
-        if layout.flat_entry:
+        if layout.flat_entry_cursor_contract:
             # (The whole-document refusal above already covers every event, so
             # this is only reached when the document is valid.)
             pass
@@ -3089,7 +3482,7 @@ def detect_install(root: str | os.PathLike[str], harness: str = "claude",
             "installs untouched",
             blocking=False,
         ))
-    data, error = _load_settings(settings_path)
+    data, error = _load_settings(settings_path, layout.hook_container)
     if error is not None:
         findings.append(Finding("unreadable-settings", error))
         return findings
@@ -3431,9 +3824,10 @@ def is_installed(root: str | os.PathLike[str], harness: str = "claude") -> bool:
         return True
     settings_path = layout.settings_path(Path(root))
     if settings_path is not None and settings_path.exists():
-        data, error = _load_settings(settings_path)
+        data, error = _load_settings(settings_path,
+                                       layout.hook_container)
         if error is None and data:
-            hooks = data.get("hooks") or {}
+            hooks = data.get(layout.hook_container) or {}
             for spec in layout.scripts:
                 entries = hooks.get(spec.event)
                 if isinstance(entries, list) and any(
@@ -3479,7 +3873,7 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
     changed.
     """
     changed = False
-    if layout.flat_entry:
+    if layout.flat_entry_cursor_contract:
         # Cursor's `hooks.json` REQUIRES a positive-integer `version`; without
         # it Cursor rejects the WHOLE file and loads no hooks.  Set it when
         # absent/invalid, never overwrite a user's valid value.  (A valid
@@ -3492,10 +3886,47 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
                 f"hooks.json (was {version!r}; Cursor rejects the whole file "
                 "without a positive integer version)")
             changed = True
-    hooks = data.get("hooks")
+    hooks = data.get(layout.hook_container)
     if not isinstance(hooks, dict):
         hooks = {}
-        data["hooks"] = hooks
+        data[layout.hook_container] = hooks
+    #: ⛔ OWNERSHIP, NOT JUST SHAPE. `enabled` is a property of the hook NAME on
+    #: Antigravity, so a hand-written hook the user called `tortoise` shares the
+    #: container ours lives in — and switching it on starts their script. Both
+    #: repair paths must ask the same question, because they are the same
+    #: decision: `capture_install`'s install/`record on` already gates on this,
+    #: and a divergent verdict here meant the tool's own "run `hooks upgrade` to
+    #: repair" hint switched on a script Tortoise never wrote.
+    rearm_ok = (layout.hook_container == "hooks"
+                or _named_container_is_all_ours(layout, hooks, root))
+    if _named_hook_disabled(layout, data) and rearm_ok:
+        # ⛔ THE RE-ARM IS GATED ON THE NAMED-HOOK SHAPE (and, above, on the
+        # container being OURS). The event-keyed documents (Claude/Codex/Cursor)
+        # have no per-hook `enabled` sibling — their `hooks` value IS the event
+        # map — so an ungated rewrite would invent a field the harness never
+        # writes and report re-enabling a hook that was never switched off.
+        hooks[_HOOK_ENABLED_KEY] = True
+        # ⛔ `changed` IS NOT IMPLIED BY APPENDING AN ACTION. `upgrade_install`
+        # writes the document only when this returns True, so the first cut
+        # reported the re-enable and left the flag off — the repair path
+        # announcing a fix it did not make, over the very file it graded.
+        changed = True
+        actions.append(
+            f"settings: re-enabled the {layout.hook_container!r} hook in "
+            f"{layout.harness} hooks.json (it carried \"enabled\": false)")
+    elif (layout.hook_container != "hooks" and isinstance(hooks, dict)
+          and hooks.get(_HOOK_ENABLED_KEY) is False and not rearm_ok):
+        # The decline is REPORTED, never swallowed: our registration is merged
+        # beside theirs, the definition stays off, and the run says which one it
+        # achieved instead of claiming a repair it declined to make.
+        # ⛔ MODE-NEUTRAL PHRASING: `upgrade_install` prefixes every action with
+        # `[dry-run] ` and writes nothing, so a past-tense action would claim a
+        # write that did not happen — the defect fixed on the install path.
+        actions.append(
+            f"⚠️ the {layout.hook_container!r} hook stays switched off in "
+            f"{layout.harness} hooks.json — the same container holds a handler "
+            "Tortoise did not write, so switching it on would start that "
+            "script too. Re-enable it yourself if you want both to run")
     for spec in layout.scripts:
         entries = hooks.get(spec.event)
         if not isinstance(entries, list):
@@ -3602,7 +4033,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             )
             return result
 
-    data, error = _load_settings(settings_path)
+    data, error = _load_settings(settings_path, layout.hook_container)
     if error is not None:
         result.refused = f"Refusing: {error}"
         return result

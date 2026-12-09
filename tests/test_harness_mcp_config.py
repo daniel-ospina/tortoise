@@ -3004,7 +3004,12 @@ def test_9660_the_org_choice_precedes_authorize_on_every_recipe_carrier():
         ("wizard step", step_line(harnesses, "confirm Connect Tortoise in the dialog")),
         ("docs row", span(docs, "chatgpt.com/settings/plugins-settings", "</li>")),
         ("served document",
-         span(skill, "#1701 — ChatGPT is an 8th harness",
+         # #15607: the heading moved to "9th harness" when Antigravity joined the
+         # harness table as its sixth config-writing row. The anchor is
+         # deliberately a FAILURE when it cannot be found — it guards the ChatGPT
+         # recipe's Organization-before-Authorize order, and a test that tolerated
+         # a missing anchor would silently stop guarding it.
+         span(skill, "#1701 — ChatGPT is a 9th harness",
               "installing the three reusable skills")),
     ]
     for label, block in blocks:

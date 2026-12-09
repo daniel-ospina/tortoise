@@ -35,6 +35,7 @@
       "\"cursor\"",
       "\"pi\"",
       "\"hermes\"",
+      "\"antigravity\"",
       "\"chatgpt\""
     ],
     "wizardHarness": [
@@ -45,6 +46,7 @@
       "\"cursor\"",
       "\"pi\"",
       "\"hermes\"",
+      "\"antigravity\"",
       "\"chatgpt\"",
       "null"
     ],
@@ -429,6 +431,11 @@
         {
           "label": "wizardHarness=\"hermes\",harnessKey=\"tk_snapshot\",welcomeKey=\"tk_snapshot\"",
           "text": "tortoise install hermes --api-key tk_snapshot\n\n# Session capture for Hermes (#15545)\n# Installing this extension IS the opt-in: unlike the Claude Code, Codex and\n# Cursor hooks it reads no TORTOISE_CAPTURE opt-in, so the shipped capture\n# step can never silently do nothing.\n# Your Organization's Agent sessions toggle is default-ON (ToS-covered) and can\n# only refuse a file — the server answers 409 while it is off (Memory sources >\n# Agent sessions). It never enables capture.\n# The plugin registers pre_llm_call (recall) and on_session_end plus\n# on_session_finalize (capture). Hermes documents both session hooks as\n# firing at the end of a conversation and at CLI/gateway teardown; neither\n# carries the conversation, so the plugin reads the turns from\n# $HERMES_HOME/state.db (the same store tortoise sessions import reads).\n# The seam is the plugin entry module, tortoise/hermes-plugin/__init__.py, which\n# the installer copies beside plugin.yaml into\n# $HERMES_HOME/plugins/tortoise-volunteer/.\n# Install it with the product's own seam installer (it writes the plugin,\n# merges the mcp_servers.tortoise entry and refuses a directory it cannot\n# prove it wrote):\ntortoise record on --harness hermes\n# Stop recording later without disconnecting the tools:\ntortoise record off --harness hermes\n# Backfill past Hermes sessions with (a separate, consent-gated path):\ntortoise sessions import --harness hermes --file <state.db>\n\n# Install the Tortoise skills (how-to-use-tortoise, tortoise-decide, tortoise-file-finding):\ncurl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness hermes\n\n# Persist the key for future sessions — add this line to your shell profile (~/.zshrc, ~/.bashrc, or equivalent):\nexport TORTOISE_API_KEY=tk_snapshot",
+          "tags": []
+        },
+        {
+          "label": "wizardHarness=\"antigravity\",harnessKey=\"tk_snapshot\",welcomeKey=\"tk_snapshot\"",
+          "text": "tortoise install antigravity --api-key tk_snapshot --scope global\n\n# Session capture for Antigravity (#15607)\n# Filing is OFF until this machine opts in — `export TORTOISE_CAPTURE=1`\n# (truthy: 1/true/yes/on), and a credential alone never enables capture.\n# Without that opt-in the Stop hook files no session to Tortoise Cloud.\n# The transcript stays in Antigravity's own brain/<conversationId> store.\n# Your Organization's Agent sessions toggle is default-ON (ToS-covered) and can\n# only refuse a file — the server answers 409 while it is off (Memory sources >\n# Agent sessions). It never enables capture.\n# Antigravity reads lifecycle hooks from hooks.json — global\n# ~/.gemini/config/hooks.json or workspace <project>/.agents/hooks.json — and\n# passes every handler a JSON payload on stdin whose transcriptPath names the\n# conversation transcript.\n# The seam is a PAIR shipped in tortoise/antigravity-hooks/ and installed as\n# ~/.gemini/config/hooks/:\n#   Stop         -> tortoise/antigravity-hooks/session-end.sh\n#                   (files the session)\n#   SessionStart -> tortoise/antigravity-hooks/session-start.sh\n#                   (install probe: harness + timestamp only, no content)\n# Install it with the product's own seam installer (it copies both scripts to\n# ~/.gemini/config/hooks/ and merges their registrations under the hook NAME\n# \"tortoise\" — Antigravity's hooks.json is keyed by hook name, not by event):\ntortoise record on --harness antigravity\n# Stop recording later without disconnecting the tools:\ntortoise record off --harness antigravity\n\n# Install the Tortoise skills (how-to-use-tortoise, tortoise-decide, tortoise-file-finding):\ncurl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness antigravity\n\n# Persist the key for future sessions — add this line to your shell profile (~/.zshrc, ~/.bashrc, or equivalent):\nexport TORTOISE_API_KEY=tk_snapshot",
           "tags": []
         },
         {
