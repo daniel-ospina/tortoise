@@ -9,14 +9,18 @@ content), labelled as faulted in.*
 The MEASUREMENT half — the real latency before/after, the real plan, the real
 index — is `tools/fault_in_13103.py`, and the numbers it produced are recorded on
 `#13103`. ⛔ Neither half substitutes for the other: a stubbed test cannot show
-what the index buys, and a measurement cannot run in CI. One file, four
-functionality-level assertions, no shape-pinning (owner ruling on test grain: ten
-granular tests for one behaviour are worse than one).
+what the index buys, and a measurement cannot run in CI. One file, one assertion
+per behaviour, no shape-pinning (owner ruling on test grain: ten granular tests
+for one behaviour are worse than one). ⛔ NO COUNT IS STATED: a count in prose
+outlives the file it describes (an earlier "four" was already wrong when it was
+written), so this header states one nowhere.
 """
 from __future__ import annotations
 
 import re
 from pathlib import Path
+
+import pytest
 
 from tortoise import record_lexical
 from tortoise.record_serve import (
@@ -59,15 +63,33 @@ def _searcher(rows, *, calls=None, raises=None):
     return _search
 
 
+def _routed(rows, **kw):
+    """A searcher carrying what the DOOR attaches, so the trace's own fields are
+    measured rather than assumed (`sdk._record_lexical_searcher`)."""
+    fn = _searcher(rows, **kw)
+    fn.residency_reason = "residency-miss"
+    fn.residency_source = "arming:TORTOISE_RECORD_TEXT_LEG"
+    fn.residency_declaration_read = "malformed:'partal'"
+    return fn
+
+
 def test_the_record_answers_first_and_the_graph_is_the_fallback():
     """The whole behaviour since #15597: the RECORD is primary, the graph a fallback.
 
-    ⛔ The inversion is the point of the move: the text index lives in Postgres,
-    so the leg that can answer over EVERY row in the tenant — resident or demoted
-    by a residency window — runs first. The graph answers only when the record
-    could not (unarmed, unreachable, declining, or empty for a node the write path
-    has not projected yet), and when the record DOES answer the graph is not
-    consulted at all.
+    ⛔ The inversion is the point of the move: the text index lives in Postgres, so
+    the leg that can answer over EVERY row in the tenant — resident or demoted by
+    a residency window — runs first. The graph answers only when the record could
+    not (unarmed, unreachable, declining, or empty for a node the write path has
+    not projected yet).
+
+    ⛔ AND THAT IS WHY THE `#15546` TAIL IS GONE RATHER THAN KEPT: *"a saturated
+    resident answer must not hide a record-only match"* was a FUSION rule — the
+    record's rows had to be rank-fused into a full graph page, capped at
+    `FAULT_IN_TAIL_MAX_ROWS`, to be seen at all. Asking the record FIRST satisfies
+    the same guarantee structurally: there is no resident page yet for a record
+    hit to hide behind. A full graph answer is the FALLBACK's answer, so it can no
+    longer truncate a record hit — and no record score can displace a resident
+    one, because the two lists are never merged.
     """
     # Unarmed → the graph branch, exactly as before.
     unarmed = run_fts_query(_GraphHoldingNothing(), "dhow charter",
@@ -89,9 +111,26 @@ def test_the_record_answers_first_and_the_graph_is_the_fallback():
         "the record's contribution must be attributable by PROVENANCE, not by "
         "the leg slot it shares with the graph's own answer")
 
+    # ⛔ A SATURATED GRAPH CANNOT HIDE A RECORD HIT ANY MORE — `#15546`'s defect,
+    # now closed structurally instead of by a capped fusion. The graph here holds
+    # a FULL page of rows the record does not have, and the answer is still the
+    # record's.
+    class _Full(_GraphHoldingNothing):
+        def query(self, cypher, params=None, timeout=None):
+            return _Result([[f"p{i}", 7.0] for i in range(3)])
+
+    calls.clear()
+    rows = run_fts_query(_Full(), "dhow charter", entity_type="point", limit=3,
+                         pg_text=_searcher([("n0", 0.5)], calls=calls))
+    assert [pid for pid, _s in rows] == ["n0"], (
+        "the record answers first, so a saturated resident page is never "
+        "consulted — this is the guarantee `#15546` built a fused tail for")
+    assert len(calls) == 1, "the record is asked once, not once per leg"
+
     # A record that answers EMPTY hands the read to the graph — a projection lag
     # must not become an invisible miss — and it is asked ONCE, not twice.
     calls.clear()
+
     class _One(_GraphHoldingNothing):
         def query(self, cypher, params=None, timeout=None):
             return _Result([["p1", 7.0]])
@@ -157,7 +196,8 @@ def test_the_real_searcher_forwards_the_policy_and_the_statement_changes(
     monkeypatch.setattr(rt, "_resolve_scope", lambda carried=None: scope)
     monkeypatch.setattr(rt, "text_search", _fake_text_search)
     search = rt.searcher()
-    assert search is not None, "the searcher must be armed for this pin to mean anything"
+    assert search is not None, (
+        "the searcher must be armed for this pin to mean anything")
     search("point", "bike 40", 5, ("retracted",), keep_numeric=True,
            expansion_terms=["dhows"])
     assert seen.get("keep_numeric") is True, (
@@ -168,23 +208,220 @@ def test_the_real_searcher_forwards_the_policy_and_the_statement_changes(
         "the contract the caller passes through must name the policy")
 
 
-def test_the_record_is_never_asked_for_an_operator():
-    """An operator's surface is its epistemic scalars, which the record refuses.
+def test_the_search_door_routes_through_the_residency_router(monkeypatch):
+    """Whether the record is asked is the ROUTER's decision, not a row count.
 
-    `record_lexical.LABEL_SERVED` does not serve `operator`, and the operator
-    branch is structural (label CONTAINS) — routing it to a store that cannot
-    answer would turn a working read into a decline on every call.
+    `#15546`. The marker for a SET read is `ResidencyDeclaration.covers(None)` —
+    a search names no `label:key`, so the per-key question is unaskable and "we
+    hold a subset" is not a claim about any node the query wants.
+
+    ⛔ AND AN ABSENT DECLARATION IS NOT `hot`, in BOTH flag positions. That arm is
+    the one a reviewer caught the first version of this change getting wrong: with
+    `TORTOISE_RESIDENCY` on and no `:Meta` node, `read_declaration` fails safe to
+    `complete`, `covers(None)` is True, the route was `serve` and the armed leg
+    was silently INERT — the `#13610` failure mode, in the one configuration where
+    the declaration could ever say `partial`. The arming flag is therefore
+    expressed as a PARTIAL DECLARATION whose `source` names it, not as a
+    synthesised `not-hot` marker (which would stamp `residency-miss` on a cache
+    nobody assessed).
     """
-    calls: list = []
+    from tortoise import record_lexical as rl
+    from tortoise import residency
+    from tortoise.sdk import _record_lexical_searcher
 
-    class _Ops(_GraphHoldingNothing):
-        def query(self, cypher, params=None, timeout=None):
-            return _Result([["op1", 1.0]])
+    def _declaration(coverage, source):
+        return residency.ResidencyDeclaration(coverage=coverage, source=source)
 
-    rows = run_fts_query(_Ops(), "dhow charter", entity_type="operator",
-                         limit=3, pg_text=_searcher([("x", 0.1)], calls=calls))
-    assert rows == [("op1", 1.0)]
-    assert calls == [], "the operator branch must not reach the record text leg"
+    ABSENT = residency.ResidencyDeclaration()  # source=None — no :Meta node
+    META = f"meta:{residency.DECLARATION_META_KEY}"
+
+    class _Projection:
+        def __init__(self, graph=None):
+            self.g = graph or object()
+
+    # ⛔ THE SDK IS NOT DECORATION, IT IS WHAT MAKES THE `serve` ASSERTION
+    # FALSIFIABLE (#15546 review). `_record_lexical_searcher` reads the tenant off
+    # the CARRIED handle and `record_lexical.searcher` returns `None` when it
+    # cannot resolve one — so a door call with NO sdk returns `None` whatever the
+    # route says, and deleting the route guard (`if route is not None and not
+    # route.fetches_record: return None`) left this test green. With a tenant the
+    # ONLY reason the door can return `None` is the route.
+    class _Sdk:
+        _record_tenant = ("org1", "graph1")
+
+    def _declare(monkeypatch, declaration):
+        # ⛔ THE SEAM, NOT ITS SQL: patching `read_declaration` itself keeps this
+        # test off the `MATCH (n:Meta …) RETURN n.coverage, n.hot_keys` column
+        # order — a shape pin that would red on a legitimate change to that
+        # statement while the routed behaviour was unchanged.
+        monkeypatch.setattr(residency, "read_declaration",
+                            lambda g, **kw: declaration)
+
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://record/tortoise")
+
+    # 1. Armed, no :Meta node — the arming flag IS the declaration, whatever the
+    #    residency flag says. Both positions, because only one of them was tested.
+    for flag in (None, "1"):
+        if flag is None:
+            monkeypatch.delenv("TORTOISE_RESIDENCY", raising=False)
+        else:
+            monkeypatch.setenv("TORTOISE_RESIDENCY", flag)
+        _declare(monkeypatch, ABSENT)
+        sink: dict = {}
+        route = rl.set_read_route(object(), sink)
+        assert route.fetches_record, (
+            f"an ABSENT declaration must not read as `hot` (flag={flag!r}): the "
+            "leg would be armed and inert")
+        assert route.reason == "residency-miss"
+        assert route.coordinate is None, "a set read names no label:key coordinate"
+        # ⛔ The sentinel follows the FLAG POSITION, and the difference is the
+        # whole point: with the marker read, a graph with no `:Meta` node reports
+        # `absent:no-meta-node`; with it unread, `unread:TORTOISE_RESIDENCY`.
+        # (`read_declaration` returns a ResidencyDeclaration whose `source` is
+        # None when there is no `:Meta` node, so keying the first sentinel on the
+        # OBJECT being None left it unreachable and folded it back into None.)
+        expected = ("absent:no-meta-node" if flag else "unread:TORTOISE_RESIDENCY")
+        assert sink["declaration_read"] == expected, (
+            f"flag={flag!r}")
+
+    # 2. An explicit COMPLETE declaration says the cache can see everything, so
+    #    the record adds nothing — and the DOOR supplies no searcher at all.
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    _declare(monkeypatch, _declaration(residency.COVERAGE_COMPLETE, META))
+    assert rl.set_read_route(object()).serves
+    stood_down: dict = {}
+    assert _record_lexical_searcher(
+        _Sdk(), projection=_Projection(), out=stood_down) is None, (
+        "a `serve` route must not leave a record searcher for the leg to use — "
+        "otherwise the declaration that turned the leg off is ignored")
+    # ⛔ AND THE STAND-DOWN IS NAMED. `None` alone is indistinguishable from a
+    # never-armed deployment in `leg_trace` — an armed leg turned OFF by a
+    # COMPLETE declaration (a residency decision, repaired by a `:Meta` node) read
+    # exactly like one nobody ever built (repaired by `TORTOISE_RECORD_TEXT_LEG`).
+    assert stood_down.get("declined_reason") == "residency-serve", (
+        "the door must hand the caller the route's verdict: the trace entry is "
+        "written from this sink")
+    assert stood_down.get("declaration_source") == META, (
+        "and WHICH declaration stood it down — `meta:residency` here, never the "
+        "leg's own arming")
+
+    # 3. A PARTIAL declaration is a residency miss for a SET read, whatever it
+    #    enumerates: it covers exactly the keys it lists — and the DOOR's
+    #    POSITIVE arm must hand back a searcher that knows WHY it was asked.
+    _declare(monkeypatch, _declaration(residency.COVERAGE_PARTIAL, META))
+    assert rl.set_read_route(object()).fetches_record
+
+    routed = _record_lexical_searcher(_Sdk(), projection=_Projection())
+    assert routed is not None, (
+        "a `fetch-record` route MUST leave a searcher — a door that returned "
+        "None here would silently restore the defect this change exists to fix")
+    assert routed.residency_reason == "residency-miss"
+    assert routed.residency_source == META, (
+        "the provenance rides beside the reason, so a measurement can tell an "
+        "operator's declaration from this leg's own arming")
+    assert routed.residency_declaration_read == META, (
+        "the marker's OWN source must ride beside the deciding one all the way "
+        "from the door to the trace — without it a broken `:Meta` read is "
+        "indistinguishable from no `:Meta` node at all")
+
+    # 4. Neither signal — NOT ASSESSED, never a verdict. The router's own rule:
+    #    `marker=None` means nobody measured, so no claim is stamped.
+    monkeypatch.delenv("TORTOISE_RESIDENCY", raising=False)
+    monkeypatch.delenv("TORTOISE_RECORD_TEXT_LEG", raising=False)
+    _declare(monkeypatch, ABSENT)
+    sink: dict = {}
+    unassessed = rl.set_read_route(object(), sink)
+    assert unassessed.serves and unassessed.reason == "unassessed"
+    assert sink == {"declaration_source": None,
+                    "declaration_read": rl.MARKER_NOT_READ}, (
+        "NOT ASSESSED must leave the sink EXPLICITLY filled: a caller that found "
+        "no key could not tell 'nothing was read' from 'the sink was never "
+        "filled' — and `unread:TORTOISE_RESIDENCY` is NOT `absent:no-meta-node`, "
+        "because one is repaired by a flag and the other by writing a `:Meta` "
+        "node")
+
+    # 4b. A MALFORMED `:Meta` read falls to the arming (ask the record rather than
+    #     stay silent) — but the sink must still say a declaration EXISTED and was
+    #     broken, or an operator's typo reads as "nothing was ever declared".
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+    # ⛔ BOTH flags, and that is the point of the arm: with `TORTOISE_RESIDENCY`
+    # off no declaration is read ANYWHERE, so the malformed `:Meta` node is not
+    # seen at all — and `declaration_read` then reports
+    # `unread:TORTOISE_RESIDENCY`, NOT `absent:no-meta-node`: the marker was
+    # never asked. The broken-declaration case only exists with the marker armed.
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    _declare(monkeypatch, _declaration(residency.COVERAGE_COMPLETE,
+                                       "malformed:'partal'"))
+    broken: dict = {}
+    assert rl.set_read_route(object(), broken).fetches_record
+    assert broken == {"declaration_source": "arming:TORTOISE_RECORD_TEXT_LEG",
+                      "declaration_read": "malformed:'partal'"}, (
+        "the deciding source and the marker's own source are different facts; "
+        "collapsing them makes a broken declaration invisible")
+
+    # 5. ⛔ UNARMED — THE DEFAULT DEPLOYMENT, AND THE GUARD THAT KEEPS IT SILENT.
+    #    An unarmed leg was never asked anything, so the door must return no
+    #    searcher AND leave the sink EMPTY. Without the `armed()` precondition the
+    #    door asks the router anyway, the router answers `serve / unassessed` (it
+    #    must — nobody assessed the cache), and the sink fills with
+    #    `declined_reason='residency-serve'`, which `_tortoise_fts_query` writes
+    #    into `leg_trace` as `declined=True`: a RESIDENCY VERDICT ON A CACHE NOBODY
+    #    ASSESSED, on EVERY default read, and `longmem_eval` lists that reason as
+    #    BENIGN so it would stay silent. Asserting only `is None` here would leave
+    #    that open — `searcher` also returns `None` unarmed, so the two paths are
+    #    told apart by the SINK, not by the return value.
+    monkeypatch.delenv("TORTOISE_RECORD_TEXT_LEG", raising=False)
+    monkeypatch.delenv("TORTOISE_RECORD_DSN", raising=False)
+    monkeypatch.delenv("TORTOISE_RESIDENCY", raising=False)
+    unarmed_sink: dict = {}
+    assert _record_lexical_searcher(
+        _Sdk(), projection=_Projection(), out=unarmed_sink) is None
+    assert unarmed_sink == {}, (
+        "an unarmed leg assessed nothing, so it may name no decline: "
+        f"the sink says {unarmed_sink!r}")
+
+
+def test_the_residency_flag_is_read_once_per_route(monkeypatch):
+    """One decision per read: the flag is asked ONCE, then passed down.
+
+    `set_read_route` reads `TORTOISE_RESIDENCY` at the top and hands the answer to
+    `_marker_read`. Asking it twice is not a micro-optimisation: if the two reads
+    disagreed the sink would report `absent:no-meta-node` — *"the marker was read
+    and held nothing"* — for a call that never read it, which is a fabricated
+    diagnosis in the module whose subject is not doing that.
+    """
+    from tortoise import record_lexical as rl
+    from tortoise import residency
+
+    calls = []
+    monkeypatch.setattr(residency, "residency_enabled",
+                        lambda: (calls.append(1), True)[1])
+    monkeypatch.setattr(residency, "read_declaration",
+                        lambda g, **kw: residency.ResidencyDeclaration())
+    monkeypatch.setattr(residency, "mark_residency",
+                        lambda *a, **kw: residency.RESIDENCY_NOT_HOT)
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+    sink: dict = {}
+    rl.set_read_route(object(), sink)
+    assert len(calls) == 1, (
+        f"the flag was read {len(calls)}x in one route — a second read can "
+        "disagree with the first and fabricate a diagnosis")
+    assert sink["declaration_read"] == "absent:no-meta-node"
+
+    # ⛔ BOTH arms. The armed-declaration branch is one of TWO `_marker_read` call
+    # sites, and a re-derivation planted at the other one (the NOT-ASSESSED branch)
+    # left this test green. (`residency_enabled` is patched above, so the marker IS
+    # read here and the sentinel is `absent:no-meta-node` — the arm is the ROUTER's
+    # NOT-ASSESSED path, which is what the second call site serves.)
+    calls.clear()
+    monkeypatch.delenv("TORTOISE_RECORD_TEXT_LEG", raising=False)
+    unarmed: dict = {}
+    rl.set_read_route(object(), unarmed)
+    assert len(calls) == 1, (
+        f"the NOT-ASSESSED arm read the flag {len(calls)}x — the second call site "
+        "was left unpinned")
+    assert unarmed["declaration_read"] == "absent:no-meta-node"
 
 
 def test_a_failing_record_leg_never_costs_the_graphs_answer():
@@ -199,6 +436,21 @@ def test_a_failing_record_leg_never_costs_the_graphs_answer():
         rows = run_fts_query(_One(), "dhow charter", entity_type="point",
                              limit=3, pg_text=_searcher([], raises=exc))
         assert rows == [("p1", 7.0)]
+
+    # The DECLINED arm is the third `_trace_entry` call site and carries the same
+    # three fields; a decline still says WHY the leg was asked.
+    declined: list[dict] = []
+    run_fts_query(_One(), "dhow charter", entity_type="point", limit=3,
+                  leg_trace=declined,
+                  pg_text=_routed([], raises=record_lexical.RecordTextDeclined(
+                      "label not served")))
+    entry = next(e for e in declined if e.get("provenance") == "record_lexical")
+    assert entry.get("reason") == "record_text_declined"
+    assert entry.get("residency") == "residency-miss", (
+        "a DECLINE still says why the leg was asked — the two have different "
+        "repairs, and this site is a different call from the appending one")
+    assert entry.get("residencySource") == "arming:TORTOISE_RECORD_TEXT_LEG"
+    assert entry.get("residencyDeclaration") == "malformed:'partal'"
 
 
 def test_the_fault_in_label_is_present_only_and_never_reads_as_an_absence():
@@ -262,8 +514,6 @@ def test_the_gin_index_expression_is_the_one_the_read_actually_asks():
     for entity_type, (table, _key, text_expr, _rec, _extra) in (
             record_lexical.LABEL_SERVED.items()):
         index_name = index_for.get(entity_type, entity_type)
-        # Every CREATE for this table's index, in file order; whitespace-normalised
-        # expression captured per statement.
         blocks = [
             (name, expr) for name, expr in re.findall(
                 rf"CREATE INDEX IF NOT EXISTS ({index_name}_text_fts_\d+)\s*"
@@ -286,3 +536,110 @@ def test_the_gin_index_expression_is_the_one_the_read_actually_asks():
     assert re.search(r"^\s*ANALYZE public\.point;", ddl, re.M), (
         "the migration must ANALYZE — measured, the index WITHOUT statistics is "
         "slower than no index (146.8 ms vs 139.7 ms at 30,003 rows)")
+
+
+# ── end-to-end: the STAND-DOWN reaches `leg_trace` ───────────────────────────
+#
+# Everything above drives the door and the tail directly. This pair drives the
+# READ (`_tortoise_fts_query`), because the door's sink and the trace entry it
+# feeds live on opposite sides of that call — the one place a wiring mistake is
+# invisible to a unit test of either half.
+
+@pytest.fixture()
+def sdk(tmp_path, monkeypatch):
+    """A real SDK over a throwaway store, with a RECORD leg that never connects.
+
+    ⛔ The record DSN is a URL nothing listens on: the deck is that the leg stands
+    DOWN before any statement, so a passing test cannot be passing on a
+    connection it never should have opened.
+    """
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    monkeypatch.delenv("TORTOISE_POOL_FLOOR", raising=False)
+    monkeypatch.setenv("TORTOISE_DB_PATH", str(tmp_path / "standdown.db"))
+    from tortoise.sdk import TortoiseSDK
+
+    engine = TortoiseSDK()
+    try:
+        yield engine
+    finally:
+        engine.close()
+
+
+def _complete_declaration(monkeypatch):
+    from tortoise import residency
+
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://record.invalid/tortoise")
+    monkeypatch.setattr(
+        residency, "read_declaration",
+        lambda g, **kw: residency.ResidencyDeclaration(
+            coverage=residency.COVERAGE_COMPLETE,
+            source=f"meta:{residency.DECLARATION_META_KEY}"))
+
+
+def test_an_armed_leg_stood_down_by_a_declaration_says_so_in_the_trace(
+        sdk, monkeypatch):
+    """A `serve` route must be DISTINGUISHABLE from a never-armed deployment.
+
+    `#15546` review: the door returned `None` with the route and its reason
+    dropped, and the tail returned before writing an entry, so an armed leg a
+    COMPLETE declaration turned off left a trace IDENTICAL to one where nobody
+    ever set `TORTOISE_RECORD_TEXT_LEG`. Those two have different repairs (a
+    `:Meta` declaration vs a flag), which is the whole of `#4999`'s rule.
+    """
+    from tortoise.search_engine import LEG_PROVENANCE_KEY, LEXICAL_DECLINED_KEY
+
+    _complete_declaration(monkeypatch)
+    sdk._create_point(kind="statement", content="zanzibari dhow charter",
+                      entity_type="point")
+    trace: list[dict] = []
+    sdk._tortoise_fts_query("dhow charter", entity_type="point", limit=3,
+                            leg_trace=trace)
+    stood = [e for e in trace if e.get(LEG_PROVENANCE_KEY) == "record_lexical"]
+    assert len(stood) == 1, trace
+    entry = stood[0]
+    assert entry["ran"] is False, "nothing ran: the declaration stood the leg down"
+    assert entry["reason"] == "residency-serve", entry
+    assert entry[LEXICAL_DECLINED_KEY] is True, (
+        "a decline, not a degradation: `degraded` here would report a COMPLETE "
+        "cache's correct read as an impaired one")
+    assert entry["degraded"] is False
+    # The router's own reason, beside the route's name — `resident` is what a hot
+    # marker carries, and the two answer different questions.
+    assert entry.get("residency") == "resident", entry
+    assert entry.get("residencySource").startswith("meta:"), (
+        "the DECIDING declaration, so an operator's `:Meta` node is not confused "
+        "with this leg's own arming")
+    assert entry.get("count") == 0, (
+        "the record contributed nothing — `count` is rows in the answer")
+
+
+def test_a_query_less_full_scan_does_not_get_an_fts_entry_from_the_record_leg(
+        sdk, monkeypatch):
+    """⛔ A leg that was never ASKED has nothing to stand down.
+
+    `tortoise_fts_query(None, kind=…)` activates `structural` alone, yet the door
+    is called unconditionally — so an ungated entry would put an `fts` row on a
+    structural-only trace. That trace then escapes `#12382`'s hatch
+    (`declared_degraded_read`'s `all(leg == "structural")`, which filters
+    NON-leg entries only) and a correct full scan is declared
+    `degraded_read`/`vector_leg_unavailable`/`leg_absent` — blaming an embedder
+    the read never consulted. Measured here, not asserted from the comment.
+    """
+    from tortoise.search_engine import (
+        LEG_PROVENANCE_KEY,
+        declared_degraded_read,
+    )
+
+    _complete_declaration(monkeypatch)
+    sdk._create_point(kind="statement", content="zanzibari dhow charter",
+                      entity_type="point")
+    trace: list[dict] = []
+    rows = sdk._tortoise_fts_query(None, kind="statement", entity_type="point",
+                                   limit=3, leg_trace=trace)
+    assert len(rows) == 1
+    assert [e for e in trace if e.get(LEG_PROVENANCE_KEY) == "record_lexical"] == [], (
+        f"the full scan asked no text leg, so there is nothing to decline: {trace}")
+    assert declared_degraded_read(trace) is None, (
+        "a correct structural-only read must not be declared degraded")

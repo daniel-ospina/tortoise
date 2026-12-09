@@ -2370,13 +2370,22 @@ def classify_query(
 #: only on a vector entry whose ``scope_kinds`` predicate selected NO nodes.
 #: Legs that do not pass any optional key are byte-identical to the shared
 #: shape. #8488 adds a third OPTIONAL key — ``declined``
-#: (:data:`LEXICAL_DECLINED_KEY`) — present only on a lexical-arm entry that
-#: RAN and then declined to rank (see :data:`DEFAULT_BM25_CORPUS_CAP`).
+#: (:data:`LEXICAL_DECLINED_KEY`) — present on a lexical-arm entry that stood
+#: down, in THREE shapes: the BM25 arm that RAN and declined to rank on a corpus
+#: window (:data:`DEFAULT_BM25_CORPUS_CAP`, ``ran=True``); the record READ that
+#: ran and was refused or failed (``ran=True, reason="record_text_declined"``);
+#: and — #15546 — the record leg a residency declaration STOOD DOWN before it ran
+#: (``ran=False, reason="residency-serve"``). ⛔ The three are told apart by
+#: ``reason``, never by ``declined`` alone: a baseline that counts "declines"
+#: must key on the reason it means.
 def _trace_entry(leg: str, *, ran: bool, degraded: bool,
                  reason: str | None, count: int,
                  mechanism: str | None = None,
                  declined: bool = False,
-                 provenance: str | None = None) -> dict:
+                 provenance: str | None = None,
+                 residency: str | None = None,
+                 residency_source: str | None = None,
+                 residency_declaration_read: str | None = None) -> dict:
     entry = {"leg": leg, "ran": ran, "degraded": degraded,
              "reason": reason, "count": count}
     if mechanism is not None:
@@ -2387,6 +2396,35 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
         # #2518: which pass produced this entry, for a leg asked twice in one
         # read (see LEG_PROVENANCE_KEY).
         entry[LEG_PROVENANCE_KEY] = provenance
+    if residency is not None:
+        # #15546: the residency ROUTER's own verdict (`residency_router.REASONS`),
+        # present on any entry a ROUTED record leg produced — whether it was
+        # ASKED (`residency-miss` / `cache-unreachable` / `insufficiency`) or stood
+        # DOWN (`resident` / `unassessed`, where the entry's own `reason` is
+        # `residency-<route>` and `ran=False`). Without it a measurement sees "the
+        # record answered" and cannot tell WHICH event routed it there; the events
+        # have different repairs (§17.3).
+        entry["residency"] = residency
+    if residency_source is not None:
+        # WHICH DECLARATION produced that reason: a `:Meta` node
+        # (`meta:residency`) or this leg's own arming (`arming:<flag>`). The
+        # reason alone cannot separate "the cache was declared partial" from "the
+        # leg was armed", and the second reads ~100 % miss on an armed deployment
+        # by construction.
+        entry["residencySource"] = residency_source
+    if residency_declaration_read is not None:
+        # WHAT THE MARKER HELD, which `residencySource` cannot report once a
+        # declaration falls through to this leg's arming. ⛔ The two sentinels are
+        # DIFFERENT: `absent:no-meta-node` (read, held nothing — write a `:Meta`
+        # node) vs `unread:TORTOISE_RESIDENCY` (never read — arm the flag), so the
+        # trace must not fold them into `None` (`record_lexical._marker_read`).
+        # ⚠️ The key is ABSENT in TWO states, and absence is not a value: no router
+        # was asked at all — `sdk._record_lexical_searcher` with no graph handle
+        # (`route is None`), and a caller that supplies `pg_text` directly without
+        # `residency_reason` (a tool, or a test) — nothing was decided, so there is
+        # nothing to report. The vocabulary above is complete only where a
+        # decision exists.
+        entry["residencyDeclaration"] = residency_declaration_read
     return entry
 
 
@@ -2528,6 +2566,26 @@ LEG_PROVENANCE_KEY = "provenance"
 #: Absent on every other entry — including the shipped dense leg, whose
 #: provenance is simply "the read asked for it".
 PROVENANCE_ENTITY_KEY_EXPANSION = "entity_key_expansion"
+
+#: ⛔ THERE IS NO PER-QUERY CAP ON THE RECORD'S SHARE ANY MORE, because there is
+#: no tail to cap (#15597). `#15546` introduced `FAULT_IN_TAIL_MAX_ROWS` to bound
+#: how much of a SATURATED graph answer the record could displace when the two
+#: lists were rank-fused. Since `#15597` the record answers FIRST and the graph is
+#: the fallback, so the two lists are never merged: a query gets the record's page
+#: (already ``LIMIT limit`` at the statement) or, when the record could not
+#: answer, the graph's. Keeping a cap over a list that is never built would be an
+#: inert knob — the property it protected is now structural.
+
+#: ⛔ NO RRF CONSTANT IS NAMED FOR THE SATURATED ARM (#15546 review). The union is
+#: ``rrf_fusion`` consumed for its ORDER only — each row keeps its own scorer's
+#: score — and the two lists are DISJOINT, so every candidate enters exactly one
+#: list and its fused value is ``1/(k+rank+1)``. That is strictly decreasing in
+#: ``rank`` for ANY ``k >= 0``, and the equal-rank case (resident rank i, record
+#: rank i) is an exact tie whatever ``k`` is, resolved resident-first by the
+#: caller's own tie-break. So ``k`` cannot move a single position: a named
+#: constant here advertised a tuning surface that does not exist, and it could
+#: disagree with the caller's ``fusion_k`` without changing a row. The default is
+#: therefore left where it belongs — in ``rrf_fusion`` — and not restated here.
 
 
 # ── #4199: the dense leg's material for the READ's own scope ────────────────
@@ -3199,6 +3257,15 @@ def run_fts_query(
         """
         if pg_text is None or not query:
             return None
+        #: The ROUTER's reason, carried on the searcher the door built (#15546).
+        #: Absent when no route was asked (a caller supplying ``pg_text``
+        #: directly, e.g. a tool), which is why every use below is a getattr.
+        #: ⛔ `#15597` inverted the ORDER, not this contract: the trace must still
+        #: say WHY the record was asked, because ``residency-miss`` and
+        #: ``cache-unreachable`` have different repairs.
+        _why = getattr(pg_text, "residency_reason", None)
+        _why_from = getattr(pg_text, "residency_source", None)
+        _why_read = getattr(pg_text, "residency_declaration_read", None)
         try:
             rows = pg_text(entity_type, query, int(limit), excluded_statuses,
                            keep_numeric=keep_numeric,
@@ -3211,14 +3278,18 @@ def run_fts_query(
                 leg_trace.append(_trace_entry(
                     "fts", ran=True, degraded=False,
                     reason="record_text_declined", count=0,
-                    declined=True, provenance="record_lexical"))
+                    declined=True, provenance="record_lexical", residency=_why,
+                    residency_source=_why_from,
+                    residency_declaration_read=_why_read))
             return None
         if leg_trace is not None:
             leg_trace.append(_trace_entry(
                 "fts", ran=True, degraded=False,
                 reason=("record_text" if rows else "empty_results"),
                 count=len(rows), declined=not rows,
-                provenance="record_lexical"))
+                provenance="record_lexical", residency=_why,
+                residency_source=_why_from,
+                residency_declaration_read=_why_read))
         return rows
 
     _primary = _record_primary()
@@ -3455,11 +3526,19 @@ def run_fts_query(
 #: is enabled anywhere.
 DEFAULT_BM25_CORPUS_CAP = 20000
 
-#: #8488 — trace-entry key marking a lexical ARM that ran and then DECLINED to
-#: rank (``ran=True, count=0``): the corpus it could read was a window
-#: (:data:`DEFAULT_BM25_CORPUS_CAP`), so it returned nothing and left the
-#: shipped leg's whole-label rows in place. PER-LEG: written only on an
-#: ``fts`` entry produced by the in-process BM25 arm; no other leg passes it.
+#: #8488 — trace-entry key marking a lexical ARM that stood down. THREE shapes
+#: share it (#15546 review), and ``reason`` is what separates them:
+#:
+#: * the in-process BM25 arm that RAN and declined to rank (``ran=True``): the
+#:   corpus it could read was a window (:data:`DEFAULT_BM25_CORPUS_CAP`), so it
+#:   returned nothing and left the shipped leg's whole-label rows in place;
+#: * the record READ that RAN and was refused or failed
+#:   (``ran=True, reason="record_text_declined"``);
+#: * the record leg a COMPLETE residency declaration STOOD DOWN before it ran
+#:   (``ran=False, reason="residency-serve"``, #15546) — the entry exists so an
+#:   armed-and-declined-away leg is not indistinguishable from a never-armed one.
+#:
+#: PER-LEG: written only on an ``fts`` entry; no other leg passes it.
 #:
 #: Why it exists instead of ``degraded``: ``degraded`` is aggregated into the
 #: READ's recorded status (``read_status.classify_leg_trace``) and into

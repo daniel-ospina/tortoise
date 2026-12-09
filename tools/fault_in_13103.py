@@ -15,7 +15,8 @@ So this tool builds that situation for real and reports what happened:
 * a REAL Postgres record holding the tenant, the resident rows, and **one node
   whose words occur in no graph node at all** (the "demoted" node — the shape the
   residency window produces: `#13989`'s usage-recency policy evicts it and the
-  record still has it), and
+  record still has it), plus, since `#15546`, a SECOND query whose words occur in
+  the resident population as well — see `SATURATED_QUERY`, and
 * the REAL code path: `search_engine.run_fts_query` with the REAL
   `record_lexical` searcher, then `sdk._fault_in_missing`, then
   `SearchResult.to_dict()`.
@@ -76,6 +77,7 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     )
 
 import argparse
+import contextlib
 import json
 import os
 import statistics
@@ -89,7 +91,38 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 #: measurement).
 NEEDLE_ID = "pNEEDLE-13103"
 NEEDLE_TEXT = "Zanzibari dhow charter departs at dawn from Nungwi"
-NEEDLE_QUERY = "zanzibari dhow charter"
+#: The EMPTY-ANSWER query: words in the needle and in NO resident row, so the
+#: graph's OR-union leg returns nothing and the tail fills a gap (#13103).
+NEEDLE_QUERY = "departs at dawn from Nungwi"
+
+
+def _resident_text(i: int) -> str:
+    """A resident node's content — and it deliberately SHARES the needle's words.
+
+    ⛔ THE TWO LEGS DO NOT TOKENISE ALIKE, and the fixture has to reflect that or
+    the saturated arm measures the wrong thing. The graph leg runs
+    ``build_or_query`` (an OR-union: R2 #1541's fix for RediSearch's strict AND),
+    while the record leg runs Postgres ``plainto_tsquery`` (an AND of every
+    term). So a query made of the needle's own words returns EVERY resident node
+    that shares any of them and ONLY the nodes that hold all of them — which is
+    the deployed probe exactly: the graph answers in full from its own window,
+    the record mints the one row that contains the whole sentence.
+
+    Identical vocabulary in both stores is therefore not fixture tidy-up: it is
+    what makes the graph answer FULL while the record answers PRECISELY ONE row.
+    """
+    return (f"the zanzibari dhow charter was reviewed against vendor "
+            f"invoices item {i}")
+#: THE SATURATED QUERY — `#15546`'s shape, and the one this tool could not
+#: measure before. `NEEDLE_QUERY` leaves the graph EMPTY, so the tail fires
+#: trivially; that is `#13103`'s acceptance and it was already true. The deployed
+#: probe is the harder one: the query matches the resident population as well, so
+#: the graph's answer is FULL and a record-only node must still be found. This is
+#: the probe's own query — the needle's words VERBATIM — and it works because the
+#: resident population shares that vocabulary (`_resident_text`) while the record
+#: leg's `plainto_tsquery` ANDs every term, so the graph fills `--limit` from its
+#: own window and the record mints exactly the one row holding the whole sentence.
+SATURATED_QUERY = NEEDLE_TEXT
 RESIDENT_COUNT = 400
 
 
@@ -161,10 +194,12 @@ def _seed_record(dsn: str, org: str, gid: str) -> dict:
         "point_kind, status, created_at, search_keys) "
         "VALUES (%s,%s,%s,%s,%s,'fact','live','2026-01-01','kw') "
         "ON CONFLICT DO NOTHING",
-        [(org, gid, f"p{i}", f"p{i}",
-          f"the quarterly review covered vendor invoices item {i}")
+        [(org, gid, f"p{i}", f"p{i}", _resident_text(i))
          for i in range(RESIDENT_COUNT)])
-    # THE NEEDLE — record-only, and its words appear in NO resident row.
+    # THE NEEDLE — record-only. `NEEDLE_QUERY`'s words appear in NO resident row
+    # (that is the empty-answer arm); the residents deliberately DO share the
+    # words of `SATURATED_QUERY`, which is what fills the graph for the second
+    # arm. Both properties are load-bearing and neither is incidental.
     cur.execute(
         "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
         "VALUES (%s,%s,'Point',%s) ON CONFLICT DO NOTHING", (org, gid, NEEDLE_ID))
@@ -194,7 +229,10 @@ def _seed_graph(host: str, port: int, name: str, org: str, gid: str) -> dict:
     from falkordb import FalkorDB
 
     from tools.projection_eviction_shadow import _unwind_create
-    from tortoise.projection import _bounded_server_socket_kwargs
+    from tortoise.projection import (
+        FalkorProjection,
+        _bounded_server_socket_kwargs,
+    )
 
     # ⛔ THE CLIENT IS BOUNDED ON THE PRODUCT'S ONE RESOLVER (#3065/#8118):
     # ``falkordb.FalkorDB`` defaults ``socket_timeout=None`` and hands it to
@@ -222,8 +260,7 @@ def _seed_graph(host: str, port: int, name: str, org: str, gid: str) -> dict:
     # window's outcome, by construction, without needing a byte-budget sweeper
     # to act on a fixture that measures 0 MB.
     resident = [
-        {"id": f"p{i}",
-         "c": f"the quarterly review covered vendor invoices item {i}"}
+        {"id": f"p{i}", "c": _resident_text(i)}
         for i in range(RESIDENT_COUNT) if i != 7
     ]
     _unwind_create(
@@ -231,6 +268,31 @@ def _seed_graph(host: str, port: int, name: str, org: str, gid: str) -> dict:
         "UNWIND $rows AS r "
         "CREATE (:Point {id: r.id, content: r.c, pointKind: 'fact'})",
         resident)
+    # ⛔ THE GRAPH'S OWN LEG NEEDS ITS INDEX or it cannot answer AT ALL, and the
+    # SATURATED arm (#15546) is only meaningful when it does: an unindexed graph
+    # returns `empty_results` for every query, so "the graph came up short" would
+    # be a property of the FIXTURE rather than of the window, and the arm would
+    # pass for the wrong reason. `run_fts_query` calls
+    # `db.idx.fulltext.queryNodes('Point', $query)`, so the index is created on
+    # the field that query reads.
+    # FalkorDB refuses a second index on the same attribute, and a re-run of this
+    # tool against the same graph is the normal case — so "already indexed" is a
+    # no-op, not a failure.
+    # ⛔ THE PRODUCT'S OWN DDL-FIRST HELPER, NOT A HAND-SPELLED PROCEDURE CALL
+    # (#H05). The procedure form this tool used to spell here — the SINGLE-field
+    # `CALL db.idx.fulltext.createNodeIndex('Point', 'content')` — is REJECTED
+    # outright by FalkorDB 6.x ("Received 2 arguments ... expected at most 1",
+    # recorded with that elision in `tests/test_indexes.py`'s `#H05 / #6380` block,
+    # measured 2026-10-12 on falkordb/falkordb:latest, graph module ver 60002),
+    # where it leaves the index SILENTLY ABSENT — indistinguishable, on this
+    # measurement arm, from "the graph came up short". `_create_fulltext_index`
+    # tries the Cypher-native DDL first (accepted by 4.16.7/4.20.x/6.0.0) and keeps
+    # the procedure only as the fallback for engines that register it, and it is
+    # called unbound here for the reason the tests call it that way: its whole
+    # contract is a handle exposing `.g` as the statement door, which is the
+    # adapter `door` already is.
+    with contextlib.suppress(Exception):
+        FalkorProjection._create_fulltext_index(door, "Point", ["content"])
     counted = g.ro_query("MATCH (n:Point) RETURN count(n)").result_set
     return {"graph_points": counted[0][0] if counted else 0,
             "graph": g}
@@ -246,21 +308,60 @@ def _measure_leg(scope, query: str, limit: int) -> dict:
     return {"rows": rows, "count": len(rows), "cold_ms": elapsed_ms}
 
 
-def _measure_tail(graph, scope, query: str, limit: int) -> dict:
-    """`run_fts_query` WITH the fault-in tail — the leg a search actually calls."""
-    from tortoise import record_lexical as rt
+def _measure_tail(graph, scope, query: str, limit: int, sdk_like=None,
+                  leg_budget_ms: int = 500, routed: dict | None = None) -> dict:
+    """`run_fts_query` WITH the fault-in tail, through the SEARCH DOOR.
+
+    ⛔ THROUGH THE DOOR, not `rt.searcher(...)` directly. The door
+    (``sdk._record_lexical_searcher``) is the only place the router's decision is
+    acted on and the only place ``residency_reason`` / ``residency_source`` are
+    attached, so a probe that built the searcher itself measured a leg no search
+    ever calls — and was blind, by construction, to the fields this change adds.
+    Routing is the behaviour under test; measuring around it is how a probe
+    reports on a path production does not take.
+    """
+    from types import SimpleNamespace
+
+    from tortoise.sdk import _record_lexical_searcher
     from tortoise.search_engine import run_fts_query
 
-    pg_text = rt.searcher(carried=(scope.org_id, scope.graph_id))
+    # ⛔ PRODUCTION'S BUDGET, not `None`. The door's `timeout_ms` is the leg's
+    # whole budget (`VECTOR_LEG_BUDGET_MS`, 500 ms) and it tightens
+    # `open_record`'s per-statement bound; passing `None` falls back to the door
+    # CEILING (`RECORD_STATEMENT_TIMEOUT_MS`, 15 000 ms) and measures a read no
+    # search ever makes — and would hide the folded arm's per-statement
+    # multiplier behind a budget that never trips it.
+    door_verdict: dict = {}
+    pg_text = _record_lexical_searcher(
+        sdk_like, timeout_ms=leg_budget_ms,
+        projection=SimpleNamespace(g=graph), out=door_verdict)
+    # ⛔ A MISSING SEARCHER IS DECIDED FIRST, and as a CHECK rather than an abort:
+    # a door that hands back nothing while the router said `fetch-record` is a
+    # MEASURED product inconsistency, so it belongs in the report at exit 3 — not
+    # in "no verdict" at exit 2, which is for a measurement that could not be
+    # taken. (Bailing out here also skipped every later arm and never emitted the
+    # `route` field the message pointed at.)
+    # ⛔ AND THE DOOR NOW SAYS WHICH `None` IT MEANT (#15546 review): a `serve`
+    # route is a DECISION and arrives as `declined_reason`, so the artifact can
+    # name it instead of leaving four causes folded into one. ⚠️ "No
+    # `declined_reason`", never "an empty sink": `set_read_route` fills the sink
+    # with the declaration provenance BEFORE the searcher is built, so a
+    # tenant-less read leaves it populated and only this key absent — the "no key
+    # vs never filled" distinction its own `out` contract exists to keep.
     if pg_text is None:
-        _fail("the lexical searcher resolved to None while armed — the leg would "
-              "be silently off on every read")
+        return {"rows": [], "leg_trace": [], "warm_ms": 0.0,
+                "door": _door_payload(None, routed, door_verdict)}
+    # ⛔ AND THE DOOR WAS ASKED, SO ITS ANSWER MUST BE THE ROUTER'S. A door that
+    # stopped consulting the router (always returning a searcher when armed)
+    # leaves every downstream check green — the tail still finds the needle — so
+    # the routing half of this change would be reported, never measured.
     leg_trace: list[dict] = []
     t0 = time.perf_counter()
     rows = run_fts_query(graph, query, entity_type="point", limit=limit,
                          timeout_ms=5000, leg_trace=leg_trace, pg_text=pg_text)
     elapsed_ms = (time.perf_counter() - t0) * 1000
-    return {"rows": rows, "leg_trace": leg_trace, "warm_ms": elapsed_ms}
+    return {"rows": rows, "leg_trace": leg_trace, "warm_ms": elapsed_ms,
+            "door": _door_payload(pg_text, routed, door_verdict)}
 
 
 def _measure_fault_in(sdk_like, org: str, gid: str, ids: list[str]) -> dict:
@@ -348,8 +449,58 @@ def _measure_index(scope, query: str, limit: int, seed_dsn: str,
 
 
 
+def _door_payload(pg_text, routed: dict | None, verdict: dict | None = None) -> dict:
+    """What the DOOR supplied, recorded in one shape for every arm.
+
+    ``expects_searcher`` is ``route.fetches_record`` — the router's own verdict on
+    whether the record should answer — and ⛔ that is NOT ``reason is not None``:
+    a legitimate ``serve`` route also carries a reason, so keying on the reason
+    alone reports a correct ``None`` as a door failure (the false fire this check
+    was written to remove). ``routed=None`` means the arm did not ask the router at
+    all, which is NOT a pass either — ``_door_supplies`` / ``_door_matches_router`` say so
+    rather than silently returning True.
+
+    ⛔ ``verdict`` is the door's OWN sink (``sdk._record_lexical_searcher(out=...)``)
+    and it is the only place a STAND-DOWN is NAMED: on a ``serve`` route there is
+    no searcher to carry ``residency_reason``, so without this the artifact could
+    say "no searcher" and not whether that was a decision or a failure. ⚠️ It is
+    ``declined_reason``, never "the sink is empty" — the sink also carries the
+    declaration provenance on every ASSESSED arm.
+    """
+    verdict = verdict or {}
+    return {"supplied": pg_text is not None,
+            "reason": getattr(pg_text, "residency_reason", None),
+            "expected": routed["reason"] if routed else None,
+            "expects_searcher": bool(routed["fetches_record"]) if routed else None,
+            "declined": verdict.get("declined_reason"),
+            "declaration_source": verdict.get("declaration_source"),
+            "declaration_read": verdict.get("declaration_read")}
+
+
+def _door_supplies(measured: dict) -> bool:
+    """Did the DOOR hand back a searcher exactly when the router routed to it?"""
+    door = measured.get("door") or {}
+    if door.get("expects_searcher") is None:
+        # The arm never asked the router: no verdict, and `False` is the honest
+        # value — an unasked check is not a pass.
+        return False
+    return bool(door["supplied"]) == bool(door["expects_searcher"])
+
+
+def _door_matches_router(measured: dict) -> bool:
+    """Does the searcher's own reason equal the router's? See `_door_payload`."""
+    door = measured.get("door") or {}
+    if door.get("expects_searcher") is None:
+        return False
+    if not door["expects_searcher"]:
+        # The router said `serve`, so no searcher should exist and there is no
+        # reason to compare — the supply check owns that half.
+        return True
+    return bool(door.get("supplied")) and door.get("reason") == door.get("expected")
+
+
 def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
-                    limit: int) -> dict:
+                    limit: int, routed: dict | None = None) -> dict:
     """Close the window with `#13989`'s OWN policy, then search through it.
 
     ⛔ THIS INVENT NO POLICY. `projection_eviction.make_room` is the merged
@@ -411,14 +562,41 @@ def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
     # ⛔ THE QUESTION AFTER THE WINDOW CLOSED. `p7` was RESIDENT and the sweep just
     # removed it; its words are now record-only. If the search cannot find it, the
     # window deleted data from the customer's point of view.
-    from tortoise import record_lexical as rt
     from tortoise.search_engine import run_fts_query
 
     class _Scope:
         org_id = org
         graph_id = gid
 
-    pg_text = rt.searcher(carried=(org, gid))
+    # ⛔ THE DOOR, like `_measure_tail` — otherwise this arm reports
+    # `nonresident_key_still_found` for a leg production never hands to a search
+    # (the router may route `serve`, where the search gets NO searcher at all).
+    from types import SimpleNamespace
+
+    from tortoise.sdk import _record_lexical_searcher
+
+    class _SdkLike:
+        _record_tenant = (org, gid)
+
+    door_verdict: dict = {}
+    pg_text = _record_lexical_searcher(
+        _SdkLike(), timeout_ms=500, projection=SimpleNamespace(g=graph),
+        out=door_verdict)
+    if pg_text is None:
+        # ⛔ THE SWEEP ALREADY RAN (`dry_run=False` above), so its evidence must
+        # survive a door that then supplied nothing: reporting a bare dict here made
+        # `main` publish "the fixture measures 0 MB" — a diagnosis about the
+        # fixture — for a routing failure, on a run that demonstrably evicted.
+        return {
+            "measured_mb": round(reading.total_mb, 4),
+            "target_mb": target,
+            "before_nodes": before, "after_nodes": after,
+            "removed": report.removed, "passes": report.passes,
+            "report_reason": report.reason,
+            "search_after_eviction": [],
+            "nonresident_key_still_found": False,
+            "door": _door_payload(None, routed, door_verdict),
+        }
     after_rows = run_fts_query(graph, "vendor invoices item 7", entity_type="point",
                                limit=limit, timeout_ms=5000, pg_text=pg_text)
     return {
@@ -431,6 +609,7 @@ def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
         # ⛔ NON-VACUOUS: `p7` is not in the graph at all (see `_seed_graph`), so
         # this is only true if the record answered it.
         "nonresident_key_still_found": any(r[0] == "p7" for r in after_rows),
+        "door": _door_payload(pg_text, routed, door_verdict),
     }
 
 def main(argv: list[str] | None = None) -> int:
@@ -465,7 +644,7 @@ def main(argv: list[str] | None = None) -> int:
     # product default: the feature is default-OFF and this is a local process.
     os.environ["TORTOISE_RECORD_TEXT_LEG"] = "1"
 
-    from tortoise import record_serve
+    from tortoise import record_lexical, record_serve
 
     record = _seed_record(args.seed_dsn or args.record_dsn, args.org, args.graph_id)
     seeded = _seed_graph(args.graph_host, args.graph_port, args.graph_name,
@@ -485,12 +664,41 @@ def main(argv: list[str] | None = None) -> int:
 
     record_serve.reset_fallback_counts()
 
+    #: The ROUTER's answer for a SET read — the decision that replaces the row
+    #: count (`record_lexical.set_read_route`, called by the search door).
+    route_provenance: dict = {}
+    route = record_lexical.set_read_route(graph, route_provenance)
+
+    sdk_like = _SdkLike()
     leg = _measure_leg(scope, NEEDLE_QUERY, args.limit)
-    tail = _measure_tail(graph, scope, NEEDLE_QUERY, args.limit)
+    routed = {"reason": route.reason, "fetches_record": route.fetches_record}
+    tail = _measure_tail(graph, scope, NEEDLE_QUERY, args.limit, sdk_like,
+                         routed=routed)
+    #: THE SATURATED ARM (#15546): the graph answers in full and the record-only
+    #: node must still come back. Measured through the SAME two functions the
+    #: empty-answer arm uses, so the two cannot drift.
+    sat = _measure_tail(graph, scope, SATURATED_QUERY, args.limit, sdk_like,
+                        routed=routed)
+    sat_ids = [row[0] for row in sat["rows"]]
+    #: THE GRAPH'S OWN LEG ON THE SAME QUERY, with the record tail switched OFF
+    #: (`pg_text=None`). ⛔ `sat` is the FUSED answer: it holds `limit` rows
+    #: whenever the record can fill the page — the short arm tops the graph's
+    #: answer up, the saturated one interleaves into it — so its LENGTH is a fact
+    #: about the record's candidates, never about the graph's answer, and the
+    #: first version's `len(sat["rows"]) >= limit` was true over a SHORT graph
+    #: answer too. "The graph answered in full" is a fact about THIS list, and
+    #: only about it.
+    from tortoise.search_engine import run_fts_query as _run_fts_query
+    sat_graph_rows = _run_fts_query(
+        graph, SATURATED_QUERY, entity_type="point", limit=args.limit,
+        timeout_ms=5000)
     tail_ids = [row[0] for row in tail["rows"]]
     missing = [pid for pid in tail_ids if pid not in
                {f"p{i}" for i in range(RESIDENT_COUNT)}]
-    fault = _measure_fault_in(_SdkLike(), args.org, args.graph_id, missing)
+    sat_missing = [pid for pid in sat_ids if pid not in
+                   {f"p{i}" for i in range(RESIDENT_COUNT)}]
+    fault = _measure_fault_in(_SdkLike(), args.org, args.graph_id,
+                              sorted(set(missing) | set(sat_missing)))
     entry = fault["entries"].get(NEEDLE_ID)
     wire = _measure_wire(entry, NEEDLE_ID) if entry else {}
     counts = record_serve.fallback_counts()
@@ -503,6 +711,12 @@ def main(argv: list[str] | None = None) -> int:
     checks = {
         "needle_id_in_leg": NEEDLE_ID in [r[0] for r in leg["rows"]],
         "needle_id_in_fused_tail": NEEDLE_ID in tail_ids,
+        #: `#15546`: the graph's answer was FULL and the record-only node is
+        #: still in it. Both halves matter — a short graph answer proves nothing
+        #: (that arm passed before the fix), and a full one with the needle
+        #: present is the deployed defect closed.
+        "saturated_graph_answer_is_full": len(sat_graph_rows) >= args.limit,
+        "needle_found_on_saturated_answer": NEEDLE_ID in sat_ids,
         # ⛔ the CUSTOMER-VISIBLE assertion: the node came back WITH CONTENT.
         "needle_content_returned": bool(
             entry and NEEDLE_TEXT.split()[0].lower() in entry["content"].lower()),
@@ -519,7 +733,8 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     window = {} if args.skip_window_arm else _measure_window(
-        graph, None, args.org, args.graph_id, args.graph_name, args.limit)
+        graph, None, args.org, args.graph_id, args.graph_name, args.limit,
+        routed=routed)
     # ⛔ THREE STATES, never two (#7952's rule at a measurement): EVICTED is a
     # result, NO-VERDICT is a fixture that cannot exercise the arm, and a FAIL is
     # a sweep that ran and removed nothing. Folding the middle into either
@@ -537,19 +752,70 @@ def main(argv: list[str] | None = None) -> int:
         window_verdict = "FAIL — the pass ran and removed nothing"
     if window_verdict.startswith("FAIL"):
         checks["window_removed_nodes"] = False
-    checks["nonresident_key_still_found"] = bool(
-        window.get("nonresident_key_still_found"))
+    if window:
+        # ⛔ ONLY WHEN THE ARM RAN. A skipped arm is NO VERDICT — the tool's own
+        # three-state rule, applied to its own checks: folding SKIPPED into FAIL
+        # made every `--skip-window-arm` run publish INCONSISTENT for a reason
+        # that is not about the code under measurement.
+        checks["nonresident_key_still_found"] = bool(
+            window.get("nonresident_key_still_found"))
+        # ⛔ THE SAME DOOR CHECK, on the arm that runs LAST — otherwise a door that
+        # stopped consulting the router is caught in `_measure_tail` and invisible
+        # here, which is the hole the check exists to close.
+        checks["window_door_supplies_searcher"] = _door_supplies(window)
+        checks["window_door_matches_router"] = _door_matches_router(window)
+
+    #: ⛔ THE ROUTING HALF, MEASURED. `_measure_tail` supplies a searcher while
+    #: the router said `fetch-record` — a door that stopped asking the router
+    #: still finds the needle, so without this the routing would be reported,
+    #: never measured. Both arms, because both go through the door.
+    checks["door_supplies_searcher_when_routed"] = _door_supplies(tail)
+    checks["door_matches_router"] = _door_matches_router(tail)
+    checks["saturated_door_matches_router"] = _door_matches_router(sat)
 
     index = {} if args.skip_index_arms else _measure_index(
         scope, NEEDLE_QUERY, args.limit, args.seed_dsn or args.record_dsn)
 
     report = {
         "seed": {**record, **seeded},
+        "route": {"route": route.route, "reason": route.reason,
+                  "marker": route.marker, "coordinate": route.coordinate,
+                  # WHICH declaration produced the marker: an operator's `:Meta`
+                  # node or this leg's own arming. The reason alone cannot tell
+                  # them apart, and on an armed deployment the second reads
+                  # ~100 % miss by construction (#15546 review).
+                  "declaration_source": route_provenance.get("declaration_source"),
+                  # ... and WHAT THE MARKER HELD, which is a different fact: a
+                  # malformed/unreadable `:Meta` read falls to the arming, and
+                  # `unread:TORTOISE_RESIDENCY` is not `absent:no-meta-node`.
+                  "declaration_read": route_provenance.get("declaration_read"),
+                  # ⛔ WHY the marker says what it says. With
+                  # `TORTOISE_RESIDENCY` off no declaration is read and the
+                  # operator's arming IS the declaration (`arming:<flag>`), so a
+                  # reader can tell an operator's explicit `:Meta` declaration
+                  # from this leg's own arming — the distinction the first
+                  # version of this change lost by synthesising a marker.
+                  "flags": {k: os.environ.get(k) for k in
+                            (record_lexical.ARMING_ENV,
+                             "TORTOISE_RESIDENCY")}},
         "leg": {"count": leg["count"], "cold_ms": round(leg["cold_ms"], 2),
                 "top": [r[0] for r in leg["rows"][:5]]},
         "tail": {"rows": [r[0] for r in tail["rows"]][:10],
-                 "warm_ms": round(tail["warm_ms"], 2),
+                 "warm_ms": (round(tail["warm_ms"], 2)
+                             if tail["warm_ms"] is not None else None),
+                 #: The DOOR's own answer vs the ROUTER's — the routing half of
+                 #: this change, which the needle-finding checks cannot see.
+                 "door": tail.get("door"),
                  "leg_trace": tail["leg_trace"]},
+        #: The GRAPH'S own answer for the same query — the population the
+        #: `saturated_graph_answer_is_full` check is about, printed so a reader
+        #: can see the arm was SATURATED rather than infer it from a boolean.
+        "saturated_graph": {"count": len(sat_graph_rows),
+                            "top": [r[0] for r in sat_graph_rows[:5]]},
+        "saturated_tail": {"rows": [r[0] for r in sat["rows"]][:10],
+                           "warm_ms": round(sat["warm_ms"], 2),
+                           "door": sat.get("door"),
+                           "leg_trace": sat["leg_trace"]},
         "fault_in": {"ids": sorted(fault["entries"]),
                      "content_chars": len(entry["content"]) if entry else 0,
                      "warm_ms": round(fault["warm_ms"], 2)},

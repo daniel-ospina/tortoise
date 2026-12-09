@@ -910,7 +910,9 @@ graph's `db.idx.fulltext` leg as the fallback; `sdk._fault_in_missing` reads a h
 the record when the graph cannot describe it. So a demoted node is findable again, which is what the "cannot mint an id for
 a node it does not index" paragraph above said was impossible without a reopen — and since `#15597`
 the graph is not even asked when the record answers, so the demotion the window causes no longer
-bounds the search at all.
+bounds the search at all. ⚠️ WHETHER the record is asked at all is still the RESIDENCY ROUTER's
+decision (`#15546`): a `serve` route supplies no searcher, and a deployment the router serves pays
+nothing beyond the `:Meta` read that decided it. `#15597` inverted the ORDER, not that gate.
 
 ⛔ **This paragraph described the pre-#15597 placement and no longer does.** §6.2's decision (the text
 index stays in the graph) was REVERSED by the owner on 2026-12-07 (`#15597`) and the move shipped:
@@ -941,8 +943,9 @@ without its owner — and it is counted rather than assumed (`record_serve.FALLB
 ⚠️ **What this closes and what it does not.** It closes the FINDABILITY half: a demoted node comes back
 with its content, labelled `residency: "faulted-in"` (with `servedFrom: "record"` and
 `fallbackReason: "record-not-resident"`), which is this section's *"every demoted answer is labelled
-with a reason"*. It does **not** close the *"`found@deep` ≈ the resident share"* loss on the ranking
-axis, because a tail cannot out-rank the window it fills; and it does **not** satisfy the `:Point`
+with a reason"*. It does **not** close the *"`found@deep` ≈ the resident share"* loss on the COVERAGE
+axis — a record candidate can only exist for a query the record can answer, so the window's own
+coverage remains the ceiling on what any fill can reach; and it does **not** satisfy the `:Point`
 ceiling, which §9.1 attributes to the LEG and not to the window. The window's own arming is still
 `#13989`'s (and it sequences behind `#15138`), not this route's.
 
