@@ -100,6 +100,10 @@ KNOWN_REL_TYPES: frozenset[str] = frozenset({
     # row was added. `tests/test_security.py` now asserts the writable set is a
     # SUBSET of this allowlist, which is the half the inventory scan cannot see.
     "consideredIn",
+    # #15195: the decision SELECTION. Must be here or it is live-only: the live
+    # write would succeed and `rebuild_all` would RAISE on the journal it is
+    # supposed to restore (the shape this list's comment above records).
+    "selectedIn",
     # Organisational / registry / session
     "BELONGS_TO", "FOR_TEAM", "CONTAINS", "SUPPORTS",
     "INFORMED_BY", "PRODUCES",

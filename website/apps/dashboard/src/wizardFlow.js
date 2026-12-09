@@ -29,15 +29,13 @@
 //   catalog performs NO write — the dashboard records no `catalog-presented`
 //   step edge (the build fork completes on the two acts the server OBSERVES).
 
-// #14907: the last page's two headings. "You're all set" stays the CONNECTED
-// label (WIZARD_STEPS[4].label); the not-connected arm names the outstanding
-// action and, when the connect step really offered one, the harness it happens
-// in. The build fork never offers a harness — its step 2 is the SDK call — so it
-// gets its own suffix rather than naming an agent it does not have.
-// ⛔ The observation phrases this module used to import ("No connection observed
-// yet" and its paused variant) are DELETED from the product by #14907: they
-// reported an internal fact in internal words and named no action.
-export const FINISH_CONNECTING = 'Finish connecting'
+// #14907 wave 3 (DECISION 12): the last page is a SUCCESS SCREEN. Connection
+// checking moved into the harness step (its status strip, its warning popup and
+// its per-harness checkmarks), so this page no longer has a not-connected arm to
+// name at all: `FINISH_CONNECTING` and its `harnessName` suffix were DELETED
+// here. The build fork keeps its own heading — it never offers a harness (its
+// step 2 is the SDK call) and it has no harness page to move the checking to, so
+// its two states are still stated there.
 export const FINISH_CONNECTING_IN_APP = 'Finish connecting in your app'
 
 export const WIZARD_STEPS = Object.freeze([
@@ -90,7 +88,9 @@ export const WIZARD_STEPS = Object.freeze([
     // #2912 (PR-gate UX): the step-3 body already ends with "Open Settings →
     // Setup guide to follow what happens next" — the header sub used to repeat
     // that sentence verbatim inside one viewport.
-    sub: 'Your agent takes over from here.',
+    // #14907 wave 3 (DECISION 12): the head line of the success screen — the
+    // page's ONE sentence, directly above the prompt it asks the user to copy.
+    sub: 'Try giving this prompt to your agent',
   },
 ])
 
@@ -99,57 +99,36 @@ export const WIZARD_STEPS = Object.freeze([
 // label:
 //   - step 0 on an org-holding account is a read-only summary ("Your
 //     Organization"), not an invitation to create one;
-//   - the paused reconnect's whole point is that the agent is NOT connected,
-//     so rendering "You're all set" as the page <h1> directly above the lede
-//     "You're set up, but your agent isn't connected yet" contradicted itself.
+//   - the BUILD fork's last page, which states its own outstanding action
+//     (`FINISH_CONNECTING_IN_APP`) rather than the self fork's success heading —
+//     it never offers a harness, and it has no harness page to move the
+//     connection check to.
 // Pure + exported so it is unit-tested (wizardFlow.test.js) instead of pinned
 // by a source-text grep.
-export function wizardStageLabel(step, { hasOrg = false, paused = false, connected = false, buildFork = false, harnessName = null } = {}) {
+export function wizardStageLabel(step, { hasOrg = false, paused = false, connected = false, buildFork = false } = {}) {
   if (step === 4) {
-    // A real connection OUTRANKS the local skip (#2361 r3): connect → Back →
-    // Skip must still read as connected, never as paused. Checked first so the
-    // two flags cannot compose into the false "paused" reading.
-    if (connected) return WIZARD_STEPS[4]?.label ?? ''
-    // #3428/#2937 (lane B3): the done step's own label ("You're all set") is
-    // itself a harness-connected CLAIM — the very claim the deleted human
-    // writer used to manufacture. With the writer gone, a user who finishes the
-    // connect step without a server-observed connection lands here with
-    // `paused` false, and the old code greeted them with "You're all set".
-    // `connected` is the caller's server-derived `serverHarnessConnected`.
-    // (#3513 renumbered this step from 3 to 4; the arms are unchanged.)
-    //
-    // The default is deliberately `false` (fail-honest): a caller that forgets
-    // to pass `connected` understates the connection, which is the harmless
-    // direction — it can never claim a connection we did not observe.
-    //
-    // review cycle 4 (item 13) made the BUILD arm state what was OBSERVED
-    // instead of asserting the connection is absent. review cycle 6 (item 2)
-    // makes the SELF arms do the same, for the same two reasons: its body
-    // refuses to assert the absence too ("we can't tell it's connected yet"),
-    // and the categorical sentence is factually false for a user whose session
-    // was CAPTURED — capture writes Session nodes and extracted points but
-    // files only `capture-disclosed`, never `harness-connected`, so that user
-    // can be connected-and-capturing under a screen reading "Not connected
-    // yet".
-    //
-    // ⛔ #14918 review cycle 4: this paragraph used to say "both forks now print
-    // the observation phrasing", which the paragraphs BELOW falsify — those
-    // phrases are deleted. Nothing here SELECTS on the fork (nor on `paused`,
-    // which is retained only because both call sites pass it — that call shape
-    // is pinned in wizardArchived.test.js — not because it picks a string);
-    // `buildFork` stays in the signature for the same reason.
-    //
-    // ⛔ #14907 (owner direction) — BOTH observation phrases are DELETED:
-    // "No connection observed yet" and "Setup paused — no connection observed
-    // yet" are gone from the product. They reported an internal fact in
-    // internal words and told the user nothing to do. The honest heading on the
-    // last page is the ACTION still outstanding, and — when the connect step
-    // really offered a picker — the harness it is outstanding IN. `harnessName`
-    // is the caller's `harnessPickEstablished`-gated value, so this can never
-    // name a harness the branch never showed: with no established pick it
-    // degrades to the bare prefix rather than guessing.
-    if (buildFork) return FINISH_CONNECTING_IN_APP
-    return harnessName ? `${FINISH_CONNECTING} in ${harnessName}` : FINISH_CONNECTING
+    // #14907 wave 3 (DECISION 12) — THE LAST PAGE IS A SUCCESS SCREEN, so its
+    // heading is one string in every self-fork state. Connection checking moved
+    // to the harness step (status strip + Re-check + the advance warning), which
+    // is the ONLY page that can say anything true about it; this page's job is
+    // now the handoff (the prompt). The old arms this replaces, in order:
+    //   * "No connection observed yet" / "Setup paused — no connection observed
+    //     yet" — deleted by #14907 (internal words, no action);
+    //   * "Finish connecting in <harness>" — #14907 stage 5, deleted here: the
+    //     page has no not-connected state left to name, and `harnessName` was
+    //     only ever an input to it;
+    //   * "You're all set" gated on `connected` — #3428/#2937 made that gate the
+    //     honest one while this page still REPORTED the connection, and it is
+    //     what the owner reversed when the reporting moved a page earlier.
+    // `paused` therefore remains an accepted input that selects nothing (both
+    // call sites pass it, and `wizardArchived.test.js` pins that call shape).
+    // `connected` still selects on the BUILD fork, and only there: that page is
+    // the build fork's ONE report of the server's observation, so "Finish
+    // connecting in your app" over a body that says "Connected / keep calling
+    // the SDK" would be the heading-vs-body contradiction #2912/#3725 exist to
+    // prevent. On the SELF fork the page reports nothing, so nothing selects.
+    if (buildFork) return connected ? (WIZARD_STEPS[4]?.label ?? '') : FINISH_CONNECTING_IN_APP
+    return WIZARD_STEPS[4]?.label ?? ''
   }
   if (step === 0 && hasOrg) return 'Your Organization'
   return WIZARD_STEPS[step]?.label ?? ''
@@ -165,30 +144,27 @@ export function wizardStageLabel(step, { hasOrg = false, paused = false, connect
 // The null arms are BOTH "the body already says it" cases:
 //   - step 0 on an org-holding account is a read-only summary whose body opens
 //     "You're set up in <org>…";
-//   - the done step (#3513 renumbered it from 3 to 4) without a server-observed
-//     connection: the <h1> already names the state (wizardStageLabel's
-//     not-connected arm — `Finish connecting`, or `Finish connecting in
-//     <harness>` when a pick was established) and the body carries the recovery.
-//     ⛔ #14918 review cycle 15: this said "not-connected / paused arms". There
-//     is NO paused arm — #14907 deleted the "Setup paused — no connection
-//     observed yet" phrase and the `paused` option now selects nothing (pinned
-//     by `wizardFlow.test.js`). Recorded here because this file asserted a paused
-//     arm twenty lines above the paragraph that says `paused` selects nothing.
-// #3725 adds the third: the done step on the BUILD fork WITH a connection. Its
-// body says "Connected" + "Keep calling the SDK from your app." — so the step's
-// own sub ("Your agent takes over from here.") names an agent the build-fork
-// user does not have. The contradiction is the same one #2912 fixed for the
-// paused arm: two lines in one viewport saying opposite things. Suppress the
-// lede rather than invent a third fork-specific sentence to restate the body.
+//   - the done step (#3513 renumbered it from 3 to 4) on the BUILD fork. Its
+//     body says "Connected" + "Keep calling the SDK from your app." — so the
+//     step's own sub ("Your agent takes over from here.", then "Try giving this
+//     prompt to your agent") names an agent the build-fork user does not have.
+//     Suppress the lede rather than invent a third fork-specific sentence to
+//     restate the body (#3725).
+// ⛔ The SELF fork's not-connected arm was the second null arm until #14907 wave
+// 3. It is gone with the arm it described: the last page is a success screen in
+// both connection states, so there is nothing left for `connected` to suppress
+// (the harness step owns the connection report now).
 // `hasOrg`/`connected` default fail-honest (false), matching
 // `wizardStageLabel`: a caller that forgets an input understates, never
 // over-claims.
 export function wizardStepSub(step, { hasOrg = false, connected = false, buildFork = false } = {}) {
   if (step === 0 && hasOrg) return null
-  if (step === 4) {
-    if (!connected) return null
-    if (buildFork) return null
-  }
+  // #14907 wave 3: step 4 renders its lede in BOTH connection states now — it is
+  // the success screen's one line ("Try giving this prompt to your agent"), not a
+  // report about the connection, so there is nothing left for `connected` to
+  // suppress. The build fork still suppresses it: its body says "Keep calling the
+  // SDK from your app", and this line names an agent it does not have.
+  if (step === 4 && buildFork) return null
   return WIZARD_STEPS[step]?.sub ?? null
 }
 

@@ -237,6 +237,7 @@ from tortoise.retrieval_metering import (  # #4489: pure-ASGI retrieval-work flu
     RetrievalMeteringMiddleware as _RetrievalMeteringMiddleware,
 )
 from tortoise.sdk import (
+    _CAPTURE_DIAGNOSTICS_KEY,  # #15541: the key the #15473 diagnostic rides under, on both surfaces
     _CAPTURE_EXTRACTION_DISABLED_MODE,  # #4258: extraction-turned-off receipt mode
     _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,  # #4258: its M2-replay sibling (never the keyless one)
     _CAPTURE_EXTRACTION_DISABLED_WARNING,  # #4258: its canonical "stored, not extracted" notice
@@ -252,6 +253,9 @@ from tortoise.sdk import (
     UnapprovedKindNamespace,  # #5475: the named pack-approved refusal, mapped to 422 too
     _apply_capture_ingest_ep,  # W5 Phase C (#2104): live-at-capture + ingest EP pass
     _attach_source_change_notices,  # #5516: the ONE home for the capture receipt's source-change notice
+    _capture_diagnostics,  # #15541: the #15473 diagnostic, projected ONCE for both surfaces
+    _capture_diagnostics_read,  # #15541: its persisted JSON text back to an object (None when absent)
+    _capture_diagnostics_stored,  # #15541: its object as the JSON text the Session property holds
     _capture_enriched_texts,  # #8488 scope 1: the enriched embeddingText (gate OFF → None)
     _capture_ep_target_ids,  # W5 Phase D (#2104): EP pass targets (minted + first-time folds)
     _capture_extraction_window,  # #6246: the shared extraction view (both lanes)
@@ -13536,6 +13540,7 @@ DEFAULT_ONBOARDING_STATE = {
     "session_capture_receipt_pi": None,
     "session_capture_receipt_openclaw": None,
     "session_capture_receipt_hermes": None,
+    "session_capture_receipt_antigravity": None,
     "session_capture_last_error_claude": None,
     "session_capture_last_error_claude-desktop": None,
     "session_capture_last_error_claude-web": None,
@@ -13544,8 +13549,10 @@ DEFAULT_ONBOARDING_STATE = {
     "session_capture_last_error_pi": None,
     "session_capture_last_error_openclaw": None,
     "session_capture_last_error_hermes": None,
+    "session_capture_last_error_antigravity": None,
     "install_probe_claude": None,
     "install_probe_pi": None,
+    "install_probe_antigravity": None,
     # #1893: persisted GitHub source-scope keys (written by the dashboard's
     # scope selectors via PATCH — [] = all repos; registered here so the
     # allowlist filter never drops them).
@@ -14750,7 +14757,13 @@ async def _capture_session_probe_off_loop(org: dict, session_id: str):
         return proj, proj.g.query(
             "OPTIONAL MATCH (s:Session {id:$sid}) "
             "RETURN count(s) AS n, s.capture_ok AS ok, "
-            "s.capture_extractor AS extractor, s.harness AS harness",
+            "s.capture_extractor AS extractor, s.harness AS harness, "
+            # #15541: APPENDED at the END (row[4]) — the persisted #15473
+            # capture diagnostic, as JSON text. Read by the SAME probe that
+            # already answers the replay gate (no second round trip), so a
+            # REPLAY of a session that has a diagnostic publishes that
+            # diagnostic on its receipt instead of `null`.
+            "s.capture_diagnostics AS diag",
             params={"sid": session_id},
         ).result_set[0]
 
@@ -23330,6 +23343,13 @@ _SESSION_HARNESS_VALUES = frozenset({
     # PATCH model (pinned by tests/test_5051_capture_receipt_key_registry.py
     # and tests/test_onboarding_endpoints.py).
     "hermes",
+    # #15607 stage 2: the Antigravity seam — same requirement as the Hermes
+    # member above: `sessions import --harness antigravity` posts this value
+    # verbatim, and without the member the POST is refused 422 at the model
+    # boundary (not transient, so the session is lost, not deferred). The
+    # derived receipt/last-error keys are registered in both onboarding-state
+    # dicts and the PATCH model below.
+    "antigravity",
 })
 
 # #3516 §B / #3515 piece 8: which producer captured a session — 'hook' (the
@@ -24485,6 +24505,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # UNCHANGED and deliberate (see tortoise/sdk.py's retry gate).
     prior_capture_ok = session_row[1]
     prior_capture_extractor = session_row[2]
+    # #15541: the diagnostic an earlier capture of this session persisted, by
+    # the rule the SDK lane applies (one rule, two lanes): a replay reports the
+    # SESSION's answer, because the question ("why did this capture not relate
+    # two contradictory claims?") is about the session, not about the request
+    # that happened to re-POST it.
+    prior_capture_diagnostics = _capture_diagnostics_read(session_row[4])
     retry_failed_capture = (
         session_existed and prior_capture_ok is False
         and prior_capture_extractor in _CAPTURE_EXTRACTOR_LANES_RETRYABLE
@@ -26685,6 +26711,20 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         _record_session_state = (
             (not session_existed) if store_only
             else (not session_existed or retry_failed_capture))
+        # #15541: the #15473 capture diagnostic — the prior set the classifier
+        # was handed, the retrieval that fed it, and one row per adjudicated
+        # candidate — projected ONCE (`sdk._capture_diagnostics`, the same
+        # projection the SDK lane uses) and carried by the terminal SET below.
+        # Persisting it is the whole change: the block was already computed on
+        # every capture and thrown away with the response, so an investigator
+        # who noticed a silent pair LATER had nothing to read (#15428: four
+        # attempts to explain one pair, two of them wrong, because the answer
+        # had expired with the HTTP response).
+        _diagnostics_collected = _capture_diagnostics(
+            (meta.get("stats") or {}).get("step_witness"))
+        _diagnostics_out = (_diagnostics_collected
+                            if _diagnostics_collected is not None
+                            else prior_capture_diagnostics)
         if _record_session_state:
             # #2335 WI-2b: record the outcome ONLY on a genuine attempt (fresh OR
             # retry) — a replay performs NO Session write (zero-write no-op).
@@ -26712,6 +26752,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # uvicorn worker until now — the LAST one on this handler's tail.
                 # Off the loop on the capture pool; same statement, same params,
                 # same non-fatal arm.
+                _diag_text = _capture_diagnostics_stored(
+                    _diagnostics_collected)
                 await _run_off_loop(
                     _CAPTURE_EXECUTOR,
                     lambda: proj.g.query(
@@ -26725,13 +26767,41 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                         # a property SET to null, which is exactly the "in flight no
                         # longer" state — no third sentinel value to interpret.
                         "    s.capture_extraction_phase=NULL, "
-                        "    s.capture_extraction_phase_at=NULL",
+                        "    s.capture_extraction_phase_at=NULL, "
+                        # #15541: the diagnostic, in the SAME statement as the
+                        # outcome it describes — one write, so a crash cannot
+                        # leave a session whose outcome is recorded and whose
+                        # diagnostic is lost. ``coalesce`` (the SDK lane's own
+                        # rule) keeps a previously persisted diagnostic when THIS
+                        # attempt collected none; a session that never had one
+                        # stays absent, because FalkorDB deletes on ``SET null``.
+                        "    s.capture_diagnostics=coalesce($diag, "
+                        "s.capture_diagnostics)",
                         params={"sid": session_id, "ok": _capture_ok_record,
-                                "extractor": _capture_extractor_record}))
+                                "extractor": _capture_extractor_record,
+                                "diag": _diag_text}))
             except Exception as exc:  # pragma: no cover - graph hiccup
                 _terminal_written = False
                 extraction_warnings.append(
                     f"capture_ok state write failed: {type(exc).__name__}")
+            if _terminal_written and _diag_text is not None:
+                # #15541: the journal carrier for the property the SET above
+                # wrote. ⛔ REQUIRED, not optional: a raw graph SET on the capture
+                # path with no trailing `SessionRecorded` leaves a journal-only
+                # rebuild with the field absent (#4911/#3664's rule), i.e. the
+                # diagnostic would survive a restart but not a rebuild. Emitted
+                # only when a value was collected, mirroring the live coalesce —
+                # a no-collection attempt must not journal a null that clears
+                # what an earlier attempt persisted. Non-fatal, like every other
+                # additive bookkeeping write on this tail.
+                try:
+                    sdk._emit_event(
+                        "SessionRecorded", id=session_id,
+                        capture_diagnostics=_diag_text)
+                except Exception:  # pragma: no cover - graph hiccup
+                    _logger.exception(
+                        "capture diagnostic journal append failed (session "
+                        "%s) — a journal-only rebuild loses it", session_id)
             if state is not None and _terminal_written:
                 # #3129: the outcome is recorded — an abandonment from here on can
                 # no longer leave the NULL→replay shape (nothing below suspends).
@@ -26804,6 +26874,16 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # #2335 WI-1a: the hosted receipt carries the extractor
                 # telemetry (sdk meta stats - real on v2, {} on replayed/M2).
                 "stats": meta.get("stats") or {},
+                # #15541: the #15473 capture diagnostic, under its OWN key — the
+                # SAME object `GET /v1/sessions/<id>` serves for this session
+                # (both are `sdk._capture_diagnostics` over the same witness).
+                # ADDITIVE, like `relation_write` below: omitted, never
+                # `null`/`{}`, when nothing was collected, so "not collected"
+                # and "collected and empty" are different receipts. The session
+                # VIEW publishes `null` for the same state because its key set is
+                # a pinned projection; byte-parity with the SDK receipt.
+                **({_CAPTURE_DIAGNOSTICS_KEY: _diagnostics_out}
+                   if _diagnostics_out is not None else {}),
                 # #11808: what the relation link did with the relations this
                 # session stated. Byte-parity with the SDK receipt (#2335 WI-2),
                 # which has carried this key since #11237; ADDITIVE — absent, not
@@ -27241,9 +27321,15 @@ class InstallProbeRequest(BaseModel):
         # like a recorded probe.
         key = f"install_probe_{v}"
         if v not in _SESSION_HARNESS_VALUES or key not in _ALLOWED_STATE_KEYS:
+            # Derived, never re-spelled: the refusal used to name a hardcoded
+            # pair ("claude, pi") that went stale the moment a third probe key
+            # was registered (#15607).
+            registered = sorted(
+                k[len("install_probe_"):] for k in _ALLOWED_STATE_KEYS
+                if k.startswith("install_probe_"))
             raise ValueError(
                 f"no install-probe surface registered for harness {v!r} "
-                "(registered: claude, pi)")
+                f"(registered: {', '.join(registered)})")
         return v
 
 
@@ -30319,7 +30405,14 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
             # `record_read.session_turns` can see a missing tail.
             "s.capture_lane, s.turn_max_index, "
             # #14232: APPENDED (sess[13]/sess[14]) — the in-flight phase pair.
-            "s.capture_extraction_phase, s.capture_extraction_phase_at",
+            "s.capture_extraction_phase, s.capture_extraction_phase_at, "
+            # #15541: APPENDED (sess[15]) — the persisted #15473 capture
+            # diagnostic, as JSON text. Served PARSED under its own key below,
+            # so this door and the SDK's `get_session` mirror serve one object
+            # rather than two renderings of one column. NOT served raw: a caller
+            # that reads a column would depend on the storage encoding, which
+            # #15541's "same shape on both surfaces" explicitly forbids.
+            "s.capture_diagnostics",
             params={"sid": session_id},
         ).result_set)
     if not sess_rows:
@@ -30634,6 +30727,15 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
         "turn_points": turns,
         "extracted_points": extracted,
         "source": source,
+        # #15541: the #15473 capture diagnostic, read back from the Session
+        # property the capture wrote — so "why did this capture not relate two
+        # contradictory claims?" is answerable LATER, which is the only time
+        # anyone asks it. Parsed via the ONE reader (`_capture_diagnostics_read`),
+        # and `null` when this session has none (a pre-#15541 capture, a keyless
+        # store-only capture, an unparseable value) — never a fabricated `{}`,
+        # which is what keeps "not collected" distinguishable from "collected
+        # and empty".
+        _CAPTURE_DIAGNOSTICS_KEY: _capture_diagnostics_read(sess[15]),
     }
     # #5498: same binding as list_sessions — the detail payload must serve
     # EXACTLY the shared projection plus the detail-only fields.
@@ -44366,6 +44468,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "session_capture_receipt_pi": None,
     "session_capture_receipt_openclaw": None,
     "session_capture_receipt_hermes": None,
+    "session_capture_receipt_antigravity": None,
     "session_capture_last_error_claude": None,
     "session_capture_last_error_claude-desktop": None,
     "session_capture_last_error_claude-web": None,
@@ -44374,8 +44477,10 @@ _ONBOARDING_DEFAULT_STATE = {
     "session_capture_last_error_pi": None,
     "session_capture_last_error_openclaw": None,
     "session_capture_last_error_hermes": None,
+    "session_capture_last_error_antigravity": None,
     "install_probe_claude": None,          # Task 14: harness + timestamp, no content
     "install_probe_pi": None,
+    "install_probe_antigravity": None,
     # #1893: persisted GitHub source-scope keys (dashboard scope selectors
     # PATCH these; [] = all repos). Registered in BOTH default dicts + the
     # PATCH model — the state-key registration test pins all four surfaces.
@@ -44418,6 +44523,18 @@ class OnboardingStateConflictError(RuntimeError):
 # SessionRequest harness Literal (both surfaces share one value set).
 _HARNESS_ANALYTICS_VALUES = {
     "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
+    # #15545 stage 3: Hermes now ships a LIVE chooser row (HARNESS_FAMILIES /
+    # HARNESS_ORDER / HARNESS_NAMES), so its copy beacons must be attributable
+    # — the set exists to be exactly the wizard's attributable leaf population.
+    # This is the analytics enum only; the SessionRequest literal (which mints
+    # a receipt key per member) already carried `hermes` from #2121, so no new
+    # receipt key is minted and no vocabulary decision is reopened.
+    "hermes",
+    # #15607 stage 3: Antigravity ships a LIVE chooser row, so its copy beacons
+    # must be attributable. It is ALSO a member of the session vocabulary, so
+    # #1701's "one value set" reading holds — no receipt key is minted beyond
+    # the one its session membership already derives.
+    "antigravity",
 }
 # "setup" (welcome page one-click setup prompt) added alongside the #529
 # "config"/"prompt" copy-attribution sections — see welcome.html copySetupPrompt.
@@ -46153,6 +46270,16 @@ class OnboardingStatePatchRequest(BaseModel):
     session_capture_last_error_hermes: str | None = None
     install_probe_claude: str | None = None
     install_probe_pi: str | None = None
+    # #15607: the Antigravity seam's server-owned capture-verification pair and
+    # its install probe — the same requirement as the openclaw/hermes fields
+    # above: a `_SESSION_HARNESS_VALUES` member derives
+    # `session_capture_receipt_<h>` / `session_capture_last_error_<h>` of
+    # _CAPTURE_SERVER_OWNED_KEYS, and an install probe needs a registered
+    # `install_probe_<h>`, so without these three the keys are server-owned but
+    # carry no PATCH field and their 403 refusal cannot be exercised at all.
+    session_capture_receipt_antigravity: str | None = None
+    session_capture_last_error_antigravity: str | None = None
+    install_probe_antigravity: str | None = None
     # #1726 (Slice 1): docs staged + ingested — server-written; registered so
     # the key round-trips through the PATCH surface.
     github_docs_indexed: bool | None = None

@@ -246,9 +246,20 @@ All structural edges must use one of (enforced in `_create_edge`):
 performs, produces, uses, authoredBy, ownedBy, managedBy,
 hasMember, holdsRole, memberOf, reportsTo,
 participatesIn, hasPart, related, dependsOn, references,
-wasDerivedFrom
+wasDerivedFrom, consideredIn, selectedIn
 ```
 
+> **`consideredIn` and `selectedIn` are the two decision predicates, and they are a
+> PAIR.** `(any entity)-[:consideredIn]->(:Event)` is the decision's MENU — one edge
+> per option it weighed. `(any entity)-[:selectedIn]->(:Event)` is its SELECTION — one
+> edge per option it chose, so zero (concluded without choosing) and several (a pool
+> that ratified more than one) are both ordinary records. Both point AT the decision,
+> both are plain edges with no properties, and neither carries a role: the role
+> (`considered` / `selected` / `rejected`) is DERIVED from the two edges plus
+> `endedAt` by `decide_wiring.participation_roles`, never stored. A selection writes
+> the menu edge when it is missing — a selected option was necessarily weighed — and
+> recording a selection CONCLUDES the decision, stamping `endedAt` when it is unset.
+>
 > **#214 (2026-08-06):** `instantiates` removed — Event→Action legacy from v2.5;
 > Action was dissolved in Ontology v3.0.
 >
@@ -527,8 +538,7 @@ node TOPOLOGY (two addresses for one document), not merely the edge.
 | `eventKind` | string | ✅ | — | Core vocabulary in **§5** (meeting, decision, deployment, turn, humanApproval, …) + pack eventKinds |
 | `format` | string | — | `dc:format` | Storage format (jsonl default, markdown) |
 | `startedAt` / `endedAt` | ISO8601 | — | `prov:startedAtTime` / `schema:startDate` | Valid-time extent — Event's **named alias** of `validFrom`/`validTo` (§4.7), not a distinct axis |
-| `status` | `draft` \| `live` \| `deprecated` \| `superseded` | — | — | **The lifecycle word — a projection-owned state field since #15147.** The same closed four-word vocabulary every knowledge kind carries (§4.1/§4.2/§4.3), written through `lifecycle_vocabulary.read_caller_status`. Absent READS `live`. It says whether the RECORD is current — never that the occurrence did not happen — and it is **never the whole state**: `endedAt` and `outcome` decide that (see *the decision state table* below) |
-| `outcome` | string | — | — | **The decision's outcome — what makes "concluded" decidable (#15147).** Absent = not concluded; an option id = the option the decision selected; the literal `none` = concluded without choosing anything. `none` is a VALUE, not an absence. Only meaningful on an `eventKind: decision` event, and only legal with the `(endedAt, status)` its row names |
+| `status` | `draft` \| `live` \| `deprecated` \| `superseded` | — | — | **The lifecycle word — a projection-owned state field since #15147.** The same closed four-word vocabulary every knowledge kind carries (§4.1/§4.2/§4.3), written through `lifecycle_vocabulary.read_caller_status`. Absent READS `live`. It says whether the RECORD is current — never that the occurrence did not happen — and it is **never the whole state**: `endedAt` decides whether the record finished, and its `selectedIn` edges decide what it chose (see *the decision state table* below) |
 | `capturedAt` | ISO8601 | — | — | Event's **transaction-time start** (§4.7) — when our record of the occurrence was captured, the bi-temporal complement to `startedAt`/`endedAt` (valid time). Registered #909 §4.3 #2; written on `AgentSession` (+ extracted-occurrence) Events by the hosted capture/commit endpoint and the session indexer; not yet on every Event write path |
 | `started_at` | ISO date ≤40 | — | `prov:startedAtTime` | **Payload-level** valid time on extracted-occurrence events (E1, #1533): the extractor emits it from the session-date anchor; graph property stays `startedAt` (coalesce `started_at → captured_at → now` server-side). Registered #1533 E1; the extractor path gates it via `_valid_iso_date` |
 | `subject` | SubjectID | — | `prov:wasAssociatedWith` (inverse) | Who performed the event (mirrors `performs` edge) |
@@ -538,62 +548,32 @@ node TOPOLOGY (two addresses for one document), not merely the edge.
 
 > **agentSession Event (#909 §4.3 #1):** the canonical eventKind for session-capture Events is **`AgentSession`** — EXACT code spelling (capital A; sdk.py `ingest_corpus`, session_indexer.py); `sessionCaptured` (the core kind still written by the regex capture path) is an **alias of the same concept** — both remain valid kinds, **no migration**. The capture graph's `:Session` node (session container, `CONTAINS` → turn Points) also carries `is_episodic: true` — the quota `sessions` branch counts `MATCH (s:Session)` (plan §4.4, slice 2).
 
-**An Event is a dated fact AND may carry a projection-owned lifecycle — the
-`#15147` reversal.** This paragraph used to say the opposite (*"carries no
-projection-owned state … no Event `status` field and no Event state fold"*).
-That was the approved model of #11824 / #13100 (2026-11-16/17) and the owner
-**reversed** it on 2026-12-03: a **deliberation is one record whose pre-open,
-open, concluded and called-off states must read through the same id**, and the
-shipped plan+event pair split it at exactly the state that matters. The reversal
-is recorded with its `OVERRIDES` lines on **#15147** and on **#13100**; design of
-record: `docs/plans/2026-12-03-decision-process-and-options.md` §1.1.
+**An `:Event` carries the lifecycle word like every knowledge kind (§4.1).** What is specific to an event is its
+**extent**: `startedAt` and `endedAt` bound when it began and ended. A `decision` additionally carries `selectedIn` edges — one per option it chose, zero or more,
+and its legal states are the table in §5, plus the all-absent record a legacy write may still carry.
 
-What the reversal changes here, and what it does **not**:
+**An event's lifecycle word is never changed by editing it.** A later event corrects an earlier one: the payload
+and `startedAt` of a past event are never edited, and a revised decision is a NEW decision event. The word moves
+only two ways: a replacement writes it (and `endedAt`, if it had not ended) on the earlier decision so a replaced
+decision is findable AS replaced — supersession's carve-out — or the word is written through its own door, which is
+a state write and not an edit.
 
-- The projection **declares the Event `status` field** (the row above) and the
-  consistency gate now compares `status` for `Object` / `Subject` / **`Event`**
-  (`consistency._STATUS_COMPARED_LABELS`). An `EntityMutated` state op replays the
-  word through the same generic `SET n += $state` arm, so a status write survives
-  `rebuild_all`.
-- **A later Event still does not rewrite an earlier one.** #13100's read rule
-  survives as a rule: a dated fact is corrected by a later fact, never by a status
-  flip on an earlier one — the payload and `startedAt` are never edited, and a
-  revised decision is a NEW decision event. The **one carve-out is supersession**,
-  which writes the word (and `endedAt` if it had not ended) on the earlier event
-  so a replaced decision is findable *as replaced* — the second `OVERRIDES` line.
-- `eventStatus` is a different field: the **ingest** marker (`pending` /
-  `indexed`), never a lifecycle word, and never compared.
-- **A read surface reports `live` for an UNWORDED Event**, exactly as it does for an
-  Object/Subject born without a status: `live.status_as_reported` renders an absent
-  `status` as `live` on every layer in `STATUS_CARRYING_EPISTEMIC_LABELS` — all four
-  since the reversal, `:Event` included — so `expand_connections`' `related_status`,
-  `navigation`'s status column and the why-projection's supersession line read a
-  never-worded Event as `live`. `""` keeps its SEPARATE meaning, "this peer's layer
-  exposes no `status` family at all", and is now carried by `:Source` / `:Session`;
-  the Event's `eventStatus` (ingest marker) is not what those surfaces report.
-  ⛔ This is the reversal applied to READS as well as to the write door, which is
-  why it is stated here: the previous reading (`:Event` reports `""`, #13100) was a
-  declaration other surfaces are held to, not an implementation detail.
-- A routine progress update still must not retire a commitment: a `deprecated`
-  write is an ENDING and is refused on a decision that recorded an outcome (see
-  the table below).
+**The decision state table (`eventKind: decision`).** `status` and `endedAt` decide the
+state, and any combination outside this table is **refused at the write door**
+(`lifecycle_vocabulary.read_decision_state`) rather than classified:
 
-**The decision state table (#15147 S3, `eventKind: decision`).** The three
-fields decide the state, and any combination outside this table is **refused at
-the write door** (`lifecycle_vocabulary.read_decision_state`) rather than
-classified:
-
-| name | `endedAt` | `outcome` | `status` |
+| name | `endedAt` | `selectedIn` edges | `status` |
 |---|---|---|---|
-| planned, not opened | absent | absent | `draft` |
-| open | absent | absent | `live` |
-| concluded | set | an option id, or `none` | `live`, or `superseded` if later replaced |
-| called off | set | absent | `deprecated` |
-| replaced before concluding | set | absent | `superseded` |
+| planned, not opened | absent | — | `draft` |
+| open | absent | — | `live` |
+| concluded | set | zero or more | `live`, or `superseded` if later replaced |
+| called off | set | — | `deprecated` |
+| replaced before concluding | set | — | `superseded` |
 
-A finished `live` decision **must** carry an outcome; a `deprecated` record
-**never** does. The reads key on the FIELDS, never the word: finished =
-`endedAt` set; concluded = `endedAt` set **and** an outcome recorded.
+A decision is **finished** when `endedAt` is set and **concluded** when it is finished and
+`live`. Its selection is the `selectedIn` edges it carries — one per selected option, and
+possibly none, which is *concluded without choosing*. `deprecated` and `superseded` records
+never carry a selection edge. The reads key on those facts, never on the word alone.
 
 An Event endpoint's `status` is also read by `_promote_incident_operators`
 (`tortoise/sdk.py`, #7853) as a live/draft gate, so an Ended Event endpoint
@@ -951,6 +931,7 @@ silently-empty cell.
 | `capture_extractor` | `_capture_abandoned_marker`, `_report_capture`, `_rebuild_all_replay`, `_fold_session_recorded`, `_stamp_capture_attempt_state` |
 | `capture_extraction_phase` | `_capture_abandoned_marker`, `_clear_capture_phase`, `_rebuild_all_replay`, `_report_capture`, `_write_capture_phase` |
 | `capture_extraction_phase_at` | `_capture_abandoned_marker`, `_clear_capture_phase`, `_rebuild_all_replay`, `_report_capture`, `_write_capture_phase` |
+| `capture_diagnostics` | `_report_capture`, `_stamp_capture_attempt_state`, `_fold_session_recorded`, `_rebuild_all_replay` |
 | `entity_links_attempted` | `_link_off_loop`, `_stamp_entity_link_counters`, `_relink_sessions_after_index`, `_fold_session_recorded`, `_rebuild_all_replay` |
 | `entity_links_created` | `_link_off_loop`, `_stamp_entity_link_counters`, `_relink_sessions_after_index`, `_fold_session_recorded`, `_rebuild_all_replay` |
 | `value_nodes_created` | `_execute_commit_writes`, `_rebuild_all_replay` |
@@ -1127,15 +1108,6 @@ indicator                       # a measured quantity — a DEFINITION: it names
 > beliefs: they carry an Object `status` and derived confidence (§11), never an
 > `ep_alpha`/`ep_beta` of their own.
 >
-> ⚠️ **A stored `pointKind: product-strategy:<k>` node keeps its old label and is
-> READ as the state kind.** The re-declaration is not a migration: a node
-> written before the change is not rewritten, and it must never be read as a
-> claim — its `pointKind` is a historical spelling, not an assertion about the
-> layer. New writes of the point spelling are refused. The precedent for the
-> pattern (and for keeping the legacy spelling out of the point-bucket
-> validator) is `requirement`'s move from a `dev` pointKind to a
-> `product-strategy` objectKind, `LEGACY_KIND_ALIASES` in `pack_registry.py`.
->
 > **Goal state (`goalState`) — achievement is a SEPARATE axis (#7856).** The
 > commitment-state kinds (`goal`/`target`/`strategy`/`plan`) carry two
 > orthogonal fields. `status` is the claim **lifecycle** (draft/live/…, §4.1) —
@@ -1177,45 +1149,33 @@ occurrence, turn    # state-centric (2026-08-12): occurrence = generic extracted
 >
 > **`decision` is a LIFECYCLE-BEARING event — the process, not the instant of
 > choosing.** A deliberation opens, is worked, and closes; the record exists
-> before the work does. It carries `startedAt`/`endedAt` and an **`outcome` slot**
-> (the selected option's id, or the literal `none`), and its `status` word is one
-> of the four lifecycle words (§5 Point Status Vocabulary): `draft` (planned, not
-> opened), `live` (open, or concluded), `deprecated` (called off),
-> `superseded` (replaced by a later decision). **The table of legal
-> `(endedAt, outcome, status)` combinations is the authority, and any other
-> combination is refused at the write door rather than classified**:
+> before the work does. It carries `startedAt`/`endedAt`, its **menu** as
+> `consideredIn` edges and its **selection** as `selectedIn` edges, and its
+> `status` word is one of the four lifecycle words (§5 Point Status Vocabulary):
+> `draft` (planned, not opened), `live` (open, or concluded), `deprecated`
+> (called off), `superseded` (replaced by a later decision). **The table of legal
+> `(endedAt, status)` combinations is the authority, and any other combination is
+> refused at the write door rather than classified**:
 >
-> | the decision is… | `endedAt` | `outcome` | word |
+> | the decision is… | `endedAt` | `selectedIn` edges | word |
 > |---|---|---|---|
-> | planned, not opened | absent | absent | `draft` |
-> | open | absent | absent | `live` |
-> | concluded | set | an option id, or `none` | `live`, or `superseded` once replaced |
-> | called off | set | absent | `deprecated` |
-> | replaced before it concluded | set | absent | `superseded` |
+> | planned, not opened | absent | — | `draft` |
+> | open | absent | — | `live` |
+> | concluded | set | zero or more | `live`, or `superseded` once replaced |
+> | called off | set | — | `deprecated` |
+> | replaced before it concluded | set | — | `superseded` |
 >
-> The reads are stated in terms of those two FIELDS, never the word: **not
-> finished** = `endedAt` absent; **finished** = `endedAt` set; **concluded** =
-> `endedAt` set **and** an outcome recorded; **ended without an outcome** = set
-> and no outcome, whether called off or replaced before concluding. The word
-> cannot tell a concluded decision from an open one — both read `live`.
+> **not finished** = `endedAt` absent; **finished** = `endedAt` set; **concluded** =
+> finished and `live`. The word cannot tell a concluded decision from an open one — both
+> read `live`. What was chosen is not a field at all: it is the `selectedIn` edges, so a
+> decision that ratified several options and one that ratified none are both ordinary.
 >
-> **A decision's options are ordinary entities, never a kind** (see §5's Object
-> Kind Vocabulary note and §2's rule that reasons never hang off the decision):
+> **A decision's options are ordinary entities, never a kind** (see §2's rule that reasons never hang off the decision):
 > an option is whatever entity plays that role, and a candidate that does not
 > exist yet is a `draft` entity. The role the entity played **in this decision**
 > — weighed, selected, passed over — is per-decision and is never a global flag
 > on the entity; `live` never implies "selected here". Design and its reasoning:
 > `docs/plans/2026-12-03-decision-process-and-options.md`.
->
-> ⚠️ **The `decision` lifecycle is a departure from `An Event is a dated fact`
-> (§4.5), declared deliberately**: a deliberation is one record whose pre-open,
-> open, concluded and called-off states must read through the same id, and the
-> alternative — a planned-occurrence plan plus a second event created when it
-> happens — splits the conclusion and the selection off the deliberation that
-> produced them. A decision is revised by writing a NEW decision event; a
-> correction never rewrites the payload or `startedAt`. The one write a
-> replacement makes to an earlier decision is the lifecycle word (and `endedAt`
-> if unset), because a replaced decision must be findable *as replaced*.
 >
 > **#909 §4.3 #1:** `AgentSession` (EXACT code spelling — capital A; sdk.py `ingest_corpus`/session_indexer.py) is the canonical kind for session-capture Events; `sessionCaptured` (the core kind written by the regex capture path) is an **alias of the same concept** — both remain valid kinds, **no migration**.
 

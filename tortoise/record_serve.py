@@ -485,11 +485,14 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
         # twice is how a registry starts lying in one place (#13353 review, c3 F3).
         coordinate=None,
         parity="tortoise.record_serve.parity_difference",
-        reason="a served CAPABILITY with no consumer wired yet: it answers any "
-               "record label by its interface-E coordinate, which is the shape "
-               "a `fetch-record` repair is handed "
-               "(residency_router.route_for_coordinate mints the coordinate, "
-               "but that router has no non-test caller yet). The endpoint this "
+        reason="WIRED since #15546: it answers any record label by its "
+               "interface-E coordinate, which is the shape a `fetch-record` "
+               "repair is handed, and `TortoiseSDK._recall_subgraph`'s seed "
+               "resolution is its production consumer (a seed the cache could "
+               "not see is read here and returned labelled "
+               "`residency: 'faulted-in'`). ⛔ Its CALLER is scoped to "
+               "`ENTITY_UNION_LABELS`, not to every label this read addresses — "
+               "see the parity caveat below. The endpoint this "
                "unit wires serves point-by-id. "
                "⚠️ THE PARITY CLAIM IS MEASURED FOR `Point` ONLY, and this "
                "registry must not be read as 'parity proven for every label': "

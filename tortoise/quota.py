@@ -673,13 +673,18 @@ def _arm_graph_storage(limits: dict, tier: str) -> dict:
 
     ⛔ THE NUMBER COMES FROM THE ARTIFACT, never from this file. The derivation
     is ``docs/architecture/SEARCH-ARCHITECTURE.md`` §8, and ⚠️ it is NOT
-    "30 % of the price ÷ $74/GB-month" — that shortcut reproduces solo and
-    nothing else (#13102 F4: $7.50/74 = 101.4, $44.70/74 = 604.1), because the
-    shared project line is part of the same budget:
+    "the tier's 30 % target ÷ a per-GB rate" — that shortcut reproduces solo
+    and nothing else (#13102 F4), because the shared project line is part of the
+    same budget and the window must be solved together with it:
 
-        provisioned MB  p = (0.30·P − $0.125) ÷ ($43.75/1000 + $85/8000)
+        provisioned MB  p = (0.30·P − R_record) ÷ (R_ram + R_shared)
         hot window        = 0.75 · p
         solo $19 → 77 MB · pro $25 → 102 MB · team $149 → 615 MB
+
+    where every ``R`` is a rate printed on the vendor's own card — §8 gives the
+    symbolic form. ⛔ The per-GB cost basis those rates imply is internal
+    business material and is NOT restated here and NOT a default to fall back
+    on (#15536/#15605; ``finance-accounting/model/pricing-cost-basis.md``).
 
     Decimal MB, the meter's own unit, so no MiB/MB factor is applied (that mix
     is the measured 3.77x error class). The key NAME is read from the

@@ -128,8 +128,10 @@ exactly which tree produced these numbers.
 Everything Tortoise measures is measured in **nodes**. `count_org_usage(org, "points")` counts
 non-episodic `Point` + `Object` + `Subject` **nodes** (`tortoise/quota.py:699-704`);
 `:MeteringRecord` carries `write_ops` + `nodes_written` (`tortoise/metering.py:42-59`); and the declared cost basis is
-`product/pricing.json` → `billing.cost_basis.bytes_per_node`, an object with **three keys and one
-unit — bytes per node**. **Not one of the three has a relationship term.** Meanwhile EP persists four
+`product/pricing.json` → `billing.cost_basis.bytes_per_node`, an object with **two keys and one
+unit — bytes per node**. **Not one of the two has a relationship term.** (It had **three** when this was
+measured: `falkordb_per_gb` moved to the private company repo with `#15536` — a cost basis is internal
+business material — and the finding below does not depend on it.) Meanwhile EP persists four
 belief properties **on the relationship** (`r.msg_alpha`, `r.msg_beta`, `r.back_msg_alpha`,
 `r.back_msg_beta` — `tortoise/ep.py:241`, `:256`, `:333`, `:366`), so the state that grows with
 relationship **density** rather than node **volume** is uncapped, unmetered and unpriced — and,
@@ -153,12 +155,13 @@ axis, where the count is not wrong, it is **absent**.
 |---|---|---|---|
 | **cap** | `count_org_usage(org, "points")` = non-episodic `Point` + `Object` + `Subject` **nodes** | ❌ none | `quota.py:699-704` — `MATCH (n) WHERE (n:Point AND …) OR n:Object OR n:Subject RETURN count(n)`. `_RESOURCE_LIMIT_KEYS` (`quota.py:174-183`) maps `points`/`api_keys`/`sessions`/`users`/`graphs` — **no resource names an edge**, and `documents` (`quota.py:651`) is a node count too. |
 | **meter** | `write_ops` (API calls) + `nodes_written` (nodes) | ❌ none | `metering.py:42-59` — the `:MeteringRecord` shape. `nodes_written` is incremented from `plan.reconcile.net_new` (`hosted_api.py:11994`) — a **node** delta. |
-| **cost basis** | `billing.cost_basis = {falkordb_per_gb, bytes_per_node, dedup}` | ❌ none | Three keys, one unit. `grep -rn "falkordb_per_gb"` → **exactly one non-test hit: the declaration itself** (`product/pricing.json:20`; the second is `tests/e2e/hosted/fixtures/pricing-e2e.json:19`). `bytes_per_node` has **zero** readers. **The cost basis is a declaration nothing computes or enforces.** |
+| **cost basis** | `billing.cost_basis = {bytes_per_node, dedup}` | ❌ none | Two keys, one unit. ⚠️ **This row read `{falkordb_per_gb, bytes_per_node, dedup}` — three keys — when it was measured; `falkordb_per_gb` moved to the private company repo with `#15536`** (a cost basis is internal business material), so `grep -rn "falkordb_per_gb"` now finds **zero non-test declarations** — the key is gone from the artifact, not merely unread. `bytes_per_node` has **zero** readers. **The cost basis is a declaration nothing computes or enforces.** |
 
 A note on the grep, because the first revision of this measurement got it wrong: `cost_basis`
 appears **31 times** under `battery/`, but every one is the homonymous **LLM-spend provenance**
 (`provider_reported` / `estimated` / `mixed`) and is unrelated. The exact form of the finding is the
-`falkordb_per_gb` grep above.
+`falkordb_per_gb` grep above — ⚠️ **and re-run it before quoting it: the count is now zero, not one,
+because the key itself moved out of the artifact (`#15536`, and `#15605` corrects this row).**
 
 ---
 

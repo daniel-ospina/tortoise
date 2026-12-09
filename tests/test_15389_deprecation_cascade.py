@@ -1,0 +1,845 @@
+"""#15389 — the part-whole deprecation cascade, on top of the choice-set engine.
+
+Every test asserts a PRODUCT behaviour from the issue's verification checklist:
+this preview names these entities and computes these couplings without writing
+anything; this confirmed call ends exactly that set and deletes exactly those
+operators; this part survives because one of its wholes is still live; a second
+run is a no-op. Nothing here asserts a line count, a file size, or a string's
+presence in a doc.
+
+The design that governs it: #15389's owner rulings (2026-12-04 — `superseded`
+cascades too, arguments never cascade, a part survives while ANY whole is live,
+the cascade is a pruning to a fixpoint, un-ending does not cascade) and
+`docs/architecture/CHOICE-SETS.md` §6.1/§6.2/§9 (a member's or a source's ending
+re-derives the set and DELETES its pair operators, so the preview must count
+them and the count must be the one that happens).
+
+Runnable:
+  uv run python tools/test_lane.py run -- tests/test_15389_deprecation_cascade.py -q
+"""
+from __future__ import annotations
+
+import pytest
+
+from tortoise import choice_sets as cs
+from tortoise.deprecation_cascade import (
+    REFUSAL_CONFIRMATION_REQUIRED,
+    REFUSAL_CONFIRMATION_STALE,
+    REFUSAL_ENTITY_UNRESOLVED,
+    REFUSAL_MAX_DEPTH_INVALID,
+    REFUSAL_NOT_AN_ENDING,
+    REFUSAL_NOT_STRUCTURE,
+    REFUSAL_SUCCESSOR_REQUIRED,
+    CascadeRefused,
+)
+from tortoise.sdk import TortoiseSDK
+
+# ── the lane ────────────────────────────────────────────────────────────────
+
+class Lane:
+    """A fresh SDK on its own graph WITH a journal, plus the doors under test."""
+
+    def __init__(self, sdk: TortoiseSDK, events):
+        self.sdk = sdk
+        self.events = events
+
+    # ── entity constructors (the kinds the cascade keys on) ──────────────
+    def point(self, text, **props):
+        return self.sdk._create_point("statement", text, **props)["id"]
+
+    def object(self, name, kind="product"):
+        return self.sdk.create_entity(
+            "object", name, objectKind=f"product-strategy:{kind}")["node"]["id"]
+
+    def product(self, name="acme memory"):
+        return self.object(name, "product")
+
+    def feature(self, name):
+        return self.object(name, "feature")
+
+    def api(self, name):
+        return self.object(name, "api")
+
+    def event(self, subject):
+        return self.sdk.create_entity(
+            "event", subject, eventKind="decision")["node"]["id"]
+
+    # ── the doors ────────────────────────────────────────────────────────
+    def set_write(self, **kwargs) -> dict:
+        return self.sdk._choice_set_write(**kwargs)
+
+    def link(self, whole, part):
+        """A bare `hasPart` edge — composition's structural spelling (ONTOLOGY §3.6)."""
+        self.sdk.link_entities(relation="hasPart", from_id=whole, to_id=part)
+
+    def preview(self, entity, **kwargs) -> dict:
+        return self.sdk._deprecation_cascade_preview(entity, **kwargs)
+
+    def apply(self, entity, **kwargs) -> dict:
+        return self.sdk._deprecation_cascade_apply(entity, **kwargs)
+
+    def deprecate(self, entity, **kwargs) -> dict:
+        """Preview then confirm — the two-call flow the AX pins."""
+        preview = self.preview(entity, **kwargs)
+        return self.apply(entity, confirmation=preview["confirmation"], **kwargs)
+
+    def dampen(self, operator_id, reason="a control-group problem", strength=0.3):
+        self.sdk._mitigate_operator(operator_id, reason=reason, strength=strength)
+
+    # ── graph probes (state, not spelling) ───────────────────────────────
+    def query(self, cypher, **params):
+        return self.sdk._get_proj().g.query(cypher, params=params).result_set
+
+    def operators(self, label=None):
+        if label is None:
+            rows = self.query(
+                "MATCH (o:Point) WHERE o.is_operator = true RETURN o.id")
+        else:
+            rows = self.query(
+                "MATCH (o:Point) WHERE o.is_operator = true AND o.label = $l "
+                "RETURN o.id", l=label)
+        return sorted(r[0] for r in rows or [])
+
+    def operator_ids(self, label):
+        return self.operators(label)
+
+    def status(self, node_id):
+        rows = self.query("MATCH (n) WHERE n.id = $i RETURN n.status", i=node_id)
+        return rows[0][0] if rows else None
+
+    def journal_rows(self):
+        return self.query(
+            "MATCH (e:GraphEvent) WHERE e.type IN $types RETURN e.event_id",
+            types=list(cs.JOURNAL_TYPES))
+
+    def event_rows(self):
+        return self.query("MATCH (e:GraphEvent) RETURN e.event_id")
+
+    def rebuild(self):
+        self.sdk._get_proj().rebuild_all(str(self.events), confirm_destructive=True)
+
+
+@pytest.fixture()
+def lane(tmp_path):
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(db_path=str(tmp_path / "cascade.db"),
+                      event_log_path=str(events / "events.jsonl"))
+    try:
+        yield Lane(sdk, events)
+    finally:
+        sdk.close()
+
+
+def _ids(rows) -> list[str]:
+    return [row["id"] for row in rows]
+
+
+def _impact(reply, set_id) -> dict:
+    return next(entry for entry in reply["sets"] if entry["set_id"] == set_id)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# The two calls: the preview writes nothing, the confirmation performs it
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(lane):
+    """The issue's `preview writes nothing` and `confirmation performs exactly the
+    preview` rows, plus the relayed obligation: the preview COUNTS the pair
+    couplings and the distinct mitigations the cascade loses, and the count is the
+    one that actually happens.
+
+    `acme` sources two sets (`hasPart` over two features, `competesWith` over two
+    rivals) — 2 + 3 couplings — and one of the `hasPart` couplings carries a
+    mitigation, which losing the operator destroys.
+    """
+    acme = lane.product()
+    features = [lane.feature("vector recall"), lane.feature("hybrid ranking")]
+    rivals = [lane.point("Primitive"), lane.point("Mem0")]
+    lane.set_write(operation="add", word="hasPart", source=acme, members=features)
+    rivals_set_id = lane.set_write(operation="add", word="competesWith",
+                                   source=acme, members=rivals)["set_id"]
+    damped = lane.operator_ids("hasPart")[0]
+    lane.dampen(damped)
+
+    before = {
+        "statuses": [lane.status(node) for node in [acme, *features, *rivals]],
+        "operators": lane.operators(),
+        "journal": len(lane.journal_rows()),
+        "events": len(lane.event_rows()),
+    }
+
+    preview = lane.preview(acme)
+
+    # ── 1. NOTHING was written by the preview ────────────────────────────
+    assert preview["preview"] is True
+    assert preview["changed"] is False
+    assert [lane.status(node) for node in [acme, *features, *rivals]] == before["statuses"]
+    assert lane.operators() == before["operators"]
+    assert len(lane.journal_rows()) == before["journal"]
+    assert len(lane.event_rows()) == before["events"]
+
+    # ── 2. the preview NAMES the exact tree, with a reason per row ────────
+    receipt = preview["receipt"]
+    assert "WOULD DEPRECATE" in receipt
+    assert "product:acme memory" in receipt
+    assert "feature:vector recall" in receipt
+    assert "feature:hybrid ranking" in receipt
+    assert preview["would_end"][0]["reason"] == "you asked"
+    assert _ids(preview["would_end"]) == [acme, *features]
+    assert all(row["reason"].startswith("all 1 of its wholes")
+               for row in preview["would_end"][1:])
+    # the rivals are alternatives, NOT parts: the cascade does not touch them
+    assert all(rival not in _ids(preview["would_end"]) for rival in rivals)
+
+    # ── 3. the preview COUNTS the couplings, per set, and the mitigations ─
+    assert preview["couplings_removed"] == 5          # 2 hasPart + 3 competesWith
+    assert preview["mitigations_lost"] == 1
+    assert len(preview["sets"]) == 2
+    assert sum(entry["couplings"] for entry in preview["sets"]) == 5
+    assert all(entry["arm"] == "source" for entry in preview["sets"])
+    # ⛔ a source arm closes the set's MEMBERSHIPS; on a set whose members are not
+    # parts (the competitors) the members themselves stay live (§6.1), so the line
+    # must not tell the human they ended.
+    rivals_line = next(row for row in preview["lines"] if rivals_set_id in row)
+    assert "read as ended" not in rivals_line
+    assert f"{len(rivals)} memberships close" in rivals_line
+
+    # ── 4. the confirmation performs EXACTLY that ─────────────────────────
+    applied = lane.apply(acme, confirmation=preview["confirmation"])
+
+    assert applied["changed"] is True
+    assert _ids(applied["applied"]) == [acme, *features]
+    assert applied["couplings_removed"] == preview["couplings_removed"]
+    assert applied["mitigations_lost"] == preview["mitigations_lost"]
+    assert applied["couplings_survived"] == []
+    assert [lane.status(node) for node in [acme, *features]] == ["deprecated"] * 3
+    assert [lane.status(node) for node in rivals] == before["statuses"][3:]
+    assert lane.operators() == []                     # both sets priced nothing left
+    assert applied["receipt"] == (
+        "ended 3 · 5 couplings removed · 1 mitigation lost · "
+        "deprecating product:acme memory")
+
+
+def test_a_member_arm_removes_only_that_members_pairs_and_the_source_arm_the_whole_set(lane):
+    """The relayed obligation's third point: **the source case is not the member
+    case**, and the preview must say which one it is.
+
+    `acme` sources the `hasPart` set (a source ending empties the whole set), and
+    `vector recall` — a part of `acme` — is also a live member of a decision's
+    NAND `options` set (a member ending removes only that member's pairs, and a
+    member of a 2-member NAND set costs 2 couplings, not 1).
+    """
+    acme = lane.product()
+    vector, ranking = lane.feature("vector recall"), lane.feature("hybrid ranking")
+    lane.set_write(operation="add", word="hasPart", source=acme,
+                   members=[vector, ranking])
+    decision = lane.event("q3 build-or-buy")
+    build = lane.point("build")
+    options = lane.set_write(operation="add", word="options", source=decision,
+                             members=[vector, build])["set_id"]
+
+    preview = lane.preview(acme)
+
+    source_impacts = [entry for entry in preview["sets"] if entry["arm"] == "source"]
+    member_impacts = [entry for entry in preview["sets"] if entry["arm"] == "member"]
+    assert len(source_impacts) == 1 and source_impacts[0]["set_id"] != options
+    assert len(member_impacts) == 1
+    assert member_impacts[0]["set_id"] == options
+    assert member_impacts[0]["members"] == [vector]
+    # the options set priced (decision,vector), (decision,build), (vector,build);
+    # ending ONE member costs the two pairs it is incident to, never three.
+    assert member_impacts[0]["couplings"] == 2
+    assert "member ending" in preview["receipt"]
+
+    applied = lane.apply(acme, confirmation=preview["confirmation"])
+
+    assert applied["couplings_removed"] == preview["couplings_removed"]
+    # the pair between the decision and the surviving option is untouched. The
+    # operator's `label` is the engine's spelling of the charge (#15641) — not
+    # the set word `options` — so the survivor is selected by the SHAPE the
+    # assertion is about, never by a label the engine may re-spell.
+    left = lane.operators()
+    assert len(left) == 1
+    pair = lane.query("MATCH (o:Point {id:$o})-[:IMPL|NAND]->(p) RETURN p.id",
+                      o=left[0])
+    assert sorted(row[0] for row in pair) == sorted([decision, build])
+
+
+def test_the_distinct_mitigation_count_is_counted_once_across_sets(lane):
+    """§6.2's definition: mitigations lost are DISTINCT Points reached from the
+    deleted operators. ONE mitigation damping two couplings in two different sets
+    is ONE loss — the count is per mitigation, not per operator."""
+    acme = lane.product()
+    lane.set_write(operation="add", word="hasPart", source=acme,
+                   members=[lane.feature("vector recall")])
+    lane.set_write(operation="add", word="competesWith", source=acme,
+                   members=[lane.point("Primitive")])
+    shared = lane.point("the whole portfolio is unproven")
+    for operator_id in lane.operators():
+        lane.query("MATCH (m:Point {id:$m}) MATCH (op:Point {id:$o}) "
+                   "MERGE (op)-[:mitigated_by]->(m)", m=shared, o=operator_id)
+
+    preview = lane.preview(acme)
+
+    assert preview["couplings_removed"] == 2
+    assert preview["mitigations_lost"] == 1
+    applied = lane.apply(acme, confirmation=preview["confirmation"])
+    assert (applied["couplings_removed"], applied["mitigations_lost"]) == (2, 1)
+
+
+def test_a_mitigation_on_a_coupling_that_survived_is_not_reported_lost(lane):
+    """The mitigation is the UNRECOVERABLE half of the write (#15195), so the
+    confirmed call must report the loss that actually happened, not the loss the
+    preview predicted.
+
+    The predicted delete can leave a coupling alive (the delete door refuses one
+    operator — the way this path is reached, which is why no existing test covers
+    it: every other test asserts `couplings_survived == []`). That operator still
+    carries its mitigation, so `mitigations_lost` must not count it — reporting
+    `1 mitigation lost` next to `1 couplings NOT removed` claims a destruction the
+    same receipt says did not happen.
+    """
+    acme = lane.product()
+    features = [lane.feature("vector recall"), lane.feature("hybrid ranking")]
+    lane.set_write(operation="add", word="hasPart", source=acme, members=features)
+    kept = lane.operator_ids("hasPart")[0]
+    lane.dampen(kept)
+
+    preview = lane.preview(acme)
+    assert (preview["couplings_removed"], preview["mitigations_lost"]) == (2, 1)
+
+    real_delete = lane.sdk._delete_point
+    lane.sdk._delete_point = lambda op_id: (
+        False if op_id == kept else real_delete(op_id))
+
+    applied = lane.apply(acme, confirmation=preview["confirmation"])
+
+    assert applied["couplings_survived"] == [kept]
+    assert applied["couplings_removed"] == 1
+    # the surviving coupling still holds its mitigation: nothing was lost
+    assert applied["mitigations_lost"] == 0
+    assert "mitigation" not in applied["receipt"]
+    assert "1 couplings NOT removed" in applied["receipt"]
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# The pruning rule: a part survives while ANY whole is live
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_a_part_with_another_live_whole_survives_and_is_listed_with_why(lane):
+    """`0 parts deprecated when at least one whole above them is still live`, and
+    the "would not" list is what makes the answer trustworthy.
+
+    One carrier is a `hasPart` SET (`acme` → `auth endpoint`), the other a bare
+    `hasPart` EDGE (`beta` → the same endpoint): the multi-parent rule is over the
+    union of both, which is the only way it can be true of a graph written either
+    way.
+    """
+    acme, beta = lane.product("acme memory"), lane.product("beta memory")
+    endpoint = lane.api("auth endpoint")
+    lane.set_write(operation="add", word="hasPart", source=acme, members=[endpoint])
+    lane.link(beta, endpoint)
+    priced = lane.operators("hasPart")
+
+    preview = lane.preview(acme)
+
+    assert _ids(preview["would_end"]) == [acme]
+    spared = {row["id"]: row for row in preview["would_not"]}
+    assert endpoint in spared
+    assert "still used by product:beta memory" in spared[endpoint]["reason"]
+    assert "WOULD NOT DEPRECATE" in preview["receipt"]
+
+    applied = lane.apply(acme, confirmation=preview["confirmation"])
+
+    assert lane.status(endpoint) is None                  # untouched, still live
+    assert lane.status(beta) is None
+    assert applied["couplings_removed"] == len(priced)    # acme's pairs only
+    assert lane.operators("hasPart") == []                # beta's bare edge prices nothing
+    # …and beta's edge still holds the endpoint up, so a later cascade from beta
+    # is the one that ends it.
+    assert lane.preview(endpoint)["would_end"][0]["depth"] == 0
+
+
+def test_a_part_held_up_by_a_live_whole_is_spared_for_that_reason_even_under_a_bound(lane):
+    """The issue names THREE distinct reasons a part does not end — an argument, a
+    live whole, and the depth bound — so a preview that reports the wrong one
+    fails the row it exists to satisfy.
+
+    `deep` is held up by a live `beta` that nothing is ending, so raising
+    `max_depth` would change NOTHING: the bound is not what spared it. Reporting
+    "deeper than the cascade bound" would, and `bounded=True` would invite exactly
+    that pointless retry (and a second walk of the graph).
+    """
+    acme, beta = lane.product("acme memory"), lane.product("beta memory")
+    middle = lane.feature("hybrid ranking")
+    deep = lane.feature("vector recall")
+    lane.set_write(operation="add", word="hasPart", source=acme, members=[middle])
+    lane.set_write(operation="add", word="hasPart", source=middle, members=[deep])
+    lane.link(beta, deep)                     # a second, LIVE whole above `deep`
+
+    unbounded = {row["id"]: row["reason"] for row in lane.preview(acme)["would_not"]}
+    assert unbounded[deep] == "still used by product:beta memory (live)"
+
+    bounded = lane.preview(acme, max_depth=1)
+
+    spared = {row["id"]: row["reason"] for row in bounded["would_not"]}
+    assert _ids(bounded["would_end"]) == [acme, middle]
+    assert spared[deep] == "still used by product:beta memory (live)"
+    assert "deeper than the cascade bound" not in spared[deep]
+    # nothing was cut by the bound, so nothing invites a retry that cannot help
+    assert bounded["bounded"] is False
+    assert "the walk stopped at the depth bound" not in bounded["receipt"]
+
+
+def test_a_chain_prunes_to_the_fixpoint_and_a_depth_bound_is_reported(lane):
+    """`a chain of 3 deprecates only when each link's last whole is gone` — the
+    part that becomes deprecated this way is itself the last whole above something
+    further down — and the bound TRUNCATES LOUDLY rather than silently."""
+    acme = lane.product()
+    feature = lane.feature("vector recall")
+    sub = lane.feature("hybrid recall tuning")
+    lane.set_write(operation="add", word="hasPart", source=acme, members=[feature])
+    lane.set_write(operation="add", word="hasPart", source=feature, members=[sub])
+
+    full = lane.preview(acme)
+    assert [(row["id"], row["depth"]) for row in full["would_end"]] == [
+        (acme, 0), (feature, 1), (sub, 2)]
+
+    bound = lane.preview(acme, max_depth=1)
+
+    assert bound["bounded"] is True
+    assert _ids(bound["would_end"]) == [acme, feature]
+    spared = {row["id"]: row["reason"] for row in bound["would_not"]}
+    assert "deeper than the cascade bound" in spared[sub]
+    lane.apply(acme, max_depth=1, confirmation=bound["confirmation"])
+    assert lane.status(acme) == "deprecated"
+    assert lane.status(feature) == "deprecated"
+    assert lane.status(sub) is None            # reported, never silently pruned
+
+
+def test_a_parts_depth_is_structural_not_the_order_its_id_sorts_in(lane):
+    """A part's depth is 1 + the deepest whole that must end before it, so a part
+    that is the member of TWO wholes is always reported one level below the
+    deeper one.
+
+    `acme` sources `{middle, shared}` and `middle` also sources `{shared}`, so
+    `shared` must end after `middle`. The intermediate is created FIRST on
+    purpose: ids sort with creation order, and a depth taken from the round a
+    sibling happened to be planned in would put `shared` at `middle`'s own depth
+    — and at `max_depth=1` would END it inside a bound it is actually beyond.
+    """
+    acme = lane.product()
+    middle = lane.feature("hybrid ranking")      # created BEFORE the shared part
+    shared = lane.feature("vector recall")
+    lane.set_write(operation="add", word="hasPart", source=acme,
+                   members=[middle, shared])
+    lane.set_write(operation="add", word="hasPart", source=middle,
+                   members=[shared])
+
+    full = lane.preview(acme)
+
+    assert [(row["display"], row["depth"]) for row in full["would_end"]] == [
+        ("acme memory", 0), ("hybrid ranking", 1), ("vector recall", 2)]
+
+    bound = lane.preview(acme, max_depth=1)
+
+    assert bound["bounded"] is True
+    assert _ids(bound["would_end"]) == [acme, middle]
+    spared = {row["id"]: row["reason"] for row in bound["would_not"]}
+    assert shared in spared
+    assert "deeper than the cascade bound" in spared[shared]
+
+
+def test_a_has_part_cycle_terminates_and_ends_both_sides(lane):
+    """`hasPart` is `<->` and nothing forbids a cycle: the walk must terminate on a
+    bound it can report, never hang. A two-node cycle is the smallest one."""
+    left = lane.product("left half")
+    right = lane.product("right half")
+    lane.set_write(operation="add", word="hasPart", source=left, members=[right])
+    lane.set_write(operation="add", word="hasPart", source=right, members=[left])
+
+    preview = lane.preview(left)
+
+    assert sorted(_ids(preview["would_end"])) == sorted([left, right])
+    assert preview["bounded"] is False
+    lane.apply(left, confirmation=preview["confirmation"])
+    assert lane.status(left) == "deprecated"
+    assert lane.status(right) == "deprecated"
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Arguments never cascade — they are reported, not changed
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_arguments_are_listed_but_never_ended_by_a_cascade(lane):
+    """`0 Points (arguments) deprecated by a cascade, ever` — a Point that argued
+    about the product stays exactly as it was, and the preview says so (`REFERENCED
+    ARGUMENTS — NOT deprecated, review for mootness`), because a human who expected
+    the claims cleaned up must learn that here, not later.
+
+    A Point that is a `hasPart` PART is the harder half: it is in the tree, and it
+    still does not cascade — an argument is not structure.
+    """
+    acme = lane.product()
+    feature = lane.feature("vector recall")
+    lane.set_write(operation="add", word="hasPart", source=acme, members=[feature])
+    claim = lane.point("vector recall is the differentiator")
+    lane.sdk.link_entities(relation="references", from_id=claim, to_id=acme)
+    argument_part = lane.point("a note that hangs off the product")
+    lane.link(acme, argument_part)
+    before = {node: lane.status(node) for node in (claim, argument_part)}
+
+    preview = lane.preview(acme)
+
+    assert claim in [point["id"] for entry in preview["arguments"]
+                     for point in entry["points"]]
+    assert "REFERENCED ARGUMENTS" in preview["receipt"]
+    assert "vector recall is the differentiator" in preview["receipt"]
+    spared = {row["id"]: row["reason"] for row in preview["would_not"]}
+    assert "arguments never cascade" in spared[argument_part]
+
+    lane.apply(acme, confirmation=preview["confirmation"])
+
+    assert lane.status(acme) == "deprecated"
+    assert {node: lane.status(node) for node in (claim, argument_part)} == before
+
+
+def test_the_argument_listing_does_not_depend_on_something_being_spared(lane):
+    """The referenced-arguments block must stand on its own: when every part in
+    the tree is being ended, nothing is spared, so the citing Point is disclosed
+    by the arguments block alone — and the block names the entity it argues about.
+
+    Reading the argued-about entity off the spared list makes the block work only
+    by accident: an empty spared list raises instead of listing the argument, and
+    a non-empty one names the wrong entity.
+    """
+    acme = lane.product()
+    feature = lane.feature("vector recall")
+    lane.set_write(operation="add", word="hasPart", source=acme, members=[feature])
+    claim = lane.point("vector recall is the differentiator")
+    lane.sdk.link_entities(relation="references", from_id=claim, to_id=acme)
+
+    preview = lane.preview(acme)
+
+    assert preview["would_not"] == []
+    assert [(entry["entity"], entry["rendered"]) for entry in preview["arguments"]] == [
+        (acme, "product:acme memory")]
+    assert [point["id"] for entry in preview["arguments"]
+            for point in entry["points"]] == [claim]
+    argued = next(row for row in preview["lines"] if "Point argues" in row)
+    assert "about product:acme memory" in argued
+
+    lane.apply(acme, confirmation=preview["confirmation"])
+    assert lane.status(claim) == "live"        # reported, never ended
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# The confirmation is bound to the plan it previewed
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_a_graph_that_changed_between_the_calls_is_refused_and_nothing_is_written(lane):
+    """`a changed graph between the two calls is refused, not silently applied` —
+    including a change that ADDS a coupling, which a node-set-only token would have
+    missed (the confirmed call would then delete a coupling the human never saw)."""
+    acme = lane.product()
+    feature = lane.feature("vector recall")
+    rival = lane.point("Primitive")
+    lane.set_write(operation="add", word="hasPart", source=acme, members=[feature])
+    lane.set_write(operation="add", word="competesWith", source=acme, members=[rival])
+
+    preview = lane.preview(acme)
+    # the graph moves: a fourth coupling appears on a set this cascade empties
+    lane.set_write(operation="add", word="competesWith", source=acme,
+                   members=[lane.point("Mem0")])
+    operators_after_drift = lane.operators()
+
+    with pytest.raises(CascadeRefused) as excinfo:
+        lane.apply(acme, confirmation=preview["confirmation"])
+
+    message = str(excinfo.value)
+    assert REFUSAL_CONFIRMATION_STALE in message
+    assert "graph changed" in message
+    assert lane.status(acme) is None                   # nothing was written
+    assert lane.status(feature) is None
+    assert lane.operators() == operators_after_drift
+
+    # the repair the refusal names works
+    fresh = lane.preview(acme)
+    assert fresh["couplings_removed"] == preview["couplings_removed"] + 2
+    applied = lane.apply(acme, confirmation=fresh["confirmation"])
+    assert applied["couplings_removed"] == fresh["couplings_removed"]
+    assert lane.operators() == []
+
+
+def test_a_mitigation_added_after_the_preview_is_refused_not_lost_unannounced(lane):
+    """The confirmation is bound to the LOSS the preview disclosed, not only to
+    the nodes and the couplings: a mitigation attached between the two calls would
+    be deleted by a call whose preview promised the human the loss was zero — and
+    a mitigation is the one thing deleting an operator makes unrecoverable
+    (#15195's obligation, which is why the loss is disclosed at all).
+
+    The operator ids are unchanged by that edit, so a token bound only to the node
+    set and the couplings would confirm it.
+    """
+    acme = lane.product()
+    feature = lane.feature("vector recall")
+    lane.set_write(operation="add", word="hasPart", source=acme, members=[feature])
+    preview = lane.preview(acme)
+    assert (preview["couplings_removed"], preview["mitigations_lost"]) == (1, 0)
+
+    late = lane.point("a mitigation added after the preview")
+    for operator_id in lane.operators():
+        lane.query("MATCH (m:Point {id:$m}) MATCH (op:Point {id:$o}) "
+                   "MERGE (op)-[:mitigated_by]->(m)", m=late, o=operator_id)
+
+    with pytest.raises(CascadeRefused) as excinfo:
+        lane.apply(acme, confirmation=preview["confirmation"])
+
+    assert REFUSAL_CONFIRMATION_STALE in str(excinfo.value)
+    assert lane.status(acme) is None                   # nothing was written
+    assert lane.status(feature) is None
+    assert lane.operators()                            # no operator was deleted
+
+    fresh = lane.preview(acme)
+    assert fresh["mitigations_lost"] == 1
+    applied = lane.apply(acme, confirmation=fresh["confirmation"])
+    assert (applied["couplings_removed"], applied["mitigations_lost"]) == (1, 1)
+
+
+def test_a_confirmation_is_required_and_a_second_run_is_a_no_op(lane):
+    """The two-call protocol is not a flag: a call with no token writes nothing.
+    And `running it twice must not double-count or double-delete` — the second
+    preview finds nothing live to prune and the second confirmed call writes
+    nothing at all."""
+    acme = lane.product()
+    feature = lane.feature("vector recall")
+    lane.set_write(operation="add", word="hasPart", source=acme, members=[feature])
+
+    with pytest.raises(CascadeRefused) as excinfo:
+        lane.apply(acme)
+    assert REFUSAL_CONFIRMATION_REQUIRED in str(excinfo.value)
+    assert lane.status(acme) is None
+
+    first = lane.deprecate(acme)
+    assert first["couplings_removed"] == 1
+    journal_after_first = len(lane.journal_rows())
+
+    second_preview = lane.preview(acme)
+    assert second_preview["would_end"] == []
+    assert second_preview["couplings_removed"] == 0
+    assert second_preview["receipt"].startswith("nothing to cascade")
+
+    second = lane.apply(acme, confirmation=second_preview["confirmation"])
+    assert second["changed"] is False
+    assert second["applied"] == []
+    assert second["couplings_removed"] == 0
+    assert lane.status(acme) == "deprecated"
+    assert lane.status(feature) == "deprecated"
+    assert lane.operators() == []
+    assert len(lane.journal_rows()) == journal_after_first
+
+
+def test_an_interrupted_cascade_is_completed_by_the_next_run(lane):
+    """Idempotence must also heal a PARTIAL run: if the whole was ended and the
+    parts were not (a crash between the writes), the next preview finds the parts
+    held up by no live whole and finishes the pruning."""
+    acme = lane.product()
+    feature = lane.feature("vector recall")
+    lane.set_write(operation="add", word="hasPart", source=acme, members=[feature])
+    lane.sdk.update_knowledge(acme, status="deprecated")   # the interrupted half
+    assert lane.status(feature) is None
+
+    preview = lane.preview(acme)
+
+    assert _ids(preview["would_end"]) == [feature]
+    assert preview["would_end"][0]["reason"] == "no live whole is left"
+    # ⛔ The receipt is the contract the human confirms, so its header must name
+    # what THIS call ends. `acme` is already deprecated and `apply` deliberately
+    # does not re-write it, so heading the receipt "deprecating acme" names a
+    # write that will not happen.
+    header = preview["receipt"].splitlines()[0]
+    assert "already ended" in header
+    assert "product:acme memory" in header
+    assert "deprecating product:acme memory" not in preview["receipt"]
+    assert "feature:vector recall" in preview["receipt"]
+
+    applied = lane.apply(acme, confirmation=preview["confirmation"])
+
+    assert lane.status(feature) == "deprecated"
+    assert "deprecating product:acme memory" not in applied["receipt"]
+    assert "product:acme memory, which was already ended" in applied["receipt"]
+
+
+def test_a_nothing_to_cascade_headline_does_not_claim_the_subtree_is_ended(lane):
+    """The headline states only what is KNOWN: when the root is already ended but
+    a part below it is held up by another live whole, that part is SPARED — and
+    the reply must say so rather than claim no live part is left, which the
+    `WOULD NOT DEPRECATE` row a few lines below would contradict."""
+    root = lane.product("acme memory")
+    other = lane.product("beta memory")
+    endpoint = lane.api("auth endpoint")
+    lane.set_write(operation="add", word="hasPart", source=root, members=[endpoint])
+    lane.link(other, endpoint)                     # a second, live whole
+    lane.sdk.update_knowledge(root, status="deprecated")
+
+    preview = lane.preview(root)
+
+    assert preview["would_end"] == []
+    assert [row["id"] for row in preview["would_not"]] == [endpoint]
+    assert "no live part below it is left" not in preview["receipt"]
+    assert "1 live entity below it is NOT ended" in preview["receipt"]
+
+    # the same headline when the walk was cut by the bound. The part added here
+    # has NO live whole left (its only whole is the already-ended root), so the
+    # bound is exactly what stopped the walk — the bound is the real reason, and
+    # `endpoint` above is spared for the other one.
+    leftover = lane.feature("legacy import")
+    lane.set_write(operation="add", word="hasPart", source=root, members=[leftover])
+    bounded = lane.preview(root, max_depth=0)
+
+    assert bounded["would_end"] == []
+    assert {row["id"]: row["reason"] for row in bounded["would_not"]}[leftover] \
+        == "deeper than the cascade bound (max_depth=0)"
+    assert bounded["bounded"] is True
+    assert "the walk stopped at the depth bound" in bounded["receipt"]
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# The words: superseded cascades, and un-ending does not
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_superseded_cascades_and_a_part_mirrors_the_word_only_where_it_can(lane):
+    """The owner ruling `superseded cascades too`, and the one detail it left to the
+    implementation: a part mirrors the whole's word where a successor is named for
+    it, and is `deprecated` where none is — because `superseded` MEANS replaced, so
+    it cannot be said about a part whose replacement the cascade would be inventing.
+    """
+    old, new = lane.product("acme v1"), lane.product("acme v2")
+    mirrored, unreplaced = lane.feature("vector recall"), lane.feature("legacy import")
+    replaced_by = lane.feature("vector recall v2")
+    lane.set_write(operation="add", word="hasPart", source=old,
+                   members=[mirrored, unreplaced])
+
+    preview = lane.preview(old, word="superseded", successor=new,
+                           successors={mirrored: replaced_by})
+
+    assert "WOULD SUPERSEDE" in preview["receipt"]
+    rows = {row["id"]: row for row in preview["would_end"]}
+    assert rows[old]["word"] == "superseded" and rows[old]["successor"] == new
+    assert rows[mirrored]["word"] == "superseded"
+    assert rows[mirrored]["successor"] == replaced_by
+    assert rows[unreplaced]["word"] == "deprecated"
+    assert "deprecated — all 1 of its wholes are being superseded" in preview["receipt"]
+
+    lane.apply(old, word="superseded", successor=new,
+               successors={mirrored: replaced_by},
+               confirmation=preview["confirmation"])
+
+    assert lane.status(old) == "superseded"
+    assert lane.status(mirrored) == "superseded"
+    assert lane.status(unreplaced) == "deprecated"
+    superseded_by = lane.query(
+        "MATCH (n) WHERE n.id = $i RETURN n.supersededBy", i=mirrored)
+    assert superseded_by[0][0] == replaced_by
+
+
+def test_superseding_without_a_successor_is_refused_before_anything_is_promised(lane):
+    """`superseded` names the replacement (ONTOLOGY §4.3, enforced by the door), so a
+    preview that cannot name one must refuse rather than return a plan the confirmed
+    call could never perform."""
+    acme = lane.product()
+    lane.set_write(operation="add", word="hasPart", source=acme,
+                   members=[lane.feature("vector recall")])
+
+    with pytest.raises(CascadeRefused) as excinfo:
+        lane.preview(acme, word="superseded")
+
+    assert REFUSAL_SUCCESSOR_REQUIRED in str(excinfo.value)
+    assert "`deprecated`" in str(excinfo.value)        # the writable alternative
+    assert lane.status(acme) is None
+
+
+def test_un_ending_does_not_cascade_and_the_verb_refuses_a_non_ending_word(lane):
+    """`un-deprecating does not cascade` — bringing a whole back must not resurrect
+    what was ended below it — and the cascade verb REFUSES a non-ending word
+    outright rather than doing half of it.
+
+    ⚠️ Scope, stated rather than hidden: a terminal `:Object`/`:Subject` cannot be
+    raised at all through `update_knowledge` (ONTOLOGY §4.3), so the only reachable
+    "raise" on a whole is `draft → live`. That path is what this asserts: a
+    promotion ends nothing below it, because the cascade is never a promotion's
+    caller.
+    """
+    draft = lane.sdk.create_entity(
+        "object", "acme preview", objectKind="product-strategy:product",
+        status="draft")["node"]["id"]
+    feature = lane.feature("vector recall")
+    lane.set_write(operation="add", word="hasPart", source=draft, members=[feature])
+    lane.deprecate(draft)
+    assert lane.status(feature) == "deprecated"
+
+    with pytest.raises(CascadeRefused) as excinfo:
+        lane.preview(draft, word="live")
+    assert REFUSAL_NOT_AN_ENDING in str(excinfo.value)
+    assert "update_knowledge" in str(excinfo.value)    # the performable repair
+
+    # a promotion of a WHOLE ends nothing below it
+    fresh_whole = lane.sdk.create_entity(
+        "object", "acme two", objectKind="product-strategy:product",
+        status="draft")["node"]["id"]
+    child = lane.feature("hybrid ranking")
+    lane.set_write(operation="add", word="hasPart", source=fresh_whole,
+                   members=[child])
+    before = lane.status(child)
+
+    lane.sdk.update_knowledge(fresh_whole, status="live")
+
+    assert lane.status(fresh_whole) == "live"
+    assert lane.status(child) == before
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Refusals: three parts, and nothing written
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_the_root_must_resolve_and_be_structure(lane):
+    """An argument is not structure (arguments never cascade), and a name that
+    matches nothing is not guessed at — each with the repair that works."""
+    acme = lane.product()
+    claim = lane.point("vector recall is the differentiator")
+
+    with pytest.raises(CascadeRefused) as excinfo:
+        lane.preview("no such entity anywhere")
+    assert REFUSAL_ENTITY_UNRESOLVED in str(excinfo.value)
+
+    with pytest.raises(CascadeRefused) as excinfo:
+        lane.preview(claim)
+    assert REFUSAL_NOT_STRUCTURE in str(excinfo.value)
+    assert "update_knowledge" in str(excinfo.value)
+
+    assert lane.status(acme) is None
+    assert lane.status(claim) == "live"
+
+
+def test_a_negative_depth_bound_is_refused_not_silently_ignored(lane):
+    """A caller can compute a bound (`depth - 1`) and hand it over negative. The
+    walk must refuse that, not end the root and report `bounded=False` — the
+    silent truncation the bound exists to make loud.
+
+    `0` stays meaningful: end only the root, and SAY every part was cut.
+    """
+    acme = lane.product()
+    lane.set_write(operation="add", word="hasPart", source=acme,
+                   members=[lane.feature("vector recall")])
+
+    with pytest.raises(CascadeRefused) as excinfo:
+        lane.preview(acme, max_depth=-1)
+    assert REFUSAL_MAX_DEPTH_INVALID in str(excinfo.value)
+    assert "`0`" in str(excinfo.value)         # the writable alternative
+    assert lane.status(acme) is None
+
+    root_only = lane.preview(acme, max_depth=0)
+
+    assert _ids(root_only["would_end"]) == [acme]
+    assert root_only["bounded"] is True

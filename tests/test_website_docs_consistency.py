@@ -458,26 +458,27 @@ def test_docs_scopes_the_outdated_flag_to_surfaces_that_drop_it() -> None:
 
     The `outdated` boolean is a dead marker for retrieval — `_terminal_excluded`
     ANDs its `coalesce(n.outdated, false) = false` conjunct by default
-    (`tortoise/live.py:273`) — but it is NOT hidden on every read.
-    `belief_timeline` (`tortoise/sdk.py:28364`) takes no opt-in flag: its
-    primary query (`:28465`) matches `{pointKind:'decision'}` and applies NO
-    status/outdated conjunct to the POINT (the terminal predicate sits on the
-    topic OBJECT), so an invalidated decision Point — which keeps its
-    `aboutObject` edge, `invalidate_point` transfers no edges — comes back
-    as-is, and a superseded one is re-attached down the CORRECTS chain
-    (`:28480-28490`) — but only when the SUCCESSOR is itself a decision about
-    the topic: `supersede_point` hands the prior's `aboutObject` to the
-    successor, and the re-attach's `WHERE cur.id IN $ids` (`:28481`) can only
-    match when that successor is one of the topic's decisions, so a decision
-    superseded by a point of another kind drops out of the history.
-    `_get_point` (`:30650`) returns the row by address. That
-    the prior SURVIVES is asserted by
-    `tests/test_de2e6_temporal.py::TestDe2e6ReviewFixes::test_timeline_keeps_superseded_prior`
-    (`:405`, its assertions at `:420-422`: `len(timeline) >= 2` plus a `CORRECTS`
-    link). The `outdated` key the
-    page names is pinned as well — the same test asserts the re-attached prior is
-    marked, so `sdk.py`'s `if outdated: entry["outdated"] = True` cannot be
-    deleted with the suite still green (measured: removing it fails that case).
+    (`tortoise/live.py`, `_terminal_excluded`) — but it is NOT hidden on every
+    read. `_get_point` returns the row by address, flag included, whatever its
+    kind. (`belief_timeline` used to be the second such surface, and the reason
+    it was named here: it matched `pointKind: 'decision'` with no status or
+    `outdated` conjunct on the POINT — the terminal predicate sits on the topic
+    OBJECT — so an invalidated or CORRECTS-superseded decision Point came back
+    as-is. Its population is decision EVENTS now, see below.)
+
+    That a superseded DECISION survives in the history read is asserted by
+    `tests/test_15147_surface.py::TestBeliefTimelineServesDecisionEvents`, which
+    pins the served population and the per-row `status`.
+
+    ⛔ THE MECHANISM HERE CHANGED WITH #15147 S7, and the page changed with it.
+    `belief_timeline` reads concluded decision **Events** now, not
+    `pointKind: 'decision'` Points, so a superseded decision stays visible
+    through its own `status` word — NOT through the `outdated` flag, which is a
+    Point property that never reaches this read. The page said "a superseded
+    prior down the CORRECTS chain … It reads decision points only", which was
+    true before that change and false after it; a page left describing the
+    retired population is the drift this file exists to catch, so it is named
+    here rather than silently deprecated.
 
     Two absolutes are pinned here, both measured on a real page:
     `no longer writable at all` — falsified by the server's three `outdated`
@@ -520,13 +521,12 @@ def test_docs_scopes_the_outdated_flag_to_surfaces_that_drop_it() -> None:
     assert "every read surface hides" not in html, (
         "website/docs.html claims every read surface HIDES an `outdated` row. "
         "That is not true: `get_point` returns ANY flagged row by address, and "
-        "`belief_timeline` returns a SUPERSEDED prior down the CORRECTS chain "
-        "by default — see "
-        "tests/test_de2e6_temporal.py::TestDe2e6ReviewFixes::test_timeline_keeps_superseded_prior, "
-        "which passes on main. State the bounded fact instead: every read treats "
+        "`belief_timeline` returns a SUPERSEDED decision by default (as its own "
+        "`status`, over the decision-EVENT population — #15147 S7). State the "
+        "bounded fact instead: every read treats "
         "it as ENDED, the default QUERY surfaces drop it, and the addressed / "
         "history reads still show it (the history read for a superseded or "
-        "invalidated DECISION point — an `assessment` is not one)."
+        "invalidated DECISION — an `assessment` is not one)."
     )
     assert "belief_timeline" in html, (
         "website/docs.html no longer names the read surface that KEEPS an "

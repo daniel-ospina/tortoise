@@ -269,6 +269,14 @@ SESSION_PROPERTIES: tuple[str, ...] = (
     # ── extraction-attempt outcome ──
     "capture_ok",
     "capture_extractor",
+    # #15541: the #15473 capture DIAGNOSTIC — the prior set the classifier was
+    # handed, the per-leg query split and one row per adjudicated candidate — as
+    # JSON text. Declared here for the same reason the pair above is: it is
+    # written by the SAME terminal statement that records the attempt outcome (one
+    # write, so a crash cannot leave an outcome with no diagnostic), by BOTH
+    # capture lanes, and restored by the journal fold. A Session property no row
+    # names is the drift this declaration exists to make impossible.
+    "capture_diagnostics",
     # ── the in-flight extraction phase (#14232) ──
     # Persisted `queued` at accept and `extracting` once a worker enters the
     # model call, then CLEARED by the same statement that records `capture_ok`.
@@ -346,6 +354,10 @@ SESSION_WRITERS: tuple[SessionWriter, ...] = (
         properties=frozenset({
             "capture_ok", "capture_extractor",
             "capture_extraction_phase", "capture_extraction_phase_at",
+            # #15541: the diagnostic rides the SAME terminal SET, so it is this
+            # row's property on the hosted lane (`_capture_session_impl` sets no
+            # Session property since #14232).
+            "capture_diagnostics",
         }),
         note=(
             "The hosted capture's OUTCOME record. `capture_ok` here is "
@@ -430,7 +442,12 @@ SESSION_WRITERS: tuple[SessionWriter, ...] = (
         key="tortoise/sdk.py::_stamp_capture_attempt_state",
         kind="capture-aux",
         lane="sdk capture",
-        properties=frozenset({"capture_ok", "capture_extractor"}),
+        # #15541: `capture_diagnostics` rides this SET — the SDK lane's attempt
+        # outcome carries the #15473 diagnostic in the same statement, exactly as
+        # the hosted row above does, so one attempt cannot record its outcome
+        # without its diagnostic on either lane.
+        properties=frozenset({"capture_ok", "capture_extractor",
+                              "capture_diagnostics"}),
         note=(
             "The #2335 WI-2b attempt outcome. `capture_ok` here is computed "
             "BEFORE the surfaced-verification read, and a verification failure "
@@ -542,6 +559,10 @@ SESSION_WRITERS: tuple[SessionWriter, ...] = (
             "client_captured_at", "client_captured_at_source", "source",
             "entity_links_attempted", "entity_links_created",
             "capture_ok", "capture_extractor", "capture_redactions",
+            # #15541: the fold mirrors the capture diagnostic so a journal-only
+            # rebuild restores it — without this row the live SET and the replay
+            # would diverge on exactly the field that is useless if it expires.
+            "capture_diagnostics",
         }),
         note=(
             "The `SessionRecorded` fold — replay's re-creation of the capture "
@@ -656,6 +677,16 @@ SESSION_CLIENTS: tuple[SessionClient, ...] = (
         marker='post(cfg, "/v1/sessions", payload',
         note="The Pi recorder: session_shutdown → POST /v1/sessions (plus a "
              "session_start install-probe).",
+    ),
+    SessionClient(
+        path="tortoise/hermes-plugin/__init__.py",
+        transport="http",
+        lane="hook",
+        marker='f"{api_url}/v1/sessions"',
+        note="The Hermes recorder (#15545): `on_session_end` + "
+             "`on_session_finalize` file the session through its own "
+             "`urllib.request` POST, so it is a second transport rather than "
+             "a caller of `tortoise/__main__.py`. `capture_lane='hook'`.",
     ),
     SessionClient(
         path="tortoise/cursor-hooks/session-end.sh",

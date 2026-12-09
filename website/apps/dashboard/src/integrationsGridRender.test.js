@@ -587,33 +587,36 @@ test('#3513/#14918: ONE forward control reaches done (index 4); Back lands on co
     'Back from the grid lands on the connect step')
 })
 
-test('#3513: the done step Back handler lands on the grid (index 3), not connect', () => {
+test('#14907 w3: the done step is the success screen and holds NO navigation', () => {
   const branch = doneBranch()
-  // Non-vacuity: the dead ARCHIVED block below holds a byte-identical Back
-  // button, so the slice must exclude it — otherwise this assertion passes on
-  // the archived copy alone and the live handler is unpinned (review P2). The
-  // bound is the dead block's own code gate, so assert the slice really stops
-  // before that block's body rather than trusting the anchor.
+  // ⛔ DECISION 12 removed this page's connection/back affordances entirely. The
+  // pins this replaces asserted a `← Back` to the grid (index 3) and the
+  // `!githubConnected` incomplete-setup sentence ("GitHub was not connected …
+  // Back to sources") — both are DELETED, so the assertions are replaced by the
+  // page's actual contract rather than deleted outright: a success screen with
+  // no way backwards (the header carries the only exit) and no data-source
+  // report on a page that is not about data sources.
+  //
+  // Non-vacuity: the dead ARCHIVED block below holds byte-identical navigation,
+  // so the slice must exclude it (`doneBranch()` bounds on the LEGACY gate).
   assert.doesNotMatch(branch, /your graph is live and your decisions are being recorded/,
     'the done slice must exclude the dead rollback render')
-  // ⛔ NO `doesNotMatch(branch, /LEGACY_WIZARD_ARCHIVED && welcomeOriented/)` here.
-  // That guard sat in this row until cycle 6 and could NEVER fail: `doneBranch()`
-  // ends the slice AT the gate's own index, so the pattern cannot occur inside
-  // it — an inert assertion whose comment claimed it stopped the row trusting
-  // the anchor (#14960 cycle 6 P2). The bound is asserted where it is made
-  // (`end > start` in `doneBranch()`), and the LIVE guard above is the check that
-  // the slice really stops before the dead render.
-  assert.match(branch, /onClick=\{\(\) => setWizardStep\(3\)\}>← Back<\/button>/,
-    'Back from done must land on the Data-sources step so the renumber cannot re-fire the advance')
-  assert.doesNotMatch(branch, /onClick=\{\(\) => setWizardStep\(2\)\}>← Back<\/button>/,
-    'the done step must not Back into connect')
-})
-
-test('#3513: done names the incomplete GitHub setup and offers the grid again', () => {
-  const branch = doneBranch()
-  assert.match(branch, /!githubConnected && \(/, 'the incomplete-setup variant is gated on the unconnected org')
-  assert.match(branch, /GitHub was not connected/, 'it names what did not finish')
-  assert.match(branch, /Back to sources/, 'and carries a back-to-grid affordance')
+  assert.doesNotMatch(branch, /setWizardStep\([23]\)/,
+    'the success screen must not navigate back into the setup steps — it is the exit')
+  assert.doesNotMatch(branch, /GitHub was not connected/,
+    'a data source must never be reported on a page that is not about it')
+  // …and neither may the affordance that sentence carried. Pinned HERE as its own
+  // absence rather than left to the `!githubConnected` gate below: a re-typed
+  // "Back to sources" beside any other condition would pass that gate.
+  assert.doesNotMatch(branch, /Back to sources/,
+    'the way back to the sources belongs to the connection report, which is gone')
+  assert.doesNotMatch(branch, /!githubConnected/,
+    'the incomplete-setup variant is gone with its sentence')
+  // …and the page really is the success screen: the owner's prompt, and one
+  // control that copies it. `DECIDE_PROMPT` is the constant, not a literal, so a
+  // re-typed copy of the prompt reds this.
+  assert.match(branch, /<WizardPromptCard\s+text=\{DECIDE_PROMPT\}/,
+    'the end page hands over the owner\'s decide prompt (one copyable block)')
 })
 
 test('#3513: the sr-only announcement no longer hardcodes the step count', () => {

@@ -2563,7 +2563,13 @@ def _legit_sessionless(outcome: dict) -> bool:
 DEAD_LEG_REASONS: tuple[str, ...] = (
     "empty_results", "query_failed", "timeout")
 BENIGN_LEG_REASONS: tuple[str, ...] = (
-    "ok", "index_missing", "no_embeddings", "breaker_open")
+    "ok", "index_missing", "no_embeddings", "breaker_open",
+    # #15546: a residence declaration STOOD THE RECORD LEG DOWN before it ran
+    # (`sdk._record_lexical_searcher` -> `serve`, `ran=False, count=0`). The
+    # graph answered in full by design, so this is not a dead leg and not an
+    # impairment — without the registration it reads as vocabulary drift on
+    # every armed + COMPLETE-declaration read.
+    "residency-serve")
 KNOWN_LEG_REASONS: tuple[str, ...] = tuple(
     sorted(set(DEAD_LEG_REASONS) | set(BENIGN_LEG_REASONS)))
 
@@ -2598,10 +2604,13 @@ def _leg_entry_declined(entry: dict) -> bool:
     Truthiness, not ``is True``: this is read off checkpoints that may have
     been hand-edited or written by an older/newer writer, and it matches the
     rule ``retrieval_preflight.merge_leg_trace`` already applies to
-    ``degraded``. The value is only ever written by the arm itself, so the
-    fail-open direction (an unparseable value suppresses a dead-leg claim)
-    cannot hide a genuine ``query_failed``/``timeout``: those are separate
-    reasons on separate entries.
+    ``degraded``. ⛔ THE VALUE HAS MORE THAN ONE WRITER (#15546 review): the BM25
+    arm above, the record tail that ran and was refused
+    (``reason="record_text_declined"``), and the record leg a residency
+    declaration stood down (``reason="residency-serve", ran=False``). Each of
+    them writes it on a LEXICAL (``fts``) entry, so the fail-open direction (an
+    unparseable value suppresses a dead-leg claim) still cannot hide a genuine
+    ``query_failed``/``timeout``: those are separate reasons on separate entries.
     """
     return bool(entry.get(LEXICAL_DECLINED_KEY))
 

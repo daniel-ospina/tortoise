@@ -328,12 +328,15 @@ def test_the_gate_is_the_readers_only_consumer():
     ``#4051`` §1b recorded this reader as measurement-only, with zero call sites.
     The ``#9567`` change arms the ruled token dimension and has no other meter to
     read, so the gate became a consumer — a scope change recorded in
-    ``docs/architecture/CONSUMPTION-MODEL.md`` §6 (with the reopen on ``#4051``),
+    ``docs/architecture/CONSUMPTION-MODEL-CHANGELOG.md`` §6 (with the reopen on ``#4051``),
     not a silent one. The pin is kept, and made STRICTER than an exemption: the
-    offender list must be EXACTLY ``allowance_gate.py``. A blanket exemption for
-    that module would stay green when a report, dashboard or tool added a second
-    call site; an exact equality also reds if the gate stops reading the meter,
-    which is the fail-OPEN direction (a configured dimension with no reading).
+    offender set must be EXACTLY ``_ENFORCEMENT_CONSUMERS`` — ``allowance_gate.py``
+    and ``hosted_api.py`` (the ``#14219`` batch estimate, which reads the meter for
+    the acceptance estimate), pinned per CALL SITE as ``_ENFORCEMENT_CALL_SITES``
+    (``#14415``). A blanket exemption would stay green when a report, dashboard or
+    tool added a second call site; the exact equality also reds if the gate stops
+    reading the meter, which is the fail-OPEN direction (a configured dimension
+    with no reading).
 
     Scans EVERY module under ``tortoise/`` except the modules that DEFINE the
     reader. A call site in ``hosted_api`` puts it on another request path (the

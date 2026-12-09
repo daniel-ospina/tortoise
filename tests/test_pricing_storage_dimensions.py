@@ -156,25 +156,99 @@ class TestTheTwoDimensionsExist:
             pytest.approx(1.75)
 
 
-# ── the unit trap: cost basis is per GB of DATA, not per provisioned GB ──────
+# ── the internal economics must not be able to come back ───────────────────
+
+class TestTheInternalEconomicsStayOut:
+    """⛔ THE ONE ASSERTION THAT MAKES THE `#15536` SPLIT UNDOABLE BY ACCIDENT.
+
+    The owner moved the cost basis, the margin multiple, the comparables anchor
+    and the `unit_trap` derivation out of this PUBLIC artifact, because they are
+    internal business material (see `CONTRIBUTING.md`, "May this be committed to
+    a public repo?"). Removing them without a guard leaves the split silent to
+    undo: nothing reads those keys at runtime, so putting one back is green CI
+    with no reader and no red — the change would survive until a human happened
+    to read the diff.
+
+    ⚠️ This asserts **absence**, which is the only thing a test can assert about
+    a figure the artifact is forbidden to carry: it does not need to know what
+    the value *was*, and it does not restate it. The invariant it protects has no
+    number in it, so it cannot leak one.
+
+    Mutation this REDs: re-adding any of these keys to the artifact or to the E2E
+    fixture that mirrors it — the fixture included on purpose, because a fixture
+    that keeps the figure is the same publication with an extra step.
+
+    ⛔ **AND THERE IS DELIBERATELY NO SCANNER HERE FOR THE DERIVED FIGURES
+    THEMSELVES** (`#15605` asked for one, and this class is the answer). Two
+    reasons, either sufficient. (1) **A pattern for a removed figure re-publishes
+    it**: the only way to assert that a specific number is absent is to name it in
+    a public test file, which is the publication the rule forbids — computing it at
+    import time from the vendor rates is the same disclosure with an extra step.
+    (2) **A generic dollar-figure regex cannot tell a vendor's published overage
+    rate from our cost basis**, so it would either pass the next real leak or
+    block honest work until someone added an allow-list — which is exactly why
+    `CONTRIBUTING.md` records that the gate is the QUESTION and that a scanner
+    would be the wrong fix. Do not add one as a tidy-up.
+    """
+
+    FORBIDDEN = (
+        "cost_basis_usd_per_gb_month",
+        "margin_multiple",
+        "market_anchor",
+        "unit_trap",
+        "falkordb_per_gb",
+    )
+
+    @pytest.mark.parametrize("path", [_CANONICAL, _FIXTURE],
+                             ids=["artifact", "e2e-fixture"])
+    def test_no_internal_economics_key_is_published(self, path):
+        text = path.read_text(encoding="utf-8")
+        found = [key for key in self.FORBIDDEN if f'"{key}"' in text]
+        assert not found, (
+            f"{path.relative_to(_REPO_ROOT)} publishes internal economics: "
+            f"{found}. These belong in the private company repo "
+            "(finance-accounting/model/pricing-cost-basis.md); see "
+            "CONTRIBUTING.md, 'May this be committed to a public repo?' (#15536). "
+            "A figure restated is a figure published.")
+
+    def test_the_pointer_that_replaces_them_is_present(self):
+        """The removal is only safe if it leaves a signpost where the figure
+        would be re-added; an empty space reads as an oversight."""
+        data = json.loads(_CANONICAL.read_text(encoding="utf-8"))
+        note = data["billing"]["storage"].get("_internal_basis", "")
+        assert "15536" in note and "pricing-cost-basis.md" in note, (
+            "billing.storage._internal_basis must say where the internal "
+            "economics went, or the next maintainer restores it "
+            "(#15536)")
+
+
+# ── the two meters' units, and the factor that carries real money ──────────
 
 class TestTheUnitTrap:
-    def test_hot_cost_basis_is_per_gb_of_data_not_per_provisioned_gb(self):
-        """The market quotes PROVISIONED RAM ($43.75/GB at the 8 GB tier,
-        Neo4j Aura $65.70/GB); a graph may occupy 75% of it, so our cost is
-        $43.75 / 0.75 = $58.33 per GB of DATA HELD HOT. Pricing hot capacity
-        against the provisioned figure would look market-consistent and lose
-        money (#11758 comment 6807281064).
+    """⛔ THE COST-BASIS CASES THAT USED TO LIVE HERE ARE GONE BY DECISION.
 
-        Mutation this REDs: replacing 58.33 with 43.75 (the provisioned rate)
-        or 73.0 (the deprecated FalkorDB figure already in billing.cost_basis).
-        """
-        basis = pricing.storage_dimensions()["graph_storage"][
-            "cost_basis_usd_per_gb_month"]
-        assert basis == pytest.approx(58.33, abs=0.01)
-        assert basis == pytest.approx(43.75 / 0.75, abs=0.01)
-        assert basis != pytest.approx(43.75)
-        assert basis != pytest.approx(73.0)
+    This class used to carry three assertions about our own economics on the hot
+    dimension: our per-GB cost of DATA versus the per-PROVISIONED-GB figure it is
+    derived from, the relation between the published rate and that basis, and the
+    comparison against the market's effective per-GB-of-hot-data rate.
+
+    ⛔ ALL THREE ARE REMOVED, AND NO FIGURE FROM THEM IS RESTATED HERE. The owner
+    moved the cost basis, the margin multiple and the comparables anchor out of
+    the public repo on `#15536` (they are internal business material), so
+    `product/pricing.json` no longer carries the inputs those cases measured. A
+    test cannot assert a number the artifact is forbidden to publish — and
+    ⚠️ **writing the number into the paragraph that explains its removal is the
+    SAME disclosure, in a place nothing later would think to check.** That is why
+    this docstring names the *question* the removed cases asked and not the
+    values they answered it with.
+
+    ⚠️ The invariant they protected is NOT dropped, it MOVED: the rate-versus-
+    basis relation and the comparison against the market's effective rate are
+    recorded WITH the figures they constrain, in the private repo's
+    `finance-accounting/model/pricing-cost-basis.md` — which is where to re-check
+    them when either moves. What stays here is what a published artifact can
+    still be wrong about: the unit conversion in the case below.
+    """
 
     def test_hot_capacity_overage_is_priced_through_the_MB_factor(self):
         """⛔ THE DIMENSION WHOSE UNIT FACTOR CARRIES REAL MONEY.
@@ -207,17 +281,6 @@ class TestTheUnitTrap:
         under = storage_overage_cost_usd("solo", "graph_storage", 10)
         assert under["overage_quantity"] == 0.0
         assert under["overage_cost_usd"] == 0.0
-
-    def test_the_rate_sits_above_our_cost_and_below_the_market_effective_rate(self):
-        """1.46x margin, and deliberately a DISCOUNT to the market's ~$87.6
-        per GB of hot data (Neo4j Aura provisioned x 1.33)."""
-        hot = pricing.storage_overage_rate("graph_storage")
-        basis = pricing.storage_dimensions()["graph_storage"][
-            "cost_basis_usd_per_gb_month"]
-        assert hot > basis, "selling hot capacity below cost"
-        assert hot < 65.70 * (4 / 3), (
-            "hot capacity must stay below the market effective rate "
-            "(~$87.6/GB of data) or the discount that justifies the ratio is gone")
 
     def test_gb_is_decimal_and_pinned_once(self):
         """Two meters, two units (bytes, decimal MB) — one GB definition.
@@ -460,25 +523,26 @@ class TestIncludedAmounts:
         # And it names the derivation, so a reader can re-check the figure.
         assert "SEARCH-ARCHITECTURE" in status
 
-    def test_storage_allowances_scale_with_the_price_under_the_30_percent_rule(self):
-        """The record allowance is ~2.2% of the tier price's 30% budget at our
-        $0.125/GB cost ($0.13 of $5.70 at solo, §8) — 467x cheaper per byte than
-        hot, which is why it is *"a rounding choice"* rather than the thing that
-        binds. ⚠️ Do NOT quote the SALE rate here (0.30/5.70 = 5.26%): that is a
-        price share, not a cost share, and mixing the two bases is the error §8
-        spends a paragraph correcting.
+    def test_storage_allowances_scale_with_the_price(self):
+        """The SHAPE of the included record allowances: strictly increasing with
+        the tier price, and distinct per paid tier.
 
-        This pins the SHAPE — increasing with price without being what binds;
-        the exact bytes are pinned above.
+        §8 of `docs/architecture/SEARCH-ARCHITECTURE.md` derives them from a
+        30%-of-price budget, and the reason they are *"a rounding choice"*
+        rather than what binds a tenant is a ratio between that budget and our
+        per-GB COST — a figure the owner moved out of this repo (`#15536`,
+        internal business material; it now lives in the private repo's
+        `finance-accounting/model/pricing-cost-basis.md`). ⛔ So the cost ratio
+        is NOT asserted here any more: a test cannot measure a number the
+        published artifact is forbidden to carry.
+
+        ⚠️ What this case asserts is exactly, and only, what its body checks —
+        monotonicity and distinctness. It does NOT assert that the allowance is
+        "not what binds"; that is a money judgement against the cost basis above
+        and it lives with the figures, in the private repo. Naming it here would
+        be worse than dropping it, because a reader would take the name as cover
+        for an invariant nothing pins. The exact bytes are pinned above.
         """
-        from tortoise.pricing import storage_dimensions
-
-        basis = storage_dimensions()["postgres_storage"][
-            "cost_basis_usd_per_gb_month"]
-        solo_budget = 0.30 * pricing.tier_price("solo")
-        assert basis / solo_budget == pytest.approx(0.022, abs=0.001), (
-            "the 1 GB record allowance should cost ~2.2% of solo's 30% budget")
-
         paid = [t for t in pricing.all_tiers() if pricing.tier_price(t) > 0]
         by_price = sorted(paid, key=pricing.tier_price)
         allowances = [pricing.storage_limits(t)["max_postgres_storage_bytes"]

@@ -1182,10 +1182,14 @@ def _s3_dispatch_jev_enabled() -> bool:
     wire: the ambiguous band's rung is a JEV closed ``choice`` through
     ``s2_decision_seam.classify_decider`` (the ladder's ``jev`` rung — 3 rounds,
     2-of-3 via ``batch_normalise.closed_choice``), and that is a NETWORK call on
-    the capture path for every ambiguous parent/predicate decision. Unarmed, the
-    dispatch is BAND-ONLY: the easy majority is decided deterministically and an
-    ambiguous decision is ``held`` (reported, never guessed) — which is the same
-    shape the eval measured, where no JEV credential resolved at all.
+    the capture path for every ambiguous parent/predicate decision. Unarmed — and
+    ⛔ with ``TORTOISE_S3_DISPATCH_ESCALATE`` also unarmed, since #15629 added a
+    second rung — the dispatch is BAND-ONLY: the easy majority is decided
+    deterministically and an ambiguous decision is ``held`` (reported, never
+    guessed) — which is the same shape the eval measured, where no JEV credential
+    resolved at all. An earlier cut of this sentence said "unarmed, the dispatch is
+    BAND-ONLY" unconditionally, which stopped being true the moment the escalate
+    flag existed.
 
     ⛔ Callers must be able to tell which shape ran, so the rung that answered is
     on every decision record (``connection_dispatch.stats.bands``) rather than
@@ -1194,6 +1198,52 @@ def _s3_dispatch_jev_enabled() -> bool:
     decision stays ``held``.
     """
     return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_JEV"))
+
+
+def _s3_dispatch_escalate_enabled() -> bool:
+    """``#15629``: arm the dispatch's ``escalate`` rung — the caller's own model.
+
+    OFF by default, and it is a SEPARATE flag from ``TORTOISE_S3_DISPATCH_JEV``
+    on purpose: the Jev flag's meaning ("construct the seam's decider") stays
+    exactly what it was, so every existing armed configuration behaves
+    identically and an unarmed capture stays byte-identical to ``main``.
+
+    Armed, the dispatch is handed a second rung: the pairs the cheap checks
+    cannot settle are put to the box's own chat model
+    (``llm_choice.as_escalate``) instead of being ``held``. ⛔ **WITH THIS FLAG
+    ALONE that is EVERY ambiguous pair, not only the ones a closed-choice rung
+    declined** — ``connection_dispatch._ask`` calls ``escalate`` whenever it is
+    supplied, and in this configuration no decider exists to decline first. So
+    escalate-only is the MAXIMUM-network shape: one paid call per ambiguous pair.
+    (With ``TORTOISE_S3_DISPATCH_JEV=1`` as well it does become the rung the
+    decider declines to.) An earlier cut of this sentence said "the pairs the
+    cheap checks cannot settle AND the closed-choice rung declines", which read as
+    though escalate-only were the rarer shape; it is the opposite.
+
+    Arming it on a box with no chat-model key fails CLOSED at call time
+    (``llm_choice.ask`` returns ``None``) and the pair stays ``held``, which writes
+    nothing.
+    ⛔ The two flags are independent and BOTH are needed for the full ladder
+    (decider then escalate). ``TORTOISE_S3_DISPATCH_ESCALATE=1`` alone arms only
+    the ESCALATE slot — and ⛔ **it is NOT the ``llm`` row ``evals/claim-relations``
+    reports, which an earlier cut of this docstring claimed.** That row puts the
+    chat model in the DECIDER slot (``llm_choice.as_decider`` — 3 rounds, 2-of-3
+    agreement, ``rung: "jev"``), a slot NO production flag wires at all: the only
+    decider the capture path constructs is ``s2_decision_seam.classify_decider``.
+    The escalate slot is ALSO the ``jev+llm`` row's second leg, and that corpus never
+    reaches it because Jev answers every pair it is asked — so ``jev+llm`` is not
+    this flag's evidence either. ⛔ **Its evidence is the ``llm-escalate`` row**,
+    added after an earlier cut of this docstring claimed the rung "has no eval row of
+    its own": it does, and it is this flag's shape — the chat model in the ESCALATE
+    slot ALONE, one call per pair, 29 calls, `$0.00060`, 8–9 of 11 caught with 3
+    false alarms (``evals/claim-relations/README.md``, and the row is ±1 case between
+    runs because the provider is not deterministic at temperature 0). What is
+    additionally measured for the wiring is ``tests/test_15629_eval_mechanism_param.py``:
+    the slot is supplied when armed, nothing is supplied when unarmed, an arming
+    failure reaches the capture's warnings, and the rung's spend reaches the dispatch
+    receipt.
+    """
+    return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_ESCALATE"))
 
 
 def _s4_delta_enabled() -> bool:
@@ -8066,21 +8116,37 @@ class DecisionRecord:
     survivor instead of dropping one side's. ``union_entities`` is that union
     — the whole set the survivor must carry after the fusion, empty on every
     other decision.
+
+    ``near_miss`` (#15628) is the ADD path's own evidence, and it is NOT a
+    decision. On ``ADD``, ``overlap``/``prior_id``/``reason`` are the record's
+    DEFAULTS (``0.0`` / ``""`` / ``""``), so before this slot an ``ADD``
+    receipt could not tell *"no prior was anywhere near this claim"* from
+    *"the closest prior scored 0.90 and one gate declined it"* — both read
+    ``overlap=0.0, prior_id="", reason=""``. That is the same
+    retrieval-vs-decision ambiguity #15428 closed one level up, and it is the
+    measurement #15628's own diagnosis rests on. ``near_miss`` is
+    ``{"overlap": float, "refused": <code>, "priors": int}`` — the
+    length-guarded overlap of the BEST prior the set offered, the closed-set
+    code naming the first gate that refused it, and how many priors were
+    compared — or ``None`` when no prior was compared at all. It carries no
+    candidate or prior text (the #15428 receipt bound).
     """
 
-    __slots__ = ("decision", "evidence", "overlap", "prior_id", "reason",
-                 "union_entities")
+    __slots__ = ("decision", "evidence", "near_miss", "overlap", "prior_id",
+                 "reason", "union_entities")
 
     def __init__(self, decision: str, prior_id: str = "",
                  overlap: float = 0.0, reason: str = "",
                  evidence: str = "",
-                 union_entities: tuple[str, ...] = ()) -> None:
+                 union_entities: tuple[str, ...] = (),
+                 near_miss: dict | None = None) -> None:
         self.decision = decision
         self.prior_id = prior_id
         self.overlap = overlap
         self.reason = reason
         self.evidence = evidence
         self.union_entities = tuple(union_entities)
+        self.near_miss = near_miss
 
 
 _NUMBER_WORDS = {
@@ -10150,6 +10216,119 @@ def _attachments_preserved(prior: dict, candidate: dict) -> bool:
     return cand_ids <= prior_ids
 
 
+#: The CLOSED set of codes `_near_miss_code` may return (#15628). It names the
+#: first rung of `classify_consolidation`'s ladder that refused the candidate's
+#: best-overlapping prior — i.e. WHY a claim that came close is `ADD` instead of
+#: `UPDATE` (or, for the three FOLD-rung codes `value_difference`,
+#: `attachments`, `below_noop_band`, instead of `NOOP`).
+#:
+#: ⚠️ ONE rung is reported, not the whole chain: `no_entity`, `no_attribute`,
+#: `identity`, `not_later` and `band` are UPDATE-rung refusals, and on those
+#: pairs the NOOP rung refused too — unreported. A reader must therefore not read
+#: `not_later` as "only the date blocked it": moving the date promotes nothing on
+#: a pair whose overlap sits below `NOOP_MIN_OVERLAP` (measured — a 0.167-overlap
+#: pair reads `not_later` with the prior dated later, `band` with it dated
+#: earlier, and is `ADD` both ways). Reporting which rung was operative is a
+#: follow-up, not a claim this record can support today.
+#:
+#: It is a diagnostic, never a decision: no branch of the classifier BRANCHES on
+#: it (the ADD return only publishes it), and it exists so a silent contradiction
+#: pair is answerable from the receipt (#15628's own measurement could not tell
+#: "the comparison saw 190 rows it declined" from "the comparison saw nothing").
+#:
+#: ⛔ NO `value_same`: a prior whose value did not differ is not REFUSED by that
+#: fact — it is a FOLD candidate, so what refused it is the NOOP rung (the #5006
+#: attachment guard, the fold bands). Naming `value_same` there told a reader the
+#: VALUE was the problem when the refusal was evidence-loss — the same "the
+#: receipt points somewhere else" defect this record exists to remove (review of
+#: #15632, P2).
+#:
+#: ⚠️ MEASURED REACHABILITY, stated rather than claimed whole: `no_entity`,
+#: `no_attribute`, `identity`, `not_later`, `band` and `attachments` are each
+#: produced by a case in `tests/test_15428_capture_consolidation_diagnostic.py`.
+#: `value_difference` and `below_noop_band` are the FOLD rung's own refusals —
+#: the branches exist and mirror `classify_consolidation`, but this PR does not
+#: establish that a capture can reach them, so a reader must not treat them as
+#: observed. That gap is measured, not hidden; closing it is a follow-up.
+_NEAR_MISS_CODES = frozenset({
+    "no_entity",         # `_entity_gate` — the prior does not mention the entity
+    "no_attribute",      # `_attribute_gate` — search_keys do not intersect
+    "identity",          # `_boundary` — an identity difference blocks UPDATE (#5080)
+    "not_later",         # `_date_is_later_or_undated` — the candidate is older
+    "band",              # below REVISES_MIN_OVERLAP with no fact-value contradiction
+    "value_difference",  # `_boundary`'s non-identity difference blocks the FOLD
+    "attachments",       # `_attachments_preserved` — a fold would drop entities (#5006)
+    "below_noop_band",   # neither fold arm admits it; below NOOP_MIN_OVERLAP
+})
+
+
+def _near_miss_code(*, point: dict, prior: dict, content: str,
+                    mentions: list[str], overlap: float, entity_ok: bool,
+                    attribute_ok: bool, tier_a: bool, gate: bool,
+                    identity: Any, difference: Any, later: bool,
+                    value_differs: bool, sig_equal: bool,
+                    current_date: str | None) -> str:
+    """Which rung of the ladder refused this prior — a code from
+    ``_NEAR_MISS_CODES``, never a decision.
+
+    Two stages, in the ladder's own order. **UPDATE's guards first**: the
+    entity/attribute gates, the #5080 identity boundary, the later-date guard,
+    then — only when the value DID differ — the revision band. **Then the NOOP
+    rung**, which is what refused the pair when UPDATE did not fire:
+    `_boundary`'s non-identity `difference`, then #5006's
+    `_attachments_preserved`, then the two fold arms.
+
+    ⛔ `value_differs is False` FALLS THROUGH to the NOOP rung; it does not return
+    a code of its own (review of #15632, P2 — the earlier version returned
+    `value_same` here, so a #5006 attachment refusal — the same claim re-asserted
+    with a wider entity set — reported `value_same`, and four members of the set
+    were unreachable because any prior that could reach the NOOP rung would have
+    fired UPDATE and published no near-miss at all). A prior whose value did not
+    differ is a FOLD candidate, so the operative refusal is whatever stopped the
+    fold.
+
+    It reads only values the caller already computed, but it is not cost-free:
+    it may COMPUTE two things, each bounded by the same rule — it is asked for
+    at most ONE CALL PER SUCCESSIVE OVERLAP MAXIMUM (an intermediate code is
+    discarded when a later prior overlaps more), so a set given in
+    increasing-overlap order costs `len(priors)` calls of each, not one per
+    candidate.
+
+    ⚠️ Neither is free of repetition, and both are stated rather than denied:
+    the 'band' arm calls `_fact_value_contradiction` for a row the caller's own
+    UPDATE rung calls it for again in the same iteration — TWO calls for a band
+    row. `_attachments_preserved` is paid for more often: the caller's step-1
+    exact-content arm calls it before this helper is reached at all, so the
+    attachments refusal the #5006 case pins pays THREE times (step-1 arm, this
+    NOOP rung, then the paraphrase fold) — measured, not inferred.
+    """
+    # ── the UPDATE rung's guards, in the ladder's order ──
+    if not entity_ok:
+        return "no_entity"
+    if not attribute_ok:
+        return "no_attribute"
+    if identity:
+        return "identity"
+    if not later:
+        return "not_later"
+    if value_differs and overlap < REVISES_MIN_OVERLAP \
+            and not _fact_value_contradiction(content, mentions, prior,
+                                              when=current_date):
+        return "band"
+    # ── UPDATE did not fire. The NOOP rung is what refused the pair now ──
+    if difference is not None:
+        return "value_difference"
+    if not _attachments_preserved(prior, point):
+        return "attachments"
+    if not ((sig_equal and (tier_a or bool(mentions)) and gate)
+            or overlap >= NOOP_MIN_OVERLAP):
+        return "below_noop_band"
+    # Unreachable while the fold arms above mirror the classifier's: a pair that
+    # clears both is a NOOP, and a NOOP publishes no near-miss. Kept as the total
+    # fall-through rather than a tenth code, so the set stays producible.
+    return "below_noop_band"
+
+
 def classify_consolidation(point: dict, priors: list[dict], *,
                            entity_mentions: list[str] | None = None,
                            current_date: str | None = None,
@@ -10195,7 +10374,13 @@ def classify_consolidation(point: dict, priors: list[dict], *,
                               is exactly what makes the fold lossless. A
                               `MERGE` carries `union_entities` — the whole
                               set the survivor must carry afterwards;
-      5. ADD                — no prior match.
+      5. ADD                — no prior match. ⛔ "No prior MATCH" is not "no
+                              prior came close", and the two may not read
+                              alike (#15628): ``evidence`` says which one it
+                              is, and ``near_miss`` carries the closest prior's
+                              overlap plus the code of the gate that refused it.
+                              The code is RECORDED, never decided — no outcome
+                              in this ladder moves because of it.
 
     ``merge_flagged`` is the S2.2b VET verdict for THIS candidate (D12: the
     arbiter answers *"are these the same claim?"*, the mechanical guard only
@@ -10255,12 +10440,25 @@ def classify_consolidation(point: dict, priors: list[dict], *,
     best_update: tuple[float, dict] | None = None
     best_noop: tuple[float, dict, str] | None = None   # (overlap, prior, mode)
     best_merge: tuple[float, dict, Any] | None = None  # (overlap, prior, plan)
+    # #15628: the ADD path's own evidence (see `DecisionRecord.near_miss`).
+    # ``None`` until at least one id-bearing prior is compared, so an empty
+    # prior set stays distinguishable from a set that was scanned and missed.
+    near_ov: float | None = None
+    near_code = ""
+    priors_scanned = 0
     for p in priors:
         if not str(p.get("id") or ""):
             continue
         old_content = str(p.get("content") or "")
         ov = _token_overlap(old_content, content)
-        gate = _entity_gate(p, mentions) and _attribute_gate(point, p)
+        # #15628: the two gates are evaluated separately so a near-miss can NAME
+        # which one refused it. Both are pure (`_entity_gate`/`_attribute_gate`
+        # read only their arguments), so evaluating the attribute gate on a row
+        # the entity gate already refused changes no decision — it only makes
+        # the refusal reportable. `gate` is the same AND it always was.
+        entity_ok = _entity_gate(p, mentions)
+        attribute_ok = _attribute_gate(point, p)
+        gate = entity_ok and attribute_ok
         sig_new = _value_signature(content)
         sig_old = _value_signature(old_content)
         both_sigs = bool(sig_new and sig_old)
@@ -10276,6 +10474,27 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         # of identity differences, so a value difference elsewhere in the
         # claim cannot mask one of them.
         difference, identity = _boundary(old_content, content)
+        # ── #15628: the NEAR-MISS trail — recorded, never decided ──
+        # `classify_consolidation` scans the WHOLE prior set per candidate and
+        # keeps only the winner, so on ADD every comparison it made was thrown
+        # away — and `ADD` reports `overlap=0.0, prior_id="", reason=""` by
+        # construction. A caller therefore could not answer the ONE question
+        # #15628 turns on: was the conflicting prior ABSENT from the set
+        # (retrieval — the S3 leg's problem) or PRESENT and refused (decision —
+        # this ladder's)? Keep the best-overlapping prior's number and the code
+        # of the gate that refused it. Nothing below DECIDES on these values:
+        # the ADD return publishes them (`evidence` and `near_miss`) and nothing
+        # else reads them, so recording them cannot move the outcome.
+        if near_ov is None or ov > near_ov:
+            near_ov = ov
+            near_code = _near_miss_code(
+                point=point, prior=p, content=content, mentions=mentions,
+                overlap=ov, entity_ok=entity_ok, attribute_ok=attribute_ok,
+                tier_a=tier_a, gate=gate, identity=identity,
+                difference=difference, later=later,
+                value_differs=value_differs, sig_equal=sig_equal,
+                current_date=current_date)
+        priors_scanned += 1
         # 2) UPDATE — priority over NOOP
         if gate and later and value_differs and not identity:
             band_ok = ov >= REVISES_MIN_OVERLAP
@@ -10338,7 +10557,26 @@ def classify_consolidation(point: dict, priors: list[dict], *,
             "MERGE", prior_id=str(p.get("id") or ""), overlap=round(ov, 3),
             reason="near_dup_merge", evidence=plan.evidence,
             union_entities=plan.union_entities)
-    return DecisionRecord("ADD", evidence="no prior match")
+    return DecisionRecord(
+        "ADD",
+        # #15628: "no prior match" was a FALSE claim whenever a prior matched
+        # strongly and a gate declined it. It is now reserved for the ONE case
+        # it is true of — no prior was compared at all — and every other ADD
+        # names the closest prior it did compare. ⚠️ This string is READABLE but
+        # an ADD publishes it NOWHERE: `noops`/`merges`/`deletions` are appended
+        # only inside their own branches, so an ADD's evidence is visible solely
+        # to a direct caller of this classifier. The diagnostic a capture
+        # actually carries is `near_miss`, on the consolidation row; the string
+        # also never reaches `link_before_create` (built from `failure_policy`,
+        # which takes no evidence).
+        evidence=("no prior match" if near_ov is None
+                  else f"closest prior refused ({near_code}) "
+                       f"at overlap {near_ov:.2f} of {priors_scanned} scanned"),
+        near_miss=(({"overlap": round(near_ov, 3),
+                     "refused": near_code,
+                     "priors": priors_scanned})
+                   if near_ov is not None else None),
+    )
 
 
 def _prior_row_content(priors: list[dict], prior_id: str, fallback: str) -> str:
@@ -12582,6 +12820,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             "reason": decision.reason,
             "overlap": round(float(decision.overlap or 0.0), 3),
             "prior_id": decision.prior_id or "",
+            # #15628: the ADD path's near-miss, present ONLY when the ladder
+            # compared at least one prior and still said ADD. On every other
+            # decision the fields above already say what was matched, so the
+            # key is omitted rather than nulled — an absent key reads "nothing
+            # to report", a null one reads "reported as nothing".
+            **({"near_miss": decision.near_miss} if decision.near_miss else {}),
         })
         pid = _content_id("pt", content)
         if decision.decision == "NOOP":
@@ -13032,6 +13276,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             "reason": _decision.reason,
             "overlap": round(float(_decision.overlap or 0.0), 3),
             "prior_id": _decision.prior_id or "",
+            **({"near_miss": _decision.near_miss} if _decision.near_miss else {}),
         })
         if _decision.decision == "NOOP":
             pid = _decision.prior_id or _content_id("pt", content)
@@ -17257,6 +17502,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     connection_dispatch: dict = {"stats": {}, "decisions": [], "nand": [],
                                  "warnings": []}
     if complete_list and (complete_list.get("entities") or []):
+        # ⛔ ARMING FAILURES GET THEIR OWN LIST, NOT `connection_dispatch` (#15633
+        # review). The dict above is REBOUND from `_cd` a few lines below, so a
+        # warning appended to it was discarded — measured: with `as_escalate` patched
+        # to raise, the capture reported `connection_dispatch.warnings: []` and the
+        # operator holding the armed flag was told nothing. The pre-existing Jev arm
+        # had the identical flaw; both now write here and this list is merged into
+        # the result.
+        _arm_warnings: list[str] = []
         try:
             from tortoise.connection_dispatch import dispatch_connections
 
@@ -17272,16 +17525,54 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
 
                     _s3_decider = classify_decider()
                 except Exception as _dec_exc:
-                    connection_dispatch.setdefault("warnings", []).append(
+                    _arm_warnings.append(
                         "connection dispatch: the jev rung could not be armed "
                         f"({type(_dec_exc).__name__}: {_dec_exc}) — every "
                         "ambiguous decision stays held")
-            _cd = dispatch_connections(complete_list, decider=_s3_decider)
+            # `#15629`: the ESCALATE rung — the caller's own chat model, behind its
+            # own flag (`_s3_dispatch_escalate_enabled`). Unarmed (the default) this
+            # is `None` and the dispatch is exactly what it was: the rung list on
+            # every decision record still says which rung answered, so a reader can
+            # tell the two shapes apart without this flag being inferred.
+            #
+            # ⛔ The rung gets a caller-owned ``stats`` dict and its spend is folded
+            # into ``connection_dispatch["stats"]`` below, because the ``escalate``
+            # contract returns only the ANSWER — unlike ``decider``, which returns
+            # ``(assignments, stats)`` and is folded by the dispatch itself. Without
+            # this the rung's calls, tokens and charge appeared in NO receipt at all.
+            #
+            # ⛔ SCOPE OF THAT FIX, stated precisely because an earlier cut of this
+            # comment overclaimed it: the fold makes the spend visible in the
+            # DISPATCH RECEIPT (``result["connection_dispatch"]["stats"]``), NOT in
+            # the session's own ``stats["llm"]`` roll-up — no ``_rollup_llm`` call
+            # takes the dispatch stats. That is true of the ``decider`` rung too, so
+            # it is a gap in the dispatch seam rather than one this flag introduces;
+            # tracked as `#15635` and not claimed as repaired here.
+            _s3_escalate = None
+            _s3_escalate_stats: dict = {}
+            if _s3_dispatch_escalate_enabled():
+                try:
+                    from tortoise.llm_choice import as_escalate
+
+                    _s3_escalate = as_escalate(stats=_s3_escalate_stats)
+                except Exception as _esc_exc:
+                    _arm_warnings.append(
+                        "connection dispatch: the escalate rung could not be armed "
+                        f"({type(_esc_exc).__name__}: {_esc_exc}) — every "
+                        "ambiguous decision the closed-choice rung declines stays held")
+            _cd = dispatch_connections(complete_list, decider=_s3_decider,
+                                       escalate=_s3_escalate)
+            if _s3_escalate_stats:
+                _cd_stats = _cd.setdefault("stats", {})
+                _cd_stats["cost_usd"] = (
+                    float(_cd_stats.get("cost_usd") or 0.0)
+                    + float(_s3_escalate_stats.get("cost_usd") or 0.0))
+                _cd_stats["escalate"] = dict(_s3_escalate_stats)
             connection_dispatch = {
                 "stats": _cd.get("stats") or {},
                 "decisions": _cd.get("decisions") or [],
                 "nand": _cd.get("nand") or [],
-                "warnings": _cd.get("warnings") or [],
+                "warnings": _arm_warnings + list(_cd.get("warnings") or ()),
             }
             _new_rel = list(_cd.get("relations") or [])
             if _new_rel:

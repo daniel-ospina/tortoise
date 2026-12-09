@@ -4,7 +4,7 @@
 WHAT THIS ANSWERS, AND WHY IT IS NOT `surface-target-check.py`
 =============================================================
 
-``tools/surface-target-check.py`` COUNTS NAMES. It answers *"are there 27 of them?"*
+``tools/surface-target-check.py`` COUNTS NAMES. It answers *"are there 29 of them?"*
 This tool answers the other half of the owner's criterion — *"so customers get the
 proper tools WORKING"* — by making **one real invocation per approved name** and
 recording what came back.
@@ -13,7 +13,7 @@ Three numbers, deliberately kept apart, because a single number has hidden a gap
 three times in this programme:
 
 * **declared** — `tortoise/__all__.py` (the owner's 40 SDK names) and
-  `docs/product/canonical-mcp-tools.md` (the owner's 27 MCP names);
+  `docs/product/canonical-mcp-tools.md` (the owner's 29 MCP names);
 * **shipped** — `TOOL_REGISTRY` names, and the public members of `TortoiseSDK`;
 * **answered** — *(this file)* the subset of the above that, CALLED, returned the
   documented shape with the seeded content readable out of it.
@@ -120,12 +120,16 @@ os.environ.pop("TORTOISE_DB_URI", None)
 # The approved surface — READ from the two documents that own it
 # ══════════════════════════════════════════════════════════════════════════
 
-#: The 27 approved MCP tools, transcribed from the two documents that own them —
+#: The 29 approved MCP tools, transcribed from the two documents that own them —
 #: `docs/product/beta-sdk-surface.md`'s **MCP twin** column (rows 3-27, row 30's
-#: `graph_set_recording`, row 40's `check_connection`) plus the #3540 amendment's
-#: `manage_sources`, which `docs/product/canonical-mcp-tools.md` records at 27
-#: (amended 2026-10-17). Rows are presented here in probe order; the BINDING is the
-#: set, and it is enforced at run time below.
+#: `graph_set_recording`, row 40's `check_connection`, and the 2026-12-07 ruling's
+#: `choices`) plus the #3540 amendment's `manage_sources`, which
+#: `docs/product/canonical-mcp-tools.md` records at 27 (amended 2026-10-17) — that
+#: document's own 2026-12-07 amendment grew the target 27 → 28 (`choices`), and the
+#: 2026-12-04 #15147 amendment's `rank_options` (#15147 S9) landed on top of it, 28 → 29.
+#: Two separately approved doors from two branches STACK; neither supersedes the other. Rows are
+#: presented here in probe order; the BINDING is the set, and it is enforced at run
+#: time below.
 #:
 #: ⛔ THIS TRANSCRIPTION IS GUARDED AT RUN TIME, NOT BY A TEST NAME THAT SOUNDS RIGHT.
 #: `main()` re-reads the approval documents through `tools.mcp_surface_approval.py`
@@ -143,7 +147,8 @@ APPROVED_TOOLS: tuple[str, ...] = (
     "mine_knowledge_from_directory", "manage_source_trust", "link_entities",
     "write_question", "record_decision", "update_knowledge", "supersede_knowledge",
     "delete_knowledge", "adjust_relationship", "refresh_confidence", "approve_merge",
-    "check_connection", "graph_set_recording", "manage_sources",
+    "check_connection", "graph_set_recording", "manage_sources", "choices",
+    "rank_options",
 )
 
 #: Why an approved name has no same-named live door, and the live door that carries the
@@ -153,7 +158,7 @@ NO_LIVE_DOOR: dict[str, tuple[str, str]] = {
     "get_historical_knowledge": (
         "",
         "NO LIVE DOOR — approved (beta row 7) and implemented on the SDK, but no MCP "
-        "tool binds it at this head. Owner: #13036 (the MCP half of the 27-tool "
+        "tool binds it at this head. Owner: #13036 (the MCP half of the approved "
         "surface is not finished).",
     ),
     "poll_events": (
@@ -305,7 +310,7 @@ def _refusal_verdict(approved: str, message: str) -> tuple[str, str]:
 
     ⛔ A REFUSAL IS A DECLARED ANSWER, NEVER A DEDUCTION FROM AN ERROR PAYLOAD (#14045
     review, finding 3). The tools leg read `elif _error_of(payload): status_word = REFUSED`
-    for any of the 27 approved names, and a `REFUSED` row is `partial` rather than
+    for any of the approved names, and a `REFUSED` row is `partial` rather than
     `problems` — so an approved tool that started ERRORING was filed as "a documented
     refusal", kept its stale note, left the failure list, and the probe exited **0**. A
     regression then reads as a design decision, on the one figure this file exists to
@@ -377,6 +382,14 @@ def _seed(db: str):
         "statement", "A second probe claim for the operator.")["id"]
     s["operator"] = sdk._create_operator("IMPL", s["claim"], [s["claim2"]])["id"]
     # the topic OBJECT the `check_confidence(topic=…)` arm resolves as an entity
+    # ── a decision for `rank_options` (#15147 S9) ───────────────────────
+    # Written through the SERVED writer, not raw Cypher: S6 is what makes options
+    # Entities with `consideredIn` edges and a `selectedIn` selection, which is
+    # exactly what a ranking reads. No evidence statements, so this adds no Points
+    # and cannot perturb a row that counts claims/operators.
+    s["probe_decision"] = sdk.write_question(
+        ["probe option A", "probe option B"], [], 0)["decision_id"]
+
     s["topic"] = "probe-topic"
     s["topic_object"] = sdk._create_object("probe-topic", objectKind="core:thing")["id"]
     s["topic_decision"] = sdk._create_point(
@@ -591,8 +604,16 @@ def _tool_request(approved: str, door: str, s: dict):
             {"approver_id": s["subject"], "artifact_id": s["object"],
              "point_ids": [s["claim"]],
              "decision_content": "Approved by the capstone probe."},
-            lambda p: (isinstance(p, dict) and bool(p.get("decision_point_id")),
-                       f"no decision_point_id: {_shape_of(p)}"),
+            # ⛔ #15147 S7: the approval IS the Event, so `decision_point_id` is
+            # always None and a truthiness test on it is unsatisfiable. Assert the
+            # CURRENT contract instead — the key stays present (a removal would be
+            # a breaking change) and the approval Event answers.
+            lambda p: (isinstance(p, dict)
+                       and "decision_point_id" in p
+                       and p["decision_point_id"] is None
+                       and bool(p.get("event_id")),
+                       f"no approval event, or decision_point_id is not None: "
+                       f"{_shape_of(p)}"),
         ),
         "update_knowledge": (
             {"id": s["claim"], "props": {"topic": "probe-updated"}},
@@ -650,6 +671,42 @@ def _tool_request(approved: str, door: str, s: dict):
              "predicate": "produces"},
             lambda p: (isinstance(p, dict) and (p.get("edge") or {}).get("relation") == "produces",
                        f"no typed edge receipt: {_shape_of(p)}"),
+        ),
+        # ── the 28th approved door (#15195 / the 2026-12-07 amendment) ────────
+        # `tortoise_choices` answers `{"ok": bool, "receipt": str}`
+        # (`tortoise/choice_sets.py::_set_write`), or `{"error": …}` on a schema
+        # error. `operation` DEFAULTS to `add`, so the probe must not omit it and
+        # silently retire something.
+        "choices": (
+            # `source` is EXPLICIT on purpose: omitting it resolves the SEEDED
+            # ORGANISATION ANCHOR (`choice_sets._resolve_anchor`), and this probe's
+            # `_seed` mints a team and points but never the onboarding anchor — so an
+            # omission answers `anchor absent` and the row reads FAIL for a fixture
+            # gap rather than for a product one.
+            {"operation": "add", "word": "partner", "source": s["object"],
+             "members": [s["claim"]]},
+            lambda p: (isinstance(p, dict) and p.get("ok") is True
+                       and bool(p.get("receipt")),
+                       f"no choice-set receipt: {_shape_of(p)}"),
+        ),
+        # ── the 29th approved door (#15147 S9) ────────────────────────────────
+        # `tortoise_rank_options` answers
+        # `{decision_id, selected, options, menu, basis, boundary, scope, …}` where
+        # every row carries a MANDATORY `basis` marker. The check reads the seeded
+        # content out of the answer — the marker and the per-option identity — not
+        # the status code: a payload without `basis` is the one misreading the tool
+        # exists to prevent (a what-if number taken as stored belief).
+        "rank_options": (
+            {"decision": s["probe_decision"]},
+            lambda p: (isinstance(p, dict) and not p.get("error")
+                       # the answer is about the SEEDED decision, not just "a" ranking
+                       and p.get("decision_id") == s["probe_decision"]
+                       and isinstance(p.get("options"), list) and bool(p["options"])
+                       and all(isinstance(r.get("basis"), dict)
+                               and r["basis"].get("kind") == "scenario"
+                               for r in p["options"]),
+                       f"not a ranking of the seeded decision, or no scenario "
+                       f"basis on every option: {_shape_of(p)}"),
         ),
     }
     return R[approved]
@@ -982,6 +1039,17 @@ def main(argv: list[str] | None = None) -> int:
     # this, every MCP WRITE is refused `team limits missing max_points` because the lookup
     # opens a different store than the seed. Same seam the capstone fixture sets.
     os.environ["TORTOISE_DB_PATH"] = db
+    # `tortoise_choices` REFUSES to mint a set on a journal-less store by design
+    # (`choice_sets.set_write`: "journal unavailable … so nothing could survive a
+    # rebuild"). That refusal is a PAYLOAD — `{"ok": False, "receipt": …}` — not a
+    # transport error, so without a journal the probe's own row fails its
+    # `ok is True` check and the evidence table reports the 28th approved door as a
+    # product FAILURE. Same seam the capstone fixture arms
+    # (`tests/test_13036_capstone_v2.py`); that fixture arms it inside the ONE case
+    # because it is SHARED with `tests/test_mcp_surface_eval.py`, whose `choices` row
+    # asserts the journal-less refusal. This probe shares no fixture, so the whole
+    # run may carry it.
+    os.environ["TORTOISE_EVENT_LOG_BASE_DIR"] = str(Path(tmpdir) / "events")
 
     reg, sdk, s = _seed(db)
 
