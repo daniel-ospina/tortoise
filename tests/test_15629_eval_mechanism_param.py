@@ -78,12 +78,13 @@ class TestTheEvalDrivesTheProductionPath:
         assert len(seen) == report["items"] == 41
         for call in seen:
             # ⛔ AN EMPTY CANDIDATE SET IS A REAL PRODUCTION OUTCOME, not a defect: the
-            # recall-first generators (`nand_candidates`) form a pair only when an
-            # identity or a declared constraint connects the two assertions, and
-            # `nothing-001` shares neither — so production asks no question about it
-            # and nothing is asserted, which is the correct answer for a `want:
-            # nothing` case. Pinning "every case has a scope" was a shape-pin on the
-            # older `question_scope`-only scope builder (a review finding on this PR).
+            # recall-first generators (`nand_candidates`) refuse a pair they cannot
+            # justify, and `nothing-001` is THE SAME CLAIM TWICE
+            # (`a == b`, `why: "the same claim twice"`), so it is dropped at the
+            # content-duplicate skip before triage is asked. Nothing is asserted about
+            # it, which is the correct answer for a `want: nothing` case. Pinning
+            # "every case has a scope" was a shape-pin on the older
+            # `question_scope`-only scope builder (a review finding on this PR).
             for scope in call["scopes"]:
                 # ⛔ THE REAL SHAPE, not a hand-built stub: `answer`, `names` and
                 # `token_seq` are what `_triage_one` reads, and a scope missing any of
@@ -363,6 +364,25 @@ class TestTheClosedChoiceLabelMatch:
 
         assert _offered_in("nonetheless", ["none", "x"]) is None
         assert _offered_in("supporter", ["support", "x"]) is None
+
+    def test_a_nested_pair_of_offered_labels_resolves_to_the_longer(self):
+        """⛔ `"Acme"` and `"Acme EMEA"` are two entities, not an ambiguity.
+
+        A reply naming the longer label necessarily matches the shorter as well, so
+        the two-hit abstention used to fire on an unambiguous reply — inert again for
+        the `part_of` family, whose offered set is raw entity names.
+        """
+        from tortoise.llm_choice import _offered_in
+
+        offered = ["Acme", "Acme EMEA", "none"]
+        assert _offered_in("Acme EMEA", offered) == "Acme EMEA"
+        assert _offered_in("Acme", offered) == "Acme"
+
+    def test_a_regex_metacharacter_in_a_label_is_matched_literally(self):
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in("a.b(c", ["a.b(c", "none"]) == "a.b(c"
+        assert _offered_in("axb", ["a.b(c", "none"]) is None
 
     def test_two_stated_labels_is_ambiguous(self):
         from tortoise.llm_choice import _offered_in

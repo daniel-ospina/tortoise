@@ -17309,11 +17309,15 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             # into ``connection_dispatch["stats"]`` below, because the ``escalate``
             # contract returns only the ANSWER — unlike ``decider``, which returns
             # ``(assignments, stats)`` and is folded by the dispatch itself. Without
-            # this, arming the flag makes one network call per ambiguous pair whose
-            # cost and tokens appear in NO receipt: the same
-            # silently-understated-spend defect the D3 resolution fallback fixed
-            # below (`Without a stats dict it contributed nothing to the session cost
-            # roll-up`).
+            # this the rung's calls, tokens and charge appeared in NO receipt at all.
+            #
+            # ⛔ SCOPE OF THAT FIX, stated precisely because an earlier cut of this
+            # comment overclaimed it: the fold makes the spend visible in the
+            # DISPATCH RECEIPT (``result["connection_dispatch"]["stats"]``), NOT in
+            # the session's own ``stats["llm"]`` roll-up — no ``_rollup_llm`` call
+            # takes the dispatch stats. That is true of the ``decider`` rung too, so
+            # it is a gap in the dispatch seam rather than one this flag introduces;
+            # tracked as `#15635` and not claimed as repaired here.
             _s3_escalate = None
             _s3_escalate_stats: dict = {}
             if _s3_dispatch_escalate_enabled():

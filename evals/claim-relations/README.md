@@ -55,11 +55,17 @@ flag, never an edit to the eval:
 
 ⛔ **A case the generators form NO pair for asserts nothing, and the run reports that
 as *no verdict* — neither `held` nor `neutral`.** `nothing-001` is that case on this
-corpus: it shares no identity and no declared constraint with its partner, so
-production asks no question about it. That is the right answer for a `want: nothing`
-case and it is reported as such rather than counted as a mechanism win; every case
-that wants a relation DOES get a pair, and `tests/test_15629_eval_mechanism_param.py`
-reds if one ever stops doing so.
+corpus, and the reason is specific: it is **the same claim twice**
+(`a == b == "The dashboard is an alerting surface."`, `why: "the same claim twice"`),
+so `nand_candidates` refuses the pair at its content-duplicate skip (`TWO ROWS CARRYING
+ONE SENTENCE ARE NOT A PAIR — #14978 review F4`) before triage is ever asked. That is
+the right answer for a `want: nothing` case and it is reported as such rather than
+counted as a mechanism win; every case that wants a relation DOES get a pair, and
+`tests/test_15629_eval_mechanism_param.py` reds if one ever stops doing so. ⛔ An
+earlier cut of this paragraph attributed it to "shares no identity and no declared
+constraint" — wrong, and worth naming because the repair that wording invites
+("supply an identity") is exactly the shape that once wrote a node NAND-ed with
+itself.
 
 ```bash
 python3 evals/claim-relations/run.py                     # --mechanism none: no model, no key
@@ -110,7 +116,10 @@ The columns, so they cannot be read as more than they are:
 - **the per-capture figure**: 29 ambiguous pairs cost 87 calls (3 rounds each; wall
   clock on this box varies by a few seconds between runs, the counts do not).
   Per ambiguous pair that is 1,323 Jev input tokens or 431 in / 5 out chat-model
-  tokens — measured $0.0000062/pair for the chat model at the priced row, and for
+  tokens — measured **$0.0000617/pair** for the chat model at the priced row
+  (`0.001789 / 29`; the measured spend is 12,501 in / 139 out over 87 calls, which is
+  `$0.0000206` per CALL — an earlier cut of this line published `$0.0000062`, a
+  ten-fold understatement, corrected here) — and for
   Jev a token count rather than a price.
 
 ⚠️ **`jev+llm` is IDENTICAL to `jev` on this corpus, and the reason is structural,

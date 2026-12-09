@@ -34,12 +34,15 @@ so the framing is carried in the SYSTEM message (the trusted side). ⛔ **It is 
 SECOND wording, written for this shape, and an earlier cut of this docstring claimed
 otherwise** — it said this module "reuses
 ``tortoise.s2_decision_seam.UNTRUSTED_STATE_FRAMING`` rather than a second house
-wording". It does not, and it cannot: that constant is a ``{ref}`` TEMPLATE
-(``…, and answer only from element id={ref}.``) parameterised by ONE element id, and
-this rung's question is a pair of statements with a closed label set, so there is no
-single id to substitute. The two wordings therefore coexist by necessity, and a reader
-auditing the untrusted-data control must read :data:`_SYSTEM` here — the seam's text is
-not in force on this path.
+wording". It does not. The blocker is SEMANTIC, not mechanical: that constant ends
+``…, and answer only from element id={ref}.`` — it asserts the answer is ABOUT ONE
+ELEMENT, and an ``item_id`` IS available here (the slot is
+``(item_id, text, offered)``), so it would format. It would also be wrong: this rung
+asks about a RELATION BETWEEN TWO statements, not about one element, so a clause
+that fixes the answer to an element id would misdescribe the question it is framing.
+The two wordings therefore coexist by necessity, and a reader auditing the
+untrusted-data control must read :data:`_SYSTEM` here — the seam's text is not in
+force on this path.
 """
 from __future__ import annotations
 
@@ -103,10 +106,10 @@ def _build(model_id_override: str | None = None):
 def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
     """The ONE offered label the reply names, or ``None``.
 
-    Whole-label matching, case-insensitive, on word boundaries; several different
-    labels in one reply is an AMBIGUOUS answer and returns ``None`` rather than the
-    first match — the rung's contract is "the model decides", and picking a winner
-    out of two stated labels would be this module deciding.
+    Whole-label matching, case-insensitive, on word boundaries; several genuinely
+    DIFFERENT labels in one reply is an AMBIGUOUS answer and returns ``None`` rather
+    than the first match — the rung's contract is "the model decides", and picking a
+    winner out of two stated labels would be this module deciding.
 
     ⛔ **The match is a bounded SUBSTRING, not a token-set membership test, and the
     difference is a live defect this fixes:** the previous shape tokenised the reply
@@ -118,6 +121,12 @@ def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
     multi-word shape, so the armed rung was inert for that whole family while the
     receipt said it was armed. Fail-closed (the pair stays ``held``), so not a false
     PASS — but silently unanswered all the same.
+
+    ⛔ **A hit CONTAINED in another hit is the SAME answer, not a second one.** An
+    offered set carrying both ``"Acme"`` and ``"Acme EMEA"`` is an ordinary graph
+    shape, and a reply naming the longer label necessarily matches the shorter too, so
+    the two-hit abstention used to fire on an unambiguous reply. The shorter hit is
+    dropped in favour of the longer; abstention is kept for genuinely DISTINCT hits.
     """
     haystack = (reply or "").lower()
 
@@ -126,8 +135,20 @@ def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
             rf"(?<![a-z0-9_]){re.escape(label.lower())}(?![a-z0-9_])",
             haystack) is not None
 
-    hits = [label for label in offered if _names(label)]
-    return hits[0] if len(hits) == 1 else None
+    # Deduplicate case-insensitively: an offered set that repeats a label is one
+    # answer, not two.
+    uniq: list[str] = []
+    for label in offered:
+        if not _names(label):
+            continue
+        if label.lower() not in {u.lower() for u in uniq}:
+            uniq.append(label)
+    if len(uniq) <= 1:
+        return uniq[0] if uniq else None
+    outer = [hit for hit in uniq
+             if not any(hit is not other and hit.lower() in other.lower()
+                        for other in uniq)]
+    return outer[0] if len(outer) == 1 else None
 
 
 def ask(text: str, offered: Sequence[str], *, model: Any,
