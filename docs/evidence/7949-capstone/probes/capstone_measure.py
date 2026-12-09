@@ -1863,7 +1863,7 @@ _IDLE_CITES: dict[str, str] = {
         "(:16839), `if classify_later and complete_list:` (:16982) around "
         "`if items:` (:16992) — so a block that says enabled=true proves the "
         "FLAG, never that the pass ran. A FAILED classify pass leaves the same "
-        "empty stats (its fail-open `except` at :16852 / :16963)."
+        "empty stats (its fail-open `except` at :16852 / :17003)."
     ),
 }
 
