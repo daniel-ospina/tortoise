@@ -46,7 +46,7 @@ Three quantities. Only reads are free.
 
 | quantity | the customer's question | unit | charged? | can it stop their work? |
 |---|---|---|---|---|
-| **Processing** | *how much can I put in?* | **our extractor's tokens** — 1.7× the data for one large item, up to ~37× for tiny ones (§6.1) | **yes** — allowance, then a per-unit rate | only at a ceiling **they** set — at the allowance on an account with no way to bill it, or when the balance and its credit line are both spent (§5.2 E) |
+| **Processing** | *how much can I put in?* | **our extractor's tokens** — 2.5× the data for long items, ~12.6× for average documents, ~25× for typical sessions (§6.1) | **yes** — allowance, then a per-unit rate | only at a ceiling **they** set — at the allowance on an account with no way to bill it, or when the balance and its credit line are both spent (§5.2 E) |
 | **Storage** | *how much can I keep?* | bytes retained | **yes** — allowance, then a per-unit rate | the same three cases |
 | **Fast layer** | *how fast does it come back?* | MB of resident data | **as a purchase only** — a plan size, buyable as an add-on at `$85`/GB-month (§2.3) | **never** — capacity is capped, but nothing stops |
 | **Reads and serving** | *what does using it cost?* | — | **no** — free by decision | never |
@@ -68,7 +68,8 @@ Three steps, and only the last one is billed:
 | **extraction** | our extractor reads that data and produces claims; it consumes provider tokens doing it | ours |
 | **processed tokens** | what the extractor consumed, input + output across its passes — **the billed quantity** | ours, priced, published |
 
-**The bridge between step 1 and step 3 is a multiplier, not an identity: `processed ≈ 1.7 × data`** (§6.1 has the
+**The bridge between step 1 and step 3 is a multiplier, not an identity: `processed = a multiple of data`** —
+**2.5×** for long items, **~12.6×** at the median document, **~25×** at the typical session (§6.1 has the measured
 curve). We charge the multiplier's output because it is the quantity that is actually variable, it is the same
 shape as the model bill a token-native team already reads, and it lets us state one rate that survives a change of
 extraction depth.
@@ -195,7 +196,7 @@ feature needs.
 
 | # | moment | what they see | what we never do |
 |---|---|---|---|
-| 1 | **choosing a plan** | the allowance in their unit *and* in theirs (*"1 M processed tokens — about 63 documents"*), the rate beyond it, and the fast-layer size | quote a number we cannot compute from a real meter |
+| 1 | **choosing a plan** | the allowance in their unit *and* in theirs (*"1 M processed tokens — about 15 documents"*), the rate beyond it, and the fast-layer size | quote a number we cannot compute from a real meter |
 | 2 | **before a large ingest** | the calculator: documents × average length, or agent tokens consumed → **processed tokens** → money, as a **range** with the tolerance stated | start a job whose cost they have not seen |
 | 3 | **while work runs** | progress and running consumption for a bulk job; silence otherwise | nag, count down, or upsell mid-work |
 | 4 | **spending, with no budget set** | nothing, unless the trajectory breaks sharply — then one notice in **money** (*"on track for $X this month"*) | send a percentage of an allowance a real account exceeds 30-fold |
@@ -248,6 +249,17 @@ tier allowance                           = free, consumed first, forfeited at pe
 ```text
 hard stop = min( cap , remaining balance + credit line )
             credit line = 0.20 × (tier allowance + cap)   [spendable only inside the cap]
+```
+
+**With no ceiling set, `cap` is the remaining balance and the credit line is zero.** The credit line is drawn against
+the **authorisation in force**, and the only authorisation in force without a ceiling is the money the customer put
+in — so there is nothing to overdraw against and the stop is the balance itself. This is written out because the
+general formula does not cover the default state: `0.20 × (allowance + ∞)` has no value, and a formula that yields
+"no stop" over the state most paying customers are in is not governing anything.
+
+```text
+cap set   ->  hard stop = min( cap , balance + 0.20 × (allowance + cap) )
+no cap    ->  hard stop = max( 0 , balance )          [credit line = 0]
 ```
 
 **Customer-facing copy is not *owned* by this document.** Where a string is quoted it fixes a **fact** — which
@@ -327,21 +339,30 @@ one a token-native team actually asks:
 
 > *"I give you 1 M tokens of agent sessions — how many tokens does your extractor spend, and what does that cost?"*
 
-**The answer is a multiplier, and it depends on how the data is chunked into items — not on the total alone.** The
-extractor sends a fixed **~7,000-token prompt per item** (kind lists, system prompt, the review pass), so a large
-session amortises it and a small one is dominated by it:
+**The answer is a multiplier, and it depends on how the data is chunked into items — not on the total alone.** Most
+of an item's spend is **per-item overhead, not per-token work**: the pipeline makes roughly four calls per document
+and two of its four stages barely scale with the document at all (S2 and S4, R² = 0.000 / 0.009), so a large item
+amortises the overhead and a small one is almost entirely overhead. `docs/evidence/14277-extractor-cost/report.md`
+is the measurement (`#14295`/`#14277`) and the derivation of record for every figure in this section.
+
+The multipliers below are taken **from that measurement**, on the same 5.2 k / 1.5 k item sizes §2.1 measures:
 
 | you hand us | as | extractor spends | multiplier |
 |---|---|---|---|
-| 1 M tokens | one item of 1 M tokens of text | 1.71 M | **1.7×** |
-| 1 M tokens | 194 documents at the median length (5.2 k each) | 3.06 M | **3.1×** |
-| 1 M tokens | 685 sessions of typical size (1.5 k each) | 6.50 M | **6.5×** |
-| 1 M tokens | 940 short articles (1 k each) | 8.28 M | **8.3×** |
-| 1 M tokens | 5,000 notes (200 each) | 36.7 M | **36.7×** |
+| 1 M tokens | 8 long documents (128 k each — the largest shape measured) | 2.53 M | **2.5×** |
+| 1 M tokens | 194 documents at the median length (5.2 k each) | 12.57 M | **12.6×** |
+| 1 M tokens | 685 sessions of typical size (1.5 k each) | 24.94 M | **24.9×** |
+| 1 M tokens | 940 short articles (1 k each) | — | **unmeasured** |
+| 1 M tokens | 5,000 notes (200 each) | — | **unmeasured** |
 
-So the planning numbers are: **≈1.7× for one large item, ≈3× for average documents, ≈6.5× for typical sessions,
-≈8× for short articles, and worse the smaller the items get.** A calculator that quotes one number for all five is
-wrong by 20×; a calculator that shows the range — and narrows it from the length the customer picks — is useful.
+So the planning numbers are: **≈2.5× for large items, ≈12.6× for average documents, ≈25× for typical sessions,
+and higher the smaller the items get.** A calculator that quotes one number for all five is wrong by an order of
+magnitude; a calculator that shows the range — and narrows it from the length the customer picks — is useful.
+
+⛔ **The two smallest shapes are marked unmeasured on purpose.** The measured set runs from a 128 k document (2.5×)
+up to a 1.5 k session (23.7×), and the finding is that the multiplier keeps rising as items shrink; interpolating
+below the measured range would be a guess, and §7 rule 3 forbids publishing one. Where the calculator has to
+estimate there, it prints the assumption it used rather than a figure it cannot source.
 
 ⛔ **It is an average, published as an average.** We do not need it exact — a customer needs an idea, and an act of
 transparency about which assumption produced the number. The calculator shows the multiplier it used, the range it
@@ -352,16 +373,18 @@ three orders of magnitude.** A session *consumes* context by re-sending the same
 is the **transcript**, which is a small fraction of it. Measured over **a separate cohort of 1,297 real sessions —
 longer on average than §2.1's 489-session capture sample** — as a **mean per session**: **11.8 M tokens consumed,
 2.9 k tokens of transcript** — about **0.025 %**. So a session that burned a full 1 M of context hands us roughly
-**250 tokens of text**, i.e. ~7.4 k extractor tokens — **0.3 % of a solo plan's extraction budget, not 60 %**.
+**250 tokens of text** — a twentieth of the median document — so it cannot spend more than the **64,799 extractor
+tokens a median document spends**: **under 2.2 % of a solo plan's 3 M allowance, not 60 %**.
 
-The cost driver is **the number of items, not the size of the context**: the fixed ~7 k prompt dominates every small
+The cost driver is **the number of items, not the size of the context**: per-item overhead dominates every small
 item, so *how many sessions a customer sends* is the quantity that moves the bill, and *how long each agent's context
 grew* barely registers. That is why the customer-facing unit is items (sessions and documents), and why "1 M-token
 session" must never appear as a row in a table a human reads.
 
 ⚠️ **Chunking is the one unmeasured part.** A single item larger than the extractor's window is split, and each
-chunk re-pays the fixed prompt, so a 1 M-token session sent in 100 chunks lands nearer **2.4×** than 1.7×. The
-range above is stated as a range for exactly this reason.
+chunk re-pays the per-item overhead, so a 1 M-token session sent in 100 chunks of ~10 k lands nearer **11×** than
+the **2.5×** of one large item — the measured 9.1 k p75 document already spends 11.1× on the same basis. The range
+above is stated as a range for exactly this reason.
 
 ### 6.2 The translator — four ways to say the same thing
 
@@ -388,20 +411,21 @@ Two inputs, one output. The output is always the same two numbers: **extractor t
 money**, plus the multiplier that produced them.
 
 **A — by documents.** How many documents, plus one slider for average length with the six stops above. **The
-slider drives the multiplier as well as the size** — a short article is ~8× because a 1 k-token item is dominated
-by the fixed prompt, a median document ~3×, a book chapter ~2.75×. Output: data tokens → × that multiplier →
-extractor tokens → money.
+slider drives the multiplier as well as the size** — a median document is ~12.6× because most of an item's spend is
+overhead, a long document (128 k) 2.5×, and a 1 k-token item is *higher* than 12.6× (below the measured range, so
+the calculator extrapolates there and says so). Output: data tokens → × that multiplier → extractor tokens → money.
 
-> 1,000 short articles (1.06 M tokens) → ≈8.8 M extractor tokens → **≈$13.20** at $1.50 per million.
-> 1,000 average documents (5.16 M tokens) → ≈15.8 M extractor tokens → **≈$23.70**.
+> 1,000 average documents (5.16 M tokens) → ≈64.8 M extractor tokens → **≈$97.20** at $1.50 per million.
+> 1,000 short articles (1.06 M tokens) → **unmeasured**: the extrapolation puts them above the median document's
+> 12.6×, and the calculator prints that assumption rather than a figure it cannot source.
 
 **B — by agent sessions.** **One input: how many tokens of agent sessions they would hand us.** Not a session
 count — a session can be one message or a million tokens, so a count says nothing about the work — and not their
 provider bill, because a bill counts the same file reads over and over while we see the content once. The label
 says it plainly: *"the size of the sessions you would hand us"*.
 
-> 300 M tokens of sessions → ≈1.7–6.5× (depends on how long your sessions are) → 510 M–1.95 B extractor tokens →
-> **$765 – $2,925** at $1.50 per million.
+> 300 M tokens of sessions → ≈24.9× at typical session length, 2.5× if they arrive as 128 k items → 0.76 B – 7.12 B
+> extractor tokens → **$1,140 – $10,680** at $1.50 per million.
 
 The range is the honest output. If the customer picks a session length from the same six stops (a single turn, a
 short session, a long coding session), the band narrows to a number — which is the path most teams will take.
@@ -417,34 +441,45 @@ irrelevant to the answer.
 
 ### 6.4 What it costs us — internal, never shown
 
-Our cost per item ≈ `1.5 × size` provider-input tokens + `0.2 × size` output tokens + the fixed **~7,000-token
-prompt**, priced at the provider's peak rates (**$0.30/M input, $1.20/M output**), **assumed cache-miss** — §6.5 shows what the same table looks like when the prompt cache
-hits, which is the normal case.
+**Measured, not modelled** — `docs/evidence/14277-extractor-cost/report.md` prices each shape at `#14275`'s own
+peak rates (**$0.30/M input, $1.20/M output**), on both the fully-cold and the measured cache-hit basis, because the
+cache split is measured rather than assumed (§6.5):
 
-| shape | data | extractor tokens | our cost per M of **data** | our cost per M of **extractor tokens** |
+| shape | data (tokens) | extractor tokens | our cost per item, cold | our cost per item, cached |
 |---|---|---|---|---|
-| one item of 1 M tokens of **text** | 1.00 M | 1.71 M | $0.69 | **$0.405** |
-| 194 typical documents | 1.00 M | 3.06 M | $1.10 | **$0.359** |
-| 685 typical sessions | 1.00 M | 6.50 M | $2.13 | **$0.328** |
+| median document | 5,211 | 64,799 | $0.0341 | $0.0268 |
+| mean document | 8,610 | 88,440 | $0.0484 | $0.0388 |
+| long document | 127,914 | 323,194 | $0.1184 | $0.0733 |
+| median session | 1,534 | 36,415 | $0.0161 | $0.0115 |
+
+| shape | our cost per M of **data** (cold → cached) | our cost per M of **extractor tokens** (cold → cached) |
+|---|---|---|
+| 8 long documents (1 M data) | $0.93 → $0.57 | **$0.366 → $0.227** |
+| 194 median documents (1 M data) | $6.55 → $5.14 | **$0.526 → $0.413** |
+| 652 median sessions (1 M data) | $10.51 → $7.50 | **$0.443 → $0.316** |
 
 ⛔ **The right-hand column is the reason we bill extractor tokens and not data tokens.** Cost per *data* token
-varies 3× across shapes; cost per *extractor* token varies by less than 25 %, because the fixed prompt inflates the
-counted tokens and our cost by the same amount. Charging what the extractor spends therefore makes the price per
-unit **stable across every way a customer sends data** — and it removes the "tiny writes are loss-making" problem
-entirely: a 200-token write costs us $0.305 per million extractor tokens, in line with a 1 M-token **item**.
+varies **11×** across those three shapes ($0.93 to $10.51); cost per *extractor* token varies by **44 %** ($0.366 to
+$0.526). Charging what the extractor spends is therefore much the steadier unit across every way a customer sends
+data — but it is **not constant**, and the earlier drafting of this section claimed "less than 25 %" on a model that
+never carried the measured overhead at all.
 
 Two consequences worth carrying:
 
-- **a small item carries a real, fixed charge** (~7,000 extractor tokens ≈ 1¢ at $1.50/M). That is fair, it is our
-  actual cost, and it must be **stated on the price page** rather than discovered;
-- **the single biggest lever on our cost is caching that fixed prompt**, which would cut the small-item charge by
-  most of its value. It must never read as a reason to raise a bill.
+- **a small item is almost entirely overhead.** A median session hands us 1.5 k tokens of data and spends 36,415
+  extractor tokens — **5.5¢ at $1.50/M** — and the measurement's own summary is blunt: S2 and S4 "do not scale with
+  the document at all", so a small item is not *relatively* expensive, it is *entirely* overhead. That is fair, it is
+  our actual cost, and it must be **stated on the price page** rather than discovered;
+- **caching is a real but second-order lever.** Measured, a *perfect* replay (every prompt token a cache hit, which
+  no real workload achieves) prices the median document at $0.0199 against $0.0341 fully cold — 42 % below — because
+  the **output side is now the larger half of the bill** and the cache discounts only the input. It must never read
+  as a reason to raise a bill.
 
 ⚠️ **The two lanes do not cost the same today.** The **capture** lane runs the extractor, so the table above
 applies. The **document / bulk** lane embeds and files **without running the extractor** — its per-item token
-spend is zero today — so a document costs us almost nothing now and would cost ~$0.0057 the day extraction is wired
-to it, a jump of roughly a hundredfold per item. Every figure here prices the **extracted** path; say which path a
-number is about.
+spend is zero today — so a document costs us almost nothing now and would cost **$0.0268 at peak** ($0.0134 off-peak)
+the day extraction is wired to it, a step change per item rather than a rounding difference. Every figure here prices
+the **extracted** path; say which path a number is about.
 
 ### 6.5 Making extraction cheaper — the levers, ranked
 
@@ -452,22 +487,25 @@ The multiplier in §6.1 is not a law of nature; it is the cost of how we extract
 one of them we already have without knowing it.
 
 **1. The prompt cache is already free money, and we already measure it.** Our provider caches prompt prefixes
-automatically, with no configuration, no write fee, and a cache-read price around **2 % of input**. The extractor
-sends a **stable ~7,000-token prefix per item** (§6.1), so from the second item onward that prefix should be served
-from cache — and the provider reports the split, which we already read (`prompt_cache_hit_tokens` /
-`prompt_cache_miss_tokens`).
+automatically, with no configuration, no write fee, and a cache-read price of **$0.006/M against $0.30/M input —
+2 %**, the rate `#14277` measured with and the provider's published schedule. The extractor sends a **stable prefix
+per item**, so from the second item onward it should be served from cache — and the provider reports the split,
+which we already read (`prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`). Measured hit share: **51.2 % cold
+arm, 64.6 % warm.**
 
-That changes the small-item numbers materially, and it does not change the large-item ones:
+Caching narrows the gap; it does not close it:
 
 | item | cost, cache miss | cost, cache hit | our cost per M extractor tokens |
 |---|---|---|---|
-| a 1 k-token item | $0.00279 | **$0.00073** | $0.32 → **$0.084** |
-| one item of 1 M tokens of text | $0.692 | $0.690 | $0.405 → $0.404 |
+| median document | $0.0341 | **$0.0268** | $0.526 → **$0.413** |
+| long document | $0.1184 | **$0.0733** | $0.366 → **$0.227** |
 
-⇒ **the "small items are disproportionately expensive" problem is largely a cache-miss artefact.** Caching is the
-single cheapest thing to verify: read the hit rate off the lane we already write. Two structural requirements, both
-free: the static prefix must come **first** (system prompt, kinds, rules — never a timestamp or a tenant id before
-it), and the per-item content must come **last**.
+⇒ **the "small items are disproportionately expensive" ordering survives caching — it is not a cache-miss
+artefact.** A perfect replay, unreachable in practice, still leaves the median document at $0.413 per M extractor
+tokens against the long document's $0.227, because the output side is untouched by the cache. Caching is still the
+cheapest lever to verify: read the hit rate off the lane we already write. Two structural requirements, both free:
+the static prefix must come **first** (system prompt, kinds, rules — never a timestamp or a tenant id before it), and
+the per-item content must come **last**.
 
 **2. Fewer passes.** A session today spends tokens in several calls — a per-chunk summary, a map step, a review
 pass — and the chunked one multiplies the fixed prompt by the chunk count. Collapsing passes is a quality trade,
@@ -495,43 +533,52 @@ margin invisible to them.
 
 ### 6.6 The rate
 
-Because cost per extractor token is nearly constant **on the cache-miss basis §6.4 prices from, one rate serves
-every shape**. At **$1.50 per million extractor tokens** we are at a ~3.7× to 4.6× markup over cost across
-documents, long sessions and short sessions alike **in that case**. ⚠️ That is the pessimistic case: §6.5 shows the
-prompt cache hits, which it calls the normal case, and caching removes most of the fixed ~7 k prompt — so on the
-normal path cost per extractor token stops being constant and the markup **widens**: the small-item figure rises to
-about **17.9×** while the large-item figure barely moves (~3.7×), a range of roughly 3.7×–17.9×. The single rate is
-still right for the reason that matters to a customer — **one published unit, one published rate**, whatever shape
-their data is — but the margin it earns is the wider range, not the narrower one.
+Cost per extractor token varies by **44 %** across shapes on the cache-miss basis (§6.4) — narrow enough that **one
+rate serves every shape**. At **$1.50 per million extractor tokens** the markup is **2.9×–4.1×** on that basis and
+**3.6×–6.6×** with the measured cache split, so the rate is above cost in every case. It remains right for the
+reason that matters to a customer — **one published unit, one published rate**, whatever shape their data is — and
+the margin it earns is that range, not a point.
+
+⚠️ **A shipped surface charges a different rate today, and this section must say so.** `tortoise/batch_ingest.py:152`
+is `OVERAGE_USD_PER_MILLION_TOKENS = 1.00`, documented as *"the overage rate the owner confirmed (`#14275` comment,
+2026-11-23)"*, and `estimate_batch()` returns `overage_usd` from it into a customer-facing batch estimate. The rate
+recorded here is **$1.50/M** and is the later decision (2026-11-25). Until the two are reconciled, a batch estimate
+quotes **$1.00/M** while this document — the design of record — states **$1.50/M**. That constant is owed the re-cut
+alongside `product/pricing.json` and the two capacity emails (**#15033**).
 
 ⚠️ **This rate is recorded here, not in `product/pricing.json`.** That artifact is still to be re-cut: it publishes
 the retired `write_ops` unit as its `overage_unit` at `$5` per 10 k and carries no extraction rate at all (§8), so
 the two files must not be read as agreeing until that re-cut lands. Where they differ, this document is the design
 of record and `pricing.json` is the live billing artifact.
 
-| what they hand us | extractor tokens | their charge at $1.50/M | our cost | markup |
+| what they hand us | extractor tokens | their charge at $1.50/M | our cost, cold → cached | markup, cold → cached |
 |---|---|---|---|---|
-| 1 M tokens, one big session | 1.71 M | $2.56 | $0.69 | 3.7× |
-| 1,000 documents | 15.78 M | $23.67 | $5.66 | 4.2× |
-| 300 M tokens of sessions (mixed) | 510 M – 1.95 B | $765 – $2,925 | $207 – $640 | 3.7× – 4.6× |
+| 8 long documents (1 M tokens of data) | 2.53 M | $3.79 | $0.93 → $0.57 | 4.1× → 6.6× |
+| 1,000 median documents | 64.8 M | $97.20 | $34.10 → $26.80 | 2.9× → 3.6× |
+| 300 M tokens of median sessions | 7.12 B | $10,680 | $3,150 → $2,250 | 3.4× → 4.7× |
 
-**What an allowance sized from the price actually buys** — our cost, spending 5 % of the subscription on processing:
+**The decided allowances, re-stated in the measured unit** — `#14277`'s own table, which is the derivation of record
+for these yields:
 
-| plan | 5 % of the price | extractor tokens | ≈ documents a month | ≈ sessions a month |
-|---|---|---|---|---|
-| solo $19 | $0.95 | 2.3 – 2.9 M | 150 – 190 | 240 – 310 |
-| pro $25 | $1.25 | 3.1 – 3.8 M | 200 – 250 | 320 – 400 |
-| team $149 | $7.45 | 18 – 23 M | 1,200 – 1,500 | 1,900 – 2,400 |
+| plan | allowance | cost to us, peak | % of subscription | cost off-peak | ≈ documents a month | ≈ sessions a month |
+|---|---|---|---|---|---|---|
+| solo $19 | 3,000,000 | $1.24 | 6.5 % | $0.62 | 46 | 82 |
+| pro $25 | 4,000,000 | $1.66 | 6.6 % | $0.83 | 61 | 109 |
+| team $149 | 24,000,000 | $9.94 | 6.7 % | $4.97 | 370 | 659 |
 
-**The uncomfortable arithmetic.** One 1,000-document job costs us $5.66 and sells at $23.67 — about a sixth
-of a team plan on a single job. A margin-safe allowance is thinner than a customer expects, and *"an allowance that
-does not nudge a normal account"* is a deliberate investment in adoption, not a margin rule. Size it against the
-measured cohort; the rate carries the heavy tail.
+**Sized against 5 % of the subscription**, the measured blended cost ($0.41/M at peak, $0.21/M off-peak) puts solo's
+5 % at 2.3–4.5 M extractor tokens — so the decided 3 M allowance sits at **6.5 %** of solo's price rather than 5 %.
+
+**The uncomfortable arithmetic.** One 1,000-document job costs us $34.10 cold ($26.80 cached) and sells at $97.20 —
+**about two-thirds of a team plan's entire monthly price on a single job**. A margin-safe allowance is thinner than a
+customer expects, and *"an allowance that does not nudge a normal account"* is a deliberate investment in adoption,
+not a margin rule. Size it against the measured cohort; the rate carries the heavy tail.
 
 **Market anchor, for calibration only.** A comparable memory product sells **tokens processed at $1.00 per
 million**, on roughly our unit; another sells a monthly bundle of *deduplicated* tokens, which is the same
 "charge for what is actually processed" instinct; a third bills **per operation**, which is the model we are
-leaving. Per million of **data** we charge **$2.56 at 1.71×** and **$9.75 at 6.5×** — i.e. **above** the $1/M anchor on
+leaving. Per million of **data** we charge **$3.79 at 2.5×** for long documents and **$37.41 at 24.9×** for typical
+sessions — i.e. **above** the $1/M anchor on
 the quantity a customer thinks in, not below it (the multiplier works in that direction; dividing by it is the error
 this sentence used to make). Defensible, because the anchor's product carries no fixed per-item instruction and ours
 does — but a position to defend, not a discount.
@@ -541,8 +588,8 @@ or a change in our own serving cost.
 
 ### 6.7 ⛔ At real volumes the allowance is not the product — and that inverts the notifications
 
-A team handing us **300 M tokens of sessions a month** spends **510 M – 1.95 B extractor tokens**, against an
-allowance of 18–23 M extractor tokens (§6.6). Their month is **22×–108×** that allowance: the allowance is
+A team handing us **300 M tokens of sessions a month** spends **0.76 B – 7.12 B extractor tokens**, against the
+team allowance of **24 M** (§6.6). Their month is **32×–297×** that allowance: the allowance is
 a trial unit, the rate is the product. No allowance tuning changes that.
 
 So the three billed quantities need **three notification shapes** — two metered, one bought:
@@ -553,7 +600,7 @@ So the three billed quantities need **three notification shapes** — two metere
 | **processing** | a trial unit they pass in week one | **money against a budget they set**: spend so far, projection, and the ceiling they chose |
 | **fast layer** | a plan size they bought, never a meter | **percentage of capacity** (80 % / 100 %): a real event, and the remedy is free |
 
-*"You are at 40,000 % of your allowance"* describes a state we designed and would fire on every normal account in
+*"You are at 30,000 % of your allowance"* describes a state we designed and would fire on every normal account in
 month one. The percentage pattern belongs where the allowance is the whole quantity.
 
 ⚠️ **And there is no capture dial to fall back on.** What a customer asks us to remember is set by *which harnesses

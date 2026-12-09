@@ -19,7 +19,7 @@ aboutObjects: consumption model analysis, product/pricing.json, tortoise/meterin
 >
 > ⚠️ **It predates the single-processing-unit design.** Its §2 argues for **two** billable dimensions
 > (storage bytes + extraction tokens) and keeps `write_ops` as a transition unit. The canonical design
-> merges the write-op unit and the extraction-token unit into **one** processing unit and demotes the
+> **retires the write-op unit in favour of the extraction-token unit** (one processing unit) and demotes the
 > fast layer from a billed dimension to a plan-sized add-on. The two documents therefore differ on the
 > *dimension set*, and this one is the older answer.
 >

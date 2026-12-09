@@ -54,7 +54,7 @@ allowance, and it is not owner-confirmed either — which is why `[77]` keeps th
 │                  │                  │                                               │
 │  [7] cap  $10.00 │  [10] cap $5.00  │  [13] cap  $0.00                              │
 │      +6.67 M tok │      +16.7 GB    │      0 MB                                     │
-│      ≈422 docs   │                  │                                               │
+│      ≈103 docs   │                  │                                               │
 │  [8] used $4.60  │  [11] used $4.00 │  [14] used $0.00                              │
 │                  │  [12] holding    │  [15] graph capacity 102 MB                   │
 │                  │      13.1 GB     │       memory that could use it  321 MB        │
@@ -72,7 +72,7 @@ allowance, and it is not owner-confirmed either — which is why `[77]` keeps th
 | 4 | `This period: $8.60 used of $15.00 caps` |
 | 5 | `Ingest · Store · Speed` (legend, by colour) |
 | 6 | `Last 12 periods` |
-| 7 | `cap $10.00` + `+6.67 M tokens` + `≈422 documents` |
+| 7 | `cap $10.00` + `+6.67 M tokens` + `≈103 documents` |
 | 8 | `used $4.60` |
 | 9 | `included in your plan` — the floor label a gauge shows at zero (`USAGE-AND-OVERAGE.md` §5.1). In S1 that is the **Speed** gauge, whose `[13]` cap is `$0.00` — the sketch draws the value, not the floor label |
 | 10 | `cap $5.00` + `+16.7 GB` |
