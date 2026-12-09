@@ -9372,6 +9372,7 @@ def _cmd_hooks(args) -> int:
         detect_install,
         get_layout,
         is_manual_fix,
+        is_partial_fix,
         upgrade_install,
     )
 
@@ -9595,6 +9596,19 @@ def _cmd_hooks(args) -> int:
                 elif not manual and kinds:
                     print("\nRun `tortoise hooks upgrade"
                           f"{hsel}" f" --dir {root}` to repair.")
+                    # ⛔ AND SAY WHAT THE RUN WILL NOT DO. These kinds are
+                    # improved by the upgrade (our handlers are merged beside
+                    # the foreign one) but it cannot clear them by design, so
+                    # the footer above must not be the last word: without this
+                    # line the user runs the command, sees the identical
+                    # finding, and is told to run it again.
+                    partial = {k for k in kinds
+                               if is_partial_fix(k)}
+                    if partial:
+                        print("It will NOT clear "
+                              + ", ".join(sorted(partial))
+                              + " — that one waits for your decision (the "
+                              "detail above says which).")
         # #3797: the hook-run observation — the install's OWN evidence that
         # it ran, which is what separates "installed and ran" from "not
         # installed" without a credential.  Human-readable branch ONLY: the

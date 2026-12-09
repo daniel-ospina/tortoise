@@ -921,6 +921,40 @@ def test_a_compound_handler_is_never_treated_as_ours(tmp_path, compound):
         f"a compound handler was treated as ours and switched on: {compound}")
 
 
+def test_a_quoted_hook_path_with_a_shell_metacharacter_is_still_ours(tmp_path):
+    """A root like ``/Volumes/Work & Play/…`` makes our own registered command a
+    ``shlex.quote``'d path with ``&`` INSIDE the quotes. The chaining test must
+    be quote-aware, or it reads our own registration as compound: the hook can
+    then never be re-armed on ANY path (a permanently inert seam) while the
+    finding claims a foreign handler that does not exist.
+
+    Mutation: test the raw string for ``&``/``;``/``|`` instead of scanning
+    outside quotes — `_named_container_is_all_ours` says False, upgrade
+    declines, and both assertions RED.
+    """
+    home = tmp_path / "Work & Play" / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    doc = json.loads((root / "hooks.json").read_text())
+    command = doc["tortoise"]["Stop"][0]["command"]
+    assert "&" in command, (
+        "this test needs the metacharacter inside the registered command — "
+        f"the installer's quoting changed: {command!r}")
+    doc["tortoise"]["enabled"] = False
+    (root / "hooks.json").write_text(json.dumps(doc, indent=2))
+
+    kinds = {f.kind for f in hook_install.detect_install(root, "antigravity")}
+    assert "settings-hook-disabled" in kinds, (
+        "our own (quoted) registration was classified as foreign: "
+        f"{sorted(kinds)}")
+    upgrade = hook_install.upgrade_install(root, "antigravity")
+    assert upgrade.refused is None, upgrade.refused
+    assert json.loads((root / "hooks.json").read_text())["tortoise"][
+        "enabled"] is True, (
+        "a repairable drift in a root containing `&` was left inert forever: "
+        f"{upgrade.actions}")
+
+
 def test_install_then_status_is_clean_and_upgrade_is_a_no_op(tmp_path):
     """The installer produces state the drift detector calls current, and the
     repair path changes nothing — the layout-registry contract every sibling

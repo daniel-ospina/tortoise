@@ -1461,6 +1461,22 @@ MANUAL_FIX_KINDS = frozenset({
     "foreign-artifact",
 })
 
+#: Blocking finding kinds a repair run DOES improve but cannot clear, so the
+#: only honest footer is "run it, then decide": merging our registration beside
+#: a foreign handler is worth doing, while switching the shared definition on
+#: starts that handler — the user's call, never a machine's. Naming them apart is
+#: what stops both wrong footers: "a manual fix before upgrade can run" is false,
+#: and the plain recommendation LOOPS (upgrade runs, the finding is
+#: byte-identical afterwards, and the footer repeats itself) — #15626 review.
+PARTIAL_FIX_KINDS = frozenset({
+    "settings-hook-disabled-foreign",
+})
+
+
+def is_partial_fix(kind: str) -> bool:
+    """Whether a repair run helps with ``kind`` but leaves the decision open."""
+    return kind in PARTIAL_FIX_KINDS
+
 
 def is_manual_fix(kind: str) -> bool:
     """Whether a finding of ``kind`` needs a human fix before any repair run.
@@ -2952,6 +2968,47 @@ def _named_hook_disabled(layout: HarnessLayout, data: dict) -> bool:
     return container.get(_HOOK_ENABLED_KEY) is False
 
 
+def _has_unquoted_shell_chaining(command: str) -> bool:
+    """True when ``command`` chains or substitutes OUTSIDE quoting.
+
+    The ownership test needs "is this ONE handler, and is it ours?", and
+    ``_invokes_script`` answers the weaker "does this line execute our hook" —
+    so a compound line that runs a user's script and then ours reads as ours.
+    This is the missing half: a separator (``;``, ``|``, ``&``, a newline) or a
+    substitution (``$(``, a backtick) in COMMAND POSITION means the line is not
+    a single handler we can certify.
+
+    ⛔ QUOTE-AWARE ON PURPOSE. Our own registration is a ``shlex.quote``'d path,
+    so a root like ``/Volumes/Work & Play/…`` renders as
+    ``'/Volumes/Work & Play/…/hook.sh'`` — a substring test would call our own
+    hook chained. What counts is what bash would treat as chaining, which is
+    what this scans for.
+    """
+    quote = ""
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            if quote == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch == "\\":
+            i += 2
+            continue
+        elif ch == "\n" or ch in (";", "|", "&") or ch == "`":
+            return True
+        elif ch == "$" and command[i + 1:i + 2] == "(":
+            return True
+        i += 1
+    return False
+
+
 def _named_container_is_all_ours(layout: HarnessLayout, container: object,
                                  root: str | os.PathLike[str] | None) -> bool:
     """Whether every handler in a NAMED hook's event lists is one of OUR scripts.
@@ -2994,12 +3051,15 @@ def _named_container_is_all_ours(layout: HarnessLayout, container: object,
                 # answers "does this line EXECUTE our hook", which a COMPOUND line
                 # ("/usr/local/bin/theirs.sh && <our hook>") satisfies — so a
                 # separator-blind "ours" verdict would switch a definition back
-                # on and start the user's script. Compound lines and command
-                # substitution are therefore "cannot tell" → leave it alone.
-                # Our own registration is a single quoted path, so nothing we
-                # write is affected.
-                if any(sep in command for sep in
-                       ("&&", ";", "|", "&", "$(", "`", "\n")):
+                # on and start the user's script.
+                # ⛔ AND THE TEST MUST BE QUOTE-AWARE. Tortoise renders its own
+                # hook path with `shlex.quote`, so a root containing `&`/`;`/`|`
+                # (e.g. `/Volumes/Work & Play/…`) puts that character INSIDE the
+                # quotes: a plain substring test reads our own registration as
+                # chained, refuses to re-arm it on every path, and leaves a
+                # repairable drift permanently inert while claiming a foreign
+                # handler that does not exist.
+                if _has_unquoted_shell_chaining(command):
                     return False
                 if not any(_invokes_script(command, spec.name,
                                            layout.hooks_dir, root)
