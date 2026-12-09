@@ -100,16 +100,29 @@ def test_the_record_answers_first_and_the_graph_is_the_fallback():
     # asked (the graph here holds nothing, so reaching it would return []).
     calls: list = []
     trace: list[dict] = []
+    # ⛔ `_routed`, not a bare stub: the ANSWERING path must carry the router's own
+    # provenance onto the trace entry exactly as the declining path does, and the
+    # only way to pin that is to hand the leg a searcher the door would build
+    # (#15597 review round 3 — deleting the three kwargs from the success entry
+    # left the suite green while this test used a stub with no route attributes).
     rows = run_fts_query(
         _GraphHoldingNothing(), "dhow charter", entity_type="point", limit=3,
-        leg_trace=trace, pg_text=_searcher([("pNEEDLE", 0.42)], calls=calls))
+        leg_trace=trace,
+        pg_text=_routed([("pNEEDLE", 0.42)], calls=calls))
     assert rows == [("pNEEDLE", 0.42)], (
         "a demoted node is only findable if the record's page is returned — the "
         "defect #13103 exists to fix")
     assert calls and calls[0][:3] == ("point", "dhow charter", 3)
-    assert any(e.get("provenance") == "record_lexical" for e in trace), (
+    answered = [e for e in trace if e.get("provenance") == "record_lexical"]
+    assert answered, (
         "the record's contribution must be attributable by PROVENANCE, not by "
         "the leg slot it shares with the graph's own answer")
+    assert answered[0].get("reason") == "record_text"
+    assert answered[0].get("residency") == "residency-miss", (
+        "the trace must say WHY the record was asked — `residency-miss` and "
+        "`cache-unreachable` have different repairs")
+    assert answered[0].get("residencySource") == "arming:TORTOISE_RECORD_TEXT_LEG"
+    assert answered[0].get("residencyDeclaration") == "malformed:'partal'"
 
     # ⛔ A SATURATED GRAPH CANNOT HIDE A RECORD HIT ANY MORE — `#15546`'s defect,
     # now closed structurally instead of by a capped fusion. The graph here holds
@@ -259,6 +272,12 @@ def test_the_search_door_routes_through_the_residency_router(monkeypatch):
 
     monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
     monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://record/tortoise")
+    # ⛔ AND THE GRAPH INDEX IS PINNED ON (#15597 review round 3). Arming this leg
+    # RETIRES the store's graph fulltext indexes, and a `serve` route's premise is
+    # that the graph index covers everything — so a stand-down is only coherent on
+    # a store that still carries it. `TORTOISE_GRAPH_FULLTEXT_INDEX=1` is that
+    # state, and the door now declines the stand-down without it.
+    monkeypatch.setenv("TORTOISE_GRAPH_FULLTEXT_INDEX", "1")
 
     # 1. Armed, no :Meta node — the arming flag IS the declaration, whatever the
     #    residency flag says. Both positions, because only one of them was tested.
@@ -453,6 +472,111 @@ def test_a_failing_record_leg_never_costs_the_graphs_answer():
     assert entry.get("residencyDeclaration") == "malformed:'partal'"
 
 
+def test_a_stand_down_is_not_honoured_once_the_graph_index_is_retired(monkeypatch):
+    """The router's `serve` premise dies with the graph index (#15597 round 3).
+
+    `route.serves` means *"the graph's index covers everything the query can
+    match"*, so the door supplies no searcher. ⛔ And `#15597`'s placement RETIRES
+    that index on exactly the store where this leg is armed — so honouring the
+    stand-down there hands the read to a graph branch whose
+    `CALL db.idx.fulltext.queryNodes` answers `index_missing` → [] at INFO, for
+    every query on all five labels, silently. The stand-down is therefore
+    conditional on the index still being present.
+    """
+    from tortoise import graph_text_index, residency
+    from tortoise import record_lexical as rl
+    from tortoise.sdk import _record_lexical_searcher
+
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://record.invalid/tortoise")
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    monkeypatch.setattr(
+        residency, "read_declaration",
+        lambda g, **kw: residency.ResidencyDeclaration(
+            coverage=residency.COVERAGE_COMPLETE,
+            source=f"meta:{residency.DECLARATION_META_KEY}"))
+    monkeypatch.setattr(rl, "searcher", lambda **kw: (lambda *a, **k: []))
+
+    class _Sdk:
+        _record_tenant = ("org1", "graph1")
+
+    class _Projection:
+        def __init__(self):
+            self.g = object()
+
+    # The index is RETIRED ⇒ the record must answer, whatever the declaration
+    # says about the cache being complete.
+    monkeypatch.setattr(graph_text_index, "enabled", lambda: False)
+    sink: dict = {}
+    assert _record_lexical_searcher(
+        _Sdk(), projection=_Projection(), out=sink) is not None, (
+        "a retired graph index must not leave the read with no reader at all")
+    assert "declined_reason" not in sink, (
+        "the stand-down was overridden, so there is no stand-down to report")
+
+    # The index is PRESENT ⇒ the route's stand-down stands, unchanged.
+    monkeypatch.setattr(graph_text_index, "enabled", lambda: True)
+    sink.clear()
+    assert _record_lexical_searcher(
+        _Sdk(), projection=_Projection(), out=sink) is None
+    assert sink.get("declined_reason") == "residency-serve"
+
+
+def test_the_retirement_pass_marks_a_REFUSED_drop_and_stops_retrying(
+        monkeypatch, caplog):
+    """A refused pass is marked, not retried at request rate (#15597 round 3).
+
+    The re-validation retires again whenever the store still carries an index —
+    which is exactly the `refused` case, so without a second mark an engine that
+    registers neither drop name would re-issue five failing drops AND a WARNING on
+    every setup, and the terminal INFO would still claim the indexes were gone.
+    """
+    import logging
+
+    from tortoise.graph_text_index import REFUSED_MARKER_KEY
+    from tortoise.projection import FalkorProjection
+
+    class _Refusing:
+        def __init__(self):
+            self.queries: list[tuple[str, dict]] = []
+            self.markers: set[str] = set()
+
+        def query(self, cypher, params=None, timeout=None):
+            self.queries.append((cypher, params or {}))
+            if "RETURN m.v" in cypher:
+                return _Result([(True,)] if params.get("k") in self.markers else [])
+            if "MERGE (m:Meta" in cypher:
+                self.markers.add(params.get("k"))
+                return _Result([])
+            if "CALL db.indexes()" in cypher:
+                return _Result([["Point", ["content"], {"content": ["FULLTEXT"]}]])
+            raise RuntimeError("Procedure `db.idx.fulltext.drop` not found")
+
+    graph = _Refusing()
+    proj = object.__new__(FalkorProjection)
+    proj.g = graph
+    proj._retire_fulltext_indexes()
+
+    assert REFUSED_MARKER_KEY in graph.markers, (
+        "a refused pass must be marked, or the next setup retries five failing "
+        "drops")
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert warnings, "a refused drop must reach the operator at WARNING"
+    assert not [r for r in caplog.records
+                if r.levelno == logging.INFO and "retired (#15597)" in r.getMessage()], (
+        "the terminal line says the indexes are gone — it may not print over a "
+        "pass where they are still there")
+
+    # Second setup: the mark stops the retry.
+    graph.queries.clear()
+    caplog.clear()
+    proj._retire_fulltext_indexes()
+    assert not [q for q, _p in graph.queries if "fulltext.drop" in q], (
+        "a marked-refused store must not re-issue the drops on every setup")
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+
 def test_the_fault_in_label_is_present_only_and_never_reads_as_an_absence():
     """The wire contract for a faulted-in answer — and its two hard negatives.
 
@@ -571,6 +695,10 @@ def _complete_declaration(monkeypatch):
     monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
     monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
     monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://record.invalid/tortoise")
+    # ⛔ The graph index must still be there for a stand-down to mean anything
+    # (#15597 review round 3): arming the leg retires it, and `serve`'s premise is
+    # that the graph index covers the query. Pinned ON here.
+    monkeypatch.setenv("TORTOISE_GRAPH_FULLTEXT_INDEX", "1")
     monkeypatch.setattr(
         residency, "read_declaration",
         lambda g, **kw: residency.ResidencyDeclaration(

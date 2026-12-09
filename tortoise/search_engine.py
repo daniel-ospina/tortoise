@@ -3092,8 +3092,13 @@ def run_fts_query(
     leg_trace: list[dict] | None = None,
     keep_numeric: bool = False,
     expansion_terms: list[str] | None = None,
-    pg_text: Callable[[str, str, int, tuple | None],
-                      list[tuple[str, float]]] | None = None,
+    #: ⛔ `Callable[..., …]`, not the pre-#15597 four-positional shape: since
+    #: `#15597` the record leg ALSO receives the caller's tokeniser policy as
+    #: keyword-only arguments (`keep_numeric` / `expansion_terms`), and a caller
+    #: implementing the old shape would raise `TypeError`, which the primary read
+    #: catches into a `record_text_declined` trace entry — a false reason plus a
+    #: silent fallback, on a store whose graph index may be retired.
+    pg_text: Callable[..., list[tuple[str, float]]] | None = None,
 ) -> list[tuple[str, float]]:
     """Run full-text search via FalkorDB FTS index.
 
@@ -3238,6 +3243,13 @@ def run_fts_query(
     # accelerator into a 500: an unarmed, unreachable or declining record falls
     # through to the graph branch below, which is byte-identical to the pre-#15597
     # path.
+    # ⚠️ READ THAT WITH THE PLACEMENT (#15597 review round 3): on an ARMED store
+    # `graph_text_index` has RETIRED the graph's fulltext indexes, so this
+    # fall-through is a PROJECTION-LAG path, not a safety net. A record outage
+    # there is a text OUTAGE on all five labels (the graph branch answers
+    # `index_missing` → [], at INFO), not a slower answer — and a residency
+    # `serve` route is not honoured while the index is gone (`sdk.
+    # _record_lexical_searcher`), because the route's premise is that very index.
     #
     # ⚠️ An EMPTY record answer also falls through. The graph is a derived cache
     # and can hold a node the record has not been projected yet; returning the
@@ -5727,8 +5739,10 @@ def degradation_chain(
     pg_vector: Callable[[str, Sequence[float], int, tuple | None],
                         list[tuple[str, float, Any]] | None] | None = None,
     vector_indexed_labels: frozenset[str] | set[str] | None = None,
-    pg_text: Callable[[str, str, int, tuple | None],
-                     list[tuple[str, float]]] | None = None,
+    #: ⛔ `Callable[..., …]` for the reason given at `run_fts_query`'s hint: the
+    #: record text searcher takes the caller's tokeniser policy as keyword-only
+    #: arguments since `#15597`.
+    pg_text: Callable[..., list[tuple[str, float]]] | None = None,
 ) -> dict[str, list[tuple[str, float]]]:
     """Run retrieval strategies in parallel with per-strategy degradation.
 

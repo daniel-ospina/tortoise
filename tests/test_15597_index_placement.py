@@ -31,20 +31,48 @@ class _Result:
 
 
 class _RecordingGraph:
-    """A graph that answers the marker probe and records every statement."""
+    """A graph that answers the marker probe, carries the five indexes, and
+    records every statement.
 
-    def __init__(self, *, marker_present: bool = False, drop_raises=None):
+    ⛔ The STORE-SIDE state is modelled, not stubbed away (#15597 review round 3):
+    the retirement pass probes `CALL db.indexes()` before it drops anything, so a
+    stub that answered "no indexes" would make every one of these tests pass by
+    returning early. `carries` is the labels the store reports; a successful drop
+    removes its label, which is what makes the second-setup assertions mean
+    something.
+    """
+
+    def __init__(self, *, marker_present: bool = False, drop_raises=None,
+                 carries=None):
         self.marker_present = marker_present
         self.drop_raises = drop_raises or {}
+        if carries is None:
+            from tortoise.projection import _FULLTEXT_INDEX_LABEL_FIELDS
+            carries = {label for label, _f in _FULLTEXT_INDEX_LABEL_FIELDS}
+        self.carries = set(carries)
         self.queries: list[tuple[str, dict]] = []
+        self.dropped: set[str] = set()
 
     def query(self, cypher, params=None, timeout=None):
         self.queries.append((cypher, params or {}))
         if "RETURN m.v" in cypher:
             return _Result([(True,)] if self.marker_present else [])
+        if "CALL db.indexes()" in cypher:
+            return _Result([[label, ["content"], {"content": ["FULLTEXT"]}]
+                            for label in sorted(self.carries - self.dropped)])
+        dropped = None
         for proc, exc in self.drop_raises.items():
             if proc in cypher:
                 raise exc
+        marker = "CALL db.idx.fulltext.dropIndex('"
+        if marker in cypher:
+            dropped = cypher.split(marker, 1)[1].split("'", 1)[0]
+        else:
+            marker = "CALL db.idx.fulltext.drop('"
+            if marker in cypher:
+                dropped = cypher.split(marker, 1)[1].split("'", 1)[0]
+        if dropped:
+            self.dropped.add(dropped)
         return _Result([])
 
 
@@ -89,8 +117,9 @@ def test_retiring_the_index_is_one_shot_and_never_fails_the_store(
                for q, params in graph.queries if "MERGE (m:Meta" in q), (
         "the pass must leave its marker, or every boot re-drops")
 
-    # Second setup, marker present → nothing issued but the probe.
-    graph2 = _RecordingGraph(marker_present=True)
+    # Second setup, marker present and the store really carries none → nothing
+    # issued but the probe.
+    graph2 = _RecordingGraph(marker_present=True, carries=())
     proj.g = graph2
     proj._retire_fulltext_indexes()
     assert not [q for q, _p in graph2.queries if "drop" in q], (
@@ -166,6 +195,9 @@ def test_a_procedure_refusal_tries_the_other_name_and_a_real_failure_is_loud(
             self.queries.append((cypher, params or {}))
             if "RETURN m.v" in cypher:
                 return _Result([])
+            if "CALL db.indexes()" in cypher:
+                return _Result([[label, ["content"], {"content": ["FULLTEXT"]}]
+                                for label, _f in _FULLTEXT_INDEX_LABEL_FIELDS])
             if "fulltext.drop(" in cypher:
                 raise RuntimeError("unknown procedure")
             return _Result([])
@@ -249,7 +281,11 @@ def test_a_stale_retirement_marker_does_not_hide_indexes_that_came_back():
         def query(self, cypher, params=None, timeout=None):
             self.queries.append((cypher, params or {}))
             if "RETURN m.v" in cypher:
-                return _Result([(True,)])
+                # ⛔ Keyed on the marker's OWN name: the pass reads TWO markers
+                # (retired and refused), and a stub that answered True to both
+                # would take the refused early-return and issue no drop.
+                return _Result([(True,)]
+                               if params.get("k") == RETIRED_MARKER_KEY else [])
             if "CALL db.indexes()" in cypher:
                 if isinstance(self.indexes, Exception):
                     raise self.indexes

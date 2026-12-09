@@ -52,7 +52,10 @@ from tortoise.cypher_guard import (  # #3595 `=~` guard — the ONE seam
     tolerates_altered_numbers,  # #7174/#5011: the replay/apply exemption
 )
 from tortoise.env_truthy import FALSY, env_flag  # #4097: the declared truthy contract
-from tortoise.graph_text_index import RETIRED_MARKER_KEY  # #15597: index placement
+from tortoise.graph_text_index import (  # #15597: index placement / retirement
+    REFUSED_MARKER_KEY,
+    RETIRED_MARKER_KEY,
+)
 from tortoise.retry import (  # #9532: ONE ownership authority; #7357: ONE "reached" rule
     MEMORY_CEILING_OWNERSHIP_CONSTRAINT,
     ceiling_reading_drift,
@@ -22286,31 +22289,56 @@ class FalkorProjection(
         A drop that answers "no such index" is BENIGN (an engine that never had
         one) and logged at INFO; a drop NO form accepted is a genuine failure,
         logged at WARNING with the labels named — it leaves the index (and the
-        restore block) in place, and is not retried on every setup because this
-        function is reached from the hosted per-request path.
+        restore block) in place. ⛔ AND A REFUSED PASS IS MARKED TOO
+        (`REFUSED_MARKER_KEY`), because this function is reached from the hosted
+        per-request path: without that mark the re-validation would re-issue five
+        failing drops AND a WARNING on every request, forever. The mark records
+        `this engine cannot drop this index`; an operator who upgrades the engine
+        clears it (the WARNING says how), and the NEXT setup retries.
 
         ⛔ BEST-EFFORT BY DESIGN. An engine that cannot answer the drop (embedded
         FalkorDBLite on some builds) must not fail a store open — the same posture
         the creation path's ``_report_fulltext_index_failure`` takes.
         """
         logger = logging.getLogger(__name__)
+        # ⛔ THE PROBE ASKS ABOUT THE FIVE DECLARED LABELS, never the whole
+        # catalogue (#15597 review round 3): `CALL db.indexes()` also lists any
+        # OTHER label an operator indexed, and counting one of those as "the
+        # marker is stale" would re-run this pass on every setup forever.
+        declared = {label for label, _fields in _FULLTEXT_INDEX_LABEL_FIELDS}
+        present = self._graph_fulltext_labels()
+        ours = None if present is None else (present & declared)
+        if ours is not None and not ours:
+            # Nothing of OURS is on the store. Mint the mark (a truthful reading,
+            # and it is what makes every later setup one probe rather than five
+            # drops) and issue no drop at all.
+            with contextlib.suppress(Exception):
+                self._set_fts_flag(RETIRED_MARKER_KEY)
+            return
         try:
             if self._fts_flag(RETIRED_MARKER_KEY):
-                present = self._graph_fulltext_labels()
-                # `None` = the engine cannot answer `CALL db.indexes()`; honour
-                # the marker rather than turn an unanswerable probe into five
-                # WARNINGs on every setup.
-                if present is None or not present:
+                if ours is None:
+                    # The engine cannot answer `CALL db.indexes()`; honour the
+                    # marker rather than turn an unanswerable probe into five
+                    # WARNINGs on every setup.
                     return
                 logger.info(
                     "the retirement marker says this store's fulltext indexes "
                     "are gone but it still carries %s — retiring again "
-                    "(#15597)", ", ".join(sorted(present)))
+                    "(#15597)", ", ".join(sorted(ours)))
+        except Exception:  # noqa: BLE001, RUF100 — cannot read the marker ⇒ try anyway
+            pass
+        try:
+            if self._fts_flag(REFUSED_MARKER_KEY):
+                # This engine already answered "no drop form" for this store. The
+                # mark is what stops five failing drops per request; the WARNING
+                # that minted it names the labels and how to clear it.
+                return
         except Exception:  # noqa: BLE001, RUF100 — cannot read the marker ⇒ try anyway
             pass
         dropped_any = False
         refused: list[str] = []
-        for label, _fields in _FULLTEXT_INDEX_LABEL_FIELDS:
+        for label in sorted(declared):
             try:
                 verdict = self._drop_fulltext_index_verdict(label)
             except Exception:  # noqa: BLE001, RUF100 — never fail a store open
@@ -22324,20 +22352,25 @@ class FalkorProjection(
                 refused.append(label)
         if refused:
             # WARNING, not INFO: the index is STILL THERE, so the instance-wide
-            # restore block #12766 measured has not been removed, and the store
-            # will not try again (see the marker note above). Silence here was the
-            # review's complaint — the docstring promised a WARNING and both
+            # restore block #12766 measured has not been removed. Silence here was
+            # the review's complaint — the docstring promised a WARNING and both
             # outcomes arrived on the same INFO line.
             logger.warning(
                 "could not drop the %s fulltext index(es) (#15597): no drop form "
                 "was accepted, so this store still carries them and still pays "
-                "the restore block #12766 measured — not retried on every setup",
-                ", ".join(refused))
-        logger.info(
-            "graph fulltext indexes retired (#15597)%s — text search answers "
-            "from the record", " and dropped" if dropped_any else "")
+                "the restore block #12766 measured. Marked %s so this is logged "
+                "ONCE rather than retried on every setup — clear that marker "
+                "after an engine upgrade to retry",
+                ", ".join(refused), REFUSED_MARKER_KEY)
+        else:
+            # ⛔ GATED ON `not refused`: the terminal line says the indexes are
+            # gone, so it may not print over a pass where they are not.
+            logger.info(
+                "graph fulltext indexes retired (#15597)%s — text search answers "
+                "from the record", " and dropped" if dropped_any else "")
         with contextlib.suppress(Exception):  # a missing marker costs one re-scan
-            self._set_fts_flag(RETIRED_MARKER_KEY)
+            self._set_fts_flag(
+                REFUSED_MARKER_KEY if refused else RETIRED_MARKER_KEY)
 
     def _create_fulltext_index(self, label: str, fields: list[str]) -> None:
         """Create a FULLTEXT index over ``fields`` on ``label``.

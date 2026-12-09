@@ -70,8 +70,17 @@ LOG_NAME = "tortoise.graph_text_index"
 ENV = "TORTOISE_GRAPH_FULLTEXT_INDEX"
 
 #: The Meta marker recording that this store's graph fulltext indexes were
-#: retired. One row, written once per graph, so a later boot does not re-drop.
+#: retired. One row, written once per graph, so a later boot does not re-drop —
+#: and RE-VALIDATED against the store, because an unarmed boot rebuilds them.
 RETIRED_MARKER_KEY = "graph_fts_retired_15597"
+
+#: The Meta marker recording that this store's retirement pass found NO drop form
+#: the engine would accept. `retired` would be a lie about a store that still
+#: carries the index, and having no mark at all would re-issue five failing drops
+#: (and a WARNING) on every setup — this function is reached from the hosted
+#: per-request path. An operator clears it after an engine upgrade; the WARNING
+#: that mints it says so.
+REFUSED_MARKER_KEY = "graph_fts_retire_refused_15597"
 
 
 def record_armed() -> bool:
