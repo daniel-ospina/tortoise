@@ -13540,6 +13540,7 @@ DEFAULT_ONBOARDING_STATE = {
     "session_capture_receipt_pi": None,
     "session_capture_receipt_openclaw": None,
     "session_capture_receipt_hermes": None,
+    "session_capture_receipt_antigravity": None,
     "session_capture_last_error_claude": None,
     "session_capture_last_error_claude-desktop": None,
     "session_capture_last_error_claude-web": None,
@@ -13548,8 +13549,10 @@ DEFAULT_ONBOARDING_STATE = {
     "session_capture_last_error_pi": None,
     "session_capture_last_error_openclaw": None,
     "session_capture_last_error_hermes": None,
+    "session_capture_last_error_antigravity": None,
     "install_probe_claude": None,
     "install_probe_pi": None,
+    "install_probe_antigravity": None,
     # #1893: persisted GitHub source-scope keys (written by the dashboard's
     # scope selectors via PATCH — [] = all repos; registered here so the
     # allowlist filter never drops them).
@@ -23340,6 +23343,13 @@ _SESSION_HARNESS_VALUES = frozenset({
     # PATCH model (pinned by tests/test_5051_capture_receipt_key_registry.py
     # and tests/test_onboarding_endpoints.py).
     "hermes",
+    # #15607 stage 2: the Antigravity seam — same requirement as the Hermes
+    # member above: `sessions import --harness antigravity` posts this value
+    # verbatim, and without the member the POST is refused 422 at the model
+    # boundary (not transient, so the session is lost, not deferred). The
+    # derived receipt/last-error keys are registered in both onboarding-state
+    # dicts and the PATCH model below.
+    "antigravity",
 })
 
 # #3516 §B / #3515 piece 8: which producer captured a session — 'hook' (the
@@ -27311,9 +27321,15 @@ class InstallProbeRequest(BaseModel):
         # like a recorded probe.
         key = f"install_probe_{v}"
         if v not in _SESSION_HARNESS_VALUES or key not in _ALLOWED_STATE_KEYS:
+            # Derived, never re-spelled: the refusal used to name a hardcoded
+            # pair ("claude, pi") that went stale the moment a third probe key
+            # was registered (#15607).
+            registered = sorted(
+                k[len("install_probe_"):] for k in _ALLOWED_STATE_KEYS
+                if k.startswith("install_probe_"))
             raise ValueError(
                 f"no install-probe surface registered for harness {v!r} "
-                "(registered: claude, pi)")
+                f"(registered: {', '.join(registered)})")
         return v
 
 
@@ -44452,6 +44468,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "session_capture_receipt_pi": None,
     "session_capture_receipt_openclaw": None,
     "session_capture_receipt_hermes": None,
+    "session_capture_receipt_antigravity": None,
     "session_capture_last_error_claude": None,
     "session_capture_last_error_claude-desktop": None,
     "session_capture_last_error_claude-web": None,
@@ -44460,8 +44477,10 @@ _ONBOARDING_DEFAULT_STATE = {
     "session_capture_last_error_pi": None,
     "session_capture_last_error_openclaw": None,
     "session_capture_last_error_hermes": None,
+    "session_capture_last_error_antigravity": None,
     "install_probe_claude": None,          # Task 14: harness + timestamp, no content
     "install_probe_pi": None,
+    "install_probe_antigravity": None,
     # #1893: persisted GitHub source-scope keys (dashboard scope selectors
     # PATCH these; [] = all repos). Registered in BOTH default dicts + the
     # PATCH model — the state-key registration test pins all four surfaces.
@@ -44511,6 +44530,11 @@ _HARNESS_ANALYTICS_VALUES = {
     # a receipt key per member) already carried `hermes` from #2121, so no new
     # receipt key is minted and no vocabulary decision is reopened.
     "hermes",
+    # #15607 stage 3: Antigravity ships a LIVE chooser row, so its copy beacons
+    # must be attributable. It is ALSO a member of the session vocabulary, so
+    # #1701's "one value set" reading holds — no receipt key is minted beyond
+    # the one its session membership already derives.
+    "antigravity",
 }
 # "setup" (welcome page one-click setup prompt) added alongside the #529
 # "config"/"prompt" copy-attribution sections — see welcome.html copySetupPrompt.
@@ -46246,6 +46270,16 @@ class OnboardingStatePatchRequest(BaseModel):
     session_capture_last_error_hermes: str | None = None
     install_probe_claude: str | None = None
     install_probe_pi: str | None = None
+    # #15607: the Antigravity seam's server-owned capture-verification pair and
+    # its install probe — the same requirement as the openclaw/hermes fields
+    # above: a `_SESSION_HARNESS_VALUES` member derives
+    # `session_capture_receipt_<h>` / `session_capture_last_error_<h>` of
+    # _CAPTURE_SERVER_OWNED_KEYS, and an install probe needs a registered
+    # `install_probe_<h>`, so without these three the keys are server-owned but
+    # carry no PATCH field and their 403 refusal cannot be exercised at all.
+    session_capture_receipt_antigravity: str | None = None
+    session_capture_last_error_antigravity: str | None = None
+    install_probe_antigravity: str | None = None
     # #1726 (Slice 1): docs staged + ingested — server-written; registered so
     # the key round-trips through the PATCH surface.
     github_docs_indexed: bool | None = None

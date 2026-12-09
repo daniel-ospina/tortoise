@@ -3555,6 +3555,15 @@ surfaces:
   # NOTHING and fall back to `core` (see the test_session_import_codex.py
   # note below for the same #2938/#1349 silent-drop class).
   - test_hermes_seam.py
+  # #15607: the Antigravity seam's `api` half — `tortoise install antigravity`
+  # and `sessions import --harness antigravity` live in `tortoise/__main__.py`
+  # (an exact `api` SOURCE_PATTERNS entry), and the `_SESSION_HARNESS_VALUES`
+  # member that makes the POST accepted at the model boundary lives in
+  # `tortoise/hosted_api.py`. Same dual registration as `test_hermes_seam.py`
+  # above: without this leg a CLI-only or vocabulary-only change selects `api`
+  # and runs no guard for the change it makes. Mechanism = `core`.
+  - test_antigravity_config.py
+  - test_antigravity_seam.py
   - test_write_ahead_mint.py
   # #3808: the CLI half of the capture install (`tortoise install <harness>`
   # in tortoise/__main__.py, an api-classified source) — dual-registered so a
@@ -10664,6 +10673,17 @@ surfaces:
   # `install hermes` + `sessions import --harness hermes`), the same
   # #2938/#1349 silent-drop class that test_session_import_codex.py documents.
   - test_hermes_seam.py
+  # #15607: the Antigravity seam — `tortoise/antigravity_config.py` reads and
+  # writes the GLOBAL `~/.gemini/config/hooks.json` + `mcp_config.json`, and owns
+  # the two hook scripts shipped from `tortoise/antigravity-hooks/`. None of
+  # those names a SOURCE_PATTERNS surface, so an artifact-or-config-only diff
+  # selects `core` via the `tortoise/` fallback, and this row is what runs the
+  # guard for the very change it guards (#2938/#3154 class). Dual-registered
+  # with `api` below (the CLI half: `tortoise install antigravity` in
+  # `tortoise/__main__.py`, and the harness vocabulary in
+  # `tortoise/hosted_api.py`, both `api`-classified sources).
+  - test_antigravity_config.py
+  - test_antigravity_seam.py
   # #3575 P1-B: this pins tortoise/pi-hooks/tortoise-capture.ts — the artifact
   # HARNESS_INSTALL.pi installs. `tortoise/pi-hooks/` matches no SOURCE_PATTERNS
   # entry, so a change to the extension selects `core` via the `tortoise/`

@@ -703,13 +703,20 @@ def test_cli_rejects_an_unknown_harness(cli):
         off = run("record", "off", "--harness", harness, "--dry-run")
         assert off.returncode == 0, (harness, off.stderr)
     assert set(capture_install.RECORD_SEAMS) == {
-        "claude", "codex", "cursor", "pi", "hermes"}
+        # #15607: Antigravity's recorder is the hook pair we write into
+        # ~/.gemini/config/, so `record on|off` owns it exactly as it owns
+        # claude/codex/cursor's.
+        "claude", "codex", "cursor", "pi", "hermes", "antigravity"}
     # And every recordable seam is a real capture seam.
     assert set(capture_install.RECORD_SEAMS) <= set(capture_install.CAPTURE_SEAM)
     # The consent-gated subset is exactly the seams whose shipped artifact gates
     # on TORTOISE_CAPTURE (claude's hooks read it in bash; codex/cursor shell out
     # to the gated CLI primitive). Pinned so a new seam must decide.
-    assert set(capture_install.CONSENT_GATED_SEAMS) == {"claude", "codex", "cursor"}
+    # #15607: Antigravity joins them — its hooks shell out to
+    # `tortoise sessions import`, whose consent gate refuses BEFORE anything is
+    # written, so the per-machine opt-in really does gate filing.
+    assert set(capture_install.CONSENT_GATED_SEAMS) == {
+        "claude", "codex", "cursor", "antigravity"}
 
 
 def test_cli_dir_acts_on_the_named_directory_not_on_the_cwd(cli, root, tmp_path):

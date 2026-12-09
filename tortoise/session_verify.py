@@ -185,6 +185,12 @@ HEADLESS_FIRABLE: dict[str, bool] = {
     # fired it". Same ruling class as Pi's extension and OpenClaw's plugin: not
     # firable BY THIS COMMAND, not untestable.
     "hermes": False,
+    # #15607 stage 2: Antigravity's seam IS a command this verifier can run —
+    # a shell hook that reads its documented stdin payload and files from it —
+    # so it joins the fireable class rather than the in-process-plugin one.
+    # ⚠️ The PAYLOAD below is built from Antigravity's hook reference, not from
+    # a live session (#15607 unknown 3).
+    "antigravity": True,
 }
 
 #: Why a non-firable harness's links are UNVERIFIABLE.  Named per harness so
@@ -259,6 +265,10 @@ _CAPTURE_EVENT: dict[str, str] = {
     "claude": "SessionEnd",
     "codex": capture_install.CODEX_EVENT,
     "cursor": capture_install.CURSOR_EVENT,
+    # #15607: Antigravity's capture half is registered on `Stop`; its
+    # `SessionStart` registration is the install-probe half and is deliberately
+    # not the event fired here (the same split as Claude's two events).
+    "antigravity": "Stop",
 }
 
 #: A probe transcript that carries one unambiguous, extractable claim — the
@@ -376,6 +386,24 @@ def _probe_payload(harness: str, session_id: str, transcript: Path,
             "hook_event_name": "SessionEnd",
             "reason": "verify",
         }
+    if harness == "antigravity":
+        # The documented Stop payload (docs `antigravity.google/docs/hooks`):
+        # camelCase system fields plus `fullyIdle`/`terminationReason`. ⚠️ Read
+        # from the reference, not observed on a live session (#15607).
+        return {
+            "hookEventName": "Stop",
+            "conversationId": session_id,
+            "transcriptPath": str(transcript),
+            "artifactDirectoryPath": str(transcript.parent),
+            "workspacePaths": [str(root)],
+            "cwd": str(root),
+            "modelName": "verify-probe",
+            "fullyIdle": True,
+            "terminationReason": "NO_TOOL_CALL",
+            "executionNum": 0,
+            "continuationActive": False,
+            "lastUserInput": "verify",
+        }
     # cursor
     return {
         "session_id": session_id,
@@ -409,6 +437,14 @@ def _write_probe_transcript(harness: str, directory: Path) -> Path:
                     "content": [{"type": "input_text", "text": content}],
                 },
             })
+            for role, content in _PROBE_TURNS
+        ]
+    elif harness == "antigravity":
+        # The UNION shape `parse_antigravity` accepts, written as the
+        # record-level form (the simplest documented-adjacent shape — the real
+        # transcript schema is #15607 unknown 1).
+        lines = [
+            _json.dumps({"role": role, "content": content})
             for role, content in _PROBE_TURNS
         ]
     else:  # cursor

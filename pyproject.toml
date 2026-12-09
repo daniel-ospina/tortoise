@@ -236,6 +236,11 @@ tortoise = ["config/routing.yaml", "../tests/sample_transcript.txt",
           # not found". (Cursor has NO config-dir env var: `CURSOR_HOME` does
           # not exist in Cursor 3.20.21.)
           "cursor-hooks/*.sh",
+          # #15607: the Antigravity capture seam ships too — `tortoise install
+          # antigravity` copies BOTH hooks out of the PACKAGE into
+          # ~/.gemini/config/hooks, so a wheel without them fails the install
+          # with "shipped capture hook not found".
+          "antigravity-hooks/*.sh",
           # #3808: the same is true of the Pi capture seam — `tortoise install
           # pi` copies this extension out of the PACKAGE (not the repo), so a
           # wheel without it fails the install with "shipped capture extension

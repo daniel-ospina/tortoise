@@ -6706,6 +6706,132 @@ def _cmd_volunteer(args) -> int:
     return 0
 
 
+def _cmd_install_antigravity(args) -> int:
+    """`tortoise install antigravity` — the MCP entry AND the capture seam.
+
+    #15607. Antigravity (Google) reads an ``mcpServers`` map from
+    ``mcp_config.json`` and lifecycle hooks from ``hooks.json`` — GLOBAL
+    ``~/.gemini/config/`` or WORKSPACE ``<dir>/.agents/`` — so the seam has two
+    halves, and this verb owns BOTH (the Hermes shape, #15545):
+
+    * ``tortoise.antigravity_config`` writes the ``mcpServers.tortoise`` entry
+      (``serverUrl`` + OAuth by default; a bearer header only when the caller
+      supplies a key AND asks for ``--scope global`` — a token never goes into
+      the workspace ``.agents/`` file, which may be committed. Antigravity
+      documents no precedence between the two files, which is why the default
+      ``both`` writes the SAME entry to each);
+    * ``capture_install`` writes the two hooks (``Stop`` = capture,
+      ``SessionStart`` = install probe) plus their ``hooks.json``
+      registrations.
+
+    ``--uninstall`` inverts exactly those two halves. It is NOT the generic
+    "remove the per-turn READ hook" behaviour of the other harnesses: there is
+    no read hook here, and leaving the MCP entry behind after the user asked to
+    uninstall would leave the tool surface connected while the command reported
+    it gone. (`tortoise record off --harness antigravity` is the narrower verb
+    that stops recording and leaves the tools alone.)
+
+    ⚠️ NOTHING HERE IS VERIFIED AGAINST A LIVE ANTIGRAVITY INSTALL (#15607):
+    no ``agy`` binary and no Antigravity account exist on the machine this was
+    written on. The file shapes are the documented ones; whether Antigravity's
+    OAuth completes against our hosted endpoint (unknown #2) is a capstone's
+    work, and this command therefore claims only what it wrote — never that
+    the client connected.
+    """
+    from tortoise import antigravity_config as _ag
+    from tortoise.capture_consent import CAPTURE_OPT_IN_ENV
+    from tortoise.capture_install import install_capture, remove_capture
+
+    harness = "antigravity"
+    dry_run = getattr(args, "dry_run", False)
+    workspace = getattr(args, "dir", ".") or "."
+    scope = getattr(args, "scope", "both") or "both"
+    api_key = getattr(args, "api_key", None)
+    rc = 0
+
+    if getattr(args, "uninstall", False):
+        # Registrations/artifacts first (the recorder), then the tool entry:
+        # a failed MCP removal must not leave the user believing capture is
+        # still on, and vice versa — every action is printed either way.
+        result = remove_capture(harness, home=Path.home(), dry_run=dry_run)
+        for action in result.actions:
+            print(action)
+        if not result.ok:
+            print(f"Uninstall FAILED for the {harness} recorder: {result.error}",
+                  file=sys.stderr)
+            rc = 1
+        entry = _ag.remove_mcp_entry(home=Path.home(), workspace=workspace,
+                                    scope=scope, dry_run=dry_run)
+        for action in entry.actions:
+            print(action)
+        if not entry.ok:
+            print(f"Uninstall FAILED for the Antigravity MCP entry: "
+                  f"{entry.refusal}", file=sys.stderr)
+            return 1
+        if dry_run:
+            # ⛔ `changed` KEEPS ITS "WOULD-CHANGE" MEANING UNDER `--dry-run`
+            # (InstallResult's contract), so the removal sentence below is a
+            # claim about a write that did not happen. Measured before this
+            # guard: `install antigravity --uninstall --dry-run` printed "the
+            # tortoise_* tools and the capture hooks are removed" while both
+            # scripts and hooks.json were untouched — the same over-claim the
+            # install arm and `record`'s own dry-run arm already refuse
+            # (#3808 R13).
+            print("(dry run — nothing was changed)")
+            return 0
+        if rc == 0 and not (result.changed or entry.changed):
+            print("Nothing to uninstall — no Antigravity recorder or MCP entry "
+                  "was found in this scope.")
+        elif rc == 0:
+            print("The tortoise_* tools and the capture hooks are removed. "
+                  "Restart Antigravity (or open a new conversation) so it "
+                  "reloads hooks.json and mcp_config.json.")
+        return rc
+
+    # ── the MCP entry FIRST ───────────────────────────────────────────────
+    # It is the half a user notices (no entry = no tools at all), and it is
+    # the half that refuses most often (a foreign entry at our key). Running
+    # it before the capture write means a refusal leaves NOTHING behind
+    # rather than a recorder filing sessions for a harness with no tools.
+    entry = _ag.install_mcp_entry(home=Path.home(), workspace=workspace,
+                                 scope=scope, api_key=api_key,
+                                 dry_run=dry_run)
+    if not entry.ok:
+        for action in entry.actions:
+            print(action)
+        print(f"Install FAILED for the Antigravity MCP entry: {entry.refusal}",
+              file=sys.stderr)
+        return 1
+    for action in entry.actions:
+        print(action)
+
+    rc = _install_capture_seam(args, install_capture)
+    if rc != 0:
+        return rc
+
+    if dry_run:
+        print("(dry run — nothing was changed)")
+        return 0
+    print(
+        "Antigravity reads the entry and the hooks when a conversation "
+        "starts. Restart Antigravity (or open a new conversation), then call "
+        "the tortoise_health tool (Antigravity lazy-loads MCP tools: use "
+        "call_mcp_tool with ServerName \"tortoise\" if it is not listed "
+        "directly). If the first connection opens Tortoise's sign-in page, "
+        "sign in, pick the Organization you are onboarding, then Authorize — "
+        "⚠️ that OAuth leg has NOT been exercised against a live Antigravity "
+        "install (#15607 unknown 2), so if you see anything else, report what "
+        "you saw rather than working around it. Inspect what loaded with "
+        "/hooks.")
+    print(
+        "Capture is opt-in on this machine: without "
+        f"{CAPTURE_OPT_IN_ENV}=1 in the shell that launches Antigravity the "
+        "Stop hook files nothing (a credential alone never enables capture). "
+        "`tortoise record off --harness antigravity` stops it later without "
+        "disconnecting the tools.")
+    return 0
+
+
 def _cmd_install_hooks(args) -> int:
     """`tortoise install <harness>` — the full harness seam (#3808).
 
@@ -6756,6 +6882,15 @@ def _cmd_install_hooks(args) -> int:
     # inspect — and could rewrite — `<dir>/.clinerules/hooks/UserPromptSubmit`
     # (the cline target since #2124; the pre-#2124 `.cline/hooks` path is the
     # legacy one, removed by cline's own uninstall).
+    # #15607: Antigravity owns TWO files — the `mcpServers.tortoise` entry in
+    # `mcp_config.json` and the hook pair `install antigravity` writes into
+    # `~/.gemini/config/hooks.json`. Neither half can be left to the generic
+    # read-hook path below (that would inspect — and could rewrite — a CLINE
+    # registration, the `else` branch of `_install_read_hook`), and the MCP
+    # write is this module's, so the whole verb is handled here.
+    if harness == "antigravity":
+        return _cmd_install_antigravity(args)
+
     if uninstall and harness == "pi":
         # #2119: Pi's read seam is NOT a shell-hook registration — it is the
         # second extension file `tortoise install pi` writes beside the capture
@@ -7563,6 +7698,7 @@ def _cmd_record(args) -> int:
                 # Each HOME-scoped root has ONE resolver in capture_install; read
                 # it, exactly as `_codex_hook_trust_guidance` already does.
                 from tortoise.capture_install import (
+                    antigravity_home,
                     codex_home,
                     cursor_home,
                     hermes_plugin_dir,
@@ -7579,6 +7715,12 @@ def _cmd_record(args) -> int:
                     # the Hermes seam has no file the verb could name.
                     "hermes": (lambda: hermes_plugin_dir(Path.home()),
                                "set $HERMES_HOME to relocate it"),
+                    # #15607: Antigravity's hooks.json is GLOBAL
+                    # (~/.gemini/config/hooks.json); there is no env var to
+                    # relocate it, which is what the hint says.
+                    "antigravity": (
+                        lambda: antigravity_home(Path.home()) / "hooks.json",
+                        "HOME is what relocates it"),
                 }[harness]
                 scope = str(resolver())
             print(f"No {harness} recorder found in {scope} — nothing to stop "
@@ -7835,6 +7977,16 @@ def _install_read_hook_impl(args) -> int:
               "is the per-turn READ seam and its llm_output hook the capture "
               "seam) + plugins.entries.tortoise.enabled in "
               "~/.openclaw/openclaw.json — discovered is not loaded (#2120)")
+        print("  tortoise install antigravity → ~/.gemini/config/hooks.json "
+              "(the hook pair: Stop = session capture, SessionStart = install "
+              "probe — Antigravity keys that file by HOOK NAME, so ours is a "
+              "hook named `tortoise`) AND mcpServers.tortoise in "
+              "~/.gemini/config/mcp_config.json plus <dir>/.agents/"
+              "mcp_config.json (serverUrl + OAuth; Antigravity documents no "
+              "precedence between the two files, so `--scope both` writes the "
+              "same entry to each). `--scope global|workspace|both` picks the "
+              "config files; the workspace file never carries a token, so "
+              "`--api-key` requires `--scope global` (#15607)")
         print("Other seams (docs/matrix only, this wave): "
               "gemini, opencode — see "
               "docs/research/2026-09-01-gbrain-learnings/platform-seams.md")
@@ -9220,6 +9372,7 @@ def _cmd_hooks(args) -> int:
         detect_install,
         get_layout,
         is_manual_fix,
+        is_partial_fix,
         upgrade_install,
     )
 
@@ -9443,6 +9596,19 @@ def _cmd_hooks(args) -> int:
                 elif not manual and kinds:
                     print("\nRun `tortoise hooks upgrade"
                           f"{hsel}" f" --dir {root}` to repair.")
+                    # ⛔ AND SAY WHAT THE RUN WILL NOT DO. These kinds are
+                    # improved by the upgrade (our handlers are merged beside
+                    # the foreign one) but it cannot clear them by design, so
+                    # the footer above must not be the last word: without this
+                    # line the user runs the command, sees the identical
+                    # finding, and is told to run it again.
+                    partial = {k for k in kinds
+                               if is_partial_fix(k)}
+                    if partial:
+                        print("It will NOT clear "
+                              + ", ".join(sorted(partial))
+                              + " — that one waits for your decision (the "
+                              "detail above says which).")
         # #3797: the hook-run observation — the install's OWN evidence that
         # it ran, which is what separates "installed and ran" from "not
         # installed" without a credential.  Human-readable branch ONLY: the
@@ -19727,9 +19893,9 @@ def main(argv: list[str] | None = None) -> int:
     inst.add_argument(
         "harness", nargs="?",
         choices=["codex", "claude", "cline", "devin", "cursor", "pi",
-                 "hermes", "openclaw"],
+                 "hermes", "openclaw", "antigravity"],
         help="Harness to install (codex | claude | cline | devin | cursor | "
-             "pi | hermes | openclaw)")
+             "pi | hermes | openclaw | antigravity)")
     inst.add_argument(
         "--dir", default=".",
         help="Project directory to install into (default: cwd)")
@@ -19754,14 +19920,29 @@ def main(argv: list[str] | None = None) -> int:
     # do, the token goes to `$HERMES_HOME/.env` and config.yaml carries only a
     # `${MCP_TORTOISE_API_KEY}` reference — Hermes documents both, and its
     # `MCP_<NAME>_API_KEY` convention is what keeps a secret out of the config.
+    # #15607: `--scope` selects WHICH mcp_config.json files the Antigravity
+    # entry goes into. Antigravity documents no precedence between the two, so
+    # `both` is the default and writes the SAME entry to each — the precedence
+    # question then cannot change the answer. `--api-key` forces `global`,
+    # because a token cannot go in a project file (see antigravity_config).
+    inst.add_argument(
+        "--scope", default="both", choices=["global", "workspace", "both"],
+        help="Antigravity only: which mcp_config.json files to write — the "
+             "global ~/.gemini/config/ one, the workspace <dir>/.agents/ one, "
+             "or both (default: both, with the same entry in each). The "
+             "workspace file is a PROJECT file and never carries an API key, so "
+             "`--api-key` requires `--scope global`")
     inst.add_argument(
         "--api-key", default=None, metavar="TT_KEY",
-        help="Hermes only: hold this `tt_…` personal key (or `tk_…` graph/scoped "
-             "key) in $HERMES_HOME/.env and, "
+        help="Hermes / Antigravity: with Hermes, hold this `tt_…` personal key "
+             "(or `tk_…` graph/scoped key) in $HERMES_HOME/.env and, "
              "WHEN THE ENTRY IS CREATED, write it in bearer form referencing "
              "${MCP_TORTOISE_API_KEY}. An entry that already exists keeps its "
              "form (the run says so) and only gains the credential in .env "
-             "(default: OAuth, no credential at all)")
+             "(default: OAuth, no credential at all). With Antigravity, write "
+             "the bearer form into the GLOBAL mcp_config.json — it REQUIRES "
+             "`--scope global`, because a token never goes in the workspace "
+             "file (see `--scope`)")
     # tortoise hooks — capture-hook install drift + in-place upgrade (#3795,
     # #3801). `status` reports a stale/un-timed install; `upgrade` repairs it
     # (re-copies the scripts AND merges the settings.json timeout). Also
@@ -19807,7 +19988,7 @@ def main(argv: list[str] | None = None) -> int:
         help="on = install the recorder for this harness; off = remove it")
     rec.add_argument(
         "--harness", required=True,
-        choices=["claude", "codex", "cursor", "pi", "hermes"],
+        choices=["claude", "codex", "cursor", "pi", "hermes", "antigravity"],
         help="Harness whose recorder to start or stop")
     rec.add_argument(
         "--dir", default=".",
