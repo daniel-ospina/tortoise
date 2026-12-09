@@ -8338,6 +8338,11 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
         assert disagreed["verdict"] != NLI_CONTRADICTION, disagreed
         evidence = str(disagreed.get("evidence") or "")
         assert "48" in evidence and "TOKENS DO NOT CARRY" in evidence, disagreed
+        # ⛔ AND THE HEDGE IS PART OF THE CONTRACT, not decoration: the sentence may name a
+        # numeral that is only a count or only the SAME value in another spelling, so the
+        # clause that says the conflict is NOT judged here is what keeps the record honest.
+        # Deleting it must red this row (measured: it did not, before this assertion).
+        assert "whether the two CONFLICT is not decided here" in evidence, disagreed
 
         # ⛔ THE OTHER SHAPE FROM THE FINDING: `b`'s continuity is relative to a value `a`
         # never stated (*"not changed from 60 days"* against an earlier *30 days*).
@@ -8391,6 +8396,8 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
         assert "unchanged" in (elided_value.get("continuity_refused") or ()), elided_value
         assert elided_value["verdict"] != NLI_CONTRADICTION, elided_value
         assert "48" in str(elided_value.get("evidence") or ""), elided_value
+        assert "whether the two CONFLICT is not decided here" in \
+            str(elided_value.get("evidence") or ""), elided_value
 
         # ⛔ TWIN 4 — a numeral in a NON-cue clause must NOT be named. The sentence is built
         # from the clauses a cue MATCHED IN (`claims`), not from the statement, so an

@@ -2317,10 +2317,11 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
     ⛔ AND THE CLAIM IT SUPPORTS IS SPELLING-LEVEL, WHICH THE EVIDENCE SENTENCE SAYS: this
     compares TOKENS. *"Support is twenty-four hours."* / *"…unchanged at 24 hours."* and
     *"The plan is 1,500 hours."* / *"…unchanged at 1500 hours."* state the SAME value and still
-    put their numeral in the list, because a word numeral is not the token `24` and `1,500`
-    tokenises as `1`,`500` (measured, and both pairs are the reason the sentence says "the
-    earlier claim's TOKENS do not carry" rather than "a value the earlier claim does not
-    state"). For the same reason the caller reads this ONLY to choose a sentence, never to
+    put their numeral in the list, because a word numeral is not the token `24` and
+    `_tokenise("1,500")` is `["500"]` — the standalone `1` is below :data:`_TOKEN_RE`'s
+    two-character minimum, so the earlier statement carries `500`, not `1500` (measured; both
+    pairs are the reason the sentence says "the earlier claim's TOKENS do not carry" rather
+    than "a value the earlier claim does not state"). For the same reason the caller reads this ONLY to choose a sentence, never to
     decide.
 
     ⛔ WHAT THIS WAS ORIGINALLY FOR, AND WHY IT NO LONGER RELEASES THE REFUSAL (review of
