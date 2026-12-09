@@ -4450,10 +4450,10 @@ def test_a_materialised_default_is_served_on_the_arms_without_scope():
     ⛔ AND THE RULE IS "A VALUE THAT NORMALISES TO `current`", deliberately WIDER than
     `main`'s literal comparison — which refused a padded `" CURRENT "` on these arms.
     The SDK normalises the word before it means anything, so a padded spelling is the
-    same population spelled untidily; refusing it would refuse a spelling the schema's
-    own `.strip().lower()` fold accepts, while the guard's only job is to refuse a
-    population the arm cannot apply. The wider rule is asserted here so the comment and
-    the behaviour cannot drift apart.
+    same population spelled untidily; refusing it would refuse a spelling the SDK's
+    own `.strip().lower()` fold — and, on the MCP path, the door's — accepts, while the
+    guard's only job is to refuse a population the arm cannot apply. The wider rule is
+    asserted here so the comment and the behaviour cannot drift apart.
     """
     import pytest
 
