@@ -359,8 +359,13 @@ def test_the_near_miss_reaches_the_consolidation_row(monkeypatch):
     at the row-minting sites were covered by NOTHING — deleting both left every
     test green, so the whole deliverable could vanish with CI green. This drives
     the real `extract_session_v2` point loop with a stubbed S3 so a prior exists,
-    and asserts the EMITTED ROW carries the near-miss. Removing either spread
-    reddens this and only this.
+    and asserts the EMITTED ROW carries the near-miss. Removing the POINT-loop
+    spread reddens this and only this.
+
+    ⚠️ The SECOND row-minting site — the `operator_endpoint` surface, whose row is
+    built in exactly the same way — is covered by NOTHING in this repo, so its
+    copy of the spread can still be deleted with the suite green. Disclosed
+    rather than implied away: this test pins the point surface only.
 
     The embedded lane cannot reach here (it has no searchable backend, so
     `priors["points"]` is 0 and the falsy arm is taken) — which is exactly why
