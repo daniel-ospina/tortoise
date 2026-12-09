@@ -343,13 +343,15 @@ one a token-native team actually asks:
 of an item's spend is **per-item overhead, not per-token work**: the pipeline makes roughly four calls per document
 and two of its four stages barely scale with the document at all (S2 and S4, R² = 0.000 / 0.009), so a large item
 amortises the overhead and a small one is almost entirely overhead. `docs/evidence/14277-extractor-cost/report.md`
-is the measurement (`#14295`/`#14277`) and the derivation of record for every figure in this section.
+is the measurement (`#14295`/`#14277`) and the derivation of record for the **cost and multiplier** figures in this
+section. The context-versus-transcript ratio further down is a separate measurement over a 1,297-session cohort and
+is **not** part of that bundle, which measured 50 documents and 10 sessions.
 
 The multipliers below are taken **from that measurement**, on the same 5.2 k / 1.5 k item sizes §2.1 measures:
 
 | you hand us | as | extractor spends | multiplier |
 |---|---|---|---|
-| 1 M tokens | 8 long documents (128 k each — the largest shape measured) | 2.53 M | **2.5×** |
+| 1 M tokens | ≈7.8 long documents (128 k each — the largest shape measured) | 2.53 M | **2.5×** |
 | 1 M tokens | 192 documents at the median length (5.2 k each) | 12.44 M | **12.4×** |
 | 1 M tokens | 652 sessions of typical size (1.5 k each) | 23.74 M | **23.7×** |
 | 1 M tokens | 940 short articles (1 k each) | — | **unmeasured** |
@@ -415,7 +417,7 @@ slider drives the multiplier as well as the size** — a median document is ~12.
 overhead, a long document (128 k) 2.5×, and a 1 k-token item is *higher* than 12.4× (below the measured range, so
 the calculator extrapolates there and says so). Output: data tokens → × that multiplier → extractor tokens → money.
 
-> 1,000 average documents (5.16 M tokens) → ≈64.8 M extractor tokens → **≈$97.20** at $1.50 per million.
+> 1,000 average documents (5.21 M tokens) → ≈64.8 M extractor tokens → **≈$97.20** at $1.50 per million.
 > 1,000 short articles (1.06 M tokens) → **unmeasured**: the extrapolation puts them above the median document's
 > 12.4×, and the calculator prints that assumption rather than a figure it cannot source.
 
@@ -454,7 +456,7 @@ cache split is measured rather than assumed (§6.5):
 
 | shape | our cost per M of **data** (cold → cached) | our cost per M of **extractor tokens** (cold → cached) |
 |---|---|---|
-| 8 long documents (1 M data) | $0.93 → $0.57 | **$0.366 → $0.227** |
+| ≈7.8 long documents (1 M data) | $0.93 → $0.57 | **$0.366 → $0.227** |
 | 192 median documents (1 M data) | $6.55 → $5.14 | **$0.526 → $0.413** |
 | 652 median sessions (1 M data) | $10.51 → $7.50 | **$0.443 → $0.316** |
 
@@ -543,7 +545,8 @@ the margin it earns is that range, not a point.
 ⚠️ **A shipped surface charges a different rate today, and this section must say so.** `tortoise/batch_ingest.py:152`
 is `OVERAGE_USD_PER_MILLION_TOKENS = 1.00`, documented as *"the overage rate the owner confirmed (`#14275` comment,
 2026-11-23)"*, and `estimate_batch()` returns `overage_usd` from it into a customer-facing batch estimate. The rate
-recorded here is **$1.50/M** and is the later decision (2026-11-25). Until the two are reconciled, a batch estimate
+recorded here is **$1.50/M** and is the later decision (`#14245`'s consolidated capacity spec, owner-confirmed
+2026-11-25 — *"where they disagree, this wins"*). Until the two are reconciled, a batch estimate
 quotes **$1.00/M** while this document — the design of record — states **$1.50/M**. That constant is owed the re-cut
 alongside `product/pricing.json` and the two capacity emails (**#15033**).
 
@@ -554,7 +557,7 @@ of record and `pricing.json` is the live billing artifact.
 
 | what they hand us | extractor tokens | their charge at $1.50/M | our cost, cold → cached | markup, cold → cached |
 |---|---|---|---|---|
-| 8 long documents (1 M tokens of data) | 2.53 M | $3.79 | $0.93 → $0.57 | 4.1× → 6.6× |
+| ≈7.8 long documents (1 M tokens of data) | 2.53 M | $3.79 | $0.93 → $0.57 | 4.1× → 6.6× |
 | 1,000 median documents | 64.8 M | $97.20 | $34.10 → $26.80 | 2.9× → 3.6× |
 | 300 M tokens of median sessions | 7.12 B | $10,680 | $3,150 → $2,250 | 3.4× → 4.7× |
 
@@ -654,7 +657,7 @@ These are the owner's. The design is complete without them; each is a number or 
 
 | # | decision | recommendation |
 |---|---|---|
-| 1 | **The extraction rate and the included extraction allowance** | the rate is **decided: $1.50 per million extractor tokens** (§6.6, owner 2026-11-25); the *included allowance* per tier is undecided. We **measure** extraction consumption today — the **allowance value** is the missing number, and until it exists the extraction gauge ships **rate-derived only**: consumption and the cap, in money, with the tokens-and-documents translation the decided $1.50 rate fully determines — but **no percentage of a tier allowance**, no "included in your plan" figure, and no tier-allowance translation, because that percentage's denominator is precisely the missing number. The ingest alert's percentage is gated with it. **So is the credit line**, whose base is `0.20 × (tier allowance + cap)` (§5.1) — with the allowance undecided its value is unevaluable, so extraction's hard stop and states C/E ship gated too, or on a `0.20 × cap` fallback if the owner prefers that. Inventing a tier allowance would be the one number we would have to walk back |
+| 1 | **The extraction rate and the included extraction allowance** | the rate is **decided: $1.50 per million extractor tokens** (`#14245`'s consolidated capacity spec, owner-confirmed 2026-11-25; §6.6); the *included allowance* per tier is undecided. We **measure** extraction consumption today — the **allowance value** is the missing number, and until it exists the extraction gauge ships **rate-derived only**: consumption and the cap, in money, with the tokens-and-documents translation the decided $1.50 rate fully determines — but **no percentage of a tier allowance**, no "included in your plan" figure, and no tier-allowance translation, because that percentage's denominator is precisely the missing number. The ingest alert's percentage is gated with it. **So is the credit line**, whose base is `0.20 × (tier allowance + cap)` (§5.1) — with the allowance undecided its value is unevaluable, so extraction's hard stop and states C/E ship gated too, or on a `0.20 × cap` fallback if the owner prefers that. Inventing a tier allowance would be the one number we would have to walk back |
 | 2 | **The per-tier included amounts — the storage allowance in money, and the resident graph size in MB** | the rates are decided; neither included amount is confirmed. `product/pricing.json` records both as `DERIVED, NOT OWNER-CONFIRMED`. The storage figure is needed because the credit line's base is `tier + cap` **in money**; the graph figure is the RAM notice's denominator (§5.3 rule 1) |
 | 3 | **Whether the free tier gets a one-off processing bundle** | yes, small and non-renewing — it is how a trial user finds out what the product does |
 | 4 | **Whose inbox the alerts reach** | the account owner; admin copied where an admin role exists (team). Solo and pro have no admin role, so the owner is the only recipient |

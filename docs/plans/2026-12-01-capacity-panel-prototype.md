@@ -211,15 +211,16 @@ search, so they can take a moment longer. Nothing is lost.`
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────────────┐
 │  [36] Your balance is spent. We've given you a small, temporary overdraft so the    │
-│       service doesn't stop.                                                         │
+│       service doesn't stop — your caps stay in force while it lasts.                │
 │  [37] Add credits, or reduce your overage caps.                                     │
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 | # | string |
 |---|---|
-| 36 | `Your balance is spent. We've given you a small, temporary overdraft so the service doesn't stop.` |
+| 36 | `Your balance is spent. We've given you a small, temporary overdraft so the service doesn't stop — your caps stay in force while it lasts.` |
 | 37 | `Add credits, or reduce your overage caps.` |
+| 37b | **when no cap is set** — `Your balance is spent. Nothing new is processed or stored until you add credits.` The overdraft is drawn against a cap, so with no ceiling set there is none (`USAGE-AND-OVERAGE.md` §5): `[36]`/`[37]` would be false for that account, and it is the default state. |
 
 ---
 
@@ -338,7 +339,7 @@ actions: *add credits* (C, E) versus *raise the cap* (D), and a customer who is 
 | **S2** | 16–20 | caps committing more than the balance |
 | **S3** | 23, 25–29, 30b, 30–36 | the funding modal, both modes |
 | **S4** | 30–35 | a cap reached: storage, ingest, graph |
-| **S5** | 36–37 | the balance spent |
+| **S5** | 36–37, 37b | the balance spent, with and without a cap set |
 | **S6** | 40–48 | the three alert emails and their buttons |
 | **S6 (states)** | 60–62 | the three state messages and the per-subset consequences |
 | **S7** | 70–78 | the pricing-page block |
