@@ -579,7 +579,15 @@ _SOURCE_INTERNAL_PREPOSITIONS: frozenset[str] = frozenset({
 #: …plus, for a FORWARD scan only, the determiners a content noun phrase begins with
 #: (``according to **the** 2024 lease, the office …``): the source ends where the reported
 #: content's own article begins.
-_DETERMINERS: frozenset[str] = frozenset({
+#: ⛔ DISTINCT FROM :data:`_DETERMINERS`, WHICH IS `#15645`'s CONTINUITY SET (#15652 review
+#: 22, measured). This set was defined under that name on the attribution branch, so at the
+#: merge it RE-BOUND the module-level constant the continuity guard reads — and the narrower
+#: set (no `that`, `my`, `your`, `any`, `some`, `no`) silently lost replacements:
+#: *"The support window is 24 hours."* / *"The support window that remains is now 48 hours."*
+#: measured `supersedes` on `main` and `held` after the merge. `ruff` does not flag a re-bound
+#: module constant, and no eval number moves (no corpus case carries those tokens), so the
+#: name is unique now and the continuity readers keep their own set.
+_SOURCE_DETERMINERS: frozenset[str] = frozenset({
     "the", "a", "an", "its", "their", "our", "his", "her", "this", "those", "these",
 })
 #: ⛔ A POSSESSIVE PRONOUN IS ITSELF AN ATTRIBUTION, NOT AN ARTICLE TO SKIP (#15652 review
@@ -593,7 +601,7 @@ _POSSESSIVE_DETERMINERS: frozenset[str] = frozenset({
 })
 _SOURCE_FORWARD_STOP: frozenset[str] = (
     _SOURCE_STOP | _SOURCE_INTERNAL_PREPOSITIONS
-    | (_DETERMINERS - _POSSESSIVE_DETERMINERS))
+    | (_SOURCE_DETERMINERS - _POSSESSIVE_DETERMINERS))
 
 #: The source nouns that name an authoritative RECORD — a document that speaks for the
 #: fact it records — as opposed to a VOICE (a person, an utterance). ⛔ This is the one
@@ -3065,7 +3073,7 @@ def _source_before(words: Sequence[str], end: int,
     # source contradicted itself. A determiner at the window's start is what tells the two
     # apart, because a determiner opens a phrase and a name's continuation rarely does.
     boundary = breaks[start] if start < len(breaks) else False
-    begins_phrase = boundary and words[start] in _DETERMINERS
+    begins_phrase = boundary and words[start] in _SOURCE_DETERMINERS
     if start > 0 and not begins_phrase \
             and (words[start - 1] not in _SOURCE_STOP
                  or words[start - 1] in _CHANGE_MARKER_WORDS):
@@ -3122,7 +3130,7 @@ def _names_a_predicate(tokens: Sequence[str]) -> bool:
     # (``the recently recorded deed``) still abstains — a miss, never a write.
     for index, token in enumerate(tokens):
         if token in REPORT_PREDICATES and any(
-                earlier not in _DETERMINERS for earlier in tokens[:index]):
+                earlier not in _SOURCE_DETERMINERS for earlier in tokens[:index]):
             return True
     return False
 
@@ -3149,7 +3157,7 @@ def _attribution_frame(words: Sequence[str],
             if tuple(words[i:i + width]) != frame:
                 continue
             start = i + width
-            while start < len(words) and words[start] in _DETERMINERS \
+            while start < len(words) and words[start] in _SOURCE_DETERMINERS \
                     and words[start] not in _POSSESSIVE_DETERMINERS:
                 start += 1
             stop = start
@@ -3271,7 +3279,7 @@ def _named_by_owner(words: Sequence[str]) -> bool:
     # 2024 report"* / *"… 2025 …"* is `contradiction` with this predicate and `neutral` without
     # it (#15652 review 16 corrected an earlier note that quoted `the minutes for the board`,
     # which is a voice for the HEAD reason in `_source_class`, not for this arm).
-    lead = 1 if words[0] in _DETERMINERS else 0
+    lead = 1 if words[0] in _SOURCE_DETERMINERS else 0
     for index, word in enumerate(words):
         if word.endswith(("'s", "s'", "'")):
             if index + 1 < len(words) or word.endswith("'s"):
@@ -3348,7 +3356,7 @@ def _source_class(source: str | None,
         # pack's canonical name is often article-less (#15652 review 13, measured: the
         # article-less key was silently skipped while its non-owner analogue ``2024 lease``
         # matched).
-        lead = 1 if words[0] in _DETERMINERS else 0
+        lead = 1 if words[0] in _SOURCE_DETERMINERS else 0
         for width in range(len(words), 0, -1):
             for start in range(len(words) - width + 1):
                 if owner and not ((start in (0, lead)) and width == len(words) - start):
