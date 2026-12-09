@@ -415,14 +415,15 @@ def test_the_near_miss_reaches_the_consolidation_row(monkeypatch):
     assert row["near_miss"]["priors"] == 1, row
 
 
-def test_every_advertised_refusal_code_is_produced_by_a_case_here():
-    """The closed set's members are the ones this file PRODUCES (#15632 P2).
+def test_the_gates_and_the_band_are_named_by_a_case_here():
+    """The three codes THIS file has no other case for (#15632 P2/re-review P3).
 
     A code a reader finds in `_NEAR_MISS_CODES` but can never see printed is a
-    wrong map — the same "the receipt points somewhere else" defect the record
-    exists to remove. `value_difference`/`below_noop_band` are the fold rung's
-    own refusals and are NOT established reachable here; that gap is disclosed
-    in the extractor, not papered over.
+    wrong map. This file produces `identity`, `not_later` and `attachments`
+    elsewhere; the gates and the revision band needed cases of their own, and
+    these are they. `value_difference` and `below_noop_band` are the fold rung's
+    own refusals and are NOT established reachable here — that gap is disclosed
+    in `extractor_v2._NEAR_MISS_CODES`, not papered over by the name above.
     """
     from tortoise.extractor_v2 import classify_consolidation as decide
 

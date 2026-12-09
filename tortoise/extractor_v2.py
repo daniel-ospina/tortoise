@@ -10226,10 +10226,12 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
     fold.
 
     Every value it reads was already computed by the caller; the ONE thing it
-    may compute is `_fact_value_contradiction`, and only for the single
-    best-overlapping prior of a candidate — the ladder itself has already paid
-    for that call on every row it reaches the UPDATE rung with, so this adds at
-    most one bounded call per candidate.
+    may compute is `_fact_value_contradiction`, which costs at most ONE CALL
+    PER SUCCESSIVE OVERLAP MAXIMUM (each intermediate code is discarded when a
+    later prior overlaps more), so a set given in increasing-overlap order
+    costs `len(priors)` — not one per candidate. The rows that reach that call
+    are the rows the ladder itself reaches the UPDATE rung with, so nothing is
+    computed twice.
     """
     # ── the UPDATE rung's guards, in the ladder's order ──
     if not entity_ok:

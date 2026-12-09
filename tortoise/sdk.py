@@ -12096,7 +12096,7 @@ def _capture_near_miss(value) -> dict:
     refused = value.get("refused")
     if isinstance(refused, str) and refused:
         try:
-            from tortoise.extractor_v2 import _NEAR_MISS_CODES  # lazy: see below
+            from tortoise.extractor_v2 import _NEAR_MISS_CODES  # lazy: read at call time
         except Exception:
             _NEAR_MISS_CODES = frozenset()
         if refused in _NEAR_MISS_CODES and len(refused) <= _NEAR_MISS_CODE_CAP:
