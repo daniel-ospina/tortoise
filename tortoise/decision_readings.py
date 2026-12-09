@@ -172,6 +172,18 @@ or ``:Subject`` (design §2: any epistemic endpoint is a valid option), and
 silently absent. This module therefore picks the ``about*`` predicate from the
 OPTION'S OWN LABEL, and a label outside the four epistemic ones is reported in
 the reply as ``unlinked`` rather than being written as an edge that lands nowhere.
+
+⚠️ AND THE PREDICATE ALONE IS NOT ENOUGH — the DOOR has to pop it.
+``create_entity(type='event')`` extracts exactly four carriers
+(``aboutSubject``/``aboutObject``/``aboutPoint``/``aboutDocument``); any other
+``about*`` key is in ``_META_KEYS``, so it is silently consumed — no edge, no
+property, no error. ``aboutEvent`` is one of them, and an Event option IS reachable
+from the public surface (``_file_decision``'s existence probe admits ``n:Event``).
+So an Event option's link is written through the structural mint
+(``proj.create_about_edge``, whose boolean is honest about a miss — unlike the
+``MATCH … MERGE`` provenance door) and a mint that answers ``False`` is reported
+in ``unlinked``. Without that, the reply said ``unlinked: []`` while the reading's
+only link did not exist — the exact false-accept this module exists to remove.
 """
 from __future__ import annotations
 
@@ -228,6 +240,16 @@ _ABOUT_REL_BY_LABEL: tuple[tuple[str, str], ...] = (
 #: The labels :func:`_option_labels` probes — the same four, and the same list
 #: ``sdk._file_decision`` uses for its own existence probe.
 _EPISTEMIC_LABELS: tuple[str, ...] = ("Point", "Subject", "Object", "Event")
+
+#: The ``about*`` carriers ``create_entity(type='event')`` POPS AND WIRES ITSELF.
+#:
+#: ⛔ Everything else in ``_ABOUT_REL_BY_LABEL`` is in ``_META_KEYS`` — the door's
+#: extra-props skip set — so passing it as a prop is a SILENT DROP: no edge, no
+#: property, no error. ``aboutEvent`` is the one such predicate this module can
+#: choose, and it is wired separately (see ``close_readings``).
+_CREATE_EVENT_ABOUT_RELS: frozenset[str] = frozenset({
+    "aboutSubject", "aboutObject", "aboutPoint", "aboutDocument",
+})
 
 #: ``scenario basis key -> the reading property it is recorded as``.
 #:
@@ -362,19 +384,71 @@ def _provenance_linked(sdk, reading_id: str, source_url: str) -> bool:
         return False
 
 
-def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
+def _about_linked(sdk, reading_id: str, option_id: str) -> bool:
+    """Is the reading actually addressed FROM its option?
+
+    ⛔ ASKED, NOT ASSUMED, for the same reason as ``_provenance_linked`` above:
+    every writer of this edge can no-op without raising (the create door's four
+    carriers on an unresolvable handle, ``create_about_edge`` on an endpoint it
+    cannot resolve), and nothing re-issues the write for an option that is already
+    recorded. A reply that INFERRED the link from "the reading exists" would
+    report a record it never had — and would retire the report of a real gap on
+    the next retry, which is the silence this probe removes. Anchored on
+    ``:Event`` and keyed on both identity spellings, the way ``_resolve_entity``
+    documents (``Event.id == eventId`` for current writes, ``eventId``-only
+    legacy nodes included).
+    """
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (e:Event) WHERE e.id = $r OR e.eventId = $r "
+        "MATCH (e)-[rel]->(o) WHERE type(rel) STARTS WITH 'about' "
+        "AND (o.id = $o OR o.eventId = $o) RETURN count(rel)",
+        params={"r": reading_id, "o": option_id},
+    ).result_set
+    try:
+        return bool(rows and int(rows[0][0] or 0))
+    except (TypeError, ValueError):
+        return False
+
+
+def _unlinked_options(sdk, recorded: dict[str, str]) -> list[str]:
+    """The recorded options whose reading carries no ``about*`` link to them.
+
+    ⛔ THE ROWS A CALL DOES NOT REWRITE ARE STILL CHECKED. Nothing re-issues the
+    ``about*`` write for an option that already has its reading, so a gap reported
+    only by the call that created the row would be retired by the next retry's
+    silence — the invariant ``provenance_unlinked`` states for ``:Source``, and
+    the reason BOTH exits report BOTH gaps.
+    """
+    return sorted(
+        option_id for option_id, reading_id in recorded.items()
+        if not reading_id or not _about_linked(sdk, reading_id, option_id))
+
+
+def close_readings(sdk, decision_id: str, *, if_absent: bool = True) -> dict:
     """Write ONE reading per option of a CONCLUDED decision.
 
     Returns ``{decision_id, as_of, written, skipped, unlinked,
     provenance_unlinked, source_url, reason}``.
 
     ``reason`` is ``None`` when readings were written (or completed), and
-    otherwise names why nothing was: ``"already recorded"`` (``if_absent=True``
-    and every option already has a reading), or ``"ended without a selection"``
-    (called off or replaced before concluding — design §6: *no winner, and no
-    required close reading*). ``skipped`` names the options that already had one;
+    otherwise names why nothing was: ``"already recorded"`` (every option
+    already has a reading), or ``"ended without a selection"`` (called off or
+    replaced before concluding — design §6: *no winner, and no required close
+    reading*). ``skipped`` names the options that already had one; ``unlinked``
+    names option ids whose reading exists but carries NO ``about*`` edge to them;
     ``provenance_unlinked`` names readings whose mandatory ``:Source`` link did
-    not land.
+    not land. ⛔ Both gap lists are re-CHECKED on every exit and on BOTH
+    ``if_absent`` arms, not only on the rows a call writes — see
+    ``_unlinked_options``.
+
+    ``if_absent`` — ⛔ **``True`` is the default, and it is the IDEMPOTENT arm.**
+    ``True`` writes only the readings that are MISSING, so a re-issued selection
+    writes nothing and a close write that failed part-way is COMPLETED. ``False``
+    writes a full record per option even where one exists — and nothing at this
+    head retires a superseded reading (GAP 2 in the module docstring), so that arm
+    leaves duplicates that no reader can tell from a correction. Pass ``False``
+    only when a second record is genuinely wanted; the default is the safe arm
+    because the unsafe one used to be BOTH the default and the undocumented one.
 
     ⛔ **No winner, no close record.** A decision that ended without a selection
     (`deprecated`, or `superseded` before concluding) writes nothing here. The
@@ -417,24 +491,34 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
 
     recorded: dict[str, str] = (_recorded_readings(sdk, resolved)
                                if if_absent else {})
-    if if_absent and recorded:
+    source_url = f"{SOURCE_URL_PREFIX}{resolved}"
+    # ⛔ GAP REPORTING READS THE ROWS THAT EXIST, ON BOTH ARMS. On
+    # `if_absent=False` `recorded` is empty BY DESIGN (every option is rewritten),
+    # but the rows already in the graph are still rows whose links can be missing —
+    # so keying the probes on `recorded` alone would let a caller retire a real gap
+    # by switching arms. This is the ONE place that decides it, and every exit
+    # reports it: neither gap's write can be re-issued for an option that already
+    # has its reading, so a reply that only reported what THIS call wrote would
+    # retire the gap on the next retry — the silence that makes a
+    # fixed-but-unreported defect invisible. No existing rows costs one lookup.
+    existing: dict[str, str] = (recorded if if_absent
+                                else _recorded_readings(sdk, resolved))
+    recorded_unlinked: list[str] = _unlinked_options(sdk, existing)
+    recorded_provenance: list[str] = sorted(
+        reading_id for reading_id in existing.values()
+        if reading_id and not _provenance_linked(sdk, reading_id, source_url))
+
+    if recorded:
         # ⛔ COVERAGE, not cardinality: every option the decision WEIGHED must
         # have a reading. Equal counts are not that answer.
         menu_ids = _menu_option_ids(sdk, resolved)
         if menu_ids and set(menu_ids) <= set(recorded):
             # Nothing left to write — the common re-issued-selection case,
-            # answered without paying for a scenario run. The provenance is still
-            # RE-CHECKED: a `:Source` link that no-opped on the first call cannot
-            # be re-linked by anything else, so a reply that only says "already
-            # recorded" would retire the report of a gap that is still there.
-            source_url = f"{SOURCE_URL_PREFIX}{resolved}"
-            missing = sorted(
-                reading_id for reading_id in recorded.values()
-                if reading_id and not _provenance_linked(
-                    sdk, reading_id, source_url))
+            # answered without paying for a scenario run.
             return {"decision_id": resolved, "as_of": ended_at, "written": [],
-                    "skipped": sorted(recorded), "unlinked": [],
-                    "provenance_unlinked": missing,
+                    "skipped": sorted(recorded),
+                    "unlinked": recorded_unlinked,
+                    "provenance_unlinked": recorded_provenance,
                     "source_url": source_url,
                     "reason": "already recorded"}
 
@@ -444,27 +528,31 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
     # which is what makes it safe to call here.
     ranking = sdk._rank_options(resolved)
     if not ranking.get("selected"):
-        # Ended without choosing (called off / replaced before concluding).
+        # Ended without choosing (called off / replaced before concluding). ⚠️ The
+        # gaps are still reported: rows can exist here only if the decision was
+        # concluded once and un-concluded (or written round this door), and a row
+        # with no link is exactly the fact this exit must not hide. `source_url` is
+        # None unless such rows exist — this exit writes nothing, so with no rows
+        # there is no provenance to name (a caller logging it must not record a
+        # close record that does not exist).
         return {"decision_id": resolved, "as_of": ended_at, "written": [],
-                "skipped": [], "unlinked": [], "provenance_unlinked": [],
-                "source_url": None, "reason": "ended without a selection"}
+                "skipped": sorted(recorded),
+                "unlinked": recorded_unlinked,
+                "provenance_unlinked": recorded_provenance,
+                "source_url": source_url if existing else None,
+                "reason": "ended without a selection"}
 
     rows = ranking.get("options") or []
     pending = [row for row in rows if row["option_id"] not in recorded]
     labels_by_id = _option_labels(sdk, [row["option_id"] for row in pending])
-    source_url = f"{SOURCE_URL_PREFIX}{resolved}"
     written: list[dict] = []
-    unlinked: list[str] = []
-    # ⛔ THE ROWS THIS CALL DOES NOT REWRITE ARE STILL CHECKED. A reading whose
-    # `:Source` link no-opped stays unlinked forever — nothing re-issues the
-    # write for an already-recorded option — so a retry that only probed the rows
-    # it was about to create would report a gap exactly once and then retire it
-    # by saying "already recorded". Both exits report, not just the fast one.
-    # ⛔ SORTED on this exit too: the fast path returns `sorted(...)`, and the same
-    # reply field must not come back in two orders depending on which exit ran.
-    provenance_unlinked: list[str] = sorted(
-        reading_id for reading_id in recorded.values()
-        if reading_id and not _provenance_linked(sdk, reading_id, source_url))
+    unlinked: list[str] = list(recorded_unlinked)
+    provenance_unlinked: list[str] = list(recorded_provenance)
+    if pending:
+        # The rel -> target-label map the about-seam scopes a resolution with,
+        # imported where it is used: `projection.edges` is the write layer and
+        # this module sits under it.
+        from .projection.edges import STRUCTURAL_REL_LABELS
 
     for row in pending:
         option_id = row["option_id"]
@@ -491,7 +579,8 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
         # from the menu/selection edges — #15147 S4's `OVERRIDES`). A stored copy
         # would be a cache that can only ever disagree with its inputs.
         rel = _about_rel(labels_by_id.get(option_id) or [])
-        about: dict[str, Any] = {rel: option_id} if rel else {}
+        about: dict[str, Any] = (
+            {rel: option_id} if rel in _CREATE_EVENT_ABOUT_RELS else {})
         if rel is None:
             # The reading is still written — the NUMBER exists and dropping it
             # would lose a measured fact — but the link that would make it
@@ -506,6 +595,26 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
             **props,
         )
         reading_id = event.get("eventId") or event.get("id")
+        needs_mint = (rel is not None
+                      and rel not in _CREATE_EVENT_ABOUT_RELS
+                      and bool(reading_id))
+        # ⛔ THE DOOR DOES NOT POP THIS CARRIER (`_CREATE_EVENT_ABOUT_RELS`), so
+        # passing it as a prop would be a SILENT DROP — no edge, no property, no
+        # error — and `unlinked` would claim a link the graph does not hold. Wire
+        # it through the structural mint instead: it emits the record carrier
+        # (`about*` is in `RECORD_CARRIED_STRUCTURAL_RELS`), and its boolean is
+        # HONEST about a miss (unlike the `MATCH … MERGE` provenance door), so the
+        # miss is reported rather than assumed away. The target label comes from
+        # the rel (`STRUCTURAL_REL_LABELS`), the same scope the about-seam passes:
+        # without it the target resolves through a label-agnostic union and a
+        # same-spelling node of another label could win the edge.
+        if needs_mint and not proj.create_about_edge(
+                reading_id, option_id, rel,
+                target_label=STRUCTURAL_REL_LABELS[rel]):
+            _logger.warning(
+                "close reading %s for decision %s has NO %s link to its "
+                "option %s", reading_id, resolved, rel, option_id)
+            unlinked.append(option_id)
         # GAP 1 (see the module docstring): `:Source` needs this second write,
         # and the write cannot report its own miss — so it is VERIFIED.
         if reading_id:
@@ -528,11 +637,18 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
         })
 
     return {"decision_id": resolved, "as_of": ended_at, "written": written,
-            "skipped": sorted(recorded), "unlinked": unlinked,
-            # ⛔ SORTED AT THE RETURN, not only at the seed: the loop appends the
-            # rows it just created, so a mixed reply (one recorded gap, one new)
-            # would otherwise come back in a different order from the fast exit's
-            # `sorted(...)` — the same field, two exits, two orders.
+            "skipped": sorted(recorded),
+            # ⛔ BOTH GAP LISTS ARE SORTED AT THE RETURN, not only at the seed: the
+            # loop appends the rows it just created, so a mixed reply (one
+            # recorded gap, one new) would otherwise come back in a different
+            # order from the fast exit's — the same field, two exits, two orders.
+            # ⛔ AND `unlinked` IS COLLAPSED: it names OPTION IDS, one entry per
+            # option, and on the `if_absent=False` arm the seed (the gaps the rows
+            # already in the graph carry) overlaps the loop (the same option,
+            # rewritten) — so without the dedupe one defect would read as two, to
+            # the very caller the field exists for. `provenance_unlinked` names
+            # READING ids and cannot collide: a re-write mints a NEW reading.
+            "unlinked": sorted(set(unlinked)),
             "provenance_unlinked": sorted(provenance_unlinked),
             "source_url": source_url,
             "reason": None if written else "already recorded"}

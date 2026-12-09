@@ -397,6 +397,161 @@ def test_an_option_that_is_not_an_object_is_still_linked(sdk):
     assert len(rows) == 2, "both options are recorded, not just the addressable one"
 
 
+def test_an_event_option_is_linked_by_the_predicate_that_can_address_it(sdk):
+    """An Event option gets ``aboutEvent`` — the fifth carrier, and a DEAD ARM.
+
+    ⛔ THE SECOND TRAP IN THE SAME FAMILY, and the worse one. ``create_entity``
+    pops only four carriers (``aboutSubject``/``aboutObject``/``aboutPoint``/
+    ``aboutDocument``); ``aboutEvent`` is in ``_META_KEYS``, so passing it as a
+    prop is a SILENT DROP — no edge, no property, no error — and the reply still
+    said ``unlinked: []``. Measured on the pre-fix head: an Event option's reading
+    existed with a ``decisionId``/``optionId`` and NO link at all, while the field
+    that exists precisely to say "this reading could not be addressed from its
+    option" reported nothing.
+
+    So the assertion is the EDGE, not the reply field: a reply-only check passes on
+    exactly the bug.
+    """
+    option = sdk._create_event("Ship the candidate event", "Observation",
+                               startedAt="2026-12-01T10:00:00Z")
+    option_id = option.get("eventId") or option["id"]
+    other = sdk._create_object("Ship the other candidate", objectKind="WorkItem",
+                               status="draft")
+    filed = sdk.write_question(["event one", "object one"], [], 0,
+                               option_entities=[option_id, other["id"]])
+    decision_id = filed["decision_id"]
+
+    rels = dict(_graph(sdk).ro_query(
+        "MATCH (e:Event)-[r]->(o) WHERE e.decisionId = $d "
+        "AND type(r) STARTS WITH 'about' RETURN o.id, type(r)",
+        params={"d": decision_id}).result_set)
+    assert rels == {option_id: "aboutEvent", other["id"]: "aboutObject"}, (
+        "the Event option is addressed by aboutEvent — the predicate its OWN "
+        "label selects, and the one the create door does not wire")
+    # …and because the edge is really there, `unlinked` (the honest-gap field) is
+    # empty for the right reason rather than by construction.
+    assert filed["close_readings"]["unlinked"] == []
+    rows = decision_readings.stored_close_readings(sdk, decision_id)
+    assert len(rows) == 2, "both options are recorded, not just the addressable one"
+
+
+def test_a_reading_whose_about_link_never_landed_is_reported_every_time(sdk):
+    """The ``about*`` gap is never retired by a retry's silence.
+
+    The same invariant ``provenance_unlinked`` states for ``:Source``, one edge
+    over: nothing re-issues the ``about*`` write for an option that already has its
+    reading, so a reply that only reported the rows THIS call wrote would report a
+    gap exactly once and then retire it — the fast path used to hard-code
+    ``unlinked: []``, which is that retirement by construction.
+
+    The gap is made the way the graph can really hold it: the edge is DELETED after
+    the write (an Event option, whose link the create door does not wire, is the
+    one an ``about*`` mint had to write at all).
+    """
+    option = sdk._create_event("Ship the candidate event", "Observation",
+                               startedAt="2026-12-01T10:00:00Z")
+    option_id = option.get("eventId") or option["id"]
+    other = sdk._create_object("Ship the other candidate", objectKind="WorkItem",
+                               status="draft")
+    filed = sdk.write_question(["event one", "object one"], [], 0,
+                               option_entities=[option_id, other["id"]])
+    decision_id = filed["decision_id"]
+    rows = {row["optionId"]: row
+            for row in decision_readings.stored_close_readings(sdk, decision_id)}
+    kept, lost = rows[option_id], rows[other["id"]]
+
+    # A HALF-written record, plus an `about*` gap on the row that survived.
+    _graph(sdk).query("MATCH (e:Event {eventId: $i}) DETACH DELETE e",
+                      params={"i": lost["eventId"]})
+    _graph(sdk).query(
+        "MATCH (e:Event {eventId: $i})-[r:aboutEvent]->() DELETE r",
+        params={"i": kept["eventId"]})
+
+    completed = decision_readings.close_readings(sdk, decision_id)
+    assert [row["option_id"] for row in completed["written"]] == [lost["optionId"]]
+    assert completed["unlinked"] == [option_id], (
+        "the row the retry did NOT rewrite still carries its gap")
+
+    # …and the fast path (nothing left to write) reports it too, rather than
+    # answering "already recorded" and nothing else.
+    again = decision_readings.close_readings(sdk, decision_id)
+    assert again["written"] == []
+    assert again["reason"] == "already recorded"
+    assert again["unlinked"] == [option_id]
+
+    # …and so does the arm that REWRITES every row: the rows already in the graph
+    # are still rows whose links can be missing, so a caller must not be able to
+    # retire the report by switching arms (that arm's reply would otherwise
+    # describe only what it had just written).
+    rewriting = decision_readings.close_readings(sdk, decision_id,
+                                                if_absent=False)
+    assert len(rewriting["written"]) == 2
+    assert rewriting["unlinked"] == [option_id]
+
+
+def test_the_unlinked_gap_is_named_once_even_when_the_row_is_rewritten(sdk):
+    """``unlinked`` names OPTION IDS — one entry per option, whichever write left it.
+
+    ⛔ THE SEED AND THE LOOP OVERLAP on the ``if_absent=False`` arm: the seed
+    describes the rows already in the graph, and that arm re-writes every option
+    including those, so one unaddressable option would be reported twice and read
+    as two defects — to the caller the field exists for.
+
+    The gap here is the ``rel is None`` arm (an option whose label the ``about*``
+    vocabulary cannot address: the module docstring's honest-gap case, kept because
+    the reading's NUMBER must not be dropped for want of a link). ⚠️ Only the
+    ``:Source`` NODE is hand-wired — no door in this module mints one — and the
+    option becomes an option through the ordinary selection door, which supplies the
+    missing ``consideredIn`` edge itself (so the arm is reachable in production:
+    ``_file_decision`` refuses a non-epistemic option, ``link_entities('selectedIn')``
+    does not).
+    """
+    url = "https://example.test/paper"
+    _graph(sdk).query("MERGE (s:Source {id: $i, url: $u})",
+                      params={"i": url, "u": url})
+    decision = sdk._create_event("Decision: pick a paper", eventKind="decision",
+                                 startedAt="2026-12-01T10:00:00Z", status="live")
+    decision_id = decision.get("eventId") or decision["id"]
+    # The door supplies the menu edge (it echoes `added_to_menu`) and then writes
+    # the close reading — the one row this test then rewrites.
+    sdk.link_entities("selectedIn", url, decision_id)
+    assert len(decision_readings.stored_close_readings(sdk, decision_id)) == 1
+
+    rewritten = decision_readings.close_readings(sdk, decision_id,
+                                                if_absent=False)
+    assert len(rewritten["written"]) == 1
+    assert rewritten["unlinked"] == [url], (
+        "one option, one gap — the seed and the rewrite must not both report it")
+
+
+def test_a_bare_second_call_does_not_duplicate_the_record(sdk):
+    """``if_absent`` defaults to the IDEMPOTENT arm — a bare call is a completion.
+
+    ⛔ The unsafe arm used to be BOTH the default and the undocumented one: with
+    ``if_absent=False`` the per-option presence test never ran, so a bare
+    ``close_readings(sdk, d)`` appended a whole second record — and nothing at this
+    head retires a superseded reading (GAP 2), so the duplicates were permanent.
+    A caller who genuinely wants a second record has to say so.
+    """
+    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    decision_id = filed["decision_id"]
+    before = len(decision_readings.stored_close_readings(sdk, decision_id))
+    assert before == 2
+
+    again = decision_readings.close_readings(sdk, decision_id)
+    assert again["written"] == []
+    assert again["reason"] == "already recorded"
+    assert len(decision_readings.stored_close_readings(sdk, decision_id)) == before
+
+    # The second-record arm still exists — it is just not what a call omitting the
+    # flag gets. Pinned so the default cannot drift back silently.
+    duplicated = decision_readings.close_readings(sdk, decision_id,
+                                                 if_absent=False)
+    assert len(duplicated["written"]) == before
+    assert (len(decision_readings.stored_close_readings(sdk, decision_id))
+            == before * 2)
+
+
 def test_the_reading_and_its_link_survive_a_rebuild(sdk, tmp_path):
     """The readings REPLAY with their numbers, their basis and their ``about*`` edges.
 

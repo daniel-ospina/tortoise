@@ -24745,6 +24745,9 @@ class TortoiseSDK:
             try:
                 from .decision_readings import close_readings as _close_readings
 
+                # Since #15671's review the flag's default IS this arm
+                # (`if_absent=True` is the idempotent one), so the door says so
+                # explicitly rather than leaning on a default it does not own.
                 _close = _close_readings(self, to_id, if_absent=True)
                 _selection_echo["close_readings"] = {
                     "written": len(_close.get("written") or []),
@@ -24771,8 +24774,9 @@ class TortoiseSDK:
                               "is a separate write and failed part-way — some "
                               "readings may exist. Retry it with "
                               "tortoise.decision_readings.close_readings(sdk, "
-                              "<decision id>, if_absent=True), which COMPLETES "
-                              "the record rather than duplicating it"),
+                              "<decision id>), which COMPLETES the record rather "
+                              "than duplicating it (`if_absent` defaults to "
+                              "True, the idempotent arm)"),
                 }
         if _selection_echo and isinstance(_res, dict):
             _res = {**_res, **_selection_echo}
