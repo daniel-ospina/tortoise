@@ -2037,10 +2037,16 @@ def _reading(dim: AllowanceDimension, org_id: str,
             return None
         _logger.error(
             "allowance meter failed (fail-closed, tenant refused): team=%s "
-            "dimension=%s error=%r", org_id, dim.dimension, e)
+            "dimension=%s error=%r", org_id, dim.dimension, e, exc_info=True)
+        # ⛔ The cause is NEVER interpolated (#15647). This text reaches the
+        # tenant body via `_raise_quota_check_failed`'s
+        # `detail=f"Quota check failed: {error}"` (`hosted_api`), so a
+        # control-plane fault rendered here shipped the RPC name and the
+        # upstream host/port to the customer. `org_id` stays — it is the
+        # caller's OWN tenant, not foreign state. The fault is at ERROR above.
         raise QuotaCheckError(
-            f"{dim.dimension} usage could not be measured for team {org_id!r}: "
-            f"{e!r}") from e
+            f"{dim.dimension} usage could not be measured for team {org_id!r} "
+            "- refusing rather than reading the figure as unlimited") from e
     if reading is not None and reading is not ABSENT \
             and not isinstance(reading, MeterReading):
         # ONE type gate, here, instead of validating each field where it is read
