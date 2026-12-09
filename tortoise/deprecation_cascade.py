@@ -174,10 +174,11 @@ class SetImpact:
     word: str
     charge: str
     arm: str                      # "source" | "member"
-    members: tuple[str, ...]      # the memberships this arm CLOSES: the set's live
-                                  # members for a source arm (they stay live —
-                                  # §6.1: a non-current source does not bucket
-                                  # them), the ending members for a member arm
+    members: tuple[str, ...]      # the membership set the line DISCLOSES: the
+                                  # RENDER set (fold-live and current, so a draft
+                                  # counts — it renders but prices no pairs) for
+                                  # a source arm, which does NOT retire them; the
+                                  # ending members for a member arm
     operators: tuple[str, ...]    # the pair operators the projection will delete
 
 
@@ -466,9 +467,20 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                     "an argument — arguments never cascade" if _is_point(node)
                     else "not structure — it ends through its own door")
                 continue
-            # ⛔ Computed BEFORE the bound branch, which needs it to name the
-            # reason correctly (a live whole that nothing is ending is not the
-            # bound's fault), and reused by the planning rules below.
+            # ⛔ The currency check is ABOVE the bound branch on purpose: an
+            # already-ended part can never be “ended by this call” at ANY bound,
+            # so the bound is not what spared it — calling it “deeper than the
+            # bound” would invite a retry that changes nothing and would set
+            # `bounded` on a walk whose truncation cost nothing. It is TRAVERSED
+            # (not planned, not spared) while the walk may still descend, so a
+            # deeper interrupted run heals; beyond the bound the walk stops.
+            if not _currency(node)[0]:
+                if not beyond_bound:
+                    next_frontier.append(part)
+                continue
+            # Computed AFTER the currency check and BEFORE the bound branch, which
+            # needs it to name the reason correctly (a live whole that nothing is
+            # ending is not the bound's fault), and reused by the rules below.
             live_wholes = [w for w in dict.fromkeys(parents.get(part) or ())
                            if w in nodes and _currency(nodes[w])[0]]
             if beyond_bound:
@@ -493,11 +505,6 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                         _rendered(node, part),
                         f"still used by {_rendered(nodes.get(holding), holding)} "
                         "(live)")
-                continue
-            if not _currency(node)[0]:
-                # Already ended: not planned and not spared — TRAVERSED, so a
-                # part still held up by nothing live is found below it too.
-                next_frontier.append(part)
                 continue
             if not live_wholes:
                 # Every whole above it is ALREADY ended (an interrupted earlier
@@ -602,6 +609,20 @@ def _mitigations_by_operator(proj, operator_ids: Iterable[str]
     return {op_id: tuple(sorted(set(ids))) for op_id, ids in out.items()}
 
 
+def _rendered_member_ids(proj, state: SetState) -> list[str]:
+    """The set's members as the ``browse`` read counts them (§6.1).
+
+    ``browse`` counts ``state.live`` filtered by CURRENCY, not by `_priceable`:
+    a DRAFT member renders and is counted in `N members` (it just prices no
+    pairs, §6.3), an ENDED member is not. `_current_member_ids` is the PRICING
+    input and drops drafts too, so using it for the disclosed count would
+    under-report the memberships the sentence says still render.
+    """
+    nodes = read_nodes(proj, list(state.live))
+    return [m for m in state.live
+            if m in nodes and _currency(nodes[m])[0]]
+
+
 def _impacts(sdk, planned_ids: set[str]
              ) -> tuple[tuple[SetImpact, ...], tuple[str, ...], tuple[str, ...],
                         tuple[tuple[str, tuple[str, ...]], ...]]:
@@ -627,11 +648,13 @@ def _impacts(sdk, planned_ids: set[str]
                                 if m in planned_ids)
         if not source_ending and not members_ending:
             continue
-        # ⛔ The source arm's disclosed memberships are the set's PRICEABLE
-        # members (§6.1's browse count), not every fold-live id: a member that was
-        # already non-current still sits in `state.live` and would inflate the
-        # count past what the set actually renders.
-        current = _current_member_ids(proj, state)
+        # ⛔ The source arm's disclosed memberships are the set's RENDER set —
+        # `browse`'s count (§6.1): fold-live AND CURRENT, so a DRAFT is included
+        # (it renders; it just prices no pairs) while an ended member is not. NOT
+        # the pricing set (`_current_member_ids`), which drops drafts and would
+        # under-report what still renders.
+        current = _current_member_ids(proj, state)        # the pricing input
+        rendered = _rendered_member_ids(proj, state)      # §6.1's disclosure
         if source_ending:
             after: list[str] = []            # §6.1: a non-current source prices nothing
         else:
@@ -646,7 +669,7 @@ def _impacts(sdk, planned_ids: set[str]
             set_id=state.set_id, source=state.source, word=state.word,
             charge=state.charge,
             arm="source" if source_ending else "member",
-            members=tuple(current) if source_ending
+            members=tuple(rendered) if source_ending
             else tuple(members_ending),
             operators=tuple(stale)))
     return (tuple(impacts), tuple(sorted(operators)),

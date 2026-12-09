@@ -271,6 +271,29 @@ def test_a_member_arm_removes_only_that_members_pairs_and_the_source_arm_the_who
     assert sorted(row[0] for row in pair) == sorted([decision, build])
 
 
+def test_a_source_arms_membership_count_is_the_set_that_still_renders(lane):
+    """§6.1's count is the RENDER set: a DRAFT member renders (it just prices no
+    pairs, §6.3) and an ended member does not. Counting only priceable members
+    under-reports the line the human confirms."""
+    acme = lane.product()
+    live = lane.point("Primitive")
+    draft = lane.sdk.create_entity(
+        "object", "Mem0 draft", objectKind="product-strategy:product",
+        status="draft")["node"]["id"]
+    ended = lane.point("Mem0")
+    set_id = lane.set_write(operation="add", word="competesWith", source=acme,
+                            members=[live, draft, ended])["set_id"]
+    lane.sdk.update_knowledge(ended, status="deprecated")
+
+    preview = lane.preview(acme)
+
+    impact = _impact(preview, set_id)
+    assert impact["arm"] == "source"
+    assert sorted(impact["members"]) == sorted([live, draft])
+    line = next(row for row in preview["lines"] if set_id in row)
+    assert "its 2 memberships are not retired" in line
+
+
 def test_the_distinct_mitigation_count_is_counted_once_across_sets(lane):
     """§6.2's definition: mitigations lost are DISTINCT Points reached from the
     deleted operators. ONE mitigation damping two couplings in two different sets
@@ -395,6 +418,19 @@ def test_a_part_held_up_by_a_live_whole_is_spared_for_that_reason_even_under_a_b
     # nothing was cut by the bound, so nothing invites a retry that cannot help
     assert bounded["bounded"] is False
     assert "the walk stopped at the depth bound" not in bounded["receipt"]
+
+    # ⛔ an ALREADY-ENDED part is not the bound's doing either: it can never be
+    # ended by this call at ANY bound, so it must be neither spared as bound-cut
+    # nor allowed to set `bounded`.
+    ended = lane.feature("legacy import")
+    lane.set_write(operation="add", word="hasPart", source=acme, members=[ended])
+    lane.sdk.update_knowledge(ended, status="deprecated")
+
+    still = lane.preview(acme, max_depth=1)
+
+    assert ended not in {row["id"] for row in still["would_not"]}
+    assert ended not in _ids(still["would_end"])      # never re-planned
+    assert still["bounded"] is False
 
 
 def test_a_chain_prunes_to_the_fixpoint_and_a_depth_bound_is_reported(lane):
