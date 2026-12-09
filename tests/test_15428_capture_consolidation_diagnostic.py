@@ -187,8 +187,10 @@ def test_the_per_leg_query_split_is_written_not_inferred():
 #  1. `classify_consolidation` scans the WHOLE prior set per candidate — there is
 #     no cap on `priors` (only the RENDER of the prompt is capped, and the
 #     classifier never reads the render). So "looked at 2 of 192" cannot be the
-#     prior set: it is the count of ADJUDICATED CANDIDATES (`candidates` rows,
-#     `#15428`), which is the number of statements the capture extracted.
+#     prior set: it is the count of ADJUDICATED CANDIDATE-SURFACE rows
+#     (`candidates`, `#15428`) — one per candidate PER SURFACE, so on the point leg
+#     it is an UPPER BOUND on the statements the capture extracted, not their
+#     count (`operator_endpoint` rows are minted for endpoints too).
 #  2. On `ADD` the row's `overlap` is the RECORD DEFAULT (0.0), not a
 #     measurement — so "both scored as unrelated (zero overlap)" is what every
 #     ADD row says, including an ADD whose closest prior overlapped 0.86.
@@ -222,10 +224,15 @@ def test_the_pair_shapes_decide_and_record_why():
     """The issue's own target 4, at the coarsest grain that is functional.
 
     Five pair shapes against ONE prior: the two the ladder RELATES (a numeric
-    change → UPDATE; an identical re-assertion → NOOP) and the two it refuses
-    (a negation, a noun substitution) — plus the state a receipt must never
-    confuse with a refusal, a genuine absence. ⚠️ Five, not the issue's six: the
-    sixth (the deployed-build acceptance) stays open and the PR says so. One
+    change → UPDATE; an identical re-assertion → NOOP), the two it refuses (a
+    negation, a noun substitution) — plus a fourth shape a reader must not
+    confuse with a REFUSAL: an ADD whose closest prior shares nothing with it, so
+    the overlap is a genuine 0.0 rather than a close refusal. ⚠️ Five, not the
+    issue's six: the sixth (the deployed-build acceptance) stays open and the PR
+    says so. ⚠️ The ABSENCE shape — no prior compared at all, `near_miss is
+    None` — is NOT among these five (every case here hands the classifier one
+    prior, so all five compare something); it is pinned separately in
+    `test_an_empty_prior_set_does_not_read_as_a_refusal`. One
     assertion per SHAPE, not per gate: what is pinned is the outcome and the
     code that explains it, never how the ladder is built.
 
@@ -252,13 +259,16 @@ def test_the_pair_shapes_decide_and_record_why():
         assert row.decision == "ADD", row.decision
         assert row.near_miss is not None, "an ADD over a prior set must say why"
 
-    # The near-miss is a MEASUREMENT: the refused pairs were close, the absent
-    # one was not. Before #15628 all four printed `overlap=0.0`.
+    # The near-miss is a MEASUREMENT: the two close refusals are close, and the
+    # pair that shares nothing with its prior is refused at ZERO overlap. Before
+    # #15628 all four printed `overlap=0.0`. ⚠️ `far` is a REFUSAL at 0.0, not an
+    # absence — the prior was present and the entity gate declined it; the absence
+    # shape (`near_miss is None`) is a different test.
     assert negation.near_miss["overlap"] >= 0.6, negation.near_miss
     assert substitution.near_miss["overlap"] >= 0.6, substitution.near_miss
     assert far.near_miss["overlap"] == 0.0, far.near_miss
     assert negation.near_miss != far.near_miss, (
-        "an absence and a refusal must not serialise identically")
+        "a close refusal and a zero-overlap one must not serialise identically")
 
     # A #5006 attachment refusal — the same claim re-asserted with a WIDER entity
     # set — is refused by the fold's attachment guard, NOT by the value test.

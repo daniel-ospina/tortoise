@@ -12054,7 +12054,10 @@ _NON_COUNT_GATE_KEYS = frozenset({"stats", "batch", "decisions"})
 #: refused by one gate"* serialised IDENTICALLY. ``near_miss`` is
 #: ``{"overlap": float, "refused": <closed-set code>, "priors": int}`` — two
 #: numbers and a code from ``extractor_v2._NEAR_MISS_CODES``, no text of either
-#: side. ⚠️ It is also the ONE member that is shape-checked: the flat keys above
+#: side. ⚠️ Each member is checked INDEPENDENTLY, so a producer that supplies only
+#: some of them forwards only those: a partial dict is a partial measurement, not
+#: a rejected one (a row carrying `{"priors": 192}` alone is admitted). ⚠️ It is
+#: also the ONE member that is shape-checked: the flat keys above
 #: are forwarded VERBATIM by the allow-list (a key filter only — their values get
 #: no type or closed-set check), while `near_miss` is projected by
 #: `_capture_near_miss`, member by member. Do not read the allow-list as a bound
@@ -12131,8 +12134,11 @@ def _capture_consolidation_witness(block) -> dict:
     (``row[key]``, no type or closed-set check — see the note on
     ``_CONSOLIDATION_ROW_KEYS``). The one nested member, ``near_miss``
     (#15628), is the sole member that is projected — by `_capture_near_miss`,
-    member by member — so it is the one value here that cannot arrive as
-    whatever a foreign producer wrote.
+    member by member — so it is the one value here whose MEMBERS cannot arrive as
+    whatever a foreign producer wrote. The projection is per member, not
+    all-or-nothing: a dict with one usable member forwards that member alone
+    (measured: `{"priors": 192}` rides), and only a dict with NO usable member
+    becomes `{}` and is dropped.
     """
     empty = {"priors": {}, "decisions": {}, "candidates": []}
     if not isinstance(block, dict):
