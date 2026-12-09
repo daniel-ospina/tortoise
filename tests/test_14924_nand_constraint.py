@@ -8914,6 +8914,46 @@ class TestAReportIsNotAClaim:
         assert claim_type(
             "Recorded, the very detailed quarterly finance lease says the rent is 1000."
         ).anonymous_cause == _CAUSE_UNSTATED
+        # ⛔ THE FIRST TOKEN IS NOT THE WHOLE RULE (#15652 review 23/24, measured): an AGENT
+        # preposition must reach across an interposed word, or one adverb buys the rung hole
+        # back. Every pair below is PUNCTUATION-LESS, so the separator arm cannot see it, and
+        # each is carried by a DIFFERENT set member — dropping any one of `by`/`through`/`via`/
+        # `per` from `_AGENT_PREPOSITIONS` reds its own row. With the whole set removed (measured
+        # on the first-token rule) the first pair falls to `None` — the RUNG hole an armed
+        # decider can answer with a NAND, and the very row this PR was opened for — and the rest
+        # type two identities (`recorded today through alice the lease` / `… bob …`) and write.
+        for a, b in (
+                ("recorded today by alice the office is in lisbon",
+                 "recorded today by bob the office is in porto"),
+                ("Recorded today through Alice the lease says the rent is 1000.",
+                 "Recorded today through Bob the lease says the rent is 1200."),
+                ("Recorded today via Alice the lease says the rent is 1000.",
+                 "Recorded today via Bob the lease says the rent is 1200."),
+                ("Recorded today per Alice the lease says the rent is 1000.",
+                 "Recorded today per Bob the lease says the rent is 1200.")):
+            interposed = attribution_decision(a, b)
+            assert interposed is not None, (a, b)
+            assert interposed["verdict"] == NLI_NEUTRAL, (a, b, interposed)
+            assert not writes_nand(interposed), (a, b, interposed)
+        assert claim_type(
+            "recorded today by alice the office is in lisbon"
+        ).anonymous_cause == _CAUSE_UNSTATED
+        # ⛔ AND AN AUXILIARY IS NOT SCANNED ACROSS THE SPAN (#15652 review 24, measured): it
+        # opens a clause as the FIRST token (the `are attached` row above is carried by the
+        # separator), but further in it is the record's OWN predicate — *"Recorded minutes WILL
+        # say …"* is `recorded minutes`, one record giving one slot two values. Reading
+        # auxiliaries across the span turned all three of these into neutrals.
+        for a, b in (
+                ("Recorded minutes will say the rent is 1000.",
+                 "Recorded minutes will say the rent is 1200."),
+                ("Recorded statements can confirm the rent is 1000.",
+                 "Recorded statements can confirm the rent is 1200."),
+                ("Recorded minutes are saying the rent is 1000.",
+                 "Recorded minutes are saying the rent is 1200.")):
+            aux_interposed = attribution_decision(a, b)
+            assert aux_interposed is not None, (a, b)
+            assert aux_interposed["verdict"] == NLI_CONTRADICTION, (a, b, aux_interposed)
+
 
         # ⛔ A SPANNED VERB IS REFUSED ON THE FORWARD FRAME ONLY (#15652 review 19/21): the
         # forward scan can run past a reporting verb (`according to Alice said the lease`
@@ -9121,20 +9161,13 @@ class TestAReportIsNotAClaim:
             "The 2026 lease says the licence limit is 25.")
         assert seats is not None and seats["verdict"] == NLI_CONTRADICTION, seats
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "a sentence-initial participle whose FIRST token is an adverb (`Recorded clearly by "
-        "Alice …`) is not recognised as clause-heading, and when a conjunction follows the "
-        "agent the backward scan drops it: both sides type the SAME record and a NAND is "
-        "written between two witnesses. Pre-existing (measured on main), declared in "
-        "evals/claim-relations/README.md residual 2, and closing it needs the structural read "
-        "of the participle's own clause tracked with #15667"))
     def test_an_adverb_before_the_agent_does_not_write_between_two_witnesses(self) -> None:
-        """⛔ THE DECLARED RESIDUAL IS A WRITE AND A RUNG HOLE, NOT "MERELY UGLY".
+        """⛔ THE DECLARED RESIDUAL WAS A WRITE AND A RUNG HOLE, NOT "MERELY UGLY" — now fixed.
 
         Residual 2 declares the first-token class (an adverb before the agent) and an
         earlier cut of it described the consequence as an ugly identity that still
         separates two agents. Measured on the tree that shipped it, that is false in two
-        directions, and this pin holds both so the declaration cannot drift back:
+        directions:
 
         * with a CONJUNCTION before the predicate the agent is dropped by the backward
           scan's ``_SOURCE_STOP`` restart, both sides type ``the lease``, and the pair
@@ -9142,9 +9175,12 @@ class TestAReportIsNotAClaim:
         * with no conjunction the leg answers ``None``, which is the rung hole the arm
           exists to close (an armed decider writes through it).
 
-        Both reproduce on ``origin/main``, so neither is a regression of this branch: the
-        defect is the DECLARATION claiming the class is safe. `xfail(strict=True)` means a
-        real fix turns this into an XPASS and the marker must be deleted with it.
+        Both reproduce on ``origin/main``. This pin carried ``xfail(strict=True)`` while they
+        were open; signal (c) — an AGENT preposition read across the span — closes both for
+        the ``by``/``through``/``via``/``per`` spellings, so the marker is deleted as the
+        xfail reason required and the assertions below are now REQUIRED. What is still open is
+        the preposition the agent set does not carry (``Recorded today regarding Alice …``),
+        which is the declared residual on #15685 and still needs the structural read.
         """
         from tortoise.connection_dispatch import attribution_decision
 

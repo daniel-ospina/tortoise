@@ -3144,7 +3144,43 @@ _CAUSE_SPANS_VERB = "source-spans-verb"
 #: ⚠️ The `_AUXILIARIES` half can only fire on a spelling English does not normally produce
 #: (*"recorded is …"*), so it is a guard for non-canonical/ASR input rather than for the two
 #: shapes above; its only possible effect is a MISS, never a write.
+#:
+#: ⚠️ AND THIS FIRST TOKEN IS NOT THE WHOLE RULE: on its own it leaves the agent-preposition
+#: shapes to the rung, because one interposed word defeats it. *"Recorded today by Alice the
+#: office is in Lisbon."* / *"… Bob … Porto."* answers `None` — the same RUNG hole an armed
+#: decider can answer with a NAND — and *"Recorded today through Alice the lease says …"* /
+#: *"… Bob …"* types two identities (``recorded today through alice the lease`` / ``… bob …``).
+#: Both MEASURED on this tree with the first token alone (#15652 review 23/24). See
+#: :data:`_AGENT_PREPOSITIONS`.
 _CLAUSE_HEADING_TOKENS: frozenset[str] = _PREPOSITIONS | _AUXILIARIES
+
+#: The prepositions that introduce an AGENT often enough to prove a sentence-initial reporting
+#: participle heads a clause of its own EVEN WHEN A WORD SITS BETWEEN THEM — *"recorded today
+#: **by** Alice"*, *"recorded and filed **by** Alice"*, *"recorded yesterday **through** the
+#: clerk"*, *"recorded **via** the agency"*, *"recorded **per** Alice"*.
+#:
+#: ⛔ WHY THESE FOUR AND NOT THE OTHER ~55 (#15652 review 23-24, measured both ways): the rule
+#: has to hold at the same time that *"recorded minutes **of the meeting say …"* is
+#: ATTRIBUTIVE. ``of``/``from``/``with``/``for``/``in``/``on``/``after`` cannot join this set —
+#: each heads a NOUN's adjunct in the subject-NP spellings review 24 measured (*"statements
+#: **from** the tenant"*, *"interviews **with** staff"*, *"minutes **for** the audit"*), so
+#: reading them across the span turns a record's own statement back into an unidentified source
+#: and loses a SAME-SOURCE contradiction main records. They still govern when they are the FIRST
+#: token after the participle (:data:`_CLAUSE_HEADING_TOKENS`), which is where they really do
+#: open the clause.
+#:
+#: ⚠️ THESE FOUR ARE NOT IMMUNE EITHER, and the cost is MEASURED rather than argued away: an
+#: agent preposition INSIDE the subject noun phrase is attributive too — *"Recorded minutes **by
+#: the auditor** say the rent is 1000."* / *"… 1200."* is one record with two values, and it
+#: answers `neutral` once this set is scanned across the span (it typed `recorded minutes by the
+#: auditor` before). Same for *"… through the agency"*, *"… via email"*, *"… per the audit"*.
+#: That is a declared MISS (eval README residual 6) and the trade is deliberate: with the first
+#: token alone, *"recorded today by alice the office is in lisbon"* answers `None` — the RUNG
+#: hole an armed decider can answer with a NAND — and *"Recorded today through Alice the lease
+#: says …"* / *"… Bob …"* writes. A rung hole can WRITE; this can only miss.
+_AGENT_PREPOSITIONS: frozenset[str] = frozenset({
+    "by", "through", "via", "per",
+})
 
 
 def _names_a_predicate(tokens: Sequence[str]) -> bool:
@@ -3275,7 +3311,8 @@ def _attribution_frame(words: Sequence[str],
                 # OWN — skipping it let the backward window run past that clause and collapse
                 # two witnesses into one identity (a NAND, no rung armed), or left the pair to
                 # the rung.
-                # ⛔ TWO SIGNALS, AND ONLY ONE TOKEN IS READ (#15652 review 23-24, measured).
+                # ⛔ THREE SIGNALS, AND THE FIRST TOKEN IS NOT THE WHOLE RULE (#15652 review
+                # 23-24, measured).
                 # (a) The FIRST token after the participle: a preposition or an auxiliary
                 #     there means it heads a clause of its own — *"recorded **by** Alice"*,
                 #     *"recorded **in** March"*, *"recorded **per** Alice"* — and no agent is
@@ -3284,20 +3321,37 @@ def _attribution_frame(words: Sequence[str],
                 #     punctuation-less ASR spelling of the same shape
                 #     (*"reported by alice the office is in lisbon"*) is caught by (a), and a
                 #     participle closed by a comma (*"Recorded, the lease says …"*) by (b).
+                # (c) An :data:`_AGENT_PREPOSITIONS` member anywhere in that span. ⛔ (a)
+                #     ALONE IS NOT ENOUGH: one interposed word leaves the pair to the rung —
+                #     *"recorded today by alice the office is in lisbon"* answers `None`
+                #     (measured on the first-token rule, which is the row this PR exists to
+                #     close) — and *"Recorded today through Alice the lease says …"* /
+                #     *"… Bob …"* types two identities and writes (measured on main).
+                # ⛔ AUXILIARIES ARE NOT SCANNED ACROSS THE SPAN (review, measured): they
+                # open a clause as the FIRST token — `_CLAUSE_HEADING_TOKENS` carries them —
+                # but an auxiliary further in is the `record`s own predicate (*"Recorded
+                # minutes WILL say …"*, *"recorded statements CAN confirm …"*), which types
+                # `recorded minutes` and contradicts, exactly as the `of`/`from` pins above
+                # do. Reading them across the span turned three of those into neutrals.
                 # ⛔ BUT NOT EVERY PREPOSITION IN THE SPAN: one INSIDE the subject noun phrase
                 # belongs to what the participle modifies (*"recorded minutes **of the
                 # meeting** say …"*, *"recorded statements **from the tenant** say …"*), and
                 # reading the whole span turned those into unidentified sources, losing the
                 # SAME-SOURCE contradiction main records (one source, two values — the `of` and
                 # `from` spellings type as VOICES, so it is that arm and not the two-records
-                # one).
+                # one). That is why (c) reads the agent set, not the table — and the agent set
+                # costs its OWN attributive shapes (*"recorded minutes **by the auditor**
+                # say …"*), a declared MISS in the eval README: a rung hole can WRITE where
+                # this can only miss.
                 later = next((index for index in range(i + 1, len(words))
                               if words[index] in REPORT_PREDICATES), len(words))
                 headed = (i + 1 < len(words)
                           and words[i + 1] in _CLAUSE_HEADING_TOKENS)
                 separated = any(breaks[index] if index < len(breaks) else False
                                 for index in range(i + 1, later))
-                if not i and not headed and not separated:
+                reached = any(words[index] in _AGENT_PREPOSITIONS
+                              for index in range(i + 1, later))
+                if not i and not headed and not separated and not reached:
                     continue
                 return "", i + 1, _CAUSE_UNSTATED
             return phrase, i + 1, ""

@@ -348,12 +348,17 @@ FLAG, not a missing capability.
      - **the rung hole**: `"Reported clearly by Alice the office is in Lisbon."` / `"… Bob …
        Porto."` answers `None`, so an armed decider writes through it.
 
-     Both are pinned `xfail(strict=True)` in `tests/test_14924_nand_constraint.py` — a real fix
-     turns them into XPASSes and the markers must go with it — so this is a declared residual
-     with its measurement attached, not an implied one. One agent stating two rents still
-     contradicts, as it should. Closing the class needs a structural read of the participle's
-     own clause, the blast radius that also leaves residual 5 with #15667 (`#15667` carries the
-     measurement).
+     Both were pinned `xfail(strict=True)` in `tests/test_14924_nand_constraint.py` — a real
+     fix turns them into XPASSes and the marker must go with it — and both DO XPASS on this
+     tree, so the marker is gone and the pin is plain: signal (c) is the fix. ⛔ (c) reads
+     `by`/`through`/`via`/`per` as AGENT prepositions even when a word sits between them, so
+     both spellings above now abstain instead of typing `the lease` twice. What remains of the
+     class is the preposition the agent set deliberately does not carry —
+     `"Recorded today regarding Alice the lease says the rent is 1000."` / `"… concerning Bob …
+     1200."` still types `recorded today regarding alice the lease` / `… bob …` and WRITES
+     (measured; main carries it too) — recorded on **#15685**. One agent stating two rents still
+     contradicts, as it should. Closing what is left needs a structural read of the
+     participle's own clause, the blast radius that also leaves residual 5 with #15667.
 
   3. an apostrophe-less OWNER whose name does not end in `s` (`"Alice report says …"`) is
      still read as a record, because that arm keys on the plural `s` that ASR emits and
@@ -415,16 +420,35 @@ FLAG, not a missing capability.
      reads the source as `recorded in march the lease` — a verbal clause inside the identity,
      which is how *"Recorded by Alice; … says …"* / *"… by Bob …"* collapsed two witnesses into
      ONE record and wrote a NAND with no rung armed (measured on main before this fix). The
-     discriminator is POSITIONAL and reads the FIRST token after the participle, plus the
-     clause separators: a preposition or an auxiliary there means the participle heads a clause
-     of its own (`recorded in March`, `recorded per Alice`, `recorded by Alice`), and a
-     separator anywhere before the next reporting predicate means the same. A preposition
-     INSIDE the subject noun phrase is NOT enough — `recorded minutes of the meeting say …`
-     is attributive and still contradicts (pinned), which is why the scan reads one token and
-     not the whole span.
+     discriminator is POSITIONAL and reads THREE signals: (a) the FIRST token after the
+     participle — a preposition or an auxiliary there means the participle heads a clause of its
+     own (`recorded in March`, `recorded per Alice`, `recorded by Alice`), and no agent is
+     required for that; (b) a clause separator anywhere before the next reporting predicate
+     (`Recorded, the lease says …`); (c) an AGENT preposition (`by`/`through`/`via`/`per`)
+     anywhere in that span — NOT the auxiliaries, which open a clause only as the FIRST token and
+     are otherwise the record's own predicate (`Recorded minutes WILL say …` is
+     `recorded minutes`, pinned). A preposition INSIDE the subject noun phrase is NOT enough —
+     `recorded minutes of the meeting say …` is attributive and still contradicts (pinned),
+     which is why the scan does not read the whole table.
 
-     ⚠️ The preposition table is FINITE: a first token it does not carry keeps the pre-existing
-     identity-absorbing behaviour, which is declared under residual 2 with its measurement.
+     ⛔ (c) IS NOT REDUNDANT WITH (a): with (a)+(b) alone, `recorded today by alice the office
+     is in lisbon` / `… bob … porto` answers `None` — the RUNG hole an armed decider can answer
+     with a NAND, which is the row this whole arm was opened for — and `Recorded today through
+     Alice the lease says …` / `… Bob …` types two identities and writes. All four set members
+     are pinned PUNCTUATION-LESS (#15652 review 23/24, measured).
+
+     ⚠️ RESIDUALS, declared rather than implied closed — two, and they pull opposite ways:
+     · the AGENT set costs its own attributive shapes, because those four prepositions also
+       head a noun's adjunct: `Recorded minutes by the auditor say the rent is 1000.` /
+       `… 1200.` is one record with two values and answers `neutral` (as do `… through the
+       agency`, `… via email`, `… per the audit`). A MISS, and the trade is the one this leg
+       makes everywhere else: the first-token-only read leaves the RUNG hole above, which can
+       WRITE, where this can only miss.
+     · an interposed word followed by a preposition OUTSIDE the agent set (`Recorded today
+       regarding Alice the lease says …`) still reads as attributive and keeps the pre-existing
+       write of residual 2. The agent set cannot grow to cover it without taking the subject-NP
+       shapes above. Recorded on **#15685**; closing either one needs the structural read of the
+       participle's own clause that also leaves residual 5 with #15667.
   ⛔ A hedge does NOT outrank a state change: the deferral runs first, so `"the limit is
   roughly 24 hours"` / `"the limit is now 4 hours"` still SUPERSEDES — the hedge rule only
   decides the pairs no change argument claims.
