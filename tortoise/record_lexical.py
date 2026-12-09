@@ -275,7 +275,8 @@ def set_read_route(g, out: dict | None = None):
     it has not been given the evidence for.
 
     ``out`` is a CALLER-OWNED SINK (:meth:`ResidencyRoute` carries the reason,
-    never the provenance) that receives ``{"declaration_source": …}`` — the same
+    never the provenance) that receives ``{"declaration_source": …,
+    "declaration_read": …}`` — WHAT DECIDED and WHAT THE MARKER HELD — the same
     caller-owned-sink shape ``tortoise_fts_query`` already uses for
     ``read_status_out`` / ``leg_trace`` / ``served_out`` (#3862/#8447/#12941), so
     this adds no method and changes no caller. It exists because the two facts are
@@ -307,9 +308,21 @@ def set_read_route(g, out: dict | None = None):
         # `marker=None`, which is the pre-existing behaviour.
         if out is not None:
             out["declaration_source"] = None
+            out["declaration_read"] = (
+                declared.source if declared is not None else None)
         return route_residency(marker=None, coordinate=None)
     if out is not None:
         out["declaration_source"] = declaration.source
+        # ⛔ `declaration_source` says what DECIDED; this says what the MARKER
+        # HELD. They differ exactly where the paragraph above says `source`
+        # separates the cases, and dropping the second would make an operator's
+        # typo read as "nothing was ever declared": with residency armed, an
+        # unreadable `:Meta` read (`unreadable:ConnectionError`) and a malformed
+        # one (`malformed:'partal'`) both fall to this leg's arming, so the sink
+        # would report `arming:TORTOISE_RECORD_TEXT_LEG` — identical to a graph
+        # with no `:Meta` node at all, and identical to each other.
+        out["declaration_read"] = (
+            declared.source if declared is not None else None)
     # ⭐ THE SET-READ ARM OF `mark_residency`, and `hits=0` is not a lie about the
     # answer. `hits > 0` exists to let a NON-EMPTY answer prove visibility for a
     # read that NAMED a key; a set read names none, and a non-empty answer proves

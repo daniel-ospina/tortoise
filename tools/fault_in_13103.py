@@ -292,15 +292,27 @@ def _measure_leg(scope, query: str, limit: int) -> dict:
     return {"rows": rows, "count": len(rows), "cold_ms": elapsed_ms}
 
 
-def _measure_tail(graph, scope, query: str, limit: int) -> dict:
-    """`run_fts_query` WITH the fault-in tail — the leg a search actually calls."""
-    from tortoise import record_lexical as rt
+def _measure_tail(graph, scope, query: str, limit: int, sdk_like=None) -> dict:
+    """`run_fts_query` WITH the fault-in tail, through the SEARCH DOOR.
+
+    ⛔ THROUGH THE DOOR, not `rt.searcher(...)` directly. The door
+    (``sdk._record_lexical_searcher``) is the only place the router's decision is
+    acted on and the only place ``residency_reason`` / ``residency_source`` are
+    attached, so a probe that built the searcher itself measured a leg no search
+    ever calls — and was blind, by construction, to the fields this change adds.
+    Routing is the behaviour under test; measuring around it is how a probe
+    reports on a path production does not take.
+    """
+    from types import SimpleNamespace
+
+    from tortoise.sdk import _record_lexical_searcher
     from tortoise.search_engine import run_fts_query
 
-    pg_text = rt.searcher(carried=(scope.org_id, scope.graph_id))
+    pg_text = _record_lexical_searcher(
+        sdk_like, timeout_ms=None, projection=SimpleNamespace(g=graph))
     if pg_text is None:
-        _fail("the lexical searcher resolved to None while armed — the leg would "
-              "be silently off on every read")
+        _fail("the SEARCH DOOR supplied no record searcher — the router routed "
+              "`serve`, so the leg is off on every read, or the leg is unarmed")
     leg_trace: list[dict] = []
     t0 = time.perf_counter()
     rows = run_fts_query(graph, query, entity_type="point", limit=limit,
@@ -523,12 +535,13 @@ def main(argv: list[str] | None = None) -> int:
     route_provenance: dict = {}
     route = record_lexical.set_read_route(graph, route_provenance)
 
+    sdk_like = _SdkLike()
     leg = _measure_leg(scope, NEEDLE_QUERY, args.limit)
-    tail = _measure_tail(graph, scope, NEEDLE_QUERY, args.limit)
+    tail = _measure_tail(graph, scope, NEEDLE_QUERY, args.limit, sdk_like)
     #: THE SATURATED ARM (#15546): the graph answers in full and the record-only
     #: node must still come back. Measured through the SAME two functions the
     #: empty-answer arm uses, so the two cannot drift.
-    sat = _measure_tail(graph, scope, SATURATED_QUERY, args.limit)
+    sat = _measure_tail(graph, scope, SATURATED_QUERY, args.limit, sdk_like)
     sat_ids = [row[0] for row in sat["rows"]]
     tail_ids = [row[0] for row in tail["rows"]]
     missing = [pid for pid in tail_ids if pid not in

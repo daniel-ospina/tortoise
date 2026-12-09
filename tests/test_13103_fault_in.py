@@ -76,9 +76,20 @@ def test_a_record_only_match_is_returned_and_the_tail_asks_when_the_router_says_
 
     calls: list = []
     trace: list[dict] = []
+
+    def _routed(rows, **kw):
+        # The DOOR attaches these to the searcher; this reproduces that shape so
+        # the trace's own fields are measured rather than assumed.
+        fn = _searcher(rows, **kw)
+        fn.residency_reason = "residency-miss"
+        fn.residency_source = "arming:TORTOISE_RECORD_TEXT_LEG"
+        fn.residency_declaration_read = "malformed:'partal'"
+        return fn
+
     rows = run_fts_query(
         _GraphHoldingNothing(), "dhow charter", entity_type="point", limit=3,
-        leg_trace=trace, pg_text=_searcher([("pNEEDLE", 0.42)], calls=calls))
+        leg_trace=trace,
+        pg_text=_routed([("pNEEDLE", 0.42)], calls=calls))
     assert rows == [("pNEEDLE", 0.42)], (
         "the record's candidate must reach the fused pool — otherwise a demoted "
         "node is unfindable by search, which is the defect #13103 exists to fix")
@@ -86,6 +97,14 @@ def test_a_record_only_match_is_returned_and_the_tail_asks_when_the_router_says_
     assert any(e.get("provenance") == "record_lexical" for e in trace), (
         "the tail's contribution must be attributable by PROVENANCE, not by the "
         "leg slot it shares with the graph's own answer")
+    routed = next(e for e in trace if e.get("provenance") == "record_lexical")
+    assert routed.get("residency") == "residency-miss", (
+        "the trace must say WHY the record was asked — `residency-miss` and "
+        "`cache-unreachable` have different repairs")
+    assert routed.get("residencySource") == "arming:TORTOISE_RECORD_TEXT_LEG"
+    assert routed.get("residencyDeclaration") == "malformed:'partal'", (
+        "a broken `:Meta` read must stay visible in the trace: the deciding "
+        "source alone makes it read as 'nothing was ever declared'")
 
     # A SATURATED graph answer is where a partial cache hides everything: the
     # record-only node must still come back (#15546), and the record's share of
@@ -222,8 +241,32 @@ def test_the_search_door_routes_through_the_residency_router(monkeypatch):
     monkeypatch.delenv("TORTOISE_RESIDENCY", raising=False)
     monkeypatch.delenv("TORTOISE_RECORD_TEXT_LEG", raising=False)
     _declare(monkeypatch, ABSENT)
-    unassessed = rl.set_read_route(object())
+    sink: dict = {}
+    unassessed = rl.set_read_route(object(), sink)
     assert unassessed.serves and unassessed.reason == "unassessed"
+    assert sink == {"declaration_source": None, "declaration_read": None}, (
+        "NOT ASSESSED must leave the sink EXPLICITLY empty: a caller that "
+        "found no key could not tell 'nothing was read' from 'the sink was "
+        "never filled'")
+
+    # 4b. A MALFORMED `:Meta` read falls to the arming (ask the record rather than
+    #     stay silent) — but the sink must still say a declaration EXISTED and was
+    #     broken, or an operator's typo reads as "nothing was ever declared".
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+    # ⛔ BOTH flags, and that is the point of the arm: with `TORTOISE_RESIDENCY`
+    # off no declaration is read ANYWHERE, so the malformed `:Meta` node is not
+    # seen at all (`declaration_read is None` — indistinguishable from absent,
+    # because there it IS absent). The broken-declaration case only exists with
+    # the marker armed.
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    _declare(monkeypatch, _declaration(residency.COVERAGE_COMPLETE,
+                                       "malformed:'partal'"))
+    broken: dict = {}
+    assert rl.set_read_route(object(), broken).fetches_record
+    assert broken == {"declaration_source": "arming:TORTOISE_RECORD_TEXT_LEG",
+                      "declaration_read": "malformed:'partal'"}, (
+        "the deciding source and the marker's own source are different facts; "
+        "collapsing them makes a broken declaration invisible")
 
 
 def test_a_resident_hit_wins_over_the_records_copy_of_it():

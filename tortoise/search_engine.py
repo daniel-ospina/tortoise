@@ -2378,7 +2378,8 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
                  declined: bool = False,
                  provenance: str | None = None,
                  residency: str | None = None,
-                 residency_source: str | None = None) -> dict:
+                 residency_source: str | None = None,
+                 residency_declaration_read: str | None = None) -> dict:
     entry = {"leg": leg, "ran": ran, "degraded": degraded,
              "reason": reason, "count": count}
     if mechanism is not None:
@@ -2403,6 +2404,11 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
         # leg was armed", and the second reads ~100 % miss on an armed deployment
         # by construction.
         entry["residencySource"] = residency_source
+    if residency_declaration_read is not None:
+        # WHAT THE MARKER HELD, which `residencySource` cannot report when the
+        # declaration fell through to this leg's arming (a malformed or
+        # unreadable `:Meta` read does). Absent when nothing was declared.
+        entry["residencyDeclaration"] = residency_declaration_read
     return entry
 
 
@@ -3131,8 +3137,12 @@ def run_fts_query(
     record-only node was never looked for. Whether to ask is now
     ``residency_router.route_residency``'s decision, taken by the CALLER
     (``sdk._record_lexical_searcher`` → ``record_lexical.set_read_route``); a
-    ``serve`` route supplies no searcher at all, so a declaration-complete
-    deployment still pays nothing. When the record does answer into a SATURATED
+    ``serve`` route supplies no searcher at all, so a deployment the router
+    serves pays nothing beyond the ``:Meta`` read that decided it. ⚠️ READ THAT
+    WITH `TORTOISE_RESIDENCY`: with the marker UNARMED (the default) no
+    declaration is read anywhere, so a COMPLETE ``:Meta`` node does NOT turn this
+    leg off — there the off-switch is ``TORTOISE_RECORD_TEXT_LEG=0``. When the
+    record does answer into a SATURATED
     graph list the two are fused by RANK (``FAULT_IN_RRF_K``) rather than
     appended, and the record's share is capped per query
     (``FAULT_IN_TAIL_MAX_ROWS``) — the cost, and what it can never do (restore a
@@ -3212,19 +3222,25 @@ def run_fts_query(
 
         THE COST, AND WHY IT IS SAFE TO ASK ON EVERY SUCH READ. Two bounds, both
         PRE-EXISTING, and one this change adds:
-        * the statement's ``LIMIT`` is this leg's own ``limit``;
+        * the text statement's ``LIMIT`` is this leg's own ``limit``;
         * its ``statement_timeout`` is ``min(RECORD_STATEMENT_TIMEOUT_MS, the
           leg's budget)`` (``record_lexical.text_search`` → ``record_serve.
           open_record``, ``#11691``). ⛔ NOT "a share of the read": there is no
           division on this path — ``record_vector.record_statement_ms`` is the
           DENSE leg's — so the bound is the read's whole per-leg budget
           (``VECTOR_LEG_BUDGET_MS``, 500 ms) applied PER STATEMENT, and a folded
-          ``object``/``subject`` read issues THREE of them: the fold's row
-          prefetch, the fold's event prefetch, then the text statement
-          (``record_vector`` states the same count — *"these two labels spend
-          their three statement shares on (rows, events, kNN)"*). Three statements
-          can therefore spend ≈3× that budget. Named here because understating it
-          is how the bound gets lost;
+          ``object``/``subject`` read issues SEVEN of them, not three: three DATA
+          statements (the fold's row prefetch, the fold's event prefetch, then
+          the text statement) plus FOUR from the tenant prologue running twice —
+          ``text_search`` scopes the connection and ``read_lifecycle_events``
+          scopes the SAME connection again, and ``_apply_tenant_scope`` issues a
+          ``set_config`` plus its read-back each time (``#9600``). ⛔ A count of
+          THREE is the DATA statements only, which is the convention
+          ``record_vector``'s *"three statement shares"* uses for its budget
+          DIVISION — but no division happens here, so the timeout applies to all
+          seven and the folded arm can spend ≈7× the 500 ms leg budget. Named
+          here because understating it is how the bound gets lost, and this
+          sentence understated it twice;
         * the record's share of a SATURATED pool is capped
           (``FAULT_IN_TAIL_MAX_ROWS``), which is what stops a cold population
           taking the pool over.
@@ -3261,6 +3277,7 @@ def run_fts_query(
         #: directly, e.g. a tool), which is why every use below is a getattr.
         _why = getattr(pg_text, "residency_reason", None)
         _why_from = getattr(pg_text, "residency_source", None)
+        _why_read = getattr(pg_text, "residency_declaration_read", None)
         if pg_text is None or not query:
             return resident
         try:
@@ -3274,7 +3291,8 @@ def run_fts_query(
                     "fts", ran=True, degraded=False,
                     reason="record_text_declined", count=len(resident),
                     declined=True, provenance="record_lexical", residency=_why,
-                    residency_source=_why_from))
+                    residency_source=_why_from,
+                    residency_declaration_read=_why_read))
             return resident
         if not extra:
             return resident
@@ -3348,7 +3366,8 @@ def run_fts_query(
                     "fts", ran=True, degraded=False,
                     reason="record_text", count=len(fresh),
                     declined=False, provenance="record_lexical", residency=_why,
-                    residency_source=_why_from))
+                    residency_source=_why_from,
+                    residency_declaration_read=_why_read))
             return [(key, score_of[key]) for key in ordered[:limit]]
         merged = list(resident)
         added = 0
@@ -3372,7 +3391,8 @@ def run_fts_query(
                 # is exactly what `LEG_PROVENANCE_KEY` was added for (#2518): "which
                 # pass produced this entry, for a leg asked twice in one read".
                 provenance="record_lexical", residency=_why,
-                    residency_source=_why_from))
+                    residency_source=_why_from,
+                    residency_declaration_read=_why_read))
         return merged
 
     if entity_type == "operator":

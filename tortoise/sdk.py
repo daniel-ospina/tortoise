@@ -1406,6 +1406,7 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None):
         if reader is not None and route is not None:
             reader.residency_reason = route.reason
             reader.residency_source = declared_by
+            reader.residency_declaration_read = provenance.get("declaration_read")
         return reader
     except Exception:  # noqa: BLE001, RUF100 — never let the accelerator break a read
         _logger.debug("record lexical searcher unavailable — using the graph",

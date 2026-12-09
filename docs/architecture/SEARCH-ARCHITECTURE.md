@@ -871,11 +871,12 @@ deployed, armed and inert (the `#13610` failure mode). A COMPLETE declaration st
 only with `TORTOISE_RESIDENCY` ARMED: with the marker off no declaration is read anywhere in the product,
 so in that position the off-switch is `TORTOISE_RECORD_TEXT_LEG=0`.
 
-⛔ **It is not a reopen and it moves nothing.** §6.2's decision (the text index stays in the graph) is
-unchanged: the graph's `db.idx.fulltext` leg still runs, still leads, and still ranks. This is a
-second, additive candidate generator, and the union is by RANK — so a faulted-in candidate can only
-add reachability. ⚠️ **The earlier claim that it "can never displace a hit the resident graph found" is
-CORRECTED**: appending every record row at a rank ≥ `limit` meant a faulted-in candidate could never be
+⛔ **It is not a reopen, and what it moves is RANK — never a score.** §6.2's decision (the text index
+stays in the graph) is unchanged: the graph's `db.idx.fulltext` leg still runs, still leads, and still
+ranks. This is a second candidate generator whose union is by RANK, so a faulted-in candidate can add
+reachability — and, on a SATURATED answer, can take the lowest-ranked slot in the pool while never
+changing any row's SCORE. ⚠️ **The earlier claim that it "can never displace a hit the resident graph
+found" is CORRECTED**: appending every record row at a rank ≥ `limit` meant a faulted-in candidate could never be
 seen once the graph's answer was full, which is exactly the deployed probe. On a saturated answer the
 two ranked lists are fused by `FAULT_IN_RRF_K` (the caller's own fusion constant) and each row keeps
 its own scorer's score, with equal rank keeping the RESIDENT row first; the record's share of the pool
