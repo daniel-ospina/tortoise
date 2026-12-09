@@ -3121,9 +3121,14 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
     change, the arithmetic leg) was absent from its score — 31/41 measured a
     lookalike. The product decides four more of these 41 without any model, and the
     score now says so. The floor is re-derived from the run, never carried.
+
+    ⛔ **And it moved again, to 48, when `#15645` added the thirteen continuity
+    classes to the pack** (41 → 54 items; 40/54 → 48/54 on the same run). The two
+    figures are not comparable as a rate — the case set grew — which is why the floor
+    is the ABSOLUTE count the run produces and is re-derived whenever the pack grows.
     """
 
-    FLOOR = 35
+    FLOOR = 48
 
     def test_the_deterministic_leg_does_not_regress(self) -> None:
         import json
@@ -3163,8 +3168,8 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
             f"contradiction, in whatever band: {fabricated}")
         assert report["correct"] >= self.FLOOR, (
             f"the deterministic leg scored {report['correct']}/{report['items']}, below "
-            f"the documented floor {self.FLOOR}/41 — re-derive the figure in "
-            "evals/README.md and the PR body, or fix the regression; a figure nothing "
+            f"the documented floor {self.FLOOR}/{report['items']} — re-derive the figure "
+            "in evals/README.md and the PR body, or fix the regression; a figure nothing "
             "runs is a measurement wearing the language of a gate")
 
 
@@ -7743,7 +7748,13 @@ class TestAContinuityAssertionIsEvidence:
         adjacent, a member the tokeniser cannot produce, or one shadowed by an earlier bar
         reddens here instead of shipping silently.
         """
-        from tortoise.connection_dispatch import CONTINUITY_CUES, NLI_SUPERSEDE
+        from tortoise.connection_dispatch import (
+            CONTINUITY_CUES,
+            CONTINUITY_STEMS,
+            NEGATED_CHANGE_WORDS,
+            NLI_SUPERSEDE,
+            _continuity_cues_in,
+        )
 
         statements = {
             "unchanged": "The support target is unchanged and now covers enterprise.",
@@ -7771,6 +7782,504 @@ class TestAContinuityAssertionIsEvidence:
             # that the refusal is attributable at all is the behaviour.
             assert (cue in (verdict.get("continuity_refused") or ())
                     or cue in str(verdict.get("evidence") or "")), (cue, verdict)
+            # ⛔ BOTH LINKS, not just the leg (#15645): the MATCHER must find this declared
+            # spelling in this statement AND the leg must record it. `continuity_refused`
+            # is written from the matcher's own result, so asserting only the leg cannot
+            # tell "the cue reached the leg" from "the matcher found something else".
+            # (`test_the_scope_of_the_continuity_read_is_the_clause` carries the
+            # DISCRIMINATING twin — the same statement with the cue removed DOES
+            # supersede — which is where "the cue is what refused this pair" is pinned.)
+            matcher, _spelled = _continuity_cues_in(new)
+            assert cue in matcher, (cue, matcher)
+
+        # ⛔ THE OTHER TWO DECLARED SETS HAVE THE SAME INVARIANT (#15645 classes (iv)/(v)).
+        # `CONTINUITY_STEMS` and `NEGATED_CHANGE_WORDS` are declarations exactly as
+        # `CONTINUITY_CUES` is, so a member of either that cannot reach the leg reddens
+        # here rather than shipping silently — and each row states the surface form it is
+        # reached by, because the stem is not the token.
+        inflected = {
+            "remain": "The support target has been remaining at 24 hours and now covers "
+                      "enterprise.",
+            "stay": "The support target is staying at 24 hours and now covers "
+                    "enterprise.",
+        }
+        negated = {
+            "change": "The support target is 24 hours for all tiers, with no change.",
+            "changed": "The support target has not changed in substance; it now covers "
+                       "enterprise.",
+            "changes": "The support target never changes and now covers enterprise.",
+            "changing": "The support target is not changing and now covers enterprise.",
+            "different": "The support target is no different; it now covers enterprise.",
+            "difference": "The support target shows no difference and now covers "
+                          "enterprise.",
+        }
+        assert set(inflected) == CONTINUITY_STEMS, sorted(CONTINUITY_STEMS - set(inflected))
+        assert set(negated) == NEGATED_CHANGE_WORDS, sorted(
+            NEGATED_CHANGE_WORDS - set(negated))
+        for cue, new in inflected.items():
+            verdict = self._verdict(old, new)
+            assert verdict["verdict"] != NLI_SUPERSEDE, (cue, verdict)
+            assert cue in (verdict.get("continuity_refused") or ()), (cue, verdict)
+            matcher, _spelled = _continuity_cues_in(new)
+            assert cue in matcher, (cue, matcher)
+        for word, new in negated.items():
+            verdict = self._verdict(old, new)
+            assert verdict["verdict"] != NLI_SUPERSEDE, (word, verdict)
+            assert any(word in cue for cue in (verdict.get("continuity_refused") or ())
+                       ), (word, verdict)
+            matcher, _spelled = _continuity_cues_in(new)
+            assert any(word in cue for cue in matcher), (word, matcher)
+
+
+class TestTheContinuityLayerReadsScopeNotSpellings:
+    """#15645 — the seven classes the #15630 guard left open, three of them REGRESSIONS.
+
+    Each was measured on `#15630`'s own head (comment 7541806855) and again here, through
+    the PRODUCTION path (`triage_pairs`), with and without a decider. The pairs marked
+    REGRESSION superseded CORRECTLY before `#15630` and were refused by it — a refusal is
+    not free: the earlier claim's interval stays open with the stale value current.
+
+    ⛔ THE FIX IS THE MECHANISM, NOT THE STRINGS. Nothing here adds a spelling to a cue
+    list: the continuity cue and the change marker are read from the CLAUSE that carries
+    them, against the answer the pair SHARES (the vocabulary both answers were computed
+    against), contractions are expanded in TOKENISATION, and a negation scoping a change
+    word is a continuity assertion rather than a denial.
+    """
+
+    @staticmethod
+    def _verdict(old: str, new: str, **kwargs):
+        from tortoise.connection_dispatch import question_scope, triage_pairs
+
+        batch = {"points": [
+            {"content": old, "about_entities": ["support"]},
+            {"content": new, "about_entities": ["support"]},
+        ], "events": [], "entities": [{"name": "support", "kind": ""}],
+            "operators": [], "relations": []}
+        verdicts, _ = triage_pairs(question_scope(batch, batch["entities"]), **kwargs)
+        return verdicts[0]
+
+    def test_class_i_a_marker_over_an_ADDITION_is_not_a_change(self) -> None:
+        """Measured before: ``supersedes`` (no decider AND with one).
+
+        `now` scopes over *"everyone is happy"* — an addition. Nothing about the support
+        target moved, and the rest of the statement restates the earlier answer verbatim.
+
+        ⛔ DISCRIMINATING TWIN: the same `now` attached to the pair's own attribute (the
+        hours) DOES supersede, so this row cannot pass by the marker being unreadable.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        old = "The support target is 24 hours for all tiers."
+        addition = ("The support target is 24 hours for all tiers and now everyone is "
+                    "happy.")
+        assert self._verdict(old, addition)["verdict"] != NLI_SUPERSEDE
+        real = ("The support target is now 4 hours for all tiers and covers enterprise.")
+        assert self._verdict(old, real)["verdict"] == NLI_SUPERSEDE
+
+    def test_class_ii_a_continuity_clause_about_ANOTHER_SUBJECT_refuses_nothing(self) -> None:
+        """REG RESSION (measured before: ``held`` where it superseded correctly on main).
+
+        *"The battery is now sealed, and the housing is still aluminium"* — `still` is
+        about the HOUSING, so it says nothing about the battery's value. Before #15630 the
+        pair superseded; the guard read the cue off the whole sentence and dropped a true
+        replacement.
+
+        ⛔ DISCRIMINATING TWIN: the same statement without the other-subject clause still
+        supersedes, so the row is not passing because the marker disappeared.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        old = "The battery is replaceable."
+        assert self._verdict(
+            old, "The battery is now sealed, and the housing is still aluminium."
+        )["verdict"] == NLI_SUPERSEDE
+        assert self._verdict(old, "The battery is now sealed.")["verdict"] == NLI_SUPERSEDE
+
+    def test_class_ii_a_continuity_clause_about_ANOTHER_ATTRIBUTE_refuses_nothing(self) -> None:
+        """REGRESSION (measured before: ``held``; it superseded correctly on main).
+
+        *"Support is now 4 hours and the price stays at $10"* — `stays` is about the PRICE.
+        This is the commonest instance of the class: another attribute of the SAME subject.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        got = self._verdict("Support is 24 hours.",
+                            "Support is now 4 hours and the price stays at $10.")
+        assert got["verdict"] == NLI_SUPERSEDE, got
+
+    def test_class_iii_a_HOMONYM_is_not_a_continuity_assertion(self) -> None:
+        """REGRESSION (measured before: ``held``; it superseded correctly on main).
+
+        *"The distillery's still now runs 500 litres an hour"* — `still` is a NOUN (the
+        apparatus), so the statement asserts a CHANGE of output. Covered by the
+        verb-position test (a cue after a determiner or a possessive is not a verb), which
+        is the brief's own preference over growing a noun blacklist.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        got = self._verdict("The distillery's output is 400 litres an hour.",
+                            "The distillery's still now runs 500 litres an hour.")
+        assert got["verdict"] == NLI_SUPERSEDE, got
+
+    def test_class_iv_an_INFLECTION_of_a_declared_cue_is_the_same_assertion(self) -> None:
+        """Measured before: ``supersedes`` — the reported defect one inflection away.
+
+        *"has been **remaining** at 24 hours and now covers enterprise"* says nothing was
+        replaced. Covered by :data:`CONTINUITY_STEMS` × a closed suffix space rather than by
+        adding ``remaining`` to the list, so the limit is stated in one place.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        got = self._verdict(
+            "The support target is 24 hours for all tiers.",
+            "The support target has been remaining at 24 hours and now covers enterprise.")
+        assert got["verdict"] != NLI_SUPERSEDE, got
+        assert "remain" in (got.get("continuity_refused") or ()), got
+
+    def test_class_v_a_CONTINUITY_statement_never_becomes_a_NAND(self) -> None:
+        """Measured before, the exact harm: `held` with no decider, and **`contradiction`
+        → a NAND operator row with one**. `no`/`not` are negation cues, so the state leg
+        never saw these pairs and the rung treated a continuity statement as a denial.
+
+        ⛔ THE TEST ARMS A DECIDER THAT ANSWERS `contradiction` FOR EVERYTHING, which is the
+        strongest form: if the pair is ever handed to the rung it WRITES a NAND, so the row
+        reddens. The three spellings are the issue's own.
+
+        ⛔ DISCRIMINATING TWIN on the last row: drop the negation (*"has changed"*) and the
+        pair DOES supersede — so the rows are not passing because the marker vanished.
+        """
+        from tortoise.connection_dispatch import (
+            NLI_CONTRADICTION,
+            NLI_SUPERSEDE,
+            writes_nand,
+        )
+
+        old = "The support target is 24 hours for all tiers."
+        spellings = (
+            "The support target has not changed in substance; it now covers enterprise "
+            "accounts.",
+            "The support target is no different.",
+            "The support target is 24 hours for all tiers, with no change.",
+        )
+        for new in spellings:
+            plain = self._verdict(old, new)
+            assert plain["verdict"] != NLI_SUPERSEDE, (new, plain)
+            assert writes_nand(plain) is False, (new, plain)
+
+            asked: list = []
+
+            # ⛔ `asked` is bound as a DEFAULT, not closed over: B023 (ruff) is right that
+            # a loop-variable closure would make every iteration share the last binder.
+            def decider(items, _asked=asked):
+                _asked.append(items)
+                return {items[0][0]: NLI_CONTRADICTION}, {}
+
+            armed = self._verdict(old, new, decider=decider)
+            assert armed["verdict"] != NLI_CONTRADICTION, (new, armed)
+            assert writes_nand(armed) is False, (new, armed)
+            # ⛔ THE GATE ITSELF: the refusal is decisive, so no rung answer can turn this
+            # pair into a write — the difference between gating the DECISION and gating the
+            # band (#15630 residual (v) was the latter).
+            assert asked == [], (new, asked)
+
+        assert self._verdict(
+            old, "The support target has changed in substance; it now covers enterprise "
+                 "accounts.")["verdict"] == NLI_SUPERSEDE
+
+    def test_class_vi_a_CONTRACTION_is_expanded_before_any_cue_reads_it(self) -> None:
+        """Measured before: ``supersedes`` — the REPORTED HARM, still occurring.
+
+        ``hasn't`` / ``didn't`` are ONE token, so neither cue class saw them and a marker
+        elsewhere in the sentence decided the pair. The fix is in TOKENISATION, so every
+        cue consumer sees ``has · not · changed`` and the negated-change continuity read
+        (class (v)) can fire at all.
+
+        Both halves are asserted: the tokeniser's own output, and the verdict.
+        """
+        from tortoise.connection_dispatch import (
+            NLI_SUPERSEDE,
+            _content_tokens,
+            _tokenise,
+        )
+
+        assert _tokenise("hasn't") == ["has", "not"], _tokenise("hasn't")
+        assert _tokenise("didn't change") == ["did", "not", "change"]
+        assert _tokenise("won't matter") == ["will", "not", "matter"]
+        # …and the CONTENT view answers with the uncontracted words, which is what a cue
+        # comparison, `answer` and the write door's `stated_opposition` all read.
+        assert "not" in _content_tokens("hasn't changed")
+        assert "hasn't" not in _content_tokens("hasn't changed")
+
+        old = "The support target is 24 hours for all tiers."
+        for new in ("The support target hasn't changed in substance but now covers "
+                    "enterprise accounts.",
+                    "The support target didn't change in substance but now covers "
+                    "enterprise accounts."):
+            got = self._verdict(old, new)
+            assert got["verdict"] != NLI_SUPERSEDE, (new, got)
+
+    def test_class_vii_NO_LONGER_reaches_the_leg_it_was_declared_for(self) -> None:
+        """Measured before: ``held`` with no label, ``contradiction`` at the `choice` rung
+        with one — the supersession its declaration exists for never happened, because
+        `no longer` always carries a negation cue and the state leg excluded it.
+
+        ``no longer`` is a declared CHANGE marker, so its own tokens are subtracted from the
+        negation bar: the `no` belongs to the change the statement asserts.
+
+        ⛔ THE OTHER SPELLING IS NOT SACRIFICED: where the answers LOCALISE, the pair is a
+        `scope`-band contradiction and must stay one — the marker fix must not write a
+        supersession over a stated denial.
+        """
+        from tortoise.connection_dispatch import NLI_CONTRADICTION, NLI_SUPERSEDE
+
+        changed = self._verdict("Support is 24 hours for all tiers.",
+                                "Support is no longer 24 hours for all tiers; it is now 8 "
+                                "hours.")
+        assert changed["verdict"] == NLI_SUPERSEDE, changed
+        assert "no longer" in str(changed.get("evidence") or ""), changed
+
+        denial = self._verdict("Support is 24 hours for all tiers.",
+                              "Support is no longer 24 hours for all tiers.")
+        assert denial["verdict"] == NLI_CONTRADICTION, denial
+
+    def test_the_ELIDED_continuation_INHERITS_the_topic(self) -> None:
+        """Measured before (review of #15645, P1): ``held`` — a TRUE replacement dropped.
+
+        *"Support is 24 hours."* / *"Support is 24 hours. Now **it** is 48."* states a real
+        change in a clause that shares NONE of the pair's vocabulary, so the vocabulary
+        read refused it and the earlier claim's interval stayed open with the stale value
+        current. An elided clause that SUBSTITUTES A VALUE is read as being about the pair
+        (:func:`_subject_elided` + :func:`_states_a_value`) — two conditions, not one; the
+        second is what keeps this from re-opening the very classes the guard exists for.
+
+        ⛔ ``48`` AND ``400`` ARE THE ROWS THAT RED ON THE PRE-FIX TREE. ``4`` IS A CONTROL,
+        not a witness (review cycle 4, instrumented): :data:`_TOKEN_RE` requires two
+        characters, so a single-character token is dropped ENTIRELY and the elided clause
+        reduces to stopwords + the marker — which the pre-existing *"asserts nothing else at
+        all"* arm accepts. ``4`` therefore supersedes on BOTH trees and says nothing about
+        this fix, and the tokeniser dependence it hints at is REAL and still open (the product
+        bug the #15654 review filed separately against the answer computation): ``Now it is
+        z.`` supersedes on both trees too. ``4`` stays in the loop as a no-change witness.
+
+        ⛔ THE ELIDED ARM IS TWO CONDITIONS, AND BOTH ARE PINNED HERE (review cycle 2,
+        measured). The anaphor alone is REFERENCE, not evidence: accepting it alone put back
+        both hemmed classes one spelling over, and every row below reddened. So:
+
+        * the ADDITION traps must stay refused — ``Now it also covers Slack`` / ``It now also
+          covers Slack`` (class (i), the marker scoped over a new predicate), ``Now that is
+          nice`` / ``Now it is even better`` (a comment, which is why the value test is a
+          NUMERAL), ``Now it is Q3`` / ``3rd`` / ``2x`` (why the numeral test is
+          ``isdigit()`` and not "contains a digit") and ``Now it is 2025`` (why a four-digit
+          date in 1900-2199 is not a duration);
+        * ``Now 48`` is the CONDITION-1 pin: one novel numeral, so the value test passes and
+          only the ANAPHOR test refuses it;
+        * the OTHER-ATTRIBUTE twin must supersede — ``… is now 48 hours … It is still
+          available in the EU``, where the elided clause carries a continuity cue about a
+          different attribute (classes (ii)/(iii));
+        * the TWIN with a NAMED subject must still refuse, so the rows cannot pass by every
+          marker being read again.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        old = "Support is 24 hours."
+        for number in ("48", "4", "400"):
+            got = self._verdict(old, f"Support is 24 hours. Now it is {number}.")
+            assert got["verdict"] == NLI_SUPERSEDE, (number, got)
+
+        long = "The support target is 24 hours for all tiers."
+        for additive in (
+            "The support target is 24 hours for all tiers. Now it also covers Slack.",
+            "The support target is 24 hours for all tiers. It now also covers Slack.",
+            "The support target is 24 hours for all tiers. Now that is nice.",
+            "The support target is 24 hours for all tiers. Now it is even better.",
+            "The support target is 24 hours for all tiers and now everyone is happy.",
+            # ⛔ ``_states_a_value`` IS ``isdigit()``, NOT "contains a digit" (review cycle 2):
+            # the looser predicate accepted ``q3`` / ``3rd`` / ``2x`` and superseded on them.
+            "The support target is 24 hours for all tiers. Now it is Q3.",
+            "The support target is 24 hours for all tiers. Now it is 3rd.",
+            "The support target is 24 hours for all tiers. Now it is 2x.",
+            # ⛔ ``2025`` PINS THE DATE BOUND OF ``_states_a_value`` (review cycle 4): a year
+            # is not a duration, and before the bound these rows superseded the earlier claim
+            # on the year alone.
+            "The support target is 24 hours for all tiers. Now it is 2025.",
+            "The support target is 24 hours for all tiers. Now in 2025, the contract ends.",
+            # ⛔ AND THIS ROW PINS CONDITION 1 (``_subject_elided``), which the named-subject
+            # twin below does NOT: ``now 48`` is ONE novel numeral, so the value condition
+            # passes and only the ANAPHOR test refuses it. Forced ``_subject_elided ->
+            # True`` it supersedes; the named twin stays refused either way, because it has
+            # two novel tokens.
+            "The support target is 24 hours for all tiers. Now 48.",
+        ):
+            assert self._verdict(long, additive)["verdict"] != NLI_SUPERSEDE, additive
+
+        other_attribute = (
+            "The support target is now 48 hours for all tiers. It is still available "
+            "in the EU.")
+        got = self._verdict(long, other_attribute)
+        assert got["verdict"] == NLI_SUPERSEDE, got
+
+        # ⛔ AND THE ELIDED ARM IS A MARKER DEVICE, NOT A CUE ONE (review cycle 3,
+        # measured): in *"Support is now 48 hours. It is still 48."* the `still` scopes over
+        # the NEW value, so passing the arm to `_continuity_cues_in` refused these four —
+        # and all four supersede on `#15630`'s head.
+        for continuity_tail in ("It is still 48.", "It remains 48.",
+                                "It is unchanged at 48.", "It is still 400."):
+            got = self._verdict("Support is 24 hours.",
+                                "Support is now 48 hours. " + continuity_tail)
+            assert got["verdict"] == NLI_SUPERSEDE, (continuity_tail, got)
+
+        named = ("The support target is 24 hours for all tiers. The support target has "
+                 "been remaining at 24 hours and now covers enterprise.")
+        assert self._verdict(long, named)["verdict"] != NLI_SUPERSEDE, named
+
+        # ⛔ AND THE TRAP MUST STILL BE A TRAP WHEN **`a`** CARRIES THE MARKER (review cycle 5,
+        # measured). A marker word the EARLIER statement also used lands in the pair's shared
+        # vocabulary, so a clause spelled with it passed the anchor branch — class (i) again,
+        # one `a` over: `…no longer 24 hours… it is now 8 hours` / `…Now it also covers
+        # Slack` superseded. `_change_markers_in` now subtracts the matched marker's own tokens
+        # from that anchor, so this row is what reds if the subtraction goes away.
+        for earlier in (
+            "The support target is no longer 24 hours for all tiers; it is now 8 hours.",
+            "The support target is now 20 hours.",
+        ):
+            for additive in (
+                "The support target is 24 hours for all tiers. Now it also covers Slack.",
+                "The support target is 24 hours for all tiers. Now it is even better.",
+            ):
+                got = self._verdict(earlier, additive)
+                assert got["verdict"] != NLI_SUPERSEDE, (earlier, additive, got)
+
+    def test_a_HEDGE_is_not_part_of_the_answer(self) -> None:
+        """⛔ WHY ``substance`` STAYS IN :data:`ANSWER_FILLER` (review cycle 3, measured).
+
+        It looks tidier as a clause-scope-only filler, and that cut cost two measured
+        behaviours: :func:`_localised_refutation` could no longer localise a one-sided denial
+        whose asserting side hedges — *"the battery is replaceable in substance"* /
+        *"the battery is **not** replaceable"* went ``contradiction`` (a NAND row) -> ``held``
+        — and a genuine restatement (*"the policy is different in substance"* / *"the
+        policy is different"*) went ``neutral`` -> ``held``. A hedge is not part of the answer
+        ANYWHERE, which is what makes the answer set its home rather than the clause read.
+        """
+        from tortoise.connection_dispatch import (
+            NLI_CONTRADICTION,
+            NLI_NEUTRAL,
+            dispatch_connections,
+        )
+
+        got = self._verdict("The battery is replaceable in substance.",
+                            "The battery is not replaceable.")
+        assert got["verdict"] == NLI_CONTRADICTION, got
+        assert self._verdict(
+            "The policy is different in substance.",
+            "The policy is different.")["verdict"] == NLI_NEUTRAL
+
+        # ⛔ AND THE WRITE SIDE: the same pair has to become a NAND operator row, which is
+        # the loss that made this a regression and not a tidy-up.
+        batch = {"points": [
+            {"content": "The battery is replaceable in substance.",
+             "about_entities": ["battery"]},
+            {"content": "The battery is not replaceable.",
+             "about_entities": ["battery"]},
+        ], "events": [], "entities": [{"name": "battery", "kind": ""}],
+            "operators": [], "relations": []}
+        ops = [op.get("op_type") for op in
+               (dispatch_connections(batch).get("operators") or [])]
+        assert "NAND" in ops, ops
+
+    def test_a_denial_in_ANOTHER_clause_is_still_a_denial(self) -> None:
+        """Measured before (review of #15645, P2): the pair was refused with
+        ``continuity_refused=['not changed']`` — *"nothing was replaced"* — while the second
+        clause's own denial (*"it is **not** 24 hours for enterprise"*) went unrepresented,
+        because ``denial`` subtracted the continuity cue's tokens from the statement's
+        WHOLE cue set, so one assertion took the token ``not`` out of every clause.
+
+        ⛔ THE ASSERTION IS ON WHICH ARM DECIDED, not only on the verdict: this pair is
+        ``held`` on BOTH sides of the fix when nothing arms a decider, so a verdict-only row
+        would pass straight over the defect. Armed with a decider that answers ``neutral``,
+        the rung must be ASKED — the pre-fix refusal was decisive and the rung was never
+        consulted — and the record must not name continuity as the reason.
+
+        ⛔ DISCRIMINATING TWIN: drop the second clause's denial and the SAME pair is refused
+        by continuity with the rung never asked, so the row is not passing because the
+        continuity read stopped firing.
+        """
+        from tortoise.connection_dispatch import (
+            NLI_CONTRADICTION,
+            NLI_NEUTRAL,
+            NLI_SUPERSEDE,
+        )
+
+        old = "The support target is 24 hours for all tiers."
+        asked: list = []
+
+        def decider(items, _asked=asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_NEUTRAL}, {}
+
+        got = self._verdict(
+            old,
+            "The support target has not changed, and it is not 24 hours for enterprise.",
+            decider=decider)
+        assert asked != [], got
+        assert not (got.get("continuity_refused") or ()), got
+        assert got["verdict"] == NLI_NEUTRAL, got
+
+        refused_asked: list = []
+
+        def refused_decider(items, _asked=refused_asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_NEUTRAL}, {}
+
+        refused = self._verdict(
+            old,
+            "The support target has not changed, and it now covers enterprise accounts.",
+            decider=refused_decider)
+        assert refused_asked == [], refused
+        assert "not changed" in (refused.get("continuity_refused") or ()), refused
+
+        # ⛔ AND `a`'s OWN CUE OWNS ITS TOKENS TOO (review cycle 2, measured). The earlier
+        # statement's `no different` is a continuity assertion THERE, not a denial of the
+        # later one: with `a`'s claims withheld, that `no` read as a denial and blocked the
+        # state leg on this pair, which superseded before this change.
+        earlier_cue = self._verdict(
+            "The support target is no different.",
+            "Support is no longer 24 hours for all tiers; it is now 8 hours.")
+        assert earlier_cue["verdict"] == NLI_SUPERSEDE, earlier_cue
+
+        # ⛔ AND THE RECORD NAMES WHAT THE ANCHOR ESTABLISHED (review cycle 3): a pair with
+        # NO shared answer vocabulary cannot scope a cue to itself, so the refusal must say
+        # it is unscoped rather than assert "about this pair". The verdict is `held` either
+        # way — what this pins is that a NAND-audit reader is not told a reason the read
+        # did not earn.
+        cross_topic = self._verdict(
+            "Support is no longer 24 hours.",
+            "The battery is now sealed, and the housing is still aluminium.")
+        assert cross_topic["verdict"] != NLI_SUPERSEDE, cross_topic
+        # ⛔ ASSERTED POSITIVELY, because the negative form was VACUOUS (review cycle 5,
+        # measured): on the pre-fix tree this pair is `held` by the RUNG, with
+        # "the scope test is inconclusive…" as its evidence — which contains no "about this
+        # pair" either, so `not in` passed for a reason unrelated to the refusal. These two
+        # assertions red on that tree (it has no `continuity_refused` at all).
+        assert "unscoped" in str(cross_topic.get("evidence") or ""), cross_topic
+        assert cross_topic.get("continuity_refused") == ["still"], cross_topic
+
+        # ⛔ AND A DENIAL IN THE **EARLIER** STATEMENT MUST NOT SILENCE THE REFUSAL (review
+        # cycle 6, measured): the refusal is a claim about `b`, so its bar is `b`'s own denials.
+        # With the PAIR-wide bar it reached the rung, and a decider answering `contradiction`
+        # minted a NAND over a pair in which `b` denied nothing — base wrote nothing.
+        earlier_asked: list = []
+
+        def earlier_decider(items, _asked=earlier_asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        only_a_denies = self._verdict(
+            "The battery is not replaceable.", "The battery has not changed.",
+            decider=earlier_decider)
+        assert earlier_asked == [], only_a_denies
+        assert only_a_denies["verdict"] != NLI_CONTRADICTION, only_a_denies
+        assert "not changed" in (only_a_denies.get("continuity_refused") or ()), \
+            only_a_denies
 
 
 class TestTwoSourcesNeverReplaceEachOther:
