@@ -438,8 +438,11 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> li
     #     just below). ⛔ NO FIGURE IS GATED HERE — the only bound is that live arithmetic, and
     #     the reach line PRINTS the live keep-ratios, so this bullet must not become a second
     #     source for them: an earlier cut claimed 95.5% per door and 2802/3636 = 77.1% aggregate
-    #     while `--check` printed 53.1%, a contradiction with its own output two dozen lines
-    #     apart (#15583 review, P2). It carries ONE DATED RECORD, clearly labelled as such and
+    #     while `--check` printed 53.1% on its own `self-checks OK — …` line, derived from the
+    #     SAME `_variant_reach` arithmetic described here (#15583 review, P2; an earlier cut of
+    #     this sentence cited a line DISTANCE between the two — ~285 when written, never the
+    #     "two dozen" it claimed — and a distance is exactly what its own edits move: cite the
+    #     site, never a distance). It carries ONE DATED RECORD, clearly labelled as such and
     #     never as current output — measured at `e92080bda9` when this bullet was corrected:
     #     9077/17108 = 53.1% aggregate, `tortoise_create_entity` 570/868 = 65.7% per door. The
     #     corpus share is REPORTED, never gated: it falls as the surface gets leaner, which is
