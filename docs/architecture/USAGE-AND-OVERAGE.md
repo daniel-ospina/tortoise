@@ -380,8 +380,11 @@ three orders of magnitude.** A session *consumes* context by re-sending the same
 is the **transcript**, which is a small fraction of it. Measured over **a separate cohort of 1,297 real sessions —
 longer on average than §2.1's 489-session capture sample** — as a **mean per session**: **11.8 M tokens consumed,
 2.9 k tokens of transcript** — about **0.025 %**. So a session that burned a full 1 M of context hands us roughly
-**250 tokens of text** — a twentieth of the median document — so it cannot spend more than the **64,799 extractor
-tokens a median document spends**: **under 2.2 % of a solo plan's recommended 3 M allowance, not 60 %**.
+**250 tokens of text** — a twentieth of the median document — so it spends about what a median document spends,
+**not in proportion to its size**. On the measured per-stage shape (two of the three stages near-constant) the fits
+put it near **69 k extractor tokens**, i.e. **~2.3 % of a solo plan's recommended 3 M allowance** — and the reading
+this replaces, which treats the 1 M of consumed context as 1 M of extraction input, would be **60 % of it**. The
+figure is a fit-based estimate, not a measurement: nothing that small is in the measured set (§6.1).
 
 The cost driver is **the number of items, not the size of the context**: per-item overhead dominates every small
 item, so *how many sessions a customer sends* is the quantity that moves the bill, and *how long each agent's context

@@ -357,6 +357,6 @@ Numbers are **per screen**, so `S4-32` and `S3-32` are different strings. Reply 
 | rate — store $0.30/GB-month, speed $85/GB-month | **decided** |
 | rate — ingest $1.50/M extractor tokens | **recommended** — stated in `#14245`'s consolidated capacity spec; `#14275` is still **OPEN** and records it as awaiting the owner's word |
 | storage billed on period peak · USD only · balance never expires · tier does not roll over | **decided** |
-| the `{X}` included amounts per tier | **open** — needs the 30 % / 5–10 % allocation settled; ingest also needs #14275 |
+| the `{X}` included amounts per tier | **open** — an owner decision, not an arithmetic one (`USAGE-AND-OVERAGE.md` §9 decisions 1 and 2; ingest also needs `#14275`) |
 | the ingest allowance shown in tokens vs documents | **open** — my recommendation is documents/sessions as the headline, tokens as the fine print |
 | every sentence above | **needs your approval or redline, by number** |
