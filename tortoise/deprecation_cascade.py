@@ -533,6 +533,35 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
 
         beyond_bound = depth > bound
         next_frontier: list[str] = []
+        # ⛔ WHICH CANDIDATES THIS ROUND CUTS BY THE BOUND IS DECIDED BEFORE ANY
+        # REASON IS WRITTEN, because one row's reason reads another row's fate.
+        # `P` held up by `W2` — where `W2` is itself spared as bound-cut in this
+        # same round — used to be told "still used by W2 (live)", naming as live
+        # the very whole the receipt one line above reports as cut. Raising the
+        # bound DOES end something new there (`W2`, and then `P`), so the bound is
+        # the true reason. The predicate is transitive (a whole that is itself
+        # cut by the bound is one a deeper walk ends), so it is closed to a
+        # fixpoint rather than evaluated once in candidate order — an
+        # order-dependent answer would make the same graph report differently by id.
+        cut_here: set[str] = set()
+        if beyond_bound:
+            grew = True
+            while grew:
+                grew = False
+                for candidate in candidates:
+                    if candidate in planned or candidate in cut_here:
+                        continue
+                    node = nodes.get(candidate)
+                    if node is None or not _is_structure(node):
+                        continue
+                    if not _currency(node)[0]:
+                        continue      # the ended-part arm owns that disclosure
+                    wholes = [w for w in dict.fromkeys(parents.get(candidate) or ())
+                              if w in nodes and _currency(nodes[w])[0]]
+                    if not wholes or all(w in planned or w in cut_here
+                                         for w in wholes):
+                        cut_here.add(candidate)
+                        grew = True
         for part in candidates:
             if part in planned:
                 continue
@@ -635,7 +664,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                 # wrong one of the issue's three reasons AND sets `bounded`, which
                 # invites a retry that cannot help (and, one level up, a second
                 # walk of the whole graph).
-                if not live_wholes or all(w in planned for w in live_wholes):
+                if part in cut_here:
                     spared[part] = (
                         _rendered(node, part),
                         f"deeper than the cascade bound (max_depth={max_depth})")

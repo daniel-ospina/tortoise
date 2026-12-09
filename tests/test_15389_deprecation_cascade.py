@@ -216,7 +216,10 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     # memberships — the members are still rendered and stay live. The line must
     # say that, not that they close or ended.
     rivals_line = next(row for row in preview["lines"] if rivals_set_id in row)
-    assert "read as ended" not in rivals_line
+    # ⛔ `"read as ended"` is NOT asserted absent: `_render` emits no such phrase
+    # on any path, so that assertion could never fail (a pin that grades nothing).
+    # The sibling below CAN fail — reverting to the old wording reddens it — and
+    # the positive claim is pinned on the next line.
     assert "memberships close" not in rivals_line
     assert f"its {len(rivals)} memberships are not retired" in rivals_line
 
@@ -672,6 +675,52 @@ def test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut(lane):
 
     assert leaf not in {row["id"] for row in at_zero["would_not"]}
     assert at_zero["bounded"] is False
+
+
+def test_a_part_held_by_a_whole_the_bound_cut_is_told_the_bound_not_that_whole(lane):
+    """One row's reason must not name as live a whole another row reports as cut.
+
+    `R -> W1 -> W2 -> P` with `W1 -> P`, every node live. At `max_depth=1` the walk
+    plans `R` and `W1`, and BOTH `W2` and `P` are candidates past the bound: `W2`
+    is spared as bound-cut (its only whole, `W1`, is planned), so `P` — held by
+    `W1` (planned) and `W2` (cut in this same round) — used to be spared with
+    "still used by <W2> (live)", naming as live the very whole the receipt one
+    line above reports as cut. Raising the bound DOES end something new there
+    (`W2`, and with it `P`), so the bound is the true reason and `bounded` is
+    owed.
+
+    The control that must NOT move: a part held by a live whole OUTSIDE the
+    cascade keeps the live reason and `bounded` stays False — that is
+    `test_a_part_held_up_by_a_live_whole_is_spared_for_that_reason_even_under_a_bound`.
+    """
+    r = lane.product("acme")
+    w1, w2 = lane.feature("beta"), lane.feature("mid")
+    p = lane.feature("leaf")
+    lane.link(r, w1)
+    lane.link(w1, w2)
+    lane.link(w2, p)
+    lane.link(w1, p)                          # `P` has TWO wholes: one planned, one cut
+
+    cut = lane.preview(r, max_depth=1)
+
+    reasons = {row["id"]: row["reason"] for row in cut["would_not"]}
+    # the whole the bound cut says so…
+    assert reasons[w2] == "deeper than the cascade bound (max_depth=1)"
+    # …and the part it holds says so too, instead of blaming a "live" whole
+    assert reasons[p] == "deeper than the cascade bound (max_depth=1)", (
+        f"P's reason names a whole the same receipt cut: {reasons[p]!r}")
+    assert "(live)" not in reasons[p]
+    assert cut["bounded"] is True
+
+    # a deeper bound really does end something new, which is what `bounded` claims
+    deeper = lane.preview(r, max_depth=2)
+    assert w2 in _ids(deeper["would_end"]), (
+        "`bounded` invited a retry that ended nothing new")
+
+    # and the retry chain finishes at the unbounded walk
+    full = lane.preview(r, max_depth=3)
+    assert p in _ids(full["would_end"])
+    assert full["bounded"] is False
 
 
 def test_a_node_already_walked_that_returns_through_a_cycle_is_not_reported_as_cut(lane):
