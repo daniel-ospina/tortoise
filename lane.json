@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-searchdoor-1796780770-p2443487-c77a808f",
+  "_sha": "f69e09f5084f95f53ee1affec79a907e6f7aa22e",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/searchdoor.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15546-search-door-fault-in"
+    },
+    {
+      "kind": "sha",
+      "value": "f1acac04ca65874e2c74e8e92c96dd52584b58d4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/searchdoor"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 5697,
+  "ended_at": 1796786467,
+  "exit_code": 0,
+  "heartbeat_at": 1796786467,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-searchdoor-1796780770-p2443487-c77a808f",
+  "lease_until": 1796823067,
+  "pid": 2443487,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796780770,
+  "state": "DONE",
+  "tag": "searchdoor",
+  "worktree": "/home/cmux/tortoise/.worktrees/searchdoor"
+}
