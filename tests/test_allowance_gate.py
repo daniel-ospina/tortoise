@@ -124,7 +124,10 @@ def test_a_meter_fault_is_a_refusal_not_an_unhandled_exception(caplog):
     # included (#15647 review).
     lines = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert any("meter backend unavailable" in r.getMessage() for r in lines), lines
-    assert any(r.exc_info for r in lines), "the fault was logged without traceback"
+    assert any(
+        r.exc_info and r.name == "tortoise.allowance_gate"
+        and "allowance meter failed (fail-closed" in r.getMessage()
+        for r in lines), "the fault was logged without traceback"
 
 
 def test_a_stale_reading_is_refused():

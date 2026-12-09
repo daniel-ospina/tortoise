@@ -505,7 +505,19 @@ def enforce_cohort_cost_cap(org: dict | None, *,
     except QuotaCheckError as e:
         report_unenforceable_cap(str(org_id), e)
         return
-    spent = get_cohort_spend_usd(ids, period)
+    # ⛔ ATTRIBUTION for the SPEND arm too (review round 4): `metering` logs the
+    # cause but only knows the cohort size and window, so a tenant quoting the
+    # curated body ("the cohort spend could not be read for N org(s) in [X, Y)")
+    # is indistinguishable from every other tenant of that size and window. Same
+    # rule as the resolution arm above: the cause one frame down, the attribution
+    # here, the wording state-neutral so it cannot be read as a different fault.
+    try:
+        spent = get_cohort_spend_usd(ids, period)
+    except QuotaCheckError:
+        _logger.error(
+            "cost cohort refused (fail-closed, tenant refused): org=%s "
+            "reason=cohort spend unreadable", org_id)
+        raise
     if spent >= resolved.cap_usd:
         # The client-visible message carries NO cohort-wide figure
         # (code-review cycle 1, P2): ``spent`` is the SUM across every org in

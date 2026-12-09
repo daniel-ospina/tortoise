@@ -1216,8 +1216,10 @@ def test_an_unreachable_cohort_plane_refuses_without_echoing_the_fault(
     # …with its TRACEBACK: the curated body makes the server record the only
     # place the cause exists, so `exc_info=True` is part of the contract, not
     # decoration (#15647 review).
-    assert any(r.exc_info for r in caplog.records
-               if r.levelno >= logging.ERROR), (
+    assert any(
+        r.exc_info and r.name == "tortoise.cohort_cost"
+        and "cohort resolution failed (fail-closed)" in r.getMessage()
+        for r in caplog.records), (
         "the resolution fault was logged without its traceback")
     assert any("team-refused" in m for m in lines), (
         f"the refusal is not attributable to the tenant: {lines}")
@@ -1263,9 +1265,15 @@ def test_an_unreachable_cohort_plane_refuses_without_echoing_the_fault(
                    if r.levelno >= logging.ERROR]
     assert any("metering_cohort_spend" in m for m in spend_lines), (
         f"the spend-read fault is nowhere: {spend_lines}")
-    assert any(r.exc_info for r in caplog.records
-               if r.levelno >= logging.ERROR), (
+    assert any(
+        r.exc_info and r.name == "tortoise.metering"
+        and "cohort spend read failed (fail-closed)" in r.getMessage()
+        for r in caplog.records), (
         "the spend-read fault was logged without its traceback")
+    # …and it is attributable to the tenant that was refused (review round 4).
+    assert any("team-refused" in m for m in spend_lines
+               if "unreadable" in m), (
+        f"the spend refusal is not attributable to the tenant: {spend_lines}")
 
 
 # ── 6. the cap's OWN configuration contract (fail-open is the whole risk) ───

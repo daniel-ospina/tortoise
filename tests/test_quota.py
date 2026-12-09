@@ -148,7 +148,9 @@ class TestEnforceTeamLimit:
         )
         # …with its traceback: the curated body leaves this the only place the
         # cause exists (#15647 review).
-        assert any(r.exc_info for r in log_records), (
+        assert any(
+            r.exc_info and "quota count failed (fail-closed)" in r.message
+            for r in log_records), (
             "the counting fault was logged without its traceback")
 
     def test_unknown_resource_fails_closed(self):
