@@ -202,6 +202,12 @@ def test_the_per_leg_query_split_is_written_not_inferred():
 
 _NEAR_PRIOR = {"id": "pt_prior", "content": "Fenwicklow retention window is 30 days.",
                "when": "2026-12-01", "about_entities": ["Fenwicklow"]}
+# An id-bearing prior the candidate shares no entity or value with — used to give
+# the set TWO members, this one FIRST, so "the best prior the set offered" is
+# discriminated from "the first prior the loop happened to visit".
+_UNRELATED_PRIOR = {"id": "pt_unrelated",
+                    "content": "Zorblat ships the newsletter on Tuesdays.",
+                    "when": "2026-12-01", "about_entities": ["Zorblat"]}
 
 
 def _pair(content: str, date: str = "2026-12-09"):
@@ -222,6 +228,11 @@ def test_the_pair_shapes_decide_and_record_why():
     sixth (the deployed-build acceptance) stays open and the PR says so. One
     assertion per SHAPE, not per gate: what is pinned is the outcome and the
     code that explains it, never how the ladder is built.
+
+    ⛔ Review of #15632 (P3): every case here compares against ONE prior, so the
+    max-selection that picks the BEST one was exercised only with a set of size
+    one and could regress to "keep the first prior scanned" with this file green.
+    The last block below hands it two priors, the unrelated one FIRST.
     """
     update = _pair("Fenwicklow retention window is 90 days.")
     assert update.decision == "UPDATE", update.decision
@@ -267,6 +278,19 @@ def test_the_pair_shapes_decide_and_record_why():
     for row in (negation, substitution, far):
         assert row.near_miss["refused"] in _NEAR_MISS_CODES, row.near_miss
         assert row.near_miss["priors"] == 1, row.near_miss
+    # ⛔ TWO priors, the unrelated one FIRST: the record carries the BEST prior's
+    # overlap and the code of the gate that refused IT. A max-selection that kept
+    # the first prior visited would report overlap 0.0 and `no_entity` here.
+    two = classify_consolidation(
+        {"content": "Fenwicklow retention window is not 30 days."},
+        [_UNRELATED_PRIOR, _NEAR_PRIOR],
+        entity_mentions=["Fenwicklow"], current_date="2026-12-09")
+    assert two.decision == "ADD", two.decision
+    assert two.near_miss["priors"] == 2, two.near_miss
+    assert two.near_miss["overlap"] == negation.near_miss["overlap"], (
+        "the near-miss must carry the BEST prior's overlap, not the first "
+        "one scanned", two.near_miss, negation.near_miss)
+    assert two.near_miss["refused"] == "identity", two.near_miss
     # ⛔ Both refused pairs are the #5080 identity boundary — the mechanism
     # #14198 owns. Naming it here is the point of the record; an implementation
     # that stopped naming it would leave the next investigation guessing again.
