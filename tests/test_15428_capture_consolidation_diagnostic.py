@@ -232,7 +232,9 @@ def test_the_pair_shapes_decide_and_record_why():
     ⛔ Review of #15632 (P3): every case here compares against ONE prior, so the
     max-selection that picks the BEST one was exercised only with a set of size
     one and could regress to "keep the first prior scanned" with this file green.
-    The last block below hands it two priors, the unrelated one FIRST.
+    The last blocks below hand it two priors with the unrelated one FIRST, then
+    three with an unrelated prior trailing as well — so "first prior scanned
+    wins" and "last prior scanned wins" each redden.
     """
     update = _pair("Fenwicklow retention window is 90 days.")
     assert update.decision == "UPDATE", update.decision
@@ -291,6 +293,22 @@ def test_the_pair_shapes_decide_and_record_why():
         "the near-miss must carry the BEST prior's overlap, not the first "
         "one scanned", two.near_miss, negation.near_miss)
     assert two.near_miss["refused"] == "identity", two.near_miss
+    # ⛔ Review of #15632 (P3, second round): the case above puts the best prior
+    # LAST, so it kills "first prior scanned wins" but leaves a max-selection that
+    # simply OVERWROTE on every visit ("last scanned wins") green. The same set
+    # with an unrelated prior TRAILING as well puts the best prior in the MIDDLE:
+    # an unconditional overwrite reports overlap 0.0 / `no_entity` here and reddens.
+    three = classify_consolidation(
+        {"content": "Fenwicklow retention window is not 30 days."},
+        [_UNRELATED_PRIOR, _NEAR_PRIOR,
+         {**_UNRELATED_PRIOR, "id": "pt_unrelated_late"}],
+        entity_mentions=["Fenwicklow"], current_date="2026-12-09")
+    assert three.decision == "ADD", three.decision
+    assert three.near_miss["priors"] == 3, three.near_miss
+    assert three.near_miss["overlap"] == negation.near_miss["overlap"], (
+        "the near-miss must carry the BEST prior's overlap, not the last one "
+        "scanned", three.near_miss, negation.near_miss)
+    assert three.near_miss["refused"] == "identity", three.near_miss
     # ⛔ Both refused pairs are the #5080 identity boundary — the mechanism
     # #14198 owns. Naming it here is the point of the record; an implementation
     # that stopped naming it would leave the next investigation guessing again.

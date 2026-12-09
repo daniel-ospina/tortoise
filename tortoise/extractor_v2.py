@@ -10219,7 +10219,19 @@ def _attachments_preserved(prior: dict, candidate: dict) -> bool:
 #: The CLOSED set of codes `_near_miss_code` may return (#15628). It names the
 #: first rung of `classify_consolidation`'s ladder that refused the candidate's
 #: best-overlapping prior — i.e. WHY a claim that came close is `ADD` instead of
-#: `UPDATE`/`NOOP`. It is a diagnostic, never a decision: no branch of the
+#: `UPDATE` (or, for the three FOLD-rung codes `value_difference`,
+#: `attachments`, `below_noop_band`, instead of `NOOP`).
+#:
+#: ⚠️ ONE rung is reported, not the whole chain: `no_entity`, `no_attribute`,
+#: `not_later` and `band` are UPDATE-rung refusals, and on those pairs the NOOP
+#: rung refused too — unreported. A reader must therefore not read `not_later`
+#: as "only the date blocked it": moving the date promotes nothing on a pair
+#: whose overlap sits below `NOOP_MIN_OVERLAP` (measured — a 0.167-overlap pair
+#: reads `not_later` with the prior dated later, `band` with it dated earlier,
+#: and is `ADD` both ways). Reporting which rung was operative is a follow-up,
+#: not a claim this record can support today.
+#:
+#: It is a diagnostic, never a decision: no branch of the
 #: classifier reads it, and it exists so a silent contradiction pair is
 #: answerable from the receipt (#15628's own measurement could not tell "the
 #: comparison saw 190 rows it declined" from "the comparison saw nothing").
@@ -10275,13 +10287,19 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
     differ is a FOLD candidate, so the operative refusal is whatever stopped the
     fold.
 
-    Every value it reads was already computed by the caller; the ONE thing it
-    may compute is `_fact_value_contradiction`, which costs at most ONE CALL
-    PER SUCCESSIVE OVERLAP MAXIMUM (each intermediate code is discarded when a
-    later prior overlaps more), so a set given in increasing-overlap order
-    costs `len(priors)` — not one per candidate. That call is not free of
-    repetition: the 'band' arm makes it for a row the ladder's own UPDATE rung
-    makes it for again in the same iteration, so a band row pays for it twice.
+    It reads only values the caller already computed, but it is not cost-free:
+    it may COMPUTE two things, each bounded by the same rule — it is asked for
+    at most ONE CALL PER SUCCESSIVE OVERLAP MAXIMUM (an intermediate code is
+    discarded when a later prior overlaps more), so a set given in
+    increasing-overlap order costs `len(priors)` calls of each, not one per
+    candidate.
+
+    ⚠️ Neither is free of repetition, and both are stated rather than denied:
+    the 'band' arm calls `_fact_value_contradiction` for a row the caller's own
+    UPDATE rung calls it for again in the same iteration, and the NOOP rung
+    calls `_attachments_preserved` for a row the caller calls it for again at
+    its paraphrase fold — so a band row and an attachments row each pay for
+    their gate twice.
     """
     # ── the UPDATE rung's guards, in the ladder's order ──
     if not entity_ok:
@@ -10541,12 +10559,13 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         # #15628: "no prior match" was a FALSE claim whenever a prior matched
         # strongly and a gate declined it. It is now reserved for the ONE case
         # it is true of — no prior was compared at all — and every other ADD
-        # names the closest prior it did compare. ⚠️ This string is the RECORD's
-        # own evidence: it rides `noops`/`merges`/`deletions` and any direct
-        # caller of this classifier. It does NOT reach a capture's
-        # `link_before_create` (that is built from `failure_policy`, which takes
-        # no evidence) — the diagnostic a capture actually carries is
-        # `near_miss`, on the consolidation row.
+        # names the closest prior it did compare. ⚠️ This string is READABLE but
+        # an ADD publishes it NOWHERE: `noops`/`merges`/`deletions` are appended
+        # only inside their own branches, so an ADD's evidence is visible solely
+        # to a direct caller of this classifier. The diagnostic a capture
+        # actually carries is `near_miss`, on the consolidation row; the string
+        # also never reaches `link_before_create` (built from `failure_policy`,
+        # which takes no evidence).
         evidence=("no prior match" if near_ov is None
                   else f"closest prior refused ({near_code}) "
                        f"at overlap {near_ov:.2f} of {priors_scanned} scanned"),
