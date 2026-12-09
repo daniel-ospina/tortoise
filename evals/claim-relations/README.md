@@ -193,11 +193,11 @@ FLAG, not a missing capability.
   The harness this eval replaced *did* have `stance` guards — it was a lookalike, and its
   guard never shipped. ⛔ **The three mechanisms do NOT answer this the same way, so
   state them apart** (per-case verdicts, `--all` at this head):
-  * **`jev` / `jev+llm`** — 4 false alarms: `subjective-003`, `subjective-004` (both
+  - **`jev` / `jev+llm`** — 4 false alarms: `subjective-003`, `subjective-004` (both
     CORRECT under the owner ruling below), `hedge-003` (a hedge) and `report-001`
     ("Alice said the office is in Lisbon" — a REPORT of what someone said, recorded as a
     contradiction).
-  * **`llm` / `llm-escalate`** — 3: the two aesthetically-correct ones and `hedge-003`.
+  - **`llm` / `llm-escalate`** — 3: the two aesthetically-correct ones and `hedge-003`.
     Neither flags a report; `report-002` is a MISS (`neutral` where a conflict is
     wanted), not a false alarm.
 
