@@ -3024,21 +3024,48 @@ def _named_container_is_all_ours(layout: HarnessLayout, container: object,
                                              root, lead_literal=lead_literal)
                         for spec in layout.scripts)
                     if quoted:
-                        # A quoted span is an ARGUMENT — unless it is our own
-                        # (shlex-quoted) path, separators inside it are literal,
-                        # OR it hides a command line from a shell `-c`, where
-                        # bash still splits and substitutes.
+                        # ⛔ A QUOTED SPAN IS NOT AUTOMATICALLY INERT, AND NOT
+                        # AUTOMATICALLY LIVE — it depends what is inside it:
+                        #   * our own (`shlex.quote`d) path → ours, separators
+                        #     inside it are literal;
+                        #   * `$(…)` / a backtick → bash SUBSTITUTES inside
+                        #     double quotes, so a command runs as an argument;
+                        #   * `;`/`|`/`&`/newline → inert in an ARGUMENT, but
+                        #     live in a shell's `-c` COMMAND STRING;
+                        #   * anything else → an ordinary argument.
+                        # Refusing every quoted span with `&` (the first cut)
+                        # made a legitimate registration impossible to re-arm;
+                        # accepting every quoted span certified a compound
+                        # hidden in `bash -c "…"`.
                         if ours_here:
                             continue
-                        if any(ch in tok for ch in (";", "|", "&", "`", "\n")) \
-                                or "$(" in tok:
+                        if "$(" in tok or "`" in tok:
+                            return False
+                        shell_command_string = (
+                            index >= 2
+                            and not tokens[index - 1][1]
+                            and tokens[index - 1][0] in _SHELL_COMMAND_FLAGS
+                            and tokens[index - 2][0].rsplit("/", 1)[-1]
+                            in _SHELLS)
+                        if shell_command_string and any(
+                                ch in tok for ch in (";", "|", "&", "\n")):
                             return False
                         continue
                     if tok in _SEPARATORS or tok == "`":
                         return False
-                    if tok in ("$", "<", ">") and index + 1 < len(tokens) \
-                            and tokens[index + 1][0] == "(" and not tokens[index + 1][1]:
-                        # `$(…)`/`<(…)`/`>(…)` runs a command of its own.
+                    # ⛔ SUBSTITUTION IS NOT OWN-TOKEN. `_split_command` only
+                    # emits a STANDALONE `$`/`<`/`>` when the character starts a
+                    # token; mid-token (`x=$(…)`, `--tag=$(…)`) and `${…:-$(…)}`
+                    # spellings arrive glued to their neighbour, and an
+                    # equality test missed all of them (a foreign script ran
+                    # while the container certified as ours).
+                    if "$(" in tok or "`" in tok:
+                        return False
+                    if tok[-1:] in ("$", "<", ">") \
+                            and index + 1 < len(tokens) \
+                            and tokens[index + 1][0] == "(" \
+                            and not tokens[index + 1][1]:
+                        # `x=$(…)`, `<(...)`, `>(...)`: a command runs too.
                         return False
                 if not any(_invokes_script(command, spec.name,
                                            layout.hooks_dir, root)

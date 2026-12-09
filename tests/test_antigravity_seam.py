@@ -900,6 +900,14 @@ def test_neither_repair_path_switches_on_a_hook_that_holds_a_foreign_handler(
     '{hook} "`/usr/local/bin/theirs.sh`"',
     # Process substitution is a command too, and needs no quotes.
     "<(/usr/local/bin/theirs.sh) {hook}",
+    # ⛔ SUBSTITUTION IS NOT OWN-TOKEN: `_split_command` glues `$(` to its
+    # neighbour when it does not start the token, and `${…}` arrives atomic, so
+    # a token-EQUALITY test certifies every one of these as ours.
+    "{hook} x=$(/usr/local/bin/theirs.sh)",
+    "x=$(/usr/local/bin/theirs.sh) {hook}",
+    "{hook} --tag=$(/usr/local/bin/theirs.sh)",
+    "{hook} ${{UNSET:-$(/usr/local/bin/theirs.sh)}}",
+    "{hook} ${{X:-`/usr/local/bin/theirs.sh`}}",
 ])
 def test_a_compound_handler_is_never_treated_as_ours(tmp_path, compound):
     """`_invokes_script` answers "does this line EXECUTE our hook" — so a line
@@ -927,6 +935,37 @@ def test_a_compound_handler_is_never_treated_as_ours(tmp_path, compound):
     after = json.loads((root / "hooks.json").read_text())["tortoise"]
     assert after["enabled"] is False, (
         f"a compound handler was treated as ours and switched on: {compound}")
+
+
+def test_a_quoted_argument_on_our_handler_is_still_ours(tmp_path):
+    """The mirror of the chaining test, and the direction it got wrong first: a
+    QUOTED ARGUMENT executes nothing, so a handler that runs our hook and passes
+    it an argument containing `&` is OURS — refusing it would leave a legitimate
+    registration impossible to re-arm while `hooks status` claimed a foreign
+    handler that does not exist.
+
+    Mutation: apply the chaining-character test to EVERY quoted span (drop the
+    "is this a shell `-c` string?" condition) — this declines and REDs.
+    """
+    home = tmp_path / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    ours = str(root / "hooks" / "tortoise-session-end.sh")
+    doc = json.loads((root / "hooks.json").read_text())
+    doc["tortoise"]["Stop"] = [{"command": f"'{ours}' --flag \"a & b; c\""}]
+    doc["tortoise"]["enabled"] = False
+    (root / "hooks.json").write_text(json.dumps(doc, indent=2))
+
+    kinds = {f.kind for f in hook_install.detect_install(root, "antigravity")}
+    assert "settings-hook-disabled" in kinds, (
+        "a quoted ARGUMENT was read as chaining, so our own handler was "
+        f"called foreign: {sorted(kinds)}")
+    upgrade = hook_install.upgrade_install(root, "antigravity")
+    assert upgrade.refused is None, upgrade.refused
+    assert json.loads((root / "hooks.json").read_text())["tortoise"][
+        "enabled"] is True, (
+        "a repairable drift could never converge because of a quoted "
+        f"argument: {upgrade.actions}")
 
 
 def test_a_quoted_hook_path_with_a_shell_metacharacter_is_still_ours(tmp_path):
