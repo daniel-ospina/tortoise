@@ -564,9 +564,16 @@ class TestTheWriteGate:
         assert writes_nand({"verdict": NLI_CONSTRAINT,
                             "constraint": {"constraint": SHARE_OF_ONE_WHOLE}}) is True
 
-    @pytest.mark.parametrize("verdict", ["held", "neutral", "entailment", ""])
+    @pytest.mark.parametrize("verdict", ["held", "neutral", "entailment", "",
+                                         "supersedes"])
     def test_nothing_else_may_write(self, verdict: str) -> None:
-        """Row 5: a `held` verdict is not a gate on the write — it IS the gate."""
+        """Row 5: a `held` verdict is not a gate on the write — it IS the gate.
+
+        ⛔ `supersedes` belongs in this table, not in a test of its own: *logic
+        contradicts, state supersedes* (#14924) — a replacement must never mint a NAND
+        that drags the earlier claim's belief down as if it had been wrong. Listed here
+        so the gate's whole surface is one table (#15630 review).
+        """
         assert writes_nand({"verdict": verdict}) is False
 
     def test_held_pairs_names_the_pairs_the_triage_declined(self) -> None:
@@ -7572,6 +7579,191 @@ class TestAStateChangeSupersedesAndIsNotANAND:
         ], "events": [], "entities": [{"name": "retry policy", "kind": ""}]}
         verdicts, _ = triage_pairs(nand_candidates(batch, batch["entities"]))
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION, verdicts[0]
+
+
+class TestAContinuityAssertionIsEvidence:
+    """#15630 — a change marker INSIDE a claim that asserts no change is not a state
+    change.
+
+    *"The support target is 24 hours for all tiers"* / *"…is unchanged in substance but
+    now also covers enterprise accounts"*: the second statement's own subject is that
+    nothing was replaced, and the only reason the pre-fix leg read it as a replacement
+    was the token ``now`` — which scopes over an ADDITION beside the continuity
+    assertion, not over a new value. The harm is not a missing label: a supersession
+    closes the earlier claim's interval and marks it stale, so a false one records a
+    replacement the statement explicitly denies.
+
+    ⛔ The state leg refuses a continuity cue for the same reason it already refuses a
+    negation cue — a denial is EVIDENCE, the leg is an INFERENCE — and the refusal is
+    decisive: nothing is written.
+    """
+
+    @staticmethod
+    def _batch(old: str, new: str) -> dict:
+        return {"points": [
+            {"content": old, "about_entities": ["support"]},
+            {"content": new, "about_entities": ["support"]},
+        ], "events": [], "entities": [{"name": "support", "kind": ""}],
+            "operators": [], "relations": []}
+
+    @staticmethod
+    def _verdict(old: str, new: str, **kwargs):
+        from tortoise.connection_dispatch import question_scope, triage_pairs
+
+        batch = TestAContinuityAssertionIsEvidence._batch(old, new)
+        verdicts, _ = triage_pairs(question_scope(batch, batch["entities"]), **kwargs)
+        return verdicts[0]
+
+    def test_a_change_marker_inside_a_continuity_assertion_supersedes_nothing(self) -> None:
+        """The exact reported pair. ⛔ DISCRIMINATING TWIN INCLUDED: the same second
+        statement with the continuity phrase removed DOES supersede, so this row fails
+        if the pair stopped carrying its marker (a guard that would then be untested) as
+        well as if the guard stopped firing.
+
+        ⛔ The verdict assertion is `!= supersedes`, NOT `== held`: which non-writing
+        label a refused pair carries (held, or neutral — "unchanged in substance" does
+        agree with the earlier claim) is not the behaviour under test, and pinning one of
+        them would red a better implementation of the same behaviour. For the same reason
+        the record assertion accepts EITHER channel by which the refusal can be made
+        attributable (the field, or the rendered evidence) rather than pinning the key.
+        """
+        from tortoise.connection_dispatch import (
+            NLI_SUPERSEDE,
+            dispatch_connections,
+            writes_nand,
+        )
+
+        old = "The support target is 24 hours for all tiers."
+        staying = ("The support target is unchanged in substance but now also covers "
+                   "enterprise accounts.")
+        changing = "The support target is now 24 hours for all tiers plus enterprise."
+
+        verdict = self._verdict(old, staying)
+        assert verdict["verdict"] != NLI_SUPERSEDE, verdict
+        assert writes_nand(verdict) is False, verdict
+        attributable = ("unchanged" in str(verdict.get("evidence") or "")
+                        or "unchanged" in (verdict.get("continuity_refused") or ()))
+        assert attributable, verdict
+
+        # …and the pair is not merely silent: nothing replaces the first claim, and no
+        # operator is written in either direction (the refused side had no dispatch-level
+        # assertion before review 2 — the supersede side has one, so this closes the
+        # asymmetry on the write path itself rather than only on the verdict).
+        refused = dispatch_connections(self._batch(old, staying))
+        assert refused["supersede_pairs"] == []
+        assert [op for op in refused["operators"] if op["op_type"] == "NAND"] == []
+        assert len(dispatch_connections(self._batch(old, changing))["supersede_pairs"]) == 1
+
+    def test_the_cue_is_read_on_the_REPLACING_side_only(self) -> None:
+        """⛔ DIRECTIONAL, like the marker. The replacing side's continuity assertion
+        defeats the inference; a cue on the EARLIER side describes that value's own
+        persistence up to its own time and says nothing about whether it was later
+        replaced — reading both sides refused the canonical #14924 replacement to `held`
+        (measured in review).
+
+        The baseline row is the issue's own acceptance line (*"the guard must not suppress
+        a real change"*). The multi-word rows pin the PHRASE arm: ``as before`` must match
+        as two ADJACENT tokens, and the last row keeps ``as``/``before`` in the sentence
+        apart, so a set-membership matcher reddens instead of passing as a phrase match.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        # (old, new, expect_supersede) — the reason for each row rides its own comment
+        for old, new, supersedes in (
+                # baseline: no continuity cue anywhere — the issue's acceptance pair
+                ("Support is 24 hours.", "Support is now 4 hours.", True),
+                # a cue on the EARLIER side only: still a replacement
+                ("Support is still 24 hours for all tiers.",
+                 "Support is now 4 hours for all tiers.", True),
+                # a cue on the REPLACING side, single token. ⚠️ This row is the issue's
+                # acceptance case #3 and is NON-DISCRIMINATING on its own (the cue sits on
+                # both sides, so even a both-sides read refuses it); what pins reach is
+                # `test_every_declared_cue_reaches_the_leg`, and what pins directionality
+                # is the a-side row above.
+                ("The support target is unchanged in substance.",
+                 "The support target remains unchanged in substance and now covers "
+                 "enterprise.", False),
+                # …and a MULTI-WORD cue, matched as adjacent tokens
+                ("The support target is 24 hours for all tiers.",
+                 "Support now covers enterprise accounts; the target is as before, "
+                 "24 hours.", False),
+                # …while the same two tokens APART are not the cue
+                ("The support target is 24 hours for all tiers.",
+                 "The target is now 8 hours, as the earlier note said before the "
+                 "update.", True)):
+            got = self._verdict(old, new)["verdict"] == NLI_SUPERSEDE
+            assert got is supersedes, (old, new, self._verdict(old, new))
+
+    def test_the_refusal_writes_nothing_even_when_a_model_rung_is_configured(self) -> None:
+        """⛔ THE PRODUCT PATH (review, measured). `extractor_v2` calls
+        `dispatch_connections(..., decider=...)`, so a refused pair must not be handed to
+        the model rung: it answered `contradiction` there, which WRITES A NAND and moves
+        the older claim's belief — worse than the false supersession being refused. The
+        refusal is therefore decisive.
+
+        ⛔ Asserts the DECISIVENESS, not one label: `supersedes` is excluded because it is
+        the defect, and `writes_nand is False` covers `contradiction` on its own — so any
+        non-writing label a better implementation reports (held, neutral) passes.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE, writes_nand
+
+        asked: list = []
+
+        def decider(items):
+            asked.append(items)
+            return {items[0][0]: "contradiction"}, {}
+
+        verdict = self._verdict(
+            "The support target is 24 hours for all tiers.",
+            "The support target is unchanged in substance but now also covers "
+            "enterprise accounts.",
+            decider=decider)
+        assert verdict["verdict"] != NLI_SUPERSEDE, verdict
+        assert writes_nand(verdict) is False, verdict
+        # ⛔ THE DECISIVENESS ITSELF: the refusal never consults the rung, so a rung answer
+        # can never turn this pair into a write.
+        assert asked == [], asked
+
+    def test_every_declared_cue_reaches_the_leg(self) -> None:
+        """⛔ A CUE DECLARED AND DEAD IS THE FAILURE THIS MODULE NAMES BY NAME, and review
+        found one in the first cut: ``no change``. ⚠️ A MATCHER-level test would NOT have
+        caught it — `_continuity_cues_in` returns it happily; what was dead was its reach
+        into the LEG, because ``no`` is a negation cue and the state leg has already
+        excluded that pair before the continuity bar is consulted. So the assertion is on
+        the leg's own record, per member.
+
+        One row per declared member, so a misspelt member, a phrase whose words are not
+        adjacent, a member the tokeniser cannot produce, or one shadowed by an earlier bar
+        reddens here instead of shipping silently.
+        """
+        from tortoise.connection_dispatch import CONTINUITY_CUES, NLI_SUPERSEDE
+
+        statements = {
+            "unchanged": "The support target is unchanged and now covers enterprise.",
+            "nothing changed": "Nothing changed in substance; the target now covers "
+                               "enterprise.",
+            "still": "The support target is still 24 hours and now covers enterprise.",
+            "remains": "The support target remains 24 hours and now covers enterprise.",
+            "remain": "The support targets remain 24 hours and now cover enterprise.",
+            "remained": "The support target has remained 24 hours and now covers "
+                        "enterprise.",
+            "stays": "The support target stays 24 hours and now covers enterprise.",
+            "stay": "The support targets stay 24 hours and now cover enterprise.",
+            "stayed": "The support target stayed 24 hours and now covers enterprise.",
+            "as before": "The support target is as before, and now covers enterprise.",
+            "unaffected": "The support target is unaffected, and now covers enterprise.",
+        }
+        assert set(statements) == CONTINUITY_CUES, (
+            sorted(CONTINUITY_CUES - set(statements)),
+            sorted(set(statements) - CONTINUITY_CUES))
+        old = "The support target is 24 hours for all tiers."
+        for cue, new in statements.items():
+            verdict = self._verdict(old, new)
+            assert verdict["verdict"] != NLI_SUPERSEDE, (cue, verdict)
+            # EITHER channel: which field carries the cue is the implementation's business,
+            # that the refusal is attributable at all is the behaviour.
+            assert (cue in (verdict.get("continuity_refused") or ())
+                    or cue in str(verdict.get("evidence") or "")), (cue, verdict)
 
 
 class TestTwoSourcesNeverReplaceEachOther:
