@@ -15,8 +15,9 @@ aboutObjects: usage metering, plan allowances, overage, prepaid credits, cost ba
 sees, and how a price is derived. It records no history and prescribes no code. Where a number is not
 yet decided it says so, and says who decides it.
 
-**In one sentence:** a customer pays for **how much data they put in** and **how much they keep**.
-Speed is a property of their plan, not something they are charged for. Reads are free.
+**In one sentence:** a customer pays for **how much data they put in** and **how much they keep**, and — if they
+choose to buy more of it — for **the resident size of their graph**. Speed is a plan size, not a per-use meter:
+included with the plan, and buyable as an add-on at `$85`/GB-month (§2.3, §5.1). Reads are free.
 
 ---
 
@@ -47,11 +48,11 @@ Three quantities. One is free.
 |---|---|---|---|---|
 | **Processing** | *how much can I put in?* | **our extractor's tokens** — 1.7× the data for one large item, up to ~37× for tiny ones (§6.1) | **yes** — allowance, then a per-unit rate | only at a ceiling **they** set — at the allowance on an account with no way to bill it, or when the balance and its credit line are both spent (§5.2 E) |
 | **Storage** | *how much can I keep?* | bytes retained | **yes** — allowance, then a per-unit rate | the same three cases |
-| **Fast layer** | *how fast does it come back?* | MB of resident data | **no** — a plan size, buyable as an add-on | **never** |
+| **Fast layer** | *how fast does it come back?* | MB of resident data | **as a purchase only** — a plan size, buyable as an add-on at `$85`/GB-month (§2.3) | **never** — capacity is capped, but nothing stops |
 | **Reads and serving** | *what does using it cost?* | — | **no** — free by decision | never |
 
-Everything the customer pays for is one of the first two rows. Everything else is our cost of serving
-them, and it is measured so we know whether the price is sane.
+Everything the customer pays for is one of the first two rows, **plus the speed add-on when they buy one**.
+Everything else is our cost of serving them, and it is measured so we know whether the price is sane.
 
 ---
 
