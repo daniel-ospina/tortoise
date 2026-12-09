@@ -23,9 +23,11 @@
 #   2. OAUTH against our hosted endpoint - see tortoise/antigravity_config.py.
 #   3. THE PAYLOAD. Documented (conversationId / transcriptPath / workspacePaths
 #      / cwd / hookEventName; `fullyIdle` + `terminationReason` belong to
-#      `Stop`, not this event). This hook reads only `conversationId` — it files
-#      nothing — and tolerates its absence: an unreadable payload must degrade
-#      to "leave a breadcrumb", never to a crash or to silence.
+#      `Stop`, not this event). ⛔ THIS HALF READS NO FIELD FROM IT: the probe
+#      is `session probe --harness antigravity`, which takes no conversation id,
+#      so stdin is drained into a temp file and discarded. An unreadable payload
+#      is therefore NOT a failure here — it is simply not read. The only
+#      breadcrumb this file writes is the resolution failure below.
 #   4. TOOL NAMESPACING. Tools from a directly-configured server are lazy-loaded
 #      by default and reached through `call_mcp_tool`; a plugin's server is
 #      namespaced. This seam writes the DIRECT config entry (no plugin), so the
@@ -405,16 +407,7 @@ _record_breadcrumb() {
 _probe() {
   PAYLOAD="${TORTOISE_ANTIGRAVITY_PAYLOAD:-}"
   [ -n "$PAYLOAD" ] && [ -f "$PAYLOAD" ] || exit 0
-  CONVERSATION_ID="$(python3 -c '
-import sys
-sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-import json
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    sys.exit(0)
-print(d.get("conversationId") if isinstance(d, dict) and isinstance(d.get("conversationId"), str) else "")
-' < "$PAYLOAD" 2>/dev/null || true)"
+  # Nothing is read out of the payload (see the header): drain-and-discard.
   rm -f "$PAYLOAD" 2>/dev/null || true
 
   TORTOISE_BIN="$(command -v tortoise || true)"

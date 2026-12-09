@@ -157,6 +157,22 @@ def _install_fake_nohup(bindir: Path) -> Path:
     return log
 
 
+def _wait_for_crumb(home: Path, timeout: float = _WORKER_DEADLINE_S) -> Path:
+    """Wait for the capture-errors breadcrumb, then return the first one.
+
+    The breadcrumb is the ONE artifact that distinguishes "captured nothing and
+    said so" from "captured nothing and said nothing" — a positive event, so a
+    bounded wait is enough (no negative window to guess at).
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        crumbs = sorted((home / ".tortoise" / "capture-errors").glob("*.json"))
+        if crumbs:
+            return crumbs[0]
+        time.sleep(0.05)
+    raise AssertionError(f"no breadcrumb was written under {home}")
+
+
 def _wait_for(log: Path, marker: str, timeout: float = _WORKER_DEADLINE_S) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -337,20 +353,22 @@ def test_the_stop_hook_never_fails_the_session_and_always_leaves_evidence(
     JSON assertions stay green — which is why they are asserted together.
     """
     home = tmp_path / "home"
-    for stdin in ("", "not json at all", "[]"):
-        proc, log = _run(STOP_HOOK, stdin, home=home, tmp_path=tmp_path)
+    # ⛔ EACH PAYLOAD GETS ITS OWN HOME, so the breadcrumb assertion below is
+    # about THAT payload. With one shared home the first case's breadcrumb
+    # satisfied the check for the others, and the empty-stdin case — which took
+    # a completely different code path (no worker spawned at all) — was
+    # invisible. That is how the round-4 fix left one silent branch behind.
+    for index, stdin in enumerate(("", "not json at all", "[]")):
+        case_home = home / str(index)
+        proc, log = _run(STOP_HOOK, stdin, home=case_home, tmp_path=tmp_path)
         assert proc.returncode == 0, (stdin, proc.stderr)
         assert json.loads(proc.stdout)["decision"] != "continue"
         assert not log.exists(), (stdin, "nothing to file — capture must not run")
-    _wait_for(tmp_path / "bin" / "nohup.log", "NOHUP-DONE")
-    crumbs = list((home / ".tortoise" / "capture-errors").glob("*.json"))
-    assert crumbs, (
-        "an unreadable payload must leave evidence — a silent inert install is "
-        "the class #4314 removed")
-    crumb = json.loads(crumbs[0].read_text())
-    assert crumb["harness"] == "antigravity"
-    assert crumb["kind"] == "install-inert"
-    assert "could not read its stdin payload" in crumb["detail"]
+        crumbs = _wait_for_crumb(case_home)
+        crumb = json.loads(crumbs.read_text())
+        assert crumb["harness"] == "antigravity", (stdin, crumb)
+        assert crumb["kind"] == "install-inert", (stdin, crumb)
+        assert "nothing was filed" in crumb["detail"], (stdin, crumb)
 
 
 def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(

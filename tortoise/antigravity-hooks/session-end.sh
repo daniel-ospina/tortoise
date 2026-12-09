@@ -555,6 +555,14 @@ if [ -s "$PAYLOAD" ]; then
   TORTOISE_ANTIGRAVITY_PAYLOAD="$PAYLOAD" nohup "$SELF" --worker >/dev/null 2>&1 &
   disown 2>/dev/null || true
 else
+  # ⛔ AN EMPTY PAYLOAD IS NOT "NOTHING HAPPENED" — it is a run that captured
+  # nothing, and it must say so. The worker's own empty-`IDLE` branch never sees
+  # this case: with a 0-byte payload nothing is spawned, so without this the
+  # run exits 0 in complete silence and `session verify` reads the install as
+  # healthy while it files nothing. `_record_breadcrumb` is pure shell, so it
+  # works here even when the reason the payload is empty is a missing `python3`.
+  _record_breadcrumb antigravity \
+    "the installed Antigravity Stop hook received an EMPTY stdin payload, so nothing was filed — the Stop payload is unverified (#15607 unknown 3) and an empty one is the shape to report, not to swallow"
   rm -f "$PAYLOAD" 2>/dev/null || true
 fi
 
