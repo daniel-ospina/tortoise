@@ -7669,6 +7669,34 @@ class TestAContinuityAssertionIsEvidence:
         assert [op for op in refused["operators"] if op["op_type"] == "NAND"] == []
         assert len(dispatch_connections(self._batch(old, changing))["supersede_pairs"]) == 1
 
+
+    def test_the_continuity_verb_position_test_reads_the_WIDE_determiner_set(self) -> None:
+        """⛔ A DETERMINER LIST THAT IS TOO NARROW MAKES A NOUN LOOK LIKE A VERB (#15652).
+
+        Measured on `origin/main` at `c1a82665f2`: the merge published the ATTRIBUTION
+        branch's source-scan determiner set under `_DETERMINERS`, re-binding the constant
+        `#15645`'s continuity guard reads. `that`, `my`, `your`, `any`, `some` and `no`
+        disappeared from the verb-position test, so *"the window **that** remains"* and
+        *"**My** stay"* read as a continuity refusal and three replacements became `held`
+        — with every suite green, no eval number moved, and `ruff` silent (a re-bound
+        module constant is not flagged). These rows are the behaviour that was lost: each
+        goes back to `held` the moment the set is narrowed again, which is the mutant this
+        test exists to red on.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        for old, new in (
+                ("The support window is 24 hours.",
+                 "The support window that remains is now 48 hours."),
+                ("The minimum stay is 2 nights.",
+                 "My stay is now 4 nights."),
+                ("The minimum stay is 2 nights.",
+                 "Your stay is now 4 nights."),
+                ("The minimum stay is 2 nights.",
+                 "Any stay is now 4 nights.")):
+            verdict = self._verdict(old, new)
+            assert verdict["verdict"] == NLI_SUPERSEDE, (old, new, verdict)
+
     def test_the_cue_is_read_on_the_REPLACING_side_only(self) -> None:
         """⛔ DIRECTIONAL, like the marker. The replacing side's continuity assertion
         defeats the inference; a cue on the EARLIER side describes that value's own
