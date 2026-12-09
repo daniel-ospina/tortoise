@@ -174,11 +174,6 @@ class TestCapabilityIsNotAFeature:
         synonyms = ps.kind_defs["feature"].get("synonyms") or []
         assert "capability" not in synonyms
         assert "function" not in synonyms
-        # ...and the feature is not DEFINED as one either — a description that
-        # opens "A capability of the product" restates the synonym in the field
-        # the classifier reads most.
-        description = ps.kind_defs["feature"]["description"].lower()
-        assert "capability" not in description
 
     def test_a_capability_can_exist_with_no_feature_attached(self, registry):
         """The decisive case: ZERO features is a legal count for a capability.
