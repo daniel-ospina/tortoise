@@ -113,7 +113,7 @@ mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   
 none          12/17     10/10       0/56      31      0          -      free  0.4-4 s
 jev           16/17     10/10       2/56       7     72          -  unpriced   17-32 s
 llm           15-16/17  10/10       2/56       7     72    0.00148    priced   48-52 s
-llm-escalate  14-16/17  10/10       2/56     7-19  12-24   0.00025-0.0005 priced   12-19 s
+llm-escalate  14-15/17  10/10       2/56     7-19  12-24   0.00025-0.0005 priced   12-19 s
 jev+llm       16/17     10/10       2/56       7     72          -  unpriced   19-31 s
 ```
 
