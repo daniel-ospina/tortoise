@@ -420,12 +420,18 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
     spared: dict[str, tuple[str, str]] = {}
     bounded = False
 
+    # ⛔ THE FRONTIER IS CARRIED, NOT DERIVED FROM `planned`. An already-ended
+    # node that the walk reaches is TRAVERSED (its parts are examined) rather
+    # than skipped: the repair this feature promises — "re-run the preview, the
+    # cascade is idempotent" — must finish a run interrupted at ANY depth, not
+    # only at the root. `expanded` keeps a cycle from re-expanding a node.
+    expanded: set[str] = set()
+    frontier: list[str] = [root_id]
     for depth in range(1, bound + 2):
-        frontier = sorted(n for n, row in planned.items() if row.depth == depth - 1)
-        if depth == 1 and root_id not in planned:
-            frontier = [root_id]              # heal an already-ended root's parts
+        frontier = sorted({n for n in frontier if n and n not in expanded})
         if not frontier:
             break
+        expanded.update(frontier)
         children = [(whole, part) for whole, part in
                     _bare_children(proj, frontier)]
         for whole in frontier:
@@ -442,7 +448,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
         load([w for ws in parents.values() for w in ws])
 
         beyond_bound = depth > bound
-        progressed = False
+        next_frontier: list[str] = []
         for part in candidates:
             if part in planned:
                 continue
@@ -455,15 +461,18 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                     "an argument — arguments never cascade" if _is_point(node)
                     else "not structure — it ends through its own door")
                 continue
-            if not _currency(node)[0]:
-                continue                      # already ended: nothing to do
-            live_wholes = [w for w in dict.fromkeys(parents.get(part) or ())
-                           if w in nodes and _currency(nodes[w])[0]]
             if beyond_bound:
                 spared[part] = (_rendered(node, part),
                                 f"deeper than the cascade bound (max_depth={max_depth})")
                 bounded = True
                 continue
+            if not _currency(node)[0]:
+                # Already ended: not planned and not spared — TRAVERSED, so a
+                # part still held up by nothing live is found below it too.
+                next_frontier.append(part)
+                continue
+            live_wholes = [w for w in dict.fromkeys(parents.get(part) or ())
+                           if w in nodes and _currency(nodes[w])[0]]
             if not live_wholes:
                 # Every whole above it is ALREADY ended (an interrupted earlier
                 # run, or a whole ended by hand): nothing live holds it up, so it
@@ -475,7 +484,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                     id=part, kind=_label_kind(node), display=node.display,
                     word=part_word, reason="no live whole is left",
                     depth=depth, successor=part_successor)
-                progressed = True
+                next_frontier.append(part)
             elif all(w in planned and planned[w].depth < depth
                      for w in live_wholes):
                 # ⛔ `planned[w].depth < depth` is load-bearing: a whole that was
@@ -495,7 +504,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                     word=part_word,
                     reason=f"all {len(live_wholes)} of its wholes are being {spoken}",
                     depth=depth, successor=part_successor)
-                progressed = True
+                next_frontier.append(part)
             else:
                 # ⛔ Nothing lands in `spared` for good here: every blocking whole
                 # is planned at THIS depth, so the part is re-candidated on the
@@ -512,14 +521,9 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                 else:
                     reason = f"still used by {blocking_rendered} (live)"
                 spared[part] = (_rendered(node, part), reason)
-        # A part spared at one depth can become plannable at the next (its LAST
-        # unplanned whole gets planned), and the loop's frontier is the nodes
-        # planned this round — so stop only when a round plans nothing.
-        if not progressed and not beyond_bound and not any(
-                row.depth == depth for row in planned.values()):
-            break
         if beyond_bound:
             break
+        frontier = next_frontier
 
     rows = tuple(sorted(planned.values(), key=lambda r: (r.depth, r.id)))
     planned_ids = {row.id for row in rows}
@@ -566,10 +570,14 @@ def _impacts(sdk, planned_ids: set[str]
                                 if m in planned_ids)
         if not source_ending and not members_ending:
             continue
+        # ⛔ The source arm's disclosed memberships are the set's PRICEABLE
+        # members (§6.1's browse count), not every fold-live id: a member that was
+        # already non-current still sits in `state.live` and would inflate the
+        # count past what the set actually renders.
+        current = _current_member_ids(proj, state)
         if source_ending:
             after: list[str] = []            # §6.1: a non-current source prices nothing
         else:
-            current = _current_member_ids(proj, state)
             after = [m for m in current if m not in planned_ids]
         stale = stale_operators(desired_pairs(state, after),
                                 owned_pair_index(proj, state))
@@ -580,7 +588,7 @@ def _impacts(sdk, planned_ids: set[str]
             set_id=state.set_id, source=state.source, word=state.word,
             charge=state.charge,
             arm="source" if source_ending else "member",
-            members=tuple(sorted(state.live)) if source_ending
+            members=tuple(current) if source_ending
             else tuple(members_ending),
             operators=tuple(stale)))
     return (tuple(impacts), tuple(sorted(operators)),
@@ -677,9 +685,9 @@ def _render(plan: CascadePlan, token: str | None) -> list[str]:
                    if plan.bounded else "")
             lines.append(
                 f"{len(plan.spared)} "
-                f"{_plural(len(plan.spared), 'live entity', 'live entities')} "
-                f"below it {_plural(len(plan.spared), 'is', 'are')} NOT ended"
-                f"{cut} — see below")
+                f"{_plural(len(plan.spared), 'entity', 'entities')} "
+                f"below it {_plural(len(plan.spared), 'is', 'are')} NOT ended "
+                f"by this call{cut} — see below")
     else:
         label = "superseding" if plan.root_word == "superseded" else "deprecating"
         lines.append(
@@ -708,16 +716,19 @@ def _render(plan: CascadePlan, token: str | None) -> list[str]:
         for impact in plan.impacts:
             clauses = [f"{impact.set_id} · {impact.word} ({impact.charge})"]
             if impact.arm == "source":
-                # ⛔ The set's MEMBERSHIPS close; the MEMBERS do not end here. On
-                # a non-`hasPart` set (competitors, options, participants) they
-                # are the surviving alternatives, and CHOICE-SETS §6.1 says they
-                # stay live because they themselves are current — so claiming
-                # they "read as ended" over-states the blast radius on the one
-                # line a human reads before confirming.
+                # ⛔ The set's MEMBERSHIPS are NOT retired here; the MEMBERS do not
+                # end either. §6.1: a non-current source still renders its
+                # memberships and the members stay live because they themselves
+                # are current — the ONLY thing this arm does is stop the set
+                # pricing. Claiming they "close" or "read as ended" over-states
+                # the blast radius on the one line a human reads before
+                # confirming.
+                n = len(impact.members)
                 clauses.append(
                     "source ending — the whole set stops pricing "
-                    f"({len(impact.members)} "
-                    f"{_plural(len(impact.members), 'membership')} close)")
+                    f"(its {n} {_plural(n, 'membership')} "
+                    f"{_plural(n, 'is', 'are')} not retired — §6.1: a "
+                    "non-current source still renders them)")
             else:
                 clauses.append(f"member ending — {', '.join(impact.members)}")
             clauses.append(
