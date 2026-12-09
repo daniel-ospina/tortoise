@@ -1809,6 +1809,10 @@ _LEAK_WINDOW = 8
 _NON_SECRET_PREFIXES = {
     "session_": "opaque session identifier (uuid4 hex, truncated to 12)",
     "g_": "graph identifier (uuid4 hex truncated to 16, or a sha256 digest)",
+    # `hosted_api._error_ref()` mints `err_<12 hex>`: a correlation id a customer can quote so a
+    # support engineer can find the server-side log line. It names a LOG RECORD, not a caller —
+    # knowing it grants nothing, and it carries no credential.
+    "err_": "error correlation ref (uuid4 hex truncated to 12) naming a logged fault",
 }
 
 def _new_token_body() -> str:
