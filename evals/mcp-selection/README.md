@@ -182,7 +182,7 @@ the description's own vocabulary reach its tool, more than a sibling's or a fore
 tool's"* — reproducibly, with no model and no cost. It is a **deterministic proxy that
 under-reports in aggregate, not a selection accuracy**: it cannot follow a synonym
 (`save that` is not `create`), so it under-reports a surface that a model navigates
-easily. Measured on this table it is 54% easy / 34% confusable, which is a fact about
+easily. Measured on this table it is 62.5% easy / 34% confusable, which is a fact about
 the ranker, not about our tools. **Never quote it as our selection accuracy.**
 
 ⛔ It is **not a lower bound per case**, and the recorded runs falsify that reading: BM25
@@ -190,13 +190,13 @@ answers `tortoise_approve_merge` correctly on both wordings in all four conditio
 graded run answered `tortoise_approve_merge_candidate`; it answers one `write_question`
 wording correctly in all four while a graded run routed that wording to `tortoise_choices`.
 Only **in aggregate** does it under-report, and only against the SAME condition: scripted
-`long` is 26/62 (13 easy + 13 confusable) where graded `long` is 55–56/62 across the three
+`long` is 28/62 (15 easy + 13 confusable) where graded `long` is 55–56/62 across the three
 runs below. ⛔ Do not pair the scripted long row with the best cell of another condition —
 that comparison is the one this paragraph forbids. Every condition carries
 `"graded": false` in the JSON and the header says so, so a cell cannot be quoted as a score.
 It is here because it is the mode CI can run, and because it moves when a description moves —
 which also means `evals/README.md`'s "the deterministic mode is the one that must not regress"
-does **not** transfer to this eval: 42–47% (scripted, across conditions: 26–29 of 62) against
+does **not** transfer to this eval: 39–47% (scripted, across conditions: 24–29 of 62) against
 89–97% (graded) shows the deterministic number is not a proxy for the graded one here.
 
 **`--transport pi`** is the graded number: a real model, our **descriptions** pasted into

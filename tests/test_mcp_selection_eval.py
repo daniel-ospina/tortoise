@@ -511,4 +511,7 @@ def test_an_abstention_is_scored_as_a_miss_not_as_a_gap(tmp_path, door):
         f"abstentions were treated as a transport gap, not answers:\n{proc.stderr}")
     assert "abstentions" in proc.stdout, proc.stdout
     # Every trial scored a miss, and the run is still complete — that is the whole point.
-    assert "long " in proc.stdout and "/24" in proc.stdout, proc.stdout
+    # ⛔ Structural, not a literal denominator: `_has_condition_row` is the same primitive the
+    # other tests use, because `"/24" in stdout` is vacuous the moment the easy band grows —
+    # a regressed `long 0/25` row would keep it green.
+    assert _has_condition_row(proc.stdout), proc.stdout
