@@ -558,6 +558,14 @@ by a lifecycle write, not by an edit; a replacement writes `superseded` on the e
 had not ended, so a replaced decision is findable as replaced. Correcting content that changes what the record
 supports marks the belief network for recalculation.
 
+> ⚠️ **Status note on the clause above (2026-12-09, same change).** The closing requirement — *"Correcting content
+> that changes what the record supports marks the belief network for recalculation"* — is the **target state, not
+> the behaviour**: a content correction lands on `_update_entity`, and that door never calls `_mark_dirty`, so belief
+> that depended on what the record said is left unmarked. `tortoise/ep.py`'s `SCENARIO_DOES_NOT_INVALIDATE_ON`
+> states the same limit for the props door as a measured one. Filed as **#15691**. The approved sentence is left as
+> approved and marked here rather than rewritten — a dated status note is the record; rewriting an owner-approved
+> clause is a new decision.
+
 **The decision state table (`eventKind: decision`).** `status` and `endedAt` decide the
 state, and any combination outside this table is **refused at the write door**
 (`lifecycle_vocabulary.read_decision_state`) rather than classified:
