@@ -404,3 +404,104 @@ def test_check_refuses_an_unreadable_short_file_and_labels_the_authored_doors(tm
     assert all_auth.returncode == 0, all_auth.stderr
     assert "resolves NO door" in all_auth.stdout, all_auth.stdout
     assert "95% bound compares" not in all_auth.stdout, all_auth.stdout
+
+
+def test_the_merge_experiment_reports_three_surfaces_and_three_levels():
+    """#15521: merged-13 is a SECOND VARIANT of this runner, not a second harness.
+
+    Every surface and every level must reach the page; one blended number is the failure the
+    brief names. Scripted: the table's SHAPE, never a selection number.
+    """
+    proc = _run("--variants", "clusters", "--json")
+    assert proc.returncode == 0, f"the merged table did not build:\n{proc.stdout}\n{proc.stderr}"
+    report = json.loads(proc.stdout)
+    cases = _cases()
+    clustered = _wordings(cases.CONFUSABLE) + sum(
+        len(c["queries"]) for c in cases.EASY if c["tool"] in cases.OPS)
+    total = _wordings(cases.EASY) + _wordings(cases.CONFUSABLE)
+    assert 0 < clustered < total, f"{clustered} of {total} wordings are clustered"
+    for surface in ("shipped", "clusters", "clusters-authored"):
+        assert set(report["conditions"]) >= {surface, surface + "+distractors"}
+        for arm in ("", "+distractors"):
+            cond = report["conditions"][surface + arm]
+            # SEPARATE objects with their own denominators: an averaged scorer has no such shape.
+            assert cond["levels"]["cluster"]["n"] == clustered, (surface + arm, cond["levels"])
+            assert cond["levels"]["exact"]["n"] == total - clustered, (surface + arm, cond["levels"])
+            # ...and the levels are not the confusable band: the easy band carries members too.
+            assert cond["levels"]["cluster"]["n"] != cond["confusable"]["n"]
+    # The merge drops exactly the doors the projection collapses, and the token claim is real.
+    dropped = len(cases.OPS) - len(cases.CLUSTER_DOORS)
+    assert (report["conditions"]["shipped"]["tools_offered"]
+            - report["conditions"]["clusters"]["tools_offered"]) == dropped
+    toks = {s: report["conditions"][s]["tokens"]["ours"]
+            for s in ("shipped", "clusters", "clusters-authored")}
+    assert toks["clusters"] < toks["clusters-authored"] < toks["shipped"], toks
+    # The TEXT table must carry the levels as columns, and say they are not averaged.
+    text = _run("--variants", "clusters")
+    assert text.returncode == 0, text.stderr
+    assert "never averaged" in text.stdout and "op (of cluster)" in text.stdout, text.stdout
+
+
+def test_the_merge_levels_are_scored_on_what_the_surface_offers(monkeypatch):
+    """The fairness rule, and the levels' ability to report their own misses.
+
+    ⛔ Choosing the cluster must not score a miss on the merged surface, and a name that surface
+    does not offer must not be credited — in BOTH directions, or the merge looks free (or
+    ruinous) for a reason that is not the merge.
+    """
+    run = _module()
+    cases = _cases()
+    conf = run.trials(cases.CONFUSABLE)
+
+    def door_with(opfn):
+        return {i: {"tool": cases.CLUSTER_DOORS[cases.OPS[c["tool"]][0]],
+                    "args": {"op": opfn(cases.OPS[c["tool"]][1])}}
+                for i, (c, _) in enumerate(conf, 1)}
+
+    perfect = run.score_levels(conf, door_with(lambda op: op), "clusters")
+    assert perfect["cluster"]["hits"] == perfect["cluster"]["n"] == len(conf), perfect
+    assert perfect["op"]["hits"] == perfect["op"]["n"] == len(conf), perfect
+    # The SAME answers on the shipped surface name doors it was never offered: no credit.
+    assert run.score_levels(conf, door_with(lambda op: op), "shipped")["cluster"]["hits"] == 0
+
+    wrong_op = run.score_levels(conf, door_with(lambda op: "not_" + op), "clusters")
+    assert wrong_op["cluster"]["hits"] == len(conf), "the right cluster was not credited"
+    assert wrong_op["op"]["hits"] == 0, f"the wrong op was credited: {wrong_op['op']}"
+
+    # The projection must resolve every clustered case, and the checks must SAY SO — deleting
+    # the tiling arm must redden this, not leave it green.
+    monkeypatch.setattr(run.C, "OPS", {})
+    bad = run.check()
+    assert any("not in the projection" in b for b in bad), bad
+    monkeypatch.undo()
+    monkeypatch.setitem(run.C.CLUSTER_DESC["authored"], "find",
+                        "read things; op selects nothing in particular")
+    bad_desc = run.check()
+    assert any("does not name op(s)" in b for b in bad_desc), bad_desc
+
+
+def test_an_abstention_is_scored_as_a_miss_not_as_a_gap(tmp_path):
+    """`{"tool": null}` is an ANSWER — the model declined to choose a door.
+
+    ⛔ Measured defect this pins: abstentions were counted `malformed`, so they left the
+    denominator and every merged run came back `60/62` INCOMPLETE — the model's refusal to
+    choose (both `manage_sources` wordings) vanished from the result instead of being charged
+    to the surface. The distinction that must survive: `tool` present-and-null is an
+    abstention (answered, miss); `tool` ABSENT is schema drift (no answer) — the drift fake in
+    `test_a_dead_or_misaligned_transport_is_not_reported_as_a_score` covers the second.
+    """
+    fake = tmp_path / "pi"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, re, sys\n"
+        "n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
+        "print(json.dumps({'answers': [{'i': i, 'tool': None, 'args': {}}"
+        " for i in range(1, n + 1)]}))\n"
+    )
+    fake.chmod(0o755)
+    proc = _run("--transport", "pi", path_prefix=tmp_path)
+    assert proc.returncode == 0, (
+        f"abstentions were treated as a transport gap, not answers:\n{proc.stderr}")
+    assert "abstentions" in proc.stdout, proc.stdout
+    # Every trial scored a miss, and the run is still complete — that is the whole point.
+    assert "long " in proc.stdout and "/24" in proc.stdout, proc.stdout

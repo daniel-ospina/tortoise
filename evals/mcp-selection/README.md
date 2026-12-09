@@ -44,7 +44,7 @@ failure** is a different shape — it exits 1 with `⛔ TRANSPORT FAILED` on std
 **nothing** to stdout, so `r.json` is an EMPTY file there, not a `complete: false` report. The
 gate asserts both shapes.
 
-## The four comparisons
+## The comparisons
 
 1. **Distractor condition** — accuracy with and without the fixed 30-tool set. The
    gap is our tool-load tax.
@@ -64,6 +64,111 @@ gate asserts both shapes.
    against a projection that keeps only selection material. If accuracy holds, the
    tokens were free to go; if it drops, they were load-bearing.
 4. **Transport** — `scripted` and `pi`, described below.
+5. **Cluster projection** (`--variants clusters`) — the four confusable clusters merged into
+   four doors, scored at three separate levels; its own section below.
+
+## The merge experiment (#15521) — does collapsing four clusters into four doors buy accuracy?
+
+`--variants clusters` adds a second PROJECTION: the 19 doors of the four confusable clusters
+collapse to one door each — `tortoise_write` / `tortoise_find` / `tortoise_relate` /
+`tortoise_source`, each taking an `op` discriminator — and the other 9 are untouched, so the
+merged surface is **13 doors**. ⛔ Nothing here changes the product: like `shorten()`, it is a
+projection this eval feeds the model, and `tool_registry.py` is untouched (#4282).
+
+```bash
+python3 evals/mcp-selection/run.py --variants clusters                 # scripted, free
+python3 evals/mcp-selection/run.py --variants clusters --transport pi  # graded, 6 conditions
+```
+
+The same 62 wordings and the same fixed distractor set, against three surfaces:
+
+| row | surface | description text |
+|---|---|---|
+| `shipped` | 28 doors as shipped | the shipped descriptions |
+| `clusters` | 13 doors | what a MECHANICAL merge yields: a lead plus the op list |
+| `clusters-authored` | 13 doors | the text a real merge would NEED: one line per op, naming its sibling |
+
+### Three levels, never averaged
+
+Merging changes what a correct answer IS, so scoring a merged surface with the shipped
+expectation would be unfair by construction — every clustered item would be a miss for a door
+that surface never offered. The catalogue AND the case expectations go through the same map,
+and the result is reported at three separate levels:
+
+- **cluster** — did the answer reach the right cluster (`tortoise_write` for any write intent)?
+  On `shipped` the level credits any sibling member, so the arms are comparable rather than
+  merely adjacent.
+- **op** — within a right cluster, did it name the right `op`? Its denominator is the cluster
+  hits, stated so the rate is not flattered by dropping the misses. **This is the cost of
+  merging, made visible.**
+- **exact** — the 9 unclustered doors, where the surface did not change at all. A merged
+  surface that loses accuracy HERE has no cluster explanation.
+
+A name the surface does not offer (`tortoise_create_entity` on the merged surface, or
+`tortoise_write` on `shipped`) is counted **off-catalogue**: the call would be refused, so it is
+neither a cluster hit nor an op hit. And because a merged door carries `op` in its SCHEMA in
+any real merge, the prompt states that `op` exists — this transport passes prose with no
+parameter schemas, and without that sentence the op level would measure a prompt omission
+rather than the cost of merging.
+
+### Measured — 3 complete graded runs (`deepseek-flash`, batch 24, 62 wordings)
+
+One run is not a point estimate, so: **3 complete runs of all six conditions**, reported as
+ranges. A run that came back `INCOMPLETE` was discarded rather than quoted — and the reason it
+did is its own finding (below).
+
+| condition | cluster (of 44) | op (of the cluster hits) | exact (of 18) | our tokens | our share | confusable (of 38) |
+|---|---|---|---|---|---|---|
+| `shipped` (28) | 39, 43, 41 | 38/39, 42/43, 40/41 | 18, 18, 18 | 4,486 | 100% | 32, 36, 34 |
+| `shipped` + distractors | 41, 40, 41 | 39/41, 40/40, 39/41 | 18, 18, 18 | 4,486 | 92% | 33, 34, 33 |
+| `clusters` (13, mechanical) | 38, 35, 36 | 35/38, 31/35, 34/36 | 18, 18, 18 | 1,807 | 100% | 29, 26, 28 |
+| `clusters` + distractors | 35, 38, 36 | 32/35, 34/38, **18/36** | 18, 18, 18 | 1,807 | 82% | 26, 29, **16** |
+| `clusters-authored` (13) | 38, 40, 38 | 37/38, 39/40, 36/38 | 18, 18, 18 | 2,329 | 100% | 31, 33, 30 |
+| `clusters-authored` + distractors | 40, 44, 42 | 39/40, 43/44, 42/42 | 18, 18, 18 | 2,329 | 86% | 33, 37, 36 |
+
+**The sentence these support:** merging the four clusters into four doors cuts our context by
+half to three-fifths — 4,486 → 1,807 tokens mechanical, 2,329 with a written manual — and
+**buys no demonstrable accuracy gain.** With the text a mechanical merge yields, the merged
+arm reaches fewer clusters in **all six** paired runs (−1, −8, −5 without distractors; −6, −2,
+−5 with them), and its op rate falls to 89–94% (one run 18/36) against 97–98% shipped. With
+the AUTHORED text it is behind in four of the six paired runs (−1, −3, −3, −1) and ahead in
+two (+4, +1), so the aggregate condition — the one this eval exists to measure — is a wash:
+mean 42.0 cluster hits against 40.7, 98.4% op against 96.7%. **No gain is demonstrated and
+none is excluded** at n=44 with one model; what the data does show is that the accuracy cost
+depends on the text (real under a mechanical merge, not resolvable once the merged door has a
+manual), while the nine doors the merge never touches stay perfect — 18/18 in all eighteen
+cells.
+
+What that does and does not say:
+
+- **It does not reproduce the premise that overlap is costing us here.** The four clusters were
+  merged because four overlapping tools were measured elsewhere to cost up to 27 accuracy
+  points while 22→110 *distinct* tools cost <1. On this case set, when the model reaches the
+  right cluster on the SHIPPED surface it names the right member 97–98% of the time, and the
+  merged arms sit where the shipped one sits (behind on 4–6 of 6 paired runs under mechanical
+  text, split 4/2 under authored). The overlap tax the research predicts is not visible at
+  this n with this model — a statement about this instrument, not about the 27-point study.
+- **It does not show the manual is worthless.** The authored text is the best merged arm on
+  every level in the aggregate condition (44/44 cluster, 43/44 op), i.e. merging is only
+  defensible with text written for the merged door — which is most of the token saving given
+  back (1,807 → 2,329).
+- **It does not measure argument correctness or calls-to-complete.** This is a single-choice
+  eval: every item is one call by construction, and `--transport pi` passes prose with no
+  parameter schemas (see the limits below). "Calls to complete" is a different instrument.
+
+### The abstentions — a finding the instrument had to be fixed to see
+
+The merged surface, with distractors, produced `{"tool": null}` twice: **both `manage_sources`
+wordings** ("turn off the GitHub issues sync for this team" / "stop pulling in GitHub issues").
+The model was shown `tortoise_source` with four ops and declined to choose one — which is the
+cost of merging, in its purest form.
+
+⛔ Before this was fixed the eval **could not report it**: an abstention was counted
+`malformed`, so it left the denominator, and every merged run with distractors came back
+`60/62 INCOMPLETE` — three attempts running, with the abstention invisible. `tool` present-and-null
+is now an answer (a null door, scored a miss, counted in `abstained`); `tool` ABSENT is still
+`malformed`, because that is schema drift. The two are different events and only the second is
+a broken transport.
 
 ## What each transport can and cannot conclude
 
@@ -108,6 +213,12 @@ cluster beside the table rather than read as a per-cluster verdict on its own. T
 whose two arms are batched identically.
 
 ## Measured — 3 graded runs, on the CLUSTER-ROUND-ROBINED plan
+
+⛔ **Historical baseline.** These runs predate the #15563 description trim, so their token
+columns are the OLD corpus (`long` 5,256 = 21,025 chars; the shipped surface is now 4,486 =
+17,942 chars, the `shipped` row of the merge table above). Their selection numbers were also
+measured on the pre-trim text. Kept because they are the record of the long↔short comparison;
+do not pool them with the merge table's `shipped` row.
 
 A single model run is **not** a point estimate: the same condition still moves by up to 4 of
 38 wordings between runs. So: three full runs of every condition (12 calls each, ~3.5 min per

@@ -38,6 +38,9 @@ import cases as C  # noqa: E402
 from tortoise.tool_registry import TOOL_REGISTRY  # noqa: E402
 
 CHARS_PER_TOKEN = 4.0
+#: The label column is 30 wide because `clusters-authored+distractors` is 28 characters: at 22
+#: the longest row's numbers shift six columns right and land under the wrong header.
+_LABEL_W = 30
 #: The default `--batch`. Named because it is the CLI default AND the size the residual in
 #: `_plan()` is stated at; `check()` takes the batch it is given, so do not re-derive the plan
 #: from this constant.
@@ -145,7 +148,27 @@ def shorten(desc: str) -> str:
     return " ".join(k.strip() for k in kept)
 
 
-def build_catalogue(variant: str, with_distractors: bool, short: dict[str, str]) -> list[tuple[str, str]]:
+def _merged_catalogue(descs: dict[str, str]) -> list[tuple[str, str]]:
+    """Shipped order, each cluster collapsed at its first member — so the 9 unclustered
+    doors stay BYTE-IDENTICAL and only the 19 it claims to move are moved."""
+    out: list[tuple[str, str]] = []
+    placed: set[str] = set()
+    for name, desc in live_descriptions().items():
+        cluster = C.OPS.get(name, (None, None))[0]
+        if cluster is None:
+            out.append((name, desc))
+        elif cluster not in placed:
+            placed.add(cluster)
+            out.append((C.CLUSTER_DOORS[cluster], descs[cluster]))
+    return out
+
+
+def build_catalogue(variant: str, with_distractors: bool, short: dict[str, str],
+                    surface: str = "shipped") -> list[tuple[str, str]]:
+    """`surface="clusters"` is the MERGED projection — ⛔ a projection, never a product
+    change: the shipped registry is untouched (#4282)."""
+    if surface == "clusters":
+        return _merged_catalogue(C.CLUSTER_DESC[variant]) + (list(C.DISTRACTORS) if with_distractors else [])
     long = live_descriptions()
     # `n in short`, not `short.get(n) or …`: an authored EMPTY description is the extreme of
     # the claim under test ("delete this door's text") and must not fall through silently.
@@ -239,9 +262,21 @@ class TransportFailed(RuntimeError):
     """
 
 
-def _one_call(queries: list[str], catalogue: list[tuple[str, str]], model: str) -> list[dict]:
+_OP_HINT = """
+
+WHEN A TOOL TAKES `op`
+Some tools take an `op` argument selecting WHICH operation you mean. When yours does, set
+"op" to the exact op name from its catalogue entry."""
+
+
+def _one_call(queries: list[str], catalogue: list[tuple[str, str]], model: str,
+              merged: bool = False) -> list[dict]:
     prompt = _PROMPT.format(catalogue="\n".join(f"{n} :: {d}" for n, d in catalogue),
                             requests="\n".join(f"{i}. {q}" for i, q in enumerate(queries, 1)))
+    # ⛔ A merged door carries `op` in its SCHEMA; this transport passes prose only, so naming
+    # it is the fair analogue — else the op level measures a prompt omission, not the merge.
+    if merged:
+        prompt += _OP_HINT
     last = ""
     for attempt in range(2):
         ask = prompt if attempt == 0 else f"{prompt}\n\nYour previous reply was not valid JSON. Reply with the JSON object only."
@@ -269,31 +304,43 @@ def _one_call(queries: list[str], catalogue: list[tuple[str, str]], model: str) 
 
 
 def ask_model(queries: list[str], catalogue: list[tuple[str, str]], model: str,
-              batch: int = DEFAULT_BATCH) -> tuple[dict[int, dict], int]:
+              batch: int = DEFAULT_BATCH,
+              merged: bool = False) -> tuple[dict[int, dict], int, int]:
     """Answer in batches, renumbered per batch and mapped back to the global index.
 
-    Returns `(answers_by_global_index, malformed)`. A malformed answer is COUNTED, never
-    dropped: an index that is out of range is how a 0-based reply (a plausible off-by-one)
-    disappears entirely and renders as 0% accuracy, and an entry missing `tool` is how a
-    schema-drifted reply does the same.
+    Returns `(answers_by_global_index, malformed, abstained)`.
+
+    ⛔ THREE OUTCOMES, not two, and conflating the last two was a measured defect: a model
+    that emits `{"i": 8, "tool": null}` has ANSWERED — it declined to choose a door — and that
+    is a selection miss the surface must be charged for. Counting it `malformed` dropped it
+    from the denominator, so the run came back `60/62` INCOMPLETE and the abstention (both
+    `manage_sources` wordings, on the merged surface) vanished from the result. An abstention
+    now enters `got` with a null door, so it scores a miss and is COUNTED separately.
+
+    A structurally broken entry is still `malformed` and still counted: an out-of-range index
+    is how a 0-based reply disappears, and a MISSING `tool` key is how a schema-drifted reply
+    (`{"i": 3, "tool_name": ...}`) vanishes while `answered == expected` hides it. `tool`
+    present-and-null is a different event from `tool` absent, and only the latter is drift.
     """
     got: dict[int, dict] = {}
-    malformed = 0
+    malformed = abstained = 0
     for start in range(0, len(queries), batch):
         chunk = queries[start:start + batch]
-        for a in _one_call(chunk, catalogue, model):
+        for a in _one_call(chunk, catalogue, model, merged):
             i = a.get("i") if isinstance(a, dict) else None
-            # BOTH halves are required. Validating `i` alone accepts a schema-drifted reply —
-            # `{"i": 3, "tool_name": ...}` from the function-calling convention every other
-            # model speaks — keyed into `got` with no `tool`, which then scores every trial a
-            # miss while `answered == expected` lets the completeness leg pass. That is the
-            # exact false measurement this guard exists to prevent, one key along.
-            tool = a.get("tool") if isinstance(a, dict) else None
-            if isinstance(i, int) and 1 <= i <= len(chunk) and isinstance(tool, str) and tool.strip():
-                got[start + i] = a
-            else:
+            in_range = isinstance(i, int) and 1 <= i <= len(chunk)
+            if not in_range or not isinstance(a, dict) or "tool" not in a:
                 malformed += 1
-    return got, malformed
+                continue
+            tool = a["tool"]
+            if tool is None or (isinstance(tool, str) and not tool.strip()):
+                abstained += 1
+                a = {"i": i, "tool": None, "args": a.get("args")}
+            elif not isinstance(tool, str):
+                malformed += 1
+                continue
+            got[start + i] = a
+    return got, malformed, abstained
 
 
 # --- scoring -------------------------------------------------------------------
@@ -302,12 +349,47 @@ def trials(cases: list[dict]) -> list[tuple[dict, str]]:
     return [(c, q) for c in cases if not c.get("arguable") for q in c["queries"]]
 
 
-def score(items: list[tuple[dict, str]], answers: dict[int, dict]) -> dict:
+_DOOR_OF = {door: cluster for cluster, door in C.CLUSTER_DOORS.items()}
+
+
+def _op(answer: dict) -> str | None:
+    """The `op` discriminator an answer named, normalised so a `tortoise_` prefix is not a miss."""
+    args = answer.get("args")
+    op = args.get("op") if isinstance(args, dict) else None
+    return op.strip().removeprefix("tortoise_") if isinstance(op, str) and op.strip() else None
+
+
+def reached(answer: dict, surface: str) -> tuple[str | None, str | None]:
+    """What an answer REACHED on the surface it was shown, as `(cluster, op)`.
+
+    ⛔ ONE reading for both surfaces, so the arms are scored on the same axes. ⛔ A name the
+    surface does NOT offer is `off-catalogue` in BOTH directions (a member on the merged
+    surface, a merged door on `shipped`): crediting either scores a call that would be refused.
+    """
+    tool = (answer.get("tool") or "").strip()
+    if surface == "clusters":
+        if tool in _DOOR_OF:
+            return _DOOR_OF[tool], _op(answer)
+        if tool in C.OPS:
+            return "off-catalogue", None
+        return None, None
+    if tool in C.OPS:
+        return C.OPS[tool]
+    return ("off-catalogue", None) if tool in _DOOR_OF else (None, None)
+
+
+def score(items: list[tuple[dict, str]], answers: dict[int, dict], surface: str = "shipped") -> dict:
     hits = arg_hits = 0
     misses = []
     for i, (case, query) in enumerate(items, 1):
         got = answers.get(i) or {}
-        if got.get("tool") == case["tool"]:
+        want_tool = case["tool"]
+        cluster, op = C.OPS.get(want_tool, (None, None))
+        # On a merged surface an exact hit is the right cluster AND op — else every clustered
+        # item misses for a surface never offered the member, the unfairness this must not have.
+        hit = (got.get("tool") == want_tool if surface == "shipped" or cluster is None
+               else reached(got, surface) == (cluster, op))
+        if hit:
             hits += 1
             want = case.get("args") or {}
             # ⛔ `args` must be an OBJECT. A model that echoes the call as prose or a list
@@ -320,9 +402,52 @@ def score(items: list[tuple[dict, str]], answers: dict[int, dict]) -> dict:
             if not want or all(k in got_args for k in want):
                 arg_hits += 1
         else:
-            misses.append({"query": query, "want": case["tool"], "got": got.get("tool"),
+            # ⛔ On a merged surface the SHIPPED member name is off-catalogue there: recording it
+            # as `want` told a reader to answer exactly what that surface refuses, and made a
+            # right-door/no-op answer read as a wrong door.
+            want = f"{cluster}/{op}" if cluster is not None and surface == "clusters" else want_tool
+            misses.append({"query": query, "want": want, "got": got.get("tool"),
                            "why": case.get("why", "")})
     return {"n": len(items), "hits": hits, "arg_hits": arg_hits, "misses": misses}
+
+
+def score_levels(items: list[tuple[dict, str]], answers: dict[int, dict], surface: str) -> dict:
+    """The three levels the MERGE experiment is decided on — never averaged into one.
+
+    * `cluster` — did it reach the right cluster? The merged door IS the whole cluster, so
+      choosing it is correct and must not score a miss.
+    * `op` — WITHIN a right cluster, did it name the right op? The cost of merging made
+      visible; its denominator is the cluster hits, stated beside it rather than flattered
+      by counting only the cases already got right.
+    * `exact` — the 9 unclustered doors, unchanged by the surface. A merge that loses accuracy
+      HERE has no cluster explanation.
+
+    Read on both surfaces (on `shipped`, `op` is exact-tool accuracy within a cluster and
+    `cluster` credits any sibling), so the arms are comparable, not merely adjacent.
+    """
+    out = {"cluster": {"hits": 0, "n": 0}, "op": {"hits": 0, "n": 0},
+           "exact": {"hits": 0, "n": 0}, "off_catalogue": 0, "misses": []}
+    for i, (case, query) in enumerate(items, 1):
+        answer = answers.get(i) or {}
+        want_cluster, want_op = C.OPS.get(case["tool"], (None, None))
+        got_cluster, got_op = reached(answer, surface)
+        if got_cluster == "off-catalogue":
+            out["off_catalogue"] += 1
+        if want_cluster is None:
+            out["exact"]["n"] += 1
+            if answer.get("tool") == case["tool"]:
+                out["exact"]["hits"] += 1
+            continue
+        out["cluster"]["n"] += 1
+        if got_cluster == want_cluster:
+            out["cluster"]["hits"] += 1
+            out["op"]["n"] += 1
+            out["op"]["hits"] += got_op == want_op
+        if got_cluster != want_cluster or got_op != want_op:
+            out["misses"].append({"query": query, "want": f"{want_cluster}/{want_op}",
+                                  "got": f"{got_cluster}/{got_op}",
+                                  "why": case.get("why", "")})
+    return out
 
 
 def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> list[str]:
@@ -499,6 +624,109 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> li
             bad.append(f"cluster {name!r} sits entirely inside one model call at --batch {batch}"
                        f" — lower --batch below {total} so the round-robin must span calls (and if"
                        f" `_plan()` has concatenated the clusters, re-round-robin it)")
+    # --- the CLUSTER projection (#15521) ---------------------------------------------
+    # ⛔ PURE DATA + PURE FUNCTIONS, so these run on every invocation: a projection that stopped
+    # tiling the case set would silently score a merged run against the wrong doors.
+    stray = sorted(set(C.OPS) - set(live))
+    unplaced = sorted({c["tool"] for c in C.CONFUSABLE} - set(C.OPS))
+    misgrouped = sorted({c["tool"] for name, cluster in C.CLUSTERS.items() for c in cluster
+                         if C.OPS.get(c["tool"], (None, None))[0] != name})
+    unasked = sorted(set(C.OPS) - {c["tool"] for c in C.EASY + C.CONFUSABLE})
+    doorless = sorted(set(C.CLUSTER_MEMBERS) - set(C.CLUSTER_DOORS))
+    unmembered = sorted(set(C.CLUSTER_DOORS) - set(C.CLUSTER_MEMBERS))
+    if stray:
+        bad.append(f"the cluster projection names doors that are not live: {stray}")
+    if unplaced:
+        bad.append(f"confusable cases whose door is not in the projection: {unplaced} — a "
+                   f"merged run would merge only part of the cluster and score the rest exact")
+    if misgrouped:
+        bad.append(f"cases whose projected cluster disagrees with CLUSTERS: {misgrouped}")
+    if unasked:
+        bad.append(f"doors merged with no labelled case: {unasked} — a merged arm nothing asks "
+                   f"for measures nothing")
+    if doorless or unmembered:
+        # ⛔ Report, never index: `CLUSTER_MEMBERS` and `CLUSTER_DOORS` naming different clusters
+        # used to `KeyError` here — discarding the diagnosis already appended above and killing
+        # the UNRELATED `descriptions` run, since `check()` is unconditional.
+        bad.append(f"CLUSTER_MEMBERS and CLUSTER_DOORS name different clusters "
+                   f"(doorless {doorless}, unmembered {unmembered})")
+    for wording, descs in C.CLUSTER_DESC.items():
+        if set(descs) != set(C.CLUSTER_DOORS):
+            bad.append(f"CLUSTER_DESC[{wording!r}] does not cover exactly the doors: {sorted(descs)}")
+            continue
+        for cluster, ops in C.CLUSTER_MEMBERS.items():
+            missing = sorted(op for op in ops if op not in descs.get(cluster, ""))
+            if missing:
+                # Both wordings must NAME every op, or the door is illegible for it and the op
+                # level measures the omission.
+                bad.append(f"CLUSTER_DESC[{wording!r}][{cluster!r}] does not name op(s) "
+                           f"{missing} — the merged door would be illegible for them")
+    desc_ok = all(set(descs) == set(C.CLUSTER_DOORS) for descs in C.CLUSTER_DESC.values())
+    # ⛔ The runner builds the two wordings BY NAME (`_condition_matrix`), so a renamed or
+    # deleted one is a run with no third condition — or, if the check only iterated the keys
+    # that exist, a GREEN gate over a table that cannot be built.
+    wordings = {"projected", "authored"}
+    missing_wordings = sorted(wordings - set(C.CLUSTER_DESC))
+    if missing_wordings:
+        bad.append(f"CLUSTER_DESC is missing the wording(s) {missing_wordings} — "
+                   f"`--variants clusters` builds them by name")
+    consistent = not (stray or unplaced or misgrouped or unasked or doorless or unmembered) \
+        and desc_ok and not missing_wordings
+    if consistent:
+        shipped_chars = sum(len(d) for _, d in build_catalogue("long", False, {}))
+        merged = build_catalogue("projected", False, {}, "clusters")
+        merged_chars = sum(len(d) for _, d in merged)
+        names = [n for n, _ in merged]
+        # ⛔ UNIQUE names, not entries: a cluster door colliding with a live door (or with
+        # another cluster's door) gives 13 ENTRIES and 12 doors, advertises one name twice with
+        # two descriptions, and silently drops the cluster that lost its door.
+        dups = sorted(n for n, c in Counter(names).items() if c > 1)
+        if dups:
+            bad.append(f"the merged catalogue repeats door name(s) {dups} — a cluster door "
+                       f"collides with another door, so a cluster is left without one")
+        doors = len(set(names))
+        if doors != len(live) - len(C.OPS) + len(C.CLUSTER_DOORS):
+            bad.append(f"the merged catalogue is {doors} doors, not the "
+                       f"{len(live) - len(C.OPS) + len(C.CLUSTER_DOORS)} the projection implies")
+        if not merged_chars < shipped_chars * 0.8:
+            # The merged arm exists because it is SMALLER; if it is not, "merging buys nothing"
+            # would be reported over a merge that never happened.
+            bad.append(f"the merged catalogue is {merged_chars} chars against {shipped_chars} "
+                       f"shipped — not materially smaller, so the merge arm measures nothing")
+    # ⛔ THE SCORER MUST REPORT BOTH OF ITS NEW MISSES: one crediting any door, or ignoring
+    # `op`, would read "merging is free" while measuring nothing. The probes run only when the
+    # projection TILES — a guard that raised `KeyError` on the breakage it reports is no guard.
+    conf = trials(C.CONFUSABLE)
+    if consistent:
+        right_door = {i: {"tool": C.CLUSTER_DOORS[C.OPS[c["tool"]][0]],
+                          "args": {"op": C.OPS[c["tool"]][1]}} for i, (c, _) in enumerate(conf, 1)}
+        levels = score_levels(conf, right_door, "clusters")
+        if not (levels["cluster"]["hits"] == levels["cluster"]["n"] == levels["op"]["hits"]
+                == len(conf)):
+            bad.append(f"a perfect merged answer did not score perfectly ({levels['cluster']}, "
+                       f"{levels['op']}) — the merged surface would be unscoreable")
+        partial = {i: {"tool": a["tool"], "args": {"op": "not_this_op"}}
+                   for i, a in right_door.items()}
+        if score_levels(conf, partial, "clusters")["op"]["hits"]:
+            bad.append("the op level credited the wrong op — the cost of merging cannot be reported")
+        if len(C.CLUSTER_DOORS) > 1:
+            elsewhere = {i: {"tool": next(d for c, d in C.CLUSTER_DOORS.items()
+                                          if c != C.OPS[k["tool"]][0])}
+                         for i, (k, _) in enumerate(conf, 1)}
+            if score_levels(conf, elsewhere, "clusters")["cluster"]["hits"]:
+                bad.append("the cluster level credited a sibling cluster — it cannot report a miss")
+        # ⛔ The fairness rule in BOTH directions: a member on the merged surface and a merged
+        # door on `shipped` are names the surface does not offer.
+        # ⛔ The cluster is taken FROM THE DATA: the name is an internal label, so renaming it
+        # used to `StopIteration` here and kill the unrelated `descriptions` run.
+        cluster0 = next(iter(C.CLUSTER_DOORS))
+        member = next(n for n, (cl, _) in C.OPS.items() if cl == cluster0)
+        if reached({"tool": member}, "clusters") != ("off-catalogue", None):
+            bad.append(f"a shipped member name ({member}) was credited on the merged surface")
+        if reached({"tool": member}, "shipped") != (cluster0, C.OPS[member][1]):
+            bad.append(f"a shipped member name ({member}) was NOT read as its cluster on shipped")
+        if reached({"tool": C.CLUSTER_DOORS[cluster0]}, "shipped") != ("off-catalogue", None):
+            bad.append("a merged door was credited on the SHIPPED surface")
     return bad
 
 
@@ -562,66 +790,140 @@ def _answers_for(plan: list[tuple[str, str | None, tuple[dict, str]]],
     return {n: answers[i] for n, i in enumerate(idx, 1) if i in answers}
 
 
-def run(transport: str, model: str, short: dict[str, str], batch: int) -> dict:
+def _condition_matrix(variants: str) -> list[tuple[str, str, str]]:
+    """`(row label, surface, description variant)` — the distractor arm is added in `run()`.
+
+    ⛔ The third condition is not a courtesy: a merge that only works once someone writes a
+    manual for the merged door has not been shown to work under shipping conditions.
+    """
+    if variants == "clusters":
+        return [("shipped", "shipped", "long"),
+                ("clusters", "clusters", "projected"),
+                ("clusters-authored", "clusters", "authored")]
+    return [("long", "shipped", "long"), ("short", "shipped", "short")]
+
+
+def run(transport: str, model: str, short: dict[str, str], batch: int,
+        variants: str = "descriptions") -> dict:
     graded = transport == "pi"
     plan = _plan()
     queries = [q for _, _, (_, q) in plan]
-    report: dict = {"transport": transport, "graded": graded,
+    all_items = [t for _, _, t in plan]
+    report: dict = {"transport": transport, "graded": graded, "variants": variants,
                     "model": model if graded else None, "batch": batch,
                     "bands": {"easy": len(C.EASY), "confusable": len(C.CONFUSABLE),
                               "easy_wordings": sum(len(c["queries"]) for c in C.EASY),
                               "confusable_wordings": sum(len(c["queries"]) for c in C.CONFUSABLE)},
                     "distractors": len(C.DISTRACTORS), "conditions": {}}
-    for variant in ("long", "short"):
+    for label, surface, desc in _condition_matrix(variants):
         for with_d in (False, True):
-            cat = build_catalogue(variant, with_d, short)
+            cat = build_catalogue(desc, with_d, short, surface)
             ours = tokens("".join(d for n, d in cat if n.startswith("tortoise_")))
             other = tokens("".join(d for n, d in cat if not n.startswith("tortoise_")))
             if not graded:
-                answers, malformed = {i: {"tool": _rank(q, cat)} for i, q in enumerate(queries, 1)}, 0
+                answers, malformed, abstained = (
+                    {i: {"tool": _rank(q, cat)} for i, q in enumerate(queries, 1)}, 0, 0)
             else:
-                answers, malformed = ask_model(queries, cat, model, batch)
-            report["conditions"][f"{variant}{'+distractors' if with_d else ''}"] = {
-                "graded": graded,
+                answers, malformed, abstained = ask_model(queries, cat, model, batch,
+                                                         merged=surface == "clusters")
+            report["conditions"][f"{label}{'+distractors' if with_d else ''}"] = {
+                "graded": graded, "surface": surface,
                 "answered": len(answers), "expected": len(queries), "malformed": malformed,
+                "abstained": abstained,
                 "tools_offered": len(cat),
+                "ours_doors": sum(1 for n, _ in cat if n.startswith("tortoise_")),
+                # `args ok` is a SHIPPED-surface reading; on a merged surface the discriminator
+                # is `op` (the op level), and the shipped column there would read as a failure.
+                "args_measured": surface == "shipped",
                 "tokens": {"ours": ours, "others": other,
                            "our_share": round(ours / max(ours + other, 1), 3)},
+                "levels": score_levels(all_items, answers, surface),
                 "easy": score([t for b, _, t in plan if b == "easy"],
-                              _answers_for(plan, answers, lambda e: e[0] == "easy")),
+                              _answers_for(plan, answers, lambda e: e[0] == "easy"), surface),
                 "confusable": score([t for b, _, t in plan if b == "confusable"],
-                                    _answers_for(plan, answers, lambda e: e[0] == "confusable")),
+                                    _answers_for(plan, answers, lambda e: e[0] == "confusable"),
+                                    surface),
                 "clusters": {
                     name: score([t for _, c, t in plan if c == name],
-                                _answers_for(plan, answers, lambda e, _n=name: e[1] == _n))
+                                _answers_for(plan, answers, lambda e, _n=name: e[1] == _n), surface)
                     for name in C.CLUSTERS},
             }
     return report
 
 
+def _ours(report: dict, surface: str) -> int:
+    """Our door count for a surface, from the run's own catalogue — so a membership edit cannot
+    leave the header claiming a size the run no longer uses."""
+    return next(b for b in report["conditions"].values() if b["surface"] == surface)["ours_doors"]
+
+
 def render(report: dict) -> str:
+    merge = report.get("variants") == "clusters"
     out = [f"transport: {report['transport']}"
            + (f" ({report['model']})" if report["model"] else
               " — deterministic proxy; under-reports in aggregate and is NOT a selection accuracy"),
            f"items: {report['bands']['easy']} easy + {report['bands']['confusable']} confusable"
            f" ({report['bands']['easy_wordings']} + {report['bands']['confusable_wordings']} wordings)"
-           f" · distractors: {report['distractors']} (fixed)", "",
-           f"{'condition':22s} {'easy':>9s} {'confusable':>11s} {'args ok':>9s} {'our tok':>8s} {'share':>6s}"]
+           f" · distractors: {report['distractors']} (fixed)"
+           + (f" · surfaces: shipped-{_ours(report, 'shipped')} vs merged-{_ours(report, 'clusters')} (#15521)"
+              if merge else ""), "",
+           f"{'condition':{_LABEL_W}s} {'easy':>9s} {'confusable':>11s} {'args ok':>9s}"
+           f" {'our tok':>8s} {'share':>6s}"]
     for key, b in report["conditions"].items():
         e, c = b["easy"], b["confusable"]
         # ⛔ The scripted transport measures no arguments at all, so a `0/62` there reads as
-        # total argument failure instead of "not measured by this ranker".
-        args = (f"{'—':^9s}" if not report["graded"]
+        # total argument failure instead of "not measured by this ranker". ⛔ And a MERGED row on
+        # that transport cannot be scored at band level AT ALL: the discriminator is `op`, which
+        # the ranker never emits, so every clustered trial is a STRUCTURAL miss — a `0/38` that
+        # reads as "merging destroys selection" where the merge was never measured.
+        blind = not report["graded"] and b["surface"] == "clusters"
+        args = (f"{'—':^9s}" if not report["graded"] or not b.get("args_measured", True)
                 else f"{e['arg_hits'] + c['arg_hits']:>4d}/{e['n'] + c['n']:<4d}")
-        out.append(f"{key:22s} {e['hits']:>3d}/{e['n']:<5d} {c['hits']:>6d}/{c['n']:<4d}"
+        bands = (f"{'—':>9s} {'—':>11s}" if blind
+                 else f"{e['hits']:>3d}/{e['n']:<5d} {c['hits']:>6d}/{c['n']:<4d}")
+        out.append(f"{key:{_LABEL_W}s} {bands}"
                    f" {args} {b['tokens']['ours']:>8d} {b['tokens']['our_share']:>5.0%}")
-    out += ["", "A `long` row minus its `+distractors` twin is the tool-load tax.",
-            "A `long` row minus its `short` twin is what the description tokens bought.", "",
-            "confusable, per cluster (wordings — the band is one number; a cluster collapse is not):",
-            f"{'condition':22s} " + " ".join(f"{n:>9s}" for n in C.CLUSTERS)]
+    if merge and not report["graded"]:
+        out += ["⛔ merged rows show `—` for the bands and per cluster on this transport: the ranker",
+                "   emits no `op`, so its clustered trials are structural misses, not misses.",
+                "   The `cluster` and `exact` levels below ARE measurable."]
+    out += ["", *(["A `shipped` row minus its `+distractors` twin is the tool-load tax."] if merge
+                   else ["A `long` row minus its `+distractors` twin is the tool-load tax.",
+                         "A `long` row minus its `short` twin is what the description tokens bought."]),
+            "", ("confusable, per cluster (wordings — the band is one number; a cluster "
+                 "collapse is not):" if not merge else
+                 "confusable, per cluster (wordings — the band is one number):"),
+            f"{'condition':{_LABEL_W}s} " + " ".join(f"{n:>9s}" for n in C.CLUSTERS)]
     for key, b in report["conditions"].items():
-        out.append(f"{key:22s} " + " ".join(
-            f"{b['clusters'][n]['hits']:>4d}/{b['clusters'][n]['n']:<4d}" for n in C.CLUSTERS))
+        blind = not report["graded"] and b["surface"] == "clusters"
+        out.append(f"{key:{_LABEL_W}s} " + " ".join(
+            f"{'—':>9s}" if blind else f"{b['clusters'][n]['hits']:>4d}/{b['clusters'][n]['n']:<4d}"
+            for n in C.CLUSTERS))
+    if merge:
+        # ⛔ THREE LEVELS, SEPARATE COLUMNS, no total — cluster can rise while op falls, and
+        # averaging is how the experiment's only question hides inside one number.
+        sample = next(iter(report["conditions"].values()))["levels"]
+        out += ["", "the merge experiment (#15521) — did it reach the CLUSTER, then the right `op`?",
+                "⛔ never averaged: cluster can rise while op falls, and that trade IS the result.",
+                f"{'condition':{_LABEL_W}s} {'doors':>6s} {'cluster':>10s} {'op (of cluster)':>17s}"
+                f" {'exact (unchanged ' + str(sample['exact']['n']) + ')':>20s}"]
+        for key, b in report["conditions"].items():
+            lv = b["levels"]
+            # ⛔ `—`, not `0/n`: the ranker emits no arguments, so its op rate is unmeasurable.
+            op = (f"{lv['op']['hits']}/{lv['op']['n']}"
+                  if lv["op"]["n"] and report["graded"] else "—")
+            out.append(f"{key:{_LABEL_W}s} {b['tools_offered']:>6d} "
+                       f"{lv['cluster']['hits']:>4d}/{lv['cluster']['n']:<5d} {op:>17s}"
+                       f" {lv['exact']['hits']:>9d}/{lv['exact']['n']:<10d}"
+                       + (f" off-catalogue {lv['off_catalogue']}" if lv["off_catalogue"] else ""))
+        out += ["  `doors` counts the 30 foreign distractors too; `op`'s denominator is the "
+                "cluster hits — conditional, and stated that way rather than flattered."]
+    abst = {k: b["abstained"] for k, b in report["conditions"].items() if b.get("abstained")}
+    if abst:
+        # ⛔ An abstention is a RESULT, not a gap: the model was shown the door and declined to
+        # name one. It scores a miss (a null door) and is reported here so a reader can tell
+        # "chose a sibling" from "chose nothing" — two different defects.
+        out += ["", f"abstentions (`tool: null` — declined to choose, scored a miss): {abst}"]
     short_ = [k for k, b in report["conditions"].items()
               if b["answered"] < b["expected"] or b["malformed"]]
     if short_:
@@ -639,10 +941,18 @@ def render(report: dict) -> str:
             (f"   malformed answers: {bad}" if bad else "   malformed answers: none"),
             "A cell short of trials under-reports because the model did not answer, NOT "
             "because the surface missed. Re-run before quoting anything."])
+    # ⛔ BAND misses only. Level misses live in a DIFFERENT label space (cluster/op), so one
+    # merged list double-counted every confusable failure and buried the exact-arm ones; they
+    # are printed under their own heading below instead.
     seen, misses = set(), []
     for b in report["conditions"].values():
-        for band in ("easy", "confusable"):
-            for m in b[band]["misses"]:
+        if not report["graded"] and b["surface"] == "clusters":
+            # ⛔ Its band cells print `—` for the same reason (the ranker emits no `op`), so its
+            # band misses are STRUCTURAL, not measured: listing them inflated this list 50 → 134
+            # and put trials the table refuses to score into the defect list.
+            continue
+        for group in (b["easy"]["misses"], b["confusable"]["misses"]):
+            for m in group:
                 if (m["want"], m["got"], m["query"]) not in seen:
                     seen.add((m["want"], m["got"], m["query"]))
                     misses.append(m)
@@ -653,6 +963,23 @@ def render(report: dict) -> str:
         more = "" if len(shown) == len(misses) else f", showing the first {len(shown)}"
         out += ["", f"misses ({len(misses)} distinct, deduped across conditions{more}):"]
         out += [f"  want {m['want']:38s} got {m['got']!s:38s} <- {m['query'][:56]}" for m in shown]
+    if merge:
+        seen_lv, lv = set(), []
+        for b in report["conditions"].values():
+            for m in b["levels"]["misses"]:
+                key_ = (m["want"], m["got"], m["query"])
+                if key_ not in seen_lv:
+                    seen_lv.add(key_)
+                    lv.append(m)
+        if lv:
+            # Same shape as the band list above: a stated total with a prefix must SAY it is short,
+            # and the columns are wide enough for `source/index_sources_from_directory`.
+            shown_lv = lv[:16]
+            more_lv = "" if len(shown_lv) == len(lv) else f", showing the first {len(shown_lv)}"
+            out += ["", f"cluster/op misses ({len(lv)} distinct, deduped across "
+                        f"conditions{more_lv}):"]
+            out += [f"  want {m['want']:40s} got {m['got']!s:38s} <- {m['query'][:40]}"
+                    for m in shown_lv]
     return "\n".join(out)
 
 
@@ -662,6 +989,8 @@ def main() -> int:
     ap.add_argument("--model", default="deepseek-flash")
     ap.add_argument("--batch", type=int, default=DEFAULT_BATCH, help="queries per model call")
     ap.add_argument("--short-file", help="{tool: description} replacing the projection rule")
+    ap.add_argument("--variants", choices=("descriptions", "clusters"), default="descriptions",
+                    help="descriptions = the long/short wording variant; clusters = the merged-door projection (#15521)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--check", action="store_true", help="run the self-checks only, then exit")
     args = ap.parse_args()
@@ -680,6 +1009,13 @@ def main() -> int:
     unknown = sorted(set(short) - set(live_descriptions()))
     if unknown:
         print(f"--short-file names tools that are not live: {unknown}", file=sys.stderr)
+        return 2
+    if short and args.variants == "clusters":
+        # ⛔ `--short-file` replaces the SHORT DESCRIPTION variant, and `--variants clusters` runs
+        # no `short` arm (its third condition is the merged door's authored text). Accepting it
+        # silently ran the long shipped text while `--check` reported "N door(s) authored".
+        print("--short-file replaces the `short` description variant, which --variants clusters "
+              "does not run — use --variants descriptions, or drop the file", file=sys.stderr)
         return 2
     bad = check(args.batch, short)
     if bad:
@@ -728,9 +1064,17 @@ def main() -> int:
                 + (f"; {len(short)} door(s) authored by `--short-file`" if short else ""))
         print(f"self-checks OK — {len(C.EASY)} easy + {len(C.CONFUSABLE)} confusable items, "
               f"{len(C.DISTRACTORS)} fixed distractors, scorer can report a miss; {reach}")
+        # The merge arm's reach, so a reader sees the doors and tokens it moves.
+        shipped = sum(len(d) for _, d in build_catalogue("long", False, {}))
+        merged = sum(len(d) for _, d in build_catalogue("projected", False, {}, "clusters"))
+        authored = sum(len(d) for _, d in build_catalogue("authored", False, {}, "clusters"))
+        print(f"merge projection: {len(C.OPS)} doors -> {len(C.CLUSTER_DOORS)} "
+              f"({len(live_descriptions()) - len(C.OPS) + len(C.CLUSTER_DOORS)} total); "
+              f"{merged}/{shipped} chars projected ({merged / shipped:.0%}), "
+              f"{authored} authored ({authored / shipped:.0%})")
         return 0
     try:
-        report = run(args.transport, args.model, short, args.batch)
+        report = run(args.transport, args.model, short, args.batch, args.variants)
     except TransportFailed as exc:
         print(f"\u26d4 TRANSPORT FAILED — {exc}\n"
               f"No table was produced. This is not a 0% score: nothing was measured.", file=sys.stderr)
