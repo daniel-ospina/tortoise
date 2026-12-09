@@ -31096,7 +31096,11 @@ class TortoiseSDK:
         declares a charge+pair ALSO stores the derived down-only projection of
         it as ``mitigation_strength``, so the strength-only readers (this
         method's own redelivery comparison, ``live.same_mitigation_assertion``,
-        the replay edge gate) keep getting a truthful answer.
+        the replay edge gate) keep getting a truthful answer. A ``strength=``
+        re-assertion RETRACTS a previously declared pair (the two spellings are
+        one declaration, and the later write governs — #15666 review P1): the
+        call stores the number, clears ``mitigation_charge``/``_magnitude``, and
+        the weight the caller asked for is the weight EP prices.
 
         The declaration is NOT how true the reason is and is NOT fused into the
         mitigation point's Beta prior (#2199 knock-on decision 3 — the
@@ -31303,12 +31307,19 @@ class TortoiseSDK:
             # #14936: the DECLARED pair rides the same `SET n += $props` write
             # as the (always-derived) legacy strength, so a re-assertion can
             # never leave a previous declaration's charge on the node beside a
-            # fresh magnitude — the two move together or not at all. Absent on
-            # a legacy `strength=` call, which leaves whatever the node holds
-            # alone (an explicit `None` in `SET n += $props` would DELETE a
-            # property, so the keys are omitted rather than set to None).
-            _decl = ({"mitigation_charge": charge,
-                      "mitigation_magnitude": magnitude} if declared else {})
+            # fresh magnitude — the two move together or not at all.
+            # ⛔ #15666 review P1: on a LEGACY `strength=` call both keys are
+            # `None`, which `SET n += $props` applies as a REMOVAL — and they are
+            # sent rather than omitted on purpose. Omitting them left a previous
+            # declaration in place, where `mitigation_modulator_for_row` prefers
+            # the pair over `mitigation_strength` and IGNORED the number: measured
+            # on an `increase x strong` mitigation re-asserted with
+            # `strength=0.5`, the write stored and echoed 0.5 while EP still
+            # priced the old x2.0 boost. The last write wins on BOTH spellings,
+            # and the removal replays through the `PointRevised` fold (which
+            # treats an explicit `None` as the documented clear).
+            _decl = {"mitigation_charge": charge,
+                     "mitigation_magnitude": magnitude}
             self._update_point(mid, content=f"[MITIGATION] {reason}",
                               mitigation_strength=strength, **_decl)
             # An explicit belief on the idempotent-update path re-baselines

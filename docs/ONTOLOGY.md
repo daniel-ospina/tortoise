@@ -432,6 +432,18 @@ Mitigation edge: `mitigated_by` — Point → Point (operator → mitigation Poi
 > number as `legacy_strength`; a new write that declares a charge+pair also stores
 > the number as the DERIVED down-only projection of the pair, so a strength-only
 > reader can never mistake a boost for a dampening.
+>
+> ⚠️ **This is a LIVE belief shift on rows already in a graph, not only on new
+> writes — stated here so nobody meets it downstream as a surprise.** The ladder
+> is four steps where the old band was a continuum, so every stored
+> `mitigation_strength` is re-graded the moment this reads it: `0.10` prices
+> ×0.80 where it priced ×0.90, `0.30` prices ×0.625 where it priced ×0.70, and
+> only `0.50` is unchanged (×0.50 = `strong`). The MCP door's own default moves
+> with it: a `mitigate` carrying no declaration used to mean ×0.50 and now means
+> `decrease × moderate` (×0.625). No migration is run, and none is required —
+> the number is not rewritten, its READING is what changed — but resolved EP
+> weights on already-written mitigations move, so a caller comparing weights
+> across the change is comparing two different readings of the same row.
 > The declaration is NOT how true the reason is and is NOT fused into the
 > mitigation point's own Beta prior (#2199 decision 3); the mitigation's
 > confidence is read only as the attenuation scale on its own declared effect

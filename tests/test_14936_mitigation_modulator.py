@@ -502,3 +502,45 @@ class TestEndToEnd:
         sdk._mitigate_operator(op_id, "barely relevant", charge="decrease",
                               magnitude="decisive")
         assert self._weight(sdk, op_id, claim["id"]) == _pytest.approx(base * 0.10)
+
+    def test_a_legacy_reassertion_RETRACTS_the_declared_pair(self):
+        """The LAST write governs, whichever spelling it used (#15666 review P1).
+
+        Before the fix a `strength=` call on a node that already carried a
+        declared pair stored the number, echoed it back, and left EP pricing the
+        OLD declaration — `mitigation_modulator_for_row` prefers the pair over
+        `mitigation_strength`, so the caller's dampening was silently ignored.
+        Measured shape: `increase × strong` (w × 2.0) re-asserted with
+        `strength=0.5` kept w × 2.0 while the reply said 0.5.
+        """
+        from tortoise.sdk import TortoiseSDK
+        sdk = TortoiseSDK(db_path=None, namespace=f"test_mit14936_{uuid.uuid4().hex[:8]}")
+        claim, op_id = self._chain(sdk)
+        base = self._weight(sdk, op_id, claim["id"])
+
+        sdk._mitigate_operator(op_id, "bears on it more", charge="increase",
+                               magnitude="strong")
+        assert self._weight(sdk, op_id, claim["id"]) == _pytest.approx(
+            base * MITIGATION_MODULATOR_MAX)
+        first = sdk._get_proj().g.query(
+            "MATCH (o:Point {id:$id})-[:mitigated_by]->(m:Point) RETURN m.id",
+            params={"id": op_id}).result_set
+
+        # The legacy spelling now RETRACTS the declaration it supersedes.
+        sdk._mitigate_operator(op_id, "barely bears on it now", strength=0.5)
+        stored = sdk._get_proj().g.query(
+            "MATCH (o:Point {id:$id})-[:mitigated_by]->(m:Point) "
+            "RETURN m.id, m.mitigation_charge, m.mitigation_magnitude, "
+            "m.mitigation_strength", params={"id": op_id}).result_set
+        assert len(stored) == 1, stored
+        mit_id, charge, magnitude, strength = stored[0]
+        assert mit_id == first[0][0], (
+            "the re-assertion minted a second mitigation instead of updating "
+            f"the current one: {first} -> {stored}")
+        assert (charge, magnitude) == (None, None), (
+            "the superseded declaration survived the legacy write: "
+            f"charge={charge!r} magnitude={magnitude!r} strength={strength!r}")
+        assert float(strength) == _pytest.approx(0.5), strength
+        # ...and the weight is the one the caller asked for, not the stale boost.
+        assert self._weight(sdk, op_id, claim["id"]) == _pytest.approx(base * 0.50), (
+            "the legacy write stored 0.5 but the engine did not price it")
