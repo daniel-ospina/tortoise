@@ -8855,13 +8855,16 @@ class TestAReportIsNotAClaim:
                  "Reported by Bob the office is in Porto."),
                 ("reported by alice the office is in lisbon",
                  "reported by bob the office is in porto"),
-                # ⛔ AND ONE SPELLING THAT ONLY THE TABLE CAN CARRY (#15652 review 24,
-                # measured): with a conjunction before the predicate and no clause separator
-                # before the agent, the backward scan restarts after the conjunction and
-                # DROPS the agent — both sides type `the lease`. With `through` in
-                # `_PREPOSITIONS` the participle is clause-heading and the pair is neutral;
-                # delete `through` and this pair WRITES a NAND between two witnesses, which is
-                # what makes the membership signal a pin rather than a claim.
+                # ⛔ AND ONE SPELLING THAT NEEDS A SIGNAL TO CARRY `through` (#15652 review
+                # 24, measured): with a conjunction before the predicate and no clause
+                # separator before the agent, the backward scan restarts after the conjunction
+                # and DROPS the agent — both sides type `the lease`. ⚠️ It is carried by EITHER
+                # signal now: `through` in `_PREPOSITIONS` (first token) OR in
+                # `_AGENT_PREPOSITIONS` (span) — so reverting only the first-token membership
+                # leaves this row GREEN (measured), and it reds only when BOTH are reverted, at
+                # which point the pair WRITES a NAND between two witnesses. The row therefore
+                # pins "at least one signal carries `through`", not the table alone; the
+                # (c)-only pins live below, punctuation-less.
                 ("Recorded through Alice but the lease says the rent is 1000.",
                  "Recorded through Bob but the lease says the rent is 1200.")):
             passive = attribution_decision(a, b)
