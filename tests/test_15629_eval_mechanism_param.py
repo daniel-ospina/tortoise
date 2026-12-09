@@ -26,6 +26,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -519,3 +520,46 @@ class TestThePromptIsChosenByShape:
         assert seen and seen[0] is llm_choice._SYSTEM_PAIR, (
             "as_decider dropped item_id — this is the slot the README's `llm` row "
             "is measured under")
+
+
+class TestAContractionOrPrefixedDenialIsStillADenial:
+    """⛔ The negation guard must see the STANDARD spelling of a denial.
+
+    The guard exists because `"no contradiction here"` was measured returning
+    `contradiction` — a NAND the model had just refused. Its first cut tokenised with
+    `[a-z]+`, which splits `isn't` into `isn` + `t`, so six of its fourteen entries
+    (`isnt`, `arent`, `dont`, `doesnt`, `wont`, `cant`) could never match their own
+    standard form, and `non-<label>` / `<label>: false` were accepted outright. This is
+    a FAIL-OPEN on the one path that writes an operator edge, so it is pinned.
+    """
+
+    LABELS: ClassVar[tuple[str, ...]] = ("entailment", "contradiction", "neutral")
+
+    @pytest.mark.parametrize("reply", [
+        "it isn't a contradiction",
+        "it isn\u2019t a contradiction",          # U+2019, the curly spelling
+        "contradiction doesn't hold",
+        "contradiction: false",
+        "contradiction is wrong",
+        "non-contradiction",
+    ])
+    def test_a_denied_label_is_not_an_answer(self, reply):
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in(reply, self.LABELS) is None
+
+    @pytest.mark.parametrize("reply,expected", [
+        ("contradiction", "contradiction"),
+        ("entailment", "entailment"),
+        ("neutral.", "neutral"),
+    ])
+    def test_a_plain_label_still_answers(self, reply, expected):
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in(reply, self.LABELS) == expected
+
+    def test_a_label_that_is_itself_a_negation_word_stays_answerable(self):
+        """`none` is the ladder's own escape label — the guard must not eat it."""
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in("none", ["none", "contradiction"]) == "none"

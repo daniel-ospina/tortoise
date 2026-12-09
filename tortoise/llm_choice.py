@@ -205,15 +205,41 @@ def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
     return _unless_denied(outer[0], haystack) if len(outer) == 1 else None
 
 
-#: Tokens that NEGATE a label rather than name one.
+#: Tokens that NEGATE a label rather than name one. ⛔ Written WITHOUT apostrophes
+#: because the haystack is de-apostrophised before tokenising — the standard
+#: spellings (``isn't``, ``doesn't``, ``can't``) tokenise as ``isn`` + ``t`` otherwise,
+#: which made six of these entries unreachable in their own standard form.
 _NEGATIONS = frozenset({"not", "no", "none", "neither", "nor", "cannot", "cant",
-                        "isnt", "arent", "dont", "doesnt", "wont", "never"})
+                        "isnt", "arent", "dont", "doesnt", "wont", "never",
+                        "false", "wrong", "incorrect"})
+
+#: Prefixes that negate a label by being GLUED to it (``non-contradiction``). The
+#: hyphen is a word boundary, so the token scan below cannot see them as words.
+_NEG_PREFIX = re.compile(r"(?<![a-z0-9_])(?:non|un|not)[-‐ ]?$")
 
 
 def _unless_denied(label: str, haystack: str) -> str | None:
-    """``label`` unless the reply denies it (see :func:`_offered_in`)."""
-    residue = re.sub(rf"(?<![a-z0-9_]){re.escape(label.lower())}(?![a-z0-9_])",
-                     " ", haystack, count=1)
+    """``label`` unless the reply denies it (see :func:`_offered_in`).
+
+    ⛔ **Fail-closed by construction, and biased hard to suppression.** A reply a
+    human would read as an affirmation but that carries a negation token ("no
+    doubt", "no question") is suppressed too, and the pair is ``held`` — which
+    writes nothing. The opposite error is not symmetric: accepting a DENIED label
+    writes the very edge the model refused (the measured failure that created this
+    guard was *"no contradiction here"* returning ``contradiction``). So a
+    false-negative costs an answer; a false-positive costs a wrong graph write, and
+    only one of those is recoverable.
+    """
+    pattern = rf"(?<![a-z0-9_]){re.escape(label.lower())}(?![a-z0-9_])"
+    match = re.search(pattern, haystack)
+    if match is None:
+        return label
+    # A negating prefix glued to the label is a denial the token scan cannot see.
+    if _NEG_PREFIX.search(haystack[:match.start()]):
+        return None
+    residue = haystack[:match.start()] + " " + haystack[match.end():]
+    # ⛔ De-apostrophise BEFORE tokenising: ``isn't`` must reach the ``isnt`` entry.
+    residue = residue.replace("'", "").replace("\u2019", "")
     words = set(re.findall(r"[a-z]+", residue))
     return None if words & _NEGATIONS else label
 

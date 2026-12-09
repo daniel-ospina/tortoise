@@ -1230,12 +1230,17 @@ def _s3_dispatch_escalate_enabled() -> bool:
     chat model in the DECIDER slot (``llm_choice.as_decider`` — 3 rounds, 2-of-3
     agreement, ``rung: "jev"``), a slot NO production flag wires at all: the only
     decider the capture path constructs is ``s2_decision_seam.classify_decider``.
-    The escalate slot is the ``jev+llm`` row's second leg, and that corpus never
-    reaches it because Jev answers every pair it is asked — so the rung this flag
-    arms has no eval row of its own, and a maintainer arming it must not read the
-    ``llm`` row as its evidence. What IS measured for this flag is
-    ``tests/test_15629_eval_mechanism_param.py``: the slot is supplied when armed,
-    nothing is supplied when unarmed, and the rung's spend reaches the dispatch
+    The escalate slot is ALSO the ``jev+llm`` row's second leg, and that corpus never
+    reaches it because Jev answers every pair it is asked — so ``jev+llm`` is not
+    this flag's evidence either. ⛔ **Its evidence is the ``llm-escalate`` row**,
+    added after an earlier cut of this docstring claimed the rung "has no eval row of
+    its own": it does, and it is this flag's shape — the chat model in the ESCALATE
+    slot ALONE, one call per pair, 29 calls, `$0.00060`, 8–9 of 11 caught with 3
+    false alarms (``evals/claim-relations/README.md``, and the row is ±1 case between
+    runs because the provider is not deterministic at temperature 0). What is
+    additionally measured for the wiring is ``tests/test_15629_eval_mechanism_param.py``:
+    the slot is supplied when armed, nothing is supplied when unarmed, an arming
+    failure reaches the capture's warnings, and the rung's spend reaches the dispatch
     receipt.
     """
     return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_ESCALATE"))
