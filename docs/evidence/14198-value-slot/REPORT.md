@@ -87,7 +87,7 @@ throwaway embedded graph with a model that declares **no operator at all** (no
 `NAND`, no `supersedes` ref). doc-01 asserts "the reserve retention window is 30
 days", doc-05 asserts "… is **not** 30 days".
 
-```
+```text
 supersessions_written == 1
 older:  status=outdated  valid_from=2026-02-03  valid_to=2026-03-05  expired_at stamped
 newer:  retrievable, valid_to open
