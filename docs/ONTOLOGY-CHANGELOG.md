@@ -33,6 +33,60 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.42 (2026-12-09 — `risk` is an Object kind, not a Point — #15683):**
+>
+> **Owner ruling:** given 2026-12-09 and recorded on **#15683**. The ruling had no other home — it existed only
+> in the implementation lane — so #15683 is the transcription and this entry is the build record; the change
+> is PR **#15673**.
+>
+> **What changed.** `risk` moves from `pointKinds` to `objectKinds` in the dev pack, with `subclassOf: Problem`.
+> Its definition becomes, the owner's words verbatim: *"An identified hazard, before it becomes an incident."* —
+> deliberately **not** *"a problem that may occur"*, and deliberately with **no likelihood field**, because
+> likelihood is the EP confidence the Point layer already carries and a property would duplicate it.
+>
+> **Why (and what it overrides).** The problem family's 2026-08-31 statement made `risk` the potential form of
+> the family: a POINT (claim) that a problem may occur, superseded when the problem materialized. That shape
+> cannot carry a hazard that is *managed* — a risk has a window and a status and can be realised into an
+> incident, and its existence does not depend on whether the graph thinks it probable. As a point kind it was
+> also **completely inert**: extraction's points section offers exactly one kind (`statement`), so nothing ever
+> emitted `risk` and nothing read it. As an object kind it is **index-reachable**, i.e. classifiable and
+> linkable (`ownedBy`, `causes` → incident, the requirement it threatens). It completes the family as real
+> structure — `incident` = has occurred, `bug` = a defect in the code, `risk` = has not occurred yet — in place
+> of the `(problem family)` prose parenthetical that pointed at the relationship from three descriptions.
+>
+> **OVERRIDES:** the `risk` sentence of `docs/ONTOLOGY.md`'s *"Problem family (2026-08-31)"* block
+> (`:1097-1100`), which states
+> *"`risk` is its potential form — a dev `risk` POINT (claim) that a problem may occur; when the problem
+> materializes, the claim point is superseded/deprecated"* — `risk` is an Object whose lifecycle is carried by
+> its Object status, and Point supersession cannot express a hazard that is realised into an incident.
+>
+> **Mechanically load-bearing.** `store_as` infers from point-kind membership first, so
+> `store_as("risk")` goes **`"claim"` → `"entity"`**. Pinned both ways
+> (`tests/test_pack_content_v3.py::test_problem_family_kind_axis` measures `technicalDebt` → `claim` beside
+> `risk`/`bug` → `entity`, so the assertion is not constant).
+>
+> **`docs/ONTOLOGY.md` waits on the owner's approval of the exact diff** (that file's CRITICAL RULE), and two of
+> its passages still teach the retired shape: `:1097-1100` above, and §9's manifest sample at **`:1586`**, whose
+> `pointKinds: [technicalDebt, risk]` predates the move. The one sentence that would align each waits on that
+> approval; this entry is the record until then.
+>
+> **What this does NOT decide.** (1) A retry policy for `risk`: `extraction.enforcement.kinds` gains no `risk`
+> rule, so the default `warn` stands — the axis move is what makes a `risk: retry` rule *live* config rather
+> than dead config, and choosing it is a separate decision. (2) The `(problem family)` parenthetical on the
+> `bug`/`incident` descriptions: it is now the only place their *descriptions* point at the family (the
+> `subclassOf` wiring is the structural statement, and it is untouched), and removing the parenthetical needs
+> both descriptions rewritten with their own genus.
+>
+> **Pins that encoded the old shape, updated rather than worked around.** `tests/test_kind_index.py` and
+> `tests/test_extractor_v2.py` used `dev:risk` as the *"a point-only kind stays ABSENT from the kind-index
+> spec"* example; the absence example moves to `dev:technicalDebt` (still a point kind, so that half stays
+> non-vacuous) and the promotion is pinned positively in `tests/test_kind_index.py`, following the both-ways
+> pattern that file already uses for `bug` and `product-strategy:jobToBeDone` — the positive
+> `dev:risk` pin in `tests/test_extractor_v2.py` is new there. In `tests/test_pack_content_v3.py`, `test_problem_family_subclass_wiring`
+> gains `"risk": "Problem"` in the subclass map, and `test_problem_family_point_kinds` is renamed
+> `test_problem_family_kind_axis`, where it asserts the axis plus `store_as` both ways — the two pins are in two
+> tests, not one.
+>
 > **Changelog v3.41 (2026-12-08 — a decision's SELECTION is edges, not a field — #15195):**
 >
 > **Owner approval of the exact changes:** granted in session 2026-12-08 and recorded on **#15195**;

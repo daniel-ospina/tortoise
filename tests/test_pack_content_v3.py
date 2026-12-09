@@ -223,7 +223,7 @@ class TestDevManifest:
         assert dev.kind_subclasses == {
             "epic": "Project", "issue": "WorkItem",
             "pullRequest": "WorkItem", "bug": "Problem",
-            "incident": "Problem",
+            "incident": "Problem", "risk": "Problem",
             # #7860 step 1: `indicator` is a CORE Object kind, so the pack keeps
             # its DORA/DRIVE scoping as a SUBCLASS rather than a declaration — a
             # manifest that declared the core-owned name is refused and DROPPED
@@ -279,17 +279,29 @@ class TestDevManifest:
              "product-strategy:customerProblem", "IMPL"),
         } <= rels
 
-    def test_problem_family_point_kinds(self, registry):
-        # the delta moved `bug` out of pointKinds (now an object kind, a
-        # Problem subclass) and added `risk` as a point kind — the
-        # potential form of the problem family. store_as inference keys
-        # off point-kind membership first (risk → claim), so the category
-        # split is load-bearing for extraction typing.
+    def test_problem_family_kind_axis(self, registry):
+        # `bug` moved pointKind -> objectKind (a Problem subclass). #15683 (owner
+        # ruling 2026-12-09) moved `risk` the same way, for the same reason
+        # #7848 moved `requirement`: it is a hazard that is MANAGED, not a belief
+        # that is weighed — its likelihood is the EP confidence, not a declared
+        # field. So `risk` now completes the family as REAL STRUCTURE
+        # (incident = has occurred, bug = defect in the code, risk = has not
+        # occurred yet) instead of the prose parenthetical that used to point at
+        # it from three descriptions.
+        #
+        # store_as inference keys off point-kind membership first, so this is
+        # LOAD-BEARING for extraction typing and is pinned deliberately:
+        # `risk` stores as an ENTITY now (linkable: ownedBy, causes -> incident,
+        # the requirement it threatens), where it used to store as a claim.
         dev = registry.get_pack("dev")
-        assert "risk" in dev.point_kinds
+        assert "risk" in dev.object_kinds
+        assert "risk" not in dev.point_kinds
         assert "bug" not in dev.point_kinds
-        assert dev.store_as("risk") == "claim"
+        # the point axis still has a member, so the split is exercised both ways
+        assert "technicalDebt" in dev.point_kinds
+        assert dev.store_as("risk") == "entity"
         assert dev.store_as("bug") == "entity"
+        assert dev.store_as("technicalDebt") == "claim"
 
     def test_problem_family_kinddefs(self, registry):
         dev = registry.get_pack("dev")
@@ -312,8 +324,9 @@ class TestDevManifest:
     def test_problem_family_enforcement(self, registry):
         dev = registry.get_pack("dev")
         assert dev.enforcement_for("incident") == "retry"
-        # risk stays a point kind → FIX P keeps point kinds out of the
-        # kind index → `risk: retry` would be dead config → default warn.
+        # no `risk` rule is declared, and none is implied by the axis move: the
+        # retry policy for an index-reachable `risk` is a separate decision, so
+        # the default `warn` stands (#15683).
         assert dev.enforcement_for("risk") == "warn"
         # default-warn probes: unrelated kinds are not swept into retry
         assert dev.enforcement_for("bug") == "warn"

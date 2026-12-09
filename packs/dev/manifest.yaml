@@ -20,12 +20,14 @@ ontology:
   - pullRequest
   - bug
   - incident
+  - risk
   subclassOf:
     epic: Project
     issue: WorkItem
     pullRequest: WorkItem
     bug: Problem
     incident: Problem
+    risk: Problem
     # #7860 step 1: `indicator` is a CORE Object kind now (ONTOLOGY §5), so this
     # pack may not declare it — a manifest that DECLARES a core-owned name is
     # refused and the whole pack is dropped (#2786). The pack keeps its DORA/DRIVE
@@ -40,8 +42,12 @@ ontology:
   # `requirement` is NOT a point kind (#7848 owner ruling): it is an Object kind,
   # declared ONCE by product-strategy. A claim about a requirement is a separate
   # Point, linked to it — the Object carries the lifecycle/satisfaction state.
+  # `risk` moved to objectKinds for the same reason (#15683, owner ruling
+  # 2026-12-09): it is a thing that is MANAGED, not a belief that is weighed.
+  # Likelihood needs no field — that is the EP confidence the Point layer already
+  # carries. While it was a pointKind it was inert: extraction offers exactly one
+  # point kind (`statement`), so nothing ever emitted or read it.
   - technicalDebt
-  - risk
   documentKinds:
   - architectureDoc
   - apiSpec
@@ -107,8 +113,7 @@ ontology:
       - bug
       - deployment
     risk:
-      description: A claim that a problem may occur — the potential form of the problem
-        family
+      description: An identified hazard, before it becomes an incident.
       synonyms:
       - threat
       - hazard
@@ -329,8 +334,13 @@ extraction:
   enforcement:
     kinds:
       # incident is an OBJECT kind → index-reachable (extraction retry fires on
-      # incident near-misses; #2030 decision note). risk stays a point kind — FIX P
-      # keeps point kinds out of the index, so `risk: retry` would be dead config.
+      # incident near-misses; #2030 decision note). `risk` is an OBJECT kind too
+      # since #15683 (2026-12-09), so unlike the old `pointKind` it is now
+      # index-reachable and a `risk: retry` rule would be LIVE config, not the
+      # dead config this comment used to warn about (FIX P keeps point kinds out
+      # of the index — that no longer applies to `risk`). No rule is added here:
+      # the retry policy for risk is a separate decision, and this change moves
+      # the kind axis only.
       incident: retry
 connectors: []
 tools: []
