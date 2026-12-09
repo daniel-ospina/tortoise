@@ -9577,7 +9577,8 @@ class TestTheTwoGuardsCompose:
         The two rows above prove the legs coexist; they cannot see the order, because
         neither of their pairs carries a CONTINUITY cue — so a regression that put the
         continuity refusal BEFORE attribution would leave both green (measured: reversing
-        the order keeps the whole file, and the eval, identical). This pair sits in the
+        the order keeps those two rows, and the eval, identical — it reds THIS row, which is
+        the whole reason this row exists). This pair sits in the
         overlap: `b` is a report of the same lease AND it carries a continuity cue
         (`remained`), so BOTH legs can take it — and the shipped order gives the pair to
         ATTRIBUTION (`neutral`, nothing written).

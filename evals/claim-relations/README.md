@@ -196,10 +196,10 @@ reason the order between them is stated in `_triage_one` and pinned by
 of that class only prove the legs coexist: reversing the arms leaves them — and this eval —
 green, measured, so the order needs the overlap row to be tested at all.)
 ⛔ **The WALL CLOCK is a range for the same reason and a wider one** — the same `llm`
-COMMAND measured 38 s and 140 s across runs on this box without any code change, so the
-column above
-gives the range across runs rather than a single figure that reads as a property of the
-mechanism. The CALL COUNTS and the INPUT-token counts were identical in every run **of the
+COMMAND has measured 38 s and 140 s across runs on this box without any code change (and 113 s
+on a later one), so the table's `48-52 s` is a range for the MERGED-CORPUS runs it reports and
+NOT a bound on the command. Read it as "the runs this row summarises", not as "how long the
+mechanism takes". The CALL COUNTS and the INPUT-token counts were identical in every run **of the
 three-round decider rows** (72 / 31,779 Jev and 72 / 10,359 chat-model), and the priced cost
 rounds to the same figure at 5 dp — quote those. ⚠️ The SINGLE-SHOT escalate row is the
 exception, for a structural reason stated under the table: it can ask fewer pairs when the
@@ -238,8 +238,10 @@ The columns, so they cannot be read as more than they are:
   route reports no charge. Jev reports TOKENS, not money (31,779 input tokens for
   72 calls across 24 pairs), so its cost is left unpriced rather than invented.
 - **the per-capture figure**: 24 ambiguous pairs cost 72 calls (3 rounds each; the WALL
-  CLOCK varies by tens of seconds, not a few — the `llm` row above spans 38-140 s on
-  this box with no code change, and a later run measured 113 s; the COMPLETION-token
+  CLOCK varies by tens of seconds, not a few — the same `llm` COMMAND spans 38-140 s on
+  this box with no code change, and a later run measured 113 s, which is why the row above
+  quotes `48-52 s` for the merged-corpus runs it summarises rather than a bound; the
+  COMPLETION-token
   count varies by a few units — this head read `llm` 10,359 in / 122 and / 124 out across
   runs. `calls` and `input_tokens` did not move WITHIN this corpus: 72 / 10,359 chat-model
   and 72 / 31,779 Jev on every run here. (⛔ An earlier cut of this bullet still quoted the
