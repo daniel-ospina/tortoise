@@ -21,11 +21,15 @@ per screen** — a reply is `S3-25 yes`, `S2-17 change to …`. The approval lis
 never "allowance reached", never "limit exceeded". Capacity before tier. Numbers in USD.
 
 ⚠️ **The two metered dimensions on these screens — ingest and store — assume the tier allowance is `$0`.** That is
-the only assumption under which their `used` values are derivable from the decided rates alone (`$1.50`/M extractor
+the only assumption under which their `used` values are derivable from the stated rates alone (the **recommended** `$1.50`/M extractor
 tokens, `$0.30`/GB-month). Those **included allowances are undecided** (`USAGE-AND-OVERAGE.md` §9 decisions 1–2), and
 when they land the arithmetic moves: `used` is net of them, so storage at a 13.3 GB peak with a 1.3 GB included
 amount reads `$3.60`, not `$4.00`, and the aggregate moves with it. The **copy, the numbering and the layout do not**
 — those are what this document exists to settle.
+
+⛔ **And the ingest gauge in S1 is drawn in its *target* state.** Until decisions 1–2 land, the extraction gauge ships
+**read-only** — consumption only, no cap slider and no dollar translation (`#14275`, 2026-12-02 §5) — so `[7]`'s
+`cap $10.00` and `≈103 documents` are the shape to approve now and render later, not what a customer sees on day one.
 
 `[15]`'s 102 MB is the plan's own included graph size — the **published** `max_graph_storage_mb`, which
 `product/pricing.json` records as **`DERIVED, NOT OWNER-CONFIRMED`**: a default of record, pending. It is not a `$0`
