@@ -251,7 +251,7 @@ The columns, so they cannot be read as more than they are:
   the counts do not", which understated the wall clock by ~25× and contradicted the
   range published 30 lines above: the same half-fix this bullet records for the
   token count had not been applied to the clock).
-  Per ambiguous pair that is 1,324 Jev input tokens or 431 in / ~5 out chat-model
+  Per ambiguous pair that is 1,324 Jev input tokens or ~431 in / ~5 out chat-model
   tokens — measured **$0.000062/pair** for the chat model at the priced row
   (`0.00148 / 24` = `$0.0000617`, rounded above to six places), and the basis is this
   corpus's own pair count, so the per-pair figure and the row cannot drift apart — and for
