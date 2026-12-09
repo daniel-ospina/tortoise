@@ -193,6 +193,11 @@ class CascadePlan:
     arguments: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...]
     operators: tuple[str, ...]
     mitigations: tuple[str, ...]
+    #: (predicted operator id, the distinct mitigations reached FROM it) — the
+    #: attribution the CONFIRMED call needs to report the loss that happened
+    #: rather than the loss the preview predicted, because a deleted operator
+    #: takes its `mitigated_by` edges with it and cannot be asked afterwards.
+    mitigations_by_operator: tuple[tuple[str, tuple[str, ...]], ...]
     digest: str
     bounded: bool
 
@@ -460,9 +465,27 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
             live_wholes = [w for w in dict.fromkeys(parents.get(part) or ())
                            if w in nodes and _currency(nodes[w])[0]]
             if beyond_bound:
-                spared[part] = (_rendered(node, part),
-                                f"deeper than the cascade bound (max_depth={max_depth})")
-                bounded = True
+                # ⛔ The BOUND is the reason only when the bound is what spared it.
+                # A part whose every live whole is ending — or which has no live
+                # whole left at all — is one this walk WOULD have ended at this
+                # depth, so the bound is exactly what stopped it. A part still held
+                # up by a whole that nothing is ending is not cut by the bound at
+                # all: raising `max_depth` would end nothing new, because the live
+                # whole holds it regardless. Naming the bound there reports the
+                # wrong one of the issue's three reasons AND sets `bounded`, which
+                # invites a retry that cannot help (and, one level up, a second
+                # walk of the whole graph).
+                if not live_wholes or all(w in planned for w in live_wholes):
+                    spared[part] = (
+                        _rendered(node, part),
+                        f"deeper than the cascade bound (max_depth={max_depth})")
+                    bounded = True
+                else:
+                    holding = next(w for w in live_wholes if w not in planned)
+                    spared[part] = (
+                        _rendered(node, part),
+                        f"still used by {_rendered(nodes.get(holding), holding)} "
+                        "(live)")
                 continue
             if not live_wholes:
                 # Every whole above it is ALREADY ended (an interrupted earlier
@@ -523,7 +546,8 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
 
     rows = tuple(sorted(planned.values(), key=lambda r: (r.depth, r.id)))
     planned_ids = {row.id for row in rows}
-    impacts, operators, mitigations = _impacts(sdk, planned_ids)
+    impacts, operators, mitigations, mitigations_by_operator = _impacts(
+        sdk, planned_ids)
     arguments = _referenced_arguments(proj, planned_ids, nodes)
     digest = _digest(root_id, requested, rows, impacts, mitigations)
     spared_rows = tuple(sorted(
@@ -534,6 +558,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                        root_word=requested, rows=rows,
                        spared=spared_rows, impacts=impacts, arguments=arguments,
                        operators=operators, mitigations=mitigations,
+                       mitigations_by_operator=mitigations_by_operator,
                        digest=digest, bounded=bounded)
 
 
@@ -543,8 +568,36 @@ def _is_point(node) -> bool:
 
 # ── the set half: what this cascade costs in belief ────────────────────────
 
+def _mitigations_by_operator(proj, operator_ids: Iterable[str]
+                            ) -> dict[str, tuple[str, ...]]:
+    """WHICH mitigation loss belongs to WHICH predicted coupling.
+
+    The edge shape is `choice_sets._mitigations_of`'s own —
+    ``(operator)-[:mitigated_by]->(mitigation)``, the operator as SOURCE — but
+    projected per operator instead of collapsed into one distinct set. §6.2's
+    distinct total is the PREVIEW's number (what would be lost if the whole
+    predicted set went); the CONFIRMED call has to report the loss that
+    actually happened, and after a delete its ``mitigated_by`` edges are gone,
+    so the attribution has to be carried in the plan rather than re-read.
+    """
+    wanted = [i for i in dict.fromkeys(operator_ids) if i]
+    if not wanted:
+        return {}
+    rows = proj.g.query(
+        "MATCH (o:Point)-[:mitigated_by]->(m:Point) WHERE o.id IN $ids "
+        "RETURN DISTINCT o.id, m.id",
+        params={"ids": wanted},
+    ).result_set
+    out: dict[str, list[str]] = {}
+    for operator_id, mitigation_id in rows or []:
+        if operator_id and mitigation_id:
+            out.setdefault(str(operator_id), []).append(str(mitigation_id))
+    return {op_id: tuple(sorted(set(ids))) for op_id, ids in out.items()}
+
+
 def _impacts(sdk, planned_ids: set[str]
-             ) -> tuple[tuple[SetImpact, ...], tuple[str, ...], tuple[str, ...]]:
+             ) -> tuple[tuple[SetImpact, ...], tuple[str, ...], tuple[str, ...],
+                        tuple[tuple[str, tuple[str, ...]], ...]]:
     """Per-set couplings this cascade deletes, plus the distinct totals.
 
     ⛔ THE ARITHMETIC IS THE CURRENCY HOOK'S OWN (see the module docstring): the
@@ -560,6 +613,7 @@ def _impacts(sdk, planned_ids: set[str]
     impacts: list[SetImpact] = []
     operators: set[str] = set()
     mitigations: set[str] = set()
+    per_operator: dict[str, tuple[str, ...]] = {}
     for state in sorted(sets.values(), key=lambda s: s.set_id):
         source_ending = state.source in planned_ids
         members_ending = sorted(m or "" for m in state.live
@@ -575,6 +629,7 @@ def _impacts(sdk, planned_ids: set[str]
                                 owned_pair_index(proj, state))
         if stale:
             mitigations |= _mitigations_of(proj, stale)
+            per_operator.update(_mitigations_by_operator(proj, stale))
             operators.update(stale)
         impacts.append(SetImpact(
             set_id=state.set_id, source=state.source, word=state.word,
@@ -584,7 +639,7 @@ def _impacts(sdk, planned_ids: set[str]
             else tuple(members_ending),
             operators=tuple(stale)))
     return (tuple(impacts), tuple(sorted(operators)),
-            tuple(sorted(mitigations)))
+            tuple(sorted(mitigations)), tuple(sorted(per_operator.items())))
 
 
 def _referenced_arguments(proj, planned_ids: set[str], nodes: dict
@@ -682,11 +737,25 @@ def _render(plan: CascadePlan, token: str | None) -> list[str]:
                 f"{cut} — see below")
     else:
         label = "superseding" if plan.root_word == "superseded" else "deprecating"
-        lines.append(
-            f"{label} {plan.root_rendered} — {len(plan.rows)} "
-            f"{_plural(len(plan.rows), 'entity', 'entities')}, "
-            f"{len(plan.operators)} {_plural(len(plan.operators), 'coupling')}, "
-            f"{len(plan.mitigations)} {_plural(len(plan.mitigations), 'mitigation')}")
+        if any(row.id == plan.root for row in plan.rows):
+            lines.append(
+                f"{label} {plan.root_rendered} — {len(plan.rows)} "
+                f"{_plural(len(plan.rows), 'entity', 'entities')}, "
+                f"{len(plan.operators)} {_plural(len(plan.operators), 'coupling')}, "
+                f"{len(plan.mitigations)} {_plural(len(plan.mitigations), 'mitigation')}")
+        else:
+            # ⛔ The HEAL path: `apply` does not re-write an already-ended root, so
+            # the root is not in `rows` and nothing this call does touches it.
+            # Heading the receipt "deprecating <root>" there names a write that
+            # will not happen — the one thing a two-call confirmation cannot
+            # afford, because the receipt IS the contract the human confirms.
+            lines.append(
+                f"{plan.root_rendered} is already ended — {label} the "
+                f"{len(plan.rows)} {_plural(len(plan.rows), 'entity', 'entities')} "
+                f"below it: {len(plan.operators)} "
+                f"{_plural(len(plan.operators), 'coupling')}, "
+                f"{len(plan.mitigations)} "
+                f"{_plural(len(plan.mitigations), 'mitigation')}")
         lines.append("")
         lines.append(_word_banner(plan.root_word))
         for row in plan.rows:
@@ -832,6 +901,18 @@ def apply_cascade(sdk, entity: str, *, word: str | None = None,
     still_there = read_nodes(proj, plan.operators)
     survivors = [op_id for op_id in plan.operators if op_id in still_there]
     removed = len(plan.operators) - len(survivors)
+    gone = {op_id for op_id in plan.operators if op_id not in still_there}
+    # ⛔ Count the loss that HAPPENED, never the loss the preview predicted. A
+    # mitigation dies with the operator it damps, so an operator that survived
+    # took no mitigation with it — and reporting the predicted total beside
+    # "N couplings NOT removed" claims a loss the same line says did not happen.
+    # The mitigation is the unrecoverable half of the write (#15195), so
+    # overstating it is worse than saying nothing about it.
+    mitigations_lost = sorted({
+        mitigation_id
+        for operator_id, mitigation_ids in plan.mitigations_by_operator
+        if operator_id in gone
+        for mitigation_id in mitigation_ids})
 
     clauses: list[str] = []
     if ended:
@@ -839,13 +920,21 @@ def apply_cascade(sdk, entity: str, *, word: str | None = None,
         if removed:
             clauses.append(f"{removed} "
                            f"{'coupling' if removed == 1 else 'couplings'} removed")
-        if plan.mitigations:
-            clauses.append(f"{len(plan.mitigations)} "
-                           f"{'mitigation' if len(plan.mitigations) == 1 else 'mitigations'} lost")
+        if mitigations_lost:
+            clauses.append(f"{len(mitigations_lost)} "
+                           f"{'mitigation' if len(mitigations_lost) == 1 else 'mitigations'} lost")
         if survivors:
             clauses.append(f"{len(survivors)} couplings NOT removed")
-        clauses.append(("superseding" if plan.root_word == "superseded"
-                        else "deprecating") + f" {plan.root_rendered}")
+        # ⛔ The same defect as the preview's header, in the receipt the confirmed
+        # call returns: on the heal path the root is not in `rows` and this call
+        # did not touch it, so naming it as the thing deprecated claims a write
+        # that did not happen.
+        if any(row.id == plan.root for row in plan.rows):
+            clauses.append(("superseding" if plan.root_word == "superseded"
+                            else "deprecating") + f" {plan.root_rendered}")
+        else:
+            clauses.append(
+                f"below {plan.root_rendered}, which was already ended")
     else:
         clauses.append(f"nothing to cascade · {plan.root_rendered}")
     receipt = " · ".join(clauses)
@@ -862,7 +951,7 @@ def apply_cascade(sdk, entity: str, *, word: str | None = None,
         "applied": [row.as_dict() for row in plan.rows],
         "couplings_removed": removed,
         "couplings_survived": survivors,
-        "mitigations_lost": len(plan.mitigations),
+        "mitigations_lost": len(mitigations_lost),
         "receipt": receipt,
     }
 
