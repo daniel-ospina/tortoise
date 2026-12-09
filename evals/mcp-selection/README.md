@@ -234,6 +234,13 @@ and ARE ranker readings (62.5% / 34% above), while a merged row's bands are STRU
 the ranker emits no `op`, so every clustered trial misses. Those cells are therefore `null` in
 the JSON, with `"bands_measured": false` and a `bands_why`, so the shape that was fixed in the
 text table cannot come back through a consumer reading the JSON.
+⛔ The `op` LEVEL is that same shape and carries its own flag, because it is unmeasurable for a
+different reason on each surface: on a merged row it comes from `args`, which the ranker never
+emits, so it is `{"hits": null, "n": <int>, "measured": false}`; on a SHIPPED row it comes
+from the member NAME (`C.OPS[tool]`), so it IS a reading and stays an integer (`"measured"`
+absent). The text table prints the number on shipped and `—` on merged, from the same rule —
+the JSON miss lists for an unmeasured row are empty too, so a defect-list consumer cannot
+reproduce the list the text deliberately drops.
 It is here because it is the mode CI can run, and because it moves when a description moves —
 which also means `evals/README.md`'s "the deterministic mode is the one that must not regress"
 does **not** transfer to this eval: 39–47% (scripted, across conditions: 24–29 of 62) against

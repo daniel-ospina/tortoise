@@ -205,6 +205,19 @@ def test_a_bad_short_file_is_refused_rather_than_ignored():
     assert "Traceback" not in proc.stderr
 
 
+def test_a_short_file_with_a_non_string_description_is_refused_not_crashed(tmp_path):
+    """⛔ The KEYS were validated and the VALUES were not: `{"tortoise_choices": 5}` passed
+    `--check` (exit 0) and then died in `"".join(...)` with a TypeError — a traceback where this
+    tool promises exit 2. An uncaught traceback also exits non-zero, so a bare "not 0" check
+    would call that refusal."""
+    bad = tmp_path / "short.json"
+    bad.write_text(json.dumps({"tortoise_choices": 5}))
+    proc = _run("--short-file", str(bad), "--check")
+    assert proc.returncode == 2, f"expected the tool's refusal, got {proc.returncode}:\n{proc.stderr}"
+    assert "must be strings" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
 def test_the_two_grades_that_decide_a_number_are_the_ones_the_docs_claim():
     """The call-plan guard and the `arg_hits` rule, driven as functions — both are figures.
 
@@ -288,6 +301,12 @@ def test_check_reports_on_an_empty_case_set_and_gates_only_what_the_variant_meas
         monkeypatch.setitem(wording, "draft", "a draft door")
     bad = run.check()
     assert any("no cluster has BOTH" in b for b in bad), bad
+    monkeypatch.undo()
+    # (a3) a NON-STRING `CLUSTER_DESC` value raised `argument of type 'int' is not iterable` in
+    #      the `op not in descs.get(...)` arm — a traceback where `check()` must report.
+    monkeypatch.setitem(run.C.CLUSTER_DESC["projected"], "write", 5)
+    bad = run.check()
+    assert any("non-string descriptions" in b for b in bad), bad
     monkeypatch.undo()
     # (b) a corpus with no `⛔` manual left: `descriptions` must still refuse (its `short` arm
     #     would measure `long` against itself), and `clusters` — which never calls `shorten()` —
@@ -521,16 +540,24 @@ def test_the_merge_experiment_reports_three_surfaces_and_three_levels():
     assert merged_cond["levels"]["op"]["hits"] is None, merged_cond["levels"]["op"]
     assert merged_cond["levels"]["op"]["measured"] is False
     assert isinstance(report["conditions"]["shipped"]["levels"]["op"]["hits"], int)
-    # ⛔ And the level miss list must skip the blind rows for the same reason as the band list:
-    # including them listed trials the table refuses to score (39 measured → 94 inflated).
-    # It is deduped across conditions, so the asserted number is the UNION, not a sum.
-    def level_union(conds):
-        return {(m["want"], m["got"], m["query"])
-                for cond in conds for m in cond["levels"]["misses"]}
-    measured_union = level_union(c for c in report["conditions"].values()
-                                 if c["bands_measured"])
-    all_union = level_union(report["conditions"].values())
-    assert len(measured_union) < len(all_union), (len(measured_union), len(all_union))
+    # ⛔ TEXT AND JSON MUST AGREE about which op cells exist. On `shipped` the op comes from the
+    # member NAME, so it is a real ranker reading and the table printed `—` anyway, hiding a
+    # value the JSON of the same run carried beside the equally name-derived cluster/exact cells.
+    shipped_op = report["conditions"]["shipped"]["levels"]["op"]
+    assert f"{shipped_op['hits']}/{shipped_op['n']}" in text.stdout, text.stdout
+    assert "0/5" not in text.stdout and "0/7" not in text.stdout, text.stdout
+    # ⛔ The JSON miss lists carry the same rule as the text: a row declared unmeasured ships no
+    # defect list, so a consumer cannot reproduce the list the text deliberately drops.
+    for cond in report["conditions"].values():
+        if not cond["bands_measured"]:
+            assert cond["levels"]["misses"] == [], cond["levels"]["misses"][:2]
+            assert cond["confusable"]["misses"] == [], cond["confusable"]["misses"][:2]
+            assert all(band["misses"] == [] for band in cond["clusters"].values())
+    # ...and the printed total is the union over the MEASURED rows (deduped, not summed), so the
+    # header cannot state a total for trials the table refuses to score.
+    measured_union = {(m["want"], m["got"], m["query"])
+                      for cond in report["conditions"].values() if cond["bands_measured"]
+                      for m in cond["levels"]["misses"]}
     assert f"cluster/op misses ({len(measured_union)} distinct" in text.stdout, text.stdout
     # ...and `--check --variants clusters` must not report the SHORT-DESCRIPTION projection's
     # reach: that variant scores long / merged / authored and never calls `shorten()`.
@@ -732,6 +759,32 @@ def test_an_abstention_is_scored_as_a_miss_not_as_a_gap(tmp_path, door):
     js = _run("--transport", "pi", "--json", path_prefix=every.parent)
     assert json.loads(js.stdout)["complete"] is False, (
         "an all-abstention run claimed completeness in --json")
+
+    # ⛔ `abstained` IS A TRIAL COUNT, NOT AN ENTRY COUNT. A reply that names the same index twice
+    # overwrites the earlier entry, so a per-entry counter could reach `expected` with every trial
+    # answered (refusing a complete run as "every trial abstained"), or print a number larger than
+    # the denominator. Neither shape may refuse, and neither may report an abstention at all when
+    # the surviving answer names a door.
+    dup = tmp_path / "dup" / "pi"
+    dup.parent.mkdir()
+    dup.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, re, sys\n"
+        "n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
+        "out = []\n"
+        "for i in range(1, n + 1):\n"
+        "    for _ in range(20):\n"
+        f"        out.append({{'i': i, 'tool': {door}, 'args': {{}}}})\n"
+        "    out.append({'i': i, 'tool': 'tortoise_search_knowledge', 'args': {}})\n"
+        "print(json.dumps({'answers': out}))\n"
+    )
+    dup.chmod(0o755)
+    proc = _run("--transport", "pi", "--json", path_prefix=dup.parent)
+    assert proc.returncode == 0, f"a duplicate-entry reply refused a complete run:\n{proc.stderr}"
+    rep = json.loads(proc.stdout)
+    for k, b in rep["conditions"].items():
+        assert b["abstained"] == 0, (k, b["abstained"], "a trial answered with a door was counted")
+        assert b["answered"] == b["expected"], (k, b["answered"], b["expected"])
 
 
 def test_the_distractor_split_is_delivered_by_the_run_not_just_by_the_function(tmp_path):

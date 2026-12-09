@@ -331,7 +331,7 @@ def ask_model(queries: list[str], catalogue: list[tuple[str, str]], model: str,
     so a reader is not told a blank was a deliberate decline.
     """
     got: dict[int, dict] = {}
-    malformed = abstained = 0
+    malformed = 0
     for start in range(0, len(queries), batch):
         chunk = queries[start:start + batch]
         for a in _one_call(chunk, catalogue, model, merged):
@@ -342,12 +342,18 @@ def ask_model(queries: list[str], catalogue: list[tuple[str, str]], model: str,
                 continue
             tool = a["tool"]
             if tool is None or (isinstance(tool, str) and not tool.strip()):
-                abstained += 1
                 a = {"i": i, "tool": None, "args": a.get("args")}
             elif not isinstance(tool, str):
                 malformed += 1
                 continue
             got[start + i] = a
+    # ⛔ COUNTED FROM THE STORED ANSWERS, not incremented while parsing. A reply that names the
+    # same index twice overwrites the earlier entry, so a per-entry counter could exceed
+    # `expected` (or reach it with every trial answered) — and `_all_abstained()` compares this
+    # number against the TRIAL count. Measured: 20 duplicate null entries per batch printed
+    # `abstentions: 54` beside a table whose every miss read a real door; a null-then-door reply
+    # per index refused a run with `answered/expected: 62/62` in the same message.
+    abstained = sum(1 for a in got.values() if a.get("tool") is None)
     return got, malformed, abstained
 
 
@@ -544,8 +550,9 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None,
         # that was intact.
         shrt = [f"{n} ({len(getattr(C, n))}, needs {lo})"
                 for n, lo in (("EASY", 8), ("CONFUSABLE", 12)) if len(getattr(C, n)) < lo]
-        bad.append(f"both bands must be populated — short: {', '.join(shrt)}; an empty "
-                   f"confusable band makes the headline an easy-set accuracy")
+        why = ("; an empty confusable band makes the headline an easy-set accuracy"
+               if len(C.CONFUSABLE) < 12 else "")
+        bad.append(f"both bands must be populated — short: {', '.join(shrt)}{why}")
     conf = trials(C.CONFUSABLE)
     if score(conf, {i: {"tool": "tortoise_choices"} for i in range(1, len(conf) + 1)})["hits"] >= len(conf):
         bad.append("the scorer reported every case correct — it cannot fail, so it measures nothing")
@@ -722,6 +729,12 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None,
         bad.append(f"CLUSTER_MEMBERS and CLUSTER_DOORS name different clusters "
                    f"(doorless {doorless}, unmembered {unmembered})")
     for wording, descs in C.CLUSTER_DESC.items():
+        # ⛔ A non-string description raised `argument of type 'int' is not iterable` in the
+        # `op not in descs.get(...)` arm below — a traceback where `check()` must report.
+        notstr = sorted(k for k, d in descs.items() if not isinstance(d, str))
+        if notstr:
+            bad.append(f"CLUSTER_DESC[{wording!r}] holds non-string descriptions: {notstr}")
+            continue
         if set(descs) != set(C.CLUSTER_DOORS):
             bad.append(f"CLUSTER_DESC[{wording!r}] does not cover exactly the doors: {sorted(descs)}")
             continue
@@ -732,7 +745,12 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None,
                 # level measures the omission.
                 bad.append(f"CLUSTER_DESC[{wording!r}][{cluster!r}] does not name op(s) "
                            f"{missing} — the merged door would be illegible for them")
+    # ⛔ A non-string value must ALSO gate `consistent`: the arms below build the merged
+    # catalogue, and `"".join(...)` over an int raises a TypeError — the traceback this arm
+    # exists to replace with a finding.
     desc_ok = all(set(descs) == set(C.CLUSTER_DOORS) for descs in C.CLUSTER_DESC.values())
+    desc_ok = desc_ok and all(isinstance(d, str)
+                              for descs in C.CLUSTER_DESC.values() for d in descs.values())
     # ⛔ The runner builds the two wordings BY NAME (`_condition_matrix`), so a renamed or
     # deleted one is a run with no third condition — or, if the check only iterated the keys
     # that exist, a GREEN gate over a table that cannot be built.
@@ -949,6 +967,13 @@ def run(transport: str, model: str, short: dict[str, str], batch: int,
                 for band in b["clusters"].values():
                     band["hits"] = None
                     band["arg_hits"] = None
+                    # ⛔ THE MISS LISTS GO WITH THEM. `render()` drops these rows from its defect
+                    # list precisely because they are structural, so leaving them in the JSON
+                    # shipped the artifact the text suppresses: `confusable.misses` held all 38
+                    # clustered trials on a row the same object declares unmeasured.
+                    band["misses"] = []
+                for band in ("easy", "confusable"):
+                    b[band]["misses"] = []
                 # ⛔ AND THE `op` LEVEL — the one column the README calls "the cost of merging,
                 # made visible" — is the SAME structural zero: the ranker emits no `args`, so
                 # `_op()` is always None and it can never be credited. The text table already
@@ -956,6 +981,7 @@ def run(transport: str, model: str, short: dict[str, str], batch: int,
                 # "0% op accuracy" from the run that refuses to measure it.
                 b["levels"]["op"] = {"hits": None, "n": b["levels"]["op"]["n"],
                                      "measured": False}
+                b["levels"]["misses"] = []
             else:
                 report["conditions"][f"{label}{'+distractors' if with_d else ''}"][
                     "bands_measured"] = True
@@ -1037,8 +1063,13 @@ def render(report: dict) -> str:
         for key, b in report["conditions"].items():
             lv = b["levels"]
             # ⛔ `—`, not `0/n`: the ranker emits no arguments, so its op rate is unmeasurable.
+            # ⛔ `—` only where the cell is structural. On a merged surface `op` comes from
+            # `args`, which the scripted ranker never emits; on `shipped` it comes from the member
+            # NAME (`C.OPS[tool]`), so suppressing it there hid a value the JSON of the same run
+            # carried, next to the equally name-derived `cluster` and `exact` cells.
+            name_derived = b["surface"] != "clusters"
             op = (f"{lv['op']['hits']}/{lv['op']['n']}"
-                  if lv["op"]["n"] and report["graded"] else "—")
+                  if lv["op"]["n"] and (report["graded"] or name_derived) else "—")
             out.append(f"{key:{label_w}s} {b['tools_offered']:>6d} "
                        f"{lv['cluster']['hits']:>4d}/{lv['cluster']['n']:<5d} {op:>17s}"
                        f" {lv['exact']['hits']:>9d}/{lv['exact']['n']:<10d}"
@@ -1152,6 +1183,12 @@ def main() -> int:
     unknown = sorted(set(short) - set(live_descriptions()))
     if unknown:
         print(f"--short-file names tools that are not live: {unknown}", file=sys.stderr)
+        return 2
+    # ⛔ THE VALUES TOO. Checking only the KEYS let `{"tortoise_choices": 5}` pass `--check` and
+    # then die in `"".join(...)` with a TypeError — a traceback where this tool promises exit 2.
+    wrong_typed = sorted(k for k, v in short.items() if not isinstance(v, str))
+    if wrong_typed:
+        print(f"--short-file descriptions must be strings: {wrong_typed}", file=sys.stderr)
         return 2
     if short and args.variants == "clusters":
         # ⛔ `--short-file` replaces the SHORT DESCRIPTION variant, and `--variants clusters` runs
