@@ -586,6 +586,45 @@ def test_a_bound_that_stops_at_an_ended_part_is_reported_and_a_deeper_one_heals(
     assert _ids(healed["would_end"]) == [leaf]
 
 
+def test_an_ended_part_whose_parts_are_held_up_is_not_reported_as_bound_cut(lane):
+    """Having PARTS is not the same as having something a deeper walk could END.
+
+    `acme -> beta -> mid -> leaf`, `gamma -> leaf`, `mid` already ended. At
+    `max_depth=1` the walk does stop at `mid`, but `leaf` is held up by a LIVE
+    `gamma`, so no deeper bound ends anything new: the true reason is the live
+    whole, and `bounded` must stay False. Reporting the bound there names the
+    wrong one of the issue's three reasons and invites a retry that cannot help —
+    the same rule the live-part branch applies, one level down through the ended
+    spine instead of assumed from `_has_parts`.
+
+    The sibling arms keep the disclosure where it is owed: a live orphan under the
+    ended part with nothing live above it still reports the bound and sets
+    `bounded` (`test_a_bound_that_stops_at_an_ended_part_is_reported_and_a_deeper
+    _one_heals`).
+    """
+    acme = lane.product("acme")
+    beta = lane.feature("beta")
+    mid, leaf = lane.feature("mid"), lane.feature("leaf")
+    gamma = lane.product("gamma")
+    lane.link(acme, beta)
+    lane.link(beta, mid)
+    lane.link(mid, leaf)
+    lane.link(gamma, leaf)                    # a second, LIVE whole above `leaf`
+    lane.sdk.update_knowledge(mid, status="deprecated")
+
+    cut = lane.preview(acme, max_depth=1)
+
+    reasons = {row["id"]: row["reason"] for row in cut["would_not"]}
+    assert reasons[mid] == "still used by product:gamma (live)"
+    assert "the walk stopped at the depth bound" not in cut["receipt"]
+    assert cut["bounded"] is False
+
+    # the deeper run is the same answer — which is what makes a retry pointless
+    deeper = lane.preview(acme, max_depth=2)
+    assert _ids(deeper["would_end"]) == _ids(cut["would_end"])
+    assert deeper["bounded"] is False
+
+
 def test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut(lane):
     """An already-ended node the walk had ALREADY walked past — or one with no
     parts at all — is not the bound's doing, and claiming it was promises a retry

@@ -303,6 +303,64 @@ def _has_parts(proj, states: list[SetState], part: str) -> bool:
     return bool(_set_parts(states, part)) or bool(_bare_children(proj, [part]))
 
 
+def _live_below(proj, states: list[SetState], nodes: dict, load, start: str) -> list[str]:
+    """The LIVE structure nodes at the bottom of ``start``'s ended subtree.
+
+    ⛔ `_has_parts` answers “does it have parts”, which is NOT “could a deeper walk
+    end something below it”. A subtree of ended nodes ending in parts that a LIVE
+    whole holds up is one no deeper bound can do anything about — the same
+    question the `live_wholes` branch asks one level up, asked through the ended
+    spine instead of assumed. Descends only through NON-current structure (that is
+    the only way an ended part can hide a live orphan), so the cost is bounded by
+    the ended subtree under ONE boundary candidate, not by the graph.
+    """
+    seen = {start}
+    found: list[str] = []
+    stack = [start]
+    while stack:
+        current = stack.pop()
+        kids = [p for _w, p in _bare_children(proj, [current])]
+        kids.extend(_set_parts(states, current))
+        load(kids)
+        for kid in dict.fromkeys(kids):
+            if not kid or kid in seen:
+                continue
+            seen.add(kid)
+            node = nodes.get(kid)
+            if node is None or not _is_structure(node):
+                continue
+            if _currency(node)[0]:
+                found.append(kid)
+            else:
+                stack.append(kid)
+    return found
+
+
+def _bounds_live_whole(proj, states: list[SetState], nodes: dict, load, planned: dict,
+                       part: str) -> tuple[bool, str | None]:
+    """``(a deeper walk would end it, the live whole holding it)`` for one part.
+
+    The `live_wholes` predicate of the bound branch, factored out so the ended
+    spine can be judged by the SAME rule rather than a second one: a part nothing
+    live holds up (or held only by wholes that are themselves ending) is one a
+    deeper walk WOULD end; a part a live, unplanned whole holds is one it cannot.
+
+    ⛔ `load(wholes)` IS LOAD-BEARING: `nodes` holds only what THIS round
+    candidated and its wholes, so a descendant's holding whole is usually absent
+    and would be filtered out as “not live” — which reads as “nothing holds it”
+    and restores the very over-claim this exists to remove (measured: without it,
+    `mid`/`leaf`/live `gamma` still reported `bounded=True`).
+    """
+    wholes = [w for _p, w in _bare_parents(proj, [part])]
+    wholes.extend(_set_parents(states, part))
+    wholes = list(dict.fromkeys(w for w in wholes if w))
+    load(wholes)
+    live = [w for w in wholes if w in nodes and _currency(nodes[w])[0]]
+    if not live or all(w in planned for w in live):
+        return True, None
+    return False, next(w for w in live if w not in planned)
+
+
 # ── the walk ───────────────────────────────────────────────────────────────
 
 def _successors_map(proj, successors: dict[str, str] | None
@@ -529,11 +587,35 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
             if not _currency(node)[0]:
                 if beyond_bound:
                     if part not in expanded and _has_parts(proj, has_part, part):
-                        spared[part] = (
-                            _rendered(node, part),
-                            "already ended — the walk stopped at the depth bound "
-                            f"(max_depth={max_depth}) before its parts")
-                        bounded = True
+                        # ⛔ …AND only where a deeper walk could actually END something
+                        # below. `_has_parts` answers “it has parts”, which is not the
+                        # same question: an ended subtree whose bottom rows are held up
+                        # by a LIVE, unplanned whole is one no deeper bound can do
+                        # anything about — exactly the shape the `live_wholes` branch
+                        # below refuses for a live part, and refusing it only one level
+                        # up was this branch's remaining over-claim: `mid` ended with
+                        # `leaf` below it held by a live `gamma` reported
+                        # “stopped … before its parts” AND `bounded=True`, while every
+                        # deeper bound ended the same entities. So the ended spine is
+                        # descended and judged by the SAME predicate:
+                        #   * something below is endable  -> the truncation is real
+                        #   * nothing is                   -> name the live whole that
+                        #                                    holds it, and do not bound
+                        below = _live_below(proj, has_part, nodes, load, part)
+                        verdicts = [_bounds_live_whole(proj, has_part, nodes, load,
+                                                       planned, b) for b in below]
+                        if any(endable for endable, _ in verdicts):
+                            spared[part] = (
+                                _rendered(node, part),
+                                "already ended — the walk stopped at the depth bound "
+                                f"(max_depth={max_depth}) before its parts")
+                            bounded = True
+                        elif below:
+                            holding = next(h for _e, h in verdicts if h)
+                            spared[part] = (
+                                _rendered(node, part),
+                                f"still used by {_rendered(nodes.get(holding), holding)} "
+                                "(live)")
                 else:
                     next_frontier.append(part)
                 continue
