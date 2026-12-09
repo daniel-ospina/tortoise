@@ -213,6 +213,20 @@ _NEAR_PRIOR = {"id": "pt_prior", "content": "Fenwicklow retention window is 30 d
 _UNRELATED_PRIOR = {"id": "pt_unrelated",
                     "content": "Zorblat ships the newsletter on Tuesdays.",
                     "when": "2026-12-01", "about_entities": ["Zorblat"]}
+# A prior whose two SLOTS hold the tokens the candidate's two slots hold the
+# other way round: `_role_inversion` refuses it (#5131), and `_value_slot`
+# refuses it too — a token both sides carry is an exchange, not a substitution.
+_EXCHANGE_PRIOR = {"id": "pt_prior",
+                   "content": "Fenwicklow ships 3 crates to 2 stores.",
+                   "when": "2026-12-01", "about_entities": ["Fenwicklow"]}
+
+
+def _pair_exchange(content: str):
+    from tortoise import extractor_v2 as v2
+
+    return v2.classify_consolidation({"content": content}, [_EXCHANGE_PRIOR],
+                                     entity_mentions=["Fenwicklow"],
+                                     current_date="2026-12-09")
 
 
 def _pair(content: str, date: str = "2026-12-09"):
@@ -226,18 +240,26 @@ def _pair(content: str, date: str = "2026-12-09"):
 def test_the_pair_shapes_decide_and_record_why():
     """The issue's own target 4, at the coarsest grain that is functional.
 
-    Five pair shapes against ONE prior: the two the ladder RELATES (a numeric
-    change → UPDATE; an identical re-assertion → NOOP), the two it refuses (a
-    negation, a noun substitution) — plus a fifth: an ADD whose closest prior
-    shares nothing with it, refused at ZERO overlap (a refusal, but not a close
-    one). ⚠️ Five, not the
-    issue's six: the sixth (the deployed-build acceptance) stays open and the PR
-    says so. ⚠️ The ABSENCE shape — no prior compared at all, `near_miss is
-    None` — is NOT among these five (every case here hands the classifier one
-    prior, so all five compare something); it is pinned separately in
-    `test_an_empty_prior_set_does_not_read_as_a_refusal`. One
-    assertion per SHAPE, not per gate: what is pinned is the outcome and the
-    code that explains it, never how the ladder is built.
+    Six pair shapes against ONE prior: the four the ladder RELATES — a numeric
+    change, a NEGATION and a NOUN SUBSTITUTION (the last two are #14198's own
+    acceptance, and they were `ADD` before it), and an identical re-assertion
+    (NOOP) — plus the two it refuses at high overlap (a changed SUBJECT, which
+    is a different claim rather than a new value, and two slots whose contents
+    are EXCHANGED) — plus
+    a seventh: an ADD whose closest prior shares nothing with it, refused at
+    ZERO overlap (a refusal, but not a close one). ⚠️ The ABSENCE shape — no
+    prior compared at all, `near_miss is None` — is pinned separately in
+    `test_an_empty_prior_set_does_not_read_as_a_refusal`. One assertion per
+    SHAPE, not per gate: what is pinned is the outcome and the code that
+    explains it, never how the ladder is built.
+
+    ⚠️ #14198 re-pointed this harness's two CLOSE-REFUSAL carriers. The
+    negation and the `days`→`weeks` substitution it used to carry are now
+    `UPDATE` by that issue's decision, so they carry the acceptance instead
+    and the refusals are carried by shapes the value-slot read does not reach
+    (`_value_slot` returns None for both): a different SUBJECT, and two slots
+    whose contents are EXCHANGED (#5131 — an argument moved, not a value
+    replaced).
 
     ⛔ Review of #15632 (P3): every case here compares against ONE prior, so the
     max-selection that picks the BEST one was exercised only with a set of size
@@ -255,10 +277,21 @@ def test_the_pair_shapes_decide_and_record_why():
     assert fold.decision == "NOOP", fold.decision
     assert fold.near_miss is None, "a fold matched too"
 
+    # #14198's two shapes — the ones that used to be two live rivals with no
+    # marker. They are the DECISION now, and they publish no near-miss because
+    # nothing was refused.
     negation = _pair("Fenwicklow retention window is not 30 days.")
     substitution = _pair("Fenwicklow retention window is 30 weeks.")
+    for row in (negation, substitution):
+        assert row.decision == "UPDATE", (row.decision, row.near_miss)
+        assert row.prior_id == "pt_prior"
+        assert row.near_miss is None, "a decision that matched needs no near-miss"
+
+    # The close REFUSALS — shapes `_value_slot` does not explain.
+    other_subject = _pair("Zorblat retention window is 30 days.")
+    exchanged = _pair_exchange("Fenwicklow ships 3 stores to 2 crates.")
     far = _pair("Zorblat ships the newsletter on Tuesdays.")
-    for row in (negation, substitution, far):
+    for row in (other_subject, exchanged, far):
         assert row.decision == "ADD", row.decision
         assert row.near_miss is not None, "an ADD over a prior set must say why"
 
@@ -269,10 +302,10 @@ def test_the_pair_shapes_decide_and_record_why():
     # pair, and the code it carries is `identity`, minted by `_boundary`'s
     # substitution dimension (`substituted_content`; see `_identity_differences`).
     # The absence shape (`near_miss is None`) is a different test.
-    assert negation.near_miss["overlap"] >= 0.6, negation.near_miss
-    assert substitution.near_miss["overlap"] >= 0.6, substitution.near_miss
+    assert other_subject.near_miss["overlap"] >= 0.6, other_subject.near_miss
+    assert exchanged.near_miss["overlap"] >= 0.6, exchanged.near_miss
     assert far.near_miss["overlap"] == 0.0, far.near_miss
-    assert negation.near_miss != far.near_miss, (
+    assert other_subject.near_miss != far.near_miss, (
         "a close refusal and a zero-overlap one must not serialise identically")
 
     # A #5006 attachment refusal — the same claim re-asserted with a WIDER entity
@@ -292,21 +325,21 @@ def test_the_pair_shapes_decide_and_record_why():
     assert wider.near_miss["overlap"] == 1.0, wider.near_miss
 
     # …and it names the rung that refused, from the extractor's closed set.
-    for row in (negation, substitution, far):
+    for row in (other_subject, exchanged, far):
         assert row.near_miss["refused"] in _NEAR_MISS_CODES, row.near_miss
         assert row.near_miss["priors"] == 1, row.near_miss
     # ⛔ TWO priors, the unrelated one FIRST: the record carries the BEST prior's
     # overlap and the code of the gate that refused IT. A max-selection that kept
     # the first prior visited would report overlap 0.0 and `no_entity` here.
     two = classify_consolidation(
-        {"content": "Fenwicklow retention window is not 30 days."},
+        {"content": "Zorblat retention window is 30 days."},
         [_UNRELATED_PRIOR, _NEAR_PRIOR],
         entity_mentions=["Fenwicklow"], current_date="2026-12-09")
     assert two.decision == "ADD", two.decision
     assert two.near_miss["priors"] == 2, two.near_miss
-    assert two.near_miss["overlap"] == negation.near_miss["overlap"], (
+    assert two.near_miss["overlap"] == other_subject.near_miss["overlap"], (
         "the near-miss must carry the BEST prior's overlap, not the first "
-        "one scanned", two.near_miss, negation.near_miss)
+        "one scanned", two.near_miss, other_subject.near_miss)
     assert two.near_miss["refused"] == "identity", two.near_miss
     # ⛔ Review of #15632 (P3, second round): the case above puts the best prior
     # LAST, so it kills "first prior scanned wins" but leaves a max-selection that
@@ -314,21 +347,24 @@ def test_the_pair_shapes_decide_and_record_why():
     # with an unrelated prior TRAILING as well puts the best prior in the MIDDLE:
     # an unconditional overwrite reports overlap 0.0 / `no_entity` here and reddens.
     three = classify_consolidation(
-        {"content": "Fenwicklow retention window is not 30 days."},
+        {"content": "Zorblat retention window is 30 days."},
         [_UNRELATED_PRIOR, _NEAR_PRIOR,
          {**_UNRELATED_PRIOR, "id": "pt_unrelated_late"}],
         entity_mentions=["Fenwicklow"], current_date="2026-12-09")
     assert three.decision == "ADD", three.decision
     assert three.near_miss["priors"] == 3, three.near_miss
-    assert three.near_miss["overlap"] == negation.near_miss["overlap"], (
+    assert three.near_miss["overlap"] == other_subject.near_miss["overlap"], (
         "the near-miss must carry the BEST prior's overlap, not the last one "
-        "scanned", three.near_miss, negation.near_miss)
+        "scanned", three.near_miss, other_subject.near_miss)
     assert three.near_miss["refused"] == "identity", three.near_miss
-    # ⛔ Both refused pairs are the #5080 identity boundary — the mechanism
-    # #14198 owns. Naming it here is the point of the record; an implementation
-    # that stopped naming it would leave the next investigation guessing again.
-    assert negation.near_miss["refused"] == "identity", negation.near_miss
-    assert substitution.near_miss["refused"] == "identity", substitution.near_miss
+    # ⛔ Both close refusals above are the #5080 identity boundary — the
+    # mechanism #14198 now reads a NARROWER question from
+    # (`_value_slot`) without weakening it. Naming it here is the point of the
+    # record; an implementation that stopped naming it would leave the next
+    # investigation guessing again.
+    assert other_subject.near_miss["refused"] == "identity", \
+        other_subject.near_miss
+    assert exchanged.near_miss["refused"] == "identity", exchanged.near_miss
 
 
 def test_an_empty_prior_set_does_not_read_as_a_refusal():
@@ -431,10 +467,10 @@ def test_the_near_miss_reaches_the_consolidation_row(monkeypatch):
     from tortoise import extractor_v2 as v2
 
     embed = {"entities": [], "events": [],
-             "points": [{"content": "Fenwicklow is not a staging system.",
+             "points": [{"content": "Fenwicklow is not a staging system in Frankfurt.",
                          "pointKind": "statement",
                          "about_entities": ["Fenwicklow"],
-                         "quote": "Fenwicklow is not a staging system."}],
+                         "quote": "Fenwicklow is not a staging system in Frankfurt."}],
              "operators": [], "chain_notes": [], "link_before_create": [],
              "relations": []}
 
@@ -461,7 +497,7 @@ def test_the_near_miss_reaches_the_consolidation_row(monkeypatch):
 
     out = v2.extract_session_v2(
         _Model(), [{"role": "user",
-                    "content": "Fenwicklow is not a staging system."}],
+                    "content": "Fenwicklow is not a staging system in Frankfurt."}],
         session_id="s-near-miss", session_date="2026-12-09")
 
     diag = out["consolidation"]

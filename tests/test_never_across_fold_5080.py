@@ -2393,15 +2393,37 @@ class TestClassifierRefusesTheFold:
     @pytest.mark.parametrize(("prior", "candidate", "dimension"),
                              [c for c in NEVER_ACROSS
                               if c[2] in IDENTITY_DIMENSIONS])
-    def test_an_identity_difference_also_refuses_the_supersede(
+    def test_an_identity_difference_refuses_the_supersede_unless_a_slot_explains_it(
             self, prior, candidate, dimension):
-        """A rival claim must not be terminalized either: ADD keeps both."""
+        """A rival claim is ADD — unless the difference IS the value slot.
+
+        #14198 splits two questions that this table used to answer with one
+        call: *may these two be FUSED?* (never — D12, asserted below for every
+        row) and *is this ONE CLAIM with a different value?* (the newer
+        question, read by `_value_slot`).  The clamp is exact and both
+        directions are asserted, so the new arm cannot widen silently:
+
+        * a pair the value-slot read does NOT explain is still `ADD` — the
+          classifier may not supersede anything the read leaves unexplained;
+        * a pair it DOES explain must have its ENTIRE identity difference
+          explained (`identity <= explains`), so a pair that differs in a slot
+          AND in a language is still refused;
+        * and either way `fold_allowed` is False: the old claim is CLOSED, not
+          fused — never deleted (§2.0), so D12 is untouched.
+        """
         mention = prior.split()[0]
         d = v2.classify_consolidation(
             {"content": candidate, "about_entities": [mention]},
             [{"id": "pt1", "content": prior}],
             entity_mentions=[mention], current_date="2026-06-16")
-        assert d.decision == "ADD"
+        slot, explains = v2._value_slot(prior, candidate)
+        if slot is None:
+            assert d.decision == "ADD", (prior, candidate, slot)
+        else:
+            assert d.decision == "UPDATE", (prior, candidate, slot)
+            assert v2._boundary(prior, candidate)[1] <= explains, \
+                (prior, candidate, slot)
+        assert not v2.fold_allowed(prior, candidate), (prior, candidate)
 
     @pytest.mark.parametrize(("prior", "candidate"), MASKED_IDENTITY)
     def test_a_masked_identity_difference_is_still_an_add(
@@ -2482,21 +2504,32 @@ class TestOneSharedBoundary:
         # rows `supersede_allowed` must refuse.
         [(a, b) for a, b, d in NEVER_ACROSS if d in IDENTITY_DIMENSIONS]
         + MASKED_IDENTITY)
-    def test_the_classifier_cannot_supersede_what_supersede_allowed_refuses(
+    def test_supersede_allowed_is_the_fold_boundary_and_the_slot_read_is_separate(
             self, prior, candidate):
-        """The predicate and the classifier's UPDATE gate are one decision.
+        """`supersede_allowed` is UNCHANGED, and the classifier's escape is a
+        different, narrower question (#14198).
 
-        ``supersede_allowed`` is the published form of it; the classifier
-        reads the identity set from the same ``_boundary`` call, so a change
-        to either reaches both.
+        This row used to assert that the predicate and the classifier's UPDATE
+        gate are ONE decision.  #14198 requires the classifier to close the
+        interval on a negation or a value substitution, and D12 requires those
+        never to be FUSED — two answers that one predicate cannot give.  So the
+        predicate keeps the D12 answer for every identity pair (asserted here,
+        unchanged), and the classifier's own gate is `_value_slot` (asserted
+        row-by-row in
+        `TestClassifierRefusesTheFold::test_an_identity_difference_refuses_the_supersede_unless_a_slot_explains_it`).
         """
         assert not v2.supersede_allowed(prior, candidate)
+        assert not v2.fold_allowed(prior, candidate)
+        # The classifier's answer is CONSTRAINED, never free: whatever it
+        # decides, the slot read must explain it (or refuse it).
+        slot, _explains = v2._value_slot(prior, candidate)
         mention = prior.split()[0]
         d = v2.classify_consolidation(
             {"content": candidate, "about_entities": [mention]},
             [{"id": "pt1", "content": prior}],
             entity_mentions=[mention], current_date="2026-06-16")
-        assert d.decision != "UPDATE"
+        assert (d.decision == "UPDATE") == (slot is not None), \
+            (prior, candidate, slot, d.decision)
 
     @pytest.mark.parametrize(("prior", "candidate", "dimension"), NEVER_ACROSS)
     def test_both_sites_agree_on_every_dimension(

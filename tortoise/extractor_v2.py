@@ -9874,6 +9874,49 @@ def _possessives(content: str) -> frozenset[str]:
     return frozenset(out)
 
 
+def _scope_walk(content: str) -> tuple[tuple[str, bool], ...]:
+    """The ordered marker-and-content sequence, each entry tagged a NEGATOR.
+
+    One walk, two readers: `_marker_scope` (the sequence, which is what the
+    `scope` identity dimension compares) and `_polarity_body` (#14198 — the
+    same sequence with the negators taken out, which is what tells a POLARITY
+    FLIP from a claim whose negator moved).  They are one walk so they cannot
+    drift into disagreeing about which token is a negator, which would make
+    `_polarity_flip` compare two differently-filtered sequences and silently
+    answer "no" forever.
+    """
+    out: list[tuple[str, bool]] = []
+    for t in _guard_token_seq(_canonicalise_clocks(content)):
+        if t in _NEGATION_MARKERS or _CLITIC_RE.search(t):
+            out.append((_canon_token(t), True))
+            continue
+        if t in _CONDITION_MARKERS:
+            out.append((_canon_token(t), False))
+            continue
+        if t in _DATE_WORDS:
+            # Kept in position, and checked BEFORE the frame stop set: several
+            # relative days are frame words, so a marker on one of two dates
+            # would otherwise vanish ("we ship today, not tomorrow" vs its
+            # mirror) — the difference a date-word set cannot see.
+            out.append((t, False))
+            continue
+        if t in _CONTENT_STOPWORDS:
+            continue
+        if t in _CLOCK_UNITS:
+            # Kept, as the value it is: a meridiem no clock form absorbed.
+            out.append(("#meridiem-" + t, False))
+            continue
+        if any(c.isdigit() for c in t) or _num_word_value(t) is not None:
+            # A placeholder, so a marker attached to a different value is
+            # visible ("we ship at 6pm, not at 5pm" vs its mirror).  The token
+            # itself, not its word characters: `_canon_token` would collapse
+            # "1.2", "50%" and "$50" onto "12" and "50".
+            out.append(("#" + t, False))
+            continue
+        out.append((t, False))
+    return tuple(out)
+
+
 def _marker_scope(content: str) -> tuple[str, ...]:
     """The ordered marker-and-content sequence of a marker-bearing claim.
 
@@ -9889,35 +9932,24 @@ def _marker_scope(content: str) -> tuple[str, ...]:
     Values and clock units are kept as placeholders and date words in
     position: their own dimensions compare them, but a marker attached to a
     different one of them is a different claim, and dropping them hid that.
+
+    The walk itself is `_scope_walk`, which also tags the negators; this is
+    that walk read as the plain sequence.
     """
-    out: list[str] = []
-    for t in _guard_token_seq(_canonicalise_clocks(content)):
-        if t in _NEGATION_MARKERS or _CLITIC_RE.search(t) \
-                or t in _CONDITION_MARKERS:
-            out.append(_canon_token(t))
-            continue
-        if t in _DATE_WORDS:
-            # Kept in position, and checked BEFORE the frame stop set: several
-            # relative days are frame words, so a marker on one of two dates
-            # would otherwise vanish ("we ship today, not tomorrow" vs its
-            # mirror) — the difference a date-word set cannot see.
-            out.append(t)
-            continue
-        if t in _CONTENT_STOPWORDS:
-            continue
-        if t in _CLOCK_UNITS:
-            # Kept, as the value it is: a meridiem no clock form absorbed.
-            out.append("#meridiem-" + t)
-            continue
-        if any(c.isdigit() for c in t) or _num_word_value(t) is not None:
-            # A placeholder, so a marker attached to a different value is
-            # visible ("we ship at 6pm, not at 5pm" vs its mirror).  The token
-            # itself, not its word characters: `_canon_token` would collapse
-            # "1.2", "50%" and "$50" onto "12" and "50".
-            out.append("#" + t)
-            continue
-        out.append(t)
-    return tuple(out)
+    return tuple(entry for entry, _is_negator in _scope_walk(content))
+
+
+def _polarity_body(content: str) -> tuple[str, ...]:
+    """The claim's ordered sequence with its NEGATORS removed (#14198).
+
+    Two claims whose bodies are equal and exactly one of which carries a
+    negator are the SAME claim asserting opposite poles: "the reserve is 30
+    days" and "the reserve is not 30 days".  Removing the negator (rather
+    than comparing around it) is what keeps the answer independent of where
+    in the clause the negator sits, which is what a re-write may move.
+    """
+    return tuple(entry for entry, is_negator in _scope_walk(content)
+                 if not is_negator)
 
 
 def _scripts(content: str) -> frozenset[str]:
@@ -10137,8 +10169,189 @@ def supersede_allowed(a: str, b: str) -> bool:
     the contradiction and code does the interval arithmetic, which is the split
     #14198 requires. So "both claims survive" is the LEXICAL classifier's
     verdict, not a promise about what the pipeline may do with a declaration.
+
+    ⛔ AND SCOPE — a second, narrower path: `classify_consolidation`'s UPDATE
+    rung does not ask this predicate. It asks `_value_slot`, which reads a pair
+    as ONE CLAIM IN TWO VALUES when the difference is a polarity flip or a
+    same-slot content substitution, and lets UPDATE close the older claim's
+    interval (closed, never deleted — §2.0). This predicate keeps answering
+    the D12 question it was built for — *may these two be FUSED?* — and the
+    answer to that is still NO for every pair below: the fusion destroys one
+    side. The two questions are different, and `_value_slot`'s docstring is
+    where the line between them is drawn.
     """
     return not _boundary(a, b)[1]
+
+
+# ── #14198 — the VALUE SLOT: one claim, two values ────────────────────
+# A pair may differ in one slot of ONE frame and still be the same claim
+# asserting a different value for the same attribute: "Kestrel deploys to
+# staging" against "Kestrel deploys to production", "the flag is on" against
+# "the flag is off", "the reserve is 30 days" against "the reserve is not 30
+# days".  `_boundary` refuses all three as `substituted_content` /
+# `negation`+`scope`, so before this read the ladder could never reach UPDATE
+# for them and they accumulated as two live rivals with no marker (measured —
+# `docs/architecture/SCALING-ROADMAP.md` §6.1, `PLAN-private-beta-and-scale.md`
+# D7, and the issue's own probe table).
+#
+# ⛔ WHY THIS DOES NOT WEAKEN D12 (§16.4).  The never-across boundary guards
+# FUSION — the operation that keeps ONE claim and discards the other.  UPDATE
+# keeps BOTH: the older claim is retained and its validity interval is closed
+# (#14794's `apply_supersessions` → `sdk._supersede_point`, which stamps the
+# `CORRECTS` edge, `validTo` and `expiredAt`).  So `_boundary`,
+# `fold_allowed`, `supersede_allowed` and `_near_dup_merge` are UNCHANGED and
+# every one of these pairs still refuses a fold; only the ladder's UPDATE rung
+# gains a narrower reading.  A reader who finds this arm surprising should
+# read that sentence twice: it is the whole safety argument.
+#
+# The other half of the line is what this read must NOT reach:
+#   * a different SUBJECT is a different claim — "Alice approved the plan" /
+#     "Bob approved the plan", and doc-01's "We choose ColdPath Logistics" /
+#     doc-05's "We revert to NordicFreight" (the issue's own residual 1, which
+#     needs the emitter side and must not be closed lexically);
+#   * a one-sided difference is a BROADENING, not a value change ("The deploy
+#     failed for Alice" / "The deploy failed" — #5080's pinned case);
+#   * a NAMED entity in the slot (#5139/#14691);
+#   * a CONDITION, a LANGUAGE, or a marker whose SCOPE moved.
+# Each of those keeps its identity difference, so `identity - slot_explains`
+# stays non-empty and the rung still refuses.
+_VALUE_SLOT_MAX_TOKENS = 3
+
+#: Modal operators.  A modal change is a change of MODALITY — permission
+#: ("may") against ability ("can") — which is an operator over the claim, not a
+#: value in one of its slots, exactly as a load-bearing connective is
+#: (`_CONNECTIVE_SLOTS`).  This module already records the same ruling for
+#: "may" from the DATE side: making it a date word everywhere would turn
+#: "we may ship" against "we can ship" into a value dimension, "so a hedge
+#: would terminalize the claim" (see `_MONTH_AMBIGUOUS`).  A declared small set,
+#: like `_POLARITY_MEMBERS` and `_COORDINATION_MEMBERS`, not an enumeration of
+#: the language: a modal outside it reaches no rule and falls back to the
+#: boundary's own `substituted_content` refusal, which is the safe direction.
+_MODAL_OPERATORS = frozenset({
+    "may", "might", "can", "could", "shall", "should", "will", "would",
+    "must", "ought", "need", "needs", "dare",
+})
+
+#: The identity dimensions each value slot EXPLAINS. A slot read may subtract
+#: only these from the pair's identity set — anything else the boundary found
+#: still blocks, so a pair that differs in a slot AND in a language is refused.
+_NEGATION_SLOT = frozenset({"negation", "scope"})
+_SUBSTITUTION_SLOT = frozenset({"substituted_content"})
+
+
+def _polarity_flip(a: str, b: str) -> bool:
+    """True when exactly one side negates and both sides are otherwise equal.
+
+    Narrow on purpose, in three independent ways:
+
+    * **One side, one negator.** If BOTH sides carry one, the pair is a
+      question about marker SCOPE ("the cache is not the problem, the lock
+      is" against its mirror), not about polarity, and it is refused by the
+      `scope` dimension exactly as before. A side carrying two distinct
+      negators is a double negation the read cannot resolve, and is refused.
+    * **The same body.** `_polarity_body` — the claim with its negators
+      removed — must be EQUAL. A negator plus any other content change
+      ("we ship at 6pm, not at 5pm" against "we ship at 6pm") is not a
+      polarity flip.
+    * **The same condition.** A negator moving across a conditional is a
+      scope change, not a value.
+    """
+    neg_a, neg_b = _negation_markers(a), _negation_markers(b)
+    if bool(neg_a) == bool(neg_b):
+        return False
+    if len(neg_a | neg_b) != 1:
+        return False
+    if _condition_markers(a) != _condition_markers(b):
+        return False
+    return _polarity_body(a) == _polarity_body(b)
+
+
+def _same_slot_substitution(a: str, b: str) -> bool:
+    """True when the pair differs in ONE contiguous slot of ONE unchanged frame.
+
+    The syntactic template must be IDENTICAL — same frame tokens at the same
+    offsets, the same number of content tokens at the same offsets — and the
+    tokens that differ must all sit in one slot of at most
+    `_VALUE_SLOT_MAX_TOKENS` tokens. That is what separates a value swap
+    ("deploys to staging" / "deploys to production", "owned by the platform
+    team" / "owned by the billing team") from two different claims that merely
+    share vocabulary ("the gym is open at 6" against "the yoga studio opens at
+    7": different frames AND different arity).
+
+    ⛔ The SUBJECT slot is excluded: `tokens_a[0]` is what the claim is ABOUT,
+    and a changed subject is a different claim, not a new value — that is the
+    doc-01/doc-05 reversal pair, which the issue keeps out of the lexical
+    path. A NAMED token (`_proper_nouns`), a pronoun or a MODAL in the
+    differing slot is refused for the same reason (#5139/#14691; `_MODAL_OPERATORS`
+    is an operator, not a value).
+
+    Three more refusals, each closing a measured false positive:
+
+    * **A token the OTHER side also carries is an EXCHANGE, not a
+      substitution.** "we shipped 3 crates to 2 stores" against "we shipped 3
+      stores to 2 crates" fills the same two slots with the same two tokens in
+      the other order — that is `_role_inversion`, and closing it would
+      terminalise a claim whose arguments moved (`#5131`).
+    * **A spelling difference is not a value.** "we re-sign the contract"
+      against "we resign the contract" and "a co-op" against "a coop" differ
+      by a hyphen and mean opposite things; `_canon_token` collapses the two
+      spellings, so a pair whose differing tokens agree under it is refused.
+    """
+    frame_a, tokens_a = _frame_and_content(a)
+    frame_b, tokens_b = _frame_and_content(b)
+    if not tokens_a or len(tokens_a) != len(tokens_b):
+        return False
+    if frame_a != frame_b:
+        return False
+    if any(pa != pb for (pa, _), (pb, _) in zip(tokens_a, tokens_b)):
+        # The slot must sit at the same token offsets; a shifted one is a
+        # re-flow the comparison cannot read as a value swap.
+        return False
+    swapped = [(ta, tb) for (_, ta), (_, tb) in zip(tokens_a, tokens_b)
+               if ta != tb]
+    if not swapped or len(swapped) > _VALUE_SLOT_MAX_TOKENS:
+        return False
+    if tokens_a[0][1] != tokens_b[0][1]:
+        return False  # the SUBJECT changed — a different claim, not a value
+    only_a = {t for _, t in tokens_a} - {t for _, t in tokens_b}
+    only_b = {t for _, t in tokens_b} - {t for _, t in tokens_a}
+    named = _proper_nouns(a) | _proper_nouns(b)
+    for ta, tb in swapped:
+        if _canon_token(ta) == _canon_token(tb):
+            return False  # one word, two spellings — not two values
+        if ta not in only_a or tb not in only_b:
+            return False  # a token both sides hold is an EXCHANGE
+        if ta in _ENTITY_PRONOUNS or tb in _ENTITY_PRONOUNS:
+            return False
+        if ta in named or tb in named:
+            return False
+        if ta in _MODAL_OPERATORS or tb in _MODAL_OPERATORS:
+            return False
+    return True
+
+
+def _value_slot(a: str, b: str) -> tuple[str | None, frozenset[str]]:
+    """``(the value slot the pair differs in, the identity dims that explains)``.
+
+    Read by `classify_consolidation`'s UPDATE rung and nothing else.  A
+    non-``None`` first element says: these are ONE CLAIM, and the older side's
+    value was replaced — which is what UPDATE (→ `REVISES` → `CORRECTS`) is
+    for.  The second element is the ONLY thing the caller may subtract from
+    the pair's identity set, so a pair the boundary refused for an additional,
+    un-explained reason is still refused.
+
+    Total and fail-closed: an unreadable pair returns ``(None, frozenset())``,
+    which leaves the identity set untouched and the rung refusing exactly as
+    it did before this read existed.
+    """
+    try:
+        if _polarity_flip(a, b):
+            return "negation", _NEGATION_SLOT
+        if _same_slot_substitution(a, b):
+            return "substitution", _SUBSTITUTION_SLOT
+    except Exception:  # noqa: BLE001, RUF100
+        return None, frozenset()
+    return None, frozenset()
 
 
 # ── D12/O4 (#5006) — a fold may not lose EVIDENCE either ───────────────────
@@ -10474,6 +10687,19 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         # of identity differences, so a value difference elsewhere in the
         # claim cannot mask one of them.
         difference, identity = _boundary(old_content, content)
+        # #14198: the VALUE SLOT — a pair that differs only in the slot a value
+        # fills is ONE claim in two values, which is what UPDATE is for. The
+        # read subtracts only the dimensions it EXPLAINS (`slot_explains`), so
+        # every other identity difference still refuses; and it changes no
+        # FOLD — `difference` is untouched, so the two claims can still never
+        # be fused (D12/§16.4), only the older one's interval closed.
+        slot, slot_explains = _value_slot(old_content, content)
+        blocking_identity = identity - slot_explains
+        if slot is not None:
+            # A polarity flip moves no frame token at all (`not` is a stop
+            # word), so the frame-diff read below sees an identical value; the
+            # differing pole IS the value.
+            value_differs = True
         # ── #15628: the NEAR-MISS trail — recorded, never decided ──
         # `classify_consolidation` scans the WHOLE prior set per candidate and
         # keeps only the winner, so on ADD every comparison it made was thrown
@@ -10490,13 +10716,13 @@ def classify_consolidation(point: dict, priors: list[dict], *,
             near_code = _near_miss_code(
                 point=point, prior=p, content=content, mentions=mentions,
                 overlap=ov, entity_ok=entity_ok, attribute_ok=attribute_ok,
-                tier_a=tier_a, gate=gate, identity=identity,
+                tier_a=tier_a, gate=gate, identity=blocking_identity,
                 difference=difference, later=later,
                 value_differs=value_differs, sig_equal=sig_equal,
                 current_date=current_date)
         priors_scanned += 1
         # 2) UPDATE — priority over NOOP
-        if gate and later and value_differs and not identity:
+        if gate and later and value_differs and not blocking_identity:
             band_ok = ov >= REVISES_MIN_OVERLAP
             contradiction = _fact_value_contradiction(
                 content, mentions, p, when=current_date)
