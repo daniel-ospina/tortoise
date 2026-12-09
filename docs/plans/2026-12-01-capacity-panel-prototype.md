@@ -301,8 +301,9 @@ why `[44]`/`[45]` are written against `{cap}` and ship with the allowance (§9 o
 > **Subject:** `[42] Your storage is at {n}%`
 >
 > **Body:** `[43] Your stored data is at {n}% of the capacity in this monthly billing cycle. Once it reaches a cap you
-> have set, new data stops being accepted. If you have not set a cap, storage past your allowance is simply billed at
-> your per-GB rate and nothing stops.` **`[47] → Raise the storage cap`**
+> have set, new data stops being accepted. If you have not set a cap, storage past your allowance is billed at your
+> per-GB rate until your balance runs out — after that nothing new is stored until you add credits.`
+> **`[47] → Raise the storage cap`**
 
 #### Speed
 
