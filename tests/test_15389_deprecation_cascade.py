@@ -198,12 +198,13 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     assert len(preview["sets"]) == 2
     assert sum(entry["couplings"] for entry in preview["sets"]) == 5
     assert all(entry["arm"] == "source" for entry in preview["sets"])
-    # ⛔ a source arm closes the set's MEMBERSHIPS; on a set whose members are not
-    # parts (the competitors) the members themselves stay live (§6.1), so the line
-    # must not tell the human they ended.
+    # ⛔ §6.1: a source arm stops the set pricing but does NOT retire its
+    # memberships — the members are still rendered and stay live. The line must
+    # say that, not that they close or ended.
     rivals_line = next(row for row in preview["lines"] if rivals_set_id in row)
     assert "read as ended" not in rivals_line
-    assert f"{len(rivals)} memberships close" in rivals_line
+    assert "memberships close" not in rivals_line
+    assert f"its {len(rivals)} memberships are not retired" in rivals_line
 
     # ── 4. the confirmation performs EXACTLY that ─────────────────────────
     applied = lane.apply(acme, confirmation=preview["confirmation"])
@@ -215,6 +216,10 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     assert applied["couplings_survived"] == []
     assert [lane.status(node) for node in [acme, *features]] == ["deprecated"] * 3
     assert [lane.status(node) for node in rivals] == before["statuses"][3:]
+    # …and no `memberRetired` was written: the set still renders its members
+    # (§6.1), which is exactly what the preview line now says.
+    assert lane.query("MATCH (e:GraphEvent) WHERE e.type = 'memberRetired' "
+                      "RETURN e.event_id") == []
     assert lane.operators() == []                     # both sets priced nothing left
     assert applied["receipt"] == (
         "ended 3 · 5 couplings removed · 1 mitigation lost · "
@@ -688,7 +693,19 @@ def test_a_nothing_to_cascade_headline_does_not_claim_the_subtree_is_ended(lane)
     assert preview["would_end"] == []
     assert [row["id"] for row in preview["would_not"]] == [endpoint]
     assert "no live part below it is left" not in preview["receipt"]
-    assert "1 live entity below it is NOT ended" in preview["receipt"]
+    assert "1 entity below it is NOT ended by this call" in preview["receipt"]
+
+    # ⛔ an ALREADY-ENDED argument is still spared, and the sentence must not
+    # call it "live" — it was ended, just not by this call.
+    note = lane.point("a note that is already ended")
+    lane.link(root, note)
+    lane.sdk.update_knowledge(note, status="deprecated")
+
+    argued = lane.preview(root)
+
+    assert note in [row["id"] for row in argued["would_not"]]
+    assert "live entity" not in argued["receipt"]
+    assert "2 entities below it are NOT ended by this call" in argued["receipt"]
 
     # the same headline when the walk was cut by the bound. The part added here
     # has NO live whole left (its only whole is the already-ended root), so the
@@ -696,13 +713,37 @@ def test_a_nothing_to_cascade_headline_does_not_claim_the_subtree_is_ended(lane)
     # `endpoint` above is spared for the other one.
     leftover = lane.feature("legacy import")
     lane.set_write(operation="add", word="hasPart", source=root, members=[leftover])
-    bounded = lane.preview(root, max_depth=0)
+    cut = lane.preview(root, max_depth=0)
 
-    assert bounded["would_end"] == []
-    assert {row["id"]: row["reason"] for row in bounded["would_not"]}[leftover] \
+    assert cut["would_end"] == []
+    assert {row["id"]: row["reason"] for row in cut["would_not"]}[leftover] \
         == "deeper than the cascade bound (max_depth=0)"
-    assert bounded["bounded"] is True
-    assert "the walk stopped at the depth bound" in bounded["receipt"]
+    assert cut["bounded"] is True
+    assert "the walk stopped at the depth bound" in cut["receipt"]
+
+
+def test_a_cascade_interrupted_two_levels_deep_is_healed(lane):
+    """The idempotent repair is not one level deep. A run that ended the root AND
+    an intermediate — what a `CascadeIncomplete` refusal at depth 2 leaves, or two
+    hand endings — must still find the leaf that nothing live holds up, even
+    though the whole it hangs from is already ended: the walk TRAVERSES an ended
+    whole instead of stopping at it."""
+    root = lane.product("acme memory")
+    mid = lane.feature("vector recall")
+    leaf = lane.feature("hybrid recall tuning")
+    lane.set_write(operation="add", word="hasPart", source=root, members=[mid])
+    lane.set_write(operation="add", word="hasPart", source=mid, members=[leaf])
+    lane.sdk.update_knowledge(root, status="deprecated")
+    lane.sdk.update_knowledge(mid, status="deprecated")   # the interrupted half
+    assert lane.status(leaf) is None
+
+    preview = lane.preview(root)
+
+    assert _ids(preview["would_end"]) == [leaf]
+    assert preview["would_end"][0]["reason"] == "no live whole is left"
+
+    lane.apply(root, confirmation=preview["confirmation"])
+    assert lane.status(leaf) == "deprecated"
 
 
 # ══════════════════════════════════════════════════════════════════════════
