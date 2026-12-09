@@ -9509,3 +9509,102 @@ class TestAReportIsNotAClaim:
             question_scope(report, report["entities"]), decider=decider)
         assert [v["verdict"] for v in verdicts] == [NLI_NEUTRAL], verdicts
         assert verdicts and not writes_nand(verdicts[0]), verdicts
+
+
+class TestTheTwoGuardsCompose:
+    """The ONE interaction between `#15645`'s continuity layer and `#15646`'s attribution leg.
+
+    ⛔ Both properties are already proved SEPARATELY — the continuity classes in
+    ``TestAContinuityAssertionIsEvidence`` and the typing rule in ``TestAReportIsNotAClaim``.
+    What this pins is that they still hold TOGETHER, because the merge put them in ONE
+    `elif` chain and the order between them is a decision, stated in `_triage_one`:
+
+        attribution (#15646) → continuity refusal (#15645) → state leg → rung
+
+    Three rows. The first two prove the legs still coexist, in opposite directions, because
+    the merge can fail in two directions. ⛔ THEIR VERDICTS ARE NOT NEW — both pairs are
+    already pinned by the classes named above — so what they add here is the ``rung``
+    assertion: WHICH leg decided, stated as the contrast the third row is read against.
+
+    * **the continuity side** — a declared change marker whose own ``no`` must not bar it
+      (``no longer``) must still reach its leg (``rung == "change"``). A ``neutral`` here
+      writes nothing, so this failure is a silent MISS rather than a false NAND — which is
+      exactly why it needs its own row instead of relying on the false-alarm count.
+    * **the attribution side** — two authoritative RECORDS disagreeing. Attribution answers
+      (``rung == "attribution"``), nothing else is consulted, and the verdict is a conflict.
+
+    ⛔ ...and the third is the one that pins the ORDER rather than coexistence: a pair BOTH
+    legs could take (a report of the same source that also carries a continuity cue). Reversing
+    the two arms leaves the first two rows green, so without it the order is untested — that
+    row asserts attribution wins, and measures the counterfactual in the same test.
+    """
+
+    @staticmethod
+    def _verdict(a: str, b: str, *, names: tuple[str, ...] = ("support",), **kwargs):
+        from tortoise.connection_dispatch import question_scope, triage_pairs
+
+        batch = {"points": [
+            {"content": a, "about_entities": list(names)},
+            {"content": b, "about_entities": list(names)},
+        ], "events": [], "entities": [{"name": names[0], "kind": ""}],
+            "operators": [], "relations": []}
+        verdicts, _ = triage_pairs(question_scope(batch, batch["entities"]), **kwargs)
+        return verdicts[0]
+
+    def test_a_declared_change_marker_still_reaches_its_leg(self) -> None:
+        """`no longer` is a CHANGE, and the token it is spelled with is not a denial."""
+        from tortoise.connection_dispatch import NLI_SUPERSEDE
+
+        got = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is no longer 24 hours for all tiers; it is now 8 hours.")
+        assert got["verdict"] == NLI_SUPERSEDE, got
+        # ⛔ and it is the STATE leg that decided, not the attribution leg standing in for it
+        assert got["rung"] == "change", got
+
+    def test_two_records_disagreeing_is_attributed_not_replaced(self) -> None:
+        """The other direction: attribution owns the pair, and it is a CONFLICT."""
+        from tortoise.connection_dispatch import NLI_CONTRADICTION
+
+        got = self._verdict(
+            "The 2024 lease says the office is in Lisbon.",
+            "The 2026 lease says the office is in Porto.",
+            names=("office", "lisbon", "porto"))
+        assert got["verdict"] == NLI_CONTRADICTION, got
+        assert got["rung"] == "attribution", got
+
+    def test_a_pair_BOTH_legs_could_take_is_decided_by_attribution(self, monkeypatch) -> None:
+        """⛔ THE ONLY ROW THAT PINS THE **ORDER**, and it is the row this class was missing.
+
+        The two rows above prove the legs coexist; they cannot see the order, because
+        neither of their pairs carries a CONTINUITY cue — so a regression that put the
+        continuity refusal BEFORE attribution would leave both green (measured: reversing
+        the order keeps those two rows, and the eval, identical — it reds THIS row, which is
+        the whole reason this row exists). This pair sits in the
+        overlap: `b` is a report of the same lease AND it carries a continuity cue
+        (`remained`), so BOTH legs can take it — and the shipped order gives the pair to
+        ATTRIBUTION (`neutral`, nothing written).
+
+        ⛔ THE DISCRIMINATOR IS IN THE SAME ROW, not asserted by hand: with the attribution
+        leg taken out of the chain the SAME pair is `held` by the continuity refusal. So the
+        row fails if attribution stops answering this pair, and it fails if the refusal is
+        given the pair first — the two directions the order can break in.
+        """
+        from tortoise import connection_dispatch as cd
+
+        a = "The lease says the office is in Lisbon."
+        b = "The lease has remained in force; it says the office is in Porto."
+
+        got = self._verdict(a, b, names=("office", "lisbon", "porto"))
+        assert got["verdict"] == cd.NLI_NEUTRAL, got
+        assert got["rung"] == "attribution", got
+        # the continuity arm did NOT get it: no refusal is recorded on the record
+        assert not got.get("continuity_refused"), got
+
+        # ── the counterfactual, in the same test: without the attribution leg in the
+        # chain, the continuity refusal takes the pair. That is what "the order decides
+        # this pair" MEANS, and it is measured rather than argued.
+        monkeypatch.setattr(cd, "_attribution_decides", lambda *a, **k: False)
+        without = self._verdict(a, b, names=("office", "lisbon", "porto"))
+        assert without["verdict"] == "held", without
+        assert without.get("continuity_refused"), without

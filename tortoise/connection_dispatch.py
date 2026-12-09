@@ -4466,6 +4466,76 @@ def _triage_one(
         # forbids. ⚠️ Where the reporting side is a DIFFERENT source the leg answers; where
         # the other side is a change argument about ONE source the leg DEFERS
         # (`_identities_distinct`), because *logic contradicts, state supersedes*.
+        #
+        # ── ORDER against #15645's continuity refusal, and WHY ──────────────────────────
+        # ⛔ BOTH guards run; neither replaces the other, and this `elif` chain is the whole
+        # of their interaction. The order is
+        #     attribution (#15646)  →  continuity refusal (#15645)  →  state leg  →  rung
+        # and it is stated here because a pair CAN satisfy both legs, so the order is a
+        # decision and not an accident of how the merge happened to fall out.
+        #
+        # 1. THE TWO LEGS READ DIFFERENT EVIDENCE, so they are not alternatives for one
+        #    question. This leg reads SOURCE IDENTITY and CLAIM TYPE (hedge / report /
+        #    assertion); the `continuity_is_evidence` arm below reads a CONTINUITY CUE in
+        #    `b` scoped to the pair's shared answer vocabulary.
+        #
+        # 2. ATTRIBUTION DEFERS ON A CHANGE ARGUMENT IN TWO SHAPES, and ONLY THE SECOND is
+        #    conditional on framing. ⛔ BOTH ARE GATED ON THE TWO SIDES NOT BEING DEMONSTRABLY
+        #    DISTINCT SOURCES: where they are, the identity test decides first and the report
+        #    arms below answer — which for two authoritative records can be a `contradiction`,
+        #    i.e. a NAND between two REPORTS rather than between two values held at different
+        #    times. Otherwise `attribution_decision` returns `None` when:
+        #      (i) `b` argues a change, the pair carries NO refutation cue, and the sources are
+        #          not demonstrably distinct. This one is UNCONDITIONAL on framing — a FRAMED
+        #          pair that argues a change still defers, because the state leg owns it, and
+        #          that is deliberate. ⚠️ NAMED RESIDUAL, not covered by 3's safety argument:
+        #          it means a FRAMED pair where the later side argues a change
+        #          (*"Alice said the office is in Lisbon"* / *"the office is now in Porto"*)
+        #          is handed to the state leg and can SUPERSEDE the report. That is the
+        #          #14924 division (*logic contradicts, state supersedes*) applied to a
+        #          change argument, it writes no NAND, and it is PRE-EXISTING — not a
+        #          property this ordering establishes or protects;
+        #      (ii) a change is barred by a REFUTATION CUE on either side — read on PRESENCE
+        #          from `_refutation_cues_in`, so a cue inside a non-refuting collocation
+        #          (`not only`) is already dropped, and NOT as the claim-subtracted denial
+        #          the state leg's own bar uses, so a marker's own `no longer` bars here too —
+        #          AND the pair is framed by NOTHING: no source on either side and no
+        #          anonymous report either. Here framing DOES decide: where a source frames a
+        #          barred change — or an anonymous report does, meaning one whose identity is
+        #          not TYPED (a passive, an unstated subject, a phrase longer than the identity
+        #          window, a phrase that runs past a reporting predicate) — the leg answers
+        #          `NEUTRAL` instead of deferring (review 17, measured — deferring there handed
+        #          *"the contract says the fee is not capped"* / *"… now says … capped"* to the
+        #          rung, which wrote a NAND between two values that hold at different times).
+        #    What the deferral buys is stated and measured: without shape (ii)'s unframed arm
+        #    the leg answered `neutral` on *"Support is no longer 24 hours … it is now 8
+        #    hours"* — 9/10 replacements with the arm unconditional, 10/10 with it.
+        #    ⛔ MEASURED, and the reason this ordering is safe: no verdict `origin/main`
+        #    reached by WRITING is lost here — not one.
+        #
+        # 3. WHERE BOTH APPLY, ATTRIBUTION WINS THE VERDICT AND THE LABEL — its evidence is
+        #    more specific (who said it, and is it reported speech) where the refusal is an
+        #    inference from a cue. ⛔ THE SCOPE OF THAT SAFETY CLAIM IS EXACTLY:
+        #    "when this leg ANSWERS, every arm that is not a CONTRADICTION writes nothing"
+        #    (`neutral`), which is the same commitment the refusal makes (`held`, nothing
+        #    written) — so on the pairs this leg ANSWERS the two legs disagree only about the
+        #    RECORDED REASON. It is NOT a claim about the pairs this leg DEFERS (see the
+        #    residual in 2(i)), which are the state leg's to decide.
+        #
+        # 4. THE ONE WRITE-SIDE OVERLAP, stated rather than hidden: this leg can answer
+        #    `contradiction` where the continuity arm would have refused, because a
+        #    continuity cue in `b` does not by itself bar a NAND between two REPORTED
+        #    contents that deny each other — the refusal exists to stop a REPLACEMENT being
+        #    inferred, not to silence a denial. ⚠️ MEASURED ON THE MERGED 83-CASE CORPUS AND
+        #    IT IS EMPTY: all six pairs this leg turns from `held` to `contradiction`
+        #    (`report-002/003/007/009/010/020`) carry ZERO continuity cues in `b`, so no pair
+        #    is decided here that the refusal would have taken. The direction is stated so a
+        #    future case in that overlap is recognisable as an attribution NAND rather than a
+        #    #15645 refusal; what will catch it is the no-model path's `0` false alarms in the
+        #    eval (the armed rows' two are the aesthetic `subjective-*` pairs the #14924 ruling
+        #    calls correct), and `TestTheTwoGuardsCompose`'s overlap row pins WHICH LEG WINS
+        #    a pair both can take (attribution `neutral` where the refusal would have been
+        #    `held`, with the counterfactual measured in the same test).
         pass
     elif continuity_is_evidence:
         # ── the STATE leg, REFUSED by a continuity assertion (#15630, widened by #15645)
