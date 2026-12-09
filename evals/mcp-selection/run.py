@@ -453,13 +453,19 @@ def score_levels(items: list[tuple[dict, str]], answers: dict[int, dict], surfac
     `cluster` credits any sibling), so the arms are comparable, not merely adjacent.
     """
     out = {"cluster": {"hits": 0, "n": 0}, "op": {"hits": 0, "n": 0},
-           "exact": {"hits": 0, "n": 0}, "off_catalogue": 0, "misses": []}
+           "exact": {"hits": 0, "n": 0}, "off_catalogue": 0, "foreign": 0, "misses": []}
+    # ⛔ A NAME THE MODEL WAS HANDED IS NOT A HALLUCINATION. The `+distractors` arm puts 30 foreign
+    # tools in the catalogue and says "choose only from it", so a reach for `github_list_issues`
+    # is that arm's whole point — lumping it with an invented door made the counter read `N
+    # hallucinated doors` for `N reach-outs`, and the two are byte-identical in the miss list.
+    foreign_tools = {n for n, _ in C.DISTRACTORS}
     for i, (case, query) in enumerate(items, 1):
         answer = answers.get(i) or {}
+        got_name = (answer.get("tool") or "").strip()
         want_cluster, want_op = C.OPS.get(case["tool"], (None, None))
         got_cluster, got_op = reached(answer, surface)
         if got_cluster == "off-catalogue":
-            out["off_catalogue"] += 1
+            out["foreign" if got_name in foreign_tools else "off_catalogue"] += 1
         if want_cluster is None:
             out["exact"]["n"] += 1
             if answer.get("tool") == case["tool"]:
@@ -471,9 +477,15 @@ def score_levels(items: list[tuple[dict, str]], answers: dict[int, dict], surfac
             out["op"]["n"] += 1
             out["op"]["hits"] += got_op == want_op
         if got_cluster != want_cluster or got_op != want_op:
-            out["misses"].append({"query": query, "want": f"{want_cluster}/{want_op}",
-                                  "got": f"{got_cluster}/{got_op}",
-                                  "why": case.get("why", "")})
+            # ⛔ THE NAME IS CARRIED, not discarded: `off-catalogue/None` alone could not say
+            # WHICH event it was (a hallucinated door, a reach for an advertised distractor, an
+            # untouched door reached for a clustered case), and the two recorded runs were then
+            # indistinguishable in this table.
+            out["misses"].append({
+                "query": query, "want": f"{want_cluster}/{want_op}",
+                "got": (f"{got_name} ({got_cluster}/{got_op})" if got_name
+                        else f"nothing ({got_cluster}/{got_op})"),
+                "why": case.get("why", "")})
     return out
 
 
@@ -974,7 +986,8 @@ def render(report: dict) -> str:
             out.append(f"{key:{label_w}s} {b['tools_offered']:>6d} "
                        f"{lv['cluster']['hits']:>4d}/{lv['cluster']['n']:<5d} {op:>17s}"
                        f" {lv['exact']['hits']:>9d}/{lv['exact']['n']:<10d}"
-                       + (f" off-catalogue {lv['off_catalogue']}" if lv["off_catalogue"] else ""))
+                       + (f" off-catalogue {lv['off_catalogue']}" if lv["off_catalogue"] else "")
+                       + (f" foreign {lv['foreign']}" if lv["foreign"] else ""))
         out += ["  `doors` counts the 30 foreign distractors too; `op`'s denominator is the "
                 "cluster hits — conditional, and stated that way rather than flattered."]
     abst = {k: b["abstained"] for k, b in report["conditions"].items() if b.get("abstained")}
@@ -1085,7 +1098,8 @@ def main() -> int:
         print("--short-file replaces the `short` description variant, which --variants clusters "
               "does not run — use --variants descriptions, or drop the file", file=sys.stderr)
         return 2
-    bad = check(args.batch, short, uses_short_projection=args.variants == "descriptions")
+    uses_short = args.variants == "descriptions"
+    bad = check(args.batch, short, uses_short_projection=uses_short)
     if bad:
         print("SELF-CHECK FAILED — the table cannot measure anything until this is fixed:")
         for b in bad:
@@ -1110,7 +1124,14 @@ def main() -> int:
         # second clause is omitted. And when the projection resolves no door there is no ratio at
         # all: `0.0% — the ratio the 95% bound compares` was a plausible-looking wrong number in
         # the eval's own stated end state (#15595).
-        if not projected:
+        if not uses_short:
+            # ⛔ `this run`: the reach below is a fact about the SHORT-DESCRIPTION variant.
+            # `--variants clusters` scores long / merged / authored and leaves no door to
+            # `shorten()`, so reporting that reach there named an object the run does not use.
+            reach = ("the short-description projection is NOT measured by this variant "
+                     "(`--variants clusters` scores long / merged / authored), so its reach "
+                     "is not reported here")
+        elif not projected:
             reach = (f"the built-in projection resolves NO door — all {len(corpus_pairs)} are "
                      f"authored by `--short-file`, so its arms are skipped and there is no "
                      f"reach to report")

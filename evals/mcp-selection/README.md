@@ -106,7 +106,13 @@ and the result is reported at three separate levels:
 
 A name the surface does not offer (`tortoise_create_entity` on the merged surface, or
 `tortoise_write` on `shipped`) is counted **off-catalogue**: the call would be refused, so it is
-neither a cluster hit nor an op hit. And because a merged door carries `op` in its SCHEMA in
+neither a cluster hit nor an op hit. ⛔ Two different events land there and they are counted
+SEPARATELY, because lumping them made `off-catalogue N` unreadable: **`foreign`** is a reach for
+one of the 30 advertised distractors — the model was handed that name in the `+distractors` arm,
+so it is the tax that arm exists to measure — while **`off-catalogue`** is a door in no catalogue
+shown at all, i.e. an invented one. The cluster/op miss list carries the chosen NAME, not only
+`off-catalogue/None`, so the two are distinguishable there as well. And because a merged door
+carries `op` in its SCHEMA in
 any real merge, the prompt states that `op` exists — this transport passes prose with no
 parameter schemas, and without that sentence the op level would measure a prompt omission
 rather than the cost of merging.

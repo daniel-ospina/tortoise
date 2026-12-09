@@ -478,6 +478,51 @@ def test_the_merge_experiment_reports_three_surfaces_and_three_levels():
     text = _run("--variants", "clusters")
     assert text.returncode == 0, text.stderr
     assert "never averaged" in text.stdout and "op (of cluster)" in text.stdout, text.stdout
+    # ⛔ The merged rows must print `—` for the bands on this transport, not `0/38`. The ranker
+    # emits no `op`, so its clustered trials are STRUCTURAL misses; printing them as a score read
+    # as "merging destroys selection" where the merge was never measured — and the note two lines
+    # later says exactly that the row shows `—`, so the false number also contradicted its own
+    # caption.
+    assert "0/38" not in text.stdout, text.stdout
+    assert "merged rows show `—`" in text.stdout, text.stdout
+    # ...and `--check --variants clusters` must not report the SHORT-DESCRIPTION projection's
+    # reach: that variant scores long / merged / authored and never calls `shorten()`.
+    chk = _run("--check", "--variants", "clusters")
+    assert chk.returncode == 0, chk.stderr
+    assert "NOT measured by this variant" in chk.stdout, chk.stdout
+    assert "doors this run leaves to the projection" not in chk.stdout, chk.stdout
+
+
+def test_an_advertised_distractor_is_not_counted_as_an_invented_door():
+    """`foreign` and `off-catalogue` are two events, and lumping them made both unreadable.
+
+    ⛔ A model that answers `github_list_issues` in the `+distractors` arm is not hallucinating:
+    it was HANDED that name and told to choose only from the catalogue. That reach is the tax the
+    arm exists to measure. A door in no catalogue shown is the other event. The miss list must
+    also carry the chosen NAME — `off-catalogue/None` alone was identical for both.
+    """
+    run = _module()
+    cases = _cases()
+    conf = run.trials(cases.CONFUSABLE)
+    distractor = cases.DISTRACTORS[0][0]
+    invented = "tortoise_a_door_nobody_offers"
+
+    foreign = run.score_levels(
+        conf, {i: {"tool": distractor} for i in range(1, len(conf) + 1)}, "clusters")
+    assert foreign["foreign"] == len(conf), foreign
+    assert foreign["off_catalogue"] == 0, foreign
+    assert distractor in foreign["misses"][0]["got"], foreign["misses"][0]
+
+    hall = run.score_levels(
+        conf, {i: {"tool": invented} for i in range(1, len(conf) + 1)}, "clusters")
+    assert hall["off_catalogue"] == len(conf), hall
+    assert hall["foreign"] == 0, hall
+    assert invented in hall["misses"][0]["got"], hall["misses"][0]
+    # An abstention is a third reading: named nothing, and it must not read as off-catalogue.
+    nothing = run.score_levels(
+        conf, {i: {"tool": None} for i in range(1, len(conf) + 1)}, "clusters")
+    assert (nothing["off_catalogue"], nothing["foreign"]) == (0, 0), nothing
+    assert "nothing" in nothing["misses"][0]["got"], nothing["misses"][0]
 
 
 def test_the_merge_levels_are_scored_on_what_the_surface_offers(monkeypatch):
