@@ -28,7 +28,12 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest  # noqa: I001
-from tortoise.pack_registry import PackRegistry
+from tortoise.pack_registry import (
+    PackRegistry,
+    canonical_kind_axes,
+    declared_directions,
+    effective_direction,
+)
 
 
 REPO_PACKS_DIR = Path(__file__).resolve().parents[1] / "packs"
@@ -105,6 +110,7 @@ class TestProductDeliveryChain:
             "requirement": "WorkItem",
             "architecture": "Document",
             "customerProblem": "Problem",
+            "capability": "other",  # #15684 — the honest default parent
         }
         assert "customerProblem" in ps.kind_defs
 
@@ -140,6 +146,93 @@ class TestRequirementSingleDeclaration:
         assert "requirement" in ps.object_kinds
         assert "requirement" not in dev.point_kinds
         assert "requirement" in ps.kind_defs
+
+
+class TestCapabilityIsNotAFeature:
+    """#15684 — owner ruling 2026-12-09 (`#14936`): `capability` is its own
+    object kind, NOT a synonym of `feature`.
+
+    The defect this pins out of existence: `feature.synonyms` carried
+    `capability`, so a capability was a spelling of "feature" — and *"the
+    capability exists and nothing implements it yet"* became a state the model
+    could not hold. That gap is the one a capability map exists to reveal.
+    """
+
+    def test_capability_is_its_own_object_kind_not_a_feature_synonym(
+        self, registry,
+    ):
+        ps = registry.get_pack("product-strategy")
+        # A declared object kind with identity of its own: reachable on the
+        # Object axis, defined, and stored as an entity — not a word on a
+        # feature's definition.
+        assert "capability" in ps.object_kinds
+        assert "capability" in ps.kind_defs
+        assert "product-strategy:capability" in registry.expand_kind("Object")
+        assert ps.store_as("capability") == "entity"
+        # The half that FAILS on the unmodified tree: the surface forms that
+        # made a capability a spelling of "feature".
+        synonyms = ps.kind_defs["feature"].get("synonyms") or []
+        assert "capability" not in synonyms
+        assert "function" not in synonyms
+        # ...and the feature is not DEFINED as one either — a description that
+        # opens "A capability of the product" restates the synonym in the field
+        # the classifier reads most.
+        description = ps.kind_defs["feature"]["description"].lower()
+        assert "capability" not in description
+
+    def test_a_capability_can_exist_with_no_feature_attached(self, registry):
+        """The decisive case: ZERO features is a legal count for a capability.
+
+        What makes that true is the SHAPE of the declaration, not a count: the
+        one edge between the two kinds runs feature -> capability, carries
+        `many_to_many`, and is an association — so nothing about a capability
+        requires a feature to exist before it does.
+        """
+        ps = registry.get_pack("product-strategy")
+        between = [
+            r for r in ps.relations
+            if {r.get("fromKind"), r.get("toKind")}
+            == {"product-strategy:feature", "product-strategy:capability"}
+        ]
+        assert between, (
+            "feature and capability must be connected by a declared relation "
+            "(#15684) — without one the two kinds are merely coexisting words"
+        )
+        for row in between:
+            assert row["fromKind"] == "product-strategy:feature", (
+                "nothing may make a FEATURE a precondition of a capability: "
+                f"the edge runs feature -> capability, got {row['fromKind']} -> "
+                f"{row['toKind']}"
+            )
+            assert row["cardinality"] == "many_to_many", (
+                "one capability may be realised by several features (each "
+                "embodying part of it) and by none at all, so the declared "
+                f"cardinality must not be narrower — got {row['cardinality']}"
+            )
+
+    def test_feature_realises_capability_and_the_direction_is_asserted(self, registry):
+        ps = registry.get_pack("product-strategy")
+        rows = [r for r in ps.relations if r.get("predicate") == "realises"]
+        assert len(rows) == 1, [r.get("predicate") for r in ps.relations]
+        row = rows[0]
+        assert row["fromKind"] == "product-strategy:feature"
+        assert row["toKind"] == "product-strategy:capability"
+        # ASSERTED, not merely accepted: the sense has to resolve for a writer
+        # that consumes this row, and it has to be `->` (feature realises the
+        # capability — never the capability realising the feature).
+        assert effective_direction(row) == "->"
+        assert declared_directions(label="realises", registry=registry) == [
+            ("->", "the pack relation 'realises' (product-strategy)")
+        ]
+
+    def test_capability_subclasses_other_without_reclaiming_a_core_name(self, registry):
+        ps = registry.get_pack("product-strategy")
+        assert ps.kind_subclasses["capability"] == "other"
+        # #2786: a manifest that re-declares a name CORE already owns is refused
+        # and THE WHOLE PACK IS DROPPED, so the name must stay free. The pack
+        # still loading (the fixture asserts zero errors) is the end-to-end half
+        # of this proof; this is the direct one.
+        assert canonical_kind_axes("capability") == ()
 
 
 class TestExtractableRelations:

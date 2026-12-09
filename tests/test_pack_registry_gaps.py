@@ -860,16 +860,21 @@ class TestRelationWriteVerdict:
         # whose members exclude each other — and they are now the single
         # declaration-only row `product-strategy:mutuallyExclusive`. The charge is
         # still the SET's, never a pair's, so the row still binds no mechanism.
+        # 42 -> 43 IS A NAMED ADDITION (#15684, owner ruling 2026-12-09):
+        # `product-strategy:realises` (feature -> capability), the edge that keeps
+        # a capability distinct from the feature implementing it.
         # A FURTHER drop would be a deletion; a rise is a new declaration that must
         # be named here.
-        assert len(relations) == 42, (
+        assert len(relations) == 43, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "
             "connections, 39 after, 42 after #7860's goal-measurement spine "
             "(`dev:measuredBy` + `dev:hasTarget` ×2), 43 after #15195 added the "
-            "declaration-only choice-set row, and 42 since the 2026-12-08 collapse "
-            "merged `competesWith`+`options` into `mutuallyExclusive`"
+            "declaration-only choice-set row, 42 since the 2026-12-08 collapse "
+            "merged `competesWith`+`options` into `mutuallyExclusive`, and 43 "
+            "since #15684 added `product-strategy:realises` (feature -> "
+            "capability)"
         )
         reported = {
             (r["pack"], r["predicate"])

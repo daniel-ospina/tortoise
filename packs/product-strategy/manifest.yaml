@@ -9,6 +9,12 @@ ontology:
   objectKinds:
   - product
   - feature
+  # #15684 (owner ruling 2026-12-09, `#14936`): `capability` is its OWN object
+  # kind, not a synonym of `feature`. A capability is a standing ability that
+  # outlives every feature realising it and may have ZERO features — the gap a
+  # capability map exists to reveal, and the state the synonym declaration made
+  # unrepresentable.
+  - capability
   - customer
   - competitor
   - customerSegment
@@ -32,6 +38,11 @@ ontology:
     requirement: WorkItem
     architecture: Document
     customerProblem: Problem
+    # #15684: `other` is the honest default — no core object kind is a standing
+    # ability of the ORGANISATION (`skill` is usually a person's, `strategy` is
+    # an intent, `workflow` is a sequence). Reversible: re-point it when a
+    # better parent is named. ⛔ Do NOT mint a new core kind for this.
+    capability: other
   documentKinds:
   - competitiveAnalysis
   - marketResearch
@@ -46,14 +57,18 @@ ontology:
       nearMisses:
       - feature
     feature:
-      description: A capability of the product that delivers value to a customer segment
-      synonyms:
-      - capability
-      - function
+      description: A delivered increment of product behaviour a customer segment
+        experiences
       nearMisses:
       - product
       - requirement
       - customerProblem
+    capability:
+      description: A standing ability the organisation needs to serve a customer
+        segment, distinct from the features that realise it — a capability may
+        have NO feature at all, and one feature may realise part of several
+      nearMisses:
+      - feature
     customer:
       description: An organization or person who buys or uses the product
       nearMisses:
@@ -151,6 +166,23 @@ ontology:
     fromKind: product-strategy:product
     toKind: product-strategy:feature
     cardinality: one_to_many
+  # #15684: the edge that connects them. A feature REALISES a capability; the
+  # capability is not a part of the feature and does not depend on one existing.
+  # `many_to_many` is the ruled cardinality — one capability may be realised by
+  # several features (each embodying part of it), and ZERO is a legal count.
+  #
+  # ⛔ `direction: "->"` is DECLARED, not inherited: feature -> capability, never
+  # the reverse. The Layer-2 meaning `realises` ships with #15642, which is not
+  # yet on `main`; until it lands this row is flagged
+  # `relation-semantics-unknown` (warn-not-block, W2) and the explicit token is
+  # what keeps the declared sense resolvable — see `effective_direction`.
+  - predicate: realises
+    mechanism: IMPL
+    semantics: realises
+    direction: "->"
+    fromKind: product-strategy:feature
+    toKind: product-strategy:capability
+    cardinality: many_to_many
   - predicate: addresses
     mechanism: IMPL
     semantics: addresses
