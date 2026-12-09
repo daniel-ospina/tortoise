@@ -1213,8 +1213,18 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
     ⛔ The two flags are independent and BOTH are needed for the full ladder
     (decider then escalate). ``TORTOISE_S3_DISPATCH_ESCALATE=1`` alone arms only
-    the LLM rung — that is the ``llm`` mechanism ``evals/claim-relations``
-    measures, and Jev alone is the ``jev`` one.
+    the ESCALATE slot — and ⛔ **it is NOT the ``llm`` row ``evals/claim-relations``
+    reports, which an earlier cut of this docstring claimed.** That row puts the
+    chat model in the DECIDER slot (``llm_choice.as_decider`` — 3 rounds, 2-of-3
+    agreement, ``rung: "jev"``), a slot NO production flag wires at all: the only
+    decider the capture path constructs is ``s2_decision_seam.classify_decider``.
+    The escalate slot is the ``jev+llm`` row's second leg, and that corpus never
+    reaches it because Jev answers every pair it is asked — so the rung this flag
+    arms has no eval row of its own, and a maintainer arming it must not read the
+    ``llm`` row as its evidence. What IS measured for this flag is
+    ``tests/test_15629_eval_mechanism_param.py``: the slot is supplied when armed,
+    nothing is supplied when unarmed, and the rung's spend reaches the dispatch
+    receipt.
     """
     return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_ESCALATE"))
 

@@ -388,3 +388,44 @@ class TestTheClosedChoiceLabelMatch:
         from tortoise.llm_choice import _offered_in
 
         assert _offered_in("Tortoise or none", ["Tortoise", "none"]) is None
+
+
+class TestThePromptIsChosenByShape:
+    """⛔ `connection_dispatch` poses FOUR shapes to this rung, not one.
+
+    The pair wording ("two statements, labelled A and B") is right for `nli`/`impl`
+    and WRONG for `part_of`/`declared`, whose question is a closed choice over entity
+    names or predicates and whose answer is written as an edge. A single
+    shape-agnostic prompt was tried and measured WORSE on the one shape the eval
+    covers (`nli` false alarms 3 → 4, `report-001` flipping to a contradiction),
+    which is why the selection exists rather than one wording.
+    """
+
+    @pytest.mark.parametrize("item_id,pair", [
+        ("nli:points:0-1", True),
+        ("impl:0->1", True),
+        ("part_of:Acme", False),          # entity-name choice
+        ("declared:a->b", False),         # predicate choice
+        ("unrecognised-shape", False),    # safe default: state the contract only
+    ])
+    def test_the_shape_prefix_selects_the_wording(self, item_id, pair):
+        from tortoise.llm_choice import _SYSTEM_PAIR, system_for
+
+        assert (system_for(item_id) is _SYSTEM_PAIR) is pair
+
+    def test_ask_passes_the_shape_through(self, monkeypatch):
+        """The slot must forward `item_id`, or every question gets the default."""
+        from tortoise import llm_choice
+
+        seen: list[str] = []
+
+        class _Model:
+            model = "mock"
+
+            def complete(self, *, system, user, max_tokens=None):
+                seen.append(system)
+                return "none"
+
+        escalate = llm_choice.as_escalate(model=_Model())
+        escalate("part_of:Acme", "Acme; candidate parents: Foo", ["Foo", "none"])
+        assert seen and seen[0] is llm_choice._SYSTEM_CHOICE

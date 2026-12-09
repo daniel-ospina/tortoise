@@ -114,7 +114,11 @@ The columns, so they cannot be read as more than they are:
   route reports no charge. Jev reports TOKENS, not money (38,385 input tokens for
   87 calls across 29 pairs), so its cost is left unpriced rather than invented.
 - **the per-capture figure**: 29 ambiguous pairs cost 87 calls (3 rounds each; wall
-  clock on this box varies by a few seconds between runs, the counts do not).
+  clock varies by a few seconds between runs, and so does the COMPLETION-token count
+  by a few units — measured 135 vs 139 across two runs; `calls` and
+  `input_tokens` did not move: 87 / 12,501 on both, and an earlier cut of this
+  parenthetical claimed "the counts do not" vary, which is only true of two of the
+  three).
   Per ambiguous pair that is 1,323 Jev input tokens or 431 in / 5 out chat-model
   tokens — measured **$0.0000617/pair** for the chat model at the priced row
   (`0.001789 / 29`; the measured spend is 12,501 in / 139 out over 87 calls, which is
