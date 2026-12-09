@@ -2686,6 +2686,12 @@ def _source_class(source: str | None,
     # (measured). That is pre-existing for this spelling and it is the WRITE direction — it
     # is named as a residual in `evals/claim-relations/README.md`, and closing it needs a
     # possessive/agent read on a pre-modifier, not a wider noun list.
+    # ⚠️ AND THIS ARM IS NOW SUBSUMED FOR MOST PHRASES, said out loud because a mutation
+    # sweep (review 14) found that disabling it alone reds NO assertion: the HEAD test below
+    # already types ``the statement by Alice`` a voice. It stays for the cases the head test
+    # cannot see — a phrase TRUNCATED at ``_SOURCE_MAX_TOKENS`` that ends on the preposition,
+    # and a record noun whose head the qualifier separates — and because deleting an arm whose
+    # own docstring records a measured NAND is a bigger claim than a redundancy.
     if any(word in ("by", "from", "of") for word in words):
         return "voice"
     if kinds_by_name:
