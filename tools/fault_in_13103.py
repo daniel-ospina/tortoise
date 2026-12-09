@@ -279,14 +279,18 @@ def _seed_graph(host: str, port: int, name: str, org: str, gid: str) -> dict:
     # tool against the same graph is the normal case — so "already indexed" is a
     # no-op, not a failure.
     # ⛔ THE PRODUCT'S OWN DDL-FIRST HELPER, NOT A HAND-SPELLED PROCEDURE CALL
-    # (#H05). The multi-field procedure this tool used to spell here is REJECTED
-    # by FalkorDB 6.0.0 (`Received 3 arguments to procedure
-    # 'db.idx.fulltext.createNodeIndex', expected at most 1`), where it leaves the
-    # index SILENTLY ABSENT — which on a measurement arm reads exactly like "the
-    # graph came up short". `_create_fulltext_index` tries the Cypher-native DDL
-    # first and keeps the procedure as the fallback, and it is called unbound here
-    # for the reason the tests call it that way: its whole contract is a handle
-    # exposing `.g` as the statement door, which is the adapter `door` already is.
+    # (#H05). The procedure form this tool used to spell here — the SINGLE-field
+    # `CALL db.idx.fulltext.createNodeIndex('Point', 'content')` — is REJECTED
+    # outright by FalkorDB 6.x (`Received 2 arguments to procedure
+    # 'db.idx.fulltext.createNodeIndex', expected at most 1`, measured 2026-10-12
+    # on graph module ver 60002; the same record is `tests/test_indexes.py:1445`),
+    # where it leaves the index SILENTLY ABSENT — indistinguishable, on this
+    # measurement arm, from "the graph came up short". `_create_fulltext_index`
+    # tries the Cypher-native DDL first (accepted by 4.16.7/4.20.x/6.0.0) and keeps
+    # the procedure only as the fallback for engines that register it, and it is
+    # called unbound here for the reason the tests call it that way: its whole
+    # contract is a handle exposing `.g` as the statement door, which is the
+    # adapter `door` already is.
     with contextlib.suppress(Exception):
         FalkorProjection._create_fulltext_index(door, "Point", ["content"])
     counted = g.ro_query("MATCH (n:Point) RETURN count(n)").result_set
