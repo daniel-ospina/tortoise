@@ -633,15 +633,19 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
             #     `max_depth=1` ends the identical set (measured). Counting it set
             #     `bounded=True` and printed “stopped at the depth bound” over a retry
             #     that ends nothing new.
-            # Pinned by
-            # tests/test_15389_deprecation_cascade.py::
-            # test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut
-            # (first guard), ::test_a_node_already_walked_that_returns_through_a
-            # _cycle_is_not_reported_as_cut (its cycle spelling),
-            # ::test_an_ended_part_whose_parts_are_held_up_is_not_reported_as_bound
-            # _cut and ::test_an_ended_part_whose_only_child_is_an_argument_claims_no
-            # _cut (second), ::test_a_live_part_below_an_ended_part_is_not_a_bound
-            # _claim_when_this_call_ends_it (third).
+            # Pinned by, per guard (measured, one mutant at a time):
+            #   * first   — ::test_an_ended_part_is_not_disclosed_as_bound_cut_when
+            #               _nothing_was_cut reddens on its own. The CYCLE spelling
+            #               (::test_a_node_already_walked_that_returns_through_a
+            #               _cycle_is_not_reported_as_cut) is refused by this guard
+            #               where it applies and by the THIRD otherwise — it reddens
+            #               only with BOTH removed.
+            #   * second  — ::test_an_ended_part_whose_parts_are_held_up_is_not
+            #               _reported_as_bound_cut, and ::test_an_ended_part_whose
+            #               _only_child_is_an_argument_claims_no_cut for the
+            #               `_is_structure` half of `_live_below`.
+            #   * third   — ::test_a_live_part_below_an_ended_part_is_not_a_bound
+            #               _claim_when_this_call_ends_it.
             if not _currency(node)[0]:
                 if beyond_bound:
                     if part not in expanded:
