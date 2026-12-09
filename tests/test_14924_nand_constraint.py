@@ -8096,6 +8096,25 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
              "Support is unchanged at 24 hours except 30 hours for enterprise."),
             ("The trial is 14 days.",
              "The trial is unchanged at 14 days: 30 days for enterprise."),
+            # ⛔ THE HEDGE / POLYSEMOUS-PREPOSITION FAMILY — the fourth measured shape, and the
+            # one that killed the preposition allowlist. `at most 30`, `at least 30`, `up to 30`,
+            # `in addition to 30`, `apart from 30`, `billed at 30` all end in what looks like a
+            # value position, and 18/20 such pairs fabricated when the gate was a preposition
+            # list (`least`/`most` even sat inside the WALK-BACK set, so a hedge walked to `at`).
+            # The gate is now structural — a qualifier necessarily adds a SECOND NUMERAL — so
+            # these rows are refused before any preposition is consulted.
+            ("The trial is 14 days.",
+             "The trial is unchanged at 14 days for at most 30 days."),
+            ("The trial is 14 days.",
+             "The trial is unchanged at 14 days for at least 30 days."),
+            ("Support is 24 hours.",
+             "Support is unchanged at 24 hours for up to 30 hours."),
+            ("Support is 24 hours.",
+             "Support is unchanged at 24 hours in addition to 30 hours."),
+            ("Support is 24 hours.",
+             "Support is unchanged at 24 hours apart from 30 hours of onboarding."),
+            ("The trial is 14 days.",
+             "The trial is unchanged at 14 days billed at 30 days of usage."),
         )
         for old, new in pairs:
             asked: list = []

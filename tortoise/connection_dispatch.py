@@ -2314,7 +2314,7 @@ def _states_a_value(token: str) -> bool:
 #: allowlist: 12/12 qualifier families fabricated **0**, and all three genuine substitutions
 #: (`unchanged at 48 hours`, `has not changed from 60 days`, `unchanged at 30 days`) still
 #: reached the rung.
-_VALUE_GOVERNORS = frozenset({"at", "from", "to"})
+_VALUE_GOVERNORS = frozenset({"at", "from"})
 
 #: Tokens stepped over when walking back from the numeral to the token that governs it —
 #: determiners, ordinals, and the modifiers that sit between a particle and its number
@@ -2326,8 +2326,7 @@ _VALUE_WALK_BACK = frozenset({
     "the", "a", "an", "first", "next", "last", "following", "subsequent",
     "initial", "each", "every", "its", "their", "our", "this", "that", "of",
     "just", "only", "another", "further", "own", "full", "exactly", "roughly",
-    "about", "some", "nearly", "least", "most", "many", "more", "less", "as",
-    "up", "additional", "extra",
+    "about", "some", "nearly", "additional", "extra",
 })
 
 
@@ -2443,19 +2442,41 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
     clauses = _clauses(text)
     for index in claims:
         clause = clauses[index]
-        for position, token in enumerate(clause):
-            if token in earlier or not _states_a_value(token):
-                continue
-            neighbours = set()
-            if position:
-                neighbours.add(clause[position - 1])
-            if position + 1 < len(clause):
-                neighbours.add(clause[position + 1])
-            if not neighbours & anchor:
-                continue
-            if _quantities_governing_token(clause, position) not in _VALUE_GOVERNORS:
-                continue
-            return True
+        # ⛔ EXACTLY ONE NUMERAL IN THE CLAUSE, OR THIS READ DOES NOT FIRE — the structural
+        # gate, and the one that makes the design fail-CLOSED rather than fail-open. A
+        # QUALIFIER NECESSARILY ADDS A SECOND NUMERAL (a horizon, a notice period, a trial
+        # length: `for the first 30 days`, `with 30 days notice`, `for at most 30 days`,
+        # `up to 30 hours`, `in addition to 30 hours`, `billed at 30 days`), so a clause that
+        # states the answer's value AND a qualifier is refused here before any preposition is
+        # consulted. A clause that states the same value and nothing else has no NOVEL numeral
+        # at all (`24` is in ``earlier``) and is refused one line down. Only a clause that
+        # states exactly one value the earlier claim does not have can release the arms.
+        #
+        # ⛔ WHY THIS REPLACED A PREPOSITION TEST (fourth measured shape of the same defect):
+        # `at` / `from` / `to` are among the most POLYSEMOUS function words in English —
+        # `at most 30`, `at least 30`, `up to 30`, `in addition to 30`, `prior to 30`,
+        # `apart from 30`, `aside from 30`, `billed at 30`, `invoiced at 30` — so an allowlist
+        # over that class is an allowlist over an AMBIGUOUS class, which is still fail-open:
+        # 18/20 measured pairs fabricated, and `least`/`most` sat inside the WALK-BACK set so a
+        # hedge walked straight to `at`. Counting numerals has no such ambiguity.
+        numerals = [position for position, token in enumerate(clause)
+                    if _states_a_value(token)]
+        if len(numerals) != 1:
+            continue
+        position = numerals[0]
+        token = clause[position]
+        if token in earlier:
+            continue
+        neighbours = set()
+        if position:
+            neighbours.add(clause[position - 1])
+        if position + 1 < len(clause):
+            neighbours.add(clause[position + 1])
+        if not neighbours & anchor:
+            continue
+        if _quantities_governing_token(clause, position) not in _VALUE_GOVERNORS:
+            continue
+        return True
     return False
 
 
