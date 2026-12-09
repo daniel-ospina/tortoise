@@ -495,9 +495,14 @@ margin invisible to them.
 
 ### 6.6 The rate
 
-Because cost per extractor token is nearly constant, **one rate serves every shape**. At **$1.50 per million
-extractor tokens** we are at a ~3.7× to 4.6× markup over cost across documents, long sessions and short sessions
-alike, and the customer's bill moves only with how much data they send and how it is chunked.
+Because cost per extractor token is nearly constant **on the cache-miss basis §6.4 prices from, one rate serves
+every shape**. At **$1.50 per million extractor tokens** we are at a ~3.7× to 4.6× markup over cost across
+documents, long sessions and short sessions alike **in that case**. ⚠️ That is the pessimistic case: §6.5 shows the
+prompt cache hits, which it calls the normal case, and caching removes most of the fixed ~7 k prompt — so on the
+normal path cost per extractor token stops being constant and the markup **widens**: the small-item figure rises to
+about **17.9×** while the large-item figure barely moves (~3.7×), a range of roughly 3.7×–17.9×. The single rate is
+still right for the reason that matters to a customer — **one published unit, one published rate**, whatever shape
+their data is — but the margin it earns is the wider range, not the narrower one.
 
 ⚠️ **This rate is recorded here, not in `product/pricing.json`.** That artifact is still to be re-cut: it publishes
 the retired `write_ops` unit as its `overage_unit` at `$5` per 10 k and carries no extraction rate at all (§8), so
@@ -540,12 +545,13 @@ A team handing us **300 M tokens of sessions a month** spends **510 M – 1.95 B
 allowance of 18–23 M extractor tokens (§6.6). Their month is **22×–108×** that allowance: the allowance is
 a trial unit, the rate is the product. No allowance tuning changes that.
 
-So the two metered quantities need **two notification shapes**:
+So the three billed quantities need **three notification shapes** — two metered, one bought:
 
 | quantity | what the allowance means | what a notice must be |
 |---|---|---|
-| **fast layer** | the whole quantity — a size they hold | **percentage of capacity** (80 % / 100 %): a real event, and the remedy is free |
+| **storage** | a quantity they hold, billed on the period's peak | **percentage of capacity** (80 % / 100 %): it can stop new data where a cap exists, and deleting cannot undo the peak already accrued |
 | **processing** | a trial unit they pass in week one | **money against a budget they set**: spend so far, projection, and the ceiling they chose |
+| **fast layer** | a plan size they bought, never a meter | **percentage of capacity** (80 % / 100 %): a real event, and the remedy is free |
 
 *"You are at 40,000 % of your allowance"* describes a state we designed and would fire on every normal account in
 month one. The percentage pattern belongs where the allowance is the whole quantity.
