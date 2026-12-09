@@ -177,6 +177,18 @@ class TestTheInternalEconomicsStayOut:
     Mutation this REDs: re-adding any of these keys to the artifact or to the E2E
     fixture that mirrors it — the fixture included on purpose, because a fixture
     that keeps the figure is the same publication with an extra step.
+
+    ⛔ **AND THERE IS DELIBERATELY NO SCANNER HERE FOR THE DERIVED FIGURES
+    THEMSELVES** (`#15605` asked for one, and this class is the answer). Two
+    reasons, either sufficient. (1) **A pattern for a removed figure re-publishes
+    it**: the only way to assert that a specific number is absent is to name it in
+    a public test file, which is the publication the rule forbids — computing it at
+    import time from the vendor rates is the same disclosure with an extra step.
+    (2) **A generic dollar-figure regex cannot tell a vendor's published overage
+    rate from our cost basis**, so it would either pass the next real leak or
+    block honest work until someone added an allow-list — which is exactly why
+    `CONTRIBUTING.md` records that the gate is the QUESTION and that a scanner
+    would be the wrong fix. Do not add one as a tidy-up.
     """
 
     FORBIDDEN = (

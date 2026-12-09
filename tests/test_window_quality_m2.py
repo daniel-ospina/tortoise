@@ -1162,8 +1162,11 @@ _NON_ARTIFACT_FIGURES = {
     "90", "900",
     # the complete-graph share a windowed arm is a fraction OF (100 %)
     "100",
-    # §8.1's budget overshoot that motivates the window (193 % of the 30 % budget)
-    "193",
+    # ⛔ `193 %` USED TO BE HERE, the §8.1 budget overshoot. It was the share of the
+    # 30 % budget a complete graph costs, so it inverted to our per-tenant cost
+    # basis; `#15605` replaced it in the README with the mechanism and the private
+    # pointer, and the entry is removed rather than kept as a permitted literal — an
+    # allow-list row for a figure no document may state is how it comes back.
     # the ceiling the FIRST-window rule costs against the adopted one (19.0 - 15.7),
     # quoted as an approximation ("~3 points") and not an artifact rate
     "3",

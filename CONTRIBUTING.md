@@ -487,6 +487,22 @@ doc↔code pins.
 > comparables anchor live in `premise-labs`, `finance-accounting/model/pricing-cost-basis.md`,
 > and a deliberate pointer in the artifact says so.
 >
+> ⛔ **THE SPLIT INSIDE A FIGURE (`#15605`, owner-decided).** Not every number in the cost row is
+> ours. **A rate printed on a vendor's own public rate card may stay** — Postgres storage's
+> `$0.125/GB-month`, Neo4j's provisioned-GB list price, a comparable's published list price. Anyone
+> can look those up, so publishing them discloses no thinking of ours. **A figure we derived or
+> aggregated from them goes** — the provisioned-versus-hot conversion, the margin multiple, the
+> "we are ~N % below market" conclusion, a per-GB cost of the service's own data. The test is one
+> question: **could a competitor derive our margin from the number?** Yes → it is ours, and it is
+> private. It is the vendor's own card line → it stays.
+>
+> ⚠️ **Refines, does not replace, the row above.** A vendor rate quoted *as our cost basis, beside
+> our price* is still the disclosure — quote the card line (`$350 / 8 GB / month`), not the per-GB
+> quotient we take from it. The quotient is our normalisation, and the quotient carried through
+> an occupancy rule is our basis. When a public document needs the *argument* that rested on the
+> removed arithmetic, rewrite it to name the **mechanism** and point at the private doc; do not
+> quote the arithmetic and do not delete the argument.
+>
 > ⛔ **A FIGURE RESTATED IS A FIGURE PUBLISHED.** Before adding a number that came from the
 > private repo, ask where that number is about to appear — the test that pins it, the fixture
 > that mirrors the artifact, the docstring that explains the derivation, the evidence bundle

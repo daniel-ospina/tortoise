@@ -168,14 +168,12 @@ The cause is not that we store a lot. **It is that we pay for the *total* rather
 > migration cost scales with customer count.
 >
 > **NARROWED — "keep the limit in falkor high":** the cache stays **complete through private-beta**, and becomes a **bounded
-> window only after the search doc's M2 measures retrieval quality, windowed vs complete** (`docs/architecture/SEARCH-ARCHITECTURE.md` §1.5, §9 — a DIFFERENT M2 from §15's invoice measurement), sized by the tier's 30 %-of-price cost budget (a complete graph's **total** is \$11.01/tenant — 193 %, and its RAM line **alone** is \$8.75 — against a
-> \$5.70 budget, and density cannot shrink a tenant's own graph bytes — `$58.33` is already the densest tier's per-GB rate). So the full cache is retained *temporarily*, not
+> window only after the search doc's M2 measures retrieval quality, windowed vs complete** (`docs/architecture/SEARCH-ARCHITECTURE.md` §1.5, §9 — a DIFFERENT M2 from §15's invoice measurement), sized by the tier's 30 %-of-price cost budget (a complete graph exceeds that target in total **and** on its RAM line alone — ⛔ the per-tenant figures are our cost basis and live in the private company repo, `finance-accounting/model/pricing-cost-basis.md`, `#15536`/`#15605` — and density cannot shrink a tenant's own graph bytes, so no density fixes it). So the full cache is retained *temporarily*, not
 > indefinitely.
 >
 > **OVERRIDES:** §2.0's *"keep the limit in falkor high"* — the 30 %-of-price storage target (\$5.70 of a \$19 price, strictly tighter than §1's
 > < \$9 total-cost ceiling — `SEARCH-ARCHITECTURE.md` §7 states both) makes a complete cache unaffordable at any density, and the
-> vector index is 467× cheaper per byte on disk *at the 8 GB tier's \$43.75/GB-month, after the 75 % rule, against Postgres disk at \$0.125/GB — the same
-> comparison §17.4.4 prints for **this** tier as 466.7× (density-adjusted) and 350× (pure rate); the 778.7×/584× pair in §17.4.4's table
+> vector index is far cheaper per byte on disk *at the 8 GB tier's provisioned rate after the 75 % rule, against Postgres disk at \$0.125/GB — §17.4.4 prices that comparison, and its 778.7×/584× pair
 > is the **1 GB STARTUP** tier's basis, not this one*, so the cache is bounded by a
 > budget-derived window only after the search doc's M2 measures retrieval quality (`docs/architecture/SEARCH-ARCHITECTURE.md` §1.5, §9).
 
@@ -2061,7 +2059,7 @@ The same change makes **the seed hit rate measurable**, which was the other half
 | line | store | published rate | billed on | included | note |
 |---|---|---|---|---|---|
 | **RAM — STARTUP** | **FalkorDB** (cache) | **$73 / 1 GB / month** | provisioned instance memory, **whole GB** | — | the 1 GB tier; the same rate as `$0.10/GB-hour` (§2.0, restated in §16.1) |
-| **RAM — PRO** | **FalkorDB** (cache) | **$350 / 8 GB / month = $43.75 / GB** | same | — | the rate that applies once ≥ 8 GB is provisioned |
+| **RAM — PRO** | **FalkorDB** (cache) | **$350 / 8 GB / month** | same | — | the rate that applies once ≥ 8 GB is provisioned. ⛔ The per-GB form of this line (`$350 ÷ 8`) is **our** normalisation, not the card's, and it is the seed of the cost basis `#15536`/`#15605` removed: the vendor's own line is what stays public |
 | **disk — General Purpose** | **Postgres** (record) | **$0.125 / GB / month** | stored bytes | 8 GB per project | §5's rate, re-verified |
 | **IOPS — General Purpose** | **Postgres** (record) | **$0.024 / IOPS / month** | provisioned IOPS | 3,000 | ⭐ **the line §5.1 names as missing — now priced** |
 | **throughput — GP** | **Postgres** (record) | **$0.095 / MB/s / month** | provisioned throughput | 125 MB/s | couples to IOPS |
@@ -2152,7 +2150,17 @@ The same change makes **the seed hit rate measurable**, which was the other half
 | provisioning | `ratio` — per tenant (density-adjusted) | pure rate ratio (`rate ÷ $0.125`) |
 |---|---|---|
 | 1 GB STARTUP ($73/GB) | **778.7×** | 584× |
-| 8 GB PRO ($43.75/GB) | **466.7×** | 350× |
+| 8 GB PRO ($350 / 8 GB / month) | ⛔ **withheld** | ⛔ **withheld** |
+
+⛔ **THE PRO ROW IS WITHHELD ON PURPOSE, AND THE MODEL DOES NOT DEPEND ON IT** (`#15605`). Its two ratios are
+`(provisioned PRO rate ÷ 0.75) ÷ $0.125` and `provisioned PRO rate ÷ $0.125`; the PRO rate is `$350 ÷ 8` per GB,
+and that quotient carried through the 75 % occupancy is the per-GB cost basis of hot graph data — the figure
+`#15536`/`#15605` moved to the private company repo (`finance-accounting/model/pricing-cost-basis.md`). Both
+cells here would re-derive it in one multiplication, which is why they are gone rather than merely reworded.
+The **STARTUP** row stays in full, because its operands are all printed above (`$73 / 1 GB / month` and
+`$0.125 / GB / month`) and **the closed form, the break-even sweep and every `f`-conditional figure below run
+on that row**, not on this one — see §17.4.5 and §17.4.6, which are stated at `ratio = 778.7` throughout. A
+reader who needs the PRO pair re-derives it from the two published rates and the 75 % rule.
 
 ```text
 blended total-cost multiplier = 1 / ( f + (1 + ρ) / ratio )

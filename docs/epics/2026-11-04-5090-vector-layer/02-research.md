@@ -33,7 +33,8 @@ aboutObjects: "epic #5090, decision V1, filtered ANN, pgvector, FalkorDB HNSW, e
   with entities/edges derived on top.
 - **Where the bill is.** 195 MB graph, **93 MB (48 %) indices**, 68,526 nodes. FalkorDB bills
   **provisioned RAM**, no eviction — so **idle == active** and every stored vector is permanent rent.
-  Recorded basis: `$73/GiB-month`.
+  Rate: `$73/GiB-month` (the vendor's 1 GB STARTUP line; ⚠️ *not* a recorded cost basis in any artifact —
+  `#15536` moved the basis to the private company repo, and `#15605` corrects this line).
 - **The competing lever.** The 2026-10-08 research round on #5090 reframed the question: the cost lever is
   the **granularity at which the graph can be tiered**, not placement. Zep built Konig for this and kept
   vectors *inside* each graph snapshot by making **one graph per subject → "a deployment with a million
