@@ -8072,6 +8072,30 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
              "login."),
             ("Support is 24 hours.",
              "Support is unchanged at 24 hours for 30 hours a week."),
+            # ⛔ THE PHRASINGS A QUALIFIER-PARTICLE BLOCKLIST MISSED, kept because every one of
+            # them fabricated under that design and each is a different mechanism:
+            #   * a MODIFIER between the particle and the numeral (the walk-back stopped on
+            #     the modifier, which is never in a particle set) — 90/90 rows measured;
+            #   * punctuation the tokeniser drops, so there is NO particle in the walk at all
+            #     and the numeral's neighbour is its own unit — 15/15 rows measured.
+            ("Support is 24 hours.",
+             "Support is unchanged at 24 hours for just 30 days."),
+            ("Support is 24 hours.",
+             "Support is unchanged at 24 hours for another 30 days."),
+            ("Support is 24 hours.",
+             "Support is unchanged at 24 hours for a further 30 days."),
+            ("Support is 24 hours.",
+             "Support is unchanged at 24 hours for exactly 30 hours."),
+            ("Support is 24 hours.",
+             "Support is unchanged at 24 hours (30 hours during onboarding)."),
+            ("Support is 24 hours.",
+             "Support is unchanged at 24 hours - 30 hours extra."),
+            ("Support is 24 hours.",
+             "Support is unchanged at 24 hours 30 hours of which are free."),
+            ("Support is 24 hours.",
+             "Support is unchanged at 24 hours except 30 hours for enterprise."),
+            ("The trial is 14 days.",
+             "The trial is unchanged at 14 days: 30 days for enterprise."),
         )
         for old, new in pairs:
             asked: list = []

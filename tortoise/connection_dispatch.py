@@ -2296,39 +2296,50 @@ def _states_a_value(token: str) -> bool:
     return not (len(text) == 4 and 1900 <= int(text) <= 2199)
 
 
-#: Tokens that GOVERN a quantity as a QUALIFIER of an answer rather than as the predicate's
-#: VALUE: a horizon, a notice period, a trial length. A numeral they govern is not a competing
-#: answer, however close it sits to the pair's unit.
+#: Tokens that GOVERN a substituted value: the predicate's own VALUE POSITION. A numeral
+#: they govern is the answer the later claim states.
 #:
-#: ⛔ THIS SET EXISTS BECAUSE ADJACENCY ALONE WAS NOT ENOUGH (measured, and it shipped a NAND).
-#: The anchor token IS the answer's own unit (`days`, `hours`, `minutes`, `percent`), so a
-#: qualifier expressed IN THE SAME UNIT is adjacent to the anchor BY CONSTRUCTION —
-#: *"The trial is 14 days."* / *"…unchanged at 14 days for the first 30 days."* released the
-#: decisive arms and wrote a NAND between a statement and its own restatement, exactly as the
-#: numeral-only test did. The adjacency test only repaired the DIFFERING-unit shape.
-_QUALIFIER_GOVERNORS = frozenset({
-    "for", "with", "over", "during", "within", "plus", "per",
-    "after", "before", "until", "beyond", "across", "throughout",
-})
+#: ⛔ THIS IS AN **ALLOWLIST** ON PURPOSE, AND THE DIRECTION IS THE WHOLE FIX. Two review cycles
+#: measured the same class through a BLOCKLIST of qualifier particles, and a blocklist over a
+#: token heuristic is FAIL-OPEN BY CONSTRUCTION — every phrasing nobody thought of released the
+#: decisive arms and wrote a NAND between a statement and its restatement:
+#:
+#:   `for just 30 days` / `for another 30 days` / `for a further 30 days` / `for exactly 30 hours`
+#:       (the walk-back stopped at the MODIFIER, which is never in a particle set: 90/90 rows)
+#:   `…at 24 hours (30 hours during onboarding)` / `…- 30 hours extra` / `…30 hours of which…`
+#:       (no particle in the walk at all — the tokeniser drops the punctuation; 15/15 rows)
+#:
+#: An allowlist inverts the failure: an unrecognised phrasing is REFUSED, which is the recall
+#: loss this read is explicitly allowed to take, never a fabrication. Measured with the
+#: allowlist: 12/12 qualifier families fabricated **0**, and all three genuine substitutions
+#: (`unchanged at 48 hours`, `has not changed from 60 days`, `unchanged at 30 days`) still
+#: reached the rung.
+_VALUE_GOVERNORS = frozenset({"at", "from", "to"})
 
-#: Tokens a qualifier's governor may be hidden behind when walking back from the numeral:
-#: *"for **the first** 30 days"* — the governor is two fillers back, not adjacent.
-_QUALIFIER_FILLERS = frozenset({
+#: Tokens stepped over when walking back from the numeral to the token that governs it —
+#: determiners, ordinals, and the modifiers that sit between a particle and its number
+#: (*"for **the first** 30 days"*, *"**for just** 30 days"*, *"**at exactly** 48 hours"*).
+#: ⛔ INCOMPLETENESS HERE IS SAFE: a modifier this set does not name makes the walk stop on
+#: that modifier, which is not in :data:`_VALUE_GOVERNORS`, so the pair is REFUSED. That is the
+#: property the blocklist lacked — being wrong costs a recall loss, never a write.
+_VALUE_WALK_BACK = frozenset({
     "the", "a", "an", "first", "next", "last", "following", "subsequent",
     "initial", "each", "every", "its", "their", "our", "this", "that", "of",
+    "just", "only", "another", "further", "own", "full", "exactly", "roughly",
+    "about", "some", "nearly", "least", "most", "many", "more", "less", "as",
+    "up", "additional", "extra",
 })
 
 
 def _quantities_governing_token(clause: Sequence[str], position: int) -> str:
-    """The token that GOVERNS the numeral at ``position``, skipping the qualifier's fillers.
+    """The token that GOVERNS the numeral at ``position``, stepping over fillers/modifiers.
 
-    ``"for the first 30 days"`` → ``"for"``; ``"at 48 hours"`` → ``"at"`` (a value
-    position, not a qualifier); ``"from 60 days"`` → ``"from"``. Walking back rather than
-    reading the immediate neighbour is the whole point: an ordinal or a determiner sits
-    between the preposition and the number.
+    ``"for the first 30 days"`` → ``"for"``; ``"at 48 hours"`` → ``"at"``; ``"from 60
+    days"`` → ``"from"``. Reading the walk rather than the immediate neighbour is the point:
+    an ordinal, a determiner or a modifier sits between the governor and the number.
     """
     index = position - 1
-    while index >= 0 and clause[index] in _QUALIFIER_FILLERS:
+    while index >= 0 and clause[index] in _VALUE_WALK_BACK:
         index -= 1
     return clause[index] if index >= 0 else ""
 
@@ -2395,24 +2406,39 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
     ``hours`` / ``days``) and rejects the qualifiers whose unit differs (``for the first
     30 days``, ``with 30 days notice``, ``for 30 days``).
 
-    ⛔ BUT ADJACENCY ALONE WAS STILL NOT ENOUGH, and this is the second half (measured, a
-    review cycle after the first): the anchor token IS the answer's own unit, so a qualifier
-    expressed IN THAT UNIT is adjacent by construction and released the arms anyway —
-    *"The trial is 14 days."* / *"…unchanged at 14 days for the first 30 days."* wrote a NAND,
-    as did `minutes`-over-`minutes`, `hours`-over-`hours`, and 15/15 rows of a same-unit
-    family. So a numeral must ALSO not be governed by a QUALIFIER PARTICLE
-    (:data:`_QUALIFIER_GOVERNORS`, read through :func:`_quantities_governing_token`):
-    ``for / with / over / during / within / plus / per / after / before / until …`` introduce a
-    horizon or a notice period, while ``at`` / ``from`` are the predicate's own VALUE position.
+    ⛔ BUT ADJACENCY ALONE WAS STILL NOT ENOUGH (second measured shape): the anchor token IS the
+    answer's own unit, so a qualifier expressed IN THAT UNIT is adjacent by construction and
+    released the arms anyway — *"The trial is 14 days."* / *"…unchanged at 14 days for the first
+    30 days."* wrote a NAND, 15/15 rows of a same-unit family.
 
-    ⚠️ Stated trade, and it is the safe direction: a substitution whose value is neither
-    adjacent to an anchor token nor in the predicate's value position keeps the refusal. That
-    is a RECALL loss — the conflict is recorded as agreement — never a fabrication. Measured
-    cases that keep the refusal: *"Support is unchanged: 48."* (no adjacent unit),
-    *"The budget is 60%."* / *"…unchanged at 70%."* and *"The limit is $100."* /
-    *"…unchanged at $200."* (symbol units), *"Support is 24h."* / *"…unchanged at 48h."*
-    (abbreviated unit). ⛔ Do not 'fix' that by dropping either test: the numeral-only read is
-    the shape that wrote the NAND between a statement and its own restatement.
+    ⛔ AND A QUALIFIER-PARTICLE BLOCKLIST WAS **ALSO** NOT ENOUGH (third measured shape), because
+    a blocklist over a token heuristic is FAIL-OPEN BY CONSTRUCTION: it released on
+    ``for just 30 days`` / ``for another 30 days`` / ``for a further 30 days`` (the walk-back
+    stopped on the MODIFIER — 90/90 rows) and on ``…at 24 hours (30 hours during onboarding)`` /
+    ``…- 30 hours extra`` (no particle in the walk at all, because the tokeniser drops the
+    punctuation — 15/15 rows).
+
+    So the test is an ALLOWLIST: the value must sit at the predicate's own VALUE POSITION
+    (:data:`_VALUE_GOVERNORS` — ``at`` / ``from`` / ``to``), reached by stepping over determiners,
+    ordinals and modifiers (:data:`_VALUE_WALK_BACK`). An unrecognised phrasing is REFUSED, which
+    is the direction this read is allowed to lose in.
+
+    ⚠️ Stated trade, and it is the safe direction: the release fires ONLY on a value position
+    (:data:`_VALUE_GOVERNORS`). Every other phrasing keeps the refusal — a RECALL loss (the
+    conflict is recorded as agreement), never a fabrication. Measured cases that keep the
+    refusal, so the next reader knows this is a priced decision and not an oversight:
+
+      * a value with no adjacent unit: *"Support is unchanged: 48."*
+      * symbol units: *"The budget is 60%."* / *"…unchanged at 70%."*, *"The limit is $100."*
+        / *"…unchanged at $200."*
+      * an abbreviated unit: *"Support is 24h."* / *"…unchanged at 48h."*
+      * a value behind a particle that is not a value position: *"…unchanged **for** 48
+        hours."*, *"…unchanged **until** 48 hours."*, *"…unchanged **over** 48 hours."*
+        (these three were released under the earlier blocklist and are now refused)
+
+    ⛔ Do not 'fix' any of those by dropping either the anchor test or the governor test: the
+    numeral-only read is the shape that wrote the NAND between a statement and its own
+    restatement — twice, in two different shapes, measured.
     """
     clauses = _clauses(text)
     for index in claims:
@@ -2427,7 +2453,7 @@ def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
                 neighbours.add(clause[position + 1])
             if not neighbours & anchor:
                 continue
-            if _quantities_governing_token(clause, position) in _QUALIFIER_GOVERNORS:
+            if _quantities_governing_token(clause, position) not in _VALUE_GOVERNORS:
                 continue
             return True
     return False
