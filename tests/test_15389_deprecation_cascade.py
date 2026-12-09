@@ -656,13 +656,12 @@ def test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut(lane):
     lane.link(acme, feat)
     lane.link(beta, feat)
     # ⛔ `feat` MUST HAVE A PART for this case to exercise the guard it names.
-    # Without one, `feat` is a LEAF and `_has_parts` alone suppresses the
-    # disclosure, so `part not in expanded` is never reached — MEASURED: a mutant
-    # deleting only that guard left the whole file GREEN (`30 passed`, no
-    # FAILED). The leaf is held by a LIVE whole OUTSIDE the cascade on purpose:
-    # that is the shape where the `expanded` guard is the ONLY thing that keeps
-    # the row off, and where `bounded` must stay False because no deeper bound
-    # ends anything new.
+    # Without one, `feat` is a LEAF and the empty-descent arm suppresses the row
+    # (there is nothing below to truncate), so `part not in expanded` is never
+    # reached — MEASURED: a mutant deleting only that guard left the file GREEN.
+    # The leaf is held by a LIVE whole OUTSIDE the cascade on purpose: that is the
+    # shape where the `expanded` guard is the ONLY thing that keeps the row off,
+    # and where `bounded` must stay False because no deeper bound ends anything new.
     leaf = lane.feature("session token")
     gamma = lane.product("gamma")
     lane.link(feat, leaf)
@@ -841,6 +840,94 @@ def test_an_ended_spine_is_judged_with_the_same_cut_set_as_a_live_part(lane):
     # the deeper walk really does end something new, which is what `bounded` claims
     deeper = lane.preview(acme, max_depth=3)
     assert {wholesaler, leaf} <= set(_ids(deeper["would_end"]))
+
+
+def test_the_bound_cut_set_is_closed_before_any_reason_is_written(lane):
+    """The `cut_here` fixpoint is load-bearing for CORRECTNESS, not just ordering.
+
+    `R -> W1`, `W1 -> W2`, `W2 -> P`, `W1 -> P`, and here `P` is created BEFORE
+    `W2` so it sorts FIRST among the round's candidates. A single pass in candidate
+    order would judge `P` while `W2` is not yet known to be cut, find no
+    planned-free and cut-free whole, and raise on the `(live)` pick; at head the
+    fixpoint closes first and both rows are the truth.
+    """
+    r = lane.product("acme")
+    w1 = lane.feature("beta")
+    p = lane.feature("leaf")                  # ⛔ created BEFORE `w2` on purpose
+    w2 = lane.feature("mid")
+    lane.link(r, w1)
+    lane.link(w1, w2)
+    lane.link(w2, p)
+    lane.link(w1, p)
+
+    cut = lane.preview(r, max_depth=1)
+
+    reasons = {row["id"]: row["reason"] for row in cut["would_not"]}
+    assert reasons[w2] == "deeper than the cascade bound (max_depth=1)"
+    assert reasons[p] == "deeper than the cascade bound (max_depth=1)", reasons[p]
+    _no_live_reason_names_a_bound_cut(cut)
+
+
+def test_an_ended_spines_live_pick_names_only_a_whole_the_bound_did_not_cut(lane):
+    """The ended-spine `(live)` PICK is pinned, not just the arm above it.
+
+    Same shape as the disclosure test, plus a live `gamma -> leaf`: `leaf` now has
+    TWO live wholes — `wholesaler` (which this round cuts by the bound) and
+    `gamma` (which it does not). The arm that decides endable-vs-held is reached
+    either way, so only the PICKER decides, and dropping `and w not in cut` from
+    it re-emits the exact contradiction this branch removed: `mid` spared as held
+    by a `wholesaler` the same receipt reports as cut.
+    """
+    acme = lane.product("acme")
+    beta = lane.feature("beta")
+    mid, wholesaler, leaf = (lane.feature("mid"), lane.feature("wholesaler"),
+                             lane.feature("leaf"))
+    gamma = lane.product("gamma")
+    lane.link(acme, beta)
+    lane.link(beta, mid)
+    lane.link(beta, wholesaler)
+    lane.link(mid, leaf)
+    lane.link(wholesaler, leaf)
+    lane.link(gamma, leaf)                    # a second live whole the bound does NOT cut
+    lane.sdk.update_knowledge(mid, status="deprecated")
+
+    cut = lane.preview(acme, max_depth=1)
+
+    reasons = {row["id"]: row["reason"] for row in cut["would_not"]}
+    assert reasons[wholesaler] == "deeper than the cascade bound (max_depth=1)"
+    assert reasons[mid] == (
+        "already ended; a part below it is still used by product:gamma (live)"), (
+        reasons[mid])
+    _no_live_reason_names_a_bound_cut(cut)
+
+
+def test_an_ended_part_whose_only_child_is_an_argument_claims_no_cut(lane):
+    """`_live_below` must not descend through an ARGUMENT, or it claims a cut that never happened.
+
+    `acme -> beta -> mid`, `mid` ALREADY ENDED, and `mid`'s only child is a live
+    `Point` (an argument — `link_entities(relation="hasPart")`, the same shape
+    `test_arguments_are_listed_but_never_ended_by_a_cascade` uses). Arguments never
+    cascade, so no deeper walk ends that point: disclosing a truncation here would
+    name a cut that does not exist and set `bounded`, inviting a retry that ends
+    exactly the same entities. The `_is_structure` filter in `_live_below` is what
+    keeps the descent out of the argument.
+    """
+    acme = lane.product("acme")
+    beta = lane.feature("beta")
+    mid = lane.feature("mid")
+    lane.link(acme, beta)
+    lane.link(beta, mid)
+    argument = lane.point("the endpoint is fast")
+    lane.link(mid, argument)                  # an argument below an ENDED part
+    lane.sdk.update_knowledge(mid, status="deprecated")
+
+    cut = lane.preview(acme, max_depth=1)
+
+    assert mid not in {row["id"] for row in cut["would_not"]}
+    assert cut["bounded"] is False
+    # and no deeper walk ends anything new — which is what makes the claim true
+    deeper = lane.preview(acme, max_depth=5)
+    assert _ids(deeper["would_end"]) == _ids(cut["would_end"])
 
 
 def test_a_node_already_walked_that_returns_through_a_cycle_is_not_reported_as_cut(lane):
