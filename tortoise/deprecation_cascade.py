@@ -517,9 +517,15 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
             #     sentence names a cut that did not happen and the `bounded`
             #     flag promises a retry that can end nothing new — the very
             #     over-claim the `live_wholes` branch below exists to refuse.
+            #   * The cycle spelling is the same rule: `root <-> bee` at
+            #     `max_depth=1` sends the ROOT back past the bound, and the root
+            #     is always in `expanded` (it opens the walk), so no cut is
+            #     claimed about a node whose parts were walked or about itself.
             # Pinned by
             # tests/test_15389_deprecation_cascade.py::
-            # test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut.
+            # test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut
+            # and ::test_a_node_already_walked_that_returns_through_a_cycle_is_not
+            # _reported_as_cut.
             if not _currency(node)[0]:
                 if beyond_bound:
                     if part not in expanded and _has_parts(proj, has_part, part):

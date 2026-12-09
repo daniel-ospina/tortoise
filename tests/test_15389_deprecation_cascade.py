@@ -352,6 +352,35 @@ def test_a_source_ending_with_nothing_left_to_render_claims_only_what_it_does(la
     assert "0 members" in next(row for row in browse["lines"] if set_id in row)
 
 
+def test_a_source_arm_names_both_counts_when_a_member_ends_as_a_part(lane):
+    """The only source-arm phrasing that prints TWO counts: a member this call
+    ENDS as a part (`S`, `R`'s own part) and a member that survives (`T`). The
+    surviving count and the ending count are different numbers, so swapping them
+    must be caught — and `browse` after the apply must agree with the survivor."""
+    root = lane.product("R")
+    part = lane.object("S", "product")        # R's own part → THIS call ends it
+    rivals = [lane.object("T", "product"), lane.object("U", "product")]
+    lane.link(root, part)
+    set_id = lane.set_write(operation="add", word="competesWith", source=root,
+                            members=[part, *rivals])["set_id"]
+
+    preview = lane.preview(root)
+
+    impact = _impact(preview, set_id)
+    assert impact["arm"] == "source"
+    assert sorted(impact["members"]) == sorted(rivals)    # what still renders
+    assert impact["ending_members"] == [part]             # what this call ends
+    line = next(row for row in preview["lines"] if set_id in row)
+    # ⛔ the two counts differ (2 survive, 1 ends), so swapping them reddens
+    assert "2 memberships still render" in line
+    assert "1 more ends as a part below this call" in line
+
+    lane.apply(root, confirmation=preview["confirmation"])
+
+    browse = lane.sdk._choice_set_read(read="browse")
+    assert "2 members" in next(row for row in browse["lines"] if set_id in row)
+
+
 def test_the_distinct_mitigation_count_is_counted_once_across_sets(lane):
     """§6.2's definition: mitigations lost are DISTINCT Points reached from the
     deleted operators. ONE mitigation damping two couplings in two different sets
@@ -473,9 +502,13 @@ def test_a_part_held_up_by_a_live_whole_is_spared_for_that_reason_even_under_a_b
     assert _ids(bounded["would_end"]) == [acme, middle]
     assert spared[deep] == "still used by product:beta memory (live)"
     assert "deeper than the cascade bound" not in spared[deep]
-    # nothing was cut by the bound, so nothing invites a retry that cannot help
+    # nothing was cut by the bound, so nothing invites a retry that cannot help.
+    # ⛔ This is the whole assertion for that claim: the truncation DISCLOSURE is
+    # pinned positively where it happens (the beyond-bound preview below and
+    # `test_a_bound_that_stops_at_an_ended_part_is_reported_and_a_deeper_one_heals`),
+    # because the receipt's "(the walk stopped at the depth bound)" suffix is only
+    # emitted for an EMPTY plan — asserting its absence here would grade nothing.
     assert bounded["bounded"] is False
-    assert "the walk stopped at the depth bound" not in bounded["receipt"]
 
     # ⛔ an ALREADY-ENDED part is not the bound's doing either: it can never be
     # ended by this call at ANY bound, so it must be neither spared as bound-cut
@@ -568,7 +601,9 @@ def test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut(lane):
 
     # nothing was cut by the bound, so no row and no retry invitation
     assert feat not in {row["id"] for row in cut["would_not"]}
-    assert "the walk stopped at the depth bound" not in cut["receipt"]
+    # ⛔ no receipt check here: the "(the walk stopped at the depth bound)" suffix
+    # is emitted only for an EMPTY plan, and this plan is not empty, so asserting
+    # its absence would grade nothing. The positive pin is the disclosure test.
     assert cut["bounded"] is False
 
     # …and the deeper run is the SAME answer, which is what makes the retry pointless
@@ -586,6 +621,24 @@ def test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut(lane):
 
     assert leaf not in {row["id"] for row in at_zero["would_not"]}
     assert at_zero["bounded"] is False
+
+
+def test_a_node_already_walked_that_returns_through_a_cycle_is_not_reported_as_cut(lane):
+    """The cycle spelling of the same rule: `root <-> bee`, both already ended. At
+    `max_depth=1` the node arriving past the bound is the ROOT itself, whose parts
+    the walk already enumerated — so the truncation report would name the root as
+    "1 entity below it ... stopped at the depth bound", which is both a cut that
+    did not happen and a row about the root sitting under its own headline."""
+    root, bee = lane.feature("root"), lane.feature("bee")
+    lane.link(root, bee)
+    lane.link(bee, root)
+    for node in (root, bee):
+        lane.sdk.update_knowledge(node, status="deprecated")
+
+    cyclic = lane.preview(root, max_depth=1)
+
+    assert cyclic["bounded"] is False
+    assert cyclic["would_not"] == []
 
 
 def test_a_chain_prunes_to_the_fixpoint_and_a_depth_bound_is_reported(lane):
