@@ -51,9 +51,11 @@ class _GraphHoldingNothing:
 
 
 def _searcher(rows, *, calls=None, raises=None):
-    def _search(entity_type, query, limit, excluded_statuses=None):
+    def _search(entity_type, query, limit, excluded_statuses=None, *,
+                keep_numeric=False, expansion_terms=None):
         if calls is not None:
-            calls.append((entity_type, query, limit, excluded_statuses))
+            calls.append((entity_type, query, limit, excluded_statuses,
+                          keep_numeric, expansion_terms))
         if raises is not None:
             raise raises
         return rows
@@ -71,99 +73,152 @@ def _routed(rows, **kw):
     return fn
 
 
-def test_a_record_only_match_is_returned_and_the_tail_asks_when_the_router_says_so():
-    """The whole behaviour, once: no searcher → nothing; routed searcher → the node.
+def test_the_record_answers_first_and_the_graph_is_the_fallback():
+    """The whole behaviour since #15597: the RECORD is primary, the graph a fallback.
 
-    ⛔ THE SECOND HALF USED TO PIN THE OPPOSITE, and it pinned the defect. It
-    asserted that a FULL graph answer (``len(rows) == limit``) must not pay a
-    record round trip — reading a row count as "the window hid nothing". On a
-    partial cache that is false (`#13082` P0-a keeps ``cache_tier='record_only'``
-    rows out of the graph by construction), and it is exactly how a record-only
-    node whose words are IN the query stayed unfindable (#15546). Whether the
-    record is asked is now ``residency_router.route_residency``'s decision, taken
-    by the DOOR (``sdk._record_lexical_searcher`` → ``record_lexical.set_read_route``),
-    which is what this test pins: a ``serve`` route supplies no searcher at all.
+    ⛔ The inversion is the point of the move: the text index lives in Postgres, so
+    the leg that can answer over EVERY row in the tenant — resident or demoted by
+    a residency window — runs first. The graph answers only when the record could
+    not (unarmed, unreachable, declining, or empty for a node the write path has
+    not projected yet).
+
+    ⛔ AND THAT IS WHY THE `#15546` TAIL IS GONE RATHER THAN KEPT: *"a saturated
+    resident answer must not hide a record-only match"* was a FUSION rule — the
+    record's rows had to be rank-fused into a full graph page, capped at
+    `FAULT_IN_TAIL_MAX_ROWS`, to be seen at all. Asking the record FIRST satisfies
+    the same guarantee structurally: there is no resident page yet for a record
+    hit to hide behind. A full graph answer is the FALLBACK's answer, so it can no
+    longer truncate a record hit — and no record score can displace a resident
+    one, because the two lists are never merged.
     """
+    # Unarmed → the graph branch, exactly as before.
     unarmed = run_fts_query(_GraphHoldingNothing(), "dhow charter",
                             entity_type="point", limit=3)
     assert unarmed == []
 
+    # Armed and answering → the record's page IS the answer; the graph is never
+    # asked (the graph here holds nothing, so reaching it would return []).
     calls: list = []
     trace: list[dict] = []
-
+    # ⛔ `_routed`, not a bare stub: the ANSWERING path must carry the router's own
+    # provenance onto the trace entry exactly as the declining path does, and the
+    # only way to pin that is to hand the leg a searcher the door would build
+    # (#15597 review round 3 — deleting the three kwargs from the success entry
+    # left the suite green while this test used a stub with no route attributes).
     rows = run_fts_query(
         _GraphHoldingNothing(), "dhow charter", entity_type="point", limit=3,
         leg_trace=trace,
         pg_text=_routed([("pNEEDLE", 0.42)], calls=calls))
     assert rows == [("pNEEDLE", 0.42)], (
-        "the record's candidate must reach the fused pool — otherwise a demoted "
-        "node is unfindable by search, which is the defect #13103 exists to fix")
+        "a demoted node is only findable if the record's page is returned — the "
+        "defect #13103 exists to fix")
     assert calls and calls[0][:3] == ("point", "dhow charter", 3)
-    assert any(e.get("provenance") == "record_lexical" for e in trace), (
-        "the tail's contribution must be attributable by PROVENANCE, not by the "
-        "leg slot it shares with the graph's own answer")
-    routed = next(e for e in trace if e.get("provenance") == "record_lexical")
-    assert routed.get("residency") == "residency-miss", (
+    answered = [e for e in trace if e.get("provenance") == "record_lexical"]
+    assert answered, (
+        "the record's contribution must be attributable by PROVENANCE, not by "
+        "the leg slot it shares with the graph's own answer")
+    assert answered[0].get("reason") == "record_text"
+    assert answered[0].get("residency") == "residency-miss", (
         "the trace must say WHY the record was asked — `residency-miss` and "
         "`cache-unreachable` have different repairs")
-    assert routed.get("residencySource") == "arming:TORTOISE_RECORD_TEXT_LEG"
-    assert routed.get("residencyDeclaration") == "malformed:'partal'", (
-        "a broken `:Meta` read must stay visible in the trace: the deciding "
-        "source alone makes it read as 'nothing was ever declared'")
+    assert answered[0].get("residencySource") == "arming:TORTOISE_RECORD_TEXT_LEG"
+    assert answered[0].get("residencyDeclaration") == "malformed:'partal'"
 
-    # A SATURATED graph answer is where a partial cache hides everything: the
-    # record-only node must still come back (#15546), and the record's share of
-    # the pool must be CAPPED so a cold population cannot take the pool over.
+    # ⛔ A SATURATED GRAPH CANNOT HIDE A RECORD HIT ANY MORE — `#15546`'s defect,
+    # now closed structurally instead of by a capped fusion. The graph here holds
+    # a FULL page of rows the record does not have, and the answer is still the
+    # record's.
     class _Full(_GraphHoldingNothing):
-        """A graph that answers IN FULL for whatever page size is asked."""
-
-        def __init__(self, n):
-            self._n = n
-
         def query(self, cypher, params=None, timeout=None):
-            return _Result([[f"p{i}", 1.0 - i / 100] for i in range(self._n)])
+            return _Result([[f"p{i}", 7.0] for i in range(3)])
 
     calls.clear()
-    sat_trace: list[dict] = []
-    rows = run_fts_query(
-        _Full(3), "dhow charter", entity_type="point", limit=3,
-        leg_trace=sat_trace,
-        pg_text=_routed([("pNEEDLE", 0.42)], calls=calls))
-    sat_entry = next(e for e in sat_trace
-                     if e.get("provenance") == "record_lexical")
-    assert (sat_entry.get("residency"), sat_entry.get("residencySource")) == (
-        "residency-miss", "arming:TORTOISE_RECORD_TEXT_LEG"), (
-        "the FUSED arm is a different call site from the appending one and must "
-        "carry the same provenance — deleting its kwargs is invisible otherwise")
-    assert sat_entry.get("residencyDeclaration") == "malformed:'partal'"
-    ids = [r[0] for r in rows]
-    assert "pNEEDLE" in ids, (
-        "a saturated resident answer must not hide a record-only match: appending "
-        "it at rank > limit is why the probe returned only resident hits")
-    assert len(rows) == 3, "the leg still answers exactly `limit` rows"
-    assert ids[0] == "p0", (
-        "the graph's TOP hit keeps its lead — equal rank resolves resident-first")
+    rows = run_fts_query(_Full(), "dhow charter", entity_type="point", limit=3,
+                         pg_text=_searcher([("n0", 0.5)], calls=calls))
+    assert [pid for pid, _s in rows] == ["n0"], (
+        "the record answers first, so a saturated resident page is never "
+        "consulted — this is the guarantee `#15546` built a fused tail for")
+    assert len(calls) == 1, "the record is asked once, not once per leg"
 
-    # ⛔ THE CAP, MEASURED WHERE IT CAN FAIL (#15546 review). The first version
-    # of this assertion used limit=3 with FAULT_IN_TAIL_MAX_ROWS=32, so `min(3,
-    # 32)` was 3 and the list was already bounded by its own slice — it passed
-    # with the cap deleted. The page must be BIGGER than the cap for the cap to
-    # be the thing under test.
-    from tortoise.search_engine import FAULT_IN_TAIL_MAX_ROWS
+    # A record that answers EMPTY hands the read to the graph — a projection lag
+    # must not become an invisible miss — and it is asked ONCE, not twice.
     calls.clear()
-    # ⛔ AND THE PAGE MUST BE MORE THAN TWICE THE CAP. Rank-fusing two equal
-    # lists interleaves them, so an emitted page of N rows holds N/2 record rows
-    # WHATEVER the cap says — at limit=64 with cap=32 the assertion passed with
-    # the cap deleted (found by mutation, not by reading it). At the shipped pool
-    # depth (120) the cap is the binding constraint: 32 capped, 60 uncapped.
-    many = run_fts_query(
-        _Full(120), "dhow charter", entity_type="point", limit=120,
-        pg_text=_searcher([(f"n{i}", 0.5) for i in range(500)], calls=calls))
-    assert len(many) == 120, "the leg still answers exactly `limit` rows"
-    assert sum(1 for pid, _s in many if pid.startswith("n")) <= \
-        FAULT_IN_TAIL_MAX_ROWS, (
-        "the record's share of a saturated pool is capped per query, so a cold "
-        "population cannot take the pool over")
+
+    class _One(_GraphHoldingNothing):
+        def query(self, cypher, params=None, timeout=None):
+            return _Result([["p1", 7.0]])
+
+    rows = run_fts_query(_One(), "dhow charter", entity_type="point", limit=3,
+                         pg_text=_searcher([], calls=calls))
+    assert rows == [("p1", 7.0)], "an empty record answer falls back to the graph"
+    assert len(calls) == 1, (
+        "the primary read is issued once — nothing may ask the same statement a "
+        f"second time (asked {len(calls)} times)")
+
+
+def test_the_callers_tokeniser_policy_reaches_the_record_leg():
+    """`keep_numeric`/`expansion_terms` are THREADED, never re-decided.
+
+    The graph leg is called with the CALLER's policy (``build_or_query``), so a
+    record leg left on the module defaults tokenises the same query two ways —
+    and since `#15597` the record is the leg that ANSWERS, i.e. the coarser
+    policy would be the one that ships (the review's P2).
+    """
+    calls: list = []
+    run_fts_query(_GraphHoldingNothing(), "bike 40", entity_type="point",
+                  limit=3, keep_numeric=True, expansion_terms=["dhows"],
+                  pg_text=_searcher([("p1", 0.5)], calls=calls))
+    assert calls, "the record leg was not asked at all"
+    assert calls[0][4:] == (True, ["dhows"]), (
+        f"the caller's tokeniser policy did not reach the record leg: {calls[0]}")
+
+
+def test_the_real_searcher_forwards_the_policy_and_the_statement_changes(
+        monkeypatch):
+    """The pin above stops at a hand-written stub — so pin the REAL callable.
+
+    A stub declares the keywords because the TEST declares them: reverting the
+    forwarding in `record_lexical.searcher`/`text_search`/`text_statement` leaves
+    it green, and in production the resulting `TypeError` is swallowed by
+    `_record_primary`'s catch-all — the read quietly degrades to the graph and
+    nothing reds (#15597 review round 2). Both halves are asserted here: the
+    callable forwards, and the statement the record runs actually CHANGES.
+    """
+    import inspect
+    from types import SimpleNamespace
+
+    from tortoise import record_lexical as rt
+
+    scope = SimpleNamespace(org_id="o", graph_id="g")
+    default = rt.text_statement("point", scope, "bike 40", 5)
+    kept = rt.text_statement("point", scope, "bike 40", 5, keep_numeric=True,
+                             expansion_terms=["dhows"])
+    assert default is not None and kept is not None
+    assert default[1] != kept[1], (
+        "the caller's policy must change the statement's terms: without "
+        "`keep_numeric` the bare `40` is dropped, with it the term survives")
+    assert "dhows" in kept[1], "the expansion terms must reach the tsquery"
+
+    seen: dict = {}
+
+    def _fake_text_search(*args, **kwargs):
+        seen.update(kwargs)
+        return []
+
+    monkeypatch.setattr(rt, "armed", lambda *a, **k: True)
+    monkeypatch.setattr(rt, "_resolve_scope", lambda carried=None: scope)
+    monkeypatch.setattr(rt, "text_search", _fake_text_search)
+    search = rt.searcher()
+    assert search is not None, (
+        "the searcher must be armed for this pin to mean anything")
+    search("point", "bike 40", 5, ("retracted",), keep_numeric=True,
+           expansion_terms=["dhows"])
+    assert seen.get("keep_numeric") is True, (
+        "`searcher()`'s callable must forward `keep_numeric` to `text_search`")
+    assert seen.get("expansion_terms") == ["dhows"], (
+        "`searcher()`'s callable must forward `expansion_terms` to `text_search`")
+    assert "keep_numeric" in inspect.signature(search).parameters, (
+        "the contract the caller passes through must name the policy")
 
 
 def test_the_search_door_routes_through_the_residency_router(monkeypatch):
@@ -217,6 +272,12 @@ def test_the_search_door_routes_through_the_residency_router(monkeypatch):
 
     monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
     monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://record/tortoise")
+    # ⛔ AND THE GRAPH INDEX IS PINNED ON (#15597 review round 3). Arming this leg
+    # RETIRES the store's graph fulltext indexes, and a `serve` route's premise is
+    # that the graph index covers everything — so a stand-down is only coherent on
+    # a store that still carries it. `TORTOISE_GRAPH_FULLTEXT_INDEX=1` is that
+    # state, and the door now declines the stand-down without it.
+    monkeypatch.setenv("TORTOISE_GRAPH_FULLTEXT_INDEX", "1")
 
     # 1. Armed, no :Meta node — the arming flag IS the declaration, whatever the
     #    residency flag says. Both positions, because only one of them was tested.
@@ -382,39 +443,6 @@ def test_the_residency_flag_is_read_once_per_route(monkeypatch):
     assert unarmed["declaration_read"] == "absent:no-meta-node"
 
 
-def test_a_resident_hit_wins_over_the_records_copy_of_it():
-    """The record's SCORE never replaces a resident hit's — on either arm.
-
-    The two sides are scored by different scorers (the graph's fulltext scorer vs
-    Postgres `ts_rank_cd`), so letting the record's score stand in for a resident
-    hit's would re-value a node the resident read found, on a scale the caller
-    never saw. ⚠️ That is the only sense in which this tail is still "additive":
-    on a SATURATED answer it rank-fuses and therefore DOES move a resident hit's
-    RANK (up to `FAULT_IN_TAIL_MAX_ROWS` of the graph's lowest-ranked rows leave
-    the pool) — see `test_a_record_only_match_is_returned_and_the_tail_asks_when_the_router_says_so`.
-    This arm is the SHORT answer, where the record only fills a gap.
-    """
-
-    class _One(_GraphHoldingNothing):
-        def query(self, cypher, params=None, timeout=None):
-            return _Result([["p1", 7.0]])
-
-    rows = run_fts_query(
-        _One(), "dhow charter", entity_type="point", limit=3,
-        pg_text=_searcher([("p1", 0.01), ("pNEEDLE", 0.42)]))
-    assert rows == [("p1", 7.0), ("pNEEDLE", 0.42)], (
-        "the resident row keeps the graph's own SCORE (and, on a short answer, "
-        "its rank); the record supplies only what the graph did not have")
-    # ⛔ A REPEATED ID IN THE RECORD'S ANSWER IS DROPPED, not fused twice: two
-    # terms would let it out-rank a row it ties with. `record_lexical` cannot emit
-    # one today, but `pg_text` is an exported parameter of `run_fts_query` and the
-    # pre-#15546 code defended the contract.
-    dupes = run_fts_query(
-        _One(), "dhow charter", entity_type="point", limit=5,
-        pg_text=_searcher([("pNEEDLE", 0.42), ("pNEEDLE", 0.11)]))
-    assert [r[0] for r in dupes] == ["p1", "pNEEDLE"]
-
-
 def test_a_failing_record_leg_never_costs_the_graphs_answer():
     """An accelerator that breaks must not degrade the branch that always answered."""
 
@@ -442,6 +470,111 @@ def test_a_failing_record_leg_never_costs_the_graphs_answer():
         "repairs, and this site is a different call from the appending one")
     assert entry.get("residencySource") == "arming:TORTOISE_RECORD_TEXT_LEG"
     assert entry.get("residencyDeclaration") == "malformed:'partal'"
+
+
+def test_a_stand_down_is_not_honoured_once_the_graph_index_is_retired(monkeypatch):
+    """The router's `serve` premise dies with the graph index (#15597 round 3).
+
+    `route.serves` means *"the graph's index covers everything the query can
+    match"*, so the door supplies no searcher. ⛔ And `#15597`'s placement RETIRES
+    that index on exactly the store where this leg is armed — so honouring the
+    stand-down there hands the read to a graph branch whose
+    `CALL db.idx.fulltext.queryNodes` answers `index_missing` → [] at INFO, for
+    every query on all five labels, silently. The stand-down is therefore
+    conditional on the index still being present.
+    """
+    from tortoise import graph_text_index, residency
+    from tortoise import record_lexical as rl
+    from tortoise.sdk import _record_lexical_searcher
+
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://record.invalid/tortoise")
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    monkeypatch.setattr(
+        residency, "read_declaration",
+        lambda g, **kw: residency.ResidencyDeclaration(
+            coverage=residency.COVERAGE_COMPLETE,
+            source=f"meta:{residency.DECLARATION_META_KEY}"))
+    monkeypatch.setattr(rl, "searcher", lambda **kw: (lambda *a, **k: []))
+
+    class _Sdk:
+        _record_tenant = ("org1", "graph1")
+
+    class _Projection:
+        def __init__(self):
+            self.g = object()
+
+    # The index is RETIRED ⇒ the record must answer, whatever the declaration
+    # says about the cache being complete.
+    monkeypatch.setattr(graph_text_index, "enabled", lambda: False)
+    sink: dict = {}
+    assert _record_lexical_searcher(
+        _Sdk(), projection=_Projection(), out=sink) is not None, (
+        "a retired graph index must not leave the read with no reader at all")
+    assert "declined_reason" not in sink, (
+        "the stand-down was overridden, so there is no stand-down to report")
+
+    # The index is PRESENT ⇒ the route's stand-down stands, unchanged.
+    monkeypatch.setattr(graph_text_index, "enabled", lambda: True)
+    sink.clear()
+    assert _record_lexical_searcher(
+        _Sdk(), projection=_Projection(), out=sink) is None
+    assert sink.get("declined_reason") == "residency-serve"
+
+
+def test_the_retirement_pass_marks_a_REFUSED_drop_and_stops_retrying(
+        monkeypatch, caplog):
+    """A refused pass is marked, not retried at request rate (#15597 round 3).
+
+    The re-validation retires again whenever the store still carries an index —
+    which is exactly the `refused` case, so without a second mark an engine that
+    registers neither drop name would re-issue five failing drops AND a WARNING on
+    every setup, and the terminal INFO would still claim the indexes were gone.
+    """
+    import logging
+
+    from tortoise.graph_text_index import REFUSED_MARKER_KEY
+    from tortoise.projection import FalkorProjection
+
+    class _Refusing:
+        def __init__(self):
+            self.queries: list[tuple[str, dict]] = []
+            self.markers: set[str] = set()
+
+        def query(self, cypher, params=None, timeout=None):
+            self.queries.append((cypher, params or {}))
+            if "RETURN m.v" in cypher:
+                return _Result([(True,)] if params.get("k") in self.markers else [])
+            if "MERGE (m:Meta" in cypher:
+                self.markers.add(params.get("k"))
+                return _Result([])
+            if "CALL db.indexes()" in cypher:
+                return _Result([["Point", ["content"], {"content": ["FULLTEXT"]}]])
+            raise RuntimeError("Procedure `db.idx.fulltext.drop` not found")
+
+    graph = _Refusing()
+    proj = object.__new__(FalkorProjection)
+    proj.g = graph
+    proj._retire_fulltext_indexes()
+
+    assert REFUSED_MARKER_KEY in graph.markers, (
+        "a refused pass must be marked, or the next setup retries five failing "
+        "drops")
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert warnings, "a refused drop must reach the operator at WARNING"
+    assert not [r for r in caplog.records
+                if r.levelno == logging.INFO and "retired (#15597)" in r.getMessage()], (
+        "the terminal line says the indexes are gone — it may not print over a "
+        "pass where they are still there")
+
+    # Second setup: the mark stops the retry.
+    graph.queries.clear()
+    caplog.clear()
+    proj._retire_fulltext_indexes()
+    assert not [q for q, _p in graph.queries if "fulltext.drop" in q], (
+        "a marked-refused store must not re-issue the drops on every setup")
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
 
 
 def test_the_fault_in_label_is_present_only_and_never_reads_as_an_absence():
@@ -483,20 +616,40 @@ def test_the_gin_index_expression_is_the_one_the_read_actually_asks():
     present but the table unanalysed the planner costs the GIN scan at 2159 and
     prefers the tenant-key index — 146.8 ms, SLOWER than having no index at all.
     """
-    ddl = (REPO_ROOT / "supabase/migrations/20261206000001_record_text_search_index.sql"
-           ).read_text()
+    migrations = [
+        REPO_ROOT / "supabase/migrations/20261206000001_record_text_search_index.sql",
+        REPO_ROOT / "supabase/migrations/20261209000001_record_text_search_all_labels.sql",
+        REPO_ROOT / "supabase/migrations/20261209000002_record_point_text_includes_quote.sql",
+    ]
+    ddl = "\n".join(m.read_text() for m in migrations)
 
     def _norm(text: str) -> str:
         return re.sub(r"\s+", " ", text).strip().lower()
 
-    for entity_type, (table, _key, text_expr, _rec) in record_lexical.LABEL_SERVED.items():
-        # The index's inner expression, whitespace-normalised.
-        block = re.search(
-            rf"CREATE INDEX IF NOT EXISTS {entity_type}_text_fts_13103\s*"
-            rf"ON public\.{table}\s*USING gin \(to_tsvector\('simple',\s*(.*?)\)\);",
-            ddl, re.S)
-        assert block, f"the migration builds no GIN index for `{entity_type}`"
-        indexed = _norm(block.group(1))
+    # A later migration may SUPERSEDE an index (drop + recreate on a corrected
+    # expression — how `:Point` gained `quote` without mutating a shipped file),
+    # so the EFFECTIVE index is the one whose name no `DROP INDEX` names.
+    dropped = {name.lower() for name in re.findall(
+        r"DROP INDEX IF EXISTS public\.(\w+)", ddl, re.I)}
+
+    # `document` shares `:Source`'s table and index by design (D10) — the index
+    # name follows the TABLE, not the caller-facing entity_type.
+    index_for = {"source": "source", "document": "source"}
+    for entity_type, (table, _key, text_expr, _rec, _extra) in (
+            record_lexical.LABEL_SERVED.items()):
+        index_name = index_for.get(entity_type, entity_type)
+        blocks = [
+            (name, expr) for name, expr in re.findall(
+                rf"CREATE INDEX IF NOT EXISTS ({index_name}_text_fts_\d+)\s*"
+                rf"ON public\.{table}\s*USING gin \(to_tsvector\('simple',\s*"
+                rf"(.*?)\)\);", ddl, re.S)
+            if name.lower() not in dropped]
+        assert blocks, f"the migration builds no live GIN index for `{entity_type}`"
+        assert len(blocks) == 1, (
+            f"`{entity_type}` has {len(blocks)} live GIN indexes "
+            f"({[n for n, _e in blocks]}) — a superseded one must be DROPPED, "
+            "or every write maintains two indexes over near-identical text")
+        indexed = _norm(blocks[0][1])
         # The module's expression, with the `t.` alias stripped (the index has none).
         asked = _norm(text_expr.replace("t.", ""))
         assert indexed == asked, (
@@ -542,6 +695,10 @@ def _complete_declaration(monkeypatch):
     monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
     monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
     monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://record.invalid/tortoise")
+    # ⛔ The graph index must still be there for a stand-down to mean anything
+    # (#15597 review round 3): arming the leg retires it, and `serve`'s premise is
+    # that the graph index covers the query. Pinned ON here.
+    monkeypatch.setenv("TORTOISE_GRAPH_FULLTEXT_INDEX", "1")
     monkeypatch.setattr(
         residency, "read_declaration",
         lambda g, **kw: residency.ResidencyDeclaration(

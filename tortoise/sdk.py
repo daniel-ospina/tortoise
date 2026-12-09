@@ -1344,6 +1344,12 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
       graph branch answers — which is CORRECT, because the payload is still in the
       graph and the graph's index still covers it. A search must never become a
       500 because a retrieval accelerator is missing.
+      ⚠️ **ON AN ARMED STORE THE GRAPH'S INDEX IS RETIRED** (`#15597`'s
+      placement), so "the graph answers instead" is only a coverage statement
+      while that index exists: a record OUTAGE or a router STAND-DOWN there is a
+      text outage on all five labels, not a fallback. That is why the stand-down
+      below is conditional on the index still being present, and why an empty /
+      declined / errored record only falls through to a graph that can answer.
 
     ⛔ ``timeout_ms`` IS THE READ'S OWN BUDGET, and it is bound at CONSTRUCTION
     rather than passed per call, for ``record_vector``'s stated reason: the
@@ -1365,9 +1371,12 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
     ``record_lexical.set_read_route`` (its docstring owns what the marker is for
     a SET read, and why the arming flag IS this leg's declaration).
 
-    ``route.serves`` ⇒ ``None``: a COMPLETE declaration says the graph's index
-    covers everything the query can match, so the record adds nothing and a
-    declaration-complete deployment pays no RECORD statement. ⚠️ It does pay one
+    ``route.serves`` ⇒ ``None`` **while the graph still carries its index**: a
+    COMPLETE declaration says the graph's index covers everything the query can
+    match, so the record adds nothing and a declaration-complete deployment pays
+    no RECORD statement. ⛔ That premise is FALSE on an armed store, where
+    `#15597`'s placement has RETIRED the index — so the stand-down is only
+    honoured while `graph_text_index.enabled()` says the graph can answer. ⚠️ It does pay one
     GRAPH statement: reading the declaration itself (``residency.read_declaration``,
     a keyed ``:Meta`` lookup bounded at 500 ms) happens on this thread once per
     armed read when ``TORTOISE_RESIDENCY`` is on. That is `_fault_in_seed`'s cost
@@ -1433,15 +1442,28 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
             # silent (#4999).
             declared_by = provenance.get("declaration_source")
         if route is not None and not route.fetches_record:
-            if out is not None:
-                # ⛔ THE DECISION, NAMED WHERE IT IS MADE. `route.route` is `serve`
-                # here, so the reason is the route's own name rather than a
-                # narrative: `residency-serve` reads as a residency verdict in the
-                # same vocabulary as `residency-miss`, which is what a trace
-                # consumer keys on.
-                out["declined_reason"] = f"residency-{route.route}"
-                out["route_reason"] = route.reason
-            return None
+            # ⛔ A STAND-DOWN IS HONOURED ONLY WHILE THE GRAPH CAN STILL ANSWER
+            # (#15597 review round 3). The `serve` route's premise is *"the
+            # graph's index covers everything this query can match"* — and
+            # `#15597`'s placement RETIRES that index on exactly the store where
+            # this leg is armed. Honour the stand-down there and the leg is
+            # supplied to nobody, the graph branch issues
+            # `db.idx.fulltext.queryNodes` against a store with no index, and
+            # every text query on all five labels answers `index_missing` → []
+            # at INFO. So the stand-down is conditional on the graph index still
+            # being there, asked through the SAME predicate the placement uses so
+            # the two cannot disagree.
+            from .graph_text_index import enabled as _graph_fts_enabled
+            if _graph_fts_enabled():
+                if out is not None:
+                    # ⛔ THE DECISION, NAMED WHERE IT IS MADE. `route.route` is
+                    # `serve` here, so the reason is the route's own name rather
+                    # than a narrative: `residency-serve` reads as a residency
+                    # verdict in the same vocabulary as `residency-miss`, which
+                    # is what a trace consumer keys on.
+                    out["declined_reason"] = f"residency-{route.route}"
+                    out["route_reason"] = route.reason
+                return None
         reader = searcher(carried=getattr(sdk, "_record_tenant", None),
                           timeout_ms=timeout_ms)
         if reader is not None and route is not None:
@@ -1490,14 +1512,17 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str]) -> dict:
         read_node,
     )
 
-    labels = {"point": "Point", "object": "Object", "subject": "Subject"}
+    labels = {"point": "Point", "object": "Object", "subject": "Subject",
+              "event": "Event", "source": "Source", "document": "Source"}
     record_label = labels.get(entity_type)
     if record_label is None:
-        # ⛔ DECLINED BY NAME, not silently: `record_lexical` serves only these
-        # three labels (its `LABEL_NOT_SERVED` says why for each of the rest), so
-        # no candidate for another label can have come from the record leg. An id
-        # the graph cannot describe on those labels is a real graph-record
-        # divergence, which is `record_reconcile`'s question and not a fault-in.
+        # ⛔ DECLINED BY NAME, not silently: `record_lexical` serves only the five
+        # fulltext labels (its `LABEL_NOT_SERVED` says why for the rest — an
+        # operator's surface is its epistemic scalars, which the record refuses as
+        # columns), so no candidate for another label can have come from the
+        # record leg. An id the graph cannot describe on those labels is a real
+        # graph-record divergence, which is `record_reconcile`'s question and not
+        # a fault-in.
         return {}
     from .record_writer import record_tenant_effective
 
@@ -49889,25 +49914,28 @@ class TortoiseSDK:
                     reached=True)
                 if _residency is not None:
                     # §17.3: a `not-hot` read may not be reported as `empty` —
-                    # a partial store cannot establish "nothing matched".
-                    # ⚠️ THIS PASSES `record_consulted=False` UNCONDITIONALLY, and
-                    # since #15546 the premise is no longer always true: an armed
-                    # deployment with `TORTOISE_RECORD_TEXT_LEG` DOES ask the
-                    # record on this path (`record_lexical` via the residency
-                    # router), so a zero-hit read where BOTH stores answered and
-                    # both held nothing is still reported `degraded` (impaired)
-                    # where §17.3 says `empty`. ⛔ NOT repaired here, and the
-                    # reason is stated rather than the gap hidden: the tail emits
-                    # no trace entry when the record returns zero rows, so
-                    # "the record was asked and held nothing" is not observable at
-                    # this point — deriving it from a guessed flag would be a
-                    # worse claim than the conservative `degraded`. Recorded on
-                    # #15546; the repair is in `_record_text_tail` (trace the
-                    # empty answer) and then this argument.
+                    # a partial store cannot establish "nothing matched" — UNLESS
+                    # the record was consulted and held nothing too, in which case
+                    # the read really is `empty`.
+                    # ⛔ THE SIGNAL IS DERIVED FROM THE TRACE, not guessed
+                    # (#15597 review round 3). `search_engine._record_primary`
+                    # writes `reason="record_text"` when the record answered with
+                    # rows and `reason="empty_results"` when it answered with
+                    # NONE — both with `provenance="record_lexical"` — so
+                    # "asked and held nothing" is observable here, which is exactly
+                    # what `#15546` recorded as missing when the tail emitted no
+                    # entry for a zero-row answer. A read that requested no trace
+                    # (`status_trace is None`) finds nothing and keeps the
+                    # conservative `degraded`, unchanged.
+                    _record_answered = any(
+                        _entry.get("provenance") == "record_lexical"
+                        and _entry.get("reason") in ("record_text",
+                                                     "empty_results")
+                        for _entry in (status_trace or ()))
                     marker = _mark_residency(
                         _residency, hits=len(rows), key=_residency_key)
                     status = _apply_residency(
-                        status, marker, record_consulted=False)
+                        status, marker, record_consulted=_record_answered)
                     read_status_out[_RESIDENCY_FIELD] = marker
                 read_status_out["status"] = status
                 # #13674: DECLARE THE LEG THE READ ACTUALLY USED.
