@@ -2433,8 +2433,9 @@ def _triage_one(
         #       ("…is 24 hours for all tiers" / "…is 24 hours for all tiers and now
         #       everyone is happy") still supersedes;
         #  (ii) the cue is matched over the whole sentence, so a continuity clause about
-        #       ANOTHER subject refuses a real change ("The battery is now sealed, and the
-        #       housing is still aluminium");
+        #       ANOTHER subject — or, the commonest instance, about ANOTHER ATTRIBUTE of the
+        #       same subject ("Support is now 4 hours and the price stays at $10") — refuses
+        #       a real change;
         # (iii) HOMONYMS ("the distillery's still now runs 500 litres an hour") refuse a
         #       real change the same way;
         #  (iv) a declared list, not a stemmer ("has been remaining at 24 hours and now
