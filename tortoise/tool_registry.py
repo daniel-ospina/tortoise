@@ -2446,8 +2446,9 @@ SEARCH_SCOPE_HELP = (
     f"records (withdrawn/superseded/closed), ENUMERATED — it takes no `query`; "
     f"`{SCOPE_ALL}` = both, and the value that answers a TEXT question across "
     f"them. An unknown value is refused naming the set. On `mode='hybrid'`, a "
-    f"history-shaped question also returns a one-line `scopeNote` in the reply "
-    f"naming the population that answered it.")
+    f"history-shaped question for `entity_type='point'`/`'object'`/`'subject'` — "
+    f"and not carrying `include_retracted` — also returns a one-line `scopeNote` "
+    f"naming the word that would reach the ended records.")
 
 #: `include_retracted` is the door's OLD spelling of `scope='all'` (owner decision
 #: 2026-12-07, condition 2: "do not leave two spellings unlabelled"). The schema

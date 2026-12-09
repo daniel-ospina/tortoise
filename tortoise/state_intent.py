@@ -198,8 +198,12 @@ SCOPE_OMITTED_LINE = (
 #: keeps the notice from claiming the ended population was read. This line names the
 #: word the caller forced, so the reply says which read they are holding.
 SCOPE_CURRENT_LINE = (
-    f"`scope='{SCOPE_CURRENT}'` names the LIVE graph, so this history-shaped question "
-    f"was NOT routed to the ended records: "
+    # ⛔ IT DOES NOT SAY **WHY** (#15583 review, P2 — measured): the note also fires on a
+    # call carrying a ranking knob, and a knob keeps the read un-routed whatever the
+    # caller named — so "was not routed" as a CAUSE would be false there. What is
+    # certain is the read: naming this word means the ended records are not served.
+    f"`scope='{SCOPE_CURRENT}'` names the LIVE graph, so a history-shaped question "
+    f"is NOT served from the ended records: "
     f"`scope='{SCOPE_ALL}'` searches both populations, and "
     f"`scope='{SCOPE_HISTORY}'` ENUMERATES the ended records (omit `query` and any "
     f"ranking knob for it).")

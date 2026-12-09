@@ -4316,6 +4316,14 @@ def test_a_materialised_default_is_served_on_the_arms_without_scope():
     was refused — where `main`'s tuple (`("scope", scope, "current")`) treats the
     advertised default as absent. The arm guard must read the word the CALLER named.
     `history` is still refused there, because serving it would answer as if it applied.
+
+    ⛔ AND THE RULE IS "A VALUE THAT NORMALISES TO `current`", deliberately WIDER than
+    `main`'s literal comparison — which refused a padded `" CURRENT "` on these arms.
+    The SDK normalises the word before it means anything, so a padded spelling is the
+    same population spelled untidily; refusing it would refuse a spelling the schema's
+    own `.strip().lower()` fold accepts, while the guard's only job is to refuse a
+    population the arm cannot apply. The wider rule is asserted here so the comment and
+    the behaviour cannot drift apart.
     """
     import pytest
 
@@ -4330,6 +4338,9 @@ def test_a_materialised_default_is_served_on_the_arms_without_scope():
                 lambda *a, _sink=landed, **kw: _sink.append((a, kw)) or [])
         sdk.search_knowledge(None, mode=mode, include_retracted=True,
                              scope=SCOPE_CURRENT, **extra)
+        # …and the same word spelled untidily, which the SDK folds to `current`.
+        sdk.search_knowledge(None, mode=mode, include_retracted=True,
+                             scope="  CURRENT  ", **extra)
         assert landed, (
             f"mode={mode!r} refused `include_retracted=True` beside the advertised "
             f"default (`scope='current'`) — a call `main` served")

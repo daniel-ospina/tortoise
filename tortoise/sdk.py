@@ -32586,9 +32586,12 @@ class TortoiseSDK:
               that suppresses the ended route (the LIVE commitment population still
               routes — it is live, and `main` served it for both spellings).
               It is also the schema's advertised ``default``, so it is SERVED on
-              every arm: an arm that does not apply ``scope`` already answers the
-              live graph, and refusing the word a client materialises from the
-              default would break a call that works today (``main`` served it).
+              every arm: the arms without a population switch of their own have no
+              word to name, so ``current`` names what they mean (and this PR made
+              that true where it was not — ``issue_insight``'s inner search and
+              ``entry_points``' two stages answered the ended population until the
+              word was threaded into them), and refusing the word a client
+              materialises from the default would break a call that works today.
           history — the ENDED records, ENUMERATED (``ended_scope``). It is a state
               enumeration, not a relevance read, so it cannot carry a ``query``;
               one passed anyway is REFUSED naming ``scope='all'``.
@@ -32776,6 +32779,15 @@ class TortoiseSDK:
         # `scope='current'` as a dropped `scope` on `full_text`/`tag` — arms that APPLY
         # `include_retracted` but not `scope`, and that `main` SERVED for this exact
         # call. Same class as the advertised-default fix above, one arm over.
+        #
+        # ⛔ THE RULE IS "A VALUE THAT NORMALISES TO `current`", and that is DELIBERATELY
+        # wider than `main`'s literal comparison (#15583 review, P2 — `main`'s tuple was
+        # `("scope", scope, "current")`, so a padded `" CURRENT "` was refused on those
+        # arms). The wider rule is the right one because the SDK NORMALISES the word
+        # before it means anything (§`scope_word` above): `" CURRENT "` is not a different
+        # population, it is the same one spelled untidily, and refusing it would refuse
+        # the spelling the schema's own `.strip().lower()` fold accepts — while the
+        # guard's job is only to refuse a population the arm cannot apply.
         _scope_as_guard = None if _scope_named == SCOPE_CURRENT else scope
         # ⛔ #12500 / #12372 / #12455 / #15429 — THE ARM-ARGUMENT GUARD.
         #
@@ -47549,12 +47561,15 @@ class TortoiseSDK:
 
         results.sort(key=lambda r: r["confidence"], reverse=True)
         results = results[:limit]
-        # #14853 (the #14721 remainder): this arm has NO status filter (the
-        # clauses above match on content only) and its score is match DENSITY
+        # #14853 (the #14721 remainder): on the DEFAULT read this arm has NO status
+        # filter (the clauses match on content only) and its score is match DENSITY
         # (`0.5 + 0.5 * len(q)/len(content)` above), so a SHORTER replaced claim
         # is the tighter match and LEADS — on the current view too, not just the
         # complete one. Its rows are built four-key and carry no carrier, so the
         # ordering call at the return would be inert here until one is attached.
+        # ⛔ A CALLER-NAMED `scope='current'` IS THE EXCEPTION (#15583 review, P2): that
+        # path adds `_terminal_excluded("n.status")` above, so a replaced claim cannot
+        # be on the page at all.
         #
         # ONE bounded read of the SERVED page (<= ``limit`` ids), from the same
         # producer ``_tortoise_fts_query`` uses — the incoming CORRECTS edge, not
@@ -48333,9 +48348,9 @@ class TortoiseSDK:
         exclude_turn_echo_session: str | None = None,
         include_terminal: bool = False,
         # #15563 review P2: an EXPLICIT `scope='current'` must mean the LIVE graph,
-        # which is what the served help advertises. `None` (the caller never named a
-        # word) keeps today's behaviour, router included. This is a read-path
-        # internal, not a caller-facing knob.
+        # which is what the served help advertises. `False` (the caller never named a
+        # word — the door forwards `None` as `False` here) keeps today's behaviour,
+        # router included. This is a read-path internal, not a caller-facing knob.
         #
         # ⛔ IT SUPPRESSES THE *ENDED* POPULATION ONLY (#15583 review, P1 — measured).
         # The router serves TWO populations and only one of them is not "the live
