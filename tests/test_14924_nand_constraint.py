@@ -9169,8 +9169,8 @@ class TestAReportIsNotAClaim:
         # leave the pair to the rung (`Recorded today the office is in Lisbon.` / `… Porto.` →
         # `None`, measured here and on main) — and telling an adjunct from a clause heading needs
         # the structural read of the participle's own clause (#15667). Pinned in the MISS
-        # direction, both spellings, so a flip to `contradiction` or a NAND reds instead of
-        # surprising the next editor.
+        # direction, every spelling below (three adjuncts, comma and comma-free), so a flip to
+        # `contradiction` or a NAND reds instead of surprising the next editor.
         own_adjunct_pairs = (
                 ("Recorded in March, the lease says the rent is 1000.",
                  "Recorded in March, the lease says the rent is 1200."),
