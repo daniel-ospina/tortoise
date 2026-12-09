@@ -224,8 +224,8 @@ CHANGE_MARKERS: tuple[str, ...] = (
 #:
 #: ⛔ Declared, and deliberately tiny — the same discipline as :data:`ANSWER_FILLER` and
 #: :data:`REFUTATION_CUES`. A wide "this did not change" list is how the state leg stops
-#: being able to see a real change. Multi-word entries (``no change``, ``as before``) are
-#: ONE cue matched as consecutive tokens, the way :data:`CHANGE_MARKERS`' multi-word
+#: being able to see a real change. Multi-word entries (``nothing changed``, ``as before``)
+#: are ONE cue matched as consecutive tokens, the way :data:`CHANGE_MARKERS`' multi-word
 #: entries act as one literal phrase rather than as their parts.
 #:
 #: ⛔ ``continues`` / ``continue`` were in the first cut and were REMOVED (measured): they
@@ -233,9 +233,15 @@ CHANGE_MARKERS: tuple[str, ...] = (
 #: continues to grow and is now $12M"* superseded before the set existed and must keep
 #: superseding. A member that suppresses a real change is the exact failure this set's
 #: own size discipline exists to prevent.
+#:
+#: ⛔ ``no change`` was in the first cut and was REMOVED too (review, measured): ``no`` is a
+#: :data:`NEGATION_CUES` token, so the state leg has already refused that pair at the
+#: negation bar — the member could never fire here. That pair therefore never supersedes
+#: (the #15630 harm does not occur for it); what it does do is reach the model rung, and
+#: that path is named as a residual rather than silently joined to this set.
 CONTINUITY_CUES: frozenset[str] = frozenset({
-    "unchanged", "no change", "nothing changed", "still", "remains", "remain",
-    "remained", "stays", "stay", "stayed", "as before", "unaffected",
+    "unchanged", "nothing changed", "still", "remains", "remain", "remained",
+    "stays", "stay", "stayed", "as before", "unaffected",
 })
 #: ⚠️ The past-tense members (``remained``, ``stayed``) are here because the first cut
 #: matched base forms only, and *"has remained 24 hours … but now also covers
@@ -627,9 +633,9 @@ def _raw_tokens(text: object) -> frozenset[str]:
 def _raw_token_seq(text: object) -> list[str]:
     """:func:`_raw_tokens`' SEQUENCE — the same view, adjacency preserved.
 
-    A multi-word declared cue (:data:`CONTINUITY_CUES`' ``no change`` / ``as before``)
-    is ONE cue, and a set cannot see that two tokens are adjacent. ⛔ It is also why the
-    continuity read is not fed a row's ``token_seq``: that view is
+    A multi-word declared cue (:data:`CONTINUITY_CUES`' ``nothing changed`` /
+    ``as before``) is ONE cue, and a set cannot see that two tokens are adjacent. ⛔ It is
+    also why the continuity read is not fed a row's ``token_seq``: that view is
     :func:`_content_tokens`, which drops function words, and ``as`` is one of them —
     a cue list that silently loses ``as before`` is a cue declared and dead at once.
     """
@@ -2038,7 +2044,7 @@ def _continuity_cues_in(tokens: Sequence[str]) -> frozenset[str]:
 
     Same style as :func:`_refutation_cues_in`, and here for the same reason: a cue is
     read off the token SEQUENCE, not a set, because a multi-word cue is ONE cue made of
-    ADJACENT tokens (``no change``, ``as before``). ``support is unchanged`` and
+    ADJACENT tokens (``nothing changed``, ``as before``). ``support is unchanged`` and
     ``nothing here is a change`` are the cue and no cue.
 
     ⛔ No collocation exceptions are declared, and — corrected after review, measured —
@@ -2393,12 +2399,17 @@ def _triage_one(
         # replacement the second statement explicitly denies.
         #
         # ⛔ THE REFUSAL IS DECISIVE, and it does NOT hand the pair to the model rung
-        # (review, measured). The rung's closed choice has no wall for "this pair asserts
-        # no change", so a refused pair was answered `contradiction` there — and a
-        # contradiction WRITES A NAND, which moves the older claim's belief, making the
-        # outcome strictly worse than the false supersession this refuses. `held` writes
-        # nothing, so the direction of the error is a missing replacement rather than a
-        # wrong one, and the pair is REPORTED rather than silent.
+        # (review, measured). The caller offers `list(NLI_LABELS)`, whose closed choice has
+        # no wall for "this pair asserts no change", so a refused pair was answered
+        # `contradiction` there — and a contradiction WRITES A NAND, which moves the older
+        # claim's belief, making the outcome strictly worse than the false supersession
+        # this refuses. Narrowing `offered` for a refused pair would keep the module's
+        # escalation ladder and was the alternative considered; refusing the pair outright
+        # is preferred because the evidence in hand already says it is not a conflict.
+        # ⚠️ WHAT A REFUSAL COSTS, stated exactly: it writes nothing ITSELF, but `held`
+        # joins `held_pairs`, and `veto_held_operators` then REFUSES a model-declared NAND
+        # on the same pair (#14983) — so a refusal can also suppress a conflict write. That
+        # is the price of the clause-blind residuals below, not a property of "held".
         #
         # ⛔ RESIDUALS, recorded rather than claimed closed (filed on #15630): this set is
         # a DETECTOR, not the property. (i) A marker scoping over an ADDITION in a
@@ -2406,11 +2417,19 @@ def _triage_one(
         # "…is 24 hours for all tiers and now everyone is happy") still supersedes —
         # nothing here reads what `now` scopes over. (ii) The cue is matched over the
         # whole sentence, so a continuity clause about ANOTHER subject refuses a real
-        # change ("The battery is now sealed, and the housing is still aluminium") — the
-        # conservative direction, and clause scoping is not built here. (iii) The cue
-        # tokens have HOMONYMS that are not continuity at all ("the distillery's still now
-        # runs 500 litres an hour"), which (ii)'s clause scoping would separate and nothing
-        # here does. (iv) The list is a declared set, not a stemmer.
+        # change ("The battery is now sealed, and the housing is still aluminium").
+        # (iii) The cue tokens have HOMONYMS that are not continuity at all ("the
+        # distillery's still now runs 500 litres an hour"), which (ii)'s clause scoping
+        # would separate and nothing here does. (iv) The list is a declared set, not a
+        # stemmer. (v) A continuity claim spelled with a SPELLED-OUT negation ("has not
+        # changed", "no different") never reaches this leg — the negation bar above has
+        # already excluded the pair — so it cannot supersede (the #15630 harm does not
+        # occur), but it does reach the model rung, which may answer `contradiction`. (vi)
+        # A CONTRACTION is a different case and the harm STILL OCCURS: ``hasn't`` /
+        # ``didn't`` are single tokens that are neither negation cues nor cues here, so
+        # "…and hasn't changed the target" / "…and didn't change the target" still
+        # supersede. Normalising contractions is a tokenizer change with blast radius
+        # beyond this leg, so it is named, not done.
         record |= {
             "verdict": "held", "label": None, "band": "held",
             # ⛔ `rung` NAMED EXPLICITLY (review). Without it the record kept the
@@ -2419,10 +2438,14 @@ def _triage_one(
             # `docs/evidence/14911-nand-audit` both read this field.
             "rung": "held",
             "continuity_refused": sorted(continuity),
-            "evidence": ("the state leg was refused by a CONTINUITY assertion "
-                         f"({sorted(continuity)}): the statement carrying the change "
-                         "marker itself says nothing changed, so the marker is not a "
-                         "change argument — held, and nothing is written"),
+            # ⛔ THE SENTENCE STATES WHAT WAS MEASURED, not the conclusion drawn from it
+            # (review). "the statement itself says nothing changed" is FALSE for a homonym
+            # or an other-clause cue — what the matcher established is that a continuity
+            # cue occurs in the statement carrying the marker, which is the whole of the
+            # evidence this leg has.
+            "evidence": ("the statement carrying the change marker also carries a "
+                         f"CONTINUITY cue ({sorted(continuity)}), so the marker is not "
+                         "read as a change argument — held, and nothing is written"),
         }
         stats["held"] += 1
     elif state_leg:
