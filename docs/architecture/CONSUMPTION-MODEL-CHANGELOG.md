@@ -243,7 +243,8 @@ either existing number.
 
 **The one carve-out is `free` and `anon` in the PRICING table — and it is recorded, not assumed.** `#4815`'s ruling is
 scoped to paid tiers, and it keeps the two unpaid tiers at `overage: false` — which, on `main` today, is a **refusal
-at the cap** (`max_graph_nodes`, enforced at `tortoise/billing.py:1178`; §4's `STORAGE overage` / `EXTRACTION
+at the cap** (`max_graph_nodes`, read from the ladder at `tortoise/billing.py:1178` and enforced on a `points` write
+by `tortoise/quota.py`'s `enforce_org_limit`, which refuses it as a 402; §4's `STORAGE overage` / `EXTRACTION
 overage` cells say `none` for exactly this reason). This document neither reverses that carve-out nor relies on it: the
 three behaviours above describe a tier whose allowance can be **exceeded**; a `free`/`anon` tenant's allowance is
 instead **reached and refused**, which is what `product/pricing.json` (`owner_confirmed 2026-08-07`) still says and

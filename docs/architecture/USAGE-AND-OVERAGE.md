@@ -297,9 +297,11 @@ the sentence that earns it is *"We mirror some of your data to a graph for faste
 itself in the same breath beats both "fast layer" (cryptic) and "search cache" (assumes the reader knows what a cache
 is). Internal documents keep the internal term. ⚠️ **No shipped string uses it, but the changed copy has not
 shipped:** `tortoise/capacity_notice.py:195` still renders *"If you want everything in the fast layer, you can add
-capacity at any time."* and `:223` / `:229` *"Items outside the fast layer will be fetched when you search…"* —
-owner-approved **verbatim** (2026-11-20) and guarded by a vocabulary test, so retiring the term is an approved-copy
-change plus a golden-file regeneration, not a refactor. That is **`#15033`**, and it must land with this model.
+capacity at any time."* and `:223` / `:229` — *"Items outside the fast layer will be fetched when you search…"* at the
+80 % threshold and *"…are fetched when you search…"* at 100 %, the tense being the approved difference between what
+*will* change and what *has* — owner-approved **verbatim** (2026-11-20) and guarded by a vocabulary test, so
+retiring the term is an approved-copy change plus a golden-file regeneration, not a refactor. That is **`#15033`**,
+and it must land with this model.
 
 ### 5.2 The five states a customer can be in, per dimension, per cycle
 
@@ -458,8 +460,8 @@ says it plainly: *"the size of the sessions you would hand us"*.
 > 300 M tokens of sessions → ≈23.7× at typical session length, 2.5× if they arrive as 128 k items → 0.76 B – 7.12 B
 > extractor tokens → **$1,140 – $10,680** at $1.50 per million.
 
-The range is the honest output. If the customer picks a session length from the same six stops (a single turn, a
-short session, a long coding session), the band narrows to a number — which is the path most teams will take.
+The range is the honest output. It narrows when the shape is known — items arriving as 128 k sessions take the 2.5×
+multiplier above — and that is the path most teams will take.
 
 **C — by knowledge-base size.** **Not offered yet, deliberately.** A byte is not a token: markdown is close to
 1:1 (≈4 bytes per token), a PDF's bytes are mostly layout, fonts and images, and a scanned PDF yields nothing at

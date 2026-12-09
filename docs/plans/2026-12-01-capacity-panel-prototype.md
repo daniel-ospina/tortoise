@@ -298,7 +298,9 @@ why `[44]`/`[45]` are written against `{cap}` and ship with the allowance (§9 o
 
 **`{capacity}` is the contracted capacity** — the included amount plus any cap the customer has set. That is the
 denominator `USAGE-AND-OVERAGE.md` §5.3 rule 1 requires (*"`tier + cap` for RAM and storage … never the tier
-alone"*), so all three subjects name it: §5 lists a bare percentage among the things we never show.
+alone"*), so the Store and Speed subjects name it — `[42]`/`[43]` and `[40]`/`[41]` — while the Ingest subject names
+`{cap}`, which is rule 1's extraction exception. §5 lists a bare percentage among the things we never show, so no
+subject is left without a denominator.
 
 #### Ingest
 
