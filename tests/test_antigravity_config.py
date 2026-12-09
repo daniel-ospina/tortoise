@@ -35,6 +35,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -298,6 +301,41 @@ def test_a_non_tortoise_api_key_is_refused_and_writes_nothing(tmp_path):
         result = ag.install_mcp_entry(home=a_home, scope="global", api_key=good)
         assert result.ok, (good, result.refusal)
         assert f'"Bearer {good}"' in ag.global_config_path(a_home).read_text()
+
+
+def test_the_install_path_survives_the_pepper_box(tmp_path):
+    """⛔ THE BOX THIS INSTALLER SERVES: `TORTOISE_API_KEY` set, no pepper.
+
+    `tortoise/auth.py` raises AT IMPORT TIME in that state. So a key-family
+    check that imports `API_KEY_PREFIXES` from it — at module scope OR with a
+    lazy in-function import — turns a install with a VALID `--api-key` into a
+    pepper traceback escaping `merge_config_text`, whose contract is a
+    `MergeResult`. That shipped once and was measured:
+    `install antigravity --scope global --api-key tt_… --dry-run` died inside
+    `merge_config_text` with `RuntimeError: TORTOISE_API_KEY is the hosted/cloud
+    key`. The module therefore carries its own `_API_KEY_PREFIXES` tuple, the
+    same deliberate duplicate `tortoise/hermes_config.py` and
+    `tortoise/__main__.py` carry for this exact reason.
+
+    ⛔ A plain in-process test cannot see this: pytest's conftest scrubs
+    `TORTOISE_API_KEY`, so the import succeeds under pytest and only fails for
+    a real user. Hence a SUBPROCESS with the box's own environment.
+
+    Mutation: re-introduce `from tortoise.auth import API_KEY_PREFIXES` (either
+    scope) in place of the tuple — this REDs on the pepper traceback.
+    """
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("TORTOISE_API_KEY", "TORTOISE_SECRET_PEPPER")}
+    env["TORTOISE_API_KEY"] = "tt_ambient_hosted_key"
+    env["HOME"] = str(tmp_path / "home")
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+    proc = subprocess.run(
+        [sys.executable, "-m", "tortoise", "install", "antigravity",
+         "--scope", "global", "--api-key", "tt_live_key", "--dry-run"],
+        capture_output=True, text=True, env=env, timeout=300)
+    assert "TORTOISE_SECRET_PEPPER" not in (proc.stderr or ""), (
+        "a valid key must not reach the pepper import: " + proc.stderr)
+    assert proc.returncode == 0, (proc.returncode, proc.stdout, proc.stderr)
 
 
 def test_a_token_is_never_written_world_readable(tmp_path):
