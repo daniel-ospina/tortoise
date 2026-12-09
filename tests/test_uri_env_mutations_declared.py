@@ -169,7 +169,7 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # intent, `monkeypatch`-scoped, so no lane state leaks. The file's OTHER
     # tests stay hermetic (stub graph handle, injected searcher) — and no count is
     # stated, because the number is the thing that rots (the test module's own
-    # header records "four" outliving the file by two cases).
+    # header states no count either).
     "test_13103_fault_in.py": [
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
     ],

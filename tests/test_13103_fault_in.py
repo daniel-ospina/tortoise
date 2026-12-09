@@ -11,8 +11,9 @@ index — is `tools/fault_in_13103.py`, and the numbers it produced are recorded
 `#13103`. ⛔ Neither half substitutes for the other: a stubbed test cannot show
 what the index buys, and a measurement cannot run in CI. One file, one assertion
 per behaviour, no shape-pinning (owner ruling on test grain: ten granular tests
-for one behaviour are worse than one). ⛔ NO COUNT IS STATED: "four" outlived the
-file by two tests before anyone noticed.
+for one behaviour are worse than one). ⛔ NO COUNT IS STATED: a count in prose
+outlives the file it describes (an earlier "four" was already wrong when it was
+written), so this header states one nowhere.
 """
 from __future__ import annotations
 
@@ -316,6 +317,27 @@ def test_the_search_door_routes_through_the_residency_router(monkeypatch):
                       "declaration_read": "malformed:'partal'"}, (
         "the deciding source and the marker's own source are different facts; "
         "collapsing them makes a broken declaration invisible")
+
+    # 5. ⛔ UNARMED — THE DEFAULT DEPLOYMENT, AND THE GUARD THAT KEEPS IT SILENT.
+    #    An unarmed leg was never asked anything, so the door must return no
+    #    searcher AND leave the sink EMPTY. Without the `armed()` precondition the
+    #    door asks the router anyway, the router answers `serve / unassessed` (it
+    #    must — nobody assessed the cache), and the sink fills with
+    #    `declined_reason='residency-serve'`, which `_tortoise_fts_query` writes
+    #    into `leg_trace` as `declined=True`: a RESIDENCY VERDICT ON A CACHE NOBODY
+    #    ASSESSED, on EVERY default read, and `longmem_eval` lists that reason as
+    #    BENIGN so it would stay silent. Asserting only `is None` here would leave
+    #    that open — `searcher` also returns `None` unarmed, so the two paths are
+    #    told apart by the SINK, not by the return value.
+    monkeypatch.delenv("TORTOISE_RECORD_TEXT_LEG", raising=False)
+    monkeypatch.delenv("TORTOISE_RECORD_DSN", raising=False)
+    monkeypatch.delenv("TORTOISE_RESIDENCY", raising=False)
+    unarmed_sink: dict = {}
+    assert _record_lexical_searcher(
+        _Sdk(), projection=_Projection(), out=unarmed_sink) is None
+    assert unarmed_sink == {}, (
+        "an unarmed leg assessed nothing, so it may name no decline: "
+        f"the sink says {unarmed_sink!r}")
 
 
 def test_the_residency_flag_is_read_once_per_route(monkeypatch):

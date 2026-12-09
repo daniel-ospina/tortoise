@@ -872,7 +872,7 @@ only with `TORTOISE_RESIDENCY` ARMED: with the marker off no declaration is read
 so in that position the off-switch is `TORTOISE_RECORD_TEXT_LEG=0`.
 
 ⛔ **It is not a reopen, and what it moves is RANK — never a score.** §6.2's decision (the text index
-stays in the graph) is unchanged: the graph's `db.idx.fulltext` leg still runs, still leads, and still
+stays in the graph) is unchanged: the graph's `db.idx.fulltext` leg still runs, still leads at rank 1, and still
 ranks. This is a second candidate generator whose union is by RANK, so a faulted-in candidate can add
 reachability — and, on a SATURATED answer, can also displace a hit the resident graph found: the two
 ranked lists INTERLEAVE (a strong record match can land at position 2 of the pool), so up to

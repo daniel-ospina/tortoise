@@ -30,15 +30,22 @@ WHAT IT IS NOT — the contradiction test, answered in the open
 =============================================================
 * ⛔ **NOT a migration of the text index.** §6.2's decision (the text index stays
   in the graph) is UNCHANGED and this module does not touch it: the graph's
-  ``db.idx.fulltext`` leg is still the PRIMARY lexical leg, still runs, still
-  ranks. This read is **additive**, and whether it is asked at all is the
-  RESIDENCY ROUTER's decision (:func:`set_read_route`, `#15546`) — never a
-  property of how many rows the graph happened to return. Moving the index is
-  `#13082` phase 2's reopen, argued on `#4051` — not a lane's call, and not this
-  change.
+  ``db.idx.fulltext`` leg is still the PRIMARY lexical leg, still runs and still
+  ranks, and its top row still leads (equal rank keeps the resident row first).
+  This read is ADDITIVE on a SHORT answer; on a SATURATED one it is rank-fused
+  into that answer and can displace up to ``FAULT_IN_TAIL_MAX_ROWS`` of the
+  graph's lowest-ranked rows — the price ``SEARCH-ARCHITECTURE.md`` records as
+  given up deliberately, so "additive" describes the code BEFORE ``#15546`` and
+  is not a property of this one. Whether it is asked at all is the RESIDENCY
+  ROUTER's decision (:func:`set_read_route`, `#15546`) — never a property of how
+  many rows the graph happened to return. Moving the index is `#13082` phase 2's
+  reopen, argued on `#4051` — not a lane's call, and not this change.
 * ⛔ **NOT a second ranking authority.** The rows come back in the SHAPE the graph
-  FTS leg yields — ``[(id, score), …]``, best first — so the caller's ONE fusion
-  pass consumes both and RRF decides. This module embeds no fusion formula.
+  FTS leg yields — ``[(id, score), …]``, best first — so whichever consumer
+  orders them does it in ONE pass: ``run_fts_query`` itself fuses the two lists
+  on a saturated answer (``search_engine``, beside ``rrf_fusion``), and on the
+  short arm the caller's own pass sees them. This module embeds no fusion
+  formula.
 * ⛔ **NOT a retention policy.** It deletes nothing, hides nothing, and refuses no
   write. ``#13082``/``#13989``: the record is the source of truth and the graph is
   a bounded projection of it; reading the source is the design, not an exception.

@@ -1377,8 +1377,17 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
     ``record_lexical.set_read_route`` already takes (``out``), and the door fills
     it with ``declined_reason`` / ``route_reason`` on the ``serve`` arm; the
     caller writes the ``declined`` entry. ⚠️ NO CAUSE IS NAMED FOR THE OTHER ``None``
-    paths (unarmed, no tenant, a swallowed exception) — the door cannot tell them
-    apart, and inventing a reason is the conflation this leg exists to end.
+    paths, and they are NOT all indistinguishable — which is why this sink carries
+    facts rather than a synthesized reason. An UNARMED leg returns before the route
+    is asked, so its sink stays EMPTY: nothing was assessed, and a decline entry
+    there would be a verdict on a cache nobody looked at (``residency`` §17.3). An
+    ARMED ``fetch-record`` leg with no resolvable tenant returns ``None`` with the
+    sink POPULATED by the route's own provenance and NO ``declined_reason`` — that
+    is ``record_lexical.searcher``'s tenant arm, the ``#11642`` round-2 shape, and
+    it stays unnamed in ``leg_trace`` rather than borrowing a reason. A swallowed
+    exception leaves the sink as far as it got, and the debug log is the only
+    channel that names it. Inventing a reason for any of them is the conflation
+    this leg exists to end.
     """
     try:
         from .record_lexical import armed, searcher, set_read_route
