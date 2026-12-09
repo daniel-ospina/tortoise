@@ -892,6 +892,14 @@ def test_neither_repair_path_switches_on_a_hook_that_holds_a_foreign_handler(
     "/usr/local/bin/theirs.sh; {hook}",
     "/usr/local/bin/theirs.sh & {hook}",
     "$(/usr/local/bin/theirs.sh) {hook}",
+    # ⛔ QUOTING IS NOT INERTITY. bash substitutes inside DOUBLE quotes, so a
+    # compound hiding there still starts the user's script — and a scan that
+    # skipped every quoted region called this container ours and flipped it on.
+    'bash -c "{hook}; /usr/local/bin/theirs.sh"',
+    '{hook} "$(/usr/local/bin/theirs.sh)"',
+    '{hook} "`/usr/local/bin/theirs.sh`"',
+    # Process substitution is a command too, and needs no quotes.
+    "<(/usr/local/bin/theirs.sh) {hook}",
 ])
 def test_a_compound_handler_is_never_treated_as_ours(tmp_path, compound):
     """`_invokes_script` answers "does this line EXECUTE our hook" — so a line
