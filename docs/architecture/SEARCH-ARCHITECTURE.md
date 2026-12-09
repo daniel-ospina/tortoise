@@ -725,7 +725,7 @@ behind them are in `finance-accounting/model/pricing-cost-basis.md` — they inv
 ⚠️ **And the Postgres side is not free of unknowns, only of cost:** under both states the dominant
 **unmeasured** lines are compute tier, provisioned IOPS and egress, driven by the **miss rate** — which
 nobody has measured (§17.4.6). Everything above is the **storage and shared-project** lines and says so —
-the `shared $` column is `plan $25 + compute $60` per project divided by tenants, where $60 is an **assumed**
+the shared-project line is `plan $25 + compute $60` per project divided by tenants, where $60 is an **assumed**
 compute line and the **tier choice itself is unmeasured**: a higher compute tier raises that column and the
 total with it.
 

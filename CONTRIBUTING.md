@@ -513,9 +513,14 @@ doc↔code pins.
 > not `778.7`) and says there why the rate ratio was the wrong basis, so a reader this rule sends to
 > §17.4.6 must not expect `778.7` in it. **Kept means kept as the method's operand, not a claim of secrecy:** `778.7×` inverts
 > in one multiplication to a per-GB conversion this rule withholds, §17.4.5 prints the derivation
-> rather than hiding it, and the **dollars** stay out. Conversely a multiple that carries nothing but
-> the removed cost claim — a “we cost N× the bill” line, or one whose operand is a withheld
-> normalisation — goes with the claim; do not keep it on the argument that the dollars are absent.
+> rather than hiding it, and **that per-GB conversion's dollars** stay out — §17.4.5 then goes on to
+> print §17.4.3's *per-tenant* dollar lines, which are the residual `#15605` discloses and did not
+> sweep, so do not read this paragraph as a claim that the section carries no dollars. Conversely a
+> multiple that carries nothing but the removed cost claim — a “we cost N× the bill” line, or one
+> **built on** a normalisation this rule withholds (`466.7`/`350×` rest on the withheld `$43.75/GB`;
+> `778.7×` rests on `$73`, `75 %` and `$0.125`, all published, and it is the *result* that coincides
+> with a withheld dollar figure) — goes with the claim; do not keep it on the argument that its own
+> operands are public.
 >
 > ⛔ **A FIGURE RESTATED IS A FIGURE PUBLISHED.** Before adding a number that came from the
 > private repo, ask where that number is about to appear — the test that pins it, the fixture
