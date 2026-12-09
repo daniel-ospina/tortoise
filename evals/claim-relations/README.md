@@ -114,8 +114,8 @@ printing the no-model baseline under the model's name.
 
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
-none           5/11      3/3        0/27      29      0          -      free    <1 s
-jev            9/11      3/3        4/27       0     87          -  unpriced   18-24 s
+none           5/11      3/3        0/27      29      0          -      free  0.4-2 s
+jev            9/11      3/3        4/27       0     87          -  unpriced   20-25 s
 llm            8/11      3/3        3/27       0     87    0.00179    priced   64-140 s
 llm-escalate   8/11      3/3        3/27       0     29    0.00060    priced   21-49 s
 jev+llm        9/11      3/3        4/27       0     87          -  unpriced   18-24 s
@@ -128,8 +128,11 @@ a fixed property. **`none` and `jev` were identical in every run** (5/11 and 9/1
 ⛔ **The WALL CLOCK is a range for the same reason and a wider one** — the same `llm`
 run measured 64 s and 140 s on this box without any code change, so the column above
 gives the range across runs rather than a single figure that reads as a property of the
-mechanism. The CALL COUNTS, the token counts and the priced cost were stable across every
-run; quote those.
+mechanism. The CALL COUNTS and the INPUT-token counts were identical in every run, and
+the priced cost rounds to the same figure at 5 dp — quote those. ⛔ The COMPLETION-token
+count is NOT fixed: it moves by a few units between runs (measured `llm`
+12501 in / 137, 139, 141, 141, 143 out), which is why the per-pair figure below quotes
+it as a small range rather than a constant.
 
 ⛔ **These numbers REPLACE the ones this file carried before `#15629`, and the
 reason is the issue: the old harness called its own controller.** It ran
