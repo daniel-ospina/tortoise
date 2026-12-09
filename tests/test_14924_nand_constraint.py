@@ -3125,13 +3125,21 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
     lookalike. The product decides four more of these 41 without any model, and the
     score now says so. The floor is re-derived from the run, never carried.
 
-    ⛔ **And it moved again, to 48, when `#15645` added the thirteen continuity
-    classes to the pack** (41 → 54 items; 40/54 → 48/54 on the same run). The two
-    figures are not comparable as a rate — the case set grew — which is why the floor
-    is the ABSOLUTE count the run produces and is re-derived whenever the pack grows.
+    ⛔ **And it moved again when `#15645` added thirteen continuity classes and `#15646`
+    added the report/hedge classes** (41 → 54 → 83 items). The figures are not comparable as
+    a rate — the case set grew — so the floors are ABSOLUTE counts, re-derived whenever the
+    pack grows. ⛔ AND THEY ARE RECALL FLOORS: a `correct` total cannot gate this corpus,
+    because `nothing` is 56 of 83 items and a run that catches NOTHING still scores 56.
     """
 
-    FLOOR = 48
+    # ⛔ THE FLOOR IS ON THE TWO RECALL COLUMNS, NOT ON `correct` (#15652 review 15,
+    # measured): `correct` is `caught + replaced + (nothing && not written)`, and this corpus
+    # is 56 `want: nothing` items out of 83 — so `correct >= 48` (and any floor of that shape,
+    # at this size) is satisfied by a run that catches NOTHING. Demonstrated: forcing every
+    # pair `held` gives `correct = 56`, 0/17 caught, 0/10 replaced, and the old arm passed.
+    # A recall floor has to name recall.
+    FLOOR_CAUGHT = 12
+    FLOOR_REPLACED = 10
 
     def test_the_deterministic_leg_does_not_regress(self) -> None:
         import json
@@ -3169,11 +3177,16 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
         assert fabricated == [], (
             "these cases state NO conflict and were asserted on anyway — a fabricated "
             f"contradiction, in whatever band: {fabricated}")
-        assert report["correct"] >= self.FLOOR, (
-            f"the deterministic leg scored {report['correct']}/{report['items']}, below "
-            f"the documented floor {self.FLOOR}/{report['items']} — re-derive the figure "
-            "in evals/README.md and the PR body, or fix the regression; a figure nothing "
-            "runs is a measurement wearing the language of a gate")
+        assert report["caught_count"] >= self.FLOOR_CAUGHT, (
+            f"the deterministic leg caught {report['caught_count']}/"
+            f"{report['conflict_items']} conflict pairs, below the documented floor "
+            f"{self.FLOOR_CAUGHT} — re-derive the figure in evals/claim-relations/README.md, "
+            "or fix the regression; a figure nothing runs is a measurement wearing the "
+            "language of a gate")
+        assert report["replaced_count"] >= self.FLOOR_REPLACED, (
+            f"the deterministic leg replaced {report['replaced_count']}/"
+            f"{report['replace_items']} replace pairs, below the documented floor "
+            f"{self.FLOOR_REPLACED}")
 
 
 class TestTheKindEvidenceIsNotOrEdWithAnEntityName:
