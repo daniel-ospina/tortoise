@@ -117,11 +117,31 @@ with an immediate change prorated and **previewed before confirming**. Prepaid t
 incremental, with a suggested amount and a low-balance trigger. Mixing the two is what produced *"add $10 more per
 month"*. So: one amount field, defaulting to **what the caps need**, with the current value as subordinate fine print.
 
-**Mode A — Every month (default).**
+**Mode A — One-off top-up (default).** A single confirmation must never create a recurring charge (`#14245`,
+2026-12-02), so the modal opens here and the monthly path is the deliberate second selection.
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │  [34] Add capacity                                                       [x] │
+│                                                                              │
+│  [36] A one-off amount adds to your balance. Unused money carries forward.   │
+│                                                                              │
+│      [30b] Amount      $ 14.00                                               │
+│      [31] covers this cycle's shortfall                                      │
+│                                                                              │
+│  [32] Your balance would become $34.00.                                      │
+│                                                                              │
+│  [30] Set up a monthly amount instead                                        │
+│                                                                              │
+│                              [28] Cancel      [33] Add $14.00 once           │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+**Mode B — Every month, reached from `[30]`.**
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  [35] Add capacity                                          [x]              │
 │                                                                              │
 │  [26] Your caps need $34.00 a month. Anything unused carries forward         │
 │       and never expires.                                                     │
@@ -137,23 +157,6 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Mode B — One-off, reached from `[30]`.**
-
-```text
-┌──────────────────────────────────────────────────────────────────────────────┐
-│  [35] Add capacity                                          [x]              │
-│                                                                              │
-│  [36] A one-off amount adds to your balance. Unused money carries forward.   │
-│                                                                              │
-│      [30b] Amount      $ 14.00                                               │
-│      [31] covers this cycle's shortfall                                      │
-│                                                                              │
-│  [32] Your balance would become $34.00.                                      │
-│                                                                              │
-│                              [28] Cancel      [33] Add $14.00 once           │
-└──────────────────────────────────────────────────────────────────────────────┘
-```
-
 | # | string |
 |---|---|
 | 23 | `currently $10.00` — subordinate, below the field |
@@ -162,13 +165,13 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 | 27 | `Charged today: ${prorated} — prorated for the rest of this cycle` |
 | 28 | `Cancel` |
 | 29 | `Set to $34.00 / month` |
-| 30 | `Use a one-off amount instead` (secondary link) |
+| 30 | `Set up a monthly amount instead` (secondary link — the recurring charge is never inferred from a top-up) in Mode A; `Use a one-off amount instead` in Mode B |
 | 30b | `Amount` |
 | 31 | `covers this cycle's shortfall` |
 | 32 | `Your balance would become $34.00.` |
 | 33 | `Add $14.00 once` |
-| 34 | `Add capacity` (monthly mode title) |
-| 35 | `Add capacity` (one-off mode title) |
+| 34 | `Add capacity` (one-off mode title — the default) |
+| 35 | `Add capacity` (monthly mode title) |
 | 36 | `A one-off amount adds to your balance. Unused money carries forward.` |
 
 ---
@@ -351,7 +354,8 @@ Numbers are **per screen**, so `S4-32` and `S3-32` are different strings. Reply 
 | item | state |
 |---|---|
 | the three names (Ingest · Store · Speed) | **decided** (owner, 2026-11-25) |
-| rates — ingest $1.50/M extractor tokens, store $0.30/GB-month, speed $85/GB-month | **decided** |
+| rate — store $0.30/GB-month, speed $85/GB-month | **decided** |
+| rate — ingest $1.50/M extractor tokens | **recommended** — stated in `#14245`'s consolidated capacity spec; `#14275` is still **OPEN** and records it as awaiting the owner's word |
 | storage billed on period peak · USD only · balance never expires · tier does not roll over | **decided** |
 | the `{X}` included amounts per tier | **open** — needs the 30 % / 5–10 % allocation settled; ingest also needs #14275 |
 | the ingest allowance shown in tokens vs documents | **open** — my recommendation is documents/sessions as the headline, tokens as the fine print |

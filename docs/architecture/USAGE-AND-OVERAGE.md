@@ -235,7 +235,10 @@ another.
 **Two controls, and only two.** *Fund the balance* — a one-off top-up, a recurring monthly amount, or both; this is
 the only thing charged, and the only thing the customer approves. *Set three caps* — raising one costs nothing by
 itself; it lets the balance be spent there. **The exception is the speed cap**: it buys capacity at `$85`/GB-month
-(§2.3), so raising it *is* the purchase and it is funded from the balance like any other charge. **The funding surface defaults to every month** (owner, 2026-11-25); a one-off top-up is the secondary path. The
+(§2.3), so raising it *is* the purchase and it is funded from the balance like any other charge. **The funding
+surface defaults to a one-off top-up; a recurring monthly amount is a deliberate second selection**, because
+**a single confirmation must never create a recurring charge** (`#14245`, 2026-12-02). Auto top-up is opt-in only,
+never inferred from a top-up. The
 modal states which one you are in, and the monthly path **sets a total**, never an increment.
 
 ```text
@@ -441,47 +444,42 @@ not a permanent refusal, and this paragraph is deleted the day a measured bytes-
 remembered, what their provider charges, or how many sessions they run. Those are either ours to state or
 irrelevant to the answer.
 
-### 6.4 What it costs us — internal, never shown
+### 6.4 What it costs us — private, and pointed at
 
-**Measured, not modelled** — `docs/evidence/14277-extractor-cost/report.md` prices each shape at `#14275`'s own
-peak rates (**$0.30/M input, $1.20/M output**), on both the fully-cold and the measured cache-hit basis, because the
-cache split is measured rather than assumed (§6.5):
+⛔ **This analysis is deliberately NOT in this repository.** `CONTRIBUTING.md` classifies *"what a unit of the
+service costs us, the multiple we sell it at, the comparables we anchored a price to, and where that leaves us
+relative to the market"* as **private** (owner decision, `#15536`, 2026-12-07), and **a figure restated is a figure
+published**. The cost basis, the margin and the comparables anchor live in `premise-labs`,
+`finance-accounting/model/pricing-cost-basis.md`; the *measurement* they are derived from is
+`docs/evidence/14277-extractor-cost/report.md`.
 
-| shape | data (tokens) | extractor tokens | our cost per item, cold | our cost per item, cached |
-|---|---|---|---|---|
-| median document | 5,211 | 64,799 | $0.0341 | $0.0268 |
-| mean document | 8,610 | 88,440 | $0.0484 | $0.0388 |
-| long document | 127,914 | 323,194 | $0.1184 | $0.0733 |
-| median session | 1,534 | 36,415 | $0.0161 | $0.0115 |
+What this document may state is the **behaviour**: what the extractor *spends*, which is the quantity the customer is
+billed on. §6.1 gives it per shape and the shape is the finding:
 
-| shape | our cost per M of **data** (cold → cached) | our cost per M of **extractor tokens** (cold → cached) |
+| shape | data tokens | extractor tokens |
 |---|---|---|
-| ≈7.8 long documents (1 M data) | $0.93 → $0.57 | **$0.366 → $0.227** |
-| 192 median documents (1 M data) | $6.55 → $5.14 | **$0.526 → $0.413** |
-| 652 median sessions (1 M data) | $10.51 → $7.50 | **$0.443 → $0.316** |
+| median document | 5,211 | 64,799 |
+| mean document | 8,610 | 88,440 |
+| long document | 127,914 | 323,194 |
+| median session | 1,534 | 36,415 |
 
-⛔ **The right-hand column is the reason we bill extractor tokens and not data tokens.** Cost per *data* token
-varies **11×** across those three shapes ($0.93 to $10.51); cost per *extractor* token varies by **44 %** ($0.366 to
-$0.526). Charging what the extractor spends is therefore much the steadier unit across every way a customer sends
-data — but it is **not constant**, and the earlier drafting of this section claimed "less than 25 %" on a model that
-never carried the measured overhead at all.
+Two properties of that quantity are load-bearing, and both are statements about the meter rather than about a margin:
 
-Two consequences worth carrying:
+- **it is dominated by per-item overhead, not by the item's size.** Two of the pipeline's four stages do not scale
+  with the document at all (S2 and S4, R² = 0.000 / 0.009), so a 1.5 k session spends 36,415 tokens where a 128 k
+  document spends 323,194. A small item is not *relatively* expensive — it is *entirely* overhead;
+- **it tracks the work, where the data count does not.** The same 1 M tokens of data is 2.5× as long documents and
+  23.7× as typical sessions (§6.1), a spread of an order of magnitude. Charging the extractor's own count makes one
+  published rate apply to every shape, instead of a rate that has to be re-justified per input length.
 
-- **a small item is almost entirely overhead.** A median session hands us 1.5 k tokens of data and spends 36,415
-  extractor tokens — **5.5¢ at $1.50/M** — and the measurement's own summary is blunt: S2 and S4 "do not scale with
-  the document at all", so a small item is not *relatively* expensive, it is *entirely* overhead. That is fair, it is
-  our actual cost, and it must be **stated on the price page** rather than discovered;
-- **caching is a real but second-order lever.** Measured, a *perfect* replay (every prompt token a cache hit, which
-  no real workload achieves) prices the median document at $0.0199 against $0.0341 fully cold — 42 % below — because
-  the **output side is now the larger half of the bill** and the cache discounts only the input. It must never read
-  as a reason to raise a bill.
+**What a unit costs us, and the multiple we sell it at, are not in this file.** The derivation is in the private
+bundle named above.
 
-⚠️ **The two lanes do not cost the same today.** The **capture** lane runs the extractor, so the table above
-applies. The **document / bulk** lane embeds and files **without running the extractor** — its per-item token
-spend is zero today — so a document costs us almost nothing now and would cost **$0.0268 at peak** ($0.0134 off-peak)
-the day extraction is wired to it, a step change per item rather than a rounding difference. Every figure here prices
-the **extracted** path; say which path a number is about.
+⚠️ **The two lanes do not spend the same today.** The **capture** lane runs the extractor, so the table above
+applies. The **document / bulk** lane embeds and files **without running the extractor** — its per-item token spend
+is zero today — so a document spends almost nothing now and would spend a median document's 64,799 tokens the day
+extraction is wired to it, a step change per item rather than a rounding difference. Every figure here prices the
+**extracted** path; say which path a number is about.
 
 ### 6.5 Making extraction cheaper — the levers, ranked
 
@@ -495,25 +493,17 @@ per item**, so from the second item onward it should be served from cache — an
 which we already read (`prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`). Measured hit share: **51.2 % cold
 arm, 64.6 % warm.**
 
-Caching narrows the gap; it does not close it:
-
-| item | cost, cache miss | cost, cache hit | our cost per M extractor tokens |
-|---|---|---|---|
-| median document | $0.0341 | **$0.0268** | $0.526 → **$0.413** |
-| long document | $0.1184 | **$0.0733** | $0.366 → **$0.227** |
-
-⇒ **the "small items are disproportionately expensive" ordering survives caching — it is not a cache-miss
-artefact.** On the measured cache split the median document is still $0.413 per M extractor tokens against the long
-document's $0.227; even a perfect replay, unreachable in practice, leaves them at $0.307 and $0.094, because the
-output side is untouched by the cache. Caching is still the
-cheapest lever to verify: read the hit rate off the lane we already write. Two structural requirements, both free:
-the static prefix must come **first** (system prompt, kinds, rules — never a timestamp or a tenant id before it), and
-the per-item content must come **last**.
+⇒ **caching helps, and it does not change the ordering.** It discounts the input side only; the output side is not
+discounted at all, and the measurement is explicit that the cache lever is **second-order** for exactly that reason.
+So "small items are disproportionately expensive" is a property of the pipeline, not a cache-miss artefact, and no
+cache configuration makes it go away. The cheapest thing to verify is still the hit rate we already write. Two
+structural requirements, both free: the static prefix must come **first** (system prompt, kinds, rules — never a
+timestamp or a tenant id before it), and the per-item content must come **last**.
 
 **2. Fewer passes.** A session today spends tokens in several calls — a per-chunk summary, a map step, a review
-pass — and the chunked one multiplies the fixed prompt by the chunk count. Collapsing passes is a quality trade,
-not a free win, and it is the one lever that changes the *customer's* bill rather than our margin, because we bill
-the tokens the extractor spends.
+pass — and the chunked one multiplies that overhead by the chunk count. Collapsing passes is a quality trade, not a free
+win, and it is the one lever that changes the *customer's* bill rather than a margin, because we bill the tokens the
+extractor spends.
 
 **3. A non-generative extractor for the mechanical part.** Entity and relation spotting does not need a language
 model. One competitor ships a local NER model (GLiNER) for exactly that stage and reports *"roughly 30× faster per
@@ -529,24 +519,29 @@ reason; the ones that do it with embeddings rather than an LLM call do it for fr
 wrong (free) → collapse one pass if quality allows → and only then consider replacing the mechanical stage, which is
 a product change with a quality risk that must be measured, not assumed.
 
-⚠️ **And note which direction the discount runs.** A cheaper extractor lowers *our* cost; billed in extractor
-tokens, it also lowers the *customer's* bill for the same data. That is a deliberate choice and it should be stated:
-efficiency gains pass to the customer on this unit. Pricing on the data instead would keep them, and would make our
-margin invisible to them.
+⚠️ **And note which direction the discount runs.** A cheaper extractor lowers what the work costs to serve; billed in
+extractor tokens, it also lowers the *customer's* bill for the same data. That is a deliberate choice and it should
+be stated: efficiency gains pass to the customer on this unit. Pricing on the data instead would keep them, and would
+make the difference invisible to the customer.
 
 ### 6.6 The rate
 
-Cost per extractor token varies by **44 %** across shapes on the cache-miss basis (§6.4) — narrow enough that **one
-rate serves every shape**. At **$1.50 per million extractor tokens** the markup is **2.9×–4.1×** on that basis and
-**3.6×–6.6×** with the measured cache split, so the rate is above cost in every case. It remains right for the
-reason that matters to a customer — **one published unit, one published rate**, whatever shape their data is — and
-the margin it earns is that range, not a point.
+One rate serves every shape — **$1.50 per million extractor tokens** — for the reason that matters to a customer:
+**one published unit, one published rate**, whatever shape their data is. What that rate earns us is a private
+calculation (`CONTRIBUTING.md`, `#15536`) and is not stated here. What it costs the customer is:
+
+| what they hand us | extractor tokens | their charge at $1.50/M |
+|---|---|---|
+| ≈7.8 long documents (1 M tokens of data) | 2.53 M | $3.79 |
+| 1,000 median documents | 64.8 M | $97.20 |
+| 300 M tokens of median sessions | 7.12 B | $10,680 |
 
 ⚠️ **A shipped surface charges a different rate today, and this section must say so.** `tortoise/batch_ingest.py:152`
 is `OVERAGE_USD_PER_MILLION_TOKENS = 1.00`, documented as *"the overage rate the owner confirmed (`#14275` comment,
 2026-11-23)"*, and `estimate_batch()` returns `overage_usd` from it into a customer-facing batch estimate. The rate
-recorded here is **$1.50/M** and is the later decision (`#14245`'s consolidated capacity spec, owner-confirmed
-2026-11-25 — *"where they disagree, this wins"*). Until the two are reconciled, a batch estimate
+recorded here is **$1.50/M**. That figure is stated in `#14245`'s consolidated capacity spec (2026-12-01) and is
+recorded on `#14275` as **recommended, awaiting the owner's word** (its 2026-12-02 status comment), so it is this
+design's rate rather than a completed ruling. Until the two are reconciled, a batch estimate
 quotes **$1.00/M** while this document — the design of record — states **$1.50/M**. That constant is owed the re-cut
 alongside `product/pricing.json` and the two capacity emails (**#15033**).
 
@@ -555,41 +550,15 @@ the retired `write_ops` unit as its `overage_unit` at `$5` per 10 k and carries 
 the two files must not be read as agreeing until that re-cut lands. Where they differ, this document is the design
 of record and `pricing.json` is the live billing artifact.
 
-| what they hand us | extractor tokens | their charge at $1.50/M | our cost, cold → cached | markup, cold → cached |
-|---|---|---|---|---|
-| ≈7.8 long documents (1 M tokens of data) | 2.53 M | $3.79 | $0.93 → $0.57 | 4.1× → 6.6× |
-| 1,000 median documents | 64.8 M | $97.20 | $34.10 → $26.80 | 2.9× → 3.6× |
-| 300 M tokens of median sessions | 7.12 B | $10,680 | $3,150 → $2,250 | 3.4× → 4.7× |
-
 **The working allowances, re-stated in the measured unit** — `#14275`'s own recommendation, which is still **OPEN**
 and is not an owner ruling: the included allowance per tier is undecided (§9 decision 1), so this table states what
 the *recommended* figure buys, not a committed plan number.
 
-| plan | allowance | cost to us, peak | % of subscription | cost off-peak | ≈ documents a month | ≈ sessions a month |
-|---|---|---|---|---|---|---|
-| solo $19 | 3,000,000 | $1.24 | 6.5 % | $0.62 | 46 | 82 |
-| pro $25 | 4,000,000 | $1.66 | 6.6 % | $0.83 | 61 | 109 |
-| team $149 | 24,000,000 | $9.94 | 6.7 % | $4.97 | 370 | 659 |
-
-**Sized against 5 % of the subscription**, the measured blended cost ($0.41/M at peak, $0.21/M off-peak) puts solo's
-5 % at 2.3–4.5 M extractor tokens — so the recommended 3 M allowance sits at **6.5 %** of solo's price rather than 5 %.
-
-**The uncomfortable arithmetic.** One 1,000-document job costs us $34.10 cold ($26.80 cached) and sells at $97.20 —
-**about two-thirds of a team plan's entire monthly price on a single job**. A margin-safe allowance is thinner than a
-customer expects, and *"an allowance that does not nudge a normal account"* is a deliberate investment in adoption,
-not a margin rule. Size it against the measured cohort; the rate carries the heavy tail.
-
-**Market anchor, for calibration only.** A comparable memory product sells **tokens processed at $1.00 per
-million**, on roughly our unit; another sells a monthly bundle of *deduplicated* tokens, which is the same
-"charge for what is actually processed" instinct; a third bills **per operation**, which is the model we are
-leaving. Per million of **data** we charge **$3.79 at 2.5×** for long documents and **$35.61 at 23.7×** for typical
-sessions — i.e. **above** the $1/M anchor on
-the quantity a customer thinks in, not below it (the multiplier works in that direction; dividing by it is the error
-this sentence used to make). Defensible, because the anchor's product carries no fixed per-item instruction and ours
-does — but a position to defend, not a discount.
-
-**What must never reach their bill:** a change of model, a change of provider, off-peak discounts, cache behaviour,
-or a change in our own serving cost.
+| plan | allowance | ≈ documents a month | ≈ sessions a month |
+|---|---|---|---|
+| solo $19 | 3,000,000 | 46 | 82 |
+| pro $25 | 4,000,000 | 61 | 109 |
+| team $149 | 24,000,000 | 370 | 659 |
 
 ### 6.7 ⛔ At real volumes the allowance is not the product — and that inverts the notifications
 
@@ -657,7 +626,7 @@ These are the owner's. The design is complete without them; each is a number or 
 
 | # | decision | recommendation |
 |---|---|---|
-| 1 | **The extraction rate and the included extraction allowance** | the rate is **decided: $1.50 per million extractor tokens** (`#14245`'s consolidated capacity spec, owner-confirmed 2026-11-25; §6.6); the *included allowance* per tier is undecided. We **measure** extraction consumption today — the **allowance value** is the missing number, and until it exists the extraction gauge ships **rate-derived only**: consumption and the cap, in money, with the tokens-and-documents translation the decided $1.50 rate fully determines — but **no percentage of a tier allowance**, no "included in your plan" figure, and no tier-allowance translation, because that percentage's denominator is precisely the missing number. The ingest alert's percentage is gated with it. **So is the credit line**, whose base is `0.20 × (tier allowance + cap)` (§5.1) — with the allowance undecided its value is unevaluable, so extraction's hard stop and states C/E ship gated too, or on a `0.20 × cap` fallback if the owner prefers that. Inventing a tier allowance would be the one number we would have to walk back |
+| 1 | **The extraction rate and the included extraction allowance** | the rate **this design carries is $1.50 per million extractor tokens** (§6.6; stated in `#14245`'s consolidated capacity spec, and still **awaiting the owner's word** on `#14275`); the *included allowance* per tier is undecided. We **measure** extraction consumption today — the **allowance value** is the missing number, and until it exists the extraction gauge ships **rate-derived only**: consumption and the cap, in money, with the tokens-and-documents translation the decided $1.50 rate fully determines — but **no percentage of a tier allowance**, no "included in your plan" figure, and no tier-allowance translation, because that percentage's denominator is precisely the missing number. The ingest alert's percentage is gated with it. **So is the credit line**, whose base is `0.20 × (tier allowance + cap)` (§5.1) — with the allowance undecided its value is unevaluable, so extraction's hard stop and states C/E ship gated too, or on a `0.20 × cap` fallback if the owner prefers that. Inventing a tier allowance would be the one number we would have to walk back |
 | 2 | **The per-tier included amounts — the storage allowance in money, and the resident graph size in MB** | the rates are decided; neither included amount is confirmed. `product/pricing.json` records both as `DERIVED, NOT OWNER-CONFIRMED`. The storage figure is needed because the credit line's base is `tier + cap` **in money**; the graph figure is the RAM notice's denominator (§5.3 rule 1) |
 | 3 | **Whether the free tier gets a one-off processing bundle** | yes, small and non-renewing — it is how a trial user finds out what the product does |
 | 4 | **Whose inbox the alerts reach** | the account owner; admin copied where an admin role exists (team). Solo and pro have no admin role, so the owner is the only recipient |
@@ -674,7 +643,8 @@ does not roll over.
 inventory, the boundary ruling and the instrument seams — is drawn from the working analysis in
 `CONSUMPTION-MODEL-CHANGELOG.md`; its **numbers** are not, because that file carries no rate for either metered
 dimension (its only rate is the retired `write_ops` one) and no measured token
-size (§6.4 derives the cost from the provider's peak rates over §2.1's measured sizes; `product/pricing.json`
+size (§6.4 states what the extractor *spends* per shape, and points at the private `premise-labs` pricing-cost-basis
+bundle for the cost derivation, which `CONTRIBUTING.md` does not allow in this repository; `product/pricing.json`
 supplies only the customer-facing storage and graph rates). The physical storage design is
 `STORAGE-ARCHITECTURE.md`; the search
 leg placement and its measured quality cost are `SEARCH-ARCHITECTURE.md`; the extraction rate's record is §6.6 above

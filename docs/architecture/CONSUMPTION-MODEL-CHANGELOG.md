@@ -29,8 +29,9 @@ refuses on a consumption dimension (§5), and the instrument seams (§6). ⚠️
 no provider rate, no measured per-item token size and no cost arithmetic — the storage and extraction columns of its
 tier × dimension matrix (§4) are still `TBD-BY-MEASUREMENT` (only the `write_ops` column carries live numbers, and
 its `$5`/10k rate is the retired one). The costing
-that the canonical document rests on is derived in `USAGE-AND-OVERAGE.md` §6.4 — from the provider's peak rates over
-the §2.1 measured sizes, with `product/pricing.json` supplying only the customer-facing storage and graph rates.
+that the canonical document rests on is stated there as **what the extractor spends** per shape (`USAGE-AND-OVERAGE.md`
+§6.1/§6.4) and measured in `docs/evidence/14277-extractor-cost/report.md`; the *cost* derivation is private
+(`CONTRIBUTING.md`, `#15536`) and lives in `premise-labs`, not in this repository.
 
 **Original status line (2026-11-02):** design. **This document sets the SHAPE of what a customer consumes. It sets no number, no price, no
 cap and no code on any request path.** Every figure below is either a *measurement already landed* or
