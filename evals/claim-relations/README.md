@@ -177,19 +177,22 @@ different case sets with them:
 There is no flag that disables either guard, so each side's `connection_dispatch.py` was
 loaded as a module and driven through THIS file's harness (`verdict_for(case, "none")`) on the
 one merged 83-case set — a tree from BEFORE `#15646` merged (`#15645`'s own head) for the
-first row, a tree that has the attribution leg and NO `continuity_is_evidence` arm (any commit
-of `fix/15646-report-not-claim` from before main (by then carrying `#15645`) was merged into
-it) for the second, this tree for the third. ⛔ Each outer row is named by the PROPERTY that
-makes its figures appear, not by a sha or a branch TIP, because both of those trees are now
-only reachable behind a moving name.
+first row, a tree that has the attribution leg and NO `continuity_is_evidence` arm (that
+branch's own HEAD from before main — by then carrying `#15645` — was merged into it, i.e. the
+merge's FIRST PARENT) for the second, this tree for the third. ⛔ Each outer row is named
+by the PROPERTY that makes its figures appear, not by a sha or a branch TIP, because the names
+that used to identify those two trees (`origin/main`, and the branch tip) have both moved.
 ⚠️ `origin/main` ITSELF no longer reproduces the first row: main now carries both legs, so
 driving main's file through the same harness yields the MERGED row, not the 6/17 one — the
 tree that reads `6/17` is `#15645`'s, which is what the row's label says. ⚠️ The same has
 happened to the second row's branch: its tip now carries both legs because main — which by
-then carried `#15645` — was MERGED into it, so it also yields the MERGED row (measured) —
-the row is reproducible from an earlier commit on that branch (before that merge), and the
-test is the file's own contents (the absence of a `continuity_is_evidence` arm), not the
-branch name.
+then carried `#15645` — was MERGED into it, so it also yields the MERGED row (measured).
+⛔ The second row reproduces from that branch's HEAD BEFORE the merge and NOT from an earlier
+commit on it: the absence of a `continuity_is_evidence` arm is necessary but NOT sufficient —
+earlier commits on the branch lack the arm too and yield different counts on the same 83-case
+set (measured `7/56` at one of them), because the dispatch module is not byte-identical across
+that range. The tree that reads `4/56` is that pre-merge head, identified by its position as
+the merge's first parent, not by the branch name.
 
 Same cases, same scopes, same scoring; only the dispatch module differs. The MERGED row reproduces
 `run.py --mechanism none` exactly (12/17, 10/10, 0/56, 31 held, 78 correct).
