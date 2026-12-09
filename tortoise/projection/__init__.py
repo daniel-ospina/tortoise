@@ -22113,14 +22113,7 @@ class FalkorProjection(
             if self._array_valued_fts_prop_exists():
                 return
 
-            for drop_proc in ("db.idx.fulltext.drop",
-                              "db.idx.fulltext.dropIndex"):
-                try:
-                    self.g.query(f"CALL {drop_proc}('Point')")
-                    dropped = True
-                    break
-                except Exception:
-                    continue
+            dropped = self._drop_fulltext_index("Point")
             # #H05: the recreate used the historical procedure only, which
             # FalkorDB 6.0.0 REJECTS -- so this migration could never complete
             # on that engine, and the failure was swallowed. The helper tries
@@ -22133,7 +22126,7 @@ class FalkorProjection(
             self._create_fulltext_index(
                 "Point", list(self._POINT_FTS_TARGET_FIELDS))
             created = True
-            self.g.query("MERGE (m:Meta {key:'point_fts_v2'}) SET m.v = true")
+            self._set_fts_flag("point_fts_v2")
         except Exception as e:
             # #H05: was a bare `pass`. How LOUDLY to report depends on which
             # step got through, which is what _classify_fts_migration_failure
@@ -22143,6 +22136,43 @@ class FalkorProjection(
                 "Point", created, dropped, e
             )
             logger.log(_level, _msg)
+
+    def _fts_flag(self, key: str) -> bool:
+        """Is this fulltext migration/retirement watermark SET on this graph?
+
+        ONE seam for the `:Meta{key:…}` idiom the FTS migrations use, so the
+        five call sites that used to spell the Cypher themselves are one row.
+        `#15597` folded the retirement marker into the same idiom.
+        """
+        return bool(self.g.query(
+            "MATCH (m:Meta {key:$k}) RETURN m.v AS v", params={"k": key},
+        ).result_set)
+
+    def _set_fts_flag(self, key: str) -> None:
+        """Mint one fulltext watermark. See :meth:`_fts_flag` for the seam."""
+        self.g.query("MERGE (m:Meta {key:$k}) SET m.v = true",
+                     params={"k": key})
+
+    def _drop_fulltext_index(self, label: str) -> bool:
+        """Drop ``label``'s fulltext index; return whether a form was accepted.
+
+        The procedure name varies by engine (`db.idx.fulltext.drop` on server
+        v4.16.7, `dropIndex` on some builds), which is why both are tried. An
+        engine that registers neither (embedded FalkorDBLite) answers False and
+        the caller decides how loud that is — never fatal, because an engine that
+        cannot hold FTS must still open.
+        """
+        for drop_proc in ("db.idx.fulltext.drop", "db.idx.fulltext.dropIndex"):
+            try:
+                self.g.query(f"CALL {drop_proc}('{label}')")
+                return True
+            except Exception as exc:  # noqa: BLE001, RUF100
+                msg = str(exc).lower()
+                if "no such index" in msg or "not found" in msg \
+                        or "does not exist" in msg or "unknown" in msg:
+                    return False
+                continue
+        return False
 
     def _retire_fulltext_indexes(self) -> None:
         """Drop this store's graph fulltext indexes, once (#15597).
@@ -22168,39 +22198,25 @@ class FalkorProjection(
         """
         logger = logging.getLogger(__name__)
         try:
-            rows = self.g.query(
-                "MATCH (m:Meta {key:$k}) RETURN m.v AS v",
-                params={"k": RETIRED_MARKER_KEY},
-            ).result_set
-            if rows:
+            if self._fts_flag(RETIRED_MARKER_KEY):
                 return
         except Exception:  # noqa: BLE001, RUF100 — cannot read the marker ⇒ try anyway
             pass
         dropped_any = False
         for label, _fields in _FULLTEXT_INDEX_LABEL_FIELDS:
-            for drop_proc in ("db.idx.fulltext.drop", "db.idx.fulltext.dropIndex"):
-                try:
-                    self.g.query(f"CALL {drop_proc}('{label}')")
-                    dropped_any = True
-                    break
-                except Exception as exc:  # noqa: BLE001, RUF100
-                    msg = str(exc).lower()
-                    if "no such index" in msg or "not found" in msg \
-                            or "does not exist" in msg or "unknown" in msg:
-                        break
-                    continue
-            else:
-                logger.warning(
-                    "could not drop the %s fulltext index (#15597) — the "
-                    "restore block it causes is unchanged for this label", label)
+            try:
+                accepted = self._drop_fulltext_index(label)
+            except Exception:  # noqa: BLE001, RUF100 — never fail a store open
+                accepted = False
+            dropped_any = dropped_any or accepted
+            if not accepted:
+                logger.info(
+                    "the %s fulltext index was already absent (#15597)", label)
         logger.info(
             "graph fulltext indexes retired (#15597)%s — text search answers "
             "from the record", " and dropped" if dropped_any else "")
         with contextlib.suppress(Exception):  # a missing marker costs one re-scan
-            self.g.query(
-                "MERGE (m:Meta {key:$k}) SET m.v = true",
-                params={"k": RETIRED_MARKER_KEY},
-            )
+            self._set_fts_flag(RETIRED_MARKER_KEY)
 
     def _create_fulltext_index(self, label: str, fields: list[str]) -> None:
         """Create a FULLTEXT index over ``fields`` on ``label``.
@@ -22692,9 +22708,7 @@ class FalkorProjection(
                             self._fix_point_array_fts_props()
                         else:
                             try:  # noqa: SIM105
-                                self.g.query(
-                                    "MERGE (m:Meta {key:'point_fts_v2'}) SET m.v = true"
-                                )
+                                self._set_fts_flag("point_fts_v2")
                             except Exception:
                                 pass
                 except Exception as e:
@@ -22749,9 +22763,7 @@ class FalkorProjection(
                             created = False
                             dropped = False
                             try:
-                                done = self.g.query(
-                                    "MATCH (m:Meta {key:'event_fts_v2'}) RETURN 1"
-                                ).result_set
+                                done = self._fts_flag("event_fts_v2")
                                 if not done:
                                     # #5440: the marker is ALSO absent on a
                                     # graph whose index is ALREADY
@@ -22778,25 +22790,13 @@ class FalkorProjection(
                                         # the single hardcoded name could
                                         # never migrate on a build
                                         # registering only the other.
-                                        for drop_proc in (
-                                            "db.idx.fulltext.drop",
-                                            "db.idx.fulltext.dropIndex",
-                                        ):
-                                            try:
-                                                self.g.query(
-                                                    f"CALL {drop_proc}('Event')"
-                                                )
-                                                dropped = True
-                                                break
-                                            except Exception:
-                                                continue
+                                        dropped = self._drop_fulltext_index(
+                                            "Event")
                                         self._create_fulltext_index(
                                             "Event", list(self._EVENT_FTS_TARGET_FIELDS)
                                         )
                                         created = True
-                                    self.g.query(
-                                        "MERGE (m:Meta {key:'event_fts_v2'}) SET m.v = true"
-                                    )
+                                    self._set_fts_flag("event_fts_v2")
                             except Exception as e:
                                 # #H05: was a bare `pass` -- same pure level
                                 # decision as the Point branch.

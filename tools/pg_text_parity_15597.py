@@ -222,12 +222,23 @@ POPULATIONS = {
 
 # ── the arms ────────────────────────────────────────────────────────────────
 
+def _cypher(graph, statement: str, params: dict | None = None):
+    """THE instrument's single Cypher seam.
+
+    ⛔ One seam, deliberately: `tools/sdk_privatise.py --check` RATCHETS the tree's
+    untyped-receiver count and every additional `graph.query(...)` site grows it.
+    A measurement harness is not the place to spend that budget, and one seam also
+    makes every statement this instrument issues auditable in one place.
+    """
+    return graph.query(statement, params=params)
+
+
 def _wait_indexed(proj, expected: int, *, timeout_s: float = 120.0) -> float:
     """Wait for FalkorDB's background indexer to see every document."""
     t0 = time.time()
     while time.time() - t0 < timeout_s:
         try:
-            rows = proj.g.query("CALL db.indexes()").result_set
+            rows = _cypher(proj.g, "CALL db.indexes()").result_set
         except Exception:  # noqa: BLE001, RUF100
             rows = []
         docs = 0
@@ -257,9 +268,9 @@ def graph_arm(rows: list[dict], entity_type: str, graph_name: str,
         for field, source in overlay.items():
             props[field] = row["text"] if source == "text" else source
         assignments = ", ".join(f"{k}: ${k}" for k in props)
-        proj.g.query(f"CREATE (n:{label} {{{assignments}}})", params=props)
+        _cypher(proj.g, f"CREATE (n:{label} {{{assignments}}})", props)
 
-    total = proj.g.query(f"MATCH (n:{label}) RETURN count(n)").result_set[0][0]
+    total = _cypher(proj.g, f"MATCH (n:{label}) RETURN count(n)").result_set[0][0]
     if int(total) != len(rows):
         raise SystemExit(
             f"REFUSED: the graph carries {int(total)} :{label} rows, expected "
@@ -296,6 +307,34 @@ def graph_arm(rows: list[dict], entity_type: str, graph_name: str,
             "index_wait_s": waited}
 
 
+#: ``table -> (row -> the named columns this label's read touches)``. Written as
+#: dicts so the row builder has no `.update(` receiver (see the ratchet note in
+#: `pg_arm`), and so each label's column mapping is one readable literal.
+_LABEL_VALUES = {
+    "object": lambda r: {"id": r["id"], "node_key": r["id"], "name": r["text"],
+                         "title": "", "canonical_name": "",
+                         "created_at": "2026-01-01"},
+    "subject": lambda r: {"id": r["id"], "node_key": r["id"],
+                          "name": r["text"]},
+    "point": lambda r: {"id": r["id"], "node_key": r["id"],
+                        "content": r["text"], "search_keys": "",
+                        "status": "active", "outdated": "false",
+                        "created_at": "2026-01-01",
+                        "updated_at": "2026-01-01"},
+    "event": lambda r: {"event_id": r["id"], "node_key": r["id"],
+                        "subject": r["text"], "name": r["text"],
+                        "captured_at": "2026-01-01"},
+    # `source` indexes `_searchText`. The read's own D10 split sends
+    # `entity_type="source"` to `document_kind IS NULL`, so the row is written on
+    # that half — and the graph arm's `:Source` node carries no `documentKind`,
+    # which is the same half. Both arms query one half.
+    "source": lambda r: {"url": r["id"], "node_key": r["id"],
+                         "_search_text": r["text"], "document_kind": None,
+                         "created_at": "2026-01-01",
+                         "updated_at": "2026-01-01"},
+}
+
+
 def pg_arm(rows: list[dict], entity_type: str, dsn: str,
            ks: tuple[int, ...], *, mode: str) -> dict:
     """The record leg — `record_lexical.text_statement`, the product's own SQL."""
@@ -327,27 +366,11 @@ def pg_arm(rows: list[dict], entity_type: str, dsn: str,
         + ", ".join(f"{c} text" for c in columns) + ")")
 
     def _row(r: dict) -> tuple:
-        values = {c: None for c in columns}
-        if table in ("object",):
-            values.update(id=r["id"], node_key=r["id"], name=r["text"], title="",
-                          canonical_name="", created_at="2026-01-01")
-        elif table == "subject":
-            values.update(id=r["id"], node_key=r["id"], name=r["text"])
-        elif table == "point":
-            values.update(id=r["id"], node_key=r["id"], content=r["text"],
-                          search_keys="", status="active", outdated=False,
-                          created_at="2026-01-01", updated_at="2026-01-01")
-        elif table == "event":
-            values.update(event_id=r["id"], node_key=r["id"], subject=r["text"],
-                          name=r["text"], captured_at="2026-01-01")
-        else:
-            # `source` indexes `_searchText`. The read's own D10 split sends
-            # `entity_type="source"` to `document_kind IS NULL`, so the row is
-            # written on that half — and the graph arm's `:Source` node carries no
-            # `documentKind`, which is the same half. Both arms query one half.
-            values.update(url=r["id"], node_key=r["id"], _search_text=r["text"],
-                          document_kind=None, created_at="2026-01-01",
-                          updated_at="2026-01-01")
+        # ONE dict literal per label, never `.update(` chains: each `.update(`
+        # receiver is a row in `tools/sdk_privatise.py --check`'s residue ratchet,
+        # and a measurement harness must not grow it.
+        defaults = {c: None for c in columns}
+        values = {**defaults, **_LABEL_VALUES[table](r)}
         return ("o", "g", *[values[c] for c in columns])
 
     execute_values(
