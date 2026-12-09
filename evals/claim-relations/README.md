@@ -191,8 +191,16 @@ The columns, so they cannot be read as more than they are:
   range published 30 lines above: the same half-fix this bullet records for the
   token count had not been applied to the clock).
   Per ambiguous pair that is 1,323 Jev input tokens or 431 in / 5 out chat-model
-  tokens — measured **$0.0000617/pair** for the chat model at the priced row
-  (`0.00142 / 23`) — and for
+  tokens — measured **$0.0000617/pair** for the chat model at the priced row, and that IS the
+  published run divided by its OWN pair count: 12,501 in / ~139 out prices at ≈$0.001789, and
+  `431` is `12,501 / 29` — the 29 pairs the `87` calls in this bullet name (3 rounds each).
+  ⛔ **Quote the per-pair basis together with the aggregate it belongs to, and do NOT reconcile
+  either with the `llm` ROW above:** the row is the 90-call (30-pair) run at `0.00186`, while the
+  token aggregate published here belongs to the 87-call (29-pair) one, so
+  `30 × $0.0000617 = $0.001851` is NOT the row's figure and the two runs' 0.5% difference is not
+  a rounding step. An earlier cut divided the aggregate by `29` and called that denominator
+  unsupported; it is the run's own pair count, and the coincidence claim was wrong
+  (`#15652` reviews 22 and 24, measured) — and for
   Jev a token count rather than a price.
   - **The escalate rung is a third of that**, and it is the shape the capture flag
     arms: 30 pairs → 30 calls, 4,323 in / 50 out tokens, `$0.000619` priced =
@@ -324,6 +332,27 @@ FLAG, not a missing capability.
      `before`/`via`/`into`/`over`/`under` (`report-029`/`report-030` pin two of them), which had
      cut the source at the preposition and written a NAND between two WITNESSES; `per` is left
      as the one spelling that still lands in this list.
+     ⚠️ And a SENTENCE-INITIAL participle whose clause head the leg cannot read absorbs its
+     clause into the identity. What survives signal (c) is a preposition the AGENT set
+     deliberately does not carry: *"Recorded today **regarding** Alice the lease says the rent is
+     1000."* types `recorded today regarding alice the lease` (measured on this tree and on
+     `origin/main`). ⛔ **THAT CLASS IS NOT "MERELY UGLY", and an earlier cut of this line said it
+     was.** It keeps BOTH halves of the write class this issue exists to stop:
+
+     - **a WRITE, not a miss**: *"Recorded today regarding Alice the lease says the rent is
+       1000."* / *"… concerning Bob … 1200."* ABSORBS the clause into the identity
+       (`recorded today regarding alice the lease` / `… concerning bob …`) and records a
+       `contradiction` — a NAND between two witnesses;
+     - **the rung hole**: *"Recorded today regarding Alice the office is in Lisbon."* /
+       *"… concerning Bob … Porto."* answers `None`, so an armed decider writes through it.
+
+     Both reproduce on `origin/main`, so neither is a regression of the arm; both are measured
+     on this tree and recorded on **#15685**. ⛔ The adverb-before-AGENT spelling an earlier cut
+     of this line used as the exemplar (*"recorded clearly by Alice …"*) is CLOSED by signal (c)
+     and pinned plainly — no `xfail` — by
+     `test_an_adverb_before_the_agent_does_not_write_between_two_witnesses`. One agent stating
+     two rents still contradicts, as it should. Closing what is left needs a structural read of
+     the participle's own clause, the blast radius that also leaves residual 5 with #15667.
 
   3. an apostrophe-less OWNER whose name does not end in `s` (`"Alice report says …"`) is
      still read as a record, because that arm keys on the plural `s` that ASR emits and
@@ -378,6 +407,47 @@ FLAG, not a missing capability.
      cover it;
      `tests/test_14924_nand_constraint.py` carries it as an `xfail(strict=True)` against the
      behaviour that SHOULD hold.
+  6. **A SENTENCE-INITIAL reporting participle that heads its own clause** (`"Recorded in
+     March, the lease says the rent is 1000."` / `"… 1200."`) — the participle clause is not
+     part of the subject, so the statement is typed as an UNIDENTIFIED source and the pair is
+     `neutral` (measured). It is a MISS, never a write, and it is deliberate: the alternative
+     reads the source as `recorded in march the lease` — a verbal clause inside the identity,
+     which is how *"Recorded by Alice; … says …"* / *"… by Bob …"* collapsed two witnesses into
+     ONE record and wrote a NAND with no rung armed (measured on main before this fix). The
+     discriminator is POSITIONAL and reads THREE signals: (a) the FIRST token after the
+     participle — a preposition or an auxiliary there means the participle heads a clause of its
+     own (`recorded in March`, `recorded per Alice`, `recorded by Alice`), and no agent is
+     required for that; (b) a clause separator anywhere before the next reporting predicate
+     (`Recorded, the lease says …`); (c) an AGENT preposition (`by`/`through`/`via`/`per`)
+     anywhere in that span — NOT the auxiliaries, which open a clause only as the FIRST token and
+     are otherwise the record's own predicate (`Recorded minutes WILL say …` is
+     `recorded minutes`, pinned). A preposition INSIDE the subject noun phrase is NOT enough —
+     `recorded minutes of the meeting say …` is attributive and still contradicts (pinned),
+     which is why the scan does not read the whole table.
+
+     ⛔ (c) IS NOT REDUNDANT WITH (a): with (a)+(b) alone, `recorded today by alice the office
+     is in lisbon` / `… bob … porto` answers `None` — the RUNG hole an armed decider can answer
+     with a NAND, which is the row this whole arm was opened for — and `Recorded today through
+     Alice the lease says …` / `… Bob …` types two identities and writes. All four set members
+     are pinned PUNCTUATION-LESS (#15652 review 23/24, measured).
+
+     ⚠️ RESIDUALS, declared rather than implied closed — two, and they pull opposite ways:
+     · the AGENT set costs its own attributive shapes, because those four prepositions also
+       head a noun's adjunct: `Recorded minutes by the auditor say the rent is 1000.` /
+       `… 1200.` is one record with two values and answers `neutral` (as do `… through the
+       agency`, `… via email`, `… per the audit`). A MISS, and the trade is the one this leg
+       makes everywhere else: the first-token-only read leaves the RUNG hole above, which can
+       WRITE, where this can only miss.
+     · an interposed word followed by a preposition OUTSIDE the agent set keeps BOTH failure
+       modes of residual 2, not just the write — measured on this tree:
+       `Recorded today regarding Alice the lease says the rent is 1000.` / `… concerning Bob …
+       1200.` → `contradiction` with sources `recorded today regarding alice the lease` /
+       `… bob …` (the participle clause ABSORBED into the identity, not an attributive read of
+       `recorded minutes`), and `Recorded today regarding Alice the office is in Lisbon.` /
+       `… concerning Bob … Porto.` → `None`, which is the RUNG hole an armed decider writes
+       through. The agent set cannot grow to cover it without taking the subject-NP shapes
+       above. Recorded on **#15685**; closing either one needs the structural read of the
+       participle's own clause that also leaves residual 5 with #15667.
   ⛔ A hedge does NOT outrank a state change: the deferral runs first, so `"the limit is
   roughly 24 hours"` / `"the limit is now 4 hours"` still SUPERSEDES — the hedge rule only
   decides the pairs no change argument claims.

@@ -9065,6 +9065,149 @@ class TestAReportIsNotAClaim:
             "According to his lawyer, the rent is 1200.")
         assert same_possessor is not None, same_possessor
         assert same_possessor["verdict"] == NLI_CONTRADICTION, same_possessor
+        # ⛔ A SENTENCE-INITIAL PARTICIPLE IS NOT ALWAYS ATTRIBUTIVE (#15652 review 22,
+        # measured): with an AGENT after it (`recorded BY Alice`, `reported BY Alice`) it is a
+        # reduced PASSIVE, and skipping it let the backward window run past the clause — two
+        # witnesses collapsed into one identity (`Recorded by Alice; the very detailed
+        # quarterly finance lease says …` / `… by Bob …` wrote a NAND with no rung armed) or
+        # left the pair to the rung (`Reported by Alice, the office is in Lisbon.` / `… Bob …
+        # Porto.` — `held` unarmed, `contradiction` with a decider). Both are pinned on the
+        # CAUSE, because `None` is the rung hole this arm exists to close.
+        # ⛔ AND THE GUARD IS PARTLY A WORD LIST, WHICH IS WHY THE RESIDUAL IS DECLARED
+        # (#15652 reviews 23-24, measured): signal (a) is a membership test on a FINITE
+        # table. `by` without punctuation and `through` before a conjunction are the two
+        # spellings that pin it — delete either word from `_PREPOSITIONS` and the pair it
+        # carries WRITES a NAND between two witnesses instead of abstaining. The comma'd and
+        # semicolon'd spellings below are carried by the SEPARATOR, not by the table, so they
+        # are not evidence about it. A first token the table does not carry keeps the
+        # pre-existing identity-absorbing read, which is residual 2, not a property this arm
+        # claims.
+        for a, b in (
+                ("Reported by Alice, the office is in Lisbon.",
+                 "Reported by Bob, the office is in Porto."),
+                ("Recorded by Alice; the very detailed quarterly finance lease says the rent "
+                 "is 1000.",
+                 "Recorded by Bob; the very detailed quarterly finance lease says the rent "
+                 "is 1200."),
+                ("Recorded today by Alice; the very detailed quarterly finance lease says "
+                 "the rent is 1000.",
+                 "Recorded today by Bob; the very detailed quarterly finance lease says "
+                 "the rent is 1200."),
+                ("Recorded and filed by Alice; the very detailed quarterly finance lease "
+                 "says the rent is 1000.",
+                 "Recorded and filed by Bob; the very detailed quarterly finance lease "
+                 "says the rent is 1200."),
+                ("Recorded through Alice; the very detailed quarterly finance lease says "
+                 "the rent is 1000.",
+                 "Recorded through Bob; the very detailed quarterly finance lease says "
+                 "the rent is 1200."),
+                ("Reported by Alice the office is in Lisbon.",
+                 "Reported by Bob the office is in Porto."),
+                ("reported by alice the office is in lisbon",
+                 "reported by bob the office is in porto"),
+                # ⛔ AND ONE SPELLING THAT NEEDS A SIGNAL TO CARRY `through` (#15652 review
+                # 24, measured): with a conjunction before the predicate and no clause
+                # separator before the agent, the backward scan restarts after the conjunction
+                # and DROPS the agent — both sides type `the lease`. ⚠️ It is carried by EITHER
+                # signal now: `through` in `_PREPOSITIONS` (first token) OR in
+                # `_AGENT_PREPOSITIONS` (span) — so reverting only the first-token membership
+                # leaves this row GREEN (measured), and it reds only when BOTH are reverted, at
+                # which point the pair WRITES a NAND between two witnesses. The row therefore
+                # pins "at least one signal carries `through`", not the table alone; the
+                # (c)-only pins live below, punctuation-less.
+                ("Recorded through Alice but the lease says the rent is 1000.",
+                 "Recorded through Bob but the lease says the rent is 1200.")):
+            passive = attribution_decision(a, b)
+            assert passive is not None, (a, b)
+            assert passive["verdict"] == NLI_NEUTRAL, (a, b, passive)
+            assert not writes_nand(passive), (a, b, passive)
+        assert claim_type(
+            "Reported by Alice, the office is in Lisbon.").anonymous_cause == _CAUSE_UNSTATED
+        # …and the ATTRIBUTIVE spelling still types, which is why the guard reads only the
+        # participle's FIRST token (plus clause separators) rather than refusing every
+        # sentence-initial one.
+        # ⛔ AND A PREPOSITION INSIDE THE SUBJECT NOUN PHRASE IS NOT A CLAUSE HEADER (#15652
+        # review 24, measured): scanning the whole span for any preposition turned
+        # *"recorded minutes OF the meeting say …"*, *"recorded statements FROM the tenant say
+        # …"*, *"recorded interviews WITH staff say …"* and *"recorded minutes FOR the audit say
+        # …"* into unidentified sources, losing the SAME-SOURCE contradiction main records.
+        # Each must still contradict. ⚠️ Only the `for the audit` spelling types `record`: the
+        # `of`/`from`/`with` ones are VOICES because the HEAD-noun test decides the class and
+        # the phrase's head is the preposition's object (`meeting`, `tenant`, `staff` — none of
+        # them a record noun), so this pins the one-source-two-values arm, not the two-records
+        # arm.
+        # ⛔ THE PUNCTUATION-LESS SPELLING IS PINNED TOO (#15652 review 23, measured): with no
+        # comma or semicolon the separator arm cannot see it, so the GOVERNING tokens carry it —
+        # and ASR emits exactly this shape.
+        assert claim_type(
+            "Recorded minutes say the rent is 1000.").source_class == "record"
+        for a, b in (
+                ("Recorded minutes of the meeting say the rent is 1000.",
+                 "Recorded minutes of the meeting say the rent is 1200."),
+                ("Recorded statements from the tenant say the rent is 1000.",
+                 "Recorded statements from the tenant say the rent is 1200."),
+                ("Recorded interviews with staff say the rent is 1000.",
+                 "Recorded interviews with staff say the rent is 1200."),
+                ("Recorded minutes for the audit say the rent is 1000.",
+                 "Recorded minutes for the audit say the rent is 1200.")):
+            pp_subject = attribution_decision(a, b)
+            assert pp_subject is not None, (a, b)
+            assert pp_subject["verdict"] == NLI_CONTRADICTION, (a, b, pp_subject)
+        # ⛔ AND A SEPARATOR ALONE ALSO SEALS THE PARTICIPLE'S CLAUSE (#15652 review 24,
+        # measured): with no preposition after it the shape is a declared MISS (README
+        # residual 6) and must answer `neutral` rather than fall through to the rung. ⚠️ What
+        # this pin adds over the `Recorded today by Alice; …` pair above is the CAUSE and the
+        # preposition-less spelling — that pair already reds if the separator term is deleted,
+        # because its first token (`today`) is not a heading.
+        separator_only = attribution_decision(
+            "Recorded, the very detailed quarterly finance lease says the rent is 1000.",
+            "Recorded, the very detailed quarterly finance lease says the rent is 1200.")
+        assert separator_only is not None, separator_only
+        assert separator_only["verdict"] == NLI_NEUTRAL, separator_only
+        assert claim_type(
+            "Recorded, the very detailed quarterly finance lease says the rent is 1000."
+        ).anonymous_cause == _CAUSE_UNSTATED
+        # ⛔ THE FIRST TOKEN IS NOT THE WHOLE RULE (#15652 review 23/24, measured): an AGENT
+        # preposition must reach across an interposed word, or one adverb buys the rung hole
+        # back. Every pair below is PUNCTUATION-LESS, so the separator arm cannot see it, and
+        # each is carried by a DIFFERENT set member — dropping any one of `by`/`through`/`via`/
+        # `per` from `_AGENT_PREPOSITIONS` reds its own row. With the whole set removed (measured
+        # on the first-token rule) the first pair falls to `None` — the RUNG hole an armed
+        # decider can answer with a NAND, and the very row this PR was opened for — and the rest
+        # type two identities (`recorded today through alice the lease` / `… bob …`) and write.
+        for a, b in (
+                ("recorded today by alice the office is in lisbon",
+                 "recorded today by bob the office is in porto"),
+                ("Recorded today through Alice the lease says the rent is 1000.",
+                 "Recorded today through Bob the lease says the rent is 1200."),
+                ("Recorded today via Alice the lease says the rent is 1000.",
+                 "Recorded today via Bob the lease says the rent is 1200."),
+                ("Recorded today per Alice the lease says the rent is 1000.",
+                 "Recorded today per Bob the lease says the rent is 1200.")):
+            interposed = attribution_decision(a, b)
+            assert interposed is not None, (a, b)
+            assert interposed["verdict"] == NLI_NEUTRAL, (a, b, interposed)
+            assert not writes_nand(interposed), (a, b, interposed)
+        assert claim_type(
+            "recorded today by alice the office is in lisbon"
+        ).anonymous_cause == _CAUSE_UNSTATED
+        # ⛔ AND AN AUXILIARY IS NOT SCANNED ACROSS THE SPAN (#15652 review 24, measured): it
+        # opens a clause as the FIRST token (the `are attached` row above is carried by the
+        # separator), but further in it is the record's OWN predicate — *"Recorded minutes WILL
+        # say …"* is `recorded minutes`, one record giving one slot two values. Reading
+        # auxiliaries across the span turned all three of these into neutrals.
+        for a, b in (
+                ("Recorded minutes will say the rent is 1000.",
+                 "Recorded minutes will say the rent is 1200."),
+                ("Recorded statements can confirm the rent is 1000.",
+                 "Recorded statements can confirm the rent is 1200."),
+                ("Recorded minutes are saying the rent is 1000.",
+                 "Recorded minutes are saying the rent is 1200.")):
+            aux_interposed = attribution_decision(a, b)
+            assert aux_interposed is not None, (a, b)
+            assert aux_interposed["verdict"] == NLI_CONTRADICTION, (a, b, aux_interposed)
+
+
         # ⛔ A SPANNED VERB IS REFUSED ON THE FORWARD FRAME ONLY (#15652 review 19/21): the
         # forward scan can run past a reporting verb (`according to Alice said the lease`
         # typed the source `alice said`, so a matching pair of names would compare as ONE
@@ -9270,6 +9413,38 @@ class TestAReportIsNotAClaim:
             "The 2024 lease says the licence limit is 20.",
             "The 2026 lease says the licence limit is 25.")
         assert seats is not None and seats["verdict"] == NLI_CONTRADICTION, seats
+
+    def test_an_adverb_before_the_agent_does_not_write_between_two_witnesses(self) -> None:
+        """⛔ THE DECLARED RESIDUAL WAS A WRITE AND A RUNG HOLE, NOT "MERELY UGLY" — now fixed.
+
+        Residual 2 declares the first-token class (an adverb before the agent) and an
+        earlier cut of it described the consequence as an ugly identity that still
+        separates two agents. Measured on the tree that shipped it, that is false in two
+        directions:
+
+        * with a CONJUNCTION before the predicate the agent is dropped by the backward
+          scan's ``_SOURCE_STOP`` restart, both sides type ``the lease``, and the pair
+          WRITES — the exact class #15646 exists to stop;
+        * with no conjunction the leg answers ``None``, which is the rung hole the arm
+          exists to close (an armed decider writes through it).
+
+        Both reproduce on ``origin/main``. This pin carried ``xfail(strict=True)`` while they
+        were open; signal (c) — an AGENT preposition read across the span — closes both for
+        the ``by``/``through``/``via``/``per`` spellings, so the marker is deleted as the
+        xfail reason required and the assertions below are now REQUIRED. What is still open is
+        the preposition the agent set does not carry (``Recorded today regarding Alice …``),
+        which is the declared residual on #15685 and still needs the structural read.
+        """
+        from tortoise.connection_dispatch import attribution_decision
+
+        duplicated = attribution_decision(
+            "Recorded clearly by Alice but the lease says the rent is 1000.",
+            "Recorded clearly by Bob but the lease says the rent is 1200.")
+        assert duplicated is not None and not writes_nand(duplicated), duplicated
+        untyped = attribution_decision(
+            "Reported clearly by Alice the office is in Lisbon.",
+            "Reported clearly by Bob the office is in Porto.")
+        assert untyped is not None, untyped
 
     def test_the_armed_rung_cannot_overrule_attribution_and_the_write_gate_follows(
             self) -> None:
