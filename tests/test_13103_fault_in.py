@@ -91,76 +91,126 @@ def test_a_record_only_match_is_returned_and_the_tail_asks_when_the_router_says_
     # record-only node must still come back (#15546), and the record's share of
     # the pool must be CAPPED so a cold population cannot take the pool over.
     class _Full(_GraphHoldingNothing):
+        """A graph that answers IN FULL for whatever page size is asked."""
+
+        def __init__(self, n):
+            self._n = n
+
         def query(self, cypher, params=None, timeout=None):
-            return _Result([[f"p{i}", 1.0 - i / 100] for i in range(3)])
+            return _Result([[f"p{i}", 1.0 - i / 100] for i in range(self._n)])
 
     calls.clear()
     rows = run_fts_query(
-        _Full(), "dhow charter", entity_type="point", limit=3,
+        _Full(3), "dhow charter", entity_type="point", limit=3,
         pg_text=_searcher([("pNEEDLE", 0.42)], calls=calls))
     ids = [r[0] for r in rows]
     assert "pNEEDLE" in ids, (
         "a saturated resident answer must not hide a record-only match: appending "
         "it at rank > limit is why the probe returned only resident hits")
-    assert len(rows) == 3
-    assert "p0" in ids, (
-        "the graph's top hit keeps its lead — the union is additive, nothing the "
-        "graph returned is dropped for the record's top row")
-    # The tail is capped per query (FAULT_IN_TAIL_MAX_ROWS), measured at the leg.
+    assert len(rows) == 3, "the leg still answers exactly `limit` rows"
+    assert ids[0] == "p0", (
+        "the graph's TOP hit keeps its lead — equal rank resolves resident-first")
+
+    # ⛔ THE CAP, MEASURED WHERE IT CAN FAIL (#15546 review). The first version
+    # of this assertion used limit=3 with FAULT_IN_TAIL_MAX_ROWS=32, so `min(3,
+    # 32)` was 3 and the list was already bounded by its own slice — it passed
+    # with the cap deleted. The page must be BIGGER than the cap for the cap to
+    # be the thing under test.
     from tortoise.search_engine import FAULT_IN_TAIL_MAX_ROWS
     calls.clear()
+    # ⛔ AND THE PAGE MUST BE MORE THAN TWICE THE CAP. Rank-fusing two equal
+    # lists interleaves them, so an emitted page of N rows holds N/2 record rows
+    # WHATEVER the cap says — at limit=64 with cap=32 the assertion passed with
+    # the cap deleted (found by mutation, not by reading it). At the shipped pool
+    # depth (120) the cap is the binding constraint: 32 capped, 60 uncapped.
     many = run_fts_query(
-        _Full(), "dhow charter", entity_type="point", limit=3,
+        _Full(120), "dhow charter", entity_type="point", limit=120,
         pg_text=_searcher([(f"n{i}", 0.5) for i in range(500)], calls=calls))
-    assert sum(1 for pid, _s in many if pid.startswith("n")) <= min(
-        3, FAULT_IN_TAIL_MAX_ROWS)
+    assert len(many) == 120, "the leg still answers exactly `limit` rows"
+    assert sum(1 for pid, _s in many if pid.startswith("n")) <= \
+        FAULT_IN_TAIL_MAX_ROWS, (
+        "the record's share of a saturated pool is capped per query, so a cold "
+        "population cannot take the pool over")
 
 
 def test_the_search_door_routes_through_the_residency_router(monkeypatch):
     """Whether the record is asked is the ROUTER's decision, not a row count.
 
-    `#15546`. Three arms, one behaviour. The marker for a SET read is
-    `ResidencyDeclaration.covers(None)` — a search names no `label:key`, so the
-    per-key question is unaskable and "we hold a subset" is not a claim about any
-    node the query wants. And ⛔ no `:Meta` declaration is NOT `hot` here: arming
-    the record text leg IS this leg's declaration, or the leg would be built,
-    deployed, armed and inert (the `#13610` failure mode).
+    `#15546`. The marker for a SET read is `ResidencyDeclaration.covers(None)` —
+    a search names no `label:key`, so the per-key question is unaskable and "we
+    hold a subset" is not a claim about any node the query wants.
+
+    ⛔ AND AN ABSENT DECLARATION IS NOT `hot`, in BOTH flag positions. That arm is
+    the one a reviewer caught the first version of this change getting wrong: with
+    `TORTOISE_RESIDENCY` on and no `:Meta` node, `read_declaration` fails safe to
+    `complete`, `covers(None)` is True, the route was `serve` and the armed leg
+    was silently INERT — the `#13610` failure mode, in the one configuration where
+    the declaration could ever say `partial`. The arming flag is therefore
+    expressed as a PARTIAL DECLARATION whose `source` names it, not as a
+    synthesised `not-hot` marker (which would stamp `residency-miss` on a cache
+    nobody assessed).
     """
     from tortoise import record_lexical as rl
+    from tortoise import residency
     from tortoise.sdk import _record_lexical_searcher
 
-    class _Graph:
-        def __init__(self, coverage):
-            self._coverage = coverage
+    def _declaration(coverage, source):
+        return residency.ResidencyDeclaration(coverage=coverage, source=source)
 
-        def query(self, cypher, params=None, timeout=None):
-            return _Result([[self._coverage, []]] if self._coverage else [])
+    ABSENT = residency.ResidencyDeclaration()  # source=None — no :Meta node
+    META = f"meta:{residency.DECLARATION_META_KEY}"
 
     class _Projection:
-        def __init__(self, graph):
-            self.g = graph
+        def __init__(self, graph=None):
+            self.g = graph or object()
+
+    def _declare(monkeypatch, declaration):
+        # ⛔ THE SEAM, NOT ITS SQL: patching `read_declaration` itself keeps this
+        # test off the `MATCH (n:Meta …) RETURN n.coverage, n.hot_keys` column
+        # order — a shape pin that would red on a legitimate change to that
+        # statement while the routed behaviour was unchanged.
+        monkeypatch.setattr(residency, "read_declaration",
+                            lambda g, **kw: declaration)
 
     monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
     monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://record/tortoise")
 
-    # 1. Armed, no :Meta node — the arming flag is the declaration.
-    monkeypatch.delenv("TORTOISE_RESIDENCY", raising=False)
-    route = rl.set_read_route(_Graph(None))
-    assert route.fetches_record and route.reason == "residency-miss"
-    assert route.coordinate is None, "a set read names no label:key coordinate"
+    # 1. Armed, no :Meta node — the arming flag IS the declaration, whatever the
+    #    residency flag says. Both positions, because only one of them was tested.
+    for flag in (None, "1"):
+        if flag is None:
+            monkeypatch.delenv("TORTOISE_RESIDENCY", raising=False)
+        else:
+            monkeypatch.setenv("TORTOISE_RESIDENCY", flag)
+        _declare(monkeypatch, ABSENT)
+        route = rl.set_read_route(object())
+        assert route.fetches_record, (
+            f"an ABSENT declaration must not read as `hot` (flag={flag!r}): the "
+            "leg would be armed and inert")
+        assert route.reason == "residency-miss"
+        assert route.coordinate is None, "a set read names no label:key coordinate"
 
     # 2. An explicit COMPLETE declaration says the cache can see everything, so
     #    the record adds nothing — and the DOOR supplies no searcher at all.
     monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
-    assert rl.set_read_route(_Graph("complete")).serves
-    assert _record_lexical_searcher(
-        projection=_Projection(_Graph("complete"))) is None, (
+    _declare(monkeypatch, _declaration(residency.COVERAGE_COMPLETE, META))
+    assert rl.set_read_route(object()).serves
+    assert _record_lexical_searcher(projection=_Projection()) is None, (
         "a `serve` route must not leave a record searcher for the leg to use — "
         "otherwise the declaration that turned the leg off is ignored")
 
     # 3. A PARTIAL declaration is a residency miss for a SET read, whatever it
     #    enumerates: it covers exactly the keys it lists.
-    assert rl.set_read_route(_Graph("partial")).fetches_record
+    _declare(monkeypatch, _declaration(residency.COVERAGE_PARTIAL, META))
+    assert rl.set_read_route(object()).fetches_record
+
+    # 4. Neither signal — NOT ASSESSED, never a verdict. The router's own rule:
+    #    `marker=None` means nobody measured, so no claim is stamped.
+    monkeypatch.delenv("TORTOISE_RESIDENCY", raising=False)
+    monkeypatch.delenv("TORTOISE_RECORD_TEXT_LEG", raising=False)
+    _declare(monkeypatch, ABSENT)
+    unassessed = rl.set_read_route(object())
+    assert unassessed.serves and unassessed.reason == "unassessed"
 
 
 def test_a_resident_hit_wins_over_the_records_copy_of_it():

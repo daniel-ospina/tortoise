@@ -15,7 +15,8 @@ So this tool builds that situation for real and reports what happened:
 * a REAL Postgres record holding the tenant, the resident rows, and **one node
   whose words occur in no graph node at all** (the "demoted" node — the shape the
   residency window produces: `#13989`'s usage-recency policy evicts it and the
-  record still has it), and
+  record still has it), plus, since `#15546`, a SECOND query whose words occur in
+  the resident population as well — see `SATURATED_QUERY`, and
 * the REAL code path: `search_engine.run_fts_query` with the REAL
   `record_lexical` searcher, then `sdk._fault_in_missing`, then
   `SearchResult.to_dict()`.
@@ -90,7 +91,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 #: measurement).
 NEEDLE_ID = "pNEEDLE-13103"
 NEEDLE_TEXT = "Zanzibari dhow charter departs at dawn from Nungwi"
-NEEDLE_QUERY = "zanzibari dhow charter"
+#: The EMPTY-ANSWER query: words in the needle and in NO resident row, so the
+#: graph's OR-union leg returns nothing and the tail fills a gap (#13103).
+NEEDLE_QUERY = "departs at dawn from Nungwi"
 
 
 def _resident_text(i: int) -> str:
@@ -111,13 +114,14 @@ def _resident_text(i: int) -> str:
     return (f"the zanzibari dhow charter was reviewed against vendor "
             f"invoices item {i}")
 #: THE SATURATED QUERY — `#15546`'s shape, and the one this tool could not
-#: measure before. `NEEDLE_QUERY`'s words occur in NO resident row, so the graph
-#: answers EMPTY and the tail fires trivially; that is `#13103`'s acceptance and
-#: it was already true. The deployed probe is the harder one: the query matches
-#: the resident population as well, so the graph's answer is FULL and a
-#: record-only node must still be found. This query is the resident lexicon plus
-#: the needle's own words — the graph fills `--limit` from its own window, and
-#: the needle is the one row only the record can mint.
+#: measure before. `NEEDLE_QUERY` leaves the graph EMPTY, so the tail fires
+#: trivially; that is `#13103`'s acceptance and it was already true. The deployed
+#: probe is the harder one: the query matches the resident population as well, so
+#: the graph's answer is FULL and a record-only node must still be found. This is
+#: the probe's own query — the needle's words VERBATIM — and it works because the
+#: resident population shares that vocabulary (`_resident_text`) while the record
+#: leg's `plainto_tsquery` ANDs every term, so the graph fills `--limit` from its
+#: own window and the record mints exactly the one row holding the whole sentence.
 SATURATED_QUERY = NEEDLE_TEXT
 RESIDENT_COUNT = 400
 
@@ -192,7 +196,10 @@ def _seed_record(dsn: str, org: str, gid: str) -> dict:
         "ON CONFLICT DO NOTHING",
         [(org, gid, f"p{i}", f"p{i}", _resident_text(i))
          for i in range(RESIDENT_COUNT)])
-    # THE NEEDLE — record-only, and its words appear in NO resident row.
+    # THE NEEDLE — record-only. `NEEDLE_QUERY`'s words appear in NO resident row
+    # (that is the empty-answer arm); the residents deliberately DO share the
+    # words of `SATURATED_QUERY`, which is what fills the graph for the second
+    # arm. Both properties are load-bearing and neither is incidental.
     cur.execute(
         "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
         "VALUES (%s,%s,'Point',%s) ON CONFLICT DO NOTHING", (org, gid, NEEDLE_ID))
@@ -595,7 +602,16 @@ def main(argv: list[str] | None = None) -> int:
     report = {
         "seed": {**record, **seeded},
         "route": {"route": route.route, "reason": route.reason,
-                  "marker": route.marker, "coordinate": route.coordinate},
+                  "marker": route.marker, "coordinate": route.coordinate,
+                  # ⛔ WHY the marker says what it says. With
+                  # `TORTOISE_RESIDENCY` off no declaration is read and the
+                  # operator's arming IS the declaration (`arming:<flag>`), so a
+                  # reader can tell an operator's explicit `:Meta` declaration
+                  # from this leg's own arming — the distinction the first
+                  # version of this change lost by synthesising a marker.
+                  "flags": {k: os.environ.get(k) for k in
+                            (record_lexical.ARMING_ENV,
+                             "TORTOISE_RESIDENCY")}},
         "leg": {"count": leg["count"], "cold_ms": round(leg["cold_ms"], 2),
                 "top": [r[0] for r in leg["rows"][:5]]},
         "tail": {"rows": [r[0] for r in tail["rows"]][:10],

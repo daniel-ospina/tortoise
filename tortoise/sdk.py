@@ -1355,7 +1355,12 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None):
 
     ``route.serves`` ⇒ ``None``: a COMPLETE declaration says the graph's index
     covers everything the query can match, so the record adds nothing and a
-    declaration-complete deployment pays no extra statement.
+    declaration-complete deployment pays no RECORD statement. ⚠️ It does pay one
+    GRAPH statement: reading the declaration itself (``residency.read_declaration``,
+    a keyed ``:Meta`` lookup bounded at 500 ms) happens on this thread once per
+    armed read when ``TORTOISE_RESIDENCY`` is on. That is `_fault_in_seed`'s cost
+    one door over, and it is named here so it is not discovered as a surprise on
+    the search path.
     ``route.fetches_record`` ⇒ the searcher, with the route's ``reason`` attached
     to it as ``residency_reason``. ⛔ That attribute, not a fifth argument: the
     four-argument shape above is load-bearing, and a callable carrying its own
@@ -49126,10 +49131,21 @@ class TortoiseSDK:
                     reached=True)
                 if _residency is not None:
                     # §17.3: a `not-hot` read may not be reported as `empty` —
-                    # a partial store cannot establish "nothing matched". The
-                    # truth store was NOT consulted on this path (the residency
-                    # router is not wired here yet — #7970), so a zero-hit read
-                    # of a declared-partial store is `degraded`, never `empty`.
+                    # a partial store cannot establish "nothing matched".
+                    # ⚠️ THIS PASSES `record_consulted=False` UNCONDITIONALLY, and
+                    # since #15546 the premise is no longer always true: an armed
+                    # deployment with `TORTOISE_RECORD_TEXT_LEG` DOES ask the
+                    # record on this path (`record_lexical` via the residency
+                    # router), so a zero-hit read where BOTH stores answered and
+                    # both held nothing is still reported `degraded` (impaired)
+                    # where §17.3 says `empty`. ⛔ NOT repaired here, and the
+                    # reason is stated rather than the gap hidden: the tail emits
+                    # no trace entry when the record returns zero rows, so
+                    # "the record was asked and held nothing" is not observable at
+                    # this point — deriving it from a guessed flag would be a
+                    # worse claim than the conservative `degraded`. Recorded on
+                    # #15546; the repair is in `_record_text_tail` (trace the
+                    # empty answer) and then this argument.
                     marker = _mark_residency(
                         _residency, hits=len(rows), key=_residency_key)
                     status = _apply_residency(

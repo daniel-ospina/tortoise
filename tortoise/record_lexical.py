@@ -228,15 +228,42 @@ def set_read_route(g):
 
     ⛔ NO DECLARATION IS NOT "COMPLETE" HERE, and this is the one judgement the
     function makes. ``residency.read_declaration`` fails safe to ``complete``
-    because §2.0 holds the FalkorDB limit high, so an absent declaration means
+    because §2.0 holds the FalkorDB limit high, so an ABSENT declaration means
     "the cache was never told it is partial". For THIS leg the operator has
     already said it: arming ``TORTOISE_RECORD_TEXT_LEG`` is the statement *"the
     graph's text index is not the whole answer, ask the record"*, which is what
     the flag is FOR. Reading that arming as ``hot`` would leave the leg built,
-    deployed, armed and inert — the ``#13610`` failure mode verbatim. So the
-    arming flag IS this leg's declaration, and an explicit ``:Meta`` declaration
-    refines it (a COMPLETE one turns the leg back off, which is why this returns
-    a ROUTE rather than a boolean).
+    deployed, armed and inert — the ``#13610`` failure mode verbatim.
+
+    ⛔ SO THE ARMING IS EXPRESSED AS A DECLARATION, NEVER AS A SYNTHESISED
+    MARKER. The distinction is load-bearing and this function got it wrong once:
+    handing ``RESIDENCY_NOT_HOT`` to the router without a declaration read would
+    stamp ``residency-miss`` — a claim about the cache — on a read where NOBODY
+    ASSESSED the cache, which is the one thing §17.3's vocabulary forbids ("an
+    unassessed marker is not a claim"); it would also be a second, unauthorised
+    exception to ``TORTOISE_RESIDENCY`` (``residency``'s own text allows exactly
+    one, ``#12941``'s record-serve seam, and only because there the verdict is a
+    fact about which store was asked). Here the honest form is a REAL
+    ``ResidencyDeclaration(coverage=partial)`` whose ``source`` NAMES the arming
+    flag: the marker is then computed FROM a declaration, as it is designed to
+    be, and the verdict is true of what the operator actually stated.
+
+    Precedence, in one place because two places would disagree:
+
+    1. an explicit ``:Meta`` declaration (``source == "meta:residency"``) WINS,
+       both ways — a COMPLETE one says nothing is cold and turns the leg back
+       off, which is why this returns a ROUTE rather than a boolean;
+    2. otherwise the arming flag's partial declaration answers;
+    3. otherwise (no explicit declaration AND the leg unarmed — a caller that
+       skipped the precondition) ``marker=None``: NOT ASSESSED, which the router
+       routes ``serve``. It never invents a verdict.
+
+    ⚠️ A MALFORMED or UNREADABLE ``:Meta`` read also falls to (2), deliberately:
+    ``read_declaration`` turns all three of absent/malformed/unreadable into
+    ``complete``, and for this leg the fail-safe direction is ASK THE RECORD (a
+    wasted statement) rather than stay silent (the false absence this module
+    exists to end). ``source`` is what separates them, and it is why the check
+    below keys on it rather than on ``coverage``.
 
     Precondition: this is only meaningful for a deployment whose leg is ARMED
     (:func:`armed`), which is what supplies the `DSN` half of that statement.
@@ -244,20 +271,35 @@ def set_read_route(g):
     it has not been given the evidence for.
     """
     from .residency import (
-        RESIDENCY_HOT,
-        RESIDENCY_NOT_HOT,
+        COVERAGE_PARTIAL,
+        DECLARATION_META_KEY,
+        ResidencyDeclaration,
+        mark_residency,
         read_declaration,
         residency_enabled,
     )
     from .residency_router import route_residency
 
-    if residency_enabled():
-        declaration = read_declaration(g)
-        marker = (RESIDENCY_HOT if declaration.covers(None)
-                  else RESIDENCY_NOT_HOT)
+    declared = read_declaration(g) if residency_enabled() else None
+    if declared is not None and declared.source == f"meta:{DECLARATION_META_KEY}":
+        declaration = declared
+    elif is_truthy(os.environ.get(ARMING_ENV)):
+        declaration = ResidencyDeclaration(
+            coverage=COVERAGE_PARTIAL, source=f"arming:{ARMING_ENV}")
     else:
-        marker = RESIDENCY_NOT_HOT
-    return route_residency(marker=marker, coordinate=None)
+        # NOT ASSESSED — never a verdict. The router routes `serve` for
+        # `marker=None`, which is the pre-existing behaviour.
+        return route_residency(marker=None, coordinate=None)
+    # ⭐ THE SET-READ ARM OF `mark_residency`, and `hits=0` is not a lie about the
+    # answer. `hits > 0` exists to let a NON-EMPTY answer prove visibility for a
+    # read that NAMED a key; a set read names none, and a non-empty answer proves
+    # the cache could see *those rows*, never that it saw everything the query
+    # matched. With `key=None` the marker reduces to `covers(None)` — COMPLETE
+    # covers everything, PARTIAL covers only what it enumerates — which is the
+    # only residency question a search can ask.
+    return route_residency(
+        marker=mark_residency(declaration, hits=0, key=None),
+        coordinate=None)
 
 
 def _resolve_scope(carried: tuple[str, str] | None = None):

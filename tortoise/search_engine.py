@@ -2545,8 +2545,9 @@ PROVENANCE_ENTITY_KEY_EXPANSION = "entity_key_expansion"
 #: bound — it bounds how much of a FULL graph answer the record may displace in
 #: the pool, and therefore how many ids the later ``_fault_in_missing`` content
 #: fetch can be asked to read back. ``limit`` is the caller's POOL depth
-#: (``retrieval.DEFAULT_POOL_SIZE`` = 120), not the page size, so an uncapped
-#: tail would let a cold population take half of every pool.
+#: (``str_limit`` = ``retrieval.resolve_pool_size(page * 2, …)``, default
+#: ``DEFAULT_POOL_SIZE`` = 120, and 100 000 in full-scan), NOT the page size — so
+#: an uncapped tail would let a cold population take half of every pool.
 #:
 #: ⛔ It applies to the SATURATED arm only. When the graph came up short there is
 #: a gap in the graph's own list and the record simply fills it (up to
@@ -3109,9 +3110,11 @@ def run_fts_query(
     full — which is the deployed probe, and the whole point of the repair. So on
     a SATURATED answer the two lists are rank-fused and each row keeps its own
     scorer's score; equal rank still keeps the resident row first, so the graph's
-    answer still leads and the record can only place a match the graph could not
-    see. The candidate SET stays additive — nothing the graph returned is dropped
-    here — so what changed is the ORDER, never the reachability.
+    TOP hit keeps its lead. ⛔ The pool is still truncated to ``limit``, so this is
+    a RANKING change and not only a reachability one: up to
+    ``FAULT_IN_TAIL_MAX_ROWS`` of the graph's LOWEST-ranked rows give way to the
+    record's strongest matches for the same query. That trade is stated at
+    ``_record_text_tail``; it is not "nothing is dropped".
 
     ⛔ IT IS NO LONGER A SHORT-FALL TAIL (#15546). It used to be asked only when
     the GRAPH ITSELF CAME UP SHORT (``len(rows) < limit``) — a statement about
@@ -3176,10 +3179,6 @@ def run_fts_query(
 
     def _record_text_tail(resident: list[tuple[str, float]]) -> \
             list[tuple[str, float]]:
-        #: The ROUTER's reason, carried on the searcher the door built (#15546).
-        #: Absent when no route was asked (a caller supplying ``pg_text``
-        #: directly, e.g. a tool), which is why every use below is a getattr.
-        _why = getattr(pg_text, "residency_reason", None)
         """Union the graph's lexical answer with the RECORD's — the fault-in tail.
 
         #13103. Called on the queryNodes path only, after the graph has already
@@ -3194,22 +3193,39 @@ def run_fts_query(
         partial cache (``#13082`` P0-a keeps ``cache_tier='record_only'`` rows
         out of the graph by construction) a query matching many resident nodes
         declared the graph SATURATED and a record-only node was never looked
-        for. The gate is GONE: ``pg_text`` is now supplied only when
-        ``residency_router.route_residency`` said ``fetch-record`` for this read
-        (``record_lexical.set_read_route`` owns the marker), so asking again here
-        would be a second, weaker decision over the same evidence.
+        for. The gate is GONE: ``pg_text`` is supplied when the RESIDENCY ROUTER
+        said ``fetch-record`` for this read (``record_lexical.set_read_route``
+        owns the marker), so asking again here would be a second, weaker decision
+        over the same evidence. ⚠️ One caller supplies ``pg_text`` WITHOUT asking
+        the router — the door's no-graph-handle arm, where the declaration is
+        unaskable and the operator's own arming is the only evidence there is
+        (``sdk._record_lexical_searcher``). This function cannot tell the two
+        apart; it asks whenever a searcher is handed to it.
 
-        THE COST, AND WHY IT IS SAFE TO ASK ON EVERY SUCH READ. The statement is
-        bounded twice by construction and by nothing new: its ``LIMIT`` is this
-        leg's own ``limit``, and its ``statement_timeout`` is
-        ``min(RECORD_STATEMENT_TIMEOUT_MS, a share of the read's budget)``
-        (``record_lexical.text_search`` → ``record_serve.open_record``, ``#11691``).
+        THE COST, AND WHY IT IS SAFE TO ASK ON EVERY SUCH READ. Two bounds, both
+        PRE-EXISTING, and one this change adds:
+        * the statement's ``LIMIT`` is this leg's own ``limit``;
+        * its ``statement_timeout`` is ``min(RECORD_STATEMENT_TIMEOUT_MS, the
+          leg's budget)`` (``record_lexical.text_search`` → ``record_serve.
+          open_record``, ``#11691``). ⛔ NOT "a share of the read": there is no
+          division on this path — ``record_vector.record_statement_ms`` is the
+          DENSE leg's — so the bound is the read's whole per-leg budget
+          (``VECTOR_LEG_BUDGET_MS``, 500 ms) applied PER STATEMENT, and a folded
+          ``object``/``subject`` read issues two of them. Two statements can
+          therefore spend ≈2× that budget. Named here because understating it is
+          how the bound gets lost;
+        * the record's share of a SATURATED pool is capped
+          (``FAULT_IN_TAIL_MAX_ROWS``), which is what stops a cold population
+          taking the pool over.
         What it never does is put a node BACK: no restore, so no fulltext index
-        rebuild — the measured **0.32 s at 20 k nodes → 1.57 s at 90 k, and that
-        one blocks other tenants** (``#13103``/``#15514``) is the price of
-        re-materialising a demoted node, and this path cannot reach it. A
-        non-resident answer also stays non-resident, so the same query pays this
-        again next time — the ``fault_in_rate`` M5 prices (5.7 % ``:Object`` /
+        rebuild. ⛔ The two prices are DIFFERENT MEASUREMENTS and must not be
+        swapped: **1.585 s** is ``#13103``'s restore-with-the-fulltext-index-kept
+        figure (against **0.03 s** index-dropped) — the cost of re-materialising;
+        **319 ms at 20 k nodes → 1 566 ms at 90 k** is ``#15514``'s
+        OTHER-TENANT BLOCK while that restore runs. This path pays neither,
+        because it restores nothing. A non-resident answer also stays
+        non-resident, so the same query pays this again next time — the
+        ``fault_in_rate`` M5 prices (5.7 % ``:Object`` /
         1.4 % ``:Point`` at pro's window on a 150 MB graph,
         ``docs/evidence/14015-m5-miss-rate/``).
 
@@ -3229,6 +3245,10 @@ def run_fts_query(
         THAT is the event — a candidate entering the pool is not yet an answer,
         and counting pool entries would report a rate the customer never saw.
         """
+        #: The ROUTER's reason, carried on the searcher the door built (#15546).
+        #: Absent when no route was asked (a caller supplying ``pg_text``
+        #: directly, e.g. a tool), which is why every use below is a getattr.
+        _why = getattr(pg_text, "residency_reason", None)
         if pg_text is None or not query:
             return resident
         try:
@@ -3246,7 +3266,20 @@ def run_fts_query(
         if not extra:
             return resident
         seen = {row[0] for row in resident}
-        fresh = [(key, score) for key, score in extra if key not in seen]
+        fresh: list[tuple[str, float]] = []
+        for key, score in extra:
+            # ⛔ DEDUPE WITHIN THE RECORD'S OWN ANSWER AS WELL AS AGAINST THE
+            # GRAPH'S (#15546 review). A repeated id would otherwise earn TWO RRF
+            # terms and outrank a row it ties with — `expansion_merge` guards the
+            # same fusion for the same reason. `record_lexical.text_search` cannot
+            # emit a duplicate today (one table, one statement), but `pg_text` is
+            # an exported parameter of `run_fts_query` and the pre-#15546 code
+            # defended the contract; dropping that defence would be a silent
+            # regression in a seam other callers may use.
+            if key in seen:
+                continue
+            seen.add(key)
+            fresh.append((key, score))
         if not fresh:
             # ⛔ RESIDENT WINS, not the record's score: every row the record
             # returned is already in the list at the graph's own rank, and
@@ -3263,12 +3296,19 @@ def run_fts_query(
         # primitive (#2952), applied one level down for the SAME reason it is
         # applied one level up: the graph's fulltext scorer and Postgres's
         # ``ts_rank_cd`` are two incomparable scales, and rank is what carries
-        # across. Equal rank keeps the RESIDENT row first, so the graph's
-        # answer still leads and the record can only place a match the graph
-        # could not see. ⚠️ This corrects the earlier "appending means a tail can
+        # across. Equal rank keeps the RESIDENT row first, so the graph's TOP hit
+        # keeps its lead. ⚠️ This corrects the earlier "appending means a tail can
         # never displace a resident hit" claim: it never displaced one, and in
-        # exchange it could never be seen. The candidate SET stays additive —
-        # nothing the graph returned is dropped here.
+        # exchange it could never be seen. ⛔ WHAT IT COSTS, stated rather than
+        # denied: the pool list is truncated to `limit`, so a record row that
+        # fuses above a resident row DOES take its slot — up to
+        # `FAULT_IN_TAIL_MAX_ROWS` of the graph's LOWEST-ranked rows leave this
+        # leg's answer (and only the lowest: every resident row ranks above every
+        # record row at the same index). That is a RANKING change, not merely a
+        # reachability one, and it is the deliberate price of the repair: the
+        # graph's weakest matches for a query give way to the record's strongest
+        # for the same query. Nothing is dropped without a higher-ranked
+        # replacement, and the leg still returns exactly `limit` rows.
         if len(resident) >= limit:
             cap = min(limit, FAULT_IN_TAIL_MAX_ROWS)
             fresh = fresh[:cap]

@@ -895,10 +895,25 @@ without its owner — and it is counted rather than assumed (`record_serve.FALLB
 ⚠️ **What this closes and what it does not.** It closes the FINDABILITY half: a demoted node comes back
 with its content, labelled `residency: "faulted-in"` (with `servedFrom: "record"` and
 `fallbackReason: "record-not-resident"`), which is this section's *"every demoted answer is labelled
-with a reason"*. It does **not** close the *"`found@deep` ≈ the resident share"* loss on the ranking
-axis, because a tail cannot out-rank the window it fills; and it does **not** satisfy the `:Point`
+with a reason"*. It does **not** close the *"`found@deep` ≈ the resident share"* loss on the COVERAGE
+axis — a record candidate can only exist for a query the record can answer, so the window's own
+coverage remains the ceiling on what any fill can reach; and it does **not** satisfy the `:Point`
 ceiling, which §9.1 attributes to the LEG and not to the window. The window's own arming is still
 `#13989`'s (and it sequences behind `#15138`), not this route's.
+
+⛔ **And it is no longer only a fill.** Since `#15546` a *saturated* graph answer is rank-fused with
+the record's rather than appended to, so on a partial cache the record's strongest matches for a query
+**take pool slots** from that answer — capped per query (`FAULT_IN_TAIL_MAX_ROWS`), and only ever the
+graph's LOWEST-ranked rows (equal rank keeps the resident row first). This section used to say *"a tail
+cannot out-rank the window it fills"*; with rank fusion it can, which is why the earlier
+*"can never displace a hit the resident graph found"* claim was corrected rather than kept. That is a
+RANKING change and it arrives **ahead of the measurement that was to decide whether Postgres text
+search serves our queries at least as well** (`#14015`, the `_`-preserving tokeniser gate, and
+`#15597`'s owner direction). What is recorded here and nowhere else: the tokenisers still differ
+(`build_or_query`'s OR-union in the graph vs `plainto_tsquery`'s AND of every term in the record), so
+the two legs are not interchangeable and the fusion is a rank-level compromise, not a like-for-like
+substitution. Fetching it from the record is a repair; letting it re-order a full answer is a ranking
+decision, and `#14015` owns whether it stays.
 
 ⚠️ **`source` / `document` do not answer, by name.** The `:Source` population holds a document node and a
 provenance Source behind one index and the discriminator rides `props`, so serving one half without it
