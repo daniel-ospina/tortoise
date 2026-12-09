@@ -282,7 +282,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 37748f4f2dc0de3e58d7f8b154258768b8ae2f52
+cut_at_commit: 9b0e3611880a77605530c61b13d604631e94ee55
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -1833,17 +1833,21 @@ rows:
     decides how much belief the set carries, so there is no charge parameter. operation (default "add"): add | retire
     | merge. add records members (re-adding one changes nothing); retire ends memberships and DELETES the couplings
     and mitigation history that set recorded for them — the reply counts both; merge retires `retire` and adds `members`
-    in one call — use it when two things became one. word: competesWith (these are rivals, pick one), options (the
-    alternatives on a decision, pick one), hasPart (the source is made of these), participants (these take part
-    in the source arena — candidates, NOT rivals), partner (these collaborate with the source), chosen (the source
-    settled on these). The same pair may be rivals in one set and partners in another: that is co-opetition, not
-    a contradiction. members accepts ids or names. source may be omitted to mean "us" (the seeded organisation)
-    — except for options/chosen, whose source is the decision. `set` addresses one set by id (the id graph_overview(section="choices")
-    prints) and is only accepted on retire. USE THIS, NOT tortoise_link_entities, for membership: a bare `hasMember`
-    edge carries no set record and is refused. USE THIS, NOT tortoise_write_question, when a decision''s options
-    must be mutually EXCLUSIVE: write_question records IMPL support edges, this records the pick-one belief. To
-    READ a landscape — our competitors, which sets a member shares with us, a decision''s options and what it settled
-    — call graph_overview(section="choices").'
+    in one call — use it when two things became one. word — THREE, one per kind of belief: mutuallyExclusive (they
+    cannot both hold, pick one: a company''s RIVALS, or a decision''s ALTERNATIVES — the source decides which reading),
+    hasPart (the source is made of these), hasMember (these are members of the source: a market''s participants,
+    or those who collaborate with it). Synonyms are accepted and normalised, and the reply echoes the word it stored:
+    competesWith and options mean mutuallyExclusive; participants and partner mean hasMember. `chosen` is NOT a
+    word — what a decision settled is its `selectedIn` edges (see tortoise_link_entities). The same pair may be
+    rivals in one set and collaborators in another: that is co-opetition, not a contradiction. members accepts ids
+    or names. source may be omitted to mean "us" (the seeded organisation) — except for options/chosen, whose source
+    is the decision. `set` addresses one set by id (the id graph_overview(section="choices") prints) and is only
+    accepted on retire. USE THIS, NOT tortoise_link_entities, for membership: a bare `hasMember` edge carries no
+    set record and is refused. USE THIS, NOT tortoise_write_question, when a decision''s options must be mutually
+    EXCLUSIVE: write_question records IMPL support edges, this records the pick-one belief. To record what a decision
+    SETTLED, use `link_entities(''selectedIn'', <option>, <decision>)` — one edge per chosen option, which also
+    concludes it. To READ a landscape — our competitors, which sets a member shares with us, a decision''s options
+    and what it settled — call graph_overview(section="choices").'
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
   used_by: never called, docs
@@ -1887,7 +1891,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_delete_knowledge
-  served_from: tortoise/mcp_server.py:9c51e3c301883933
+  served_from: tortoise/mcp_server.py:317b9e715270c5a6
   served_attributes: c5e5c4bda5ed08ed
   family: memory
   family_rank: 1
