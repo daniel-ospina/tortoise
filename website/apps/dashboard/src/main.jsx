@@ -9925,6 +9925,26 @@ function claimIntentInFlight() {
                             <p className="wizard-note">
                               The <code>tortoise_*</code> tools appear once you authorize. The authorization belongs to your Tortoise account — remove the Tortoise connector any time in {web ? 'claude.ai' : 'Claude Desktop'} → Settings → Connectors.{web ? ' Claude connects from Anthropic\u2019s cloud — nothing is stored on a local machine.' : ''}
                             </p>
+                            {/* #15609: the PLUGIN route, added beside the connector
+                                recipe above — never instead of it. On these two
+                                surfaces a plugin is the only way the SKILLS can
+                                arrive without a paste: the connector leaves keep no
+                                local skills directory, so before the plugin the
+                                three skills reached them only as URLs inside a
+                                pasted prompt (wizardWorkflowsText). A plugin's
+                                remote MCP server is listed under Connectors on its
+                                plugin page in both Chat and Cowork, which is why
+                                the note still tells the user to connect it once —
+                                the plugin does not silently replace the connector.
+                                The version floor is the documented one for
+                                marketplace plugins in Cowork (Desktop 1.32352.0+);
+                                the copy claims none for chat, where the plugin
+                                arrives from the account. ⛔ Both routes stay: a build
+                                with no plugin installer still follows the recipe
+                                above. */}
+                            <p className="wizard-note">
+                              Tortoise is also installable as a plugin on claude.ai and in the Claude desktop app (Cowork plugin support needs Desktop 1.32352.0 or later): open the plugins page, add the marketplace <code>daniel-ospina/tortoise</code> and install <strong>Tortoise</strong>. The three skills arrive with it, and the Tortoise connector is then listed on the plugin&apos;s page — connect it there once. This route is additive: the connector recipe above still works, and is the path on a build with no plugin installer.
+                            </p>
                           </>
                         )
                         // #3218: pasting the prompt is the SECOND half of the
