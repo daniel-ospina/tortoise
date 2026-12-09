@@ -575,13 +575,12 @@ def test_the_virtual_env_leg_resolves_a_parse_interpreter(tmp_path):
                  / "tortoise-session-end.sh")
     (home / ".tortoise" / "hook-src-dir").write_text(
         str(home / "no-checkout"), encoding="utf-8")
-    # The interpreter running THIS test lives in a real venv, whose root
-    # `_tortoise_dir_python` finds via `<root>/pyvenv.cfg` then
-    # `<root>/bin/python`. ⛔ BUILT HERE, NOT BORROWED FROM THE ENVIRONMENT: the
-    # earlier version derived it from `sys.prefix` (then the repo's `.venv`) and
-    # FAILED — not skipped — on any checkout without one, where the product is
-    # fine. A venv is exactly `pyvenv.cfg` + `bin/python`, so making one costs a
-    # symlink to the (3.12+) interpreter running this suite.
+    # ⛔ BUILT HERE, NOT BORROWED FROM THE ENVIRONMENT. A venv is exactly
+    # `pyvenv.cfg` + `bin/python`, which is what `_tortoise_dir_python` looks for,
+    # so the test makes one: a symlink to the (3.12+) interpreter running this
+    # suite. The earlier version derived the root from `sys.prefix` (then the
+    # repo's `.venv`) and FAILED — not skipped — on any checkout without one,
+    # where the product is fine.
     venv_root = tmp_path / "venv"
     (venv_root / "bin").mkdir(parents=True)
     (venv_root / "bin" / "python").symlink_to(sys.executable)
@@ -623,7 +622,8 @@ def test_the_checkout_leg_resolves_a_parse_interpreter(tmp_path):
     slot `$HOME/.tortoise/hook-src-dir` and `../..` feed — whose `.venv` holds a
     usable interpreter. The parse must succeed.
 
-    Mutation: drop the `for CANDIDATE in …` loop from the worker's ladder — the
+    Mutation: delete the parse ladder's `for CANDIDATE in …` loop (the one in
+    `_worker`; the capture-resolution loop further down is unrelated) — the
     worker reports the no-interpreter failure and REDs here.
     """
     home = tmp_path / "home"

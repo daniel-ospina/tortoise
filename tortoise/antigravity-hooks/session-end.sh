@@ -423,14 +423,16 @@ _worker() {
     # user input): it is removed on EVERY exit from this point on, not only on
     # the ones that reached the parse.
     rm -f "$PAYLOAD" 2>/dev/null || true
-    # ⛔ THE REMEDY MUST BE HONEST ABOUT THE FLOOR. `command -v python3` is taken
-    # as found, but EVERY other leg goes through `_tortoise_dir_python`, which
-    # refuses anything below 3.12 — the package's floor, not something reading a
-    # JSON payload needs — so a 3.10/3.11 `VIRTUAL_ENV` or checkout is REJECTED
-    # here, and telling the operator to "provide a working .venv" without naming
-    # the version would send them to a remedy that cannot work.
+    # ⛔ THE REMEDY MUST BE HONEST ABOUT WHICH LEGS HAVE A FLOOR. `PYTHON_BIN`
+    # (here, and again inside `_tortoise_dir_python`) and `command -v python3`
+    # are USED AS FOUND — never probed. The `$VIRTUAL_ENV` and checkout legs DO
+    # go through `_tortoise_py_qualifies`, which refuses anything below 3.12 —
+    # the package's floor, not something reading a JSON payload needs — so a
+    # 3.10/3.11 venv or checkout is REJECTED here, and "provide a working .venv"
+    # without naming the version would send the operator to a remedy that
+    # cannot work.
     _record_breadcrumb antigravity \
-      "the installed Antigravity Stop hook found no usable python3 on PATH and no Python 3.12+ interpreter from PYTHON_BIN, VIRTUAL_ENV, TORTOISE_SRC_DIR, \$HOME/.tortoise/hook-src-dir or ../.. (every leg except a PATH python3 requires 3.12+, the version the package runs on), so it could not read the payload and captured nothing. Remedy: put a 3.12+ python3 on PATH, set PYTHON_BIN to one, or point VIRTUAL_ENV/TORTOISE_SRC_DIR at a 3.12+ environment"
+      "the installed Antigravity Stop hook found no usable python3 on PATH and no Python 3.12+ interpreter from VIRTUAL_ENV, TORTOISE_SRC_DIR, \$HOME/.tortoise/hook-src-dir or ../.. (those legs require 3.12+, the version the package runs on; PYTHON_BIN and a PATH python3 are used as found), so it could not read the payload and captured nothing. Remedy: put a 3.12+ python3 on PATH, set PYTHON_BIN to one, or point VIRTUAL_ENV/TORTOISE_SRC_DIR at a 3.12+ environment"
     exit 0
   fi
 
@@ -469,10 +471,11 @@ print(root0 or s(d.get("cwd")))
 
   # ⛔ A PAYLOAD WE COULD NOT READ AT ALL IS ITS OWN STATE, AND IT MUST LEAVE
   # EVIDENCE. `IDLE` empty means the parse produced NOTHING. With the ladder
-  # above, "no python3 anywhere" already exited earlier, so what reaches here is
-  # a `$PARSE_PY` that FAILED — missing or not executable (`PYTHON_BIN` is
-  # honoured as-is), or unable to read the payload (not JSON, not an object) —
-  # and, once a usable interpreter ran, an empty result. All of them fall
+  # above, "no interpreter anywhere" already exited earlier, so what reaches
+  # here is either a `$PARSE_PY` that did not produce the four lines — it is
+  # missing, not executable, or present-but-not-a-working-python (the "shell
+  # script wearing the name `python3`" shape the guard block names) — or a
+  # payload the interpreter refused (not JSON, not a JSON object). Both fall
   # through the idle gate below (`"" != "1"`) into the "not finished" branch —
   # silent no-capture — which is precisely the state this file's header promises
   # degrades to "file nothing, leave a breadcrumb". It matters more here than
@@ -481,7 +484,7 @@ print(root0 or s(d.get("cwd")))
   # precisely so it still works when the interpreter is what is broken.
   if [ -z "$IDLE" ]; then
     _record_breadcrumb antigravity \
-      "the installed Antigravity Stop hook could not read its stdin payload: $PARSE_PY produced no fields (it is missing or not executable, or the payload is not a JSON object), so nothing was filed. The Stop payload is unverified (#15607 unknown 3), so this is the shape to report, not to work around; if PYTHON_BIN is set, check that it runs"
+      "the installed Antigravity Stop hook could not read its stdin payload: $PARSE_PY produced no fields (it may be missing, not executable, or not a working python — a stub wearing the name), or the payload is not a JSON object, so nothing was filed. The Stop payload is unverified (#15607 unknown 3), so this is the shape to report, not to work around; if PYTHON_BIN is set, check that it runs a real python"
     exit 0
   fi
 
