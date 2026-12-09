@@ -108,7 +108,7 @@ Branch on what you find:
 
 ## 2. Harness self-adjudication (which agent are you?)
 
-Identify which of the seven supported harnesses you are. There is **no
+Identify which of the nine supported harnesses you are. There is **no
 harness-chooser UI** — you adjudicate from the table, then follow YOUR row.
 
 | # | Harness | Class | You can… |
@@ -118,8 +118,9 @@ harness-chooser UI** — you adjudicate from the table, then follow YOUR row.
 | 3 | **Codex** | self-install (config-write) | run shell commands; write project files |
 | 4 | **Pi** | self-install (config-write) | run shell commands; write project files |
 | 5 | **Hermes** | self-install (config-write) | run shell commands; write project files |
-| 6 | **Claude Desktop** | teach-human | **no local filesystem** — guide the human |
-| 7 | **Claude Web** | teach-human | **no local filesystem, no shell** — guide the human |
+| 6 | **Antigravity** | self-install (config-write) | run shell commands; write project files |
+| 7 | **Claude Desktop** | teach-human | **no local filesystem** — guide the human |
+| 8 | **Claude Web** | teach-human | **no local filesystem, no shell** — guide the human |
 
 If you are unsure which row applies (e.g. a wrapper/terminal agent), assume
 the config-writing class — you can verify after writing (section 3, failure
@@ -136,6 +137,22 @@ mode → teach-human fallback).
 > to no entry). Prefer the one command in §3b's Hermes row. Hermes discovers a project-local `.hermes/plugins/` only with
 > `HERMES_ENABLE_PROJECT_PLUGINS=1`, so the global plugin directory is the one
 > that arms.
+>
+> **#15607 — Antigravity is the sixth config-writing harness.** Google
+> Antigravity (App / CLI / standalone IDE) is a local agent with its own shell
+> and filesystem, and it reads ONE customization tree: workspace `.agents/`
+> (project) or `~/.gemini/config/` (global). Your MCP entry is
+> `mcpServers.tortoise` in `mcp_config.json` (`serverUrl`, OAuth — no
+> credential in the file by default) and the Tortoise seam is a hook pair in
+> `hooks.json`: `Stop` files the session, `SessionStart` fires the install
+> probe. `tortoise install antigravity` writes both halves;
+> `tortoise install antigravity --uninstall` removes both, and
+> `tortoise record off --harness antigravity` stops only the recorder. Two
+> client facts that change what you WRITE: Antigravity's `hooks.json` is keyed
+> by **hook name**, so ours is a hook named `tortoise` (not an event at the top
+> level), and MCP tools are **lazy-loaded** by default — reach them through
+> `call_mcp_tool` with `ServerName "tortoise"` rather than expecting a bare
+> `tortoise_*` name in the tool list.
 >
 > **#1701 — ChatGPT is an 8th harness, outside this table.** ChatGPT connects
 > key-less through OpenAI's custom MCP server (chatgpt.com/plugins → Add →
@@ -464,6 +481,65 @@ the store `tortoise sessions import --harness hermes --file <state.db>`
 backfills from. Stopping capture is `tortoise record off --harness hermes`;
 the MCP entry is deliberately left in place (stopping recording is not
 disconnecting the tools).
+
+### Antigravity (self-install)
+
+Google Antigravity reads a single customization tree — workspace `.agents/`
+(project) or `~/.gemini/config/` (global) — and everything Tortoise needs lives
+in it: `mcp_config.json` (the `mcpServers` map) and `hooks.json` (lifecycle
+hooks). Both halves are written by the product's own installer, so prefer it
+over hand-editing:
+
+```bash
+# Writes mcpServers.tortoise into ~/.gemini/config/mcp_config.json AND
+# <dir>/.agents/mcp_config.json (serverUrl + OAuth, no credential in either
+# file), and the Stop/SessionStart hook pair with its hooks.json registration.
+# It does NOT install the reusable skills; that is the step below.
+export TORTOISE_API_KEY=tt_YOUR_KEY
+tortoise install antigravity --dir .
+# The three reusable capabilities, into .agents/skills (Antigravity's
+# documented default skill root, docs antigravity.google/docs/skills):
+curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness antigravity
+# Capture on its own. It does not touch the MCP entry:
+tortoise record on --harness antigravity
+```
+
+`--scope global|workspace|both` picks which `mcp_config.json` files the entry
+goes into. The default is `both`, writing the SAME entry to each —
+**Antigravity documents no precedence between the two files**, so identical
+entries are the only shape where that question cannot change the answer. **The
+workspace file never carries a token**: `.agents/mcp_config.json` lives in a
+project that may be committed, and Antigravity documents no `${VAR}`
+indirection for `headers` — so `--api-key` requires `--scope global`, which
+writes the bearer form into the global file and leaves the project untouched.
+
+The installer **merges, never overwrites**: an `mcpServers.tortoise` entry it
+cannot prove it wrote is refused by name, with what it found, and nothing in the
+config is touched. `hooks.json` is keyed by HOOK NAME, so our registration is a
+hook named `tortoise` holding `Stop` and `SessionStart` handlers — a foreign
+hook of that name is left exactly as it was, and our handlers are appended
+beside it. Then **restart Antigravity (or open a new conversation)** — hooks and
+MCP entries are read at conversation start — and inspect `/hooks` in the TUI to
+see what loaded. MCP tools are lazy by default: call them through
+`call_mcp_tool` with `ServerName "tortoise"`, or list them from the schema cache
+Antigravity writes under `~/.gemini/antigravity/mcp/tortoise/`.
+
+Session capture comes from the same pair: `Stop` files the conversation with
+`harness=antigravity`, reading the transcript path from the hook payload
+(`transcriptPath` — `<app_data_dir>/brain/<conversationId>/.system_generated/
+logs/transcript.jsonl`), and `SessionStart` fires the install probe (harness +
+timestamp only, no content). Both are fail-open: a capture that cannot run
+leaves a breadcrumb under `~/.tortoise/capture-errors/` rather than blocking the
+session. Capture is opt-in per machine (`export TORTOISE_CAPTURE=1`);
+`tortoise record off --harness antigravity` stops it and leaves the MCP entry in
+place.
+
+> ⚠️ The Antigravity seam was written against the published docs (#15607) and
+> has not been exercised against a live Antigravity install: the transcript
+> SCHEMA, the OAuth handshake against our hosted endpoint, the exact `Stop`
+> payload and the tool namespacing are all unverified. If you are an
+> Antigravity agent and any of the above does not match what you observe, say
+> so and report what you saw — do not improvise around it.
 
 ### Pi (self-install)
 

@@ -122,7 +122,10 @@ test('#3729: the chooser leaf set and the key-less filter are derived from the v
   // #9660 owner ruling: `chatgpt` IS a chooser leaf now (the #2698 exclusion was
   // reversed), so it appears in BOTH derived lists.
   assert.deepEqual(chooserLeafIds(),
-    ['claude', 'claude-desktop', 'claude-web', 'codex', 'codexDesktop', 'cursor', 'pi', 'hermes', 'chatgpt'])
+    // #15607: Antigravity is a chooser leaf too (single-surface family), and it
+    // is NOT key-less — the connect step mints a key for it, so it never appears
+    // in the key-less connector list below.
+    ['claude', 'claude-desktop', 'claude-web', 'codex', 'codexDesktop', 'cursor', 'pi', 'hermes', 'antigravity', 'chatgpt'])
   assert.deepEqual(keylessChooserConnectorNames(), ['Claude Desktop', 'Claude Web', 'ChatGPT'])
   assert.equal(HARNESS_NAMES.chatgpt, 'ChatGPT')
   assert.ok(HARNESS_OAUTH.includes('chatgpt'), 'chatgpt is key-less in the vocabulary')

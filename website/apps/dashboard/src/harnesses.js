@@ -170,6 +170,12 @@ export const HARNESS_CAPTURE_SEAM = {
   // and the one the version contract grades — the same relation OpenClaw's
   // entry file has above.
   hermes: 'tortoise/hermes-plugin/__init__.py',
+  // #15607 stage 2: Antigravity's seam is a PAIR of shell hooks registered from
+  // its own `hooks.json` — `Stop` files the session, `SessionStart` fires the
+  // install probe. The declared artifact is the CAPTURE half's script, the same
+  // relation `cursor` above has to its session-end hook; the two are graded as
+  // ONE install-contract generation.
+  antigravity: 'tortoise/antigravity-hooks/session-end.sh',
 }
 
 const CAPTURE_SEAM_HARNESSES = new Set(Object.keys(HARNESS_CAPTURE_SEAM))
@@ -205,6 +211,10 @@ export const HARNESS_CAPTURE_SUPPORT = {
   // block-4 gate, the status strip and the checkmark all follow without a
   // per-harness UI branch.
   hermes: CAPTURE_SEAM_HARNESSES.has('hermes'),
+  // #15607: DERIVED from the seam like every entry here. Antigravity's `Stop`
+  // hook files with `harness=antigravity`, so block 4's switch, the status
+  // strip and the checkmark all follow with no per-harness UI code.
+  antigravity: CAPTURE_SEAM_HARNESSES.has('antigravity'),
   chatgpt: false,        // #1701: cloud-hosted — no server-visible filing signal
 }
 
@@ -224,6 +234,11 @@ export const HARNESS_CAPTURE_REQUIRES_OPT_IN = {
   // Agent-sessions switch still governs — the server answers 409 while it is
   // off, and the plugin honours that.
   hermes: false,
+  // #15607: Antigravity's hooks are SHELL hooks that shell out to
+  // `tortoise sessions import`, whose consent gate refuses before it writes —
+  // the same class as Claude/Codex/Cursor, so the per-machine opt-in applies
+  // and the success screen must say so.
+  antigravity: true,
 }
 
 const CURSOR_MCP_CONFIG_ENV = {
@@ -339,6 +354,10 @@ export const HARNESS_NAMES = {
   // #15545 stage 3: Hermes (Nous Research) — a local, config-writing agent
   // whose seam is a native Python plugin in `~/.hermes/plugins/`.
   hermes: 'Hermes',
+  // #15607: Google Antigravity — a local, config-writing agent whose tool entry
+  // lives in `mcp_config.json` and whose capture seam is a pair of hooks in
+  // `hooks.json` (global `~/.gemini/config/` or workspace `.agents/`).
+  antigravity: 'Antigravity',
   chatgpt: 'ChatGPT',
 }
 
@@ -567,6 +586,33 @@ tortoise record off --harness hermes
 # Backfill past Hermes sessions with (a separate, consent-gated path):
 tortoise sessions import --harness hermes --file <state.db>`
 
+// #15607 stage 2: the Antigravity capture-INSTALL step — the hook pair that
+// files each session from `Stop` and fires an install probe from `SessionStart`.
+// `optIn: true`: both scripts shell out to `tortoise sessions import`, whose
+// consent gate refuses BEFORE anything is written, so the per-machine opt-in
+// genuinely gates filing (the Claude/Codex/Cursor class, not Pi's).
+export const ANTIGRAVITY_CAPTURE_INSTALL = `${captureInstallNote({
+  heading: 'Session capture for Antigravity (#15607)',
+  inert: 'the Stop hook files no session to Tortoise Cloud',
+  stays: 'The transcript stays in Antigravity\'s own brain/<conversationId> store',
+})}
+# Antigravity reads lifecycle hooks from hooks.json — global
+# ~/.gemini/config/hooks.json or workspace <project>/.agents/hooks.json — and
+# passes every handler a JSON payload on stdin whose transcriptPath names the
+# conversation transcript.
+# The seam is a PAIR shipped in tortoise/antigravity-hooks/ and installed as
+# ~/.gemini/config/hooks/:
+#   Stop         -> tortoise/antigravity-hooks/session-end.sh
+#                   (files the session)
+#   SessionStart -> tortoise/antigravity-hooks/session-start.sh
+#                   (install probe: harness + timestamp only, no content)
+# Install it with the product's own seam installer (it copies both scripts to
+# ~/.gemini/config/hooks/ and merges their registrations under the hook NAME
+# "tortoise" — Antigravity\'s hooks.json is keyed by hook name, not by event):
+tortoise record on --harness antigravity
+# Stop recording later without disconnecting the tools:
+tortoise record off --harness antigravity`
+
 // ⛔ REFERENCE-ONLY COPY (#3802). `HARNESS_INSTALL` — together with
 // `HARNESS_STEPS`, `HARNESS_SKILLS`, `HARNESS_PERSIST`, `HARNESS_SKILLLESS`,
 // `HARNESS_SKILLS_IN_PROMPT` and `HARNESS_SKILLS_IN_STEPS` — has ZERO live
@@ -678,6 +724,13 @@ ${PI_CAPTURE_INSTALL}
     `tortoise install hermes${key ? ` --api-key ${key}` : ''}
 
 ${HERMES_CAPTURE_INSTALL}`,
+  // #15607: Antigravity — reference-only, the same reachability rule as Hermes.
+  // The live path is the agent prompt (`wizardPromptText` over the shipped
+  // installer); this body exists so the A0 rollback render has one.
+  antigravity: (key) =>
+    `tortoise install antigravity${key ? ` --api-key ${key}` : ''}
+
+${ANTIGRAVITY_CAPTURE_INSTALL}`,
   openclaw: () =>
     `# OpenClaw has no shell-hook surface — the seam is a native plugin.
 # Preferred: install it with the product (writes the plugin AND enables it):
@@ -806,6 +859,8 @@ chmod +x .claude/hooks/session-start.sh .claude/hooks/session-end.sh .claude/hoo
   cursor: CURSOR_CAPTURE_INSTALL,
   // #15545 stage 2: the Hermes plugin — same sharing rule.
   hermes: HERMES_CAPTURE_INSTALL,
+  // #15607: the Antigravity hook pair — same sharing rule.
+  antigravity: ANTIGRAVITY_CAPTURE_INSTALL,
 }
 
 // #3661: the claude-web filing paragraph, extracted so the gated-off branch is
@@ -894,7 +949,7 @@ export const HARNESS_CAPTURE_LAST_ATTEMPT = (detail) =>
 export const HARNESS_PERSIST = (key) =>
   `# Persist the key for future sessions — add this line to your shell profile (~/.zshrc, ~/.bashrc, or equivalent):\nexport TORTOISE_API_KEY=${key}`
 
-export const HARNESS_ORDER = ['claude', 'claude-desktop', 'claude-web', 'codex', 'cursor', 'pi', 'hermes', 'chatgpt']
+export const HARNESS_ORDER = ['claude', 'claude-desktop', 'claude-web', 'codex', 'cursor', 'pi', 'hermes', 'antigravity', 'chatgpt']
 
 // ── #2912: the wizard's TWO-LEVEL harness chooser ─────────────────────────
 // The connect step used to render 6 flat tabs (Claude Code / Claude Desktop /
@@ -950,6 +1005,10 @@ export const HARNESS_FAMILIES = Object.freeze([
   // with one plugin path) — the same shape as Cursor/Pi, so the family id IS
   // the leaf id and no surface level is rendered for it.
   Object.freeze({ id: 'hermes', name: 'Hermes', surfaces: Object.freeze([]) }),
+  // #15607: Antigravity is single-surface too — one agent (App / CLI / IDE share
+  // one customization tree and one `hooks.json`), so the family id IS the leaf
+  // id and no surface level is rendered for it, exactly as for Cursor/Pi/Hermes.
+  Object.freeze({ id: 'antigravity', name: 'Antigravity', surfaces: Object.freeze([]) }),
   // #9660 owner ruling: ChatGPT is a first-class journey (single-choice family).
   Object.freeze({ id: 'chatgpt', name: 'ChatGPT', surfaces: Object.freeze([]) }),
 ])
@@ -1091,7 +1150,7 @@ export function analyticsHarnessOf(leaf) {
 // These exports are ADDITIVE — the legacy HARNESS_* exports stay (the ARCHIVED
 // #1643 wizard render + Memory-sources capture rows depend on them; A0 rollback
 // path).
-export const HARNESS_SELF_INSTALL = ['claude', 'codex', 'cursor', 'pi', 'hermes']
+export const HARNESS_SELF_INSTALL = ['claude', 'codex', 'cursor', 'pi', 'hermes', 'antigravity']
 
 // #14907 BLOCK 4's visibility gate — the REAL recorder map the spec names
 // ("Block 4's visibility is driven by the real recorder map, so OpenClaw later
@@ -1123,6 +1182,10 @@ export const HARNESS_RECORDER = Object.freeze({
   // file the session with `harness=hermes`, so the leaf's install puts a real
   // recorder on the machine and block 4's switch is honest.
   hermes: 'hermes',
+  // #15607: Antigravity's `Stop` hook files the session with
+  // `harness=antigravity`, so this leaf's install puts a real recorder on the
+  // machine and block 4's switch is honest.
+  antigravity: 'antigravity',
 })
 
 export const HARNESS_TEACH_HUMAN = ['claude-desktop', 'claude-web', 'chatgpt']

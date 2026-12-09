@@ -106,6 +106,9 @@ Installs the official Tortoise skills into the harness's skills directory:
   hermes -> $HERMES_HOME/skills (personal; default ~/.hermes/skills — the
             agent's "primary directory and source of truth", docs
             user-guide/features/skills)
+  antigravity -> .agents/skills (project) — Antigravity's documented default
+            skill root (docs antigravity.google/docs/skills: "Antigravity
+            defaults to .agents/skills"), the same path Codex reads
 
 Run: curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness <harness>
 HELP
@@ -123,7 +126,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$HARNESS" ]; then
-  echo "Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi|hermes" >&2
+  echo "Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi|hermes|antigravity" >&2
   exit 2
 fi
 
@@ -156,6 +159,12 @@ case "$HARNESS" in
   # <that>/skills — "the primary directory and source of truth" (docs
   # user-guide/features/skills). `hermes_skills_root` owns the resolution.
   hermes) DEST="$(hermes_skills_root)/skills" ;;
+  # #15607: Antigravity's default skill root is `.agents/skills` in the
+  # workspace (its docs: "Antigravity defaults to .agents/skills, but still
+  # maintains backward compatibility for .agent/skills"). The PERSONAL root is
+  # ~/.gemini/config/skills, which this installer deliberately does not write:
+  # like the Codex arm above, it writes the project root only.
+  antigravity) DEST=".agents/skills" ;;
   *) echo "Unknown harness: $HARNESS (expected claude|codex|cursor|pi|hermes)" >&2; exit 2 ;;
 esac
 

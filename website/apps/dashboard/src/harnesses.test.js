@@ -56,8 +56,11 @@ test('#4365: the shipped set is exactly three capabilities, and the claim is der
     'the shipped set must never include onboarding — it is not a skill')
 })
 
-test('DE2E-5: the 8-harness vocabulary — self-install (5) + teach-human (3, incl. OAuth chatgpt) cover HARNESS_ORDER exactly', () => {
-  assert.equal(HARNESS_ORDER.length, 8)
+test('DE2E-5: the 9-harness vocabulary — self-install (6) + teach-human (3, incl. OAuth chatgpt) cover HARNESS_ORDER exactly', () => {
+  // #15607: Antigravity joins the self-install class — a local agent with a
+  // shell and a filesystem whose install is a config write (mcpServers.tortoise)
+  // plus a hook pair in its own hooks.json.
+  assert.equal(HARNESS_ORDER.length, 9)
   assert.deepEqual([...HARNESS_ORDER].sort(), [...Object.keys(HARNESS_NAMES)].sort())
   const split = [...HARNESS_SELF_INSTALL, ...HARNESS_TEACH_HUMAN].sort()
   assert.deepEqual(split, [...HARNESS_ORDER].sort(), 'self-install ∪ teach-human == all 8')
@@ -66,7 +69,8 @@ test('DE2E-5: the 8-harness vocabulary — self-install (5) + teach-human (3, in
   // #15545 stage 3: hermes joins the self-install class — a local agent with a
   // shell and a filesystem whose install is a config write (the mcp_servers
   // entry) plus a plugin directory.
-  assert.deepEqual(HARNESS_SELF_INSTALL.sort(), ['claude', 'codex', 'cursor', 'hermes', 'pi'].sort())
+  assert.deepEqual(HARNESS_SELF_INSTALL.sort(),
+    ['antigravity', 'claude', 'codex', 'cursor', 'hermes', 'pi'].sort())
   // #1701: chatgpt joins the teach-human vocabulary (no local shell/cloud —
   // the HUMAN completes the connector steps) AND is an OAuth-only harness.
   // #2865: the two Claude connector leaves join it — their recipe is key-less
@@ -86,7 +90,8 @@ test('#14907: HARNESS_RECORDER is the real recorder map, and it is the one gate 
   // attempt at block 4 gated on, which silently dropped the ONE leaf whose
   // install writes a recorder but which the agent does not install for you.
   assert.deepEqual(Object.keys(HARNESS_RECORDER).sort(),
-    ['claude', 'codex', 'codexDesktop', 'cursor', 'hermes', 'pi'].sort(),
+    ['antigravity', 'claude', 'codex', 'codexDesktop', 'cursor', 'hermes',
+      'pi'].sort(),
     'the recorder map is the five self-install recorders PLUS codexDesktop — the leaf that installs '
     + 'the codex recorder through a human-pasted TOML (Codex Desktop shares $CODEX_HOME, its hooks and '
     + 'its session store with the CLI)')
@@ -141,15 +146,16 @@ test('#3430: the ONE rendered config block survives; the unrendered per-harness 
 // leaf would render a chooser entry with no payload behind it).
 test('#2912: HARNESS_FAMILIES groups the leaf vocabulary (Claude 3 + Codex 2 + Cursor/Pi/ChatGPT)', () => {
   // #9660 owner ruling: 'chatgpt' joined as a single-choice family.
-  assert.deepEqual(HARNESS_FAMILY_IDS, ['claude', 'codex', 'cursor', 'pi', 'hermes', 'chatgpt'])
+  assert.deepEqual(HARNESS_FAMILY_IDS,
+    ['claude', 'codex', 'cursor', 'pi', 'hermes', 'antigravity', 'chatgpt'])
   const surfaceIds = HARNESS_FAMILIES.flatMap((f) => f.surfaces.map((s) => s.id))
   const claude = HARNESS_FAMILIES.find((f) => f.id === 'claude')
   const codex = HARNESS_FAMILIES.find((f) => f.id === 'codex')
   assert.deepEqual(claude.surfaces.map((s) => s.id), ['claude', 'claude-desktop', 'claude-web'])
   assert.deepEqual(codex.surfaces.map((s) => s.id), ['codex', 'codexDesktop'])
-  // Cursor/Pi/Hermes/ChatGPT are single-choice: family id == leaf id, no
-  // surface row (#15545 stage 3 added Hermes).
-  for (const id of ['cursor', 'pi', 'hermes', 'chatgpt']) {
+  // Cursor/Pi/Hermes/Antigravity/ChatGPT are single-choice: family id == leaf
+  // id, no surface row (#15545 stage 3 added Hermes, #15607 Antigravity).
+  for (const id of ['cursor', 'pi', 'hermes', 'antigravity', 'chatgpt']) {
     assert.deepEqual(HARNESS_FAMILIES.find((f) => f.id === id).surfaces, [])
   }
   // Every chooser id resolves to a real leaf — 'codexDesktop' is the ONE
@@ -225,7 +231,8 @@ test('#2936: analyticsHarnessOf maps the UI-only leaf, and refuses the unattribu
     ...HARNESS_FAMILIES.flatMap((f) => f.surfaces.map((s) => s.id)),
   ])
   assert.deepEqual([...chooserLeaves].sort(),
-    ['chatgpt', 'claude', 'claude-desktop', 'claude-web', 'codex', 'codexDesktop', 'cursor', 'hermes', 'pi'],
+    ['antigravity', 'chatgpt', 'claude', 'claude-desktop', 'claude-web',
+      'codex', 'codexDesktop', 'cursor', 'hermes', 'pi'],
     'the chooser leaf population moved — re-check the analytics mapping for the new leaf')
   for (const leaf of chooserLeaves) {
     if (leaf === 'chatgpt') continue  // #1701: deliberately inert (see above)
@@ -308,7 +315,8 @@ test('DE2E-5: EVERY harness verifies through an ADVERTISED tool — the clause i
   // with its own expectation: the ADVERTISED name, not the retired one.
   const rendered = [...HARNESS_ORDER]
   assert.deepEqual(rendered.slice().sort(),
-    ['chatgpt', 'claude', 'claude-desktop', 'claude-web', 'codex', 'cursor', 'hermes', 'pi'],
+    ['antigravity', 'chatgpt', 'claude', 'claude-desktop', 'claude-web',
+      'codex', 'cursor', 'hermes', 'pi'],
     'the verify contract covers every harness with a rendered surface')
   // The legacy list is ASSERTED, not inferred: a leaf that is not named here must
   // get the advertised call, so a future grant-based harness cannot silently
@@ -316,7 +324,8 @@ test('DE2E-5: EVERY harness verifies through an ADVERTISED tool — the clause i
   // of this guard, where `else` REQUIRED `tortoise_health` of any non-chatgpt
   // harness — the guard itself pushed the next author at the wrong name).
   assert.deepEqual([...LEGACY_VERIFY_HARNESSES].sort(),
-    ['claude', 'claude-desktop', 'claude-web', 'codex', 'cursor', 'hermes', 'pi'],
+    ['antigravity', 'claude', 'claude-desktop', 'claude-web', 'codex', 'cursor',
+      'hermes', 'pi'],
     'the leaves that keep the legacy `tortoise_health` body, listed by name')
   for (const h of rendered) {
     const step2 = wizardPromptText(h, 2, KEY, 'included') || ''
@@ -469,7 +478,8 @@ test('the RENDERED wizard prompts never inline a Bearer header or a project conf
   // no-shell fallback, in a private file the copy tells the human to chmod 600 —
   // a designed exception, not an oversight.
   const withPrompts = HARNESS_ORDER.filter((h) => h !== 'chatgpt')
-  assert.equal(withPrompts.length, 7, 'seven harnesses render a wizard prompt')
+  // #15607: eight now — Antigravity joined the population.
+  assert.equal(withPrompts.length, 8, 'eight harnesses render a wizard prompt')
   for (const h of withPrompts) {
     for (const step of [1, 2]) {
       const text = wizardPromptText(h, step, KEY, 'included') || ''
@@ -697,7 +707,11 @@ test('#3661: every capture surface names the opt-in, and none claims capture hap
   // (the hook seams file nothing until TORTOISE_CAPTURE=1; installing the Pi
   // extension IS its opt-in — tests/test_pi_capture_hooks.py pins that decision).
   assert.deepEqual(HARNESS_CAPTURE_REQUIRES_OPT_IN,
-    { claude: true, codex: true, cursor: true, pi: false, hermes: false },
+    { claude: true, codex: true, cursor: true, pi: false, hermes: false,
+      // #15607: Antigravity's hooks shell out to `sessions import`, whose
+      // consent gate refuses BEFORE it writes — the hook-seam class, so the
+      // per-machine opt-in really is the gate.
+      antigravity: true },
     'the per-seam opt-in map decides the capture PROMISE — its values are load-bearing')
   for (const [h, gated] of Object.entries(HARNESS_CAPTURE_REQUIRES_OPT_IN)) {
     const snippet = HARNESS_CAPTURE_INSTALL[h]
