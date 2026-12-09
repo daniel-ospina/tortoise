@@ -231,8 +231,7 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     # this call ends, and the line must say both numbers.
     part_line = next(row for row in preview["lines"] if part_set_id in row)
     assert "not retired" not in part_line          # they DO stop rendering
-    assert f"its {len(features)} memberships end as parts below this call" \
-        in part_line
+    assert f"its {len(features)} memberships end with this call" in part_line
     assert "none still renders" in part_line
     # the two payload sets say the same thing the line does, per arm
     part_impact = _impact(preview, part_set_id)
@@ -388,12 +387,41 @@ def test_a_source_arm_names_both_counts_when_a_member_ends_as_a_part(lane):
     line = next(row for row in preview["lines"] if set_id in row)
     # ⛔ the two counts differ (2 survive, 1 ends), so swapping them reddens
     assert "2 memberships still render" in line
-    assert "1 more ends as a part below this call" in line
+    assert "1 more ends with this call" in line
 
     lane.apply(root, confirmation=preview["confirmation"])
 
     browse = lane.sdk._choice_set_read(read="browse")
     assert "2 members" in next(row for row in browse["lines"] if set_id in row)
+
+
+def test_a_source_arm_does_not_call_the_root_a_part_below(lane):
+    """The ending member can be the ROOT, which ends because the caller asked —
+    not "as a part below this call".
+
+    `R -> F`, and `F` sources a set citing `R` itself. Deprecating `R` ends `R`
+    (row reason `you asked`) and `F` (a part below), so the set's ending
+    membership is the root: the count is right and only the relation was
+    invented. An invented relation in the line a human confirms is the same
+    defect class as the count it replaced.
+    """
+    root = lane.product("R")
+    part = lane.object("F", "feature")
+    other = lane.object("O", "product")
+    lane.link(root, part)
+    set_id = lane.set_write(operation="add", word="mutuallyExclusive",
+                            source=part, members=[root, other])["set_id"]
+
+    preview = lane.preview(root)
+
+    impact = _impact(preview, set_id)
+    assert impact["arm"] == "source"
+    assert impact["ending_members"] == [root]      # the ROOT is what this call ends
+    line = next(row for row in preview["lines"] if set_id in row)
+    assert "1 membership still renders" in line
+    assert "1 more ends with this call" in line
+    assert "as a part below this call" not in line, (
+        f"the root is not a part below: {line!r}")
 
 
 def test_the_distinct_mitigation_count_is_counted_once_across_sets(lane):
@@ -940,12 +968,15 @@ def test_a_node_already_walked_that_returns_through_a_cycle_is_not_reported_as_c
     root, bee = lane.feature("root"), lane.feature("bee")
     lane.link(root, bee)
     lane.link(bee, root)
-    # ⛔ a LIVE part under the root is what makes this test discriminate the
-    # `part not in expanded` guard: without it, `_live_below(root)` is empty either
-    # way and the row is suppressed by the empty-descent arm rather than by the
-    # "its parts were already walked" rule, so deleting that guard changed nothing
-    # in the suite. With it, a guard-less walk claims the bound cut
-    # `orphan` — an ended root's parts it enumerated at depth 0.
+    # ⛔ a LIVE part under the root keeps this shape from being vacuous: without it
+    # `_live_below(root)` is empty and the row is suppressed by the empty descent
+    # rather than by anything about the cycle. WITH it a guard-less walk used to
+    # claim the bound cut `orphan`; after the ended arm's `planned` filter landed it
+    # is refused for a second reason too (orphan is planned at depth 1 — this call
+    # ends it anyway), so this test now pins the CYCLE spelling of the rule and the
+    # `part not in expanded` guard's pin is
+    # test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut
+    # (measured: deleting the guard reddens that one, not this one).
     orphan = lane.feature("orphan under the cycle")
     lane.link(root, orphan)
     for node in (root, bee):
@@ -956,6 +987,65 @@ def test_a_node_already_walked_that_returns_through_a_cycle_is_not_reported_as_c
     assert cyclic["bounded"] is False
     assert cyclic["would_not"] == []
     assert orphan in _ids(cyclic["would_end"])
+
+
+def test_a_live_part_below_an_ended_part_is_not_a_bound_claim_when_this_call_ends_it(lane):
+    """A truncation is owed only where a deeper walk ends something NEW.
+
+    `root` live, `leaf` ended, `root <-> leaf`: the cycle sends the ended leaf back
+    past the bound as a part of the root, so at `max_depth=0` it is disclosed and
+    `bounded` set — but the only live row below `leaf` is the ROOT, which this call
+    ends anyway (`you asked`, depth 0). No deeper bound ends anything new: measured,
+    `max_depth=1` ends the identical set and reports `bounded=False`, so the
+    receipt's “the walk stopped at the depth bound” was a retry invitation that
+    cannot help — the over-claim this branch exists to remove, one level down.
+    """
+    root, leaf = lane.feature("root"), lane.feature("leaf")
+    lane.link(root, leaf)
+    lane.link(leaf, root)
+    lane.sdk.update_knowledge(leaf, status="deprecated")
+
+    cut = lane.preview(root, max_depth=0)
+
+    assert cut["would_not"] == []
+    assert cut["bounded"] is False
+    assert "the walk stopped at the depth bound" not in cut["receipt"]
+
+    deeper = lane.preview(root, max_depth=1)
+    assert _ids(deeper["would_end"]) == _ids(cut["would_end"]) == [root]
+    assert deeper["bounded"] is False
+
+
+def test_a_spare_row_from_an_earlier_round_is_rejudged_against_the_last_cut_set(lane):
+    """`cut_here` is round-local; the receipt is not.
+
+    `R -> P`, `R -> A`, `A -> W`, `W -> P`, all live, `max_depth=1`: `P` is spared in
+    round 1 — “still used by W (live)”, because `W` was unplanned then — and `W` is
+    CUT by the bound in the boundary round. A spared part is re-candidated only when
+    its named whole gets PLANNED, and a cut whole never does, so the stale reason
+    survived into a receipt that reports `W` as “deeper than the cascade bound”
+    (measured). The boundary round now re-judges every part it still holds a spare
+    row for, so one predicate decides both.
+    """
+    r = lane.product("acme")
+    p, a, w = lane.feature("p"), lane.feature("a"), lane.feature("w")
+    lane.link(r, p)
+    lane.link(r, a)
+    lane.link(a, w)
+    lane.link(w, p)
+
+    cut = lane.preview(r, max_depth=1)
+
+    reasons = {row["id"]: row["reason"] for row in cut["would_not"]}
+    assert reasons[w] == "deeper than the cascade bound (max_depth=1)"
+    assert reasons[p] == "deeper than the cascade bound (max_depth=1)", (
+        f"P still blames a whole the same receipt reports as cut: {reasons[p]!r}")
+    assert cut["bounded"] is True
+    _no_live_reason_names_a_bound_cut(cut)
+
+    # the bound is the true reason: a deeper walk ends the whole chain
+    deeper = lane.preview(r, max_depth=3)
+    assert {w, p} <= set(_ids(deeper["would_end"]))
 
 
 def test_a_chain_prunes_to_the_fixpoint_and_a_depth_bound_is_reported(lane):

@@ -525,7 +525,21 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                     _bare_children(proj, frontier)]
         for whole in frontier:
             children.extend((whole, part) for part in _set_parts(has_part, whole))
-        candidates = sorted({part for _whole, part in children if part})
+        beyond_bound = depth > bound
+        # ⛔ A PART SPARED IN AN EARLIER ROUND IS RE-JUDGED IN THE BOUNDARY ROUND.
+        # `cut_here` is round-local; the receipt is not. A part spared at depth d
+        # with “still used by W (live)” is only re-candidated when W gets PLANNED —
+        # and a W the boundary round CUTS never is, so the stale reason survived into
+        # a receipt that reports W as “deeper than the cascade bound”. Measured
+        # (`R → P`, `R → A`, `A → W`, `W → P`, all live, `max_depth=1`): `W` was cut by
+        # the bound and `P` still said “still used by feature:W (live)” in the same
+        # receipt — the contradiction `_no_live_reason_names_a_bound_cut` says cannot
+        # happen. Reconsidering them here is what lets the boundary round's own
+        # predicate decide, rather than a picker that never saw `cut_here`.
+        reconsider = ({p for p in spared if p not in planned}
+                      if beyond_bound else set())
+        candidates = sorted({part for _whole, part in children if part}
+                            | reconsider)
         parents: dict[str, list[str]] = {c: [] for c in candidates}
         for whole, part in children:
             parents.setdefault(part, []).append(whole)
@@ -536,7 +550,6 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
         load(candidates)
         load([w for ws in parents.values() for w in ws])
 
-        beyond_bound = depth > bound
         next_frontier: list[str] = []
         # ⛔ WHICH CANDIDATES THIS ROUND CUTS BY THE BOUND IS DECIDED BEFORE ANY
         # REASON IS WRITTEN, because one row's reason reads another row's fate.
@@ -609,6 +622,13 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
             #     that did not happen and `bounded` would promise a retry that can end
             #     nothing new — the very over-claim the `live_wholes` branch below
             #     exists to refuse.
+            #   * …and that live node is NOT one this call already ends (`planned`).
+            #     A planned row is ended whatever the bound is, so it is no evidence
+            #     of a deeper walk's reach: `root` live, `n1` ended, `root <-> n1`, at
+            #     `max_depth=0` the only live row below `n1` is the ROOT itself, and
+            #     `max_depth=1` ends the identical set (measured). Counting it set
+            #     `bounded=True` and printed “stopped at the depth bound” over a retry
+            #     that ends nothing new.
             #   * The cycle spelling is the same rule: `root <-> bee` at
             #     `max_depth=1` sends the ROOT back past the bound, and the root
             #     is always in `expanded` (it opens the walk), so no cut is
@@ -640,7 +660,9 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                         #                                    something under it, so the row
                         #                                    would state a relation that
                         #                                    does not exist), and do not bound
-                        below = _live_below(proj, has_part, nodes, load, part)
+                        below = [b for b in
+                                 _live_below(proj, has_part, nodes, load, part)
+                                 if b not in planned]
                         verdicts = [_bounds_live_whole(proj, has_part, nodes, load,
                                                        planned, b, cut_here)
                                     for b in below]
@@ -839,8 +861,9 @@ def _impacts(sdk, planned_ids: set[str]
             # * a membership edge is NOT retired by a source ending (§6.1 — no
             #   `memberRetired` row, the members stay live), and
             # * a member that this SAME call ends as a part below (`hasPart` over
-            #   the product's own features — the canonical cascade) stops
-            #   rendering as a member, so it must not be counted as staying.
+            #   the product's own features — the canonical cascade), or the root
+            #   itself because the caller asked for it, stops rendering as a
+            #   member, so it must not be counted as staying.
             #
             # ⛔ The split is TAKEN from `_member_buckets`, never re-implemented:
             # a second copy of the browse arithmetic drifts the moment the read
@@ -1005,13 +1028,21 @@ def _render(plan: CascadePlan, token: str | None) -> list[str]:
                 # source ending retires NO membership edge: no `memberRetired` row
                 # is written, the members stay live, and the set still renders —
                 # so neither "close" nor "read as ended" is true. BUT a member
-                # that THIS call ends as a part below (a `hasPart` set over the
-                # product's own features — the canonical cascade) stops rendering
-                # as a member, so the surviving count is the render set MINUS the
-                # parts this cascade ends, and the line says both numbers. This is
-                # the one line a human reads before confirming: counting an ended
-                # part as "still renders" over-states what survives exactly as
-                # badly as calling a surviving membership "closed".
+                # that THIS call ends (a part of a `hasPart` set — the canonical
+                # cascade — or the root itself, which ends because the caller
+                # asked) stops rendering as a member, so the surviving count is the
+                # render set MINUS the membership this cascade ends, and the line
+                # says both numbers. This is the one line a human reads before
+                # confirming: counting an ended member as "still renders"
+                # over-states what survives exactly as badly as calling a
+                # surviving membership "closed".
+                #
+                # ⛔ "with this call", NOT "as a part below this call": the ending
+                # member can be the ROOT (`_choice_set_write(word=…, source=<root's
+                # own part>, members=[root, …])` — measured), whose own row says
+                # `you asked`, not "part below". The count is the same; the relation
+                # would be invented, and an invented relation in the confirming line
+                # is the same defect as the count this block exists to fix.
                 n = len(impact.members)
                 ending = len(impact.ending_members)
                 _prefix = ("source ending — the whole set stops pricing; it "
@@ -1020,13 +1051,11 @@ def _render(plan: CascadePlan, token: str | None) -> list[str]:
                     clauses.append(
                         f"{_prefix}; {n} {_plural(n, 'membership')} still "
                         f"{_plural(n, 'renders', 'render')}, and {ending} more "
-                        f"{_plural(ending, 'ends', 'end')} as "
-                        f"{_plural(ending, 'a part', 'parts')} below this call")
+                        f"{_plural(ending, 'ends', 'end')} with this call")
                 elif ending:
                     clauses.append(
                         f"{_prefix}; its {ending} {_plural(ending, 'membership')} "
-                        f"{_plural(ending, 'ends', 'end')} as "
-                        f"{_plural(ending, 'a part', 'parts')} below this call, "
+                        f"{_plural(ending, 'ends', 'end')} with this call, "
                         "so none still renders")
                 elif n:
                     clauses.append(
