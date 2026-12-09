@@ -8301,6 +8301,72 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
         assert "not changed" in (only_a_denies.get("continuity_refused") or ()), \
             only_a_denies
 
+    def test_a_continuity_clause_that_STATES_ANOTHER_VALUE_is_not_evidence(self) -> None:
+        """⛔ Review of 57565a6d1f, P2 (MEASURED): the decisive continuity refusal fired on a
+        cue whose OWN CLAUSE states a value the earlier claim does not, so a real conflict
+        was recorded nowhere and the record's reason was false.
+
+        *"Support is 24 hours for all tiers."* / *"Support is unchanged at 48 hours."* was
+        ``held`` with ``continuity_refused=['unchanged']`` — *"about this pair, so nothing
+        was replaced"* — while the two statements state DIFFERENT durations for one
+        attribute, and the rung was never asked. `origin/main` asked it.
+
+        ⛔ ASSERTED ON WHICH ARM DECIDED, not only on the verdict: this pair is ``held`` on
+        BOTH sides of the fix when nothing arms a decider (the rung returns no label), so a
+        verdict-only row would pass straight over the defect. Armed with a decider the rung
+        must be ASKED and its answer must stand.
+
+        ⛔ DISCRIMINATING TWIN: the SAME cue where the value `b` states is the one `a`
+        already states still refuses, rung never asked — so this row is not passing because
+        the continuity read stopped firing.
+        """
+        from tortoise.connection_dispatch import NLI_CONTRADICTION
+
+        asked: list = []
+
+        def decider(items, _asked=asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        disagreed = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged at 48 hours.",
+            decider=decider)
+        assert asked != [], disagreed
+        assert not (disagreed.get("continuity_refused") or ()), disagreed
+        assert disagreed["verdict"] == NLI_CONTRADICTION, disagreed
+
+        # ⛔ THE OTHER SHAPE FROM THE FINDING: `b`'s continuity is relative to a value `a`
+        # never stated (*"not changed from 60 days"* against an earlier *30 days*).
+        from_asked: list = []
+
+        def from_decider(items, _asked=from_asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        from_sixty = self._verdict(
+            "The policy is 30 days.",
+            "The policy has not changed from 60 days.",
+            decider=from_decider)
+        assert from_asked != [], from_sixty
+        assert not (from_sixty.get("continuity_refused") or ()), from_sixty
+
+        # ⛔ THE TWIN: `b` states the value `a` states, so "unchanged" IS a restatement
+        # about this pair — refused, and the rung is not consulted.
+        same_asked: list = []
+
+        def same_decider(items, _asked=same_asked):
+            _asked.append(items)
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        restated = self._verdict(
+            "Support is 24 hours for all tiers.",
+            "Support is unchanged at 24 hours.",
+            decider=same_decider)
+        assert same_asked == [], restated
+        assert "unchanged" in (restated.get("continuity_refused") or ()), restated
+        assert restated["verdict"] != NLI_CONTRADICTION, restated
+
 
 class TestTwoSourcesNeverReplaceEachOther:
     """⛔ Owner ruling on #14924: *"a tweet from A and a tweet from B do not supersede each
