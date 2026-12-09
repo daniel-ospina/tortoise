@@ -10173,17 +10173,30 @@ def _attachments_preserved(prior: dict, candidate: dict) -> bool:
 #: classifier reads it, and it exists so a silent contradiction pair is
 #: answerable from the receipt (#15628's own measurement could not tell "the
 #: comparison saw 190 rows it declined" from "the comparison saw nothing").
+#:
+#: ⛔ NO `value_same`: a prior whose value did not differ is not REFUSED by that
+#: fact — it is a FOLD candidate, so what refused it is the NOOP rung (the #5006
+#: attachment guard, the fold bands). Naming `value_same` there told a reader the
+#: VALUE was the problem when the refusal was evidence-loss — the same "the
+#: receipt points somewhere else" defect this record exists to remove (review of
+#: #15632, P2).
+#:
+#: ⚠️ MEASURED REACHABILITY, stated rather than claimed whole: `no_entity`,
+#: `no_attribute`, `identity`, `not_later`, `band` and `attachments` are each
+#: produced by a case in `tests/test_15428_capture_consolidation_diagnostic.py`.
+#: `value_difference` and `below_noop_band` are the FOLD rung's own refusals —
+#: the branches exist and mirror `classify_consolidation`, but this PR does not
+#: establish that a capture can reach them, so a reader must not treat them as
+#: observed. That gap is measured, not hidden; closing it is a follow-up.
 _NEAR_MISS_CODES = frozenset({
-    "no_entity",        # `_entity_gate` — the prior does not mention the entity
-    "no_attribute",     # `_attribute_gate` — search_keys do not intersect
-    "identity",         # `_boundary` — an identity difference blocks UPDATE (#5080)
-    "not_later",        # `_date_is_later_or_undated` — the candidate is older
-    "value_same",       # the value did not differ, so UPDATE is not available
-    "band",             # below REVISES_MIN_OVERLAP with no fact-value contradiction
-    "value_difference",  # `_boundary`'s non-identity difference blocks the fold
-    "attachments",      # `_attachments_preserved` — a fold would drop entities
-    "below_noop_band",  # neither fold arm admits it; below NOOP_MIN_OVERLAP
-    "declined",         # every rung passed and it still was not chosen (defensive)
+    "no_entity",         # `_entity_gate` — the prior does not mention the entity
+    "no_attribute",      # `_attribute_gate` — search_keys do not intersect
+    "identity",          # `_boundary` — an identity difference blocks UPDATE (#5080)
+    "not_later",         # `_date_is_later_or_undated` — the candidate is older
+    "band",              # below REVISES_MIN_OVERLAP with no fact-value contradiction
+    "value_difference",  # `_boundary`'s non-identity difference blocks the FOLD
+    "attachments",       # `_attachments_preserved` — a fold would drop entities (#5006)
+    "below_noop_band",   # neither fold arm admits it; below NOOP_MIN_OVERLAP
 })
 
 
@@ -10196,16 +10209,21 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
     """Which rung of the ladder refused this prior — a code from
     ``_NEAR_MISS_CODES``, never a decision.
 
-    The order MIRRORS `classify_consolidation`'s own control flow, so the code
-    names the FIRST thing that stopped the pair, not the first thing a reader
-    might think of. The UPDATE rung is guarded by the entity/attribute gates,
-    then the #5080 identity boundary, then the later-date guard, then the value
-    test, then the revision band; the NOOP rung — reached only because UPDATE
-    did not fire — is guarded, IN THIS ORDER, by `_boundary`'s non-identity
-    `difference`, then by the #5006 attachment guard, and only then by the two
-    fold arms. ⚠️ The attachment check comes BEFORE the value/band arms in
-    ``classify_consolidation``; stating it in the other order is what made an
-    earlier version of this helper call a #5006 refusal `value_same`.
+    Two stages, in the ladder's own order. **UPDATE's guards first**: the
+    entity/attribute gates, the #5080 identity boundary, the later-date guard,
+    then — only when the value DID differ — the revision band. **Then the NOOP
+    rung**, which is what refused the pair when UPDATE did not fire:
+    `_boundary`'s non-identity `difference`, then #5006's
+    `_attachments_preserved`, then the two fold arms.
+
+    ⛔ `value_differs is False` FALLS THROUGH to the NOOP rung; it does not return
+    a code of its own (review of #15632, P2 — the earlier version returned
+    `value_same` here, so a #5006 attachment refusal — the same claim re-asserted
+    with a wider entity set — reported `value_same`, and four members of the set
+    were unreachable because any prior that could reach the NOOP rung would have
+    fired UPDATE and published no near-miss at all). A prior whose value did not
+    differ is a FOLD candidate, so the operative refusal is whatever stopped the
+    fold.
 
     Every value it reads was already computed by the caller; the ONE thing it
     may compute is `_fact_value_contradiction`, and only for the single
@@ -10213,7 +10231,7 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
     for that call on every row it reaches the UPDATE rung with, so this adds at
     most one bounded call per candidate.
     """
-    # ── the UPDATE rung's guards, in the ladder's own order ──
+    # ── the UPDATE rung's guards, in the ladder's order ──
     if not entity_ok:
         return "no_entity"
     if not attribute_ok:
@@ -10222,20 +10240,22 @@ def _near_miss_code(*, point: dict, prior: dict, content: str,
         return "identity"
     if not later:
         return "not_later"
-    if not value_differs:
-        return "value_same"
-    if overlap < REVISES_MIN_OVERLAP and not _fact_value_contradiction(
-            content, mentions, prior, when=current_date):
+    if value_differs and overlap < REVISES_MIN_OVERLAP \
+            and not _fact_value_contradiction(content, mentions, prior,
+                                              when=current_date):
         return "band"
-    # ── UPDATE did not fire; the NOOP rung is what refused it now ──
+    # ── UPDATE did not fire. The NOOP rung is what refused the pair now ──
     if difference is not None:
         return "value_difference"
     if not _attachments_preserved(prior, point):
         return "attachments"
-    if not (sig_equal and (tier_a or bool(mentions)) and gate) \
-            and overlap < NOOP_MIN_OVERLAP:
+    if not ((sig_equal and (tier_a or bool(mentions)) and gate)
+            or overlap >= NOOP_MIN_OVERLAP):
         return "below_noop_band"
-    return "declined"
+    # Unreachable while the fold arms above mirror the classifier's: a pair that
+    # clears both is a NOOP, and a NOOP publishes no near-miss. Kept as the total
+    # fall-through rather than a tenth code, so the set stays producible.
+    return "below_noop_band"
 
 
 def classify_consolidation(point: dict, priors: list[dict], *,

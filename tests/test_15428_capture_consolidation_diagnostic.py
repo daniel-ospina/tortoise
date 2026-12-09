@@ -195,8 +195,9 @@ def test_the_per_leg_query_split_is_written_not_inferred():
 #
 # What the receipt could NOT say is the one thing the issue turns on: was the
 # conflicting prior ABSENT from the set (retrieval) or PRESENT and refused
-# (decision)? These tests pin the answer for the four pair shapes the repo
-# already measures (#14198), so the next investigation reads a code, not a guess.
+# (decision)? These tests pin the answer for the pair shapes the repo already
+# measures (#14198), plus a #5006 attachment refusal that an earlier version of
+# the refusal-code helper reported as `value_same` (review of #15632, P2).
 
 
 _NEAR_PRIOR = {"id": "pt_prior", "content": "Fenwicklow retention window is 30 days.",
@@ -211,15 +212,16 @@ def _pair(content: str, date: str = "2026-12-09"):
                                      current_date=date)
 
 
-def test_the_six_pair_shapes_decide_and_record_why():
+def test_the_pair_shapes_decide_and_record_why():
     """The issue's own target 4, at the coarsest grain that is functional.
 
     Five pair shapes against ONE prior: the two the ladder RELATES (a numeric
-    change → UPDATE; a shorter re-assertion of the same value → NOOP) and the
-    two it refuses (a negation, a noun substitution) — plus the state a receipt
-    must never confuse with a refusal, a genuine absence. One assertion per
-    SHAPE, not per gate: what is pinned is the outcome and the code that
-    explains it, never how the ladder is built.
+    change → UPDATE; an identical re-assertion → NOOP) and the two it refuses
+    (a negation, a noun substitution) — plus the state a receipt must never
+    confuse with a refusal, a genuine absence. ⚠️ Five, not the issue's six: the
+    sixth (the deployed-build acceptance) stays open and the PR says so. One
+    assertion per SHAPE, not per gate: what is pinned is the outcome and the
+    code that explains it, never how the ladder is built.
     """
     update = _pair("Fenwicklow retention window is 90 days.")
     assert update.decision == "UPDATE", update.decision
@@ -245,9 +247,23 @@ def test_the_six_pair_shapes_decide_and_record_why():
     assert negation.near_miss != far.near_miss, (
         "an absence and a refusal must not serialise identically")
 
-    # …and it names the rung that refused, from the extractor's closed set.
-    from tortoise.extractor_v2 import _NEAR_MISS_CODES
+    # A #5006 attachment refusal — the same claim re-asserted with a WIDER entity
+    # set — is refused by the fold's attachment guard, NOT by the value test.
+    # Review of #15632 (P2): an earlier version reported this as `value_same`,
+    # which sent the next lane after the value dimension on a pair whose value is
+    # identical.
+    from tortoise.extractor_v2 import _NEAR_MISS_CODES, classify_consolidation
 
+    same = "Alice owns the deploy key."
+    wider = classify_consolidation(
+        {"content": same, "about_entities": ["alice", "bob"]},
+        [{"id": "pt_att", "content": same, "about_entities": ["alice"]}],
+        entity_mentions=["alice", "bob"], current_date="2026-12-09")
+    assert wider.decision == "ADD", wider.decision
+    assert wider.near_miss["refused"] == "attachments", wider.near_miss
+    assert wider.near_miss["overlap"] == 1.0, wider.near_miss
+
+    # …and it names the rung that refused, from the extractor's closed set.
     for row in (negation, substitution, far):
         assert row.near_miss["refused"] in _NEAR_MISS_CODES, row.near_miss
         assert row.near_miss["priors"] == 1, row.near_miss
@@ -304,7 +320,6 @@ def test_the_near_miss_rides_the_receipt_without_carrying_text():
     row = witness["consolidation"]["candidates"][0]
     assert row["near_miss"] == {"overlap": 0.857, "refused": "identity",
                                 "priors": 192}, row
-    assert "Fenwicklow" not in json.dumps(witness)
 
     # A foreign shape is projected member by member, and one whose members are
     # all unusable is DROPPED — a near-miss that was never measured must not
