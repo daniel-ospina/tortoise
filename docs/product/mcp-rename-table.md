@@ -26,7 +26,7 @@ not something to reconcile silently.
 | 6 | `tortoise_belief_timeline` | `tool_registry.py:616` | `tortoise_check_confidence(topic=...)` | `check_confidence` | warning shim |
 | 7 | `tortoise_calibrate_summary` | `tool_registry.py:675` | `tortoise_check_confidence(calibrate=True)` | `check_confidence` | warning shim |
 | 8 | `tortoise_check_confidence` | `tool_registry.py:1689` | **no replacement** | `check_confidence` | absent |
-| 9 | `tortoise_check_connection` | `tool_registry.py:2213` | **no replacement** | `check_connection` | absent |
+| 9 | `tortoise_check_connection` | `tool_registry.py:2220` | **no replacement** | `check_connection` | absent |
 | 10 | `tortoise_check_structure` | `tool_registry.py:330` | `tortoise_graph_overview(section="structure_check")` | `graph_overview` | warning shim |
 | 11 | `tortoise_checkpoint` | `tool_registry.py:955` | `tortoise_mine_knowledge_from_session(items=..., agent_name=..., threshold=...)` | `mine_knowledge_from_session` | warning shim |
 | 12 | `tortoise_choices` | `tool_registry.py:2162` | **no replacement** | `choices` | absent |
