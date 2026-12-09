@@ -114,7 +114,7 @@ printing the no-model baseline under the model's name.
 
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
-none           5/11      3/3        0/27      29      0          -      free  0.4-2 s
+none           5/11      3/3        0/27      29      0          -      free  0.2-2 s
 jev            9/11      3/3        4/27       0     87          -  unpriced   20-25 s
 llm            8/11      3/3        3/27       0     87    0.00179    priced   64-140 s
 llm-escalate   8/11      3/3        3/27       0     29    0.00060    priced   21-49 s
@@ -126,7 +126,8 @@ jev+llm        9/11      3/3        4/27       0     87          -  unpriced   1
 is not deterministic at temperature 0). Quote the range, never one digit as if it were
 a fixed property. **`none` and `jev` were identical in every run** (5/11 and 9/11).
 ⛔ **The WALL CLOCK is a range for the same reason and a wider one** — the same `llm`
-run measured 64 s and 140 s on this box without any code change, so the column above
+COMMAND measured 64 s and 140 s across runs on this box without any code change (a
+later run read 113 s, inside that range), so the column above
 gives the range across runs rather than a single figure that reads as a property of the
 mechanism. The CALL COUNTS and the INPUT-token counts were identical in every run, and
 the priced cost rounds to the same figure at 5 dp — quote those. ⛔ The COMPLETION-token
@@ -157,12 +158,15 @@ The columns, so they cannot be read as more than they are:
   `token_rates` row applied to the MEASURED tokens, because the DeepSeek-direct
   route reports no charge. Jev reports TOKENS, not money (38,385 input tokens for
   87 calls across 29 pairs), so its cost is left unpriced rather than invented.
-- **the per-capture figure**: 29 ambiguous pairs cost 87 calls (3 rounds each; wall
-  clock varies by a few seconds between runs, and so does the COMPLETION-token count
-  by a few units — measured 135 vs 139 across two runs; `calls` and
-  `input_tokens` did not move: 87 / 12,501 on both, and an earlier cut of this
-  parenthetical claimed "the counts do not" vary, which is only true of two of the
-  three).
+- **the per-capture figure**: 29 ambiguous pairs cost 87 calls (3 rounds each; the WALL
+  CLOCK varies by tens of seconds, not a few — the `llm` row above spans 64-140 s on
+  this box with no code change, and a later run measured 113 s; the COMPLETION-token
+  count varies by a few units — the same runs read `llm` 12,501 in / 137, 139, 141,
+  141, 143 out. `calls` and `input_tokens` did not move: 87 / 12,501 on every run.
+  ⛔ An earlier cut of this parenthetical said "wall clock varies by a few seconds …
+  the counts do not", which understated the wall clock by ~25× and contradicted the
+  range published 30 lines above: the same half-fix this bullet records for the
+  token count had not been applied to the clock).
   Per ambiguous pair that is 1,323 Jev input tokens or 431 in / 5 out chat-model
   tokens — measured **$0.0000617/pair** for the chat model at the priced row
   (`0.001789 / 29`; the measured spend is 12,501 in / 139 out over 87 calls, which is
