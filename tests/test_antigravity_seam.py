@@ -412,8 +412,13 @@ def test_a_host_with_no_python3_leaves_a_breadcrumb_instead_of_silence(
     that is the difference between "the parse could not run" (the defect) and
     "the parse ran and refused, naming every knob it tried" (the fix).
 
-    Mutation: spell the parse ``python3 -c`` — the ladder's text disappears and
-    the generic branch fires instead, RED.
+    ⛔ THE MUTATION IS "REMOVE THE LADDER", NOT "SPELL THE PARSE python3".
+    Measured: rewriting only the parse line to `python3 -c` leaves the ladder's
+    branch firing first (it is what resolves the interpreter), so the detail is
+    byte-identical and this test stays GREEN. The regression this pins is a parse
+    with a BARE `python3` and no ladder: then the generic empty-`IDLE` branch
+    fires, the ladder text is absent, and the "not the generic branch" assertion
+    fails.
 
     ⛔ THE PAYLOAD TEMP FILE MUST NOT SURVIVE THIS EXIT. The worker deletes it
     after a successful parse, so an early return that forgets to leaves the
@@ -756,8 +761,11 @@ def test_a_disabled_hook_that_also_holds_a_foreign_handler_is_not_switched_on(
     conversation; `--uninstall` then left the key behind.
 
     Mutation: drop the `_named_container_is_all_ours` gate (re-arm on the named
-    shape alone) — the first two asserts RED. Drop the "enabled is ours to take
-    back" arm in the removal — the last assert REDs.
+    shape alone) — the first two asserts RED. ⛔ THE REMOVAL ARM IS NOT THIS
+    TEST'S TO KILL: it only runs on `enabled is True`, and this document carries
+    `False` throughout, so deleting it changes nothing here (measured). That arm
+    is pinned by `test_removal_leaves_the_document_as_it_found_it`, which installs
+    over a disabled hook (→ `True`) and asserts the round trip leaves `{}`.
     """
     home = tmp_path / "home"
     root = capture_install.antigravity_home(home)
@@ -994,3 +1002,62 @@ def test_the_cli_dry_run_uninstall_claims_nothing(tmp_path):
     # …and NOTHING was removed.
     assert (root / "hooks" / "tortoise-session-end.sh").is_file()
     assert "tortoise" in json.loads((root / "hooks.json").read_text())
+
+
+def test_the_session_verify_probe_drives_this_harness_end_to_end(tmp_path):
+    """`session_verify` grew three Antigravity branches (headless-firable, the
+    capture event, the probe payload and the probe transcript) and nothing
+    exercised them: only the generic dict-coverage invariant touched the wiring,
+    so a probe payload carrying the wrong field names — the exact shape this
+    seam's `Stop` parser reads — would have shipped silently.
+
+    ⛔ WHY THIS MATTERS MORE HERE THAN FOR THE SIBLINGS. The real `Stop` payload
+    is UNVERIFIED (#15607 unknown 3). The verifier's payload is the only
+    machine-checked statement of what we BELIEVE that payload to be; if it is
+    wrong, `tortoise session verify` fires the hook with fields Antigravity never
+    sends and reports the seam broken — or captures nothing and blames the
+    install. So the assertion is the whole chain: the verifier's payload → the
+    INSTALLED hook → the argv `sessions import` receives, including the
+    transcript the verifier wrote and the conversation id it invented.
+
+    Mutation: give `_probe_payload("antigravity")` the snake_case names the other
+    seams use (`transcript_path`) — the hook finds no `transcriptPath`, the
+    capture step never runs, and this REDs; make `_write_probe_transcript` emit
+    another seam's record shape — `parse_antigravity` returns 0 turns and the
+    parse assertion REDs.
+    """
+    import tortoise.session_verify as sv
+
+    home = tmp_path / "home"
+    install = install_capture("antigravity", home=home)
+    assert install.ok, install.error
+    root = capture_install.antigravity_home(home)
+    assert sv.HEADLESS_FIRABLE["antigravity"] is True
+    assert sv._CAPTURE_EVENT["antigravity"] == "Stop"
+
+    transcript = sv._write_probe_transcript("antigravity", tmp_path / "probe")
+    payload = sv._probe_payload("antigravity", "verify-1", transcript, root)
+    # The field names the verifier writes must be the ones the hook reads.
+    assert payload["transcriptPath"] == str(transcript)
+    assert payload["conversationId"] == "verify-1"
+    assert payload["hookEventName"] == "Stop"
+    assert payload["fullyIdle"] is True
+
+    # The verifier's transcript must parse with OUR parser, or a healthy seam
+    # would be reported as "0 turns".
+    from tortoise.session_import.parsers import parse_antigravity
+    assert len(parse_antigravity(transcript)) == 2, (
+        "the verifier's probe transcript must be a shape parse_antigravity reads")
+
+    # …and the installed hook must turn that payload into that capture call.
+    assert sv._registered_capture_command("antigravity", root), (
+        "the installed seam registers no capture command")
+    proc, log = _run(STOP_HOOK, json.dumps(payload), home=home,
+                     tmp_path=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    _wait_for(log, "DONE")
+    argv = log.read_text().split()
+    assert argv[:2] == ["sessions", "import"], argv
+    assert argv[argv.index("--file") + 1] == str(transcript), argv
+    assert argv[argv.index("--harness") + 1] == "antigravity", argv
+    assert argv[argv.index("--session-id") + 1] == "verify-1", argv
