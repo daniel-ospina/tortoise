@@ -938,6 +938,43 @@ def _create_pair_operator(sdk, pair: tuple[str, str], charge: str,
     return str(created.get("id") or "") or None
 
 
+# ── the pair PROJECTION, shared by the currency hook and the #15389 preview ──
+#
+# ⛔ ONE HOME FOR THE STALE-PAIR QUESTION. `rederive_for_currency` deletes "the
+# pairs the fold no longer produces", and #15389's preview must name EXACTLY the
+# couplings that write will delete — #15195's verification row says the preview's
+# count and the deletions performed must agree, or the preview is decorative.
+# Two copies of this arithmetic would drift silently in the safe-looking
+# direction (a preview that under-counts), so the hook and the preview call the
+# same three helpers below.
+
+def desired_pairs(state: SetState, members: list[str]) -> list[tuple[str, str]]:
+    """The pairs this set prices over ``members`` (§6.1) — its projection."""
+    return _pairs_for_charge(state.charge, state.source, members)
+
+
+def owned_pair_index(proj, state: SetState) -> dict[frozenset, list[str]]:
+    """``{pair: [operator ids]}`` over the operators THIS SET owns.
+
+    Restricted to the journal's own ids (never a shape read over the endpoints):
+    a peer set over the same pair carries the same label and mechanism, so a
+    shape read would let one set's DIFF delete the other's coupling.
+    """
+    index: dict[frozenset, list[str]] = {}
+    for op_id, pairs in _priced_pairs_of_operator(proj, state.inventory).items():
+        for pair in pairs:
+            index.setdefault(frozenset(pair), []).append(op_id)
+    return index
+
+
+def stale_operators(desired: list[tuple[str, str]],
+                    owned: dict[frozenset, list[str]]) -> list[str]:
+    """The owned operators the projection no longer produces — the DIFF's delete half."""
+    wanted = {frozenset(p) for p in desired}
+    return sorted({op_id for pair, op_ids in owned.items()
+                   if pair not in wanted for op_id in op_ids})
+
+
 def _mitigations_of(proj, operator_ids: Iterable[str]) -> set[str]:
     """Distinct mitigation Points reached FROM these operators (§6.2).
 
@@ -2008,18 +2045,12 @@ def rederive_for_currency(sdk, node_id: str,
     with _cache_write_authorized(WRITE_LANE):
         for state in touched.values():
             current = _current_member_ids(proj, state)
-            desired = _pairs_for_charge(state.charge, state.source, current)
-            wanted = {frozenset(p) for p in desired}
+            desired = desired_pairs(state, current)
             own = set(state.inventory)
-            priced = _priced_pairs_of_operator(proj, own)
-            have: dict[frozenset, list[str]] = {}
-            for op_id, pairs in priced.items():
-                for pair in pairs:
-                    have.setdefault(frozenset(pair), []).append(op_id)
+            have = owned_pair_index(proj, state)
             # delete only the pairs the fold no longer produces — the DIFF, so a
             # pair that stays keeps its operator id and its mitigations.
-            stale = sorted({op_id for pair, op_ids in have.items()
-                            if pair not in wanted for op_id in op_ids})
+            stale = stale_operators(desired, have)
             if stale:
                 lost |= _mitigations_of(proj, stale)
                 n, _m = _delete_operators(sdk, stale)

@@ -1,0 +1,821 @@
+"""#15389 — the part-whole deprecation cascade, over the choice-set engine.
+
+**Issue of record:** #15389. **Design of record:** the issue's own owner rulings
+(2026-12-04) and `docs/architecture/CHOICE-SETS.md` §6.1 / §6.2 / §9.
+
+THE RULES THIS IMPLEMENTS (owner, 2026-12-04):
+
+1. **Objects cascade; arguments never do.** A `:Point` is an argument, so a
+   cascade never ends one — a claim that argued about a deprecated product may
+   become moot, and that is the reader's judgement, not the cascade's.
+2. **A part survives while ANY whole above it is live.** Two products use one
+   API; one product is deprecated and the API is still in use — so the API stays.
+3. **So the cascade is a PRUNING to a fixpoint, not a tree walk.** A part is
+   ended only when **all** of its live wholes are being ended, and a part it
+   ends this way can itself be the last whole above something further down.
+4. **Un-ending does not cascade** — raising a whole again raises nothing below it.
+5. **Cycles terminate** — `hasPart` is `<->` and nothing forbids a cycle, so the
+   traversal carries a visited set AND a depth bound that is reported when it
+   truncates the walk (a silently truncated cascade would leave parts live for no
+   visible reason).
+6. **`superseded` cascades too** (owner ruling on the issue), and a part mirrors
+   the word of the wholes that justify it **where it can**: `superseded` names a
+   successor (`ONTOLOGY` §4.3, enforced by `update_knowledge`), and a cascade
+   cannot know a part's replacement, so a part is ended `deprecated` unless the
+   caller supplies a successor for it. Mixing the two words inside one cascade is
+   explicitly the implementation's decision, left open by the ruling.
+
+⛔ **A DEPRECATION IS NOT BELIEF-NEUTRAL FOR SETS** (the #15195 obligation relayed
+onto #15389). A set prices one 2-input operator per expected-value pair, and when
+a member **or the set's source** stops being current the projection re-derives and
+those operators are deleted — taking the mitigation history hanging off them with
+them. So the preview counts, per affected set, the pair couplings the cascade
+removes and the distinct mitigations lost (counted once), and it says **which arm**
+did it: ending a **source** empties the whole set's pricing; ending a **member**
+removes only that member's pairs. The count is not computed by a second copy of
+the arithmetic: the preview asks the same three helpers the currency hook uses
+(`choice_sets.desired_pairs` / `owned_pair_index` / `stale_operators`), so
+"the preview's number matches what actually happens" holds by construction and is
+pinned by a test.
+
+TWO CALLS, like `delete_knowledge` (#9660's protocol, which this copies rather
+than inventing): the first call **writes nothing** and returns the exact tree —
+what would end, what would NOT end and why, the set impacts, and the arguments
+that are deliberately untouched — plus a token bound to that exact plan; the
+second carries the token and performs exactly it. A plan that no longer matches
+the graph is REFUSED, never applied silently.
+
+WHY THIS IS NOT AN MCP TOOL (and not a public SDK method): both are surface
+changes needing the owner's approval and a `config/surface-manifest.yml` cut
+(`CONTRIBUTING.md`), and this lane has neither. The doors are underscore-private
+methods on `TortoiseSDK` (`_deprecation_cascade_preview` /
+`_deprecation_cascade_apply`) and this module's two functions, exactly as the
+choice-set engine's doors are.
+
+TWO CARRIERS OF COMPOSITION, both writable on today's surface:
+
+* a **`hasPart` choice set** (#15195) — source = the whole, live members = the
+  parts, priced as `IMPL` pairs;
+* a **bare `hasPart` edge** — `link_entities(relation="hasPart")`, ONTOLOGY §3.6's
+  structural spelling (`whole -[:hasPart]-> part`).
+
+⛔ A legacy part/whole **operator** is deliberately NOT a carrier: an operator's
+inputs carry no whole/part direction, so reading one would mean guessing which
+endpoint is the whole — and the operator writer is retired from the approved
+surface (`create_operator` → `link_entities`).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any
+
+from . import deletion
+from .choice_sets import (
+    SetState,
+    _currency,
+    _current_member_ids,
+    _mitigations_of,
+    _plural,
+    _resolve_reference,
+    desired_pairs,
+    fold_journal,
+    owned_pair_index,
+    read_journal,
+    read_nodes,
+    stale_operators,
+)
+from .lifecycle_vocabulary import is_lifecycle_ending, read_caller_status
+
+_logger = logging.getLogger(__name__)
+
+#: The lifecycle word a cascade applies when the caller does not name one.
+DEFAULT_WORD = "deprecated"
+
+#: How deep the walk may go. A chain deeper than this is NOT cascaded and the
+#: preview says so, naming the bound: a silently truncated cascade would leave
+#: parts live with no visible reason, which is the failure mode this feature
+#: exists to remove.
+DEFAULT_MAX_DEPTH = 16
+
+#: How many argued-about Points a preview NAMES (the count is always exact; the
+#: list is capped so a heavily-argued object cannot bury the rest of the tree).
+ARGUMENT_LIST_LIMIT = 20
+
+#: The kinds that are STRUCTURE, and therefore the kinds that cascade. An
+#: `:Object` is a product / market / feature / epic; a `:Subject` is an actor.
+#: `:Point` is an argument (rule 1) and `:Event` is a deliberation, which ends
+#: through the decision state table (`endedAt` + `outcome`) — a cascade must not
+#: invent an end time for one.
+STRUCTURE_LABELS: frozenset[str] = frozenset({"Object", "Subject"})
+
+#: The `hasPart` word — one spelling, read from the choice-set grammar.
+HAS_PART_WORD = "hasPart"
+
+TOKEN_KIND = "deprecation-cascade"
+
+# ── refusals: state · exactly what failed · what to do ─────────────────────
+REFUSAL_NOT_AN_ENDING = "not an ending"
+REFUSAL_ENTITY_UNRESOLVED = "entity unresolved"
+REFUSAL_ENTITY_AMBIGUOUS = "entity ambiguous"
+REFUSAL_NOT_STRUCTURE = "not structure"
+REFUSAL_SUCCESSOR_REQUIRED = "successor required"
+REFUSAL_CONFIRMATION_REQUIRED = "confirmation required"
+REFUSAL_CONFIRMATION_STALE = "not the previewed plan"
+REFUSAL_CASCADE_INCOMPLETE = "cascade incomplete"
+
+
+def _refusal(state: str, detail: str, repair: str) -> str:
+    """One refusal line: the state, what failed, and the performable repair."""
+    return f"{state}: {detail} — {repair}"
+
+
+class CascadeRefused(ValueError):
+    """A cascade that did not run. Every subclass is a REFUSAL, never a write."""
+
+
+class CascadeIncomplete(ValueError):
+    """Applied PART of the plan, then a door refused one node — reported, never silent."""
+
+
+# ── the plan ────────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class CascadeRow:
+    """One entity the cascade would end, with the reason it is in the tree."""
+
+    id: str
+    kind: str
+    display: str
+    word: str
+    reason: str
+    depth: int
+    successor: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"id": self.id, "kind": self.kind,
+                               "display": self.display, "word": self.word,
+                               "reason": self.reason, "depth": self.depth}
+        if self.successor:
+            out["successor"] = self.successor
+        return out
+
+
+@dataclass(frozen=True)
+class SetImpact:
+    """One set this cascade changes the pricing of, and by which arm."""
+
+    set_id: str
+    source: str
+    word: str
+    charge: str
+    arm: str                      # "source" | "member"
+    members: tuple[str, ...]      # the memberships this arm ends
+    operators: tuple[str, ...]    # the pair operators the projection will delete
+
+
+@dataclass(frozen=True)
+class CascadePlan:
+    root: str
+    root_rendered: str
+    root_word: str
+    rows: tuple[CascadeRow, ...]
+    spared: tuple[tuple[str, str, str], ...]      # (id, rendered kind:name, reason)
+    impacts: tuple[SetImpact, ...]
+    #: (ended node id, its rendered kind:name, ((Point id, its text), …))
+    arguments: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...]
+    operators: tuple[str, ...]
+    mitigations: tuple[str, ...]
+    digest: str
+    bounded: bool
+
+    @property
+    def empty(self) -> bool:
+        return not self.rows
+
+
+# ── graph readers (the two composition carriers) ───────────────────────────
+
+def _label_kind(node) -> str:
+    """The node's display kind: its declared kind, else its label."""
+    if node is None:
+        return "entity"
+    kind = node.kind
+    if kind:
+        return kind
+    for label in node.labels:
+        if label in STRUCTURE_LABELS:
+            return label.lower()
+    return "entity"
+
+
+def _rendered(node, node_id: str) -> str:
+    """``kind:display`` for a human line; the bare id when the node is gone."""
+    if node is None:
+        return node_id
+    return f"{_label_kind(node)}:{node.display or node_id}"
+
+
+def _is_structure(node) -> bool:
+    return node is not None and any(lbl in STRUCTURE_LABELS for lbl in node.labels)
+
+
+def _bare_children(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
+    """``(whole, part)`` from bare `hasPart` edges out of ``ids``.
+
+    ⛔ ``coalesce(w.is_operator, false) = false`` is load-bearing: a legacy
+    part/whole OPERATOR writes ``(op)-[:hasPart]->(input)`` for EACH input, so
+    without this every operator would read as a whole and both its endpoints as
+    its parts.
+    """
+    wanted = [i for i in dict.fromkeys(ids) if i]
+    if not wanted:
+        return []
+    rows = proj.g.query(
+        "MATCH (w)-[:hasPart]->(p) WHERE w.id IN $ids "
+        "AND coalesce(w.is_operator, false) = false "
+        "RETURN w.id, p.id",
+        params={"ids": wanted},
+    ).result_set
+    return [(str(w), str(p)) for w, p in rows or [] if w and p]
+
+
+def _bare_parents(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
+    """``(part, whole)`` from bare `hasPart` edges into ``ids`` (same exclusion)."""
+    wanted = [i for i in dict.fromkeys(ids) if i]
+    if not wanted:
+        return []
+    rows = proj.g.query(
+        "MATCH (w)-[:hasPart]->(p) WHERE p.id IN $ids "
+        "AND coalesce(w.is_operator, false) = false "
+        "RETURN p.id, w.id",
+        params={"ids": wanted},
+    ).result_set
+    return [(str(p), str(w)) for p, w in rows or [] if w and p]
+
+
+def _has_part_sets(sets: dict[str, SetState]) -> list[SetState]:
+    return [s for s in sets.values() if s.word == HAS_PART_WORD]
+
+
+def _set_parts(states: list[SetState], whole: str) -> list[str]:
+    out: list[str] = []
+    for state in states:
+        if state.source == whole:
+            out.extend(state.live)
+    return out
+
+
+def _set_parents(states: list[SetState], part: str) -> list[str]:
+    return [state.source for state in states if part in state.live]
+
+
+# ── the walk ───────────────────────────────────────────────────────────────
+
+def _successors_map(proj, successors: dict[str, str] | None
+                    ) -> dict[str, str]:
+    """Resolve the caller's ``{part: successor}`` to ``{part id: successor id}``."""
+    out: dict[str, str] = {}
+    for part, successor in (successors or {}).items():
+        part_id, ambiguous = _resolve_reference(proj, part)
+        if part_id is None:
+            raise CascadeRefused(_refusal(
+                REFUSAL_ENTITY_UNRESOLVED,
+                f"`successors` names {part!r}, which matched "
+                + ("more than one entity" if ambiguous else "no entity"),
+                "pass the part's id as the key, or drop it and let the part end "
+                "`deprecated`"))
+        successor_id, successor_ambiguous = _resolve_reference(proj, successor)
+        if successor_id is None:
+            raise CascadeRefused(_refusal(
+                REFUSAL_ENTITY_UNRESOLVED,
+                f"`successors[{part!r}]` names {successor!r}, which matched "
+                + ("more than one entity" if successor_ambiguous else "no entity"),
+                "name the replacement by id"))
+        out[part_id] = successor_id
+    return out
+
+
+def _part_word(justifying: list[CascadeRow],
+               successors: dict[str, str],
+               part_id: str,
+               requested: str) -> tuple[str, str | None]:
+    """The ending word a part takes, and the successor it names when it can.
+
+    The owner's stated preference is that a part MIRRORS the word of the wholes
+    that justify it. `superseded` is only sayable with a named successor
+    (`ONTOLOGY` §4.3 — the door refuses the word alone), and a cascade cannot
+    invent one, so the mirror applies where the caller supplied a successor for
+    this part; otherwise the part takes `deprecated` ("ended, nothing replaced
+    it"), which is what is true.
+    """
+    words = {row.word for row in justifying}
+    if words == {"superseded"} and part_id in successors:
+        return "superseded", successors[part_id]
+    if requested == "superseded" and part_id in successors:
+        return "superseded", successors[part_id]
+    return "deprecated", None
+
+
+def _build_plan(sdk, entity: str, *, word: str | None = None,
+                max_depth: int = DEFAULT_MAX_DEPTH,
+                successor: str | None = None,
+                successors: dict[str, str] | None = None) -> CascadePlan:
+    """Read the graph and decide the exact set — no writes, ever."""
+    proj = sdk._get_proj()
+    requested = read_caller_status(word if word is not None else DEFAULT_WORD,
+                                   kind="an entity", count=False)
+    if not is_lifecycle_ending(requested):
+        raise CascadeRefused(_refusal(
+            REFUSAL_NOT_AN_ENDING,
+            f"`{requested}` does not end anything, so there is nothing below it "
+            "to prune",
+            "pass `deprecated` (or its synonyms `archived` / `retracted`) or "
+            "`superseded`; to raise ONE entity use "
+            "`update_knowledge(<id>, status=\"live\")` — un-ending does not "
+            "cascade, by design"))
+
+    root_id, ambiguous = _resolve_reference(proj, entity)
+    if root_id is None:
+        raise CascadeRefused(_refusal(
+            REFUSAL_ENTITY_UNRESOLVED if not ambiguous else REFUSAL_ENTITY_AMBIGUOUS,
+            f"{entity!r} matched "
+            + ("more than one entity" if ambiguous else "no entity"),
+            "pass the entity's id (or a name that matches exactly one entity)"))
+
+    nodes = read_nodes(proj, [root_id])
+    root_node = nodes.get(root_id)
+    if not _is_structure(root_node):
+        raise CascadeRefused(_refusal(
+            REFUSAL_NOT_STRUCTURE,
+            f"{_rendered(root_node, root_id)} is not structure, so nothing is "
+            "part of it",
+            "end an argument with `update_knowledge(<id>, status=\"deprecated\")`; "
+            "end a decision through its own state (an ending needs `endedAt` and, "
+            "when it settled something, `outcome`)"))
+
+    root_successor: str | None = None
+    if requested == "superseded":
+        if not successor:
+            raise CascadeRefused(_refusal(
+                REFUSAL_SUCCESSOR_REQUIRED,
+                "`superseded` MEANS replaced, so it names the replacement and "
+                "this call names none",
+                "pass `successor=<the id that replaced it>` — or use "
+                "`deprecated`, which is the ending that means nothing replaced it"))
+        root_successor, successor_ambiguous = _resolve_reference(proj, successor)
+        if root_successor is None:
+            raise CascadeRefused(_refusal(
+                REFUSAL_ENTITY_UNRESOLVED,
+                f"`successor` {successor!r} matched "
+                + ("more than one entity" if successor_ambiguous else "no entity"),
+                "name the replacement by id"))
+    successors_by_id = _successors_map(proj, successors)
+
+    sets = fold_journal(read_journal(proj))
+    has_part = _has_part_sets(sets)
+
+    def load(ids: Iterable[str]) -> None:
+        missing = [i for i in dict.fromkeys(ids) if i and i not in nodes]
+        if missing:
+            nodes.update(read_nodes(proj, missing))
+
+    planned: dict[str, CascadeRow] = {}
+    if _currency(root_node)[0]:
+        # ⛔ An ALREADY-ENDED root is not planned, which is what makes a second
+        # run a genuine no-op (no status re-write, no re-derivation, no journal
+        # row). Its parts are still traversed: a run interrupted between the root
+        # and its parts must be completable, and that is the only way it can be.
+        planned[root_id] = CascadeRow(
+            id=root_id, kind=_label_kind(root_node),
+            display=root_node.display, word=requested,
+            reason="you asked", depth=0, successor=root_successor)
+    spared: dict[str, tuple[str, str]] = {}
+    bounded = False
+
+    for depth in range(1, int(max_depth) + 2):
+        frontier = sorted(n for n, row in planned.items() if row.depth == depth - 1)
+        if depth == 1 and root_id not in planned:
+            frontier = [root_id]              # heal an already-ended root's parts
+        if not frontier:
+            break
+        children = [(whole, part) for whole, part in
+                    _bare_children(proj, frontier)]
+        for whole in frontier:
+            children.extend((whole, part) for part in _set_parts(has_part, whole))
+        candidates = sorted({part for _whole, part in children if part})
+        parents: dict[str, list[str]] = {c: [] for c in candidates}
+        for whole, part in children:
+            parents.setdefault(part, []).append(whole)
+        for part, whole in _bare_parents(proj, candidates):
+            parents.setdefault(part, []).append(whole)
+        for candidate in candidates:
+            parents[candidate].extend(_set_parents(has_part, candidate))
+        load(candidates)
+        load([w for ws in parents.values() for w in ws])
+
+        beyond_bound = depth > int(max_depth)
+        progressed = False
+        for part in candidates:
+            if part in planned:
+                continue
+            node = nodes.get(part)
+            if node is None:
+                continue                      # a dangling journal/edge row
+            if not _is_structure(node):
+                spared[part] = (
+                    _rendered(node, part),
+                    "an argument — arguments never cascade" if _is_point(node)
+                    else "not structure — it ends through its own door")
+                continue
+            if not _currency(node)[0]:
+                continue                      # already ended: nothing to do
+            live_wholes = [w for w in dict.fromkeys(parents.get(part) or ())
+                           if w in nodes and _currency(nodes[w])[0]]
+            if beyond_bound:
+                spared[part] = (_rendered(node, part),
+                                f"deeper than the cascade bound (max_depth={max_depth})")
+                bounded = True
+                continue
+            if not live_wholes:
+                # Every whole above it is ALREADY ended (an interrupted earlier
+                # run, or a whole ended by hand): nothing live holds it up, so it
+                # is the leftover this pruning exists to catch.
+                part_word, part_successor = _part_word(
+                    [], successors_by_id, part, requested)
+                spared.pop(part, None)
+                planned[part] = CascadeRow(
+                    id=part, kind=_label_kind(node), display=node.display,
+                    word=part_word, reason="no live whole is left",
+                    depth=depth, successor=part_successor)
+                progressed = True
+            elif all(w in planned for w in live_wholes):
+                justifying = [planned[w] for w in live_wholes]
+                part_word, part_successor = _part_word(
+                    justifying, successors_by_id, part, requested)
+                words = {row.word for row in justifying}
+                spoken = sorted(words)[0] if len(words) == 1 else requested
+                spared.pop(part, None)
+                planned[part] = CascadeRow(
+                    id=part, kind=_label_kind(node), display=node.display,
+                    word=part_word,
+                    reason=f"all {len(live_wholes)} of its wholes are being {spoken}",
+                    depth=depth, successor=part_successor)
+                progressed = True
+            else:
+                blocking = next(w for w in live_wholes if w not in planned)
+                spared[part] = (
+                    _rendered(node, part),
+                    f"still used by {_rendered(nodes.get(blocking), blocking)} "
+                    "(live)")
+        # A part spared at one depth can become plannable at the next (its LAST
+        # unplanned whole gets planned), and the loop's frontier is the nodes
+        # planned this round — so stop only when a round plans nothing.
+        if not progressed and not beyond_bound and not any(
+                row.depth == depth for row in planned.values()):
+            break
+        if beyond_bound:
+            break
+
+    rows = tuple(sorted(planned.values(), key=lambda r: (r.depth, r.id)))
+    planned_ids = {row.id for row in rows}
+    impacts, operators, mitigations = _impacts(sdk, planned_ids)
+    arguments = _referenced_arguments(proj, planned_ids, nodes)
+    digest = _digest(root_id, requested, rows, impacts)
+    spared_rows = tuple(sorted(
+        ((part, rendered, reason) for part, (rendered, reason) in spared.items()
+         if part not in planned_ids), key=lambda r: (r[2], r[0])))
+    return CascadePlan(root=root_id,
+                       root_rendered=_rendered(root_node, root_id),
+                       root_word=requested, rows=rows,
+                       spared=spared_rows, impacts=impacts, arguments=arguments,
+                       operators=operators, mitigations=mitigations,
+                       digest=digest, bounded=bounded)
+
+
+def _is_point(node) -> bool:
+    return node is not None and "Point" in node.labels
+
+
+# ── the set half: what this cascade costs in belief ────────────────────────
+
+def _impacts(sdk, planned_ids: set[str]
+             ) -> tuple[tuple[SetImpact, ...], tuple[str, ...], tuple[str, ...]]:
+    """Per-set couplings this cascade deletes, plus the distinct totals.
+
+    ⛔ THE ARITHMETIC IS THE CURRENCY HOOK'S OWN (see the module docstring): the
+    member list the projection will see AFTER the cascade is fed to
+    `desired_pairs`, the set's own operators come from `owned_pair_index`, and the
+    DIFF comes from `stale_operators` — the same three calls
+    `rederive_for_currency` makes. The only thing added here is the SIMULATION of
+    the cascade: a planned source projects no pairs at all (§6.1), and a planned
+    member is dropped from the member list.
+    """
+    proj = sdk._get_proj()
+    sets = fold_journal(read_journal(proj))
+    impacts: list[SetImpact] = []
+    operators: set[str] = set()
+    mitigations: set[str] = set()
+    for state in sorted(sets.values(), key=lambda s: s.set_id):
+        source_ending = state.source in planned_ids
+        members_ending = sorted(m or "" for m in state.live
+                                if m in planned_ids)
+        if not source_ending and not members_ending:
+            continue
+        if source_ending:
+            after: list[str] = []            # §6.1: a non-current source prices nothing
+        else:
+            current = _current_member_ids(proj, state)
+            after = [m for m in current if m not in planned_ids]
+        stale = stale_operators(desired_pairs(state, after),
+                                owned_pair_index(proj, state))
+        if stale:
+            mitigations |= _mitigations_of(proj, stale)
+            operators.update(stale)
+        impacts.append(SetImpact(
+            set_id=state.set_id, source=state.source, word=state.word,
+            charge=state.charge,
+            arm="source" if source_ending else "member",
+            members=tuple(sorted(state.live)) if source_ending
+            else tuple(members_ending),
+            operators=tuple(stale)))
+    return (tuple(impacts), tuple(sorted(operators)),
+            tuple(sorted(mitigations)))
+
+
+def _referenced_arguments(proj, planned_ids: set[str], nodes: dict
+                          ) -> tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...]:
+    """Points that ARGUE about an ending entity — never ended, only reported.
+
+    Excluded on purpose: the composition and membership carriers (`hasPart`,
+    `hasMember` — those Points are parts/candidates, and the tree already says
+    what happens to them) and `mitigated_by` (a mitigation argues about an
+    operator, not about the entity). Operator nodes are not arguments.
+    """
+    if not planned_ids:
+        return ()
+    rows = proj.g.query(
+        "MATCH (p:Point)-[r]-(n) WHERE n.id IN $ids "
+        "AND coalesce(p.is_operator, false) = false AND p.id <> n.id "
+        "AND type(r) <> 'hasMember' AND type(r) <> 'hasPart' "
+        "AND type(r) <> 'mitigated_by' "
+        "RETURN DISTINCT p.id, n.id",
+        params={"ids": sorted(planned_ids)},
+    ).result_set
+    by_node: dict[str, list[str]] = {n: [] for n in planned_ids}
+    for point_id, node_id in rows or []:
+        if point_id and node_id:
+            by_node.setdefault(str(node_id), []).append(str(point_id))
+    load = [p for points in by_node.values() for p in points if p not in nodes]
+    if load:
+        nodes.update(read_nodes(proj, load))
+    out = []
+    for node_id, points in sorted(by_node.items()):
+        if not points:
+            continue
+        out.append((node_id, _rendered(nodes.get(node_id), node_id),
+                    tuple((point_id,
+                           (nodes.get(point_id).display
+                            if nodes.get(point_id) is not None else point_id))
+                          for point_id in sorted(points))))
+    return tuple(out)
+
+
+# ── the plan's identity: what the token is bound to ────────────────────────
+
+def _digest(root: str, word: str, rows: tuple[CascadeRow, ...],
+            impacts: tuple[SetImpact, ...]) -> str:
+    """A stable fingerprint of the EXACT plan, token-bound at the preview.
+
+    The predicted operator ids are part of it, not only the node set: a graph that
+    gains a coupling between the two calls would otherwise be confirmed against a
+    preview that never counted it, and the confirmed call would delete a coupling
+    the human never saw.
+    """
+    payload = {
+        "root": root,
+        "word": word,
+        "rows": [[row.id, row.word, row.successor or ""] for row in rows],
+        "sets": [[impact.set_id, impact.arm, list(impact.operators)]
+                 for impact in impacts],
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+# ── rendering ───────────────────────────────────────────────────────────────
+
+def _word_banner(word: str) -> str:
+    return "WOULD SUPERSEDE" if word == "superseded" else "WOULD DEPRECATE"
+
+
+def _render(plan: CascadePlan, token: str | None) -> list[str]:
+    """The three-part tree the issue pins: would / would-not / arguments."""
+    lines: list[str] = []
+    if plan.empty:
+        lines.append(
+            f"nothing to cascade — {plan.root_rendered} is already "
+            "ended and no live part below it is left to prune")
+    else:
+        label = "superseding" if plan.root_word == "superseded" else "deprecating"
+        lines.append(
+            f"{label} {plan.root_rendered} — {len(plan.rows)} "
+            f"{_plural(len(plan.rows), 'entity', 'entities')}, "
+            f"{len(plan.operators)} {_plural(len(plan.operators), 'coupling')}, "
+            f"{len(plan.mitigations)} {_plural(len(plan.mitigations), 'mitigation')}")
+        lines.append("")
+        lines.append(_word_banner(plan.root_word))
+        for row in plan.rows:
+            reason = row.reason
+            if row.word != plan.root_word:
+                reason = f"{row.word} — {reason}"
+            lines.append(f"{'  ' * (row.depth + 1)}{row.kind}:{row.display}"
+                         f"  ({reason})")
+
+    if plan.spared:
+        lines.append("")
+        lines.append("WOULD NOT DEPRECATE")
+        for _part, rendered, reason in plan.spared:
+            lines.append(f"  {rendered}  ({reason})")
+
+    if plan.impacts:
+        lines.append("")
+        lines.append("CHOICE SETS — the pair couplings this cascade removes")
+        for impact in plan.impacts:
+            clauses = [f"{impact.set_id} · {impact.word} ({impact.charge})"]
+            if impact.arm == "source":
+                clauses.append(
+                    "source ending — the whole set stops pricing "
+                    f"({len(impact.members)} "
+                    f"{_plural(len(impact.members), 'membership')} read as ended)")
+            else:
+                clauses.append(f"member ending — {', '.join(impact.members)}")
+            clauses.append(
+                f"{len(impact.operators)} "
+                f"{_plural(len(impact.operators), 'coupling')} removed")
+            lines.append("  " + " · ".join(clauses))
+        lines.append(
+            f"  {len(plan.impacts)} "
+            f"{_plural(len(plan.impacts), 'set')} · "
+            f"{len(plan.operators)} {_plural(len(plan.operators), 'coupling')} "
+            f"removed · {len(plan.mitigations)} "
+            f"{_plural(len(plan.mitigations), 'mitigation')} lost")
+
+    if plan.arguments:
+        lines.append("")
+        lines.append("REFERENCED ARGUMENTS — NOT deprecated, review for mootness")
+        for _node_id, _rendered, points in plan.arguments:
+            count = len(points)
+            lines.append(f"  {count} "
+                         f"{'Point argues' if count == 1 else 'Points argue'}"
+                         f" about {rendered}")
+            for point_id, text in points[:ARGUMENT_LIST_LIMIT]:
+                lines.append(f"  {point_id} \"{text}\"")
+            if count > ARGUMENT_LIST_LIMIT:
+                lines.append(f"  … and {count - ARGUMENT_LIST_LIMIT} more")
+
+    lines.append("")
+    if token is None:
+        lines.append("Nothing has changed yet.")
+    else:
+        lines.append("Nothing has changed yet — call again with "
+                     "`confirmation=<the token in `confirmation`>` to perform "
+                     "exactly this set.")
+    return lines
+
+
+# ── the two doors ──────────────────────────────────────────────────────────
+
+def preview_cascade(sdk, entity: str, *, word: str | None = None,
+                    max_depth: int = DEFAULT_MAX_DEPTH,
+                    successor: str | None = None,
+                    successors: dict[str, str] | None = None) -> dict:
+    """The PREVIEW: writes nothing, returns the exact set plus a token."""
+    plan = _build_plan(sdk, entity, word=word, max_depth=max_depth,
+                       successor=successor, successors=successors)
+    token = deletion.issue(plan.digest, kind=TOKEN_KIND)
+    lines = _render(plan, token)
+    return {
+        "ok": True,
+        "preview": True,
+        "changed": False,
+        "confirmation": token,
+        "expires_in": deletion.DEFAULT_TTL_SECONDS,
+        "word": plan.root_word,
+        "root": plan.root,
+        "would_end": [row.as_dict() for row in plan.rows],
+        "would_not": [{"id": part, "entity": rendered, "reason": reason}
+                      for part, rendered, reason in plan.spared],
+        "sets": [{"set_id": impact.set_id, "source": impact.source,
+                  "word": impact.word, "charge": impact.charge,
+                  "arm": impact.arm, "members": list(impact.members),
+                  "couplings": len(impact.operators),
+                  "operators": list(impact.operators)}
+                 for impact in plan.impacts],
+        "arguments": [{"entity": node_id, "rendered": rendered,
+                       "points": [{"id": point_id, "text": text}
+                                  for point_id, text in points]}
+                      for node_id, rendered, points in plan.arguments],
+        "couplings_removed": len(plan.operators),
+        "mitigations_lost": len(plan.mitigations),
+        "bounded": plan.bounded,
+        "receipt": "\n".join(lines),
+        "lines": lines,
+    }
+
+
+def apply_cascade(sdk, entity: str, *, word: str | None = None,
+                  confirmation: str | None = None,
+                  max_depth: int = DEFAULT_MAX_DEPTH,
+                  successor: str | None = None,
+                  successors: dict[str, str] | None = None) -> dict:
+    """The CONFIRMED call: performs exactly the previewed set, or refuses."""
+    plan = _build_plan(sdk, entity, word=word, max_depth=max_depth,
+                       successor=successor, successors=successors)
+    _require_confirmation(plan, confirmation)
+
+    proj = sdk._get_proj()
+    ended: list[str] = []
+    for row in sorted(plan.rows, key=lambda r: (r.depth, r.id)):
+        extra = {"supersededBy": row.successor} if row.successor else {}
+        try:
+            sdk.update_knowledge(row.id, status=row.word, **extra)
+        except Exception as exc:  # noqa: BLE001, RUF100 — a door refusal on ONE
+            # node is reported as a partial cascade, never swallowed: the caller
+            # has to know which entities are already ended and why the rest is not.
+            raise CascadeIncomplete(_refusal(
+                REFUSAL_CASCADE_INCOMPLETE,
+                f"{row.id} was refused by the lifecycle door ({exc}); the "
+                f"{len(ended)} entities before it are already ended",
+                "end the rest with `update_knowledge(<id>, status=...)` and "
+                "re-run the preview — the cascade is idempotent")) from exc
+        ended.append(row.id)
+
+    # ⛔ VERIFY the promise: every coupling the preview named must be GONE. A
+    # preview whose number does not match what happened is decorative (#15195's
+    # verification row), so a survivor is reported, never rounded away.
+    still_there = read_nodes(proj, plan.operators)
+    survivors = [op_id for op_id in plan.operators if op_id in still_there]
+    removed = len(plan.operators) - len(survivors)
+
+    clauses: list[str] = []
+    if ended:
+        clauses.append(f"ended {len(ended)}")
+        if removed:
+            clauses.append(f"{removed} "
+                           f"{'coupling' if removed == 1 else 'couplings'} removed")
+        if plan.mitigations:
+            clauses.append(f"{len(plan.mitigations)} "
+                           f"{'mitigation' if len(plan.mitigations) == 1 else 'mitigations'} lost")
+        if survivors:
+            clauses.append(f"{len(survivors)} couplings NOT removed")
+        clauses.append(("superseding" if plan.root_word == "superseded"
+                        else "deprecating") + f" {plan.root_rendered}")
+    else:
+        clauses.append(f"nothing to cascade · {plan.root_rendered}")
+    receipt = " · ".join(clauses)
+    if survivors:
+        _logger.warning(
+            "deprecation cascade: %s left %d predicted coupling(s) alive: %s",
+            plan.root, len(survivors), survivors)
+    return {
+        "ok": True,
+        "preview": False,
+        "changed": bool(ended),
+        "root": plan.root,
+        "word": plan.root_word,
+        "applied": [row.as_dict() for row in plan.rows],
+        "couplings_removed": removed,
+        "couplings_survived": survivors,
+        "mitigations_lost": len(plan.mitigations),
+        "receipt": receipt,
+    }
+
+
+def _require_confirmation(plan: CascadePlan, confirmation: str | None) -> None:
+    """The token must match THIS graph's plan — a changed graph is refused."""
+    if not confirmation:
+        raise CascadeRefused(_refusal(
+            REFUSAL_CONFIRMATION_REQUIRED,
+            f"this call would end {len(plan.rows)} entities and remove "
+            f"{len(plan.operators)} couplings, and it carries no token",
+            "call once without `confirmation` to see the exact set and the "
+            "token, then call again with `confirmation=<that token>`"))
+    try:
+        deletion.verify(confirmation, target=plan.digest)
+    except deletion.ConfirmationExpired:
+        raise CascadeRefused(_refusal(
+            REFUSAL_CONFIRMATION_STALE,
+            "the confirmation has expired",
+            "run the preview again and confirm the token it returns")) from None
+    except deletion.ConfirmationInvalid:
+        raise CascadeRefused(_refusal(
+            REFUSAL_CONFIRMATION_STALE,
+            "the plan this token confirms is not the plan this graph would end "
+            "now — the graph changed since the preview (a membership, a part, a "
+            "status or a coupling moved), or the token is for another item",
+            "run the preview again and confirm the token it returns; nothing "
+            "was written by this call")) from None
