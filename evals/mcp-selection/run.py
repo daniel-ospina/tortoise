@@ -539,7 +539,13 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None,
     if len(names) != 30 or len(set(names)) != 30 or set(names) & set(live):
         bad.append(f"distractors must be 30 distinct non-Tortoise names, got {len(names)}")
     if len(C.EASY) < 8 or len(C.CONFUSABLE) < 12:
-        bad.append("both bands must be populated — an empty confusable band makes the headline an easy-set accuracy")
+        # ⛔ NAME THE BAND THAT IS ACTUALLY SHORT. The message used to assert the confusable one
+        # unconditionally, so a `cases.py` truncated of its EASY band sent the reader to the band
+        # that was intact.
+        shrt = [f"{n} ({len(getattr(C, n))}, needs {lo})"
+                for n, lo in (("EASY", 8), ("CONFUSABLE", 12)) if len(getattr(C, n)) < lo]
+        bad.append(f"both bands must be populated — short: {', '.join(shrt)}; an empty "
+                   f"confusable band makes the headline an easy-set accuracy")
     conf = trials(C.CONFUSABLE)
     if score(conf, {i: {"tool": "tortoise_choices"} for i in range(1, len(conf) + 1)})["hits"] >= len(conf):
         bad.append("the scorer reported every case correct — it cannot fail, so it measures nothing")
@@ -943,6 +949,13 @@ def run(transport: str, model: str, short: dict[str, str], batch: int,
                 for band in b["clusters"].values():
                     band["hits"] = None
                     band["arg_hits"] = None
+                # ⛔ AND THE `op` LEVEL — the one column the README calls "the cost of merging,
+                # made visible" — is the SAME structural zero: the ranker emits no `args`, so
+                # `_op()` is always None and it can never be credited. The text table already
+                # prints `—` there; leaving `{hits: 0, n: 5}` in the JSON let a consumer read
+                # "0% op accuracy" from the run that refuses to measure it.
+                b["levels"]["op"] = {"hits": None, "n": b["levels"]["op"]["n"],
+                                     "measured": False}
             else:
                 report["conditions"][f"{label}{'+distractors' if with_d else ''}"][
                     "bands_measured"] = True
@@ -1090,6 +1103,12 @@ def render(report: dict) -> str:
     if merge:
         seen_lv, lv = set(), []
         for b in report["conditions"].values():
+            if not report["graded"] and b["surface"] == "clusters":
+                # ⛔ SAME SKIP AS THE BAND LIST, and for the same reason: these rows print `—`
+                # for the cluster/op cells, so their misses are STRUCTURAL. Listing them inflated
+                # the level list 39 → 94 and put trials the table refuses to score into the
+                # defect list — the dilution repaired one function above, applied inconsistently.
+                continue
             for m in b["levels"]["misses"]:
                 key_ = (m["want"], m["got"], m["query"])
                 if key_ not in seen_lv:

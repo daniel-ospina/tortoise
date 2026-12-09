@@ -269,6 +269,14 @@ def test_check_reports_on_an_empty_case_set_and_gates_only_what_the_variant_meas
     assert any("both bands must be populated" in b for b in bad), bad
     assert any("round-robin plan is empty" in b for b in bad), bad
     monkeypatch.undo()
+    # (a1) the band message must name the band that is ACTUALLY short — it asserted the
+    #      confusable one unconditionally, so a `cases.py` truncated of its easy band sent the
+    #      reader to the band that was intact.
+    monkeypatch.setattr(run.C, "EASY", [])
+    bad = run.check()
+    short = [b for b in bad if "both bands must be populated" in b]
+    assert short and "EASY" in short[0] and "CONFUSABLE" not in short[0], short
+    monkeypatch.undo()
     # (a2) a cluster declared FIRST with a door but an EMPTY membership: the tiling arms pass,
     #      so `next()` had no candidate and raised a message-less StopIteration over the very
     #      door-count diagnosis `check()` had already appended.
@@ -506,6 +514,24 @@ def test_the_merge_experiment_reports_three_surfaces_and_three_levels():
     assert merged_cond["bands_why"], merged_cond
     assert report["conditions"]["shipped"]["bands_measured"] is True
     assert isinstance(report["conditions"]["shipped"]["confusable"]["hits"], int)
+    # ⛔ ...and the `op` LEVEL is the same structural zero — the column the README calls "the
+    # cost of merging, made visible". The ranker emits no `args`, so it can never be credited;
+    # `{hits: 0, n: 5}` in the JSON read as "0% op accuracy" from a run that refuses to measure
+    # it, while the text table printed `—` for the same cell.
+    assert merged_cond["levels"]["op"]["hits"] is None, merged_cond["levels"]["op"]
+    assert merged_cond["levels"]["op"]["measured"] is False
+    assert isinstance(report["conditions"]["shipped"]["levels"]["op"]["hits"], int)
+    # ⛔ And the level miss list must skip the blind rows for the same reason as the band list:
+    # including them listed trials the table refuses to score (39 measured → 94 inflated).
+    # It is deduped across conditions, so the asserted number is the UNION, not a sum.
+    def level_union(conds):
+        return {(m["want"], m["got"], m["query"])
+                for cond in conds for m in cond["levels"]["misses"]}
+    measured_union = level_union(c for c in report["conditions"].values()
+                                 if c["bands_measured"])
+    all_union = level_union(report["conditions"].values())
+    assert len(measured_union) < len(all_union), (len(measured_union), len(all_union))
+    assert f"cluster/op misses ({len(measured_union)} distinct" in text.stdout, text.stdout
     # ...and `--check --variants clusters` must not report the SHORT-DESCRIPTION projection's
     # reach: that variant scores long / merged / authored and never calls `shorten()`.
     chk = _run("--check", "--variants", "clusters")
