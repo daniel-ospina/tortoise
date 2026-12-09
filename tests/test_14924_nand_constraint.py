@@ -7677,7 +7677,7 @@ class TestAContinuityAssertionIsEvidence:
         branch's source-scan determiner set under `_DETERMINERS`, re-binding the constant
         `#15645`'s continuity guard reads. `that`, `my`, `your`, `any`, `some` and `no`
         disappeared from the verb-position test, so *"the window **that** remains"* and
-        *"**My** stay"* read as a continuity refusal and three replacements became `held`
+        *"**My** stay"* read as a continuity refusal and FOUR replacements became `held`
         — with every suite green, no eval number moved, and `ruff` silent (a re-bound
         module constant is not flagged). These rows are the behaviour that was lost: each
         goes back to `held` the moment the set is narrowed again, which is the mutant this
@@ -7693,7 +7693,13 @@ class TestAContinuityAssertionIsEvidence:
                 ("The minimum stay is 2 nights.",
                  "Your stay is now 4 nights."),
                 ("The minimum stay is 2 nights.",
-                 "Any stay is now 4 nights.")):
+                 "Any stay is now 4 nights."),
+                ("The minimum stay is 2 nights.",
+                 "Some stay is now 4 nights.")):
+            # ⛔ `no` is deliberately NOT a row: it is also a DENIAL cue, so
+            # *"No stay is now 4 nights."* is decided by the denial arm, not by the
+            # determiner list (measured: `held` on both trees) — pinning it here would
+            # assert the wrong arm's behaviour.
             verdict = self._verdict(old, new)
             assert verdict["verdict"] == NLI_SUPERSEDE, (old, new, verdict)
 
