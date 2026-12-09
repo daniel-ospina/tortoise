@@ -2438,6 +2438,14 @@ GRAPH_ARGUMENT_DESCRIPTION = (
 #: apply a `query`; the door refuses that combination, so the help must not promise
 #: a text search over that population — a caller who reads "the ended records" and
 #: passes their question meets a refusal instead of an answer.
+#:
+#: ⛔ AND THE OTHER ARMS' READ IS NOT "THE LIVE GRAPH". It said so, and the same
+#: schema's `include_retracted` field says the opposite — on `full_text`/`tag` the
+#: alias is the ONLY ended-rows switch — while `_suggest_entry_points`' CONTAINS
+#: stage carries no status filter at all (measured: a retracted claim is returned by
+#: a text match on the default `entry_points` read). The clause now names the read
+#: each arm actually serves, which is also why `current` on those arms is not a
+#: promise of a live page.
 SEARCH_SCOPE_HELP = (
     f"Which population to answer from: `{SCOPE_CURRENT}` = the live graph only "
     f"(naming it stops a history-shaped question being routed); OMIT it for the "
@@ -2450,7 +2458,10 @@ SEARCH_SCOPE_HELP = (
     f"records (withdrawn/superseded/closed), ENUMERATED — it takes no `query`; "
     f"`{SCOPE_ALL}` = both, and the value that answers a TEXT question across "
     f"them — but only in `mode='hybrid'`: the other arms REFUSE `'{SCOPE_HISTORY}'` "
-    f"and `'{SCOPE_ALL}'` (they have no population to name) and serve the live graph. "
+    f"and `'{SCOPE_ALL}'` (they have no population to name) and serve their own read — "
+    f"the live graph by default, with `include_retracted` reaching the ended rows on "
+    f"`full_text`/`tag` and a text or relevance match able to return one on "
+    f"`entry_points`/`issue_insight`. "
     f"An unknown value is refused naming the set. On `mode='hybrid'`, a "
     f"history-shaped question with `scope` omitted or `'{SCOPE_CURRENT}'`, on a "
     f"`point`/`object`/`subject` family and without `include_retracted`, also "
