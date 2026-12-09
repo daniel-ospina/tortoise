@@ -7986,6 +7986,42 @@ class TestTheContinuityLayerReadsScopeNotSpellings:
             old, "The support target has changed in substance; it now covers enterprise "
                  "accounts.")["verdict"] == NLI_SUPERSEDE
 
+    def test_a_STATEMENT_WIDE_marker_claim_stays_rejected_on_the_rows_that_block_it(
+            self) -> None:
+        """The decision :func:`_unclaimed_denials` records in prose, made enforceable.
+
+        That docstring says a STATEMENT-WIDE claim for matched markers was "TRIED AND
+        REJECTED, measured (a review of this branch found it)", and that the per-clause rule
+        stays. ⛔ The decision was recorded only in prose and its two rows were pinned
+        NOWHERE, so a lane could re-try the experiment, see the row it fixes, and ship it.
+        These two assertions are what makes the re-try fail instead.
+
+        The pair `unsafe` is the reason: its second clause (`There is no 24 hour tier`) is a
+        REAL denial, and a marker matched because the clause shares the pair's SUBJECT is
+        then claimed statement-wide, swallowing that denial so the pair SUPERSEDES — a
+        replacement asserted on a statement that denies it. Token accounting cannot tell the
+        `no` of `no longer free` from the `no` of `no 24 hour tier`. A false supersession
+        closes the earlier claim's interval, which is the harm this PR exists to prevent, so
+        the per-clause rule wins and BOTH rows stay refused.
+
+        ⛔ `cost` is the price of that choice, not a bug: a TRUE replacement this rule
+        refuses. It is asserted refused so the trade cannot be quietly "fixed" in one
+        direction only — if a later change makes `cost` supersede, this row reddens and the
+        author has to state what they did to `unsafe` as well.
+        """
+        from tortoise.connection_dispatch import NLI_SUPERSEDE, writes_nand
+
+        old = "Support is 24 hours for all tiers."
+        # (1) the row a statement-wide claim WOULD fix — a true replacement, refused here.
+        cost = "Support is no longer 24 hours. There is no other tier."
+        # (2) the row that makes a statement-wide claim UNSAFE (#15663): a real denial in a
+        #     clause that shares the pair's subject, and nothing else.
+        unsafe = "Support is no longer free. There is no 24 hour tier."
+        for new in (cost, unsafe):
+            plain = self._verdict(old, new)
+            assert plain["verdict"] != NLI_SUPERSEDE, (new, plain)
+            assert writes_nand(plain) is False, (new, plain)
+
     def test_class_vi_a_CONTRACTION_is_expanded_before_any_cue_reads_it(self) -> None:
         """Measured before: ``supersedes`` — the REPORTED HARM, still occurring.
 
