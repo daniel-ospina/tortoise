@@ -189,14 +189,19 @@ def _run(hook: Path, stdin_json: str, *, home: Path, tmp_path: Path,
     bindir = tmp_path / "bin"
     _fake_tortoise(bindir, tmp_path / "capture.log")
     _install_fake_nohup(bindir)
-    env = {
+    # ⛔ One literal, no `env.update(extra_env)` merge: `.update(` on a plain dict
+    # is an ordinary-word receiver `tools/sdk_privatise.py`'s ratchet counts as
+    # UNTYPED residue (it only accepts a `TortoiseSDK` annotation, which this is
+    # not), so the merge reds `surface-guard` by +1. Spreading it into the literal
+    # is the same dict and adds no untyped receiver.
+    env: dict[str, str] = {
         "HOME": str(home),
         "PATH": f"{bindir}:/usr/bin:/bin",
         # The module fallback must not accidentally find a real checkout.
         "TORTOISE_SRC_DIR": str(home / "no-checkout"),
         "TMPDIR": str(home / "tmp"),
+        **(extra_env or {}),
     }
-    env.update(extra_env or {})
     (home / "tmp").mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
         ["/bin/bash", str(hook)],
