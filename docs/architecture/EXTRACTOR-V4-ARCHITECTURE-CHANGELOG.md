@@ -1642,7 +1642,7 @@ EXACTLY (`offenders == ["allowance_gate.py"]`) rather than relaxing to a blanket
 
 Why the reader had to grow a presence fact at the same time: the "zero is a measurement" rule applies to the
 consumption model — a capture that reported no provider usage records ZERO
-tokens), while the gate needs the opposite half — an unreadable ledger is NOT a zero. A reader that
+tokens, while the gate needs the opposite half — an unreadable ledger is NOT a zero. A reader that
 degraded every failure to a zero view is the `#4493` shape pointed the other way: a cap wired to it
 fails OPEN for exactly the tenant whose meter is broken. Hence `measured` / `unmeasured_reason` on the
 same reader, with `absent` (a cumulative FLOW's real zero) decided by the dimension and `read_error` /

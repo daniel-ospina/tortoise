@@ -102,7 +102,7 @@ is, its unit, and its declared holes is `tortoise/cost_dimensions.py` (#5045), q
    `scope['state']` at the ASGI layer; MCP resolves its org in a ContextVar that layer cannot see, so MCP traffic
    lands on the `""` child. A door that is not attributable is not metered, whatever the ledger says.
 
-**What the docs already promise** (these are recorded decisions, and §10 tests this document against them): storage
+**What the docs already promise** (these are recorded decisions, and §8 tests this document against them): storage
 is billed in **MB/GB**; extraction usage is billed in **tokens**; overage is **purchased with prepaid credits**;
 tiers price **features**; prices are **calibrated after beta** from measured consumption.
 
