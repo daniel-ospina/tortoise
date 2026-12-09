@@ -4479,13 +4479,22 @@ def _triage_one(
         #    assertion); the `continuity_is_evidence` arm below reads a CONTINUITY CUE in
         #    `b` scoped to the pair's shared answer vocabulary.
         #
-        # 2. ATTRIBUTION DEFERS WHEREVER THE CONTINUITY ARM HAS SOMETHING TO SAY, so the
-        #    refusal's admission test is UNCHANGED by the merge: `attribution_decision`
-        #    returns `None` as soon as `b` argues a change and the source identities are not
-        #    demonstrably distinct, which is the population the continuity refusal was
-        #    written for — and a pair with no source framed on either side is not this
-        #    leg's at all. MEASURED on the merged corpus: every verdict `origin/main`
-        #    reached by WRITING is still a write here; not one is lost.
+        # 2. ATTRIBUTION DEFERS ON A CHANGE ARGUMENT WHEREVER THE PAIR IS NOT FRAMED BY A
+        #    SOURCE. `attribution_decision` returns `None` in two change-argument shapes:
+        #      (i) `b` argues a change and NEITHER side is a report/anonymous (so there is
+        #          no attribution question to answer at all), and
+        #      (ii) a change barred by an unclaimed refutation cue, again with neither side
+        #          framed.
+        #    That is what stops an ordinary assertion pair — `continuity-011`'s *"Support is
+        #    no longer 24 hours … it is now 8 hours"* — from being answered `neutral` here:
+        #    measured, 9/10 replacements with the arm unconditional, 10/10 with the deferral.
+        #    ⚠️ Where a source DOES frame a barred change the leg answers `NEUTRAL` rather
+        #    than deferring (review 17, measured: deferring handed *"the contract says the fee
+        #    is not capped"* / *"… now says … capped"* to the rung, which wrote a NAND between
+        #    two values that hold at different times). `NEUTRAL` writes nothing, which is the
+        #    safety argument in 3, not a deferral.
+        #    ⛔ MEASURED, and the reason this ordering is safe: no verdict `origin/main`
+        #    reached by WRITING is lost here — not one.
         #
         # 3. WHERE BOTH APPLY, ATTRIBUTION WINS THE VERDICT AND THE LABEL — its evidence is
         #    more specific (who said it, and is it reported speech) where the refusal is an
@@ -4503,8 +4512,9 @@ def _triage_one(
         #    (`report-002/003/007/009/010/020`) carry ZERO continuity cues in `b`, so no pair
         #    is decided here that the refusal would have taken. The direction is stated so a
         #    future case in that overlap is recognisable as an attribution NAND rather than a
-        #    #15645 refusal; the corpus rule (`0` false alarms under every mechanism) is what
-        #    will catch it, and `TestTheTwoGuardsCompose` pins the order itself.
+        #    #15645 refusal; what will catch it is the no-model path's `0` false alarms in the
+        #    eval (the armed rows' two are the aesthetic `subjective-*` pairs the #14924 ruling
+        #    calls correct), and `TestTheTwoGuardsCompose` pins the order itself.
         pass
     elif continuity_is_evidence:
         # ── the STATE leg, REFUSED by a continuity assertion (#15630, widened by #15645)

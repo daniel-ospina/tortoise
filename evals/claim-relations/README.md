@@ -163,6 +163,14 @@ different case sets with them:
 | the attribution leg alone (no continuity guard) | **12/17** | 6/10 | **4/56** | 70/83 (84.3%) |
 | **MERGED (this tree)** | **12/17** | **10/10** | **0/56** | **78/83 (94.0%)** |
 
+⛔ **How the outer two rows were measured, so they are reproducible rather than asserted.**
+There is no flag that disables either guard, so each side's `connection_dispatch.py` was
+loaded as a module and driven through THIS file's harness (`verdict_for(case, "none")`) on the
+one merged 83-case set — origin's file for the first row, the pre-merge attribution branch's
+file for the second, this tree for the third. Same cases, same scopes, same scoring; only the
+dispatch module differs. The MERGED row reproduces `run.py --mechanism none` exactly
+(12/17, 10/10, 0/56, 31 held, 78 correct).
+
 Each guard alone has a hole the other closes, and neither hole is hypothetical. Without
 the attribution leg only 6 of 17 conflicts are caught, because nothing types a REPORT
 (`report-002/003/007/009/010/020` are all `held`). Without the continuity guard the
@@ -177,8 +185,11 @@ reason the order between them is stated in `_triage_one` and pinned by
 COMMAND measured 38 s and 140 s across runs on this box without any code change, so the
 column above
 gives the range across runs rather than a single figure that reads as a property of the
-mechanism. The CALL COUNTS and the INPUT-token counts were identical in every run, and
-the priced cost rounds to the same figure at 5 dp — quote those. ⛔ The COMPLETION-token
+mechanism. The CALL COUNTS and the INPUT-token counts were identical in every run **of the
+three-round decider rows** (72 / 31,779 Jev and 72 / 10,359 chat-model), and the priced cost
+rounds to the same figure at 5 dp — quote those. ⚠️ The SINGLE-SHOT escalate row is the
+exception, for a structural reason stated under the table: it can ask fewer pairs when the
+provider answers nothing, so its `calls`, `held` and priced cost all move. ⛔ The COMPLETION-token
 count is NOT fixed: it moves by a few units between runs (measured on the pre-`#15646`
 corpus, `llm` 137, 139, 141, 141, 143 out for a fixed 12,501 in), which is why the
 per-pair figure below quotes
@@ -213,25 +224,20 @@ The columns, so they cannot be read as more than they are:
   route reports no charge. Jev reports TOKENS, not money (31,779 input tokens for
   72 calls across 24 pairs), so its cost is left unpriced rather than invented.
 - **the per-capture figure**: 24 ambiguous pairs cost 72 calls (3 rounds each; the WALL
-  CLOCK varies by tens of seconds, not a few — the `llm` row above spans 64-140 s on
+  CLOCK varies by tens of seconds, not a few — the `llm` row above spans 38-140 s on
   this box with no code change, and a later run measured 113 s; the COMPLETION-token
-  count varies by a few units — the same runs read `llm` 12,501 in / 137, 139, 141,
-  141, 143 out. `calls` and `input_tokens` did not move: 87 / 12,501 on every run.
+  count varies by a few units — this head read `llm` 10,359 in / 122 and / 124 out across
+  runs. `calls` and `input_tokens` did not move WITHIN this corpus: 72 / 10,359 chat-model
+  and 72 / 31,779 Jev on every run here. (⛔ An earlier cut of this bullet still quoted the
+  pre-merge run's `87 / 12,501`, which is 29 pairs, not the 24 this corpus produces.)
   ⛔ An earlier cut of this parenthetical said "wall clock varies by a few seconds …
   the counts do not", which understated the wall clock by ~25× and contradicted the
   range published 30 lines above: the same half-fix this bullet records for the
   token count had not been applied to the clock).
-  Per ambiguous pair that is 1,323 Jev input tokens or 431 in / 5 out chat-model
-  tokens — measured **$0.0000617/pair** for the chat model at the priced row, and that IS the
-  published run divided by its OWN pair count: 12,501 in / ~139 out prices at ≈$0.001789, and
-  `431` is `12,501 / 29` — the 29 pairs the `87` calls in this bullet name (3 rounds each).
-  ⛔ **Quote the per-pair basis together with the aggregate it belongs to, and do NOT reconcile
-  either with the `llm` ROW above:** the row is the 90-call (30-pair) run at `0.00186`, while the
-  token aggregate published here belongs to the 87-call (29-pair) one, so
-  `30 × $0.0000617 = $0.001851` is NOT the row's figure and the two runs' 0.5% difference is not
-  a rounding step. An earlier cut divided the aggregate by `29` and called that denominator
-  unsupported; it is the run's own pair count, and the coincidence claim was wrong
-  (`#15652` reviews 22 and 24, measured) — and for
+  Per ambiguous pair that is 1,324 Jev input tokens or 431 in / ~5 out chat-model
+  tokens — measured **$0.000062/pair** for the chat model at the priced row
+  (`0.00148 / 24`), which IS the row above divided by this corpus's own pair count
+  (24 × `$0.000062` = the row's `0.00148`) — and for
   Jev a token count rather than a price.
   - **The escalate rung is a third of that**, and it is the shape the capture flag
     arms: 24 pairs → 24 calls, 3,453 in / 40 out tokens, `$0.000495` priced =
@@ -295,14 +301,16 @@ FLAG, not a missing capability.
   | a change argument on the EARLIER side (`report-021`) | `nothing` | the state leg is directional, so the leg records nothing rather than letting a rung call a temporal update a conflict |
   | a source denying its own content (`report-006`) | `conflict` | the CONTROL — and it is decided by the LOCALISED-REFUTATION band before the leg is reached, which is the band's authority staying intact |
 
-  The measured effect on this corpus, per mechanism, is stated for the NO-MODEL row only,
-  because it is the only one re-measured here: `none` **6→12** caught, `0→0` false alarms,
-  `63→31` held. ⛔ The ARMED rows' before/after figures are deliberately NOT repeated here
-  (#15652 review 21): they were measured on a 61-case corpus that no longer exists at this
-  head, the two branches that merged since produced two incompatible sets of them, and no
-  credential resolves on this box to settle which — the `‡` note under the table says which
-  corpus the table's armed cells came from, and re-running them where a key resolves is the
-  only way to quote new ones.
+  The measured effect on this corpus is stated as a before/after for the NO-MODEL row,
+  because that is the only row whose two sides need no credential: `none` **6→12** caught,
+  `0→0` false alarms, `63→31` held, the attribution leg forced `False` against enabled
+  on the SAME 83-case corpus. ⛔ The ARMED rows have no before/after here (#15652 review 21):
+  the two branches that merged produced two incompatible sets of them on corpora that no
+  longer exist at this head, and a before/after across different case sets is not a
+  measurement. What IS measured for them at this head is the AFTER column of the table
+  above — every armed row was re-run on the merged 83-case corpus here, on a box where the
+  credentials resolve. For the cross-guard question use the same-corpus three-way table,
+  which needs no credential at all.
   ⛔ **The remaining two false alarms are the aesthetic pairs**, and they are correct
   under the owner ruling below; the attribution leg does not touch them, and neither does
   any mechanism. ⚠️ Known residuals of the leg, stated rather than discovered later, most in
