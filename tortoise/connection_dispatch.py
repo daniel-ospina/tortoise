@@ -4466,6 +4466,45 @@ def _triage_one(
         # forbids. ⚠️ Where the reporting side is a DIFFERENT source the leg answers; where
         # the other side is a change argument about ONE source the leg DEFERS
         # (`_identities_distinct`), because *logic contradicts, state supersedes*.
+        #
+        # ── ORDER against #15645's continuity refusal, and WHY ──────────────────────────
+        # ⛔ BOTH guards run; neither replaces the other, and this `elif` chain is the whole
+        # of their interaction. The order is
+        #     attribution (#15646)  →  continuity refusal (#15645)  →  state leg  →  rung
+        # and it is stated here because a pair CAN satisfy both legs, so the order is a
+        # decision and not an accident of how the merge happened to fall out.
+        #
+        # 1. THE TWO LEGS READ DIFFERENT EVIDENCE, so they are not alternatives for one
+        #    question. This leg reads SOURCE IDENTITY and CLAIM TYPE (hedge / report /
+        #    assertion); the `continuity_is_evidence` arm below reads a CONTINUITY CUE in
+        #    `b` scoped to the pair's shared answer vocabulary.
+        #
+        # 2. ATTRIBUTION DEFERS WHEREVER THE CONTINUITY ARM HAS SOMETHING TO SAY, so the
+        #    refusal's admission test is UNCHANGED by the merge: `attribution_decision`
+        #    returns `None` as soon as `b` argues a change and the source identities are not
+        #    demonstrably distinct, which is the population the continuity refusal was
+        #    written for — and a pair with no source framed on either side is not this
+        #    leg's at all. MEASURED on the merged corpus: every verdict `origin/main`
+        #    reached by WRITING is still a write here; not one is lost.
+        #
+        # 3. WHERE BOTH APPLY, ATTRIBUTION WINS THE VERDICT AND THE LABEL — its evidence is
+        #    more specific (who said it, and is it reported speech) where the refusal is an
+        #    inference from a cue. ⛔ The ORDER DOES NOT COST #15645 ITS SAFETY: every arm of
+        #    this leg that is not a CONTRADICTION answers `neutral`, and `neutral` WRITES
+        #    NOTHING — the same commitment the refusal makes (`held`, nothing written). On
+        #    those pairs the legs disagree only about the RECORDED REASON.
+        #
+        # 4. THE ONE WRITE-SIDE OVERLAP, stated rather than hidden: this leg can answer
+        #    `contradiction` where the continuity arm would have refused, because a
+        #    continuity cue in `b` does not by itself bar a NAND between two REPORTED
+        #    contents that deny each other — the refusal exists to stop a REPLACEMENT being
+        #    inferred, not to silence a denial. ⚠️ MEASURED ON THE MERGED 83-CASE CORPUS AND
+        #    IT IS EMPTY: all six pairs this leg turns from `held` to `contradiction`
+        #    (`report-002/003/007/009/010/020`) carry ZERO continuity cues in `b`, so no pair
+        #    is decided here that the refusal would have taken. The direction is stated so a
+        #    future case in that overlap is recognisable as an attribution NAND rather than a
+        #    #15645 refusal; the corpus rule (`0` false alarms under every mechanism) is what
+        #    will catch it, and `TestTheTwoGuardsCompose` pins the order itself.
         pass
     elif continuity_is_evidence:
         # ── the STATE leg, REFUSED by a continuity assertion (#15630, widened by #15645)

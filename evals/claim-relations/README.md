@@ -111,10 +111,10 @@ printing the no-model baseline under the model's name.
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
 none          12/17     10/10       0/56      31      0          -      free  0.4-4 s
-jev            9/11       8/8        4/35‡      7     90          -  unpriced   20-26 s
-llm            8/11       8/8        3/35‡      7     90    0.00186    priced   64-140 s
-llm-escalate   9/11       8/8        3/35‡      7     30    0.00062    priced   21-49 s
-jev+llm        9/11       8/8        4/35‡      7     90          -  unpriced   18-26 s
+jev           16/17     10/10       2/56       7     72          -  unpriced   22-32 s
+llm           15-16/17  10/10       2/56       7     72    0.00148    priced   48-52 s
+llm-escalate  14-16/17  10/10       2/56     7-19  12-24     ~0.0004   priced   12-19 s
+jev+llm       16/17     10/10       2/56       7     72          -  unpriced   23-31 s
 ```
 
 ⛔ **THE CORPUS GREW TWICE, AND THE COLUMNS ARE NOT COMPARABLE ACROSS THOSE STEPS** —
@@ -135,13 +135,44 @@ neither leg asks a rung. With the attribution leg forced `False` on the same 83-
 corpus the `none` row reads `6/17`, `10/10`, `0/56`, `63 held` — so the leg is worth
 +6 caught and −32 held at no cost, and it loses nothing the band had.
 
-⚠️ **The armed rows carry a `‡`: they were measured on `#15645`'s 54-case corpus, BEFORE
-this branch's attribution leg was merged into it, and they are NOT re-measured** — no Jev
-or chat-model credential resolves on this box and `run.py --mechanism jev` refuses rather
-than scoring a rung it could not ask (the documented fail-closed behaviour). The leg can
-only IMPROVE them: a pair the attribution leg decides is never offered to a rung, so
-`calls` can only fall and `caught` can only rise; neither figure can be restated from
-this box. Re-run them where a key resolves before quoting one.
+⛔ **ALL FIVE ROWS ARE RE-MEASURED ON THE MERGED 83-CASE CORPUS, on a box where every
+credential resolves.** An earlier cut of this table carried the armed rows with a `‡`
+because no Jev or chat-model key resolved there; that is no longer the state of this
+measurement, and a CARRIED row must never be quoted as a run. `calls` fell with the
+corpus arithmetic (90 → **72** on the 3-round decider, 30 → **24** on the single-shot
+escalate) because a pair the attribution leg decides is never offered to a rung.
+
+⚠️ **The `llm-escalate` row wobbles WIDER than ±1 case, and the reason is the shape of
+that slot rather than noise in the verdict.** It asks the model ONCE per pair with no
+2-of-3 vote, so when the provider answers nothing for some pairs they fall CLOSED to
+`held` — `MechanismUnavailable` refuses the run only when NOTHING answered — and both
+`held` and `calls` move together. Measured on the same command at this head: one run
+asked **24** pairs (7 held, 15 caught) and another asked **12** (19 held, 14 caught), with
+`0.0004945` vs `0.000246` priced. The three-round decider rows did not move their `calls`
+in any run (72 every time), which is the same asymmetry, one slot over: a vote absorbs a
+missing answer, a single shot does not.
+
+⛔ **THE QUESTION THE TABLE ABOVE CANNOT ANSWER.** Each of those rows grades ONE tree,
+which is not the same question as *"is the merged tree better than either side alone"* —
+and that question has to be measured on ONE corpus, because the two lanes brought
+different case sets with them:
+
+| dispatcher, all 83 cases, no model | caught | replaced | false alarms | correct |
+|---|---|---|---|---|
+| `origin/main` before `#15646` (`#15645` only) | 6/17 | **10/10** | **0/56** | 72/83 (86.7%) |
+| the attribution leg alone (no continuity guard) | **12/17** | 6/10 | **4/56** | 70/83 (84.3%) |
+| **MERGED (this tree)** | **12/17** | **10/10** | **0/56** | **78/83 (94.0%)** |
+
+Each guard alone has a hole the other closes, and neither hole is hypothetical. Without
+the attribution leg only 6 of 17 conflicts are caught, because nothing types a REPORT
+(`report-002/003/007/009/010/020` are all `held`). Without the continuity guard the
+attribution leg reaches 12 but WRITES FOUR FALSE ALARMS on `#15645`'s own classes
+(`continuity-001/005/009/010` — clause scope, inflection, contraction and homonym): it
+mints NANDs over pairs where one statement says nothing changed. The merged tree has the
+continuity guard's 10/10 replacements, the attribution leg's 12/17 catches, and NEITHER
+side's false alarms — which is the whole reason the two guards are kept together, and the
+reason the order between them is stated in `_triage_one` and pinned by
+`TestTheTwoGuardsCompose`.
 ⛔ **The WALL CLOCK is a range for the same reason and a wider one** — the same `llm`
 COMMAND measured 38 s and 140 s across runs on this box without any code change, so the
 column above
@@ -179,9 +210,9 @@ The columns, so they cannot be read as more than they are:
   a MISS on the others.
 - **cost** — `reported` is the vendor's own charge; `priced` is this repo's
   `token_rates` row applied to the MEASURED tokens, because the DeepSeek-direct
-  route reports no charge. Jev reports TOKENS, not money (38,385 input tokens for
-  90 calls across 30 pairs), so its cost is left unpriced rather than invented.
-- **the per-capture figure**: 30 ambiguous pairs cost 90 calls (3 rounds each; the WALL
+  route reports no charge. Jev reports TOKENS, not money (31,779 input tokens for
+  72 calls across 24 pairs), so its cost is left unpriced rather than invented.
+- **the per-capture figure**: 24 ambiguous pairs cost 72 calls (3 rounds each; the WALL
   CLOCK varies by tens of seconds, not a few — the `llm` row above spans 64-140 s on
   this box with no code change, and a later run measured 113 s; the COMPLETION-token
   count varies by a few units — the same runs read `llm` 12,501 in / 137, 139, 141,
@@ -203,7 +234,7 @@ The columns, so they cannot be read as more than they are:
   (`#15652` reviews 22 and 24, measured) — and for
   Jev a token count rather than a price.
   - **The escalate rung is a third of that**, and it is the shape the capture flag
-    arms: 30 pairs → 30 calls, 4,323 in / 50 out tokens, `$0.000619` priced =
+    arms: 24 pairs → 24 calls, 3,453 in / 40 out tokens, `$0.000495` priced =
     `$0.0000206` per pair. Ten ambiguous pairs cost about **$0.0006** with the
     3-round decider and **$0.0002** with the single-shot escalate.
 
