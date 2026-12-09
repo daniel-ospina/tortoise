@@ -23,7 +23,7 @@ included with the plan, and buyable as an add-on at `$85`/GB-month (§2.3, §5.1
 
 ## 1 · The model
 
-Three quantities. One is free.
+Three quantities. Only reads are free.
 
 ```text
                     what the customer gives us
@@ -39,7 +39,7 @@ Three quantities. One is free.
               their bill line        their bill line
                     │
                     └── also sizes the FAST LAYER (resident set, MB)
-                        which they are not billed for
+                        which is never metered — its capacity is a purchase (§2.3)
 
    reads, retrieval, compute, egress  ──  measured internally, free to them, never shown
 ```
@@ -110,14 +110,16 @@ balance — §5 charges the peak, because a period that spikes and then cleans u
   `billing.storage.dimensions.postgres_storage.overage_price_usd_per_gb_month`). The *included* amount per tier is
   not (§9 decision 2), so the meter and the rate are settled while the free allowance is not.
 
-### 2.3 The fast layer — what we do **not** bill
+### 2.3 The fast layer — what we do **not** meter
 
 The fast layer is the resident, searchable slice that makes queries quick. It is a **performance tier**,
 not a storage product. Its rate is **`$85` per GB-month** (`product/pricing.json` →
 `billing.storage.dimensions.graph_storage.overage_price_usd_per_gb_month`), roughly 283× the durable store's
 `$0.30` — which is why it is a plan size first and a purchase second:
 
-- Its size comes with the plan. A bigger one is an **add-on** the customer can buy, priced like extra
+- Its size comes with the plan — at the **published default**, which `product/pricing.json` records as
+  `DERIVED, NOT OWNER-CONFIRMED`; it is the RAM notice's denominator (§5.3 rule 1), so it carries the same open
+  status as §9 decision 2. A bigger one is an **add-on** the customer can buy, priced like extra
   capacity, effective immediately.
 - Exceeding it **never refuses a write and never deletes anything**: the excess moves out of the fast
   layer and stays fully available in the durable store. What changes is how quickly it comes back.
