@@ -5985,12 +5985,12 @@ def tortoise_file_decision(options: Any, evidence: Any,
         iterate at all.
 
         A non-list value that IS walkable is CAPPED, never refused outright, for
-        that same #1934 reason — and only `options` is exempt when it is FALSY, with
-        a count of 0: `sdk._file_decision` TRUTH-TESTS that one (`if options:` and
-        falls back to the graph's own names), so a falsy `options` is never walked.
-        `evidence` and `option_entities` are iterated UNCONDITIONALLY (a `for` and a
-        comprehension), so a falsy one is still walked and must still be sized —
-        `truth_tested` says which argument this is, per call.
+        that same #1934 reason — and `options` alone is exempt when it is FALSY, with
+        a count of 0, because `sdk._file_decision` TRUTH-TESTS it (`if options:`, then
+        labels from the graph) and skips it entirely. `evidence` and
+        `option_entities` are iterated UNCONDITIONALLY (a `for` and a comprehension),
+        so a falsy one is still walked and must still be sized — `truth_tested` says
+        which argument this is, per call.
 
         The builtin test is IDENTITY, never `in`: a metaclass can define
         `__eq__`/`__hash__` so that `type(value) in frozenset({list, ...})` is True
@@ -6000,19 +6000,23 @@ def tortoise_file_decision(options: Any, evidence: Any,
             return None, 0
         if any(type(value) is kind for kind in _COUNTED_BY_LEN):
             return value, len(value)
+        if truth_tested:
+            # ⛔ THE TRUTH TEST COMES FIRST, and it is the WRITER's own test: `options`
+            # is reached through `if options:` and skipped entirely when falsy (labels
+            # then come from the graph). Materialising it before this check would turn
+            # a falsy container into a TRUTHY list — the caller's labels would silently
+            # replace the graph's names — and would charge a cap on items nobody walks.
+            try:
+                if not value:
+                    return value, 0
+            except Exception:  # an uncooperative `__bool__` is not a refusal
+                pass
         try:
             walkable = list(value)
         except Exception:
-            # Not walkable. The WRITER cannot walk it either, so the write would
-            # fail on the same iteration — that is what makes refusal safe for the
-            # arguments it iterates. For `options` a falsy value is not even
-            # reached (`if options:`), so hand it through untouched.
-            if truth_tested:
-                try:
-                    if not value:
-                        return value, 0
-                except Exception:  # an uncooperative `__bool__` is not a refusal
-                    pass
+            # Not walkable. The WRITER cannot walk it either, so the write would fail
+            # on the same iteration — that is what makes refusal safe for every
+            # argument it iterates.
             return value, -1
         return walkable, len(walkable)
 

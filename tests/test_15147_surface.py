@@ -440,18 +440,24 @@ class TestTheNewArgumentIsOnTheOptionsGuardrails:
         ).result_set[0][0] == 2, "the materialised menu did not reach the graph"
 
         # ⛔ AND A FALSY VALUE IS EXEMPT ONLY WHERE THE WRITER TRUTH-TESTS IT (#15520
-        # review, round 8). `_file_decision` truth-tests `options` (`if options:` and
-        # labels from the graph), so `options=0` beside a real menu is a working call
-        # and the cap must not turn it into ERR_INVALID. `evidence` and
-        # `option_entities` are iterated UNCONDITIONALLY, so a container that merely
-        # CLAIMS to be empty is still walked — and must still be capped.
-        monkeypatch.setattr(mcp_server, "_transport_mode", type(
-            "_M", (), {"get": staticmethod(lambda: "http")})())
+        # review, rounds 8-9). `_file_decision` truth-tests `options` (`if options:` and
+        # labels from the graph), so a falsy `options` is skipped, not walked: it must
+        # not be refused, NOT materialised (which would make it truthy and silently
+        # swap the graph's labels for its own), and not charged a cap for items nobody
+        # walks. `evidence` and `option_entities` are iterated UNCONDITIONALLY, so a
+        # container that merely CLAIMS to be empty is still walked — and must be capped.
         out = mcp_server.tortoise_file_decision(
             options=0, evidence=[], choice=0, option_entities=gen)
         assert out.get("decision_id"), (
             "a falsy `options` was refused even though the writer never walks it",
             out)
+        out = mcp_server.tortoise_file_decision(
+            options=_FalsyFull(ids), evidence=[], choice=0,
+            option_entities=[gen[0]])
+        assert out.get("decision_id"), (
+            "a falsy-but-iterable `options` was refused (or materialised into a "
+            "truthy list, which would replace the graph's labels)", out)
+        assert out["option_ids"] == [gen[0]], out
         out = mcp_server.tortoise_file_decision(
             options=[], evidence=[], choice=0,
             option_entities=_FalsyFull(ids))
