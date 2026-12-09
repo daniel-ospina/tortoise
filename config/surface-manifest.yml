@@ -554,12 +554,14 @@ response_fields:
     knob (`min_confidence`, `threshold`, `order_by`, `relationship_filter`, `traversal_path`) at a value other than
     its default, or the door''s own `include_retracted=True` (which the SDK forwards as `include_terminal`): those
     keep the relevance read the caller asked for, un-routed and un-reported (the router runs only for a plain question).
-    ⛔ AND ABSENT ON A CALL THAT NAMED THE POPULATION: scope="current" (the served schema''s advertised `default`)
-    suppresses the ENDED arm BY REQUEST, so for a family the ended read SERVES a fired shape reports nothing — the
-    caller already chose the read. (A family with NO lifecycle still reports its decline under that word (`reason:
-    family`): no `scope` value can give an Event an arm. The COMMITMENTS population is LIVE and still routes, so
-    its reports are unaffected. The MCP door''s per-reply `scopeNote` is a SIBLING tool''s field, not one of this
-    response''s keys.) #15583 The read''s other knobs (`fusion_*`, `time_aware`, …) are SDK-only and naming one
+    ⛔ AND ABSENT FOR A `search_knowledge` CALLER THAT NAMED THE POPULATION: scope="current" (the served schema''s
+    advertised `default`) suppresses the ENDED arm BY REQUEST, so for a family the ended read SERVES a fired shape
+    reports nothing — the caller already chose the read. (A family with NO lifecycle still reports its decline under
+    that word (`reason: family`): no `scope` value can give an Event an arm. The COMMITMENTS population is LIVE and
+    still routes, so its reports are unaffected.) ⛔ THE PUBLISHER OF THIS FIELD TAKES NO `scope`: hosted
+    `GET /v1/search` declares none (so it always gets the default read), and `search_knowledge` — the only entry point
+    that sets the flag — has no sink for this report; the door''s per-reply `scopeNote` is what tells that caller.
+    #15583 The read''s other knobs (`fusion_*`, `time_aware`, …) are SDK-only and naming one
     here is REFUSED, and `ended_scope=` / `include_terminal=` are parameters of the SDK''s own read, NOT of this
     tool, which declares and forwards neither (#13558). The payload''s ONE home is tortoise/state_intent.py (#14033)'
   unchanged_when_off: yes — no flag; the key is absent where neither a state shape nor an ending cue was seen (and

@@ -8686,11 +8686,13 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     #
     # ⛔ IT MUST REACH THE SHAPE THE ARM ACTUALLY RETURNS (#15563 review, P1). The
     # first cut gated on `isinstance(payload, dict)`, and `_row_section_envelope`
-    # turns every LIST arm into a `ToolResult` — so `hybrid`, the only arm that
-    # routes, never carried the note, while the dict-only `issue_insight` arm (where
-    # the router does not run) did. Measured by a reviewer end to end: `hybrid:
-    # type=ToolResult note=None`. The note now goes into `structured_content` for a
-    # `ToolResult` and into the mapping for a dict, under the SAME key.
+    # turns every LIST arm into a `ToolResult` — so `hybrid` (the only arm whose PAGE
+    # is the routed population; `entry_points`/`issue_insight` also reach the router,
+    # then drop or gate its rows) never carried the note, while the dict-shaped
+    # `issue_insight` arm, which the gate let through, did. Measured by a reviewer end
+    # to end: `hybrid: type=ToolResult note=None`. The note now goes into
+    # `structured_content` for a `ToolResult`; a mapping on this path is a REFUSAL and
+    # is returned untouched (`_with_scope_note`), so there is no second shape.
     #
     # ⛔ ADDITIVE AND ONLY ON A WORD THAT DOES NOT ROUTE: a caller who named `history` or
     # `all` has nothing to be told — they already chose a population. `_SafeError` payloads

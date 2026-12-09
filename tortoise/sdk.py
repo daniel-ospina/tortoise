@@ -32932,7 +32932,7 @@ class TortoiseSDK:
                 include_terminal=(include_retracted or scope_word == SCOPE_ALL),
                 ended_scope=(scope_word == SCOPE_HISTORY),
                 suppress_ended_route=_scope_given,
-                _scope_word=_scope_named)
+                _scope_word=_scope_named if _scope_given else None)
         if mode == "full_text":
             return self.list_knowledge(
                 "claim", point_kind=kind, limit=20 if limit is None else limit,
@@ -48545,6 +48545,11 @@ class TortoiseSDK:
         # "drop ended_scope" — a parameter neither the door nor that caller used. None
         # = nobody named a word (an `ended_scope=`/`include_terminal=` caller, or the
         # router itself), which keeps the `ended_scope` wording that IS theirs.
+        # ⛔ AN OMISSION IS `None` HERE, NOT `current` (#15583 review, P2 — measured):
+        # `search_knowledge` resolves an omitted word to `SCOPE_CURRENT`, so passing the
+        # RESOLVED value would make this non-None for every call that never named one —
+        # and the natural `is not None` reading would then classify every call as named.
+        # Only `history` changes a sentence, so the wording this reaches is the same.
         _scope_word: str | None = None,
     ) -> list[dict]:
         """Hybrid search with RRF fusion + EP annotation.

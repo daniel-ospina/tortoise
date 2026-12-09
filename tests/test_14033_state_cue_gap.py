@@ -2919,9 +2919,12 @@ def test_the_omitted_scope_translates_to_the_live_population():
     # keys this PR intends to differ on; this one keeps the whole-kwarg granularity the
     # not-set spellings still get, so a regression in ANY other forwarded kwarg for the
     # padded spelling still reds here.
-    assert padded == {**seen, "suppress_ended_route": True}, (
-        f"a padded `' CURRENT '` differs from an OMITTED word in more than "
-        f"`suppress_ended_route`: "
+    assert padded == {**seen, "suppress_ended_route": True,
+                      "_scope_word": "current"}, (
+        f"a padded `' CURRENT '` differs from an OMITTED word in more than the two "
+        f"keys a NAMED word changes (`suppress_ended_route`, and `_scope_word` \u2014 "
+        f"which records the word for a refusal's wording and is `None` on an "
+        f"omission): "
         f"{ {k: v for k, v in padded.items() if seen.get(k) != v} !r}")
 
 
@@ -3171,7 +3174,9 @@ def test_the_uncertainty_line_reaches_the_arm_that_routes(monkeypatch):
     rows — the first cut gated the note on `isinstance(payload, dict)` and therefore
     never reached this arm at all (measured by a reviewer:
     `hybrid: type=ToolResult note=None`); it fired only on the dict-shaped
-    `issue_insight` arm, where the router does not run. This test fails on that cut.
+    `issue_insight` arm, which reaches the router too (its inner search) — but whose
+    own prescription, `scope='all'`, that arm refuses, which is why the note is gated
+    on the arm that APPLIES `scope`. This test fails on that cut.
     """
     ms, _calls = _door_with_a_recording_sdk(monkeypatch)
     history_question = "has anything we relied on been withdrawn"
