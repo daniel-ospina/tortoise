@@ -9174,9 +9174,11 @@ class TestAReportIsNotAClaim:
         assert claim_type(
             "Recorded, the very detailed quarterly finance lease says the rent is 1000."
         ).anonymous_cause == _CAUSE_UNSTATED
-        # ⛔ AND THE HEADING TABLE IS PINNED, WHICH IT WAS NOT (#15679 review, measured): with
-        # `headed = False` this whole file stayed GREEN (431 passed at this head) while BOTH
-        # halves of `_CLAUSE_HEADING_TOKENS` stopped being read. The cost differs per half, and
+        # ⛔ AND THE HEADING TABLE IS PINNED, WHICH IT WAS NOT (#15679 review, measured): on the
+        # PRE-PIN tree (`0916465ecf`, the head before this PR) `headed = False` left this whole
+        # file GREEN (431 passed, 4 xfailed) while BOTH halves of `_CLAUSE_HEADING_TOKENS`
+        # stopped being read — the rows below are what reds it now (1 failed / 430 passed). The
+        # cost differs per half, and
         # both are misses of a kind the leg is allowed to make but must not make SILENTLY: the
         # PREPOSITION half turned its pair back into the `contradiction` the tree #15679 was
         # CUT ON (`92f2efb952`, main before this arm) records (a TRUE contradiction lost), and
