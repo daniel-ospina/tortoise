@@ -3324,6 +3324,136 @@ def test_the_uncertainty_line_appears_only_where_its_remedy_works(monkeypatch):
             f"{SEARCH_SCOPE_HELP!r}")
 
 
+def test_the_served_notice_sentence_is_pinned_as_a_sentence_and_as_a_fact(monkeypatch):
+    """The `scope` help's `scopeNote` sentence is a SERVED promise; nothing pinned it.
+
+    ⛔ `#15583` review, P2 — MEASURED AT `6e84c93c21`: reloading the wording this PR
+    spent three rounds removing —
+
+        "On `mode='hybrid'`, a history-shaped question also returns a one-line
+         `scopeNote` in the reply naming the population that answered it."
+
+    — left this whole file GREEN (`236 passed`). That wording is false four ways: it
+    does not scope the promise to `scope` omitted or `'current'` (a `history` read
+    carries no note), it does not name the family restriction (`enumerate_ended`
+    refuses a family with no lifecycle, so the note's own remedy is rejected there), it
+    does not exclude `include_retracted` (which floors the read to `all`), and it says
+    the note names "the population that answered it" when both approved lines name the
+    WORD that reaches the ended records. A help that re-acquires any of those claims
+    ships a promise the door does not keep, with a green suite.
+
+    Two layers, because neither alone is enough:
+
+      * TEXT — the sentence is compared IN FULL against the approved wording. A
+        substring pin is exactly what let the false wording pass: it contained
+        `scopeNote`, and the three clause pins above sit in an EARLIER sentence.
+      * BEHAVIOUR — every clause that sentence states is exercised on the live door, so
+        the pin cannot be "updated" to a sentence the code does not do.
+    """
+    from fastmcp.tools import FunctionTool
+
+    from tortoise.ended import FAMILIES
+    from tortoise.mcp_server import tortoise_search_knowledge
+    from tortoise.state_intent import SCOPE_ALL, SCOPE_CURRENT, SCOPE_HISTORY
+    from tortoise.tool_registry import SEARCH_SCOPE_HELP, _with_search_scope_help
+
+    # ── TEXT: the approved sentence, in full, ending the help ───────────────────────
+    # ⛔ THE WHOLE STRING, NOT ITS LAST SENTENCE (#15583 review, P1 — measured): a
+    # pin on the closing `scopeNote` sentence let an EARLIER claim in the same help go
+    # false with this file green — replacing "it takes no `query`" with "it takes any
+    # `query`" (a call the door REFUSES, `mcp_server.py:8604`) left `237 passed`. Every
+    # sentence of this string is a promise to a caller, so equality is the only pin that
+    # covers them all — and it ends the shape treadmill by construction: a wording edit
+    # must come here and say what it changed.
+    approved = (
+        f"Which population to answer from: `{SCOPE_CURRENT}` = the live graph only "
+        f"(naming it stops a history-shaped question being routed); OMIT it for the "
+        f"default read, which still routes one in `mode='hybrid'` — the only arm where "
+        f"a ROUTED read's rows reach you. The advertised `default: {SCOPE_CURRENT}` is "
+        f"the schema's spelling for \"not supplied\": naming it is a CHOICE, and it "
+        f"suppresses that route. `{SCOPE_HISTORY}` = the ENDED point/object/subject "
+        f"records (withdrawn/superseded/closed), ENUMERATED — it takes no `query`; "
+        f"`{SCOPE_ALL}` = both, and the value that answers a TEXT question across "
+        f"them. An unknown value is refused naming the set. On `mode='hybrid'`, a "
+        f"history-shaped question with `scope` omitted or `'{SCOPE_CURRENT}'`, on a "
+        f"`point`/`object`/`subject` family and without `include_retracted`, also "
+        f"returns a one-line `scopeNote` naming the word that reaches the ended records.")
+    if approved != SEARCH_SCOPE_HELP:
+        at = next(
+            (i for i, (got, want) in enumerate(
+                zip(SEARCH_SCOPE_HELP, approved, strict=False))
+             if got != want),
+            min(len(SEARCH_SCOPE_HELP), len(approved)))
+        raise AssertionError(
+            f"the served `scope` help is not the approved text — every sentence in it "
+            f"is a promise, and a pin on the LAST sentence alone let an earlier false "
+            f"claim ship green (measured: `it takes any `query`` passed). First "
+            f"divergence at char {at}: served "
+            f"{SEARCH_SCOPE_HELP[max(0, at - 70):at + 70]!r} vs approved "
+            f"{approved[max(0, at - 70):at + 70]!r}")
+
+    # ⛔ AND IT MUST BE THE STRING A CALLER READS (#15583 review, P3 — measured):
+    # grading the module constant alone left the promise UNSERVED — replacing the
+    # schema's `description` with `"Which population to answer from."` kept this file
+    # green (`237 passed`), so an augmentation that stopped attaching the help, or
+    # attached a different one, would still have been signed off here.
+    served = _with_search_scope_help(
+        FunctionTool.from_function(tortoise_search_knowledge),
+        "tortoise_search_knowledge").parameters["properties"]
+    assert served["scope"]["description"] == SEARCH_SCOPE_HELP, (
+        f"the `scope` schema description is not the pinned help, so the promise this "
+        f"test grades is not the one a caller reads: "
+        f"{served['scope']['description']!r}")
+
+    # ── BEHAVIOUR: each clause of that sentence, on the live door ──────────────────
+    ms, _ = _door_with_a_recording_sdk(monkeypatch)
+    question = "has anything we relied on been withdrawn"
+
+    # "with `scope` omitted or `'current'`" — BOTH spellings carry a note.
+    omitted = _note_of(ms.tortoise_search_knowledge(query=question))
+    named = _note_of(ms.tortoise_search_knowledge(query=question, scope=SCOPE_CURRENT))
+    assert omitted and named, (
+        f"the help promises a `scopeNote` for `scope` omitted OR `'{SCOPE_CURRENT}'`; "
+        f"got omitted={omitted!r} named={named!r}")
+    assert omitted != named, (
+        "both spellings carried the same line, so one of them states a cause that is "
+        "false for its caller (the omission never named the word)")
+    # …and NO note on the population the sentence does not name either way.
+    assert _note_of(ms.tortoise_search_knowledge(
+        query=question, scope=SCOPE_ALL)) is None, (
+        f"`scope='{SCOPE_ALL}'` carried the notice, which the sentence does not "
+        f"promise — and whose own remedy is the read the caller already had")
+
+    # "on a `point`/`object`/`subject` family" — each named family is served, and the
+    # clause's list is the SAME table `enumerate_ended` reads (not a second literal).
+    named_families = ("point", "object", "subject")
+    assert set(named_families) == set(FAMILIES), (
+        f"the help names {named_families} as the families the notice fires on, but "
+        f"`ended.FAMILIES` — the table `enumerate_ended` reads — is {sorted(FAMILIES)}")
+    for family in named_families:
+        assert _note_of(ms.tortoise_search_knowledge(
+            query=question, entity_type=family)), (
+            f"the help promises the notice on a `{family}` family and the door sent "
+            f"none — the sentence is wider than the code")
+    assert _note_of(ms.tortoise_search_knowledge(
+        query=question, entity_type="event")) is None, (
+        "a family with no lifecycle carried the notice, whose remedy "
+        f"(`scope='{SCOPE_HISTORY}'`) `enumerate_ended` REFUSES for it")
+
+    # "without `include_retracted`" — the flag floors the read to `all`, so a note here
+    # would name a live-only read the caller never had.
+    assert _note_of(ms.tortoise_search_knowledge(
+        query=question, include_retracted=True)) is None, (
+        "`include_retracted=True` carried the notice, which then claims a live-only "
+        "read the flag had already widened to both populations")
+
+    # "naming the word that reaches the ended records" — the WORDS, not "the population
+    # that answered it" (the false clause the TEXT layer now forbids).
+    for note in (omitted, named):
+        assert f"'{SCOPE_HISTORY}'" in note and f"'{SCOPE_ALL}'" in note, (
+            f"the note does not name the words that reach the ended records: {note!r}")
+
+
 def test_a_sent_but_empty_query_still_gets_the_scope_sentence(monkeypatch):
     """`query=""` was SENT, so it must not fall through to the arm's own sentence.
 
@@ -4349,10 +4479,10 @@ def test_a_materialised_default_is_served_on_the_arms_without_scope():
     ⛔ AND THE RULE IS "A VALUE THAT NORMALISES TO `current`", deliberately WIDER than
     `main`'s literal comparison — which refused a padded `" CURRENT "` on these arms.
     The SDK normalises the word before it means anything, so a padded spelling is the
-    same population spelled untidily; refusing it would refuse a spelling the schema's
-    own `.strip().lower()` fold accepts, while the guard's only job is to refuse a
-    population the arm cannot apply. The wider rule is asserted here so the comment and
-    the behaviour cannot drift apart.
+    same population spelled untidily; refusing it would refuse a spelling the SDK's
+    own `.strip().lower()` fold — and, on the MCP path, the door's — accepts, while the
+    guard's only job is to refuse a population the arm cannot apply. The wider rule is
+    asserted here so the comment and the behaviour cannot drift apart.
     """
     import pytest
 

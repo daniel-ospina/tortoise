@@ -32787,8 +32787,9 @@ class TortoiseSDK:
         # arms). The wider rule is the right one because the SDK NORMALISES the word
         # before it means anything (§`scope_word` above): `" CURRENT "` is not a different
         # population, it is the same one spelled untidily, and refusing it would refuse
-        # the spelling the schema's own `.strip().lower()` fold accepts — while the
-        # guard's job is only to refuse a population the arm cannot apply.
+        # the spelling the SDK's own `.strip().lower()` fold — and, on the MCP path, the
+        # door's — accepts, while the guard's job is only to refuse a population the arm
+        # cannot apply.
         _scope_as_guard = None if _scope_named == SCOPE_CURRENT else scope
         # ⛔ #12500 / #12372 / #12455 / #15429 — THE ARM-ARGUMENT GUARD.
         #
