@@ -48546,10 +48546,14 @@ class TortoiseSDK:
         # = nobody named a word (an `ended_scope=`/`include_terminal=` caller, or the
         # router itself), which keeps the `ended_scope` wording that IS theirs.
         # ⛔ AN OMISSION IS `None` HERE, NOT `current` (#15583 review, P2 — measured):
-        # `search_knowledge` resolves an omitted word to `SCOPE_CURRENT`, so passing the
-        # RESOLVED value would make this non-None for every call that never named one —
-        # and the natural `is not None` reading would then classify every call as named.
-        # Only `history` changes a sentence, so the wording this reaches is the same.
+        # `search_knowledge` resolves an omitted word to `SCOPE_CURRENT`, so a caller
+        # who never named one would arrive carrying the resolved word — and "did the
+        # caller NAME one" is the distinction this parameter exists to record.
+        # ⛔ NO READER OBSERVES THE DIFFERENCE TODAY, so this is a CONTRACT, not a
+        # behaviour change, and it is written down rather than left to be guessed:
+        # both consumers compare `== SCOPE_HISTORY` (the family refusal and the knob
+        # refusal), so `None` and `SCOPE_CURRENT` take the same branch and every
+        # sentence a caller sees is identical. Only `history` changes a sentence.
         _scope_word: str | None = None,
     ) -> list[dict]:
         """Hybrid search with RRF fusion + EP annotation.

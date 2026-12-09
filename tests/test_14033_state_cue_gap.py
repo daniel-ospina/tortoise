@@ -2915,6 +2915,17 @@ def test_the_omitted_scope_translates_to_the_live_population():
         f"a padded `' CURRENT '` reached the arm with "
         f"suppress_ended_route={padded.get('suppress_ended_route')!r} — the word was "
         f"NAMED, so the ended route must be suppressed; an omission keeps it (#15583)")
+    # ⛔ AND AN OMISSION CARRIES NO WORD AT ALL (#15583 review, P2 — measured): the
+    # equality below takes `seen` as its BASE, so on its own it pins only the PADDED
+    # value and accepts whatever the omission path produced. Reverting
+    # `search_knowledge`'s `if _scope_given else None` moves both sides together and
+    # left this whole file green (237 passed), so the one property that line exists to
+    # establish has to be asserted where a capture cannot absorb it.
+    assert seen.get("_scope_word") is None, (
+        f"an OMITTED `scope` reached the arm with "
+        f"_scope_word={seen.get('_scope_word')!r} — nobody named a word, so the "
+        f"parameter must carry none (`None`, never the resolved `current`); the "
+        f"resolved word makes 'named' indistinguishable from 'defaulted'")
     # ⛔ AND NOTHING ELSE MOVED (#15583 review, P2): the three assertions above name the
     # keys this PR intends to differ on; this one keeps the whole-kwarg granularity the
     # not-set spellings still get, so a regression in ANY other forwarded kwarg for the
