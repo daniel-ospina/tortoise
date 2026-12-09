@@ -301,8 +301,15 @@ def mitigation_modulator_for_row(strength=None, charge=None, magnitude=None,
            (``decrease × moderate``), the same answer an unreadable
            ``mitigation_strength`` has always got.
     2. **Neither declared** (every pre-#14936 row) → ``decrease`` at
-       :func:`legacy_strength_grade` of the stored strength. Never
-       ``decisive``, never a boost.
+       :func:`legacy_strength_grade` of the stored strength, attenuated by
+       the same ε. Never ``decisive``, never a boost. ⛔ The attenuation is
+       NOT skipped here: ε is the scale of the mitigating PREMISE's own
+       confidence (module docstring), and exempting legacy rows made the two
+       spellings of ONE declaration price differently (``strength=0.30``
+       ×0.625 against ``decrease × moderate`` ×0.687 at confidence 0.4, and
+       ×0.625 against exactly 1.0 at a REFUTED premise) — so the migration
+       tool silently moved every non-neutral row's EP output while calling
+       itself bookkeeping (#15666 review P1-1).
     3. **Exactly one declared** → the missing half is filled from the default,
        so a partial declaration is a declaration and not an exception.
 
@@ -313,8 +320,13 @@ def mitigation_modulator_for_row(strength=None, charge=None, magnitude=None,
     ABSENT (or terminal), not by a mitigation with no declaration.
     """
     if charge is None and magnitude is None:
-        return mitigation_multiplier(MITIGATION_CHARGE_DECREASE,
-                                     legacy_strength_grade(strength))
+        # ⛔ ε applies to the legacy branch too — see (2) above. Skipping it made
+        # `strength=0.30` and `decrease × moderate` disagree at every
+        # confidence but neutral, and made a REFUTED premise's legacy
+        # mitigation keep dampening when the declared spelling went neutral.
+        return mitigation_modulator_factor(MITIGATION_CHARGE_DECREASE,
+                                           legacy_strength_grade(strength),
+                                           confidence)
     charge = MITIGATION_CHARGE_DEFAULT if charge is None else charge
     magnitude = MITIGATION_MAGNITUDE_DEFAULT if magnitude is None else magnitude
     if magnitude not in MITIGATION_MAGNITUDES or charge not in MITIGATION_CHARGES:
@@ -332,7 +344,14 @@ def mitigation_modulator_for_row(strength=None, charge=None, magnitude=None,
 
 
 def mitigation_factor_for_strength(strength: float | None) -> float:
-    """The factor a LEGACY ``mitigation_strength`` resolves to (#14936).
+    """The ladder cell a LEGACY ``mitigation_strength`` grades to — the
+    FULL-effect (ε = 1) price, NOT the read path's resolution.
+
+    ⛔ The read path is :func:`mitigation_modulator_for_row`, which applies the
+    mitigating premise's ε to this cell (`M ** ε`); this helper is that same
+    cell with ε = 1, i.e. the price at neutral confidence. Never hand a DOUBTED
+    row to it: a legacy `strength=0.30` at confidence 0.4 prices ×0.687 through
+    the read path, not the ×0.625 this returns (#15666 review P1-1).
 
     ``mitigation_factor_for_strength(0.50) == 0.50`` (``strong``, exactly the
     old ``1 - 0.50``), ``0.30 → 0.625`` (``moderate``) and ``0.10 → 0.80``
@@ -342,8 +361,7 @@ def mitigation_factor_for_strength(strength: float | None) -> float:
     continuum let a caller express a magnitude nobody could interpret, and the
     ladder trades that resolution for a declared, shared vocabulary.
     """
-    return mitigation_multiplier(MITIGATION_CHARGE_DECREASE,
-                                 legacy_strength_grade(strength))
+    return mitigation_modulator_for_row(strength=strength)
 
 
 def legacy_mitigation_props(strength) -> dict:

@@ -19,6 +19,20 @@ The mapping is NOT re-implemented here: ``weights.legacy_mitigation_props`` is t
 one place it lives, so a tool run and an EP read cannot disagree about what a
 legacy row means.
 
+⛔ A MIGRATED ROW PRICES EXACTLY AS THE UN-MIGRATED ROW DID, AT EVERY
+CONFIDENCE. The read path attenuates both spellings of one declaration by the
+same ε (the mitigating premise's confidence), so recording the grade cannot move
+a live EP weight — including at a DOUBTED or REFUTED premise, where the old
+legacy branch skipped ε and a migration could have turned ×0.625 into 1.0
+(#15666 review P1-1). That equality is pinned by
+``tests/test_14936_mitigation_modulator.py`` for confidence 0.0 / 0.4 / 0.5.
+
+The equality is about rows that declare NEITHER half, which is what `ROWS_QUERY`
+selects. A row that declares ONE half (a `mitigation_magnitude` with no charge)
+already states its effect — the read path fills the missing half from the
+documented default — so it is deliberately NOT selected: overwriting its
+declared half with a strength-derived grade WOULD move its weight.
+
 ⛔ ``mitigation_strength`` is LEFT IN PLACE. It is the value the journaled
 ``PointAdded`` payload carries, which is what makes this migration idempotent
 across a ``rebuild_all``: a rebuild restores ``mitigation_strength`` from the
@@ -42,12 +56,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tortoise.weights import legacy_mitigation_props
 
-#: Every mitigation Point that declares a strength but no charge. `is_operator`
-#: is NOT part of the predicate: a mitigation is the non-operator Point carrying
-#: the ``mitigated_by`` back-link, and the edge is what identifies it (§3.9).
+#: Every mitigation Point that declares NEITHER half of the modulation pair (so
+#: its whole effect comes from the legacy `mitigation_strength`, present or
+#: absent). `is_operator` is NOT part of the predicate: a
+#: mitigation is the non-operator Point carrying the ``mitigated_by`` back-link,
+#: and the edge is what identifies it (§3.9). ⛔ The `mitigation_magnitude IS
+#: NULL` half is load-bearing: a PARTIAL declaration is not a legacy row — the
+#: read path already prices it — and writing a strength-derived grade beside a
+#: declared magnitude would move that operator's weight, which is the one thing
+#: this migration must never do.
 ROWS_QUERY = (
     "MATCH (op:Point)-[:mitigated_by]->(m:Point) "
-    "WHERE m.mitigation_charge IS NULL "
+    "WHERE m.mitigation_charge IS NULL AND m.mitigation_magnitude IS NULL "
     "RETURN m.id, m.mitigation_strength, op.id "
     "ORDER BY m.id"
 )

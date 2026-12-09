@@ -440,7 +440,15 @@ Mitigation edge: `mitigated_by` — Point → Point (operator → mitigation Poi
 > ×0.80 where it priced ×0.90, `0.30` prices ×0.625 where it priced ×0.70, and
 > only `0.50` is unchanged (×0.50 = `strong`). The MCP door's own default moves
 > with it: a `mitigate` carrying no declaration used to mean ×0.50 and now means
-> `decrease × moderate` (×0.625). No migration is run, and none is required —
+> `decrease × moderate` (×0.625). The two spellings of one declaration are
+> priced by the SAME rule, attenuation included: ε (the mitigating premise's
+> own confidence, `clamp(2 × confidence, 0, 1)`) scales a legacy
+> `mitigation_strength` exactly as it scales a declared pair, so a doubted
+> reason shrinks toward neutral and a REFUTED one is exactly neutral from both
+> spellings. That is what makes
+> `tools/migrate_mitigation_ladder.py` invisible to EP at EVERY confidence
+> (not merely at neutral): it records the grade a row already resolves to, it
+> does not re-price it. No migration is run, and none is required —
 > the number is not rewritten, its READING is what changed — but resolved EP
 > weights on already-written mitigations move, so a caller comparing weights
 > across the change is comparing two different readings of the same row.

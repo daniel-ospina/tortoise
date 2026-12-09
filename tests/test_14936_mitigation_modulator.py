@@ -228,6 +228,64 @@ class TestConfidenceScale:
             MITIGATION_CHARGE_DECREASE, "moderate", 0.4) == pytest.approx(
                 0.625 ** 0.8)
 
+    def test_both_spellings_of_one_declaration_price_IDENTICALLY(self):
+        """⛔ #15666 review P1-1: ε is not optional on the legacy branch.
+
+        `strength=` and the closed pair are documented as ONE declaration, so
+        they must agree at EVERY confidence — including a doubted one, where
+        the missing ε was invisible to the engine-level suite.
+        """
+        for confidence in (0.0, 0.4, MITIGATION_CONFIDENCE_NEUTRAL):
+            legacy = _weight(mitigations=[_row(strength=0.30, confidence=confidence)])
+            declared = _weight(mitigations=[
+                _row(MITIGATION_CHARGE_DECREASE, "moderate", confidence=confidence)])
+            assert legacy == pytest.approx(declared), (
+                f"confidence {confidence}: the legacy spelling priced {legacy} "
+                f"but the declared pair priced {declared} — one declaration "
+                "with two prices")
+
+    def test_the_legacy_helper_is_the_FULL_EFFECT_price(self):
+        """`mitigation_factor_for_strength` is the ladder's cell at ε = 1.
+
+        The read path is `mitigation_modulator_for_row`; it equals this cell at
+        neutral confidence AND ABOVE (ε is capped at 1.0), so it is only a
+        DOUBTED row that must never be priced from the helper.
+        """
+        for strength in (0.10, 0.30, 0.375, 0.50):
+            full = mitigation_factor_for_strength(strength)
+            assert full == mitigation_modulator_factor(
+                MITIGATION_CHARGE_DECREASE, legacy_strength_grade(strength),
+                MITIGATION_CONFIDENCE_NEUTRAL)
+            assert mitigation_modulator_for_row(
+                strength=strength,
+                confidence=MITIGATION_CONFIDENCE_NEUTRAL) == pytest.approx(full)
+            doubted = mitigation_modulator_for_row(strength=strength,
+                                                  confidence=0.4)
+            assert doubted == pytest.approx(full ** 0.8), (
+                f"strength={strength} at confidence 0.4 priced {doubted}, not "
+                f"{full} ** 0.8 — the helper is not the ε = 1 cell")
+            if full != 1.0:
+                assert doubted != pytest.approx(full), (
+                    f"a DOUBTED row priced from the helper: strength={strength} "
+                    "ignored ε entirely")
+
+    def test_a_REFUTED_premise_leaves_a_legacy_mitigation_EXACTLY_neutral(self):
+        """⛔ #15666 review P1-1: ε is not optional on the legacy branch.
+
+        `strength=` and the closed pair are documented as ONE declaration, so
+        they must agree at every confidence. Skipping ε on the legacy branch
+        left a refuted premise's mitigation dampening ×0.625 while the declared
+        spelling of the same grade was exactly neutral — and made
+        `tools/migrate_mitigation_ladder.py` move live EP output while calling
+        itself bookkeeping.
+        """
+        for strength in (0.10, 0.30, 0.375, 0.50):
+            m = mitigation_modulator_for_row(strength=strength, confidence=0.0)
+            assert m == 1.0, (
+                f"a refuted premise's legacy strength={strength} mitigation "
+                f"still modulated the operator's weight by {m}; "
+                "ε = 0 must mean EXACTLY neutral (M ** 0 == 1.0)")
+
     def test_an_unreadable_confidence_reads_as_neutral_not_as_zero(self):
         for bad in (None, "nonsense", float("nan")):
             assert mitigation_confidence_scale(bad) == 1.0, (
@@ -330,18 +388,23 @@ class TestLegacyMigration:
             "legacy_strength": 0.30,
         }, "the raw value must survive the mapping as `legacy_strength`"
 
-    def test_the_migration_round_trips_through_the_engine(self):
+    @pytest.mark.parametrize("confidence", [0.0, 0.4, MITIGATION_CONFIDENCE_NEUTRAL])
+    def test_the_migration_round_trips_through_the_engine(self, confidence):
         """A migrated row prices exactly as the un-migrated row did.
 
         The migration must be INVISIBLE to EP: it records the declaration, it
-        does not change the weight.
+        does not change the weight. ⛔ At EVERY confidence, not only neutral —
+        the old form of this test passed `confidence=NEUTRAL` to the migrated
+        row alone, which is exactly why it could not see the legacy branch's
+        missing ε (#15666 review P1-1).
         """
         for strength in (0.10, 0.30, 0.50):
-            before = _weight(mitigations=[_row(strength=strength)])
+            before = _weight(mitigations=[_row(strength=strength,
+                                               confidence=confidence)])
             props = legacy_mitigation_props(strength)
             after = _weight(mitigations=[_row(props["mitigation_charge"],
                                              props["mitigation_magnitude"],
-                                             confidence=MITIGATION_CONFIDENCE_NEUTRAL)])
+                                             confidence=confidence)])
             assert before == pytest.approx(after), (
                 f"migrating a {strength} row changed its weight "
                 f"({before} -> {after})")
