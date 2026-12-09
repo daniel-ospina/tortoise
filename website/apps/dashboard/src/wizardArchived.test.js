@@ -865,15 +865,17 @@ test('live wizard renders WIZARD_STEPS (the 5 human steps), not legacy labels', 
   // The overrides are the #2912/#3428/cycle-4 contract: read as key -> identifier
   // from the AST, so a reformat (spacing, key quoting, line breaks) is a no-op and
   // a REMOVED override reddens with the key named.
+  // ⛔ #14907 wave 3 removed the `harnessName` override with the label arm it fed
+  // ("Finish connecting in <harness>"): the last page is a success screen whose
+  // heading is one string in every self-fork state, so there is no harness to
+  // name there. The other four are unchanged — `paused`/`connected` are now
+  // call-shape only (they select nothing), which `wizardFlow.test.js` pins.
   assert.deepEqual(stage.overrides, {
     hasOrg: 'welcomeHasOrg',
     paused: 'effectivelyPaused',
     connected: 'serverHarnessConnected',
     buildFork: 'isBuildFork',
-    // #14907: the done step's "Finish connecting in <harness>" arm names the
-    // harness, and the name is a HOISTED derivation so it can legally be a dep.
-    harnessName: 'doneHarnessHeadingName',
-  }, 'the org-holding, paused, #3428 not-connected, cycle-4 build-fork and #14907 harness-name overrides are all passed to wizardStageLabel')
+  }, 'the org-holding, paused and build-fork overrides are still passed to wizardStageLabel')
   // The NEGATIVE pin's region: the live welcome card, from the card element to the
   // archived block that legitimately keeps the in-card label. The bounds are derived
   // ONCE, by a helper that asserts both ends, and shared with the ready-copy pin
@@ -1674,15 +1676,18 @@ const classified = mergeCopyReads(Object.values(copyReadsByFile))
 // would have certified a surface that no longer included the rows.
 const COPY_READ_CENSUS = Object.freeze({
   CANONICAL_MCP_URL: [4, 0],
-  CAPTURE_OPT_IN_LINE: [4, 0],
+  CAPTURE_OPT_IN_LINE: [3, 0],
   HARNESS_CAPTURE_INSTALL: [1, 0],
   HARNESS_CAPTURE_REASON: [1, 0],
-  // #14918 c16: 1 → 2. Block 4 now names the extra opt-in for the leaves that
-  // require it (`HARNESS_CAPTURE_REQUIRES_OPT_IN[wizardConnectHarness]`), which is
-  // a SECOND live read alongside the done step's `doneCaptureClaim` clause. This
-  // is the deliberate update the census's own message asks for — the constant is
-  // still read live on both sites, so nothing became reference-only.
-  HARNESS_CAPTURE_REQUIRES_OPT_IN: [2, 0],
+  // #14918 c16: 1 → 2 → 1. Block 4 names the extra opt-in for the leaves that
+  // require it, through the SEAM-keyed map:
+  // `HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[leaf]]`. The count is back to
+  // ONE because the SECOND reader recorded here (the done screen's `doneCaptureClaim`
+  // clause) was deleted by #14907 wave 3, and the `wizardConnectHarness` spelling
+  // this note used to show is that same commit's deleted page-level alias — the
+  // group's `leaf` is the subject now. Nothing became reference-only: the one
+  // surviving read is live at block 4 exactly as the pin asks.
+  HARNESS_CAPTURE_REQUIRES_OPT_IN: [1, 0],
   HARNESS_CAPTURE_SUPPORT: [1, 0],
   HARNESS_CONTINUE_LABEL: [1, 1],
   HARNESS_COPY_LABEL: [1, 1],
@@ -1695,7 +1700,12 @@ const COPY_READ_CENSUS = Object.freeze({
   // in `harnessStatusCard.jsx`, which this census sums with main.jsx's reads. No
   // read became reference-only, which is what this pin exists to detect.
   HARNESS_NAMES: [3, 1],
-  HARNESS_OAUTH: [3, 1],
+  // #14907 wave 3: 2 → 3 — `primaryKeyless` (the advance label, on the page's
+  // primary pick) joins the group's `wizardKeyless`.
+  // #14907 wave 3 (code-review P2): 3 → 2 — the key-less rule was a second,
+  // narrower derivation inside the connect arm (the primary pick) and is now ONE
+  // hoisted derivation read by both the lede and the advance label.
+  HARNESS_OAUTH: [2, 1],
   // #14907 stage 4: 1 → 2 live reads. The rows list still maps `HARNESS_ORDER`
   // to render them, and the legend under the list now asks
   // `HARNESS_ORDER.some(...)` whether ANY row offered an action before rendering
@@ -1709,19 +1719,44 @@ const COPY_READ_CENSUS = Object.freeze({
   // that gate drops `codexDesktop`, the one leaf whose install IS a recorder:
   // `HARNESS_SELF_INSTALL` is back to zero reads in this module and the map is
   // the single live read.)
-  // #14918 c18: 1 → 3. The two opt-in clauses (block 4 and the done screen) now
-  // index the SEAM-keyed `HARNESS_CAPTURE_REQUIRES_OPT_IN` through
-  // `HARNESS_RECORDER[<leaf>]`, because a bare leaf index is `undefined` for
-  // `codexDesktop` — the one leaf whose recorder IS the gated `codex` seam. Both
-  // are LIVE reads (they decide a shipped sentence), so this is the deliberate
-  // update the census's own message asks for.
-  // #14918 c20: 3 → 4. The capture claim now resolves the chooser LEAF to its
-  // recorder SEAM (`const captureHarness = HARNESS_RECORDER[wizardHarness] ||
-  // wizardHarness`) before asking `captureStatusForHarness`, because that function
-  // builds `session_capture_receipt_${harness}` and the server never writes a
-  // `codexDesktop` key — a bare leaf froze the done screen at
-  // "Session capture is not yet observed." forever.
-  HARNESS_RECORDER: [4, 0],
+  // #14918 c18 recorded 1 → 3 for the two opt-in clauses (block 4 AND the done
+  // screen). #14907 wave 3 deleted the done screen's, so ONE live read remains:
+  // block 4's, which still indexes this SEAM-keyed map through
+  // `HARNESS_RECORDER[<leaf>]` because a bare leaf index is `undefined` for
+  // `codexDesktop` — the one leaf whose recorder IS the gated `codex` seam.
+  // ⛔ #14918 c20 recorded 3 → 4 here for the capture claim's leaf→seam
+  // resolution on the done screen. #14907 wave 3 DELETED that page's claim, so
+  // the count drops back to the two remaining live reads (block 4's
+  // `recordingCapable` gate and its per-leaf opt-in clause). The leaf→seam
+  // resolution moved into `captureStatus.js::harnessConnectionEvidence`, which is
+  // where the harness step's evidence now comes from — it is not a read in THIS
+  // module, so it is correctly outside this census. #14907 wave 3 adds the third
+  // live read: the advance warning's population filter (only a leaf whose install
+  // writes a recorder can ever have evidence). #14907 wave 3 adds a fourth: the
+  // page-level `recordingBlockLeaf` derivation, which picks the ONE group allowed
+  // to render the Organization-wide switch. The fifth (code-review P2) is the
+  // status strip's Re-check control, which now renders only where a recorder
+  // exists — the control was offered on the three teach-human leaves, whose line
+  // it could never change.
+  // The harness page's poll no longer reads this map at all (code-review P2, sixth
+  // round): its population argument is gone — it runs while the PICKER is on screen
+  // and is bounded by an in-flight guard, a backoff and a cap — so the read that
+  // was the fifth belongs to the warning's filter and the block-4 derivation only.
+  // ⛔ and the STRIP's own gate is recorder-scoped, not just its Re-check control:
+  // on the three teach-human leaves the LINE was the false claim ("we haven't seen
+  // Claude Web call Tortoise yet", permanently, about a connector that works), so
+  // that gate moved to the whole strip and replaces the control's.
+  HARNESS_RECORDER: [5, 0],
+  // #15545 review: 0 → 1 live read. The connect page's two-block handshake used to
+  // be a RETYPED literal (`['pi','cursor','claude','codex']`), so a harness added
+  // to every table in harnesses.js — hermes — fell out of the page and rendered a
+  // numbered heading with nothing under it, unreachable from the prompt the same
+  // change wrote. The list is now DERIVED from this one (the leaves the agent
+  // installs for you, which is exactly the set that takes the handshake;
+  // `codexDesktop` is absent from it in both readings, by construction). The
+  // pre-existing zero-read note above was about the block-4 GATE, which still
+  // belongs to `HARNESS_RECORDER`.
+  HARNESS_SELF_INSTALL: [1, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
   HARNESS_SKILLS_IN_PROMPT: [0, 2],
@@ -1735,11 +1770,30 @@ const COPY_READ_CENSUS = Object.freeze({
   CODEX_DESKTOP_COMMAND: [1, 0],
   WIZARD_CAPTIONS: [9, 0],
   analyticsHarnessOf: [1, 0],
-  harnessDisplayName: [1, 0],
+  // #14907 wave 3: 1 → 2 → 3 — the advance warning names the pending harness(es)
+  // in its heading, and the multi-select group map names each group when more than
+  // one harness is ticked.
+  harnessDisplayName: [3, 0],
   harnessFamilyOf: [1, 0],
-  // #14907: +1 live read — the hoisted `doneHarnessHeadingName` derivation
-  // (the done step's "Finish connecting in <harness>" heading arm).
-  knownHarnessName: [2, 0],
+  // ⛔ #14907 wave 3 DROPPED `knownHarnessName` from this module's imports, and the
+  // code-review P2 DELETED the export itself: its only two readers were the done
+  // page's harness-name derivations (`doneHarnessName`, `doneHarnessHeadingName`),
+  // and that page names no harness at all now — it is a success screen
+  // (DECISION 12/13). The per-harness NAME lives on in the harness step's status
+  // strip, which reads `harnessDisplayName` and never needed the null-returning
+  // variant. An export nothing renders is a claim waiting for its next reader.
+  //
+  // #14907 wave 3 ADDS the two prompts the wizard now hands over as data:
+  // `DECIDE_PROMPT` (the end page's copyable block) and `COPY_PROMPT_LABEL` (the
+  // one control that copies it). Both are live reads of a rendered string — the
+  // #3802 reason this census exists.
+  DECIDE_PROMPT: [1, 0],
+  // #14907 wave 3 adds the advance warning's diagnosis prompt: ALSO a live read of
+  // a rendered string (the second copyable block), and also harness-agnostic.
+  HARNESS_DIAGNOSTIC_PROMPT: [1, 0],
+  // …and the label is now shared by BOTH blocks (the end page's and the warning's),
+  // which is why it reads twice.
+  COPY_PROMPT_LABEL: [2, 0],
   wizardPromptText: [3, 0],
   wizardWorkflowsText: [1, 0],
 })

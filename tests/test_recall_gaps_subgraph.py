@@ -22,6 +22,7 @@ untouched (tests/test_ranking.py).
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -710,4 +711,343 @@ def test_tortoise_recall_gaps_preset_limit_is_20():
         assert len(r["results"]) == 5
     finally:
         mcp_mod.sdk = orig_sdk
+        sdk.close()
+
+
+# ── #15546: the residency ROUTER decides the seed's repair ─────────────────
+
+def test_a_cold_seed_is_repaired_by_the_router_and_the_census_can_see_it(
+        monkeypatch, tmp_path):
+    """§17.3 through the real door: a seed the CACHE cannot see is the RECORD's.
+
+    ONE behaviour, two consequences, because they are the same decision read at
+    two layers:
+
+    * **the answer** — `_recall_subgraph` on a node that is in the record and not
+      in the graph returns that node, WITH its content, labelled `faulted-in`
+      (it used to return an EMPTY subgraph, which is `"no such node"`);
+    * **the measurement** — the door records its own START key, so the census's
+      seed hit rate stops reading `n/a` and becomes a number.
+
+    The decision is `residency_router`'s, asserted from both sides: with the
+    marker ARMED over a PARTIAL declaration the door fetches, and with the
+    marker UNARMED (the default) the very same call is byte-identical to what
+    shipped before — no declaration read, no record read, an empty answer.
+    """
+    from tortoise import read_ledger, record_serve, record_writer
+    from tortoise.residency import (
+        COVERAGE_COMPLETE,
+        COVERAGE_PARTIAL,
+        ResidencyDeclaration,
+        declare_residency,
+    )
+
+    sdk = _fresh_sdk()
+    try:
+        g = _build_subgraph_graph(sdk)
+        cold_key = "p-cold-15546"
+        # The seed resolves by NEITHER door the cache has: it is in no graph node
+        # (it was demoted) and it is an id, not a phrase, so the topic fallback
+        # must not rescue it. Pinned, so the branch under test is the one taken.
+        monkeypatch.setattr(sdk, "_tortoise_fts_query", lambda q, **k: [])
+
+        # ── arm 1: the marker is OFF (the default) — nothing changes ────────
+        import tortoise.residency as _residency
+        with monkeypatch.context() as m:  # scoped: arm 3 must still read it
+            m.delenv("TORTOISE_RESIDENCY", raising=False)
+            m.setattr(record_serve, "open_record", lambda *a, **k: pytest.fail(
+                "unarmed: the record must not be opened"))
+            # …and the DECLARATION is not read either: "byte-identical" is a
+            # claim about the whole seam, and the record read is only half of
+            # it. `_fault_in_seed` imports it at call time, so the patch bites.
+            m.setattr(_residency, "read_declaration", lambda *a, **k: pytest.fail(
+                "unarmed: nothing is assessed"))
+            unarmed = sdk._recall_subgraph(cold_key)
+        # The door keeps its pre-#15546 answer EXACTLY: the graph answers, the
+        # record is never asked, and no node is labelled from it.
+        assert unarmed["nodes"] == [] and unarmed["edges"] == []
+
+        # ── arm 2: ARMED but the cache declares itself COMPLETE ─────────────
+        # The fault-in is licensed by the MARKER's verdict, and a complete
+        # declaration says "this cache is not a projection, so a miss here is a
+        # real absence" (§17.2). That is the boundary #13989's eviction has to
+        # keep truthful by re-declaring after a sweep — pinned here so the
+        # precondition is visible rather than assumed, and so no later change
+        # makes the record answer on a cache that never claimed partiality.
+        # ⛔ **AND THE ARM HAS TO REACH THE DECISION TO PROVE IT**: `_fault_in_seed`
+        # computes the ROUTE first and then returns `None` at the TENANT guard
+        # before the record is OPENED, so with no tenant in scope this arm never
+        # reaches the patched `open_record`/`read_node` seams — a future change
+        # that routed a COMPLETE declaration to `fetch-record` would leave it
+        # green (the answer is `[]` either way). The scope is entered and those
+        # seams are made to FAIL if reached, so a `serve` verdict is what the
+        # green assertion MEANS.
+        monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+        declare_residency(sdk._get_proj().g,
+                          ResidencyDeclaration(coverage=COVERAGE_COMPLETE))
+        with monkeypatch.context() as m:   # scoped: arm 3 patches the same seams
+            m.setattr(record_serve, "open_record", lambda *a, **k: pytest.fail(
+                "a COMPLETE declaration must not open the record"))
+            m.setattr(record_serve, "read_node", lambda *a, **k: pytest.fail(
+                "a COMPLETE declaration must not read the record"))
+            with record_writer.use_record_tenant("org1", "g1"):
+                complete = sdk._recall_subgraph(cold_key)
+        assert complete["nodes"] == [], (
+            "a COMPLETE declaration must keep the cache's answer: the router's "
+            "`serve` branch, not the record's")
+
+        # ── arm 3: a PARTIAL declaration — the router routes to the record ──
+        monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+        declare_residency(sdk._get_proj().g,
+                          ResidencyDeclaration(coverage=COVERAGE_PARTIAL))
+        opened = []
+
+        class _Cold:
+            """The record's answer for one cold Point — a DB seam, not product."""
+            closed = False
+
+            def cursor(self, *a, **k):
+                raise AssertionError("read_node opens its own cursor")
+
+            def close(self):
+                self.closed = True
+
+        real_read_node = record_serve.read_node
+
+        def _read_node(conn, *, org_id, graph_id, label, key):
+            if key == cold_key:
+                return {"id": cold_key, "content": "the demoted claim's words",
+                        "pointKind": "statement"}
+            return real_read_node(conn, org_id=org_id, graph_id=graph_id,
+                                  label=label, key=key)
+
+        def _open(*a, **k):
+            opened.append(1)
+            return _Cold()
+
+        monkeypatch.setattr(record_serve, "open_record", _open)
+        monkeypatch.setattr(record_serve, "read_node", _read_node)
+        record_serve.reset_fallback_counts()
+        # The ledger is armed for BOTH arms below, so the cold traversal is
+        # recorded as the call it was.
+        ledger = tmp_path / "ledger.jsonl"
+        monkeypatch.setenv("TORTOISE_READ_LEDGER", "1")
+        monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(ledger))
+        with record_writer.use_record_tenant("org1", "g1"):
+            res = sdk._recall_subgraph(cold_key)
+
+        assert opened, "the router's fetch-record route must reach the record"
+        assert len(res["nodes"]) == 1, "a cold seed must not answer an empty map"
+        node = res["nodes"][0]
+        assert node["id"] == cold_key
+        assert node["content"] == "the demoted claim's words"
+        assert node["residency"] == "faulted-in"
+        assert node["servedFrom"] == "record"
+        assert node["fallbackReason"] == "record-not-resident"
+        # NOT an escalation: residency outranks sufficiency (§17.3 rule 2), so
+        # the route carries no measured verdict and no tier was bought.
+        assert res["stats"]["seed_count"] == 1
+        assert res["stats"]["residency"] == "faulted-in"
+        assert record_serve.fallback_counts() == {"record-not-resident": 1}
+        # …and the label is a COMPLETE answer, not the recorded `degraded` term.
+        assert "degraded" not in res["stats"].values()
+
+        # ── the census: the door's start key makes the rate a NUMBER ────────
+        # What an operator's stock census registers (`--record-stock`), and what a
+        # prior SEARCH of the same node records as a read — the two facts the
+        # seed question joins on.
+        read_ledger.record_stock("Point", g["c1"], path=ledger)
+        read_ledger.record_rows("Point", [{"id": g["c1"]}], path=ledger)
+        # A RESIDENT seed → a trial. `completeness="full"` on purpose: the answer
+        # then spans LABELS (a Point seed reaches its `:Object` and `:Source`),
+        # which is the shape the per-row label grouping exists for.
+        served = sdk._recall_subgraph(g["c1"], completeness="full")
+        assert any(n["type"] == "object" for n in served["nodes"]), (
+            "the fixture must serve a mixed-label answer for the assertion "
+            "below to have a subject")
+        folded = read_ledger.fold(ledger)
+        rate = read_ledger.seed_hit_rate(folded)
+        assert rate.trials == 1, "the door must record its START key"
+        assert rate.rate == 1.0, "the seed hit rate must stop reading n/a"
+        # The cold seed is NOT stock (it left the cache) — named as a hole, never
+        # counted as a miss (§17.4.6: "not stock" is not "stock but cold").
+        assert rate.unstocked == 1
+        # ⛔ EVERY ROW UNDER ITS OWN LABEL. `read_ledger.row_key` applies the one
+        # label it is handed to every row, so recording the whole batch under the
+        # seed's `Point` would write `("Point", <object id>)` — a coordinate no
+        # stock line can join — while the `(Object, id)` read that happened goes
+        # unrecorded and `f`'s numerator reads short.
+        events = [json.loads(line) for line in ledger.read_text().splitlines()]
+        reads = {(e.get("label"), e.get("key")) for e in events
+                 if e.get("event") == "read"}
+        assert ("Object", g["obj"]) in reads, (
+            "the :Object node's read must be recorded under `Object`")
+        assert ("Point", g["obj"]) not in reads, (
+            "the seed's label must not be applied to a row carrying another one")
+        # ⛔ AND A LABEL WHOSE CONTRACT KEY THE NODE SHAPE LACKS STAYS A NAMED HOLE.
+        # `read_ledger.KEY_FIELDS["Source"]` is `url` and a served `:Source` node
+        # carries only `id`, so the row is counted UNRESOLVED under its own label
+        # — never written as a fabricated `("Source", <id>)` coordinate, which a
+        # stock line could not join and which would read as a READ of a key that
+        # was not read.
+        assert any(e.get("event") == "unresolved" and e.get("label") == "Source"
+                   for e in events), (
+            "an unaddressable `:Source` row is a COUNTED hole, not a silent drop")
+        assert not any(label == "Source" for label, _key in reads), (
+            "a Source row must not be recorded under a fabricated key")
+        # …and the mixed answer is still ONE question: a per-group query event
+        # would inflate the mix's denominator.
+        queries = [e for e in events if e.get("event") == "query"
+                   and e.get("kind") == "traversal"]
+        assert [q["seed"] for q in queries] == [cold_key, g["c1"]], (
+            "one traversal question per door call, keyed by the real start key")
+        # ⛔ AND A FIRST-TOUCH STOCK SEED MUST READ COLD. `fold` answers "was the
+        # seed already resident" from the reads ABOVE the query line, and a
+        # traversal's seed is always among the rows it served — so recording the
+        # rows first would make the seed count ITSELF and report 1.0 for every
+        # seeded traversal, which measures nothing. This arm is green only if the
+        # question really does precede the served rows.
+        fresh = tmp_path / "ledger-fresh.jsonl"
+        read_ledger.record_stock("Point", g["c2"], path=fresh)
+        monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(fresh))
+        sdk._recall_subgraph(g["c2"])
+        cold = read_ledger.seed_hit_rate(read_ledger.fold(fresh))
+        assert (cold.trials, cold.hot, cold.rate) == (1, 0, 0.0), (
+            "a stock seed with no EARLIER read is a MISS, not a hit by "
+            "construction")
+        # ⛔ AND IT STAYS COLD ON REPEAT. A record-repaired node must not be
+        # recorded as a cache READ: the cache could not see it, so counting the
+        # repair as a serve would make the SECOND call on the same cold seed read
+        # `hot` — the seed rate would then report residency for a node that is
+        # provably NOT resident, and `f` would count it as a cache touch.
+        twice = tmp_path / "ledger-cold-twice.jsonl"
+        read_ledger.record_stock("Point", cold_key, path=twice)
+        monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(twice))
+        with record_writer.use_record_tenant("org1", "g1"):
+            sdk._recall_subgraph(cold_key)
+            sdk._recall_subgraph(cold_key)
+        repaired = read_ledger.seed_hit_rate(read_ledger.fold(twice))
+        assert (repaired.trials, repaired.hot) == (2, 0), (
+            "a repaired seed is not RESIDENT: two cold trials are two misses, "
+            f"got {repaired.as_dict()}")
+        assert ("Point", cold_key) not in {
+            (e.get("label"), e.get("key"))
+            for e in (json.loads(line)
+                      for line in twice.read_text().splitlines())
+            if e.get("event") == "read"}, (
+            "the record's answer must not be recorded as a cache read")
+        # …while the CALL still counts as one traversal that served a node.
+        assert [q["returned"] for q in (
+            json.loads(line) for line in twice.read_text().splitlines())
+            if q.get("event") == "query" and q.get("kind") == "traversal"] \
+            == [1, 1], "the mix counts what was served"
+    finally:
+        sdk.close()
+
+
+def test_the_seed_query_names_its_labels_as_a_LITERAL():
+    """§17.1's write-handle census proves this statement read-only BY READING its
+    text through the AST, so a runtime-formatted label list is not cosmetic: an
+    f-string with a formatted value resolves to `<unresolved>`, which the census
+    counts as a MUTATING write with no declared lane and no inventory entry — a
+    change that cannot write reds `tests/test_9124_declared_live_doors`.
+
+    So the five labels are spelled into the statement, `_SUBGRAPH_SEED_LABELS`
+    stays the ONE Python-side spelling, and this test pins the LITERAL equal to
+    the tuple (and refuses a re-introduced interpolation) so the two cannot
+    drift.
+    """
+    import ast
+    import inspect
+    import re
+    import textwrap
+
+    from tortoise.sdk import _SUBGRAPH_SEED_LABELS, TortoiseSDK
+
+    source = textwrap.dedent(
+        inspect.getsource(TortoiseSDK._resolve_subgraph_seed))
+    tree = ast.parse(source)
+    interpolations = [n for n in ast.walk(tree)
+                      if isinstance(n, ast.JoinedStr)]
+    assert not interpolations, (
+        "the seed query must not interpolate: an f-string resolves to "
+        "`<unresolved>` for §17.1's write-handle census")
+    literals = [n.value for n in ast.walk(tree)
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                and "labels(n)[0] IN [" in n.value]
+    assert len(literals) == 1, literals
+    found = re.search(r"labels\(n\)\[0\] IN \[(.*?)\]", literals[0])
+    assert found, literals[0]
+    assert tuple(ast.literal_eval("[" + found.group(1) + "]")) == \
+        _SUBGRAPH_SEED_LABELS
+
+
+def test_the_ledger_label_mirror_agrees_with_the_ledgers_own_map():
+    """`_ledger_label_for_type` mirrors `read_ledger.label_for_entity_type`
+    because the ledger module is not imported when the ledger is off — the
+    mirror is only safe while the two agree.
+    """
+    from tortoise import read_ledger
+    from tortoise.sdk import _ledger_label_for_type
+
+    types = sorted(set(read_ledger.KEY_FIELDS)
+                   | set(read_ledger.ENTITY_TYPE_TO_LABEL)
+                   | {"point", "object", "subject", "event", "source"})
+    # ⛔ PER TYPE, not the two IMAGES: a set comparison of the images cannot see
+    # the drift the mirror exists to prevent — swapping the two aliases
+    # (`document`/`operator`) leaves the image identical, so a `:Source` row
+    # would record as `("Point", <url>)` with this pin still green.
+    assert {t: _ledger_label_for_type(t) for t in types} == {
+        t: read_ledger.label_for_entity_type(t) for t in types}
+
+
+def test_a_hot_ALTERNATIVE_label_keeps_the_seed_out_of_the_record(monkeypatch):
+    """The marker over ALTERNATIVE labels follows the ALTERNATIVE rule.
+
+    A bare seed names one node but not its LABEL, so `_fault_in_seed` marks each
+    served label's coordinate and coalesces them. At most ONE of
+    `Point:<seed>` / `Object:<seed>` / `Subject:<seed>` can be a projection row,
+    so the composite rule ("a miss when ANY leg missed") would read `not-hot` on
+    every PARTIAL declaration — including for a seed the declaration covers —
+    and fault in from the record a node the cache holds. Fail-safe, but the
+    per-key marker it was handed buys nothing. So: hot when ANY leg is hot.
+    """
+    from tortoise import record_serve, record_writer
+    from tortoise.cache_projection import declared_key
+    from tortoise.residency import (
+        COVERAGE_PARTIAL,
+        ResidencyDeclaration,
+        declare_residency,
+    )
+
+    sdk = _fresh_sdk()
+    try:
+        g = _build_subgraph_graph(sdk)
+        # A node the CACHE cannot see, whose `Point` coordinate the declaration
+        # DOES cover — exactly the case the composite rule got wrong.
+        cold_key = "p-covered-15546"
+        monkeypatch.setattr(sdk, "_tortoise_fts_query", lambda q, **k: [])
+        monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+        declare_residency(
+            sdk._get_proj().g,
+            ResidencyDeclaration(
+                coverage=COVERAGE_PARTIAL,
+                hot_keys=frozenset({declared_key("Point", cold_key)})))
+        opened = []
+        monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: (
+            opened.append(1) or pytest.fail(
+                "the declaration covers this seed's Point coordinate: the "
+                "router must answer `serve`, not fetch the record")))
+        # ⛔ THE TENANT SCOPE IS PART OF THE SETUP: the route is computed, but
+        # `_fault_in_seed` returns `None` at the TENANT guard before the record is
+        # OPENED when no record tenant is in scope, so without one this test is
+        # green whether the marker said `hot` or `not-hot` — the same
+        # non-discriminating shape the arm-2 review finding named one arm over.
+        with record_writer.use_record_tenant("org1", "g1"):
+            res = sdk._recall_subgraph(cold_key)
+        assert res["nodes"] == [], (
+            "a covered seed keeps the cache's answer — hot, not repaired")
+        assert not opened
+        assert g["c1"]  # the fixture is the ordinary one; nothing else needed
+    finally:
         sdk.close()

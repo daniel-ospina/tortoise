@@ -1,0 +1,23 @@
+{
+  "name": "tortoise",
+  "displayName": "Tortoise",
+  "version": "0.2.1",
+  "description": "Persistent, epistemically-weighted memory for Claude: the Tortoise MCP server (hosted, OAuth), the three Tortoise skills, and the Claude Code session-capture hooks in one installable unit.",
+  "author": {
+    "name": "Premise Labs",
+    "url": "https://premiselabs.co"
+  },
+  "homepage": "https://premiselabs.co/tortoise",
+  "repository": "https://github.com/daniel-ospina/tortoise",
+  "documentationUrl": "https://premiselabs.co/tortoise/docs",
+  "supportUrl": "https://github.com/daniel-ospina/tortoise/issues",
+  "privacyPolicyUrl": "https://premiselabs.co/privacy",
+  "license": "BUSL-1.1",
+  "keywords": [
+    "memory",
+    "knowledge-graph",
+    "mcp",
+    "decision-support",
+    "epistemics"
+  ]
+}

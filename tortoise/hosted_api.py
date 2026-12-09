@@ -31,6 +31,7 @@ import re
 import threading
 import time
 import unicodedata
+import uuid
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Hashable
 from concurrent.futures import ThreadPoolExecutor
@@ -85,6 +86,9 @@ from tortoise.auth import (
     last_used_due,
     release_last_used,
 )
+from tortoise.backup_ledger import (  # #15356: a RuntimeError whose TEXT names object keys
+    BackupVerificationError,
+)
 from tortoise.capture_receipts import (  # #3809: ONE key definition
     capture_last_error_key as _capture_last_error_key,
 )
@@ -136,6 +140,7 @@ from tortoise.hosted_backup import (
     MemoryStorage,
     R2Storage,
     RestoreVerificationError,
+    StorageUnavailable,
     _r2_config_from_env,
     _restore_into_temp_verify_swap,
     create_backup,
@@ -232,6 +237,7 @@ from tortoise.retrieval_metering import (  # #4489: pure-ASGI retrieval-work flu
     RetrievalMeteringMiddleware as _RetrievalMeteringMiddleware,
 )
 from tortoise.sdk import (
+    _CAPTURE_DIAGNOSTICS_KEY,  # #15541: the key the #15473 diagnostic rides under, on both surfaces
     _CAPTURE_EXTRACTION_DISABLED_MODE,  # #4258: extraction-turned-off receipt mode
     _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,  # #4258: its M2-replay sibling (never the keyless one)
     _CAPTURE_EXTRACTION_DISABLED_WARNING,  # #4258: its canonical "stored, not extracted" notice
@@ -247,6 +253,9 @@ from tortoise.sdk import (
     UnapprovedKindNamespace,  # #5475: the named pack-approved refusal, mapped to 422 too
     _apply_capture_ingest_ep,  # W5 Phase C (#2104): live-at-capture + ingest EP pass
     _attach_source_change_notices,  # #5516: the ONE home for the capture receipt's source-change notice
+    _capture_diagnostics,  # #15541: the #15473 diagnostic, projected ONCE for both surfaces
+    _capture_diagnostics_read,  # #15541: its persisted JSON text back to an object (None when absent)
+    _capture_diagnostics_stored,  # #15541: its object as the JSON text the Session property holds
     _capture_enriched_texts,  # #8488 scope 1: the enriched embeddingText (gate OFF → None)
     _capture_ep_target_ids,  # W5 Phase D (#2104): EP pass targets (minted + first-time folds)
     _capture_extraction_window,  # #6246: the shared extraction view (both lanes)
@@ -319,6 +328,20 @@ USER_ACCOUNT_DELETE_GRACE_HOURS = _RESTORE_WINDOW_HOURS
 ACCOUNT_DELETION_IN_FLIGHT_SECONDS = 900.0
 
 _logger = logging.getLogger(__name__)
+
+
+def _error_ref() -> str:
+    """A quotable reference for a tenant-facing refusal (#15356).
+
+    A route that catches a FOREIGN exception (boto/S3/R2, httpx, a control-
+    plane client) must not put that exception's own text in the response — the
+    text can carry a storage key, a bucket, a host:port or a URL query string.
+    The customer gets a generic message plus this id, and the server-side log
+    line carries the SAME id beside the full text, so a report quoting it can
+    be matched to the failure it describes. ``err_`` so an id pasted into a
+    support ticket reads as a server-side reference, not a key or graph id.
+    """
+    return "err_" + uuid.uuid4().hex[:12]
 
 
 # Embedded-fallback keep-alive: one anchored SDK per namespace (the FIRST
@@ -12192,11 +12215,18 @@ def _carry_allowances(org: dict, resource: str) -> dict:
         # one-state-two-answers class this PR exists to remove.
         _logger.error(
             "allowance gate unavailable (fail-closed): team=%s "
-            "resource=%s error=%r", org.get("org_id"), resource, e)
+            "resource=%s error=%r", org.get("org_id"), resource, e,
+            exc_info=True)
         raise QuotaCheckError(
-            f"the allowance gate could not be loaded "
-            f"({type(e).__name__}: {e}) — refusing rather than checking a "
-            f"limit whose guard cannot be imported") from e
+            # ⛔ NEVER interpolate the import fault (#15356): this text reaches the
+            # tenant body via `_raise_quota_check_failed`'s
+            # `detail=f"Quota check failed: {error}"`, and an import-time
+            # `OSError`/`SyntaxError` carries an absolute server path in its message.
+            # The curated remedy stays; the cause is already logged at ERROR above,
+            # which is the same repair `allowance_gate.py`'s resolver arm carries.
+            "the allowance gate could not be loaded "
+            "— refusing rather than checking a "
+            "limit whose guard cannot be imported") from e
     if resource not in ALLOWANCE_GATED_RESOURCES:
         return org
     return carry_resolved_allowances(org)
@@ -13510,6 +13540,7 @@ DEFAULT_ONBOARDING_STATE = {
     "session_capture_receipt_pi": None,
     "session_capture_receipt_openclaw": None,
     "session_capture_receipt_hermes": None,
+    "session_capture_receipt_antigravity": None,
     "session_capture_last_error_claude": None,
     "session_capture_last_error_claude-desktop": None,
     "session_capture_last_error_claude-web": None,
@@ -13518,8 +13549,10 @@ DEFAULT_ONBOARDING_STATE = {
     "session_capture_last_error_pi": None,
     "session_capture_last_error_openclaw": None,
     "session_capture_last_error_hermes": None,
+    "session_capture_last_error_antigravity": None,
     "install_probe_claude": None,
     "install_probe_pi": None,
+    "install_probe_antigravity": None,
     # #1893: persisted GitHub source-scope keys (written by the dashboard's
     # scope selectors via PATCH — [] = all repos; registered here so the
     # allowlist filter never drops them).
@@ -14724,7 +14757,13 @@ async def _capture_session_probe_off_loop(org: dict, session_id: str):
         return proj, proj.g.query(
             "OPTIONAL MATCH (s:Session {id:$sid}) "
             "RETURN count(s) AS n, s.capture_ok AS ok, "
-            "s.capture_extractor AS extractor, s.harness AS harness",
+            "s.capture_extractor AS extractor, s.harness AS harness, "
+            # #15541: APPENDED at the END (row[4]) — the persisted #15473
+            # capture diagnostic, as JSON text. Read by the SAME probe that
+            # already answers the replay gate (no second round trip), so a
+            # REPLAY of a session that has a diagnostic publishes that
+            # diagnostic on its receipt instead of `null`.
+            "s.capture_diagnostics AS diag",
             params={"sid": session_id},
         ).result_set[0]
 
@@ -20087,8 +20126,28 @@ async def register_user(request: Request, response: Response):
     await _check_turnstile(request, body if isinstance(body, dict) else {})
     try:
         reg = RegisterRequest.model_validate(body)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=str(e))  # noqa: B904
+    except ValidationError as exc:
+        # ⛔ NEVER echo str(ValidationError) (#15356): pydantic v2 renders the
+        # REJECTED INPUT VALUE into its message, and on this public route the
+        # rejected field is the password the caller just submitted. Name the
+        # fields and the rule; never the value.
+        fields = sorted({str(err.get("loc", ())[0]) for err in exc.errors()
+                         if err.get("loc")})
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_REGISTER_BODY",
+                # The rejected field NAMES, structured: a client (and the pin in
+                # `tests/test_hosted_api.py`) reads `detail["fields"]` rather than
+                # parsing the sentence below, so the prose can be reworded without
+                # reddening a test for an unchanged outcome. NAMES only — the
+                # rejected VALUE is never echoed (#15356).
+                "fields": fields,
+                "message": (f"the registration body is not valid "
+                            f"({', '.join(fields) or 'body'}) — email must be "
+                            "a valid address and password must be 8-128 "
+                            "characters"),
+            }) from None
 
     email = reg.email
     password = reg.password  # noqa: F841 — validated, not stored (Supabase handles auth)
@@ -23284,6 +23343,13 @@ _SESSION_HARNESS_VALUES = frozenset({
     # PATCH model (pinned by tests/test_5051_capture_receipt_key_registry.py
     # and tests/test_onboarding_endpoints.py).
     "hermes",
+    # #15607 stage 2: the Antigravity seam — same requirement as the Hermes
+    # member above: `sessions import --harness antigravity` posts this value
+    # verbatim, and without the member the POST is refused 422 at the model
+    # boundary (not transient, so the session is lost, not deferred). The
+    # derived receipt/last-error keys are registered in both onboarding-state
+    # dicts and the PATCH model below.
+    "antigravity",
 })
 
 # #3516 §B / #3515 piece 8: which producer captured a session — 'hook' (the
@@ -24439,6 +24505,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # UNCHANGED and deliberate (see tortoise/sdk.py's retry gate).
     prior_capture_ok = session_row[1]
     prior_capture_extractor = session_row[2]
+    # #15541: the diagnostic an earlier capture of this session persisted, by
+    # the rule the SDK lane applies (one rule, two lanes): a replay reports the
+    # SESSION's answer, because the question ("why did this capture not relate
+    # two contradictory claims?") is about the session, not about the request
+    # that happened to re-POST it.
+    prior_capture_diagnostics = _capture_diagnostics_read(session_row[4])
     retry_failed_capture = (
         session_existed and prior_capture_ok is False
         and prior_capture_extractor in _CAPTURE_EXTRACTOR_LANES_RETRYABLE
@@ -26639,6 +26711,20 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         _record_session_state = (
             (not session_existed) if store_only
             else (not session_existed or retry_failed_capture))
+        # #15541: the #15473 capture diagnostic — the prior set the classifier
+        # was handed, the retrieval that fed it, and one row per adjudicated
+        # candidate — projected ONCE (`sdk._capture_diagnostics`, the same
+        # projection the SDK lane uses) and carried by the terminal SET below.
+        # Persisting it is the whole change: the block was already computed on
+        # every capture and thrown away with the response, so an investigator
+        # who noticed a silent pair LATER had nothing to read (#15428: four
+        # attempts to explain one pair, two of them wrong, because the answer
+        # had expired with the HTTP response).
+        _diagnostics_collected = _capture_diagnostics(
+            (meta.get("stats") or {}).get("step_witness"))
+        _diagnostics_out = (_diagnostics_collected
+                            if _diagnostics_collected is not None
+                            else prior_capture_diagnostics)
         if _record_session_state:
             # #2335 WI-2b: record the outcome ONLY on a genuine attempt (fresh OR
             # retry) — a replay performs NO Session write (zero-write no-op).
@@ -26666,6 +26752,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # uvicorn worker until now — the LAST one on this handler's tail.
                 # Off the loop on the capture pool; same statement, same params,
                 # same non-fatal arm.
+                _diag_text = _capture_diagnostics_stored(
+                    _diagnostics_collected)
                 await _run_off_loop(
                     _CAPTURE_EXECUTOR,
                     lambda: proj.g.query(
@@ -26679,13 +26767,41 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                         # a property SET to null, which is exactly the "in flight no
                         # longer" state — no third sentinel value to interpret.
                         "    s.capture_extraction_phase=NULL, "
-                        "    s.capture_extraction_phase_at=NULL",
+                        "    s.capture_extraction_phase_at=NULL, "
+                        # #15541: the diagnostic, in the SAME statement as the
+                        # outcome it describes — one write, so a crash cannot
+                        # leave a session whose outcome is recorded and whose
+                        # diagnostic is lost. ``coalesce`` (the SDK lane's own
+                        # rule) keeps a previously persisted diagnostic when THIS
+                        # attempt collected none; a session that never had one
+                        # stays absent, because FalkorDB deletes on ``SET null``.
+                        "    s.capture_diagnostics=coalesce($diag, "
+                        "s.capture_diagnostics)",
                         params={"sid": session_id, "ok": _capture_ok_record,
-                                "extractor": _capture_extractor_record}))
+                                "extractor": _capture_extractor_record,
+                                "diag": _diag_text}))
             except Exception as exc:  # pragma: no cover - graph hiccup
                 _terminal_written = False
                 extraction_warnings.append(
                     f"capture_ok state write failed: {type(exc).__name__}")
+            if _terminal_written and _diag_text is not None:
+                # #15541: the journal carrier for the property the SET above
+                # wrote. ⛔ REQUIRED, not optional: a raw graph SET on the capture
+                # path with no trailing `SessionRecorded` leaves a journal-only
+                # rebuild with the field absent (#4911/#3664's rule), i.e. the
+                # diagnostic would survive a restart but not a rebuild. Emitted
+                # only when a value was collected, mirroring the live coalesce —
+                # a no-collection attempt must not journal a null that clears
+                # what an earlier attempt persisted. Non-fatal, like every other
+                # additive bookkeeping write on this tail.
+                try:
+                    sdk._emit_event(
+                        "SessionRecorded", id=session_id,
+                        capture_diagnostics=_diag_text)
+                except Exception:  # pragma: no cover - graph hiccup
+                    _logger.exception(
+                        "capture diagnostic journal append failed (session "
+                        "%s) — a journal-only rebuild loses it", session_id)
             if state is not None and _terminal_written:
                 # #3129: the outcome is recorded — an abandonment from here on can
                 # no longer leave the NULL→replay shape (nothing below suspends).
@@ -26758,6 +26874,16 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # #2335 WI-1a: the hosted receipt carries the extractor
                 # telemetry (sdk meta stats - real on v2, {} on replayed/M2).
                 "stats": meta.get("stats") or {},
+                # #15541: the #15473 capture diagnostic, under its OWN key — the
+                # SAME object `GET /v1/sessions/<id>` serves for this session
+                # (both are `sdk._capture_diagnostics` over the same witness).
+                # ADDITIVE, like `relation_write` below: omitted, never
+                # `null`/`{}`, when nothing was collected, so "not collected"
+                # and "collected and empty" are different receipts. The session
+                # VIEW publishes `null` for the same state because its key set is
+                # a pinned projection; byte-parity with the SDK receipt.
+                **({_CAPTURE_DIAGNOSTICS_KEY: _diagnostics_out}
+                   if _diagnostics_out is not None else {}),
                 # #11808: what the relation link did with the relations this
                 # session stated. Byte-parity with the SDK receipt (#2335 WI-2),
                 # which has carried this key since #11237; ADDITIVE — absent, not
@@ -27195,9 +27321,15 @@ class InstallProbeRequest(BaseModel):
         # like a recorded probe.
         key = f"install_probe_{v}"
         if v not in _SESSION_HARNESS_VALUES or key not in _ALLOWED_STATE_KEYS:
+            # Derived, never re-spelled: the refusal used to name a hardcoded
+            # pair ("claude, pi") that went stale the moment a third probe key
+            # was registered (#15607).
+            registered = sorted(
+                k[len("install_probe_"):] for k in _ALLOWED_STATE_KEYS
+                if k.startswith("install_probe_"))
             raise ValueError(
                 f"no install-probe surface registered for harness {v!r} "
-                "(registered: claude, pi)")
+                f"(registered: {', '.join(registered)})")
         return v
 
 
@@ -30273,7 +30405,14 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
             # `record_read.session_turns` can see a missing tail.
             "s.capture_lane, s.turn_max_index, "
             # #14232: APPENDED (sess[13]/sess[14]) — the in-flight phase pair.
-            "s.capture_extraction_phase, s.capture_extraction_phase_at",
+            "s.capture_extraction_phase, s.capture_extraction_phase_at, "
+            # #15541: APPENDED (sess[15]) — the persisted #15473 capture
+            # diagnostic, as JSON text. Served PARSED under its own key below,
+            # so this door and the SDK's `get_session` mirror serve one object
+            # rather than two renderings of one column. NOT served raw: a caller
+            # that reads a column would depend on the storage encoding, which
+            # #15541's "same shape on both surfaces" explicitly forbids.
+            "s.capture_diagnostics",
             params={"sid": session_id},
         ).result_set)
     if not sess_rows:
@@ -30588,6 +30727,15 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
         "turn_points": turns,
         "extracted_points": extracted,
         "source": source,
+        # #15541: the #15473 capture diagnostic, read back from the Session
+        # property the capture wrote — so "why did this capture not relate two
+        # contradictory claims?" is answerable LATER, which is the only time
+        # anyone asks it. Parsed via the ONE reader (`_capture_diagnostics_read`),
+        # and `null` when this session has none (a pre-#15541 capture, a keyless
+        # store-only capture, an unparseable value) — never a fabricated `{}`,
+        # which is what keeps "not collected" distinguishable from "collected
+        # and empty".
+        _CAPTURE_DIAGNOSTICS_KEY: _capture_diagnostics_read(sess[15]),
     }
     # #5498: same binding as list_sessions — the detail payload must serve
     # EXACTLY the shared projection plus the detail-only fields.
@@ -33186,10 +33334,13 @@ async def _graph_quota_gate(org: dict) -> None:
     try:
         count = _make_sdk(namespace="registry")._graph_count(org["id"])
     except Exception as e:
-        _logger.error("graph count failed (fail-closed #686): team=%s error=%s",
-                      org["id"], e)
-        raise HTTPException(status_code=500,
-                            detail=f"Quota check failed: {e}") from None
+        ref = _error_ref()
+        _logger.error("graph count failed (fail-closed #686): team=%s ref=%s error=%s",
+                      org["id"], ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=(f"Quota check failed ({ref}). Nothing was created; quote "
+                    "the reference if you report this.")) from None
     if count >= int(max_graphs):
         raise HTTPException(
             status_code=409,
@@ -33315,12 +33466,24 @@ def _provision_graph(org: dict, name: str,
             try:
                 after = sdk._graph_count(org["id"])
             except Exception as e:
+                ref = _error_ref()
                 _logger.error(
                     "post-insert re-count failed (fail-closed #686): "
-                    "team=%s error=%s", org["id"], e)
+                    "team=%s ref=%s error=%s", org["id"], ref, e,
+                    exc_info=True)
                 _rollback_graph(org["id"], graph)
-                raise HTTPException(status_code=500,
-                                    detail=f"Quota check failed: {e}") from None
+                # ⛔ NOT "Nothing was created": this arm runs AFTER the insert,
+                # and `_rollback_graph` is best-effort by its own contract (a
+                # failed rollback only logs "leak risk"), so the graph CAN
+                # survive. Say what is TRUE — the rollback was ATTEMPTED, not
+                # that it succeeded — and tell the caller what to do if it did
+                # not take (review P2: the previous wording asserted the fact).
+                raise HTTPException(
+                    status_code=500,
+                    detail=(f"Quota check failed ({ref}). Rollback of the new "
+                            "graph was attempted; if it still appears in your "
+                            "graph list, quote the reference when you report "
+                            "this.")) from None
             if after > int(max_graphs):
                 _rollback_graph(org["id"], graph)
                 graph = None  # rolled back — the except must not re-delete
@@ -37395,8 +37558,22 @@ async def accept_invite(body: dict, request: Request,
             raise HTTPException(status_code=409,
                                 detail="Invitation has already been accepted")
         # Create the active membership (route through membership_create for the max_users gate)
+        # #15356 review round 9 P2: `ControlPlaneError` is OUR type and its messages
+        # are built from our own strings (`Team at max users (N)…` via
+        # `with_limit_contact`, `Team {id!r} not found`) — never a foreign
+        # exception's text. Relaying it keeps the capacity remedy (upgrade /
+        # contact support) that the generic arm below would swallow; that arm
+        # still covers the transient/registry faults, which CAN carry foreign text.
+        from tortoise.exceptions import ControlPlaneError
         try:
             sdk._membership_create(invite["org_id"], user["user_id"], invite["role"])
+        except ControlPlaneError as e:
+            _delete_fake_invite_membership(sdk, invite["org_id"], invite["id"])
+            _logger.error(
+                "invite accept refused (control plane): team=%s invite=%s "
+                "error=%s", invite["org_id"], invite["id"], e, exc_info=True)
+            raise HTTPException(
+                status_code=402, detail=f"Could not join team: {e}") from e
         except Exception as e:
             # #1880: the accepted_at write above ran BEFORE membership_create, so a
             # membership_create failure (non-capacity: org deleted between the
@@ -37406,7 +37583,15 @@ async def accept_invite(body: dict, request: Request,
             # a max_users rejection is caught BEFORE the accepted_at write, so
             # this except-path only fires for genuinely exceptional failures.
             _delete_fake_invite_membership(sdk, invite["org_id"], invite["id"])
-            raise HTTPException(status_code=402, detail=f"Could not join team: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.error(
+                "invite accept failed (membership create): team=%s invite=%s "
+                "ref=%s error=%s", invite["org_id"], invite["id"], ref, e,
+                exc_info=True)
+            raise HTTPException(
+                status_code=402,
+                detail=(f"Could not join team ({ref}). Quote the reference if "
+                        "you report this.")) from None
     # #1880: drop the fake invite-{iid} membership row (ghost-members bug)
     _delete_fake_invite_membership(sdk, invite["org_id"], invite["id"])
     # #2003 (W7): arm the invitee's member slot (fail-soft; never masks the
@@ -37848,11 +38033,28 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
         if not claimed or not claimed[0][0]:
             raise HTTPException(status_code=409,
                                 detail="Invitation has already been accepted")
+        # #15356 review round 9 P2: relay the curated capacity remedy — see the
+        # sibling arm above for why `ControlPlaneError` cannot carry foreign text.
+        from tortoise.exceptions import ControlPlaneError
         try:
             sdk._membership_create(org_id, user["user_id"], invite["role"])
+        except ControlPlaneError as e:
+            _delete_fake_invite_membership(sdk, org_id, invite["id"])
+            _logger.error(
+                "invite accept refused (control plane): team=%s invite=%s "
+                "error=%s", org_id, invite["id"], e, exc_info=True)
+            raise HTTPException(
+                status_code=402, detail=f"Could not join team: {e}") from e
         except Exception as e:
             _delete_fake_invite_membership(sdk, org_id, invite["id"])
-            raise HTTPException(status_code=402, detail=f"Could not join team: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.error(
+                "invite accept failed (membership create): team=%s invite=%s "
+                "ref=%s error=%s", org_id, invite["id"], ref, e, exc_info=True)
+            raise HTTPException(
+                status_code=402,
+                detail=(f"Could not join team ({ref}). Quote the reference if "
+                        "you report this.")) from None
         _delete_fake_invite_membership(sdk, org_id, invite["id"])  # #1880
     return {"org_id": org_id, "role": invite["role"]}
 
@@ -38380,11 +38582,28 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
         if not claimed or not claimed[0][0]:
             raise HTTPException(status_code=409,
                                 detail="Invitation has already been accepted")
+        # #15356 review round 9 P2: relay the curated capacity remedy — see the
+        # sibling arms above for why `ControlPlaneError` cannot carry foreign text.
+        from tortoise.exceptions import ControlPlaneError
         try:
             sdk._membership_create(org_id, user["user_id"], role)
+        except ControlPlaneError as e:
+            _delete_fake_invite_membership(sdk, org_id, iid)
+            _logger.error(
+                "invite accept refused (control plane): team=%s invite=%s "
+                "error=%s", org_id, iid, e, exc_info=True)
+            raise HTTPException(
+                status_code=402, detail=f"Could not join team: {e}") from e
         except Exception as e:
             _delete_fake_invite_membership(sdk, org_id, iid)
-            raise HTTPException(status_code=402, detail=f"Could not join team: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.error(
+                "invite accept failed (membership create): team=%s invite=%s "
+                "ref=%s error=%s", org_id, iid, ref, e, exc_info=True)
+            raise HTTPException(
+                status_code=402,
+                detail=(f"Could not join team ({ref}). Quote the reference if "
+                        "you report this.")) from None
         _delete_fake_invite_membership(sdk, org_id, iid)  # #1880 ghost cleanup
     return {"org_id": org_id, "role": role}
 
@@ -39999,7 +40218,30 @@ async def import_org(org_id: str, request: Request,
                 await _quarantine_import(
                     request, org_id, user, sha256=sha, reason=str(e)
                 )
-                raise HTTPException(status_code=503, detail=f"Import failed: {e}")  # noqa: B904
+                # #15356 round-3 P1: this arm RELAYS, exactly like
+                # `/backups/restore` — which reaches the SAME
+                # `_restore_into_temp_verify_swap` seam and answers
+                # `detail=f"Restore failed: {e}"`. The population here is
+                # CURATED by our own layer and its text IS the customer's
+                # remedy: `RestoreCopyTimeoutError` says the server-side copy
+                # may still be running, names the intact temp graph and states
+                # the live graph was NOT restored; the swap arms carry the same
+                # safety statement. Genericising this one dropped the
+                # retry-safety statement on `/import` while `/backups/restore`
+                # kept it, so the two routes described the same failure
+                # differently. The pack-apply arm below DOES interpolate a
+                # foreign exception and is separately genericised.
+                # ⛔ NOT a residual: `org_graph_name` runs in the SIBLING `try`
+                # above (its own `except GraphLocatorRefused` already answers
+                # 409), so a control-plane transport fault escapes `import_org`
+                # entirely and gets the global handler's generic 500 — it never
+                # reaches this body. (A previous round "corrected" this into an
+                # invented residual; that correction was wrong and is reverted.
+                # Contrast the three `/backups` arms, where the lookup IS inside
+                # the guarded `try` and #15569 is real.)
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Import failed: {e}") from e
 
             # Rebuild indexes on the swapped graph (best-effort — a rebuild
             # failure must not fail an already-durable import).
@@ -40103,7 +40345,20 @@ async def import_org(org_id: str, request: Request,
                         "(double-write failure — already-fast-path may fire "
                         "with vocab not live): %s", org_id, ex,
                     )
-                raise HTTPException(status_code=503, detail=f"Import failed: {e}")  # noqa: B904
+                # #15356: both caught types are generic builtins — an `OSError`
+                # message routinely carries an absolute path (`[Errno 28] No
+                # space left on device: '/var/tmp/…'`), and this arm's
+                # `RuntimeError` is a registry/query/tempdir fault, not one of
+                # our contract types — so the detail is logged, never echoed.
+                ref = _error_ref()
+                _logger.error(
+                    "import pack-apply failure: team=%s ref=%s error=%s",
+                    org_id, ref, e, exc_info=True)
+                raise HTTPException(
+                    status_code=503,
+                    detail=(f"Import failed ({ref}) — the server could not "
+                            "apply the pack; quote the reference if you "
+                            "report this.")) from None
             # Idempotency ledger stamp — best-effort; a crash between the swap
             # and this stamp is the documented double-import convergence case
             # (#1230: idempotency is convergence, not strict-once). Runs only
@@ -44213,6 +44468,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "session_capture_receipt_pi": None,
     "session_capture_receipt_openclaw": None,
     "session_capture_receipt_hermes": None,
+    "session_capture_receipt_antigravity": None,
     "session_capture_last_error_claude": None,
     "session_capture_last_error_claude-desktop": None,
     "session_capture_last_error_claude-web": None,
@@ -44221,8 +44477,10 @@ _ONBOARDING_DEFAULT_STATE = {
     "session_capture_last_error_pi": None,
     "session_capture_last_error_openclaw": None,
     "session_capture_last_error_hermes": None,
+    "session_capture_last_error_antigravity": None,
     "install_probe_claude": None,          # Task 14: harness + timestamp, no content
     "install_probe_pi": None,
+    "install_probe_antigravity": None,
     # #1893: persisted GitHub source-scope keys (dashboard scope selectors
     # PATCH these; [] = all repos). Registered in BOTH default dicts + the
     # PATCH model — the state-key registration test pins all four surfaces.
@@ -44265,6 +44523,18 @@ class OnboardingStateConflictError(RuntimeError):
 # SessionRequest harness Literal (both surfaces share one value set).
 _HARNESS_ANALYTICS_VALUES = {
     "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
+    # #15545 stage 3: Hermes now ships a LIVE chooser row (HARNESS_FAMILIES /
+    # HARNESS_ORDER / HARNESS_NAMES), so its copy beacons must be attributable
+    # — the set exists to be exactly the wizard's attributable leaf population.
+    # This is the analytics enum only; the SessionRequest literal (which mints
+    # a receipt key per member) already carried `hermes` from #2121, so no new
+    # receipt key is minted and no vocabulary decision is reopened.
+    "hermes",
+    # #15607 stage 3: Antigravity ships a LIVE chooser row, so its copy beacons
+    # must be attributable. It is ALSO a member of the session vocabulary, so
+    # #1701's "one value set" reading holds — no receipt key is minted beyond
+    # the one its session membership already derives.
+    "antigravity",
 }
 # "setup" (welcome page one-click setup prompt) added alongside the #529
 # "config"/"prompt" copy-attribution sections — see welcome.html copySetupPrompt.
@@ -46000,6 +46270,16 @@ class OnboardingStatePatchRequest(BaseModel):
     session_capture_last_error_hermes: str | None = None
     install_probe_claude: str | None = None
     install_probe_pi: str | None = None
+    # #15607: the Antigravity seam's server-owned capture-verification pair and
+    # its install probe — the same requirement as the openclaw/hermes fields
+    # above: a `_SESSION_HARNESS_VALUES` member derives
+    # `session_capture_receipt_<h>` / `session_capture_last_error_<h>` of
+    # _CAPTURE_SERVER_OWNED_KEYS, and an install probe needs a registered
+    # `install_probe_<h>`, so without these three the keys are server-owned but
+    # carry no PATCH field and their 403 refusal cannot be exercised at all.
+    session_capture_receipt_antigravity: str | None = None
+    session_capture_last_error_antigravity: str | None = None
+    install_probe_antigravity: str | None = None
     # #1726 (Slice 1): docs staged + ingested — server-written; registered so
     # the key round-trips through the PATCH surface.
     github_docs_indexed: bool | None = None
@@ -47290,7 +47570,14 @@ async def _create_onboarding_org_lane(org: dict, name: str,
             if "HTTP 409" in str(e):
                 raise HTTPException(status_code=409,  # noqa: B904
                                     detail="Organization name already exists")
-            raise HTTPException(status_code=400, detail=f"Team create failed: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.error(
+                "onboarding team create failed (control plane): org=%s ref=%s "
+                "error=%s", org["org_id"], ref, e, exc_info=True)
+            raise HTTPException(
+                status_code=400,
+                detail=(f"Team create failed ({ref}). Quote the reference if "
+                        "you report this.")) from None
         _update_onboarding_state(org["org_id"], org_created=True)
         await _track_onboarding_event(org, "question_answered",
                                       question_id="create_team", answer="yes")
@@ -47310,7 +47597,32 @@ async def _create_onboarding_org_lane(org: dict, name: str,
         result = sdk._org_create(name, mint_key=False,
                                  owner_user_id=owner_user_id)
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Team create failed: {e}")  # noqa: B904
+        # The SAME duplicate-name contract as the Supabase lane above (409 is
+        # the closer status — the sibling registry route keeps a dedicated arm
+        # for exactly this). `ControlPlaneError` is OUR OWN type: every message
+        # it carries is built from our own strings (the duplicate name, the
+        # name-shape rules, `_membership_create`'s role / not-found / capacity
+        # text), never from a foreign exception's — which is exactly why the
+        # invite-accept arms elsewhere relay it. Here only the duplicate name is
+        # a reason the USER can act on; the rest report a registry fault they
+        # cannot, so those stay on the genericising path below with the `err_`
+        # reference rather than being promoted to a confidently-wrong 409.
+        # (`name` is validated against the same pattern before this lane is
+        # called, and the detail below is a constant string anyway, so nothing
+        # user- or server-supplied rides it.)
+        from tortoise.exceptions import ControlPlaneError
+
+        if isinstance(e, ControlPlaneError) and "already exists" in str(e):
+            raise HTTPException(status_code=409,
+                                detail="Organization name already exists") from e
+        ref = _error_ref()
+        _logger.error(
+            "onboarding team create failed (registry lane): org=%s ref=%s "
+            "error=%s", org["org_id"], ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=400,
+            detail=(f"Team create failed ({ref}). Quote the reference if you "
+                    "report this.")) from None
     _update_onboarding_state(org["org_id"], org_created=True)
     await _track_onboarding_event(org, "question_answered",
                                   question_id="create_team", answer="yes")
@@ -49380,7 +49692,13 @@ async def _exchange_github_token(code: str) -> str:
             }, headers={"Accept": "application/json"})
             tok = r.json()
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"GitHub token exchange failed: {e}")  # noqa: B904
+        ref = _error_ref()
+        _logger.error("GitHub token exchange failed: ref=%s error=%s",
+                      ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=502,
+            detail=(f"GitHub token exchange failed ({ref}). Quote the "
+                    "reference if you report this.")) from None
     access_token = tok.get("access_token")
     if not access_token:
         raise HTTPException(status_code=502, detail="GitHub token exchange failed")
@@ -51995,8 +52313,34 @@ async def backups_list(org: dict = Depends(get_current_org_session_ungated)):  #
         ]}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"List rejected: {e}")  # noqa: B904
+    except StorageUnavailable as e:
+        # #15356: a FOREIGN storage fault — `R2Storage` puts the key/prefix
+        # inside the message (`R2 list failed for backups/<org>/: …`), so this
+        # is the production-reachable echo. Generic detail + an `err_` ref;
+        # the full text stays in the log under the same ref.
+        ref = _error_ref()
+        _logger.error("backup list failed (storage): team=%s ref=%s error=%s",
+                      org_id, ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail=(f"Backup storage unavailable ({ref}). Quote the reference "
+                    "if you report this.")) from None
     except RuntimeError as e:
-        raise HTTPException(status_code=503, detail=f"Backup storage unavailable: {e}")  # noqa: B904
+        # #15356 review P1: on THIS handler a plain `RuntimeError` can only be
+        # `_backup_storage()`'s CURATED config text (a missing `R2_*` /
+        # `TORTOISE_BACKUP_STORAGE`), which names ENV VAR NAMES (never values) and
+        # is the operator's only remedy — so it is RELAYED. Genericising it was
+        # the regression the `StorageUnavailable` split exists to prevent.
+        # (Verified: the control-plane lookup is ABSORBED here —
+        # `_legacy_graph_overrides` catches and returns `{}`, and
+        # `_control_plane_source()` has its own guard — so no foreign text
+        # reaches this arm. `list_backups` is storage-only and raises
+        # `StorageUnavailable` for faults, caught above.)
+        _logger.error("backup list unavailable (config): team=%s error=%s",
+                      org_id, e, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Backup storage unavailable: {e}") from None
 
 
 def _registry_sdk() -> TortoiseSDK:
@@ -52351,11 +52695,61 @@ async def backups_create(org: dict = Depends(get_current_org_gated)):  # noqa: B
         raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"Backup rejected: {e}")  # noqa: B904
+    except StorageUnavailable as e:
+        # #15356: the storage layer's FOREIGN-fault type carries the object key
+        # inside the message (`R2 upload failed for backups/<org>/…: …`) — log
+        # it, never echo it.
+        ref = _error_ref()
+        _logger.error("backup failed (storage): team=%s ref=%s error=%s",
+                      org_id, ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail=(f"Backup failed ({ref}). Quote the reference if you "
+                    "report this.")) from None
+    except BackupVerificationError as e:
+        # #15356 review P1: the ledger's coverage text names the OBJECT KEYS it
+        # failed on (`objects=backups/<org>/<graph>/…:unreadable`), so it
+        # describes our storage layout exactly like `StorageUnavailable` does —
+        # it must be logged, never echoed. Different module's fault, so a
+        # different arm; the RELAY below cannot be widened without re-opening
+        # this leak.
+        ref = _error_ref()
+        _logger.error(
+            "backup ledger verification failed: team=%s ref=%s error=%s",
+            org_id, ref, e, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail=(f"Backup failed ({ref}). Quote the reference if you "
+                    "report this.")) from None
     except RuntimeError as e:
-        raise HTTPException(status_code=503, detail=f"Backup failed: {e}")  # noqa: B904
+        # #15356 review P1: this arm RELAYS, because its population is curated
+        # by our own layer — `hosted_backup`'s config text (a missing `R2_*` /
+        # bad `TORTOISE_BACKUP_STORAGE`), which names ENV VAR NAMES, never a
+        # bucket or object key. `create_backup` never reaches the restore/swap
+        # machinery, so none of that path's statements can arrive here (they
+        # are on `backups_restore`'s arm, where they are true). The ledger's
+        # coverage text DOES name object keys and is carved out above.
+        # ⚠️ RECORDED RESIDUAL, #15569: the control-plane graph-name lookup this
+        # `try` also performs (`org_graph_name`) re-wraps a transport cause
+        # verbatim, so a Supabase/httpx blip reaches this body with our table
+        # names plus the transport text. PRE-EXISTING, a DIFFERENT sub-class.
+        # ALSO in this population and NOT yet reconciled across routes:
+        # `GraphLocatorRefused` (a curated `RuntimeError` carrying the stored
+        # `teams.graph_name`). `/import` withholds that value deliberately
+        # (409), while this route relays it — a cross-route inconsistency, with
+        # no bucket/key/credential/path in it, tracked in #15569.
+        _logger.error("backup unavailable (config): team=%s error=%s",
+                      org_id, e, exc_info=True)
+        raise HTTPException(
+            status_code=503, detail=f"Backup failed: {e}") from None
     except Exception as e:
-        _logger.exception("backup failed for team %s", org_id)
-        raise HTTPException(status_code=500, detail=f"Backup failed: {e}")  # noqa: B904
+        ref = _error_ref()
+        _logger.exception("backup failed for team %s ref=%s error=%s",
+                          org_id, ref, e)
+        raise HTTPException(
+            status_code=500,
+            detail=(f"Backup failed ({ref}). Quote the reference if you "
+                    "report this.")) from None
     finally:
         if sdk is not None:
             sdk.close()
@@ -52479,11 +52873,43 @@ async def backups_restore(body: BackupRestoreRequest, request: Request, org: dic
             raise HTTPException(status_code=409, detail=f"Restore rejected: {e}")  # noqa: B904
         except (ValueError, KeyError) as e:
             raise HTTPException(status_code=400, detail=f"Restore rejected: {e}")  # noqa: B904
+        except StorageUnavailable as e:
+            # #15356: `R2 download failed for {key}: …` — the bucket/key must be
+            # logged, never echoed.
+            ref = _error_ref()
+            _logger.error("restore failed (storage): team=%s ref=%s error=%s",
+                          org_id, ref, e, exc_info=True)
+            raise HTTPException(
+                status_code=503,
+                detail=(f"Restore failed ({ref}). Quote the reference if you "
+                        "report this.")) from None
         except RuntimeError as e:
-            raise HTTPException(status_code=503, detail=f"Restore failed: {e}")  # noqa: B904
+            # #15356 review P1: CURATED by our own layer — the fork-wedged
+            # restore state ("verified temp graph … intact") and the missing-`R2_*`
+            # config are the customer's only remedy, so they are RELAYED. The
+            # foreign text that used to ride along with them is no longer
+            # interpolated (see `hosted_backup.py`'s swap arms).
+            # ⚠️ Deliberately NO `err_` reference here: these carry no foreign
+            # fault to correlate server-side, so a ref would point at nothing.
+            # That asymmetry with the arms above is intentional — do not
+            # "fix" it by genericising the operator's only remedy.
+            # ⚠️ RECORDED RESIDUAL — the control-plane lookup this `try` also
+            # performs (`resolve_active_graph` → `_sweep_graph_list` →
+            # `org_graph_name`) re-wraps a transport cause verbatim, so a
+            # Supabase/httpx blip can reach this body with our table names plus
+            # the transport text. PRE-EXISTING, a DIFFERENT sub-class — #15569.
+            _logger.error("restore unavailable (state): team=%s error=%s",
+                          org_id, e, exc_info=True)
+            raise HTTPException(
+                status_code=503, detail=f"Restore failed: {e}") from None
         except Exception as e:
-            _logger.exception("restore failed for team %s", org_id)
-            raise HTTPException(status_code=500, detail=f"Restore failed: {e}")  # noqa: B904
+            ref = _error_ref()
+            _logger.exception("restore failed for team %s ref=%s error=%s",
+                              org_id, ref, e)
+            raise HTTPException(
+                status_code=500,
+                detail=(f"Restore failed ({ref}). Quote the reference if you "
+                        "report this.")) from None
         finally:
             if sdk is not None:
                 sdk.close()

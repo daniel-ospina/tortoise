@@ -112,11 +112,30 @@ function skipString(src, i) {
 // The union of the deps the two real functions close over. `api` AND `fetch` are
 // stubs, so no mutation of this path can reach the network — and every call is
 // recorded by its RESOLVED argument (the assembled value, never source text).
+// #14907 wave 3 adds the deps the handler now reads to decide whether to WARN
+// instead of advancing: the harness the user picked, the latest applied
+// projection (a ref, so the handler can decide from the refresh it just made),
+// the recorder map (the population the product can observe) and its predicate.
 const DEP_NAMES = [
   'api', 'fetch', 'supabaseClient', 'sessionTokenRef', 'orgIdRef',
   'onboardingRefreshSeqRef', 'onboardingTeamQ', 'onboardingStaleRef',
   'setOnboarding', 'setOnboardingComplete', 'setOnboardingLoading',
   'setWizardConnectBusy', 'setWizardPaused', 'setWizardStep',
+  // #14907 wave 3 made the pick a LIST: the handler warns about every ticked
+  // harness the product can observe, so the array (not the primary leaf) is the
+  // input it reads.
+  'wizardHarnesses', 'onboarding', 'onboardingLatestRef',
+  'HARNESS_RECORDER', 'harnessConnectionEvidence', 'harnessDisplayName',
+  'setWizardAdvanceWarn',
+  // #14907 wave 3 (code-review P2): the warning may only name a harness on an arm
+  // that RENDERS the picker. The fork answer is changeable while setup is open, so
+  // a tick made on the self arm survives into the build and mint-cap arms; these
+  // two deps are what the handler reads to tell whether the picker is on screen.
+  'isBuildFork', 'capNotice',
+  // #14907 wave 3 (#2392 a11y): the dialog returns focus to its trigger on close,
+  // so the handler now remembers the trigger and the effect restores it. Both are
+  // free variables of `wizardHarnessContinue` and must exist in this sandbox.
+  'rememberFocusedTrigger', 'wizardAdvanceRestoreRef',
 ]
 
 const SERVER_PAYLOAD = Object.freeze({
@@ -151,6 +170,9 @@ function environment(overrides = {}) {
     requests,
     onboardingCalls,
     loadingCalls,
+    stepCalls: [],
+    warnCalls: [],
+    completeCalls: [],
     api: async (url, init) => { requests.push(resolvedRequest(url, init)); return { onboarding: structuredClone(SERVER_PAYLOAD) } },
     fetch: async (url, init) => { requests.push(resolvedRequest(url, init)); return { ok: true, json: async () => ({}) } },
     supabaseClient: null,
@@ -175,11 +197,32 @@ function environment(overrides = {}) {
       // aliased after the call.
       ref: typeof v === 'function' ? null : v,
     }),
-    setOnboardingComplete: () => {},
+    // #15530 review: whether the COMPLETION latch fires is a decision this file has
+    // to be able to see — the graph-down arm answers `onboarding_complete:
+    // "unavailable"` (a truthy STRING) and the flag has exactly one writer, so a
+    // truthiness read latches `true` for the session and the re-entry door is gone
+    // until reload.
+    setOnboardingComplete: (v) => { env.completeCalls.push(v) },
     setOnboardingLoading: (v) => loadingCalls.push(v),
     setWizardConnectBusy: () => {},
     setWizardPaused: () => {},
-    setWizardStep: () => {},
+    setWizardStep: (v) => { env.stepCalls.push(v) },
+    // #14907 wave 3: the advance warning's inputs. DEFAULTS describe a harness
+    // that HAS been observed, so the properties this file already pinned (the
+    // projection is applied unmodified, the handler issues no writer) are
+    // asserted on the ADVANCING path, exactly as before; the warning path gets
+    // its own tests below.
+    wizardHarnesses: ['claude'],
+    onboarding: null,
+    onboardingLatestRef: { current: null },
+    isBuildFork: false,
+    capNotice: '',
+    HARNESS_RECORDER: { claude: 'claude', codex: 'codex', codexDesktop: 'codex', cursor: 'cursor', pi: 'pi' },
+    harnessConnectionEvidence: () => true,
+    harnessDisplayName: (h) => ({ claude: 'Claude Code', 'claude-web': 'Claude Web' }[h] || h),
+    setWizardAdvanceWarn: (v) => { env.warnCalls.push(v) },
+    rememberFocusedTrigger: (ref) => { env.restoreRef = ref; env.remembered = true },
+    wizardAdvanceRestoreRef: { current: null },
     refreshOnboarding: async () => ({ applied: true, superseded: false }),
     ...overrides,
   }
@@ -391,4 +434,182 @@ test('#3428/#2937 (cycle 9 property 2): the real Continue path applies the serve
   assertProjectionAppliedUnmodified(env.onboardingCalls, 'refreshOnboarding')
   assert.deepStrictEqual(env.loadingCalls, [false],
     'the refresh clears the loading flag for the request it owns')
+})
+
+// ── #14907 WAVE 3 (DECISION 13): the advance WARNs, and never blocks ────────
+// These execute the REAL `wizardHarnessContinue` against a recording sandbox, so
+// the three properties the owner asked for are pinned as behaviour rather than as
+// source shape: the warning is raised when nothing has been observed for a
+// harness we CAN observe, it never prevents advancing, and it decides from the
+// projection the refresh just applied.
+const realEvidence = (state, h) => Boolean(state && (state[`session_capture_receipt_${h}`] || state[`install_probe_${h}`]))
+
+test('#14907 w3: advancing with nothing observed for the picked harness WARNs instead of advancing', async () => {
+  const env = environment({ harnessConnectionEvidence: realEvidence })
+  await withDrainedTimers(buildContinue({ realRefresh: true, deps: env }))
+  assert.equal(env.warnCalls.length, 1,
+    'the advance must raise the warning when no evidence exists for the selected harness')
+  assert.deepEqual(env.warnCalls[0], { names: ['Claude Code'] },
+    `the warning names the harness it is about — got ${JSON.stringify(env.warnCalls)}`)
+  assert.deepEqual(env.stepCalls, [],
+    'and it does NOT advance: the user is asked first (a warning that advances anyway is not a warning)')
+})
+
+test('#14907 w3: a harness the server has evidence for advances with no warning', async () => {
+  // The receipt is on the projection the REFRESH applied (the ref), while the
+  // closure's `onboarding` is null — the stale-closure case. A handler reading the
+  // state instead of the ref would warn a user whose agent connected seconds ago.
+  const env = environment({
+    harnessConnectionEvidence: realEvidence,
+    onboarding: null,
+    onboardingLatestRef: { current: { session_capture_receipt_claude: true } },
+  })
+  await withDrainedTimers(buildContinue({ realRefresh: false, deps: env }))
+  assert.deepEqual(env.warnCalls, [],
+    'a connected harness must never see the warning — least of all because the handler read the PREVIOUS projection')
+  assert.deepEqual(env.stepCalls, [3], 'it advances to the data-sources step')
+})
+
+test('#14907 w3: the decision reads the projection the refresh APPLIED, never the closure', async () => {
+  // The mirror of the test above: the closure HAS the receipt, the applied
+  // projection does not. Reading the closure would advance a user whose evidence
+  // was just withdrawn (recording turned off elsewhere, a deleted session).
+  const env = environment({
+    harnessConnectionEvidence: realEvidence,
+    onboarding: { session_capture_receipt_claude: true },
+    onboardingLatestRef: { current: { completed_steps: ['team-named'] } },
+  })
+  await withDrainedTimers(buildContinue({ realRefresh: false, deps: env }))
+  assert.equal(env.warnCalls.length, 1,
+    'the applied projection is the one that decides — it is what the server just served')
+  assert.deepEqual(env.stepCalls, [], 'and the stale closure does not advance the user')
+})
+
+test('#14907 w3: a stale tick on an arm that shows no picker is never warned about', async () => {
+  // ⛔ code-review P2: reachable today — tick Claude Code on step 2, press Back,
+  // switch the fork to "build an application on top", Continue: the build arm
+  // renders no picker and no harness, and `wizardHarnesses` is never cleared. The
+  // warning would name Claude Code and hand over the harness-setup diagnosis
+  // prompt (server entry / key / restart), none of which a curl step has.
+  for (const arm of [{ isBuildFork: true }, { capNotice: 'cap' }]) {
+    const env = environment({
+      harnessConnectionEvidence: realEvidence,
+      wizardHarnesses: ['claude'],
+      ...arm,
+    })
+    await withDrainedTimers(buildContinue({ realRefresh: false, deps: env }))
+    assert.deepEqual(env.warnCalls, [],
+      `no warning may name a harness on an arm that shows no picker (${JSON.stringify(arm)})`)
+    assert.deepEqual(env.stepCalls, [3], 'it just advances')
+  }
+})
+
+test('#14907 w3: no projection read means NO warning — advance silently', async () => {
+  // ⛔ code-review P1: `latest` is null on first arrival before the GET lands, and
+  // on `refreshOnboarding`'s failure path, which leaves `onboarding` null with
+  // `onboardingLoading` already false — a STABLE state, not a transient (main.jsx
+  // says so at the status strip). With no projection every
+  // `harnessConnectionEvidence(null, h)` is false, so an unguarded handler warned
+  // "we haven't seen Claude Code call Tortoise yet" about EVERY advance: a claim
+  // about the user's machine drawn from our own missing data. Advancing silently
+  // is the only honest outcome over data we never read.
+  //
+  // ⛔ AND THE GRAPH-DOWN ARM IS THE SAME ARM: the server answers
+  // `status: 'unavailable'` for a projection it could not read, so it is a
+  // projection we did not read either — the same false claim, one shape further in.
+  for (const unread of [null, { status: 'unavailable' }]) {
+    const env = environment({
+      harnessConnectionEvidence: realEvidence,
+      onboarding: null,
+      onboardingLatestRef: { current: unread },
+      refreshOnboarding: async () => ({ applied: false, superseded: false }),
+    })
+    await withDrainedTimers(buildContinue({ realRefresh: false, deps: env }))
+    assert.deepEqual(env.warnCalls, [],
+      `an unread projection (${JSON.stringify(unread)}) must not be reported as "nothing `
+      + 'observed" — that is a claim about the user drawn from our own missing data')
+    assert.deepEqual(env.stepCalls, [3], 'it advances')
+  }
+})
+
+test('#14907 w3: a leaf this product cannot observe is not warned about', async () => {
+  // ⛔ The documented departure from the literal brief: Claude Web has no
+  // recorder and no per-harness evidence is possible for it (the OAuth
+  // attribution is the NEXT wave), so a warning here would fire on every advance
+  // forever, for users whose connector works. It advances silently.
+  const env = environment({ wizardHarnesses: ['claude-web'], harnessConnectionEvidence: realEvidence })
+  await withDrainedTimers(buildContinue({ realRefresh: true, deps: env }))
+  assert.deepEqual(env.warnCalls, [],
+    'a teach-human leaf has no evidence to check, so it must not be treated as unconnected')
+  assert.deepEqual(env.stepCalls, [3], 'it advances')
+})
+
+test('#14907 w3: several ticked harnesses warn once, about the ones not seen', () => {
+  // #14907 wave 3 (DECISION 13): the picker is a checklist, so the warning's
+  // subject is a LIST — the harnesses the product can observe and has not seen.
+  // One ticked harness is the owner's single-harness copy; several keep the same
+  // sentence shape ("We haven't seen A or B call Tortoise yet.") via the shared
+  // `harnessNameList`, so the dialog never invents a collective noun.
+  const env = environment({
+    wizardHarnesses: ['claude', 'cursor'],
+    harnessConnectionEvidence: realEvidence,
+  })
+  env.onboardingLatestRef = { current: { session_capture_receipt_cursor: true } }
+  return withDrainedTimers(buildContinue({ realRefresh: false, deps: env })).then(() => {
+    assert.equal(env.warnCalls.length, 1, 'one dialog, not one per harness')
+    assert.deepEqual(env.warnCalls[0], { names: ['Claude Code'] },
+      'only the harness nothing has been seen for is named — Cursor has a receipt')
+    assert.deepEqual(env.stepCalls, [], 'and it does not advance')
+  })
+})
+
+test('#14907 w3: every ticked harness seen ⇒ no warning at all', () => {
+  const env = environment({
+    wizardHarnesses: ['claude', 'cursor'],
+    harnessConnectionEvidence: (state, h) => h === 'claude' || h === 'cursor',
+  })
+  return withDrainedTimers(buildContinue({ realRefresh: false, deps: env })).then(() => {
+    assert.deepEqual(env.warnCalls, [], 'nothing pending → nothing to warn about')
+    assert.deepEqual(env.stepCalls, [3], 'it advances')
+  })
+})
+
+test('#14907 review: the completion latch reads the sentinel STRICTLY — "unavailable" never latches', async () => {
+  // ⛔ The graph-down arm answers `onboarding_complete: "unavailable"`. That is a
+  // truthy STRING, and `setOnboardingComplete(true)` has exactly one writer, so a
+  // truthiness read latches completion for the SESSION: `showReentryCard` requires
+  // `!onboardingComplete`, so a not-yet-onboarded user loses the re-entry door and
+  // never gets it back without a reload — after an outage that may have lasted one
+  // request. The strict read is this codebase's convention for the sentinel:
+  // `setupGuide.js` (`=== true`), `wizardFlow.js` (`!== true`, whose comment names
+  // the string), and the server's own consumer (`mcp_server.py`:
+  // `bool(complete) if isinstance(complete, bool) else False`). ⛔ NOT `overview.js`
+  // — it stopped reading the field, and its comment records that it "used to OR in
+  // `status === 'complete' || onboarding_complete === true`", so a pointer there
+  // leads to the opposite claim. This drives the REAL `refreshOnboarding`.
+  const sentinel = environment({
+    api: async () => ({ onboarding: { ...structuredClone(SERVER_PAYLOAD), onboarding_complete: 'unavailable' } }),
+  })
+  await withDrainedTimers(buildContinue({ realRefresh: true, deps: sentinel }))
+  assert.deepEqual(sentinel.completeCalls, [],
+    'a graph-down sentinel must never be read as "complete" — it is the absence of a verdict')
+
+  // ⛔ AND THE BOOLEAN `false` THAT EVERY NON-COMPLETE READ SERVES. The sentinel row
+  // alone left a mutant alive: `typeof … === 'boolean'` latches on `false` and passed
+  // both this file and the whole dashboard suite (measured by mutation in review).
+  // `SERVER_PAYLOAD` already carries `onboarding_complete: false`, so this is the
+  // default payload with no override at all — the most common answer the server gives.
+  const notComplete = environment({
+    api: async () => ({ onboarding: structuredClone(SERVER_PAYLOAD) }),
+  })
+  await withDrainedTimers(buildContinue({ realRefresh: true, deps: notComplete }))
+  assert.deepEqual(notComplete.completeCalls, [],
+    'a boolean `false` must not latch either — it is what every non-complete read returns')
+
+  const reallyComplete = environment({
+    api: async () => ({ onboarding: { ...structuredClone(SERVER_PAYLOAD), onboarding_complete: true } }),
+  })
+  await withDrainedTimers(buildContinue({ realRefresh: true, deps: reallyComplete }))
+  assert.deepEqual(reallyComplete.completeCalls, [true],
+    'a real `true` still latches — the strict read must not disable the positive case')
 })

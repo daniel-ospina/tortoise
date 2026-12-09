@@ -307,16 +307,35 @@ function inline(text: string, depth = 0): string {
   // one parse and the bounded repetition stays linear (a class that also
   // matched `\` would make the alternation ambiguous and the run exponential).
   //
-  // #1385 — the alternation is UNCHANGED. Nesting (`[**bold**](url)`, which used
-  // to emit the label's asterisks literally) is handled by re-parsing a span's
-  // CONTENT, not by widening the pattern: a new pattern would have to re-earn
-  // the anti-ReDoS bound above, and re-earning it is how the 16.8s regression
-  // gets reintroduced. Recursion is depth-capped (`MAX_INLINE_DEPTH`) and only
-  // ever runs on content the regex already isolated (≤200 chars), so sibling
-  // spans are disjoint and one nesting level costs O(len): the whole render is
-  // O(MAX_INLINE_DEPTH · len).
+  // #1385 — the TOP-LEVEL alternation is unchanged. Nesting (`[**bold**](url)`,
+  // which used to emit the label's asterisks literally) is handled by
+  // re-parsing a span's CONTENT, not by widening the pattern: a new pattern
+  // would have to re-earn the anti-ReDoS bound above, and re-earning it is how
+  // the 16.8s regression gets reintroduced. Recursion is depth-capped
+  // (`MAX_INLINE_DEPTH`) and only ever runs on content the regex already
+  // isolated (≤200 chars), so sibling spans are disjoint and one nesting level
+  // costs O(len): the whole render is O(MAX_INLINE_DEPTH · len).
+  //
+  // #1602 — the LINK's label content gained exactly ONE alternative, and it is
+  // an IMAGE TOKEN, not a new nesting level. `[![alt](src)](href)` was mangled
+  // because a label ends at the first `]`, and that `]` belongs to the image:
+  // the link alternative matched label `![alt` with href `src` (the image's
+  // src), leaking the alt as literal text and the real destination as the
+  // tail. Consuming `![…](…)` as a unit is what puts the boundary back where
+  // CommonMark puts it, and the label is then re-parsed by `nested()` like any
+  // other span content, so the image renders inside the anchor.
+  //
+  // The alternative is DISJOINT from the plain-char alternative by first
+  // character — the image starts `![`, the char class excludes `!`, and a bare
+  // `!` is admitted only by `!(?!\[)` — so each position still has exactly one
+  // parse and the bounded repetition stays linear (the property the paragraph
+  // above pins). The bound is now `{0,200}` UNITS where one unit may be a whole
+  // image (≤506 chars: 200 alt + 300 url + syntax), i.e. a label is bounded by
+  // 200·506 ≈ 101 KB of *input*, still linear and still capped — a label
+  // containing one image with a 300-char src is the realistic case, and it is
+  // the case that was broken.
   const re =
-    /(`[^`]+`)|(\*\*(?:\\.|[^\\*\n]){1,200}\*\*)|(\*(?:\\.|[^\\*\n]){1,200}\*)|(!\[((?:\\.|[^\\\]\n]){0,200})\]\(([^)\s]{1,300})\))|(\[((?:\\.|[^\\\]\n]){0,200})\]\(([^)\s]{1,300})\))/g;
+    /(`[^`]+`)|(\*\*(?:\\.|[^\\*\n]){1,200}\*\*)|(\*(?:\\.|[^\\*\n]){1,200}\*)|(!\[((?:\\.|[^\\\]\n]){0,200})\]\(([^)\s]{1,300})\))|(\[((?:!\[(?:\\.|[^\\\]\n]){0,200}\]\([^)\s]{1,300}\)|\\.|[^\\!\]\n]|!(?!\[)){0,200})\]\(([^)\s]{1,300})\))/g;
   // A span's content is inline MARKDOWN, not text — parse it so nested spans
   // survive. At the depth cap the content degrades to escaped text, never to
   // a half-open tag.
@@ -359,7 +378,11 @@ function inline(text: string, depth = 0): string {
       // `noopener`. Previously every link was treated as external (#8313).
       const external = accepted && /^https?:\/\//i.test(href.trim());
       // The link label is inline markdown (a URL is not): `[**x**](u)` is a
-      // bold link. Labels exclude `]`, so a nested `<a>` cannot be produced.
+      // bold link. A label may now contain an IMAGE token (#1602 — its `]` is
+      // consumed by the image, so it cannot end the label) but still never a
+      // nested `<a>`: a link starts `[`, which the label admits only as a plain
+      // char, so the next `]` closes the label anyway. An `<a>` inside an `<a>`
+      // is therefore still unrepresentable, not merely unlikely.
       out += external
         ? `<a href="${safeHref}" target="_blank" rel="noopener">${nested(m[8] ?? "")}</a>`
         : `<a href="${safeHref}">${nested(m[8] ?? "")}</a>`;

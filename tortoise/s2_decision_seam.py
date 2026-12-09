@@ -445,6 +445,23 @@ def _api_key() -> str | None:
     return None
 
 
+def is_available() -> bool:
+    """Whether a credential for this seam resolves — answerable BEFORE a call.
+
+    ``classify_tail`` fails CLOSED on a missing key (``Unavailable``, no
+    assignment), so an unkeyed decider is indistinguishable from a model that
+    declined: both leave the pair ``held``. That is right on the capture path
+    and wrong for a caller that MEASURES the rung, because "no key" then reports
+    as "the mechanism answered nothing" (``#15629``). This predicate answers the
+    key question in the seam's own terms — the same resolution order
+    :func:`_api_key` uses, over the same sources — so a caller can refuse with a
+    message instead of reporting a number that means something else.
+
+    It spends nothing and contacts nothing.
+    """
+    return _api_key() is not None
+
+
 class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
     """A redirect handler that RAISES instead of following.
 

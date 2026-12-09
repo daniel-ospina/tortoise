@@ -118,6 +118,12 @@ SPARSE = REPO / "tortoise/sparse.py"
 #: module because the literal is passed to a helper as an argument — which is
 #: why the census below reads LITERALS as well as resolved reads.
 SUBJECT_BINDING = REPO / "tortoise/subject_binding.py"
+#: `#15629`: the escalate rung's own module, one call down from `extractor_v2`
+#: (`as_escalate`/`as_decider` are built there and handed to the dispatch). It reads
+#: `TORTOISE_S3_ESCALATE_MODEL`; adding it here is the one-line change the record's
+#: `read_back` says a new derived module owes, so a later lane can tell consideration
+#: from omission.
+LLM_CHOICE = REPO / "tortoise/llm_choice.py"
 PROBE = REPO / "docs/evidence/7949-capstone/probes/capstone_measure.py"
 REGISTRATION = REPO / "docs/evidence/7949-capstone/preregistration.json"
 
@@ -1473,6 +1479,12 @@ def test_every_env_var_the_capture_path_reads_is_accounted_for():
             "operational retry timing between providers; it cannot select or "
             "rewrite what is extracted"),
         "TORTOISE_ASK_MODEL": "the ASK feature's model, not the extraction path",
+        "TORTOISE_S3_ESCALATE_MODEL": (
+            "`#15629`: the escalate rung's model OVERRIDE. The rung is "
+            "unreachable while the door pins `TORTOISE_S3_DISPATCH_ESCALATE` "
+            "unset (its own class above), so it cannot move the population "
+            "this door measures: it chooses WHICH model answers, not whether "
+            "a pass runs"),
         "TORTOISE_ASK_PROVIDER": "the ASK feature's provider, not the extraction path",
         "TORTOISE_SESSION_LLM_MODEL": (
             "the model spec `sdk._build_session_llm_extractor` resolves, built "
@@ -1512,7 +1524,7 @@ def test_every_env_var_the_capture_path_reads_is_accounted_for():
     #: reason, rather than leaving its reads invisible.
     path_modules = (EXTRACTOR, REFERENTIALITY, VALUE_GATE, SEAM,
                     CONTEXT_ENRICH, MODEL_ADAPTERS, CHANGE_FEED, SPARSE,
-                    SUBJECT_BINDING)
+                    SUBJECT_BINDING, LLM_CHOICE)
 
     read: set[str] = set()
     for module in path_modules:

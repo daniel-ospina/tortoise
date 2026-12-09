@@ -160,6 +160,20 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
     ],
 
+    # #15546: the fault-in file's END-TO-END pair (`test_an_armed_leg_stood_down_...`,
+    # `test_a_query_less_full_scan_...`) needs a REAL read, so its `sdk` fixture
+    # builds an embedded store at `TORTOISE_DB_PATH`: an ambient URI would fold
+    # that throwaway store onto the shared server graph, and the two assertions
+    # (a stand-down entry's presence, and its absence on a structural-only scan)
+    # would grade whatever else that graph held. DELIBERATE_EMBEDDED_LANE
+    # intent, `monkeypatch`-scoped, so no lane state leaks. The file's OTHER
+    # tests stay hermetic (stub graph handle, injected searcher) — and no count is
+    # stated, because the number is the thing that rots (the test module's own
+    # header states no count either).
+    "test_13103_fault_in.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+    ],
+
     # #13989: the eviction-arming measurement's two shim cases build a service with
     # NO database reachable so the arming decision is isolated from lane state —
     # an ambient URI would let the shard resolve a server graph and the arming
