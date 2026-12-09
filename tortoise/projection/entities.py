@@ -330,7 +330,7 @@ def has_usable_mitigation_strength(payload: dict) -> bool:
     That band IS the writer's own accepted domain, and the fold mirrors it
     exactly. A ``bool`` is accepted on purpose, because the writer accepts one:
     ``mitigate_operator``'s range check passes for ``False``/``True``,
-    ``weights.mitigation_dampening_factor`` clamps it to the band edge, and the
+    ``weights.legacy_strength_grade`` clamps it to the band edge, and the
     node stores it — so refusing it here would silently drop a REAL
     mitigation's edge (measured ``w_eff`` 0.9 live -> 1.0 rebuilt for ``False``).
     Rejecting it belongs at the writer, as its own decision.
@@ -2731,6 +2731,19 @@ class _EntityHandlers:
         # no write door and no reader: `MONEY_VALUE_FIELDS` no longer carries
         # it, `money_props` cannot emit it, and nothing in the tree reads it.
         "asOf",
+        # #14936: a mitigation's DECLARED modulator (`sdk.mitigate_operator(
+        # charge=…, magnitude=…)` → `weights.compute_operator_weight`). Both are
+        # plain scalar strings carrying the closed vocabularies
+        # `weights.MITIGATION_CHARGES` / `weights.MITIGATION_MAGNITUDES`, and
+        # they ride the `PointAdded` snapshot plus the `SET n += $props`
+        # re-mitigation write, so the open-set passthrough restores them —
+        # declared so the shared live+replay writer does not log a FALSE
+        # `"Point prop %r is not declared"` drift warning for them. Declaration
+        # is warning-suppression only here too: the passthrough persists them
+        # either way. ⛔ Losing them is NOT cosmetic — the read would fall back
+        # to the derived `mitigation_strength` projection, so a rebuilt boost
+        # would silently become a moderate dampening (the #5048 class).
+        "mitigation_charge", "mitigation_magnitude",
     }) | frozenset(MONEY_VALUE_FIELDS) | frozenset(PERCENT_VALUE_FIELDS)
     # #2782 / WS-C design (`docs/plans/2026-09-10-ws-c-numeric-normalization.md`)
     # §7.1, §7.2 step 2: a money value is a FLAT structural field

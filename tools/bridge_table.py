@@ -352,7 +352,10 @@ DISCRIMINATORS = {
     "delete_knowledge": "*(node or link)*",
     "update_knowledge": "*(which fields — incl. the retract fields)*",
     "link_entities": "*(relation kind)*",
-    "adjust_relationship": "*(strength)*",
+    # #14936: the mitigate arm's closed `magnitude`/`charge` pair replaced the
+    # free numeric `strength` on THIS destination, so the discriminator names
+    # the arm (`mitigate` vs `annotate`), which is what still separates the two.
+    "adjust_relationship": "`action=` / `magnitude=` / `bias=`",
     "supersede_knowledge": "*(link policy)*",
 }
 

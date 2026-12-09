@@ -6,7 +6,7 @@
   "s4": 1.14,
   "total": 3.98
  },
- "composition_total": 42508.9,
+ "composition_total": 42796.2,
  "document_term": {
   "documents": 50,
   "documents_taking_two_s1_calls": 34,
@@ -32,7 +32,7 @@
    "cause": "S1's narrative cap is 1500 tokens; a story that hits it escalates and re-sends the SAME prompt, so the document is paid for twice",
    "documents_taking_two_s1_calls": 34,
    "quality_risk": "a longer narrative is more content, not less \u2014 but it also enlarges the story both later stages re-read, so the net is a measurement, not arithmetic; the story's own growth is NOT sizeable offline",
-   "saved_per_doc_if_one_call": 4651.9,
+   "saved_per_doc_if_one_call": 4768.2,
    "share_pct": 68.0
   }
  },
@@ -82,7 +82,7 @@
   "memory granularity (S1 only)": 1550.6,
   "output schema (`output_contract`)": 2187.3,
   "pack namespace list (`pack_namespaces`, S2 only)": 0.0,
-  "stage instructions (template prose)": 6430.1
+  "stage instructions (template prose)": 6717.3
  },
  "serialization": {
   "compact_tokens": 52346,
@@ -243,7 +243,7 @@
   "s1": {
    "date_anchor": 78,
    "memory_granularity": 923,
-   "template_prose": 629
+   "template_prose": 800
   },
   "s2": {
    "anti_routine": 1942,
@@ -266,5 +266,5 @@
    "template_prose": 1903
   }
  },
- "unattributed": 2994.1
+ "unattributed": 2706.8
 }

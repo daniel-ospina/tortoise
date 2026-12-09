@@ -237,6 +237,7 @@ from .pack_registry import (
     declared_meanings,
     declared_mechanisms,
     relation_write_paths,
+    validate_relation_qualifier,
 )
 
 __all__ = [
@@ -340,6 +341,14 @@ class RelationEdge:
     #: carrying it mandatory: a correction the caller did not ask for is a change
     #: to what the graph holds, so it is declared, never silently applied.
     orientation: dict | None = None
+    #: The relation's QUALIFIER (#15642) — `access`'s second axis, already
+    #: validated against `pack_registry.RELATION_QUALIFIER_VALUES` by the time it
+    #: is here. ⛔ It rides the RECORD and the RECEIPT, not the graph edge: the
+    #: structural mint takes no property parameter (§9.6 of `projection/edges.py`),
+    #: so stamping it would need an SDK surface change. Stated as a residual rather
+    #: than dropped silently — the validated value is what the caller asked for and
+    #: is what a reader of the receipt can check.
+    qualifier: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -373,6 +382,35 @@ def _entity_kind(entity_index: dict, name: str) -> tuple[str, str | None]:
     hid = next(hid for hid, _kind in holders if hid)
     kind = next((k for i, k in holders if i == hid and k), None)
     return hid, kind
+
+
+def _serves_landed(edges: list[RelationEdge], *, provider: str, consumer: str) -> bool:
+    """Did the `serves` statement ``provider -> consumer`` actually plan an edge?
+
+    #15666 review P2: the inverse-spelling suppression reads the LANDED edge set,
+    never the stated relation list — so it can only fire when the `serves`
+    edge it refers to exists.
+
+    ⛔ The match is on the STATEMENT's own verb (``stated_predicate``, or a
+    ``folded`` meaning), NOT on the predicate WRITTEN: a pack's declared
+    hierarchy re-predicates the pair (a `serves` between `dev:epic` and
+    `dev:issue` lands as `hasPart`), and a second stated verb over the same pair
+    is FOLDED onto the first edge instead of minting one. Matching the written
+    predicate would let the inverse `dependsOn` through in both shapes — the
+    duplicate fact this arm exists to refuse, with nothing reporting it.
+
+    Matched on the STATEMENT's own endpoint NAMES (``RelationEdge.src_name`` /
+    ``dst_name`` are the names as stated), not on the endpoint ids: the #14304
+    orientation leg swaps the IDS of a redirected pair and deliberately leaves
+    the names as stated, so an id match would have to accept either orientation
+    and would then also match a `serves` running the OTHER way — a different
+    fact, which must not suppress anything. The names keep the pair identity
+    exactly as the story wrote it.
+    """
+    return any(
+        (e.stated_predicate == "serves" or "serves" in e.folded)
+        and e.src_name == provider and e.dst_name == consumer
+        for e in edges)
 
 
 def _endpoint_reason(entity_index: dict, name: str) -> str | None:
@@ -716,6 +754,7 @@ def _declared_orientation(predicate: str, src_kind: str | None,
 
 def _fold_onto(
     edges: list[RelationEdge], kept_at: int, stated_predicate: str,
+    *, stated_qualifier: str | None = None,
 ) -> None:
     """Record a second, DIFFERENT stated verb absorbed by the edge at ``kept_at``.
 
@@ -724,14 +763,27 @@ def _fold_onto(
     direct writer, declared predicate for the structural writer) share this.
     A literal repeat of the SAME verb is not a fold: it is the same statement
     and no meaning was lost.
+
+    ⛔ #15642 — the QUALIFIER is part of the statement's identity here. The
+    structural writer MERGEs on the edge TYPE, so an `access` that reads a thing
+    and an `access` that writes it over one pair are ONE edge — but they are not
+    one fact, so a differing qualifier is a NAMED fold (`access:write`) rather
+    than a silent duplicate. Without this the second qualifier vanished with
+    ``dropped == 0``, which is the accounting hole the fold channel exists to
+    close. (Holding both on the edge needs a property slot the structural mint
+    does not have — an SDK surface change; `relation_write.RelationEdge.qualifier`
+    states that residual.)
     """
     kept = edges[kept_at]
-    if stated_predicate == kept.stated_predicate:
+    if stated_predicate == kept.stated_predicate \
+            and stated_qualifier == kept.qualifier:
         return
-    if stated_predicate in kept.folded:
+    label = (stated_predicate if stated_qualifier is None
+             else f"{stated_predicate}:{stated_qualifier}")
+    if label in kept.folded:
         return
     edges[kept_at] = dataclasses.replace(
-        kept, folded=(*kept.folded, stated_predicate))
+        kept, folded=(*kept.folded, label))
 
 
 def _folded_meaning_drops(
@@ -973,9 +1025,55 @@ def plan_relation_edges(
     #: row and answering differently for two rows of one capture.
     declared_pairs: dict | None = None
     declared_pairs_read = False
-    for rel in relations or ():
-        if not isinstance(rel, dict):
+    #: #15642 — the pairs the narrative states as `serves`, as ``(provider,
+    #: consumer)``. `"Y serves X"` and `"X dependsOn Y"` are ONE fact from
+    #: opposite ends, so the second spelling must not be written as well: it
+    #: would count the fact twice in retrieval AND in belief propagation. Built
+    #: from the WHOLE stated list BEFORE the loop, so the refusal does not depend
+    #: on the order the story happened to list the two statements in.
+    #: ⛔ Only the INVERSE of a stated `serves` is refused. `dependsOn` itself is
+    #: untouched — a prerequisite that is not a service ("the deploy cannot run
+    #: until the build passes") writes exactly as it always did.
+    served_pairs: set[tuple[str, str]] = set()
+    for _rel in relations or ():
+        if not isinstance(_rel, dict):
             continue
+        if str(_rel.get("predicate") or "").strip() != "serves":
+            continue
+        _provider = str(_rel.get("src") or "").strip()
+        _consumer = str(_rel.get("dst") or "").strip()
+        if _provider and _consumer:
+            served_pairs.add((_provider, _consumer))
+    #: #15666 review P2 — the `dependsOn` rows whose `serves` twin is STATED, held
+    #: back until the twin's fate is known. ⛔ The suppression below is decided
+    #: from the PLANNED edge set, never from the mere presence of the statement:
+    #: a stated `serves` can still be refused by the qualifier arm (or by any arm
+    #: after it), and suppressing its inverse on the strength of a statement that
+    #: wrote nothing lost BOTH halves of one fact — while the drop row asserted
+    #: "the `serves` edge is written" about an edge that does not exist
+    #: (measured: `serves` with a qualifier → refused, and the `dependsOn` it
+    #: mirrored dropped with it, `edges: []`). Order-independence is preserved by
+    #: PLANNING the deferred rows last, not by an earlier guess: they are decided
+    #: against whatever actually landed, whichever order the story listed them in.
+    inverse_spelling: list[dict] = []
+    _in_order: list[dict] = []
+    for _rel in relations or ():
+        if not isinstance(_rel, dict):
+            continue
+        _pred = str(_rel.get("predicate") or "").strip()
+        _src = str(_rel.get("src") or "").strip()
+        _dst = str(_rel.get("dst") or "").strip()
+        if (_pred == "dependsOn" and _src and _dst
+                and (_dst, _src) in served_pairs):
+            inverse_spelling.append(_rel)
+        else:
+            _in_order.append(_rel)
+    # The deferred rows are planned LAST, after every statement whose fate they
+    # depend on — which is what keeps the refusal order-independent without
+    # guessing: whether the twin landed is read from `edges`, not from the
+    # stated list.
+    _in_order.extend(inverse_spelling)
+    for rel in _in_order:
         src = str(rel.get("src") or "").strip()
         dst = str(rel.get("dst") or "").strip()
         predicate = str(rel.get("predicate") or "").strip()
@@ -989,6 +1087,45 @@ def plan_relation_edges(
             _drop_once(drops, seen_drops, src=src, dst=dst, predicate=predicate,
                        semantics=semantics, reason=reason)
             continue
+        # ── #15642 — the QUALIFIER, validated HERE as well as at the extractor
+        # (ONE rule, `pack_registry.validate_relation_qualifier`, so the two
+        # doors cannot disagree). A missing/invalid qualifier on a meaning that
+        # REQUIRES one REFUSES the relation and says why — never written
+        # unqualified, because an unqualified `access` asserts no more than the
+        # `dependsOn` collapse this relation exists to undo.
+        qualifier, qualifier_refusal = validate_relation_qualifier(
+            predicate, rel.get("qualifier"))
+        if qualifier_refusal is not None:
+            _drop_once(drops, seen_drops, src=src, dst=dst, predicate=predicate,
+                       semantics=semantics, reason=qualifier_refusal)
+            continue
+        # ── #15642 — ONE FACT, ONE EDGE. A stated `dependsOn` whose endpoints are
+        # the REVERSE of a stated `serves` is the consumer's dependency, i.e. the
+        # same fact already being written from the provider's end. The consumer's
+        # dependency is IMPLIED and never written, so this arm drops it and NAMES
+        # the reason rather than letting the graph hold both spellings.
+        # ⛔ #15666 review P2 — the refusal also requires the twin to have LANDED:
+        # every `serves` statement is planned by the time these rows are reached
+        # (the inverse-spelling rows are planned last), so `_serves_landed` reads
+        # the real edge set. Suppressing on the STATEMENT's presence dropped BOTH
+        # halves of one fact whenever the `serves` was itself refused (measured:
+        # `serves` with a qualifier → refused, its inverse `dependsOn` dropped
+        # too, `edges: []`) while the drop row asserted that edge "is written".
+        if (predicate == "dependsOn" and (dst, src) in served_pairs
+                and _serves_landed(edges, provider=dst, consumer=src)):
+            _drop_once(
+                drops, seen_drops, src=src, dst=dst, predicate=predicate,
+                semantics=semantics,
+                reason=(
+                    f"`{src} dependsOn {dst}` is the INVERSE SPELLING of "
+                    f"the stated `{dst} serves {src}` — one fact, one edge "
+                    f"(#15642): `serves` records provider -> consumer and "
+                    f"the consumer's dependency is IMPLIED, never written. "
+                    f"The `serves` edge is written; drop this statement"))
+            continue
+        # Where the twin wrote NOTHING (refused, or routed to a writer this leg
+        # does not call) this statement is the only carrier of the fact, and it
+        # falls through to be planned like any other `dependsOn`.
         src_id, src_kind = _entity_kind(entity_index, src)
         dst_id, dst_kind = _entity_kind(entity_index, dst)
 
@@ -1053,7 +1190,7 @@ def plan_relation_edges(
                     # same edge. A different verb is a second meaning folded
                     # onto it and is NAMED; a literal repeat is the same
                     # statement and is deduped silently.
-                    _fold_onto(edges, kept_at, predicate)
+                    _fold_onto(edges, kept_at, predicate, stated_qualifier=qualifier)
                     landed = True
                     continue
                 routed = _routed_away_reason(edge.predicate)
@@ -1066,7 +1203,8 @@ def plan_relation_edges(
                     src_id=src_id, dst_id=dst_id, predicate=edge.predicate,
                     write_path=RELATION_STRUCTURAL, declared_by=edge.pack,
                     stated_predicate=predicate,
-                    src_name=src, dst_name=dst, orientation=orientation))
+                    src_name=src, dst_name=dst, orientation=orientation,
+                    qualifier=qualifier))
                 landed = True
             if not landed:
                 _drop_once(drops, seen_drops, src=src, dst=dst,
@@ -1129,7 +1267,7 @@ def plan_relation_edges(
             key = (predicate, src_id, dst_id)
             kept_at = structural_at.get(key)
             if kept_at is not None:
-                _fold_onto(edges, kept_at, predicate)
+                _fold_onto(edges, kept_at, predicate, stated_qualifier=qualifier)
                 continue
             routed = _routed_away_reason(predicate)
             if routed:
@@ -1142,7 +1280,8 @@ def plan_relation_edges(
                 src_id=src_id, dst_id=dst_id, predicate=predicate,
                 write_path=RELATION_STRUCTURAL, declared_by=None,
                 stated_predicate=predicate,
-                src_name=src, dst_name=dst, orientation=orientation))
+                src_name=src, dst_name=dst, orientation=orientation,
+                qualifier=qualifier))
             continue
         if mechanism in _DIRECT_MECHANISMS:
             # The operator-less half of the declared mechanism. The MEANING
@@ -1164,7 +1303,7 @@ def plan_relation_edges(
             key = (mechanism, src_id, dst_id)
             kept_at = direct_at.get(key)
             if kept_at is not None:
-                _fold_onto(edges, kept_at, predicate)
+                _fold_onto(edges, kept_at, predicate, stated_qualifier=qualifier)
                 continue
             direct_at[key] = len(edges)
             edges.append(RelationEdge(
@@ -1172,7 +1311,7 @@ def plan_relation_edges(
                 write_path=RELATION_DIRECT, declared_by=None,
                 stated_predicate=predicate, mechanism=mechanism,
                 label=label, src_name=src, dst_name=dst,
-                orientation=orientation,
+                orientation=orientation, qualifier=qualifier,
                 # The meaning's RULED direction, not the writer's IMPL default
                 # and not a blanket one-way (see ``_direction_for``): the pack
                 # row's declared MEANING first, then the verb, and the record's
@@ -1376,6 +1515,11 @@ def apply_relation_edges(
             # redirect from this row alone.
             "orientation": edge.orientation,
             "folded": list(edge.folded),
+            # #15642 — `access`'s qualifier, VALIDATED. It rides the receipt (and
+            # the plan) rather than the graph edge, because the structural mint
+            # takes no property parameter; this row is therefore the read side of
+            # the round trip the qualifier has today.
+            "qualifier": edge.qualifier,
         })
     by_path: dict[str, int] = {}
     for row in written:
