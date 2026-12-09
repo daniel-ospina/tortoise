@@ -519,7 +519,7 @@ resolvable. The empty receipt follows from the record's existence, never from th
 either of §6.1's arms still answers `set=<id>` from the journal while `browse` omits it. An
 **id with no record at all** fires `unknown set or word`.
 
-Argument tuples: `browse` (none) · `competitors` (`read`, **optional** `source`, optional `set`) · `participants` (`read`, `source` = the market — **required unless `set` is given**, optional `set`) · `decision` (`read`, `decision`, optional `set`). ⛔ **`source` is required only when `set` is ABSENT — and for `participants` it is required whenever `set` is absent,
+**`read` is optional and defaults to `browse` when omitted** (pinned by `test_the_choices_read_defaults_to_browse`) — §7.1 states the default and this section holds the same rule, because the tuples below read as enumerated-only; an omitted selector is the case a caller actually hits, and it is not a usage error. Argument tuples: `browse` (none) · `competitors` (`read`, **optional** `source`, optional `set`) · `participants` (`read`, `source` = the market — **required unless `set` is given**, optional `set`) · `decision` (`read`, `decision`, optional `set`). ⛔ **`source` is required only when `set` is ABSENT — and for `participants` it is required whenever `set` is absent,
 anchor or not.** The anchor-resolving selectors and writes (`competitors`, `add`, `merge`, `retire`) default to the seeded
 organisation anchor; `participants` has **no** anchor default, because it is written only at a market. So
 `participants(set=<id>)` needs no `source`, and the schema must not reject it for that omission. `participants` has **no anchor default**: with neither `set` nor `source` the call fails schema validation, because
@@ -764,17 +764,17 @@ pair operators** (§6.1). The cascade's preview must therefore count the pair de
 | **mechanism removed** | unit | `declared_mechanisms(label='competesWith')` returns **no** `NAND` binding, and a `relation: "competesWith"` write no longer produces a two-way exclusion |
 | words stay declared | unit | `competesWith` and `options` are in `declared_relation_predicates()`; **`declared_mechanisms(label='options') == []` as well as `declared_mechanisms(label='competesWith') == []`** (either row keeping `fromKind` fails here, which is the §8 trap); and a **`NAND` `options` set write** as well as a `competesWith` one carries neither `undeclared_relation` nor `mechanism_mismatch` in `warnings` |
 | tolerated note | unit | a **product→feature** `hasPart` set writes `label="hasPart"` and therefore carries an expected `UNDECLARED_PAIR` note naming `contains` (the pack's declared word for that pair). It is **tolerated, not a defect** — do not "fix" it by switching the word, which would leave the closed six and diverge from §3 |
-| docs | grep | no row presents **two entities** as a NAND pair without the set shape, **and** all four loci carry Appendix A's text — the MIT author repo, its dashboard mirror, agent-infra's fleet copy, and the plugin bundle (which must be re-synced line-for-line, fence-tag sites re-pinned). — ⛔ claim-pair rows (`finding opposes option`, `issue blocks issue`) are **out of scope and must stay**: §7.2/§7.3 keep the pair form for claims |
+| docs | grep | no row presents **two entities** as a NAND pair without the set shape, **and** all four loci carry Appendix A's text — the MIT author repo, its dashboard mirror, agent-infra's fleet copy, and the plugin bundle (which must be re-synced line-for-line, fence-tag sites re-pinned). This is the **target state, and it is reached in order**: `tortoise-skills-and-integrations#16` merges the author copy first, the `--sync` that follows re-derives the mirror and the pin, the plugin bundle is then re-synced from that mirror, and agent-infra's fleet copy is edited in its own worktree (agent-infra#4379). **All four loci fail this row while #16 is open; after #16 merges, three still fail by design** — the mirror and the plugin bundle until the `--sync` and the re-sync, the fleet copy until #4379. None of them may be hand-edited from this repo (the pin gate reds on the mirror, and `--sync` reverts the edit), so a grep run today reds on four loci as a schedule, not as a defect. — ⛔ claim-pair rows (`finding opposes option`, `issue blocks issue`) are **out of scope and must stay**: §7.2/§7.3 keep the pair form for claims |
 
 ---
 
-## Appendix A — the replacement text for both served skill copies
+## Appendix A — the replacement text for all four skill loci
 
-Same text in both, so they cannot diverge again.
+Same text in every locus, so they cannot diverge again.
 
-**Removed — BOTH rows, because the two copies teach different things.** Neither survives; both files get the same inserted text.
+**Removed — BOTH rows, because the loci teach different things.** Neither survives; all four loci get the same inserted text.
 
-In `website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md`:
+In the **author** repo (`daniel-ospina/tortoise-skills-and-integrations`), and byte-for-byte in the dashboard mirror derived from it and the plugin bundle re-synced from that mirror:
 
 > `| **mutuallyExclusive** | NAND | bidirectional (A↔B) | "A and B can't both be true" — "Feature competesWith Competitor" |`
 
@@ -786,7 +786,7 @@ Any other row presenting **two entities** as a NAND pair (`competesWith`, `oppos
 the grep in §9 is the check, and it must run against all four paths. ⛔ **Claim-pair rows stay**: `finding opposes option` and
 `issue blocks issue` are claims, not market facts, and §7.2/§7.3 keep that form.
 
-**Inserted** (a valid table — header, delimiter, one row per line). ⚠️ **This is the text `tortoise-skills-and-integrations#16` carries** — the AUTHOR copy. It is *not* yet in the served mirror: that mirror is derived (see the mirror note below), so it changes only when `--sync` runs after #16 merges. Until then the served copy still carries the retired row, and this Appendix is the proposal, not a description of the tree.
+**Inserted** (a valid table — header, delimiter, one row per line). ⚠️ **This is the text `tortoise-skills-and-integrations#16` carries** — the AUTHOR copy. It is *not* yet in the served mirror: that mirror is derived (see the mirror note below), so it changes only when `--sync` runs after #16 merges, and the plugin bundle changes only when it is re-synced from that mirror. Until then both of those loci still carry the retired row, and this Appendix is the proposal, not a description of the tree.
 
 > `### Choice sets — when several things stand in the SAME relationship`
 >
@@ -825,9 +825,12 @@ and bullets this Appendix did not specify, which the first implementation filled
 4. **Nothing, anywhere, said what `read` does when omitted.** The surface defaults to `browse` (pinned by
    `test_the_choices_read_defaults_to_browse`); "the selector is enumerated" said nothing about omission,
    which is the case a caller actually hits. §7.1, §7.4 and §9 now all say it.
-5. **The draft's instruction to edit the served copies by hand was wrong for TWO of the four loci** — see
-   the next note. This one IS the draft's, and it is the expensive one: editing the mirror in place reds a
-   per-PR gate and the derivation reverts it.
+5. **The draft treated the two copies it named as if both were authored, and the two loci it never named as
+   nothing to do** — see the next note. Its instruction was wrong for the mirror (an in-place edit reds a per-PR
+   gate and the derivation reverts it) and right for the fleet copy, which is hand-maintained and does take the
+   text directly; and it named neither the author repo, where the text is actually written, nor the plugin
+   bundle, which is re-synced from the mirror and would have kept shipping the retired row. This one IS the
+   draft's, and it is the expensive one.
 
 ⚠️ **There are FOUR places this skill ships from, not two, and only one of them is authored here.**
 
@@ -836,7 +839,7 @@ and bullets this Appendix did not specify, which the first implementation filled
 | `daniel-ospina/tortoise-skills-and-integrations` → `skills/how-to-use-tortoise/SKILL.md` | **the author** (MIT repo) | edit there, merge |
 | `website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md` (served at `app.premiselabs.co/skills/…`) | a **byte-derived mirror**, pinned in `config/served-skills-upstream.yml` (#4643) | `uv run python tools/served_skills_parity.py --sync` **after** the author merges — it re-derives the mirror, the pin and the `website/skills/*.skill` archives in one commit. ⛔ Never hand-edit: `tests/test_served_skills_parity.py` reds on the pin mismatch and `--sync` reverts the edit |
 | `skills/how-to-use-tortoise/SKILL.md` in **agent-infra** | hand-maintained there | edit in an agent-infra worktree (a hub write is frozen by the target-repo guard) |
-| `plugins/tortoise/skills/how-to-use-tortoise/SKILL.md` (the Claude-plugin bundle, published via `.claude-plugin/marketplace.json`) | hand **re-synced** from the served document | re-copy from the mirror and re-pin `SKILL_FENCE_TAG_SITES` in `tests/test_claude_plugin_bundle.py` — that test requires the bundled copy to be the served document line-for-line, with differences ONLY at the pinned fence-tag sites. A mirror that grows by 18 lines moves those sites (545→563, 551→569) and the `len(shipped) == len(served)` assertion fails until it is re-synced |
+| `plugins/tortoise/skills/how-to-use-tortoise/SKILL.md` (the Claude-plugin bundle, published via `.claude-plugin/marketplace.json`) | hand **re-synced** from the served document | re-copy from the mirror and re-pin `SKILL_FENCE_TAG_SITES` in `tests/test_claude_plugin_bundle.py` — that test requires the bundled copy to be the served document line-for-line, with differences ONLY at the pinned fence-tag sites. A mirror that changes the line count moves every pinned site below the insertion point, and the `len(shipped) == len(served)` assertion fails until it is re-synced |
 
 ⛔ **No tool writes `plugins/`.** `--sync` covers the mirror, the pin and the archives only, so the plugin
 re-sync is a manual step in the follow-up PR or the bundle ships the retired row to plugin customers while
