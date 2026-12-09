@@ -10496,7 +10496,7 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         # no evidence) — the diagnostic a capture actually carries is
         # `near_miss`, on the consolidation row.
         evidence=("no prior match" if near_ov is None
-                  else f"closest prior refused ({near_code or 'declined'}) "
+                  else f"closest prior refused ({near_code}) "
                        f"at overlap {near_ov:.2f} of {priors_scanned} scanned"),
         near_miss=(({"overlap": round(near_ov, 3),
                      "refused": near_code,
