@@ -563,6 +563,10 @@ def test_a_factory_failure_is_fail_closed_and_attributable(monkeypatch, caplog):
     assert str(ei.value.detail).startswith("Quota check failed: quota count sdk unavailable"), (
         ei.value.detail
     )
+    # #15647: the refusal is rendered to the TENANT, so the construction fault's
+    # own text must not ride it. `redact_error` does not strip this shape, so the
+    # detail carried it verbatim until this arm was curated.
+    assert "anchor unavailable" not in str(ei.value.detail), ei.value.detail
 
     lines = [
         r.getMessage()
@@ -570,6 +574,15 @@ def test_a_factory_failure_is_fail_closed_and_attributable(monkeypatch, caplog):
         if r.name == "tortoise.quota" and r.levelno == logging.ERROR
     ]
     assert any("sdk unavailable" in m for m in lines), lines
+    # …and the operator half: the fault itself is on the server-side line, with
+    # its traceback — the curated body leaves that the only place it exists
+    # (#15647 review).
+    assert any("anchor unavailable" in m for m in lines), lines
+    assert any(
+        r.exc_info and r.name == "tortoise.quota"
+        and "quota count sdk unavailable (fail-closed)" in r.getMessage()
+        for r in caplog.records), (
+        "the construction fault was logged without its traceback")
     # attributable: the #686 promise is team= + resource= on every fail-closed line
     assert any(f"team={TEST_ORG_ID}" in m and "resource=points" in m for m in lines), lines
 
