@@ -2440,7 +2440,10 @@ GRAPH_ARGUMENT_DESCRIPTION = (
 #: passes their question meets a refusal instead of an answer.
 SEARCH_SCOPE_HELP = (
     f"Which population to answer from: `{SCOPE_CURRENT}` = the live graph only "
-    f"(naming it stops a history-shaped question being routed); OMIT it for the "
+    f"(naming it stops a history-shaped question being routed) — UNLESS "
+    f"`include_retracted=True` is also set, whose own label makes it the deprecated "
+    f"spelling of `'{SCOPE_ALL}'` and which resolves the read to BOTH populations; "
+    f"OMIT it for the "
     f"default read, which still routes one in `mode='hybrid'` — the only arm whose "
     f"PAGE is the routed population (`entry_points` routes and then drops those rows; "
     f"`issue_insight` can still surface one through its own relevance gate). The "

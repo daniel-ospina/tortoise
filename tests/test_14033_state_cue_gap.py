@@ -708,9 +708,12 @@ def test_the_served_note_scopes_the_ended_rows_to_the_arm_that_serves_them(
       served one. Measured: `sessions` asks the router for `entity_type="event"`,
       and the ended population's `FAMILIES` are point/object/subject, so the router
       DECLINES it (`routed: False, reason: 'family'`); `entry_points` routes and
-      then drops every row (`max_rrf` is 0 — ended rows carry no `scores`), and
-      `issue_insight` routes and then drops them at its relevance gate. So the
-      caller gets ended rows from ONE arm, which is what the note now states.
+      then drops every row (`max_rrf` is 0 — ended rows carry no `scores`); and
+      `issue_insight` routes and then GATES the rows on EP confidence or two shared
+      tokens — a relevance gate, not a currency one, so a routed row CAN still
+      reach the caller there (`#15583` review round 10 measured exactly that, and the
+      served help says so). What is true, and what the note states, is narrower:
+      `hybrid` is the only arm whose PAGE is the routed population.
     ⛔ Reachability and routing are different facts and this row pins the second
     one: the hybrid arm forwards, and each other reach either declines by family
     or discards the rows it routed.
@@ -2717,8 +2720,9 @@ def test_the_hosted_search_response_is_unchanged_without_a_state_cue(monkeypatch
 # safety net, so the default path is unchanged — these tests pin the rules the
 # decision states, one per test.
 #
-# ⛔ THE STUB RETURNS A LIST ON PURPOSE. `hybrid` — the only arm the state router
-# runs on — returns rows, and `_row_section_envelope` turns a list into a
+# ⛔ THE STUB RETURNS A LIST ON PURPOSE. `hybrid` — the only arm whose PAGE is
+# the routed population (`entry_points` and `issue_insight` also reach the router,
+# but discard or gate its rows) — returns rows, and `_row_section_envelope` turns a list into a
 # `ToolResult`. An earlier cut of these tests returned a DICT from the stub, so the
 # uncertainty-line test was GREEN while the note never reached a real `hybrid`
 # reply at all (#15563 review, P1, measured end to end). A stub that does not
@@ -3367,7 +3371,10 @@ def test_the_served_notice_sentence_is_pinned_as_a_sentence_and_as_a_fact(monkey
     # must come here and say what it changed.
     approved = (
         f"Which population to answer from: `{SCOPE_CURRENT}` = the live graph only "
-        f"(naming it stops a history-shaped question being routed); OMIT it for the "
+        f"(naming it stops a history-shaped question being routed) \u2014 UNLESS "
+        f"`include_retracted=True` is also set, whose own label makes it the deprecated "
+        f"spelling of `'{SCOPE_ALL}'` and which resolves the read to BOTH populations; "
+        f"OMIT it for the "
         f"default read, which still routes one in `mode='hybrid'` — the only arm whose "
         f"PAGE is the routed population (`entry_points` routes and then drops those "
         f"rows; `issue_insight` can still surface one through its own relevance gate). "
