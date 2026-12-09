@@ -828,12 +828,13 @@ and bullets this Appendix did not specify, which the first implementation filled
 4. **Nothing, anywhere, said what `read` does when omitted.** The surface defaults to `browse` (pinned by
    `test_the_choices_read_defaults_to_browse`); "the selector is enumerated" said nothing about omission,
    which is the case a caller actually hits. §7.1, §7.4 and §9 now all say it.
-5. **The draft treated the two copies it named as if both were authored, and the two loci it never named as
-   nothing to do** — see the next note. Its instruction was wrong for the mirror (an in-place edit reds a per-PR
-   gate and the derivation reverts it) and right for the fleet copy, which is hand-maintained and does take the
-   text directly; and it named neither the author repo, where the text is actually written, nor the plugin
-   bundle, which is re-synced from the mirror and would have kept shipping the retired row. This one IS the
-   draft's, and it is the expensive one.
+5. **The draft treated the two copies it named as if both were authored, and the three loci it never named as
+   nothing to do.** Its instruction was wrong for the mirror (an in-place edit reds a per-PR gate, and the
+   derivation reverts it) and right for the fleet copy, which is hand-maintained and does take the text directly.
+   It named none of the three that remained: the author repo, where the text is actually written; the plugin
+   bundle, re-synced from the mirror and therefore still shipping the retired row; and the deployed
+   `~/.pi/agent/skills/` copy, which agent-infra's installer writes and a merge alone never touches. This one IS
+   the draft's, and it is the expensive one.
 
 ⚠️ **This skill ships from FIVE places, and only one of them is authored here.**
 
@@ -842,7 +843,7 @@ and bullets this Appendix did not specify, which the first implementation filled
 | `daniel-ospina/tortoise-skills-and-integrations` → `skills/how-to-use-tortoise/SKILL.md` | **the author** (MIT repo) | edit there, merge |
 | `website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md` (served at `app.premiselabs.co/skills/…`) | a **byte-derived mirror**, pinned in `config/served-skills-upstream.yml` (#4643) | `uv run python tools/served_skills_parity.py --sync` **after** the author merges — it re-derives the mirror, the pin and the `website/skills/*.skill` archives in one commit. ⛔ Never hand-edit: `tests/test_served_skills_parity.py` reds on the pin mismatch and `--sync` reverts the edit |
 | `skills/how-to-use-tortoise/SKILL.md` in **agent-infra** | hand-maintained there | edit in an agent-infra worktree (a hub write is frozen by the target-repo guard) |
-| `plugins/tortoise/skills/how-to-use-tortoise/SKILL.md` (the Claude-plugin bundle, published via `.claude-plugin/marketplace.json`) | hand **re-synced** from the served document | re-copy from the mirror and re-pin `SKILL_FENCE_TAG_SITES` in `tests/test_claude_plugin_bundle.py` — that test requires the bundled copy to be the served document line-for-line, with differences ONLY at the pinned fence-tag sites. ⚠️ **Do not pin the numbers here — this row has now been wrong twice.** The choice-set block is inserted above the FIRST pinned site, so **all five** `SKILL_FENCE_TAG_SITES` move, not only the two below it; the site list is `(127, 156, 211, 545, 551)` today. Run the test, read the tuple it reports, and use THAT — a line count copied from prose is how this row has already been wrong twice. A mirror that changes the line count moves every pinned site below the insertion point, and the `len(shipped) == len(served)` assertion fails until it is re-synced |
+| `plugins/tortoise/skills/how-to-use-tortoise/SKILL.md` (the Claude-plugin bundle, published via `.claude-plugin/marketplace.json`) | hand **re-synced** from the served document | re-copy from the mirror and re-pin `SKILL_FENCE_TAG_SITES` in `tests/test_claude_plugin_bundle.py` — that test requires the bundled copy to be the served document line-for-line, with differences ONLY at the pinned fence-tag sites. ⚠️ **Do not pin the numbers here — this row has now been wrong twice.** What matters is that the **tuple itself moves**, and for a reason that is easy to get backwards: the author copy adds two rows to the invocation map **above** the first three pinned fences, and adds the choice-set section **between** the third and the last two — so ALL FIVE sites shift, not only the ones below the section. Measured on #16: `(127, 156, 211, 545, 551) → (129, 158, 213, 567, 573)`. Run the test and use the tuple it reports; a line count copied from prose is how this row has already been wrong twice. A mirror that changes the line count moves every pinned site below the insertion point, and the `len(shipped) == len(served)` assertion fails until it is re-synced |
 | `~/.pi/agent/skills/how-to-use-tortoise/SKILL.md` on every fleet box | **derived by `agent-infra/scripts/install-tortoise-skills.sh`** from agent-infra's copy | re-run the installer after agent-infra's PR merges. ⛔ Merging alone changes nothing for a running fleet — measured 2026-12-09: the deployed copy was 768 lines with the retired `opposes` row at line 500 while both PRs were green |
 
 ⛔ **No tool writes `plugins/`.** `--sync` covers the mirror, the pin and the archives only, so the plugin
