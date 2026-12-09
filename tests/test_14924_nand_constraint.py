@@ -7677,8 +7677,8 @@ class TestAContinuityAssertionIsEvidence:
         branch's source-scan determiner set under `_DETERMINERS`, re-binding the constant
         `#15645`'s continuity guard reads. `that`, `my`, `your`, `any`, `some` and `no`
         disappeared from the verb-position test, so *"the window **that** remains"* and
-        *"**My** stay"* read as a continuity refusal and FOUR replacements became `held`
-        — with every suite green, no eval number moved, and `ruff` silent (a re-bound
+        *"**My** stay"* read as a continuity refusal and EVERY replacement below became
+        `held` — with every suite green, no eval number moved, and `ruff` silent (a re-bound
         module constant is not flagged). These rows are the behaviour that was lost: each
         goes back to `held` the moment the set is narrowed again, which is the mutant this
         test exists to red on.
