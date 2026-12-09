@@ -31,6 +31,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 RUN = REPO / "evals" / "mcp-selection" / "run.py"
 CASES = REPO / "evals" / "mcp-selection" / "cases.py"
@@ -203,6 +205,19 @@ def test_a_bad_short_file_is_refused_rather_than_ignored():
     assert "Traceback" not in proc.stderr
 
 
+def test_a_short_file_with_a_non_string_description_is_refused_not_crashed(tmp_path):
+    """⛔ The KEYS were validated and the VALUES were not: `{"tortoise_choices": 5}` passed
+    `--check` (exit 0) and then died in `"".join(...)` with a TypeError — a traceback where this
+    tool promises exit 2. An uncaught traceback also exits non-zero, so a bare "not 0" check
+    would call that refusal."""
+    bad = tmp_path / "short.json"
+    bad.write_text(json.dumps({"tortoise_choices": 5}))
+    proc = _run("--short-file", str(bad), "--check")
+    assert proc.returncode == 2, f"expected the tool's refusal, got {proc.returncode}:\n{proc.stderr}"
+    assert "must be strings" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
 def test_the_two_grades_that_decide_a_number_are_the_ones_the_docs_claim():
     """The call-plan guard and the `arg_hits` rule, driven as functions — both are figures.
 
@@ -241,6 +256,68 @@ def test_the_two_grades_that_decide_a_number_are_the_ones_the_docs_claim():
     assert prose["hits"] == as_obj["hits"] == 1, "the door was not credited in both shapes"
     assert prose["arg_hits"] == 0, f"a prose `args` echo was credited as an argument hit: {prose}"
     assert as_obj["arg_hits"] == 1, f"a real `args` object was not credited: {as_obj}"
+
+
+def test_check_reports_on_an_empty_case_set_and_gates_only_what_the_variant_measures(
+        monkeypatch, capsys):
+    """Two ways `check()` failed to be the reporter it claims to be.
+
+    ⛔ (a) AN EMPTY CASE SET RAISED instead of reporting. `_plan()` -> `[]` reached `max()` with
+    no argument, so a truncated `cases.py` produced a ValueError traceback where `check()`
+    already had the diagnosis ("both bands must be populated"). `check()` gates EVERY run,
+    including the free scripted one, so the crash REPLACED the message.
+
+    ⛔ (b) THE `shorten()` CORPUS ARMS GATED A VARIANT THAT NEVER CALLS IT. `--variants clusters`
+    scores `long` / the merged projection / its authored text and never runs `shorten()`, so
+    with the last `⛔` manual removed from the descriptions it was refused — exit 1, no table —
+    over a projection it does not use. The synthetic `shorten()` PROPERTY probes stay
+    unconditional on purpose: they are facts about the function, not about this corpus.
+    """
+    run = _module()
+    # (a) the truncated-case-set shape.
+    monkeypatch.setattr(run.C, "EASY", [])
+    monkeypatch.setattr(run.C, "CONFUSABLE", [])
+    monkeypatch.setattr(run.C, "CLUSTERS", {n: [] for n in run.C.CLUSTERS})
+    bad = run.check()
+    assert any("both bands must be populated" in b for b in bad), bad
+    assert any("round-robin plan is empty" in b for b in bad), bad
+    monkeypatch.undo()
+    # (a1) the band message must name the band that is ACTUALLY short — it asserted the
+    #      confusable one unconditionally, so a `cases.py` truncated of its easy band sent the
+    #      reader to the band that was intact.
+    monkeypatch.setattr(run.C, "EASY", [])
+    bad = run.check()
+    short = [b for b in bad if "both bands must be populated" in b]
+    assert short and "EASY" in short[0] and "CONFUSABLE" not in short[0], short
+    monkeypatch.undo()
+    # (a2) a cluster declared FIRST with a door but an EMPTY membership: the tiling arms pass,
+    #      so `next()` had no candidate and raised a message-less StopIteration over the very
+    #      door-count diagnosis `check()` had already appended.
+    #      ⛔ Asserted ALONE: a fallback on the unrelated door-count finding is satisfied by a
+    #      `check()` that silently skips the both-directions fairness probes entirely.
+    monkeypatch.setattr(run.C, "CLUSTER_DOORS", {"draft": "tortoise_draft", **run.C.CLUSTER_DOORS})
+    monkeypatch.setattr(run.C, "CLUSTER_MEMBERS", {"draft": (), **run.C.CLUSTER_MEMBERS})
+    for wording in run.C.CLUSTER_DESC.values():
+        monkeypatch.setitem(wording, "draft", "a draft door")
+    bad = run.check()
+    assert any("no cluster has BOTH" in b for b in bad), bad
+    monkeypatch.undo()
+    # (a3) a NON-STRING `CLUSTER_DESC` value raised `argument of type 'int' is not iterable` in
+    #      the `op not in descs.get(...)` arm — a traceback where `check()` must report.
+    monkeypatch.setitem(run.C.CLUSTER_DESC["projected"], "write", 5)
+    bad = run.check()
+    assert any("non-string descriptions" in b for b in bad), bad
+    monkeypatch.undo()
+    # (b) a corpus with no `⛔` manual left: `descriptions` must still refuse (its `short` arm
+    #     would measure `long` against itself), and `clusters` — which never calls `shorten()` —
+    #     must run. Driven through `main()` so the CALL SITE is pinned, not just the parameter.
+    manual = {n: re.sub(r"⛔.*", "", d).strip() for n, d in run.live_descriptions().items()}
+    monkeypatch.setattr(run, "live_descriptions", lambda: dict(manual))
+    monkeypatch.setattr(sys, "argv", ["run.py", "--variants", "clusters"])
+    assert run.main() == 0, capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", ["run.py"])
+    assert run.main() == 1, "the descriptions variant stopped refusing a corpus it cannot project"
+    assert "SELF-CHECK FAILED" in capsys.readouterr().out
 
 
 def test_the_short_variant_guard_can_fail_on_each_arm_it_asserts(monkeypatch):
@@ -404,3 +481,373 @@ def test_check_refuses_an_unreadable_short_file_and_labels_the_authored_doors(tm
     assert all_auth.returncode == 0, all_auth.stderr
     assert "resolves NO door" in all_auth.stdout, all_auth.stdout
     assert "95% bound compares" not in all_auth.stdout, all_auth.stdout
+
+
+def test_the_merge_experiment_reports_three_surfaces_and_three_levels():
+    """#15521: merged-13 is a SECOND VARIANT of this runner, not a second harness.
+
+    Every surface and every level must reach the page; one blended number is the failure the
+    brief names. Scripted: the table's SHAPE, never a selection number.
+    """
+    proc = _run("--variants", "clusters", "--json")
+    assert proc.returncode == 0, f"the merged table did not build:\n{proc.stdout}\n{proc.stderr}"
+    report = json.loads(proc.stdout)
+    cases = _cases()
+    clustered = _wordings(cases.CONFUSABLE) + sum(
+        len(c["queries"]) for c in cases.EASY if c["tool"] in cases.OPS)
+    total = _wordings(cases.EASY) + _wordings(cases.CONFUSABLE)
+    assert 0 < clustered < total, f"{clustered} of {total} wordings are clustered"
+    for surface in ("shipped", "clusters", "clusters-authored"):
+        assert set(report["conditions"]) >= {surface, surface + "+distractors"}
+        for arm in ("", "+distractors"):
+            cond = report["conditions"][surface + arm]
+            # SEPARATE objects with their own denominators: an averaged scorer has no such shape.
+            assert cond["levels"]["cluster"]["n"] == clustered, (surface + arm, cond["levels"])
+            assert cond["levels"]["exact"]["n"] == total - clustered, (surface + arm, cond["levels"])
+            # ...and the levels are not the confusable band: the easy band carries members too.
+            assert cond["levels"]["cluster"]["n"] != cond["confusable"]["n"]
+    # The merge drops exactly the doors the projection collapses, and the token claim is real.
+    dropped = len(cases.OPS) - len(cases.CLUSTER_DOORS)
+    assert (report["conditions"]["shipped"]["tools_offered"]
+            - report["conditions"]["clusters"]["tools_offered"]) == dropped
+    toks = {s: report["conditions"][s]["tokens"]["ours"]
+            for s in ("shipped", "clusters", "clusters-authored")}
+    assert toks["clusters"] < toks["clusters-authored"] < toks["shipped"], toks
+    # The TEXT table must carry the levels as columns, and say they are not averaged.
+    text = _run("--variants", "clusters")
+    assert text.returncode == 0, text.stderr
+    assert "never averaged" in text.stdout and "op (of cluster)" in text.stdout, text.stdout
+    # ⛔ The merged rows must print `—` for the bands on this transport, not `0/38`. The ranker
+    # emits no `op`, so its clustered trials are STRUCTURAL misses; printing them as a score read
+    # as "merging destroys selection" where the merge was never measured — and the note two lines
+    # later says exactly that the row shows `—`, so the false number also contradicted its own
+    # caption.
+    assert "0/38" not in text.stdout, text.stdout
+    assert "merged rows show `—`" in text.stdout, text.stdout
+    # ...and the JSON must not ship the same structural zeros as measurements. `graded: false`
+    # does not say it: the shipped scripted rows carry that flag and ARE ranker readings, so the
+    # unmeasurable merged cells are null and NAME why.
+    merged_cond = report["conditions"]["clusters"]
+    assert merged_cond["bands_measured"] is False, merged_cond
+    assert merged_cond["easy"]["hits"] is None and merged_cond["confusable"]["hits"] is None
+    assert merged_cond["bands_why"], merged_cond
+    assert report["conditions"]["shipped"]["bands_measured"] is True
+    assert isinstance(report["conditions"]["shipped"]["confusable"]["hits"], int)
+    # ⛔ ...and the `op` LEVEL is the same structural zero — the column the README calls "the
+    # cost of merging, made visible". The ranker emits no `args`, so it can never be credited;
+    # `{hits: 0, n: 5}` in the JSON read as "0% op accuracy" from a run that refuses to measure
+    # it, while the text table printed `—` for the same cell.
+    assert merged_cond["levels"]["op"]["hits"] is None, merged_cond["levels"]["op"]
+    assert merged_cond["levels"]["op"]["measured"] is False
+    assert isinstance(report["conditions"]["shipped"]["levels"]["op"]["hits"], int)
+    # ⛔ TEXT AND JSON MUST AGREE about which op cells exist. On `shipped` the op comes from the
+    # member NAME, so it is a real ranker reading and the table printed `—` anyway, hiding a
+    # value the JSON of the same run carried beside the equally name-derived cluster/exact cells.
+    shipped_op = report["conditions"]["shipped"]["levels"]["op"]
+    assert f"{shipped_op['hits']}/{shipped_op['n']}" in text.stdout, text.stdout
+    assert "0/5" not in text.stdout and "0/7" not in text.stdout, text.stdout
+    # ⛔ The JSON miss lists carry the same rule as the text: a row declared unmeasured ships no
+    # BAND defect list (its clustered trials are structural), and no op-only CLUSTER entry — but
+    # its genuinely-wrong-cluster misses are MEASURED there and must survive, or a consumer
+    # holding "clusters 5/44" gets an empty defect list for the 39 that missed.
+    for cond in report["conditions"].values():
+        if not cond["bands_measured"]:
+            assert cond["confusable"]["misses"] == [], cond["confusable"]["misses"][:2]
+            assert all(band["misses"] == [] for band in cond["clusters"].values())
+            assert all(not m["cluster_ok"] for m in cond["levels"]["misses"])
+            assert cond["levels"]["misses"], "a row reporting 5/44 shipped an empty defect list"
+    # ...and the printed total is the deduped union of exactly what may be listed.
+    expect = {(m["want"], m["got"], m["query"])
+              for cond in report["conditions"].values()
+              for m in cond["levels"]["misses"]
+              if cond["bands_measured"] or not m["cluster_ok"]}
+    assert f"cluster/op misses ({len(expect)} distinct" in text.stdout, text.stdout
+    # ...and `--check --variants clusters` must not report the SHORT-DESCRIPTION projection's
+    # reach: that variant scores long / merged / authored and never calls `shorten()`.
+    chk = _run("--check", "--variants", "clusters")
+    assert chk.returncode == 0, chk.stderr
+    assert "NOT measured by this variant" in chk.stdout, chk.stdout
+    assert "doors this run leaves to the projection" not in chk.stdout, chk.stdout
+
+
+def test_an_advertised_distractor_is_not_counted_as_an_invented_door():
+    """`foreign` and `off-catalogue` are two events, and the CONDITION is what separates them.
+
+    ⛔ A model that answers `github_list_issues` in the `+distractors` arm is not hallucinating:
+    it was HANDED that name and told to choose only from the catalogue. That reach is the tax the
+    arm exists to measure. The SAME reply in the paired arm names a door never shown, which is
+    the invented case — so the split is keyed on what the condition offered, never on the name.
+    """
+    run = _module()
+    cases = _cases()
+    conf = run.trials(cases.CONFUSABLE)
+    distractor = cases.DISTRACTORS[0][0]
+    invented = "tortoise_a_door_nobody_offers"
+
+    foreign = run.score_levels(
+        conf, {i: {"tool": distractor} for i in range(1, len(conf) + 1)}, "clusters",
+        with_distractors=True)
+    assert foreign["foreign"] == len(conf), foreign
+    assert foreign["off_catalogue"] == 0, foreign
+    assert distractor in foreign["misses"][0]["got"], foreign["misses"][0]
+
+    # ⛔ AND IN THE PAIRED ARM THE SAME REPLY IS AN INVENTED DOOR: that catalogue did not
+    # contain the name, so keying the split on the distractor LIST alone booked a hallucination
+    # as a reach and reported `off-catalogue 0` for a run that named doors it was never shown.
+    unshown = run.score_levels(
+        conf, {i: {"tool": distractor} for i in range(1, len(conf) + 1)}, "clusters",
+        with_distractors=False)
+    assert unshown["off_catalogue"] == len(conf), unshown
+    assert unshown["foreign"] == 0, unshown
+
+    hall = run.score_levels(
+        conf, {i: {"tool": invented} for i in range(1, len(conf) + 1)}, "clusters",
+        with_distractors=False)
+    assert hall["off_catalogue"] == len(conf), hall
+    assert hall["foreign"] == 0, hall
+    assert invented in hall["misses"][0]["got"], hall["misses"][0]
+    # An abstention is a third reading: named nothing, and it must not read as off-catalogue.
+    nothing = run.score_levels(
+        conf, {i: {"tool": None} for i in range(1, len(conf) + 1)}, "clusters",
+        with_distractors=False)
+    assert (nothing["off_catalogue"], nothing["foreign"]) == (0, 0), nothing
+    assert "nothing" in nothing["misses"][0]["got"], nothing["misses"][0]
+
+
+def test_the_merge_levels_are_scored_on_what_the_surface_offers(monkeypatch, tmp_path):
+    """The fairness rule, and the levels' ability to report their own misses.
+
+    ⛔ Choosing the cluster must not score a miss on the merged surface, and a name that surface
+    does not offer must not be credited — in BOTH directions, or the merge looks free (or
+    ruinous) for a reason that is not the merge.
+    """
+    run = _module()
+    cases = _cases()
+    conf = run.trials(cases.CONFUSABLE)
+
+    def door_with(opfn):
+        return {i: {"tool": cases.CLUSTER_DOORS[cases.OPS[c["tool"]][0]],
+                    "args": {"op": opfn(cases.OPS[c["tool"]][1])}}
+                for i, (c, _) in enumerate(conf, 1)}
+
+    perfect = run.score_levels(conf, door_with(lambda op: op), "clusters", with_distractors=False)
+    assert perfect["cluster"]["hits"] == perfect["cluster"]["n"] == len(conf), perfect
+    assert perfect["op"]["hits"] == perfect["op"]["n"] == len(conf), perfect
+    # The SAME answers on the shipped surface name doors it was never offered: no credit.
+    assert run.score_levels(conf, door_with(lambda op: op), "shipped",
+                            with_distractors=False)["cluster"]["hits"] == 0
+
+    wrong_op = run.score_levels(conf, door_with(lambda op: "not_" + op), "clusters",
+                                with_distractors=False)
+    assert wrong_op["cluster"]["hits"] == len(conf), "the right cluster was not credited"
+    assert wrong_op["op"]["hits"] == 0, f"the wrong op was credited: {wrong_op['op']}"
+    # ⛔ `score()` applies the SAME rule for the band columns (`easy`/`confusable`/per-cluster),
+    # which report the merged conditions in the table — so a merged-surface hit must require the
+    # op there too, not only the cluster.
+    assert run.score(conf, door_with(lambda op: "not_" + op), "clusters")["hits"] == 0
+    assert run.score(conf, door_with(lambda op: op), "clusters")["hits"] == len(conf)
+    # ⛔ And the `exact` level — the 9 doors the merge never touches, i.e. the control column —
+    # must require the EXACT name. Crediting any answer there would make "18/18 in all eighteen
+    # cells" unfalsifiable, and only its DENOMINATOR was pinned before.
+    exact = [(c, q) for c, q in run.trials(cases.EASY) if cases.OPS.get(c["tool"]) is None]
+    assert exact, "the easy band carries no unclustered case, so the control column is untested"
+    exact_ok = run.score_levels(
+        exact, {i: {"tool": c["tool"]} for i, (c, _) in enumerate(exact, 1)}, "clusters",
+        with_distractors=False)
+    assert exact_ok["exact"]["hits"] == exact_ok["exact"]["n"] == len(exact), exact_ok
+    exact_bad = run.score_levels(
+        exact, {i: {"tool": "tortoise_a_name_nobody_offers"} for i in range(1, len(exact) + 1)},
+        "clusters", with_distractors=False)
+    assert exact_bad["exact"]["hits"] == 0, exact_bad
+
+    # A name NEITHER surface offers is off-catalogue, not an abstention: an abstention reaches
+    # nothing (a null door, scored a miss), while a hallucinated door is the event the
+    # `off_catalogue` counter exists to report and the miss list must not call it "named nothing".
+    invented = {"tool": "tortoise_approve_merge_candidate_but_invented"}
+    assert run.reached(invented, "clusters") == ("off-catalogue", None)
+    assert run.reached(invented, "shipped") == ("off-catalogue", None)
+    assert run.reached({"tool": None}, "clusters") == (None, None)
+    assert run.reached({"tool": "  "}, "shipped") == (None, None)
+
+    # ⛔ A PADDED NAME IS THE SAME ANSWER. `reached()` strips, so a raw comparison elsewhere made
+    # the identical reply a hit at the cluster level and a miss in the shipped/exact columns —
+    # an asymmetry that penalised the SHIPPED arm only, for whitespace.
+    padded = {i: {"tool": f"  {a['tool']}  ", "args": a.get("args")}
+              for i, a in door_with(lambda op: op).items()}
+    assert run.score(conf, padded, "clusters")["hits"] == len(conf)
+    one = conf[:1]
+    member_padded = {1: {"tool": f"  {one[0][0]['tool']}  "}}
+    assert run.score(one, member_padded)["hits"] == 1
+    assert run.score_levels(one, member_padded, "shipped", with_distractors=False)["cluster"]["hits"] == 1
+    unclustered = [(c, q) for c, q in run.trials(cases.EASY) if cases.OPS.get(c["tool"]) is None][:1]
+    exact_padded = {1: {"tool": f" {unclustered[0][0]['tool']} "}}
+    assert run.score_levels(unclustered, exact_padded, "clusters",
+                            with_distractors=False)["exact"]["hits"] == 1
+
+    # ⛔ THE HINT'S DELIVERY, not just its text. Pinning the constant left the call site free to
+    # drop `merged=surface == "clusters"`, which silently restored the prompt omission the hint
+    # exists to prevent (16 passed with it deleted). Here a fake transport CAPTURES the prompt.
+    seen_prompts = tmp_path / "prompts"
+    seen_prompts.mkdir()
+    cap = tmp_path / "capture" / "pi"
+    cap.parent.mkdir()
+    (cap.parent / "out").mkdir()
+    cap.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, pathlib, re, sys\n"
+        "d = pathlib.Path(__file__).parent / 'out'\n"
+        "n = len(list(d.glob('*.txt')))\n"
+        "(d / f'{n:03d}.txt').write_text(sys.argv[-1])\n"
+        "q = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
+        "print(json.dumps({'answers': [{'i': i, 'tool': 'tortoise_choices', 'args': {}}"
+        " for i in range(1, q + 1)]}))\n"
+    )
+    cap.chmod(0o755)
+    proc = _run("--variants", "clusters", "--json", "--transport", "pi",
+                path_prefix=cap.parent)
+    assert proc.returncode == 0, proc.stderr
+    prompts = sorted((cap.parent / "out").glob("*.txt"))
+    assert len(prompts) == 18, f"expected 3 calls x 6 conditions, saw {len(prompts)}"
+    merged_doors = [f"{n} ::" for n in cases.CLUSTER_DOORS.values()]
+    for f in prompts:
+        text_ = f.read_text()
+        if any(d in text_ for d in merged_doors):
+            assert "WHEN A TOOL TAKES" in text_, f"{f.name} lost the op hint"
+        else:
+            assert "WHEN A TOOL TAKES" not in text_, f"{f.name} got an op hint it cannot use"
+
+    # The op level reads `args["op"]` and nothing else, so the prompt must SAY where `op` goes —
+    # otherwise a placement convention is scored as merge cost, which is the prompt omission the
+    # hint exists to prevent. ⛔ The PLACEMENT CLAUSE, not the bare token: `'"args"' in hint` is
+    # satisfied by a hint that says to keep `op` OUT of `args`, i.e. by the exact defect this pins.
+    assert "in `args`" in run._OP_HINT, run._OP_HINT
+
+    # The projection must resolve every clustered case, and the checks must SAY SO — deleting
+    # the tiling arm must redden this, not leave it green.
+    monkeypatch.setattr(run.C, "OPS", {})
+    bad = run.check()
+    assert any("not in the projection" in b for b in bad), bad
+    monkeypatch.undo()
+    monkeypatch.setitem(run.C.CLUSTER_DESC["authored"], "find",
+                        "read things; op selects nothing in particular")
+    bad_desc = run.check()
+    assert any("does not name op(s)" in b for b in bad_desc), bad_desc
+
+
+@pytest.mark.parametrize("door", ["None", "''", "'   '"])
+def test_an_abstention_is_scored_as_a_miss_not_as_a_gap(tmp_path, door):
+    """A present-but-doorless `tool` is an ANSWER — the model named no door.
+
+    ⛔ Measured defect this pins: abstentions were counted `malformed`, so they left the
+    denominator and every merged run came back `60/62` INCOMPLETE — the model's refusal to
+    choose (both `manage_sources` wordings) vanished from the result instead of being charged
+    to the surface. The distinction that must survive: `tool` present-and-null is an
+    abstention (answered, miss); `tool` ABSENT is schema drift (no answer) — the drift fake in
+    `test_a_dead_or_misaligned_transport_is_not_reported_as_a_score` covers the second.
+
+    ⛔ The blank shapes are the third case and are pinned here rather than in a test of their
+    own: they name no door either, so they must stay IN the denominator. Routing them to
+    `malformed` would re-create the exact `60/62` trap above for a garbled reply.
+
+    ⛔ BUT A RUN THAT ABSTAINS ON EVERYTHING IS NOT A MEASUREMENT (#15631 P1). The two halves
+    are asserted together because they are one rule, and the second half is the one the review
+    measured: with the abstention bucket kept, a transport replying doorless to every item
+    exited 0 and printed an all-zero table. Half the batch abstains below (a real reading);
+    all of it abstains in the last block (refused).
+    """
+    fake = tmp_path / "pi"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, re, sys\n"
+        "n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
+        f"print(json.dumps({{'answers': [{{'i': i, 'tool': {door} if i % 2 else"
+        f" 'tortoise_search_knowledge', 'args': {{}}}} for i in range(1, n + 1)]}}))\n"
+    )
+    fake.chmod(0o755)
+    proc = _run("--transport", "pi", path_prefix=tmp_path)
+    assert proc.returncode == 0, (
+        f"abstentions were treated as a transport gap, not answers:\n{proc.stderr}")
+    assert "abstentions" in proc.stdout, proc.stdout
+    # Abstentions scored misses, the answered half scored hits, and the run is still complete —
+    # that is the whole point. ⛔ Structural, not a literal denominator: `_has_condition_row` is
+    # the same primitive the other tests use, because `"/24" in stdout` is vacuous the moment
+    # the easy band grows — a regressed `long 0/25` row would keep it green.
+    assert _has_condition_row(proc.stdout), proc.stdout
+
+    every = tmp_path / "every" / "pi"
+    every.parent.mkdir()
+    every.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, re, sys\n"
+        "n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
+        f"print(json.dumps({{'answers': [{{'i': i, 'tool': {door}, 'args': {{}}}}"
+        " for i in range(1, n + 1)]}))\n"
+    )
+    every.chmod(0o755)
+    proc = _run("--transport", "pi", path_prefix=every.parent)
+    assert proc.returncode != 0, (
+        f"a run whose every trial abstained was reported as a measurement:\n{proc.stdout}")
+    assert "INCOMPLETE" in proc.stderr, proc.stderr
+    assert "every trial abstained" in proc.stderr + proc.stdout, proc.stderr
+    assert not _has_condition_row(proc.stdout), (
+        f"an all-abstention run printed a scored table:\n{proc.stdout}")
+    js = _run("--transport", "pi", "--json", path_prefix=every.parent)
+    assert json.loads(js.stdout)["complete"] is False, (
+        "an all-abstention run claimed completeness in --json")
+
+    # ⛔ `abstained` IS A TRIAL COUNT, NOT AN ENTRY COUNT. A reply that names the same index twice
+    # overwrites the earlier entry, so a per-entry counter could reach `expected` with every trial
+    # answered (refusing a complete run as "every trial abstained"), or print a number larger than
+    # the denominator. Neither shape may refuse, and neither may report an abstention at all when
+    # the surviving answer names a door.
+    dup = tmp_path / "dup" / "pi"
+    dup.parent.mkdir()
+    dup.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, re, sys\n"
+        "n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
+        "out = []\n"
+        "for i in range(1, n + 1):\n"
+        "    for _ in range(20):\n"
+        f"        out.append({{'i': i, 'tool': {door}, 'args': {{}}}})\n"
+        "    out.append({'i': i, 'tool': 'tortoise_search_knowledge', 'args': {}})\n"
+        "print(json.dumps({'answers': out}))\n"
+    )
+    dup.chmod(0o755)
+    proc = _run("--transport", "pi", "--json", path_prefix=dup.parent)
+    assert proc.returncode == 0, f"a duplicate-entry reply refused a complete run:\n{proc.stderr}"
+    rep = json.loads(proc.stdout)
+    for k, b in rep["conditions"].items():
+        assert b["abstained"] == 0, (k, b["abstained"], "a trial answered with a door was counted")
+        assert b["answered"] == b["expected"], (k, b["answered"], b["expected"])
+
+
+def test_the_distractor_split_is_delivered_by_the_run_not_just_by_the_function(tmp_path):
+    """`foreign` vs `off-catalogue` is decided by the CONDITION, end to end through the CLI.
+
+    ⛔ THE FUNCTION HONOURING ITS PARAMETER IS NOT THE FIX. `score_levels(…, with_distractors=)`
+    was pinned while the only production call site could drop the argument and leave this file
+    green — the same shape `--batch` was pinned for. So this drives the real `run()` with a
+    transport that answers an advertised distractor name every time, and reads the COUNTERS the
+    report actually carries: `+distractors` rows must book it `foreign`, their paired rows (whose
+    catalogue never contained that name) must book it `off_catalogue`.
+    """
+    cases = _cases()
+    distractor = cases.DISTRACTORS[0][0]
+    fake = tmp_path / "pi"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, re, sys\n"
+        f"n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
+        f"print(json.dumps({{'answers': [{{'i': i, 'tool': {distractor!r}, 'args': {{}}}}"
+        " for i in range(1, n + 1)]}))\n"
+    )
+    fake.chmod(0o755)
+    proc = _run("--variants", "clusters", "--json", "--transport", "pi", path_prefix=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    cond = json.loads(proc.stdout)["conditions"]
+    for surface in ("shipped", "clusters", "clusters-authored"):
+        assert cond[surface + "+distractors"]["levels"]["foreign"] > 0, (surface, cond[surface])
+        assert cond[surface + "+distractors"]["levels"]["off_catalogue"] == 0, (surface, cond[surface])
+        assert cond[surface]["levels"]["off_catalogue"] > 0, (surface, cond[surface])
+        assert cond[surface]["levels"]["foreign"] == 0, (surface, cond[surface])
