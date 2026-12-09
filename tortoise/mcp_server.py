@@ -5985,12 +5985,26 @@ def tortoise_file_decision(options: Any, evidence: Any,
         iterate at all.
 
         A non-list value that IS walkable is CAPPED, never refused outright, for
-        that same #1934 reason.
+        that same #1934 reason — and neither is a FALSY one, which the writer never
+        walks at all: `sdk._file_decision` tests `if options:` and falls back to the
+        graph's own names, so `options=0` beside `option_entities` is a working call
+        and must keep working. Only a value the writer WILL iterate can be refused.
+
+        The builtin test is IDENTITY, never `in`: a metaclass can define
+        `__eq__`/`__hash__` so that `type(value) in frozenset({list, ...})` is True
+        for its own class — the same `__len__` claim, one level up.
         """
         if value is None:
             return None, 0
-        if type(value) in _COUNTED_BY_LEN:
+        if any(type(value) is kind for kind in _COUNTED_BY_LEN):
             return value, len(value)
+        try:
+            if not value:
+                # Falsy and not a builtin: nothing for the writer to walk. Handed
+                # through unchanged, exactly as it was before this cap existed.
+                return value, 0
+        except Exception:  # an uncooperative `__bool__` is not a refusal
+            pass
         try:
             value = list(value)
         except Exception:

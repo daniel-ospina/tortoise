@@ -279,6 +279,35 @@ class _LyingLenList(list):
         return 1
 
 
+class _ClaimingMetaclass(type):
+    """A class object that claims to BE `list` for a membership test.
+
+    `type(value) in frozenset({list, ...})` hashes and compares the TYPE, so a
+    metaclass that answers `hash(list)` and `== list` gets inside it — the same
+    `__len__` claim one level up. Identity (`type(value) is kind`) cannot be
+    overridden, which is why the builtin test is spelled that way.
+    """
+
+    def __hash__(cls):
+        return hash(list)
+
+    def __eq__(cls, other):
+        return other is list
+
+
+class _MetaclassLenClaim(metaclass=_ClaimingMetaclass):
+    """51 items, `len` claims 1, and its class claims to be `list`."""
+
+    def __init__(self, items):
+        self._items = list(items)
+
+    def __len__(self):
+        return 1
+
+    def __iter__(self):
+        return iter(self._items)
+
+
 class _SurlyGetitem:
     """Mapping-like: `__getitem__` refuses integer keys, no `__len__`/`__iter__`.
 
@@ -332,6 +361,7 @@ class TestTheNewArgumentIsOnTheOptionsGuardrails:
             "len that raises": _SurlyLen(ids),
             "len that lies": _LyingLen(ids),
             "list subclass that lies": _LyingLenList(ids),
+            "metaclass claims to be list": _MetaclassLenClaim(ids),
         }
         for label, payload in arms.items():
             out = mcp_server.tortoise_file_decision(
@@ -390,6 +420,16 @@ class TestTheNewArgumentIsOnTheOptionsGuardrails:
         assert _graph(sdk).ro_query(
             "MATCH (:Object)-[:consideredIn]->(e:Event) RETURN count(*)"
         ).result_set[0][0] == 2, "the materialised menu did not reach the graph"
+
+        # ⛔ AND A FALSY VALUE IS NOT REFUSED (#15520 review, round 7): the writer
+        # never walks it — `_file_decision` tests `if options:` and takes the
+        # labels from the graph — so `options=0` beside a real menu is a working
+        # call and the cap must not turn it into ERR_INVALID.
+        out = mcp_server.tortoise_file_decision(
+            options=0, evidence=[], choice=0, option_entities=gen)
+        assert out.get("decision_id"), (
+            "a falsy `options` was refused even though the writer never walks it",
+            out)
 
     def test_option_entities_is_weighed_on_the_same_axis(self, sdk, monkeypatch):
         """The cap bounds ONE call; the weight is what the abuse engine sees."""
