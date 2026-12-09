@@ -457,11 +457,16 @@ RECORD_NOUNS: frozenset[str] = frozenset({
     "lease", "contract", "agreement", "policy", "report", "filing", "invoice",
     "receipt", "deed", "minutes", "memo", "memorandum", "spec",
     "specification", "record", "certificate", "survey", "audit", "ledger",
-    "statement", "schedule", "regulation", "rule", "guideline",
+    "statement", "schedule", "regulation", "rule",
     "handbook", "manifest", "registry", "dataset", "spreadsheet",
     "proposal", "statute", "dossier",
     "transcript", "tariff", "catalogue", "catalog",
 })
+#: ⛔ ``guideline`` IS NOT HERE EITHER, and for a second reason: it is a RETIRED enum
+#: value (#13035), and that retirement is enforced by an AST scan of every string constant
+#: in the package (`tests/test_13035_goal_ending_consistency.py`), which allows it exactly
+#: once — in `sdk.py`'s refusal message. A record noun is not a goal state, so nothing is
+#: lost by dropping it; keeping it reddened a required shard.
 #: ⛔ MEMBERS THAT ARE ALSO ORDINARY NAMES OR WORDS ARE OUT, and the reason is measured
 #: (review): ``bill`` / ``log`` / ``act`` / ``order`` / ``notice`` / ``quote`` /
 #: ``return`` made *"Bill said the office is in Lisbon"* an AUTHORITATIVE RECORD, which is#: enough for the two-records arm to write a NAND on a person's utterance. The exclusion
