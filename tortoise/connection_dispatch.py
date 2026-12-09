@@ -3130,16 +3130,22 @@ _CAUSE_SPANS_VERB = "source-spans-verb"
 #: that the `of`/`from`/`with` spellings type as VOICES, so this is the one-source arm, not the
 #: two-records arm, and `recorded minutes for the audit` is the one that types `record`).
 #:
-#: ⚠️ THIS IS NOT THE LANGUAGE'S PREPOSITION SET: a spelling it does not carry (*"recorded
-#: verbatim by Alice …"* — an adverb first, with no clause separator) still reads as
-#: ATTRIBUTIVE, so the participle clause is absorbed into the identity. ⛔ And that class is a
-#: WRITE, not a curiosity: with a conjunction before the predicate the agent is dropped by the
-#: backward scan's `_SOURCE_STOP` restart, both sides type the same record, and a NAND is
-#: written between two witnesses; with no conjunction the leg answers `None`, which is the
-#: rung hole this arm exists to close. Both are pre-existing (measured on `origin/main`),
-#: declared in the README's residual 2, and pinned `xfail(strict=True)` — closing them needs a
-#: structural read of the participle's own clause, which changes what the typer treats as
-#: `core` — the blast radius #15667 was filed for rather than folded in.
+#: ⚠️ THIS IS NOT THE LANGUAGE'S PREPOSITION SET, and the class it misses is a WRITE, not a
+#: curiosity: a preposition the AGENT set deliberately does not carry keeps the
+#: identity-absorbing read, so *"Recorded today **regarding** Alice the lease says the rent is
+#: 1000."* / *"… concerning Bob … 1200."* types `recorded today regarding alice the lease` /
+#: `… bob …` and records a `contradiction` — a NAND between two witnesses — while *"Recorded
+#: today regarding Alice the office is in Lisbon."* / *"… concerning Bob … Porto."* answers
+#: `None`, which is the rung hole this arm exists to close. Both measured on this tree AND on
+#: `origin/main` (pre-existing, not a regression of this arm), declared in the README's residual
+#: 2 and tracked on #15685. Closing them needs a structural read of the participle's own clause,
+#: which changes what the typer treats as `core` — the blast radius #15667 was filed for rather
+#: than folded in.
+#:
+#: ⛔ An ADVERB before an agent preposition is NOT in that class: signal (c) reads the agent set
+#: (`by`/`through`/`via`/`per`) across the span, so *"recorded verbatim by Alice"* abstains
+#: rather than absorbing the clause — pinned by
+#: `test_an_adverb_before_the_agent_does_not_write_between_two_witnesses`.
 #:
 #: ⚠️ The `_AUXILIARIES` half can only fire on a spelling English does not normally produce
 #: (*"recorded is …"*), so it is a guard for non-canonical/ASR input rather than for the two

@@ -191,17 +191,16 @@ The columns, so they cannot be read as more than they are:
   range published 30 lines above: the same half-fix this bullet records for the
   token count had not been applied to the clock).
   Per ambiguous pair that is 1,323 Jev input tokens or 431 in / 5 out chat-model
-  tokens — measured **$0.0000617/pair** for the chat model at the priced row. ⛔ **Quote the
-  per-pair basis and stop there, which is this file's own policy three bullets above; do not
-  present it as a token-for-token reconciliation of the row.** ×30 pairs that is $0.001851,
-  and the row above carries `0.00186` — a ~0.5% gap, inside the completion-token spread this
-  file already documents (137-143 out per run), so the two are quoted as a PAIR and not
-  reconciled. ⛔ The per-run AGGREGATE is a different granularity and must not be divided by a
-  pair count: 12,501 in / 137-143 out for the 30-pair pass is ≈416.7 in/pair and ≈$0.00179
-  for the pass, NOT the 431 the per-pair basis names (431 × 30 = 12,930 ≠ 12,501). ⛔ And
-  neither `0.00142 / 23` nor a per-run total over `29` is a derivation: `29` reproduces 431
-  only by coincidence (`12,501 / 29 = 431.07`) and nothing in this file publishes a 29-pair
-  run (`#15652` reviews 22 and 24, measured) — and for
+  tokens — measured **$0.0000617/pair** for the chat model at the priced row, and that IS the
+  published run divided by its OWN pair count: 12,501 in / ~139 out prices at ≈$0.001789, and
+  `431` is `12,501 / 29` — the 29 pairs the `87` calls in this bullet name (3 rounds each).
+  ⛔ **Quote the per-pair basis together with the aggregate it belongs to, and do NOT reconcile
+  either with the `llm` ROW above:** the row is the 90-call (30-pair) run at `0.00186`, while the
+  token aggregate published here belongs to the 87-call (29-pair) one, so
+  `30 × $0.0000617 = $0.001851` is NOT the row's figure and the two runs' 0.5% difference is not
+  a rounding step. An earlier cut divided the aggregate by `29` and called that denominator
+  unsupported; it is the run's own pair count, and the coincidence claim was wrong
+  (`#15652` reviews 22 and 24, measured) — and for
   Jev a token count rather than a price.
   - **The escalate rung is a third of that**, and it is the shape the capture flag
     arms: 30 pairs → 30 calls, 4,323 in / 50 out tokens, `$0.000619` priced =
@@ -333,35 +332,27 @@ FLAG, not a missing capability.
      `before`/`via`/`into`/`over`/`under` (`report-029`/`report-030` pin two of them), which had
      cut the source at the preposition and written a NAND between two WITNESSES; `per` is left
      as the one spelling that still lands in this list.
-     ⚠️ And a SENTENCE-INITIAL participle whose FIRST following token the leg does not
-     recognise (an adverb, *"Recorded clearly by Alice the lease says the rent is 1000."*)
-     absorbs its clause into the identity — source `recorded clearly by alice the lease`
-     (measured). ⛔ **THAT CLASS IS NOT "MERELY UGLY", and an earlier cut of this line said it
-     was.** Measured on the tree that declared it, one adverb exposes BOTH halves of the write
-     class this issue exists to stop, and neither is a regression of the arm — both reproduce
-     on `origin/main`:
+     ⚠️ And a SENTENCE-INITIAL participle whose clause head the leg cannot read absorbs its
+     clause into the identity. What survives signal (c) is a preposition the AGENT set
+     deliberately does not carry: *"Recorded today **regarding** Alice the lease says the rent is
+     1000."* types `recorded today regarding alice the lease` (measured on this tree and on
+     `origin/main`). ⛔ **THAT CLASS IS NOT "MERELY UGLY", and an earlier cut of this line said it
+     was.** It keeps BOTH halves of the write class this issue exists to stop:
 
-     - **a WRITE, not a miss**: put a conjunction before the predicate and the backward scan
-       restarts after it, dropping the agent — `"Recorded clearly by Alice but the lease says
-       the rent is 1000."` / `"… Bob but … 1200."` types `the lease` on BOTH sides and records
-       a `contradiction` with a NAND between two witnesses;
-     - **the rung hole**: `"Reported clearly by Alice the office is in Lisbon."` / `"… Bob …
-       Porto."` answers `None`, so an armed decider writes through it.
+     - **a WRITE, not a miss**: *"Recorded today regarding Alice the lease says the rent is
+       1000."* / *"… concerning Bob … 1200."* ABSORBS the clause into the identity
+       (`recorded today regarding alice the lease` / `… concerning bob …`) and records a
+       `contradiction` — a NAND between two witnesses;
+     - **the rung hole**: *"Recorded today regarding Alice the office is in Lisbon."* /
+       *"… concerning Bob … Porto."* answers `None`, so an armed decider writes through it.
 
-     Both were pinned `xfail(strict=True)` in `tests/test_14924_nand_constraint.py` — a real
-     fix turns them into XPASSes and the marker must go with it — and both DO XPASS on this
-     tree, so the marker is gone and the pin is plain: signal (c) is the fix. ⛔ (c) reads
-     `by`/`through`/`via`/`per` as AGENT prepositions even when a word sits between them, so
-     both spellings above now abstain instead of typing `the lease` twice. What remains of the
-     class is the preposition the agent set deliberately does not carry, and it keeps BOTH modes
-     of this residual — `"Recorded today regarding Alice the lease says the rent is 1000."` /
-     `"… concerning Bob … 1200."` still ABSORBS the clause into the identity
-     (`recorded today regarding alice the lease` / `… bob …`) and WRITES, and
-     `"Recorded today regarding Alice the office is in Lisbon."` / `"… concerning Bob … Porto."`
-     still answers `None` — the rung hole (both measured on this tree; main carries them too) —
-     recorded on **#15685**. One agent stating two rents still
-     contradicts, as it should. Closing what is left needs a structural read of the
-     participle's own clause, the blast radius that also leaves residual 5 with #15667.
+     Both reproduce on `origin/main`, so neither is a regression of the arm; both are measured
+     on this tree and recorded on **#15685**. ⛔ The adverb-before-AGENT spelling an earlier cut
+     of this line used as the exemplar (*"recorded clearly by Alice …"*) is CLOSED by signal (c)
+     and pinned plainly — no `xfail` — by
+     `test_an_adverb_before_the_agent_does_not_write_between_two_witnesses`. One agent stating
+     two rents still contradicts, as it should. Closing what is left needs a structural read of
+     the participle's own clause, the blast radius that also leaves residual 5 with #15667.
 
   3. an apostrophe-less OWNER whose name does not end in `s` (`"Alice report says …"`) is
      still read as a record, because that arm keys on the plural `s` that ASR emits and
