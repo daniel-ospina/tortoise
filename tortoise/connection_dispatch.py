@@ -2620,9 +2620,7 @@ def _claims_merged(*maps: _CueClaims) -> _CueClaims:
     return merged
 
 
-def _unclaimed_denials(text: object, *, claims: _CueClaims,
-                       always_claiming: frozenset[str] = frozenset(),
-                       ) -> frozenset[str]:
+def _unclaimed_denials(text: object, *, claims: _CueClaims) -> frozenset[str]:
     """The negation cues in ``text`` that NO cue in the SAME CLAUSE has consumed.
 
     ⛔ PER CLAUSE, not per statement (#15645 review P2). A cue is a STRING, and the two
@@ -2649,20 +2647,32 @@ def _unclaimed_denials(text: object, *, claims: _CueClaims,
     be spelled with the same token — which is why `a`'s bare ``There is no support target of
     24 hours`` still blocks a state leg, and should.
 
-    ⛔ ``always_claiming`` IS THE ONE EXCEPTION, AND IT IS FOR MATCHED CHANGE MARKERS ONLY
-    (measured). A :data:`CHANGE_MARKERS` phrase is a CLOSED phrase whose spelling is never a
-    denial in ANY clause — ``no longer`` states the change it is declared for — so keying it
-    per clause let an unrelated clause's negation cancel the change: *"Support is no longer 24
-    hours. There is no other tier."* went ``supersedes`` → ``held``, and with a decider armed
-    → ``contradiction`` + a WRITTEN NAND, a fabrication where nothing had been written. A
-    CONTINUITY cue stays per clause (the clause is the whole point of #15645 P2): ``not
-    changed`` in one clause must not take another clause's ``not`` with it.
+    ⛔ A STATEMENT-WIDE CLAIM FOR MATCHED MARKERS WAS TRIED AND REJECTED, measured (a review
+    of this branch found it, and the row is recorded here so the next lane does not re-try
+    it). Claiming a matched marker's tokens in EVERY clause does fix *"Support is no longer
+    24 hours. There is no other tier."* — a true replacement the per-clause rule refuses.
+    But a marker can be MIS-SCOPED over another attribute (#15663, open): in *"Support is no
+    longer free. There is no 24 hour tier."* the marker matches because the clause carries
+    the shared SUBJECT, and the statement-wide claim then swallows the second clause's real
+    denial, so the pair SUPERSEDES — a replacement asserted on a statement that denies it,
+    against a pair `origin/main` and this branch both refuse. Token-level accounting cannot
+    tell the ``no`` of ``no longer free`` from the ``no`` of ``no 24 hour tier``, and a false
+    supersession closes the earlier claim's interval, so the per-clause rule stays.
+
+    ⛔ AND THE COST OF KEEPING IT IS STATED HONESTLY, because it is not "a refusal": for the
+    marker-spread row the cost is ``held`` with NO model, and on the model rungs — the only
+    shape a capture arms — ``contradiction`` with a NAND **WRITTEN** between a claim and its
+    own replacement. ⛔ THAT ROW IS NOT #15663's, and a marker-scope fix cannot change it:
+    dropping the marker match leaves the other clause's denial standing. Its root is that the
+    denial bar has NO ANCHOR SCOPE at all — :func:`_unclaimed_denials` reads the clauses and
+    the refutation cues and never :func:`_clause_carries`, so a denial in a clause sharing
+    none of the pair's vocabulary still blocks the state leg. Filed as #15665 and left to its
+    OWNER; the mis-scoped-marker row is #15663's. Neither is settled by widening this claim.
     """
     out: set[str] = set()
     for index, clause in enumerate(_clauses(text)):
         consumed = claims.get(index, frozenset())
-        out |= {t for t in _refutation_cues_in(clause)
-                if t not in consumed and t not in always_claiming}
+        out |= {t for t in _refutation_cues_in(clause) if t not in consumed}
     return frozenset(out)
 
 
@@ -3030,24 +3040,14 @@ def _triage_one(
     # two read different token views (the bar strips stopwords, the clause read does not), so
     # a `not`+`only` collocation reads as a cue in one and not the other, 12 of 4,006 statements
     # measured. That mismatch is why the intersection with `cue_a` is the bar.
-    # ⛔ A MATCHED MARKER'S TOKENS ARE CLAIMED STATEMENT-WIDE, its CUE's per clause (measured;
-    # see :func:`_unclaimed_denials`). The marker set is collected once here so the two sides
-    # read the same way — a marker is a closed phrase, never a denial in any clause.
-    a_marker_claims, a_continuity_claims = (
-        (_change_markers_in(a.get("content"), anchor=shared_answer_vocab)[1],
-         _continuity_cues_in(a.get("content"), anchor=shared_answer_vocab)[1])
-        if cue_a else ({}, {}))
-    a_marker_tokens = frozenset(
-        token for spelled in a_marker_claims.values() for token in spelled)
-    b_marker_tokens = frozenset(
-        token for spelled in marker_claims.values() for token in spelled)
-    a_claims = _claims_merged(a_marker_claims, a_continuity_claims)
+    a_claims = (_claims_merged(
+        _change_markers_in(a.get("content"), anchor=shared_answer_vocab)[1],
+        _continuity_cues_in(a.get("content"), anchor=shared_answer_vocab)[1])
+        if cue_a else {})
     b_claims = _claims_merged(marker_claims, continuity_claims)
     denial = ((cue_a | cue_b)
-              & (_unclaimed_denials(a.get("content"), claims=a_claims,
-                                    always_claiming=a_marker_tokens)
-                 | _unclaimed_denials(b.get("content"), claims=b_claims,
-                                      always_claiming=b_marker_tokens)))
+              & (_unclaimed_denials(a.get("content"), claims=a_claims)
+                 | _unclaimed_denials(b.get("content"), claims=b_claims)))
     # ⛔ THE CONTINUITY BAR IS “**b** DENIES NOTHING”, NOT “the pair denies nothing”
     # (review cycle 6, MEASURED). The refusal below is a claim about the REPLACING statement
     # ("it carries a continuity cue, so it does not replace anything"), so an unrelated denial
@@ -3056,8 +3056,7 @@ def _triage_one(
     # the rung and a decider answering `contradiction` minted a NAND (base wrote nothing) — a
     # fabrication, because `b` never denied anything. `denial` stays PAIR-wide for `state_leg`,
     # where it belongs: a supersession is a claim about both statements.
-    denial_in_b = cue_b & _unclaimed_denials(b.get("content"), claims=b_claims,
-                                             always_claiming=b_marker_tokens)
+    denial_in_b = cue_b & _unclaimed_denials(b.get("content"), claims=b_claims)
     # ⛔ A CONTINUITY CLAUSE THAT STATES ANOTHER VALUE IS NOT EVIDENCE OF NO CHANGE (review
     # of 57565a6d1f, P2 — measured; see :func:`_cue_clause_states_another_value`). The
     # refusal's claim is "`b` says nothing changed about this pair"; when the clause the cue
