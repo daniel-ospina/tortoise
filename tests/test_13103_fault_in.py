@@ -57,6 +57,16 @@ def _searcher(rows, *, calls=None, raises=None):
     return _search
 
 
+def _routed(rows, **kw):
+    """A searcher carrying what the DOOR attaches, so the trace's own fields are
+    measured rather than assumed (`sdk._record_lexical_searcher`)."""
+    fn = _searcher(rows, **kw)
+    fn.residency_reason = "residency-miss"
+    fn.residency_source = "arming:TORTOISE_RECORD_TEXT_LEG"
+    fn.residency_declaration_read = "malformed:'partal'"
+    return fn
+
+
 def test_a_record_only_match_is_returned_and_the_tail_asks_when_the_router_says_so():
     """The whole behaviour, once: no searcher → nothing; routed searcher → the node.
 
@@ -76,15 +86,6 @@ def test_a_record_only_match_is_returned_and_the_tail_asks_when_the_router_says_
 
     calls: list = []
     trace: list[dict] = []
-
-    def _routed(rows, **kw):
-        # The DOOR attaches these to the searcher; this reproduces that shape so
-        # the trace's own fields are measured rather than assumed.
-        fn = _searcher(rows, **kw)
-        fn.residency_reason = "residency-miss"
-        fn.residency_source = "arming:TORTOISE_RECORD_TEXT_LEG"
-        fn.residency_declaration_read = "malformed:'partal'"
-        return fn
 
     rows = run_fts_query(
         _GraphHoldingNothing(), "dhow charter", entity_type="point", limit=3,
@@ -119,9 +120,18 @@ def test_a_record_only_match_is_returned_and_the_tail_asks_when_the_router_says_
             return _Result([[f"p{i}", 1.0 - i / 100] for i in range(self._n)])
 
     calls.clear()
+    sat_trace: list[dict] = []
     rows = run_fts_query(
         _Full(3), "dhow charter", entity_type="point", limit=3,
-        pg_text=_searcher([("pNEEDLE", 0.42)], calls=calls))
+        leg_trace=sat_trace,
+        pg_text=_routed([("pNEEDLE", 0.42)], calls=calls))
+    sat_entry = next(e for e in sat_trace
+                     if e.get("provenance") == "record_lexical")
+    assert (sat_entry.get("residency"), sat_entry.get("residencySource")) == (
+        "residency-miss", "arming:TORTOISE_RECORD_TEXT_LEG"), (
+        "the FUSED arm is a different call site from the appending one and must "
+        "carry the same provenance — deleting its kwargs is invisible otherwise")
+    assert sat_entry.get("residencyDeclaration") == "malformed:'partal'"
     ids = [r[0] for r in rows]
     assert "pNEEDLE" in ids, (
         "a saturated resident answer must not hide a record-only match: appending "
@@ -235,6 +245,10 @@ def test_the_search_door_routes_through_the_residency_router(monkeypatch):
     assert routed.residency_source == META, (
         "the provenance rides beside the reason, so a measurement can tell an "
         "operator's declaration from this leg's own arming")
+    assert routed.residency_declaration_read == META, (
+        "the marker's OWN source must ride beside the deciding one all the way "
+        "from the door to the trace — without it a broken `:Meta` read is "
+        "indistinguishable from no `:Meta` node at all")
 
     # 4. Neither signal — NOT ASSESSED, never a verdict. The router's own rule:
     #    `marker=None` means nobody measured, so no claim is stamped.
@@ -244,10 +258,13 @@ def test_the_search_door_routes_through_the_residency_router(monkeypatch):
     sink: dict = {}
     unassessed = rl.set_read_route(object(), sink)
     assert unassessed.serves and unassessed.reason == "unassessed"
-    assert sink == {"declaration_source": None, "declaration_read": None}, (
-        "NOT ASSESSED must leave the sink EXPLICITLY empty: a caller that "
-        "found no key could not tell 'nothing was read' from 'the sink was "
-        "never filled'")
+    assert sink == {"declaration_source": None,
+                    "declaration_read": rl.MARKER_NOT_READ}, (
+        "NOT ASSESSED must leave the sink EXPLICITLY filled: a caller that found "
+        "no key could not tell 'nothing was read' from 'the sink was never "
+        "filled' — and `unread:TORTOISE_RESIDENCY` is NOT `absent:no-meta-node`, "
+        "because one is repaired by a flag and the other by writing a `:Meta` "
+        "node")
 
     # 4b. A MALFORMED `:Meta` read falls to the arming (ask the record rather than
     #     stay silent) — but the sink must still say a declaration EXISTED and was
@@ -314,6 +331,17 @@ def test_a_failing_record_leg_never_costs_the_graphs_answer():
         rows = run_fts_query(_One(), "dhow charter", entity_type="point",
                              limit=3, pg_text=_searcher([], raises=exc))
         assert rows == [("p1", 7.0)]
+
+    # The DECLINED arm is the third `_trace_entry` call site and carries the same
+    # three fields; a decline still says WHY the leg was asked.
+    declined: list[dict] = []
+    run_fts_query(_One(), "dhow charter", entity_type="point", limit=3,
+                  leg_trace=declined,
+                  pg_text=_routed([], raises=record_lexical.RecordTextDeclined(
+                      "label not served")))
+    entry = next(e for e in declined if e.get("provenance") == "record_lexical")
+    assert entry.get("reason") == "record_text_declined"
+    assert entry.get("residencySource") == "arming:TORTOISE_RECORD_TEXT_LEG"
 
 
 def test_the_fault_in_label_is_present_only_and_never_reads_as_an_absence():

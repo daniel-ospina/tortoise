@@ -2405,9 +2405,14 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
         # by construction.
         entry["residencySource"] = residency_source
     if residency_declaration_read is not None:
-        # WHAT THE MARKER HELD, which `residencySource` cannot report when the
-        # declaration fell through to this leg's arming (a malformed or
-        # unreadable `:Meta` read does). Absent when nothing was declared.
+        # WHAT THE MARKER HELD (`meta:residency` · `malformed:…` ·
+        # `unreadable:…` · `absent:no-meta-node` · `unread:TORTOISE_RESIDENCY`),
+        # which `residencySource` cannot report once a declaration falls through
+        # to this leg's arming. ⛔ The last two are DIFFERENT and neither is
+        # `None`: "the marker was read and held nothing" is repaired by writing a
+        # `:Meta` node, "the marker was never read" by arming
+        # `TORTOISE_RESIDENCY` — different repairs, so the trace must not fold
+        # them (`record_lexical._marker_read`).
         entry["residencyDeclaration"] = residency_declaration_read
     return entry
 
@@ -3240,7 +3245,10 @@ def run_fts_query(
           DIVISION — but no division happens here, so the timeout applies to all
           seven and the folded arm can spend ≈7× the 500 ms leg budget. Named
           here because understating it is how the bound gets lost, and this
-          sentence understated it twice;
+          sentence understated it twice. ⛔ SEVEN IS MEASURED, NOT PROMISED:
+          folding that second scope would make it five and IMPROVE the bound, so
+          no test pins the count — but a reader must not take three on trust
+          either, which is how this number was wrong two rounds running;
         * the record's share of a SATURATED pool is capped
           (``FAULT_IN_TAIL_MAX_ROWS``), which is what stops a cold population
           taking the pool over.

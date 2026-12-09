@@ -874,8 +874,10 @@ so in that position the off-switch is `TORTOISE_RECORD_TEXT_LEG=0`.
 ⛔ **It is not a reopen, and what it moves is RANK — never a score.** §6.2's decision (the text index
 stays in the graph) is unchanged: the graph's `db.idx.fulltext` leg still runs, still leads, and still
 ranks. This is a second candidate generator whose union is by RANK, so a faulted-in candidate can add
-reachability — and, on a SATURATED answer, can take the lowest-ranked slot in the pool while never
-changing any row's SCORE. ⚠️ **The earlier claim that it "can never displace a hit the resident graph
+reachability — and, on a SATURATED answer, can also displace a hit the resident graph found: the two
+ranked lists INTERLEAVE (a strong record match can land at position 2 of the pool), so up to
+`FAULT_IN_TAIL_MAX_ROWS` of the graph's lowest-ranked rows leave the leg's answer, while no row's
+SCORE is ever changed. ⚠️ **The earlier claim that it "can never displace a hit the resident graph
 found" is CORRECTED**: appending every record row at a rank ≥ `limit` meant a faulted-in candidate could never be
 seen once the graph's answer was full, which is exactly the deployed probe. On a saturated answer the
 two ranked lists are fused by `FAULT_IN_RRF_K` (the caller's own fusion constant) and each row keeps

@@ -292,7 +292,8 @@ def _measure_leg(scope, query: str, limit: int) -> dict:
     return {"rows": rows, "count": len(rows), "cold_ms": elapsed_ms}
 
 
-def _measure_tail(graph, scope, query: str, limit: int, sdk_like=None) -> dict:
+def _measure_tail(graph, scope, query: str, limit: int, sdk_like=None,
+                  leg_budget_ms: int = 500) -> dict:
     """`run_fts_query` WITH the fault-in tail, through the SEARCH DOOR.
 
     ⛔ THROUGH THE DOOR, not `rt.searcher(...)` directly. The door
@@ -308,11 +309,26 @@ def _measure_tail(graph, scope, query: str, limit: int, sdk_like=None) -> dict:
     from tortoise.sdk import _record_lexical_searcher
     from tortoise.search_engine import run_fts_query
 
+    # ⛔ PRODUCTION'S BUDGET, not `None`. The door's `timeout_ms` is the leg's
+    # whole budget (`VECTOR_LEG_BUDGET_MS`, 500 ms) and it tightens
+    # `open_record`'s per-statement bound; passing `None` falls back to the door
+    # CEILING (`RECORD_STATEMENT_TIMEOUT_MS`, 15 000 ms) and measures a read no
+    # search ever makes — and would hide the folded arm's per-statement
+    # multiplier behind a budget that never trips it.
     pg_text = _record_lexical_searcher(
-        sdk_like, timeout_ms=None, projection=SimpleNamespace(g=graph))
+        sdk_like, timeout_ms=leg_budget_ms,
+        projection=SimpleNamespace(g=graph))
     if pg_text is None:
-        _fail("the SEARCH DOOR supplied no record searcher — the router routed "
-              "`serve`, so the leg is off on every read, or the leg is unarmed")
+        # ⛔ Do NOT name a cause here: the door returns `None` for four reasons
+        # (leg unarmed, router `serve`, an unresolvable tenant, a swallowed
+        # exception), and this function cannot tell them apart — while the probe
+        # has already asked the ROUTER one call earlier. Asserting "the router
+        # routed serve" when the router said `fetch-record` is the same
+        # two-events-one-repair conflation this leg exists to end.
+        _fail("the SEARCH DOOR supplied no record searcher for run_fts_query — "
+              "see the `route` field for the router's own answer; the door also "
+              "returns None when the leg is unarmed, the DSN is unresolved, or "
+              "an exception was swallowed")
     leg_trace: list[dict] = []
     t0 = time.perf_counter()
     rows = run_fts_query(graph, query, entity_type="point", limit=limit,
@@ -456,14 +472,27 @@ def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
     # ⛔ THE QUESTION AFTER THE WINDOW CLOSED. `p7` was RESIDENT and the sweep just
     # removed it; its words are now record-only. If the search cannot find it, the
     # window deleted data from the customer's point of view.
-    from tortoise import record_lexical as rt
     from tortoise.search_engine import run_fts_query
 
     class _Scope:
         org_id = org
         graph_id = gid
 
-    pg_text = rt.searcher(carried=(org, gid))
+    # ⛔ THE DOOR, like `_measure_tail` — otherwise this arm reports
+    # `nonresident_key_still_found` for a leg production never hands to a search
+    # (the router may route `serve`, where the search gets NO searcher at all).
+    from types import SimpleNamespace
+
+    from tortoise.sdk import _record_lexical_searcher
+
+    class _SdkLike:
+        _record_tenant = (org, gid)
+
+    pg_text = _record_lexical_searcher(
+        _SdkLike(), timeout_ms=500, projection=SimpleNamespace(g=graph))
+    if pg_text is None:
+        _fail("the SEARCH DOOR supplied no record searcher for the eviction arm "
+              "— see the `route` field; the leg is off on every real search")
     after_rows = run_fts_query(graph, "vendor invoices item 7", entity_type="point",
                                limit=limit, timeout_ms=5000, pg_text=pg_text)
     return {
@@ -622,6 +651,10 @@ def main(argv: list[str] | None = None) -> int:
                   # them apart, and on an armed deployment the second reads
                   # ~100 % miss by construction (#15546 review).
                   "declaration_source": route_provenance.get("declaration_source"),
+                  # ... and WHAT THE MARKER HELD, which is a different fact: a
+                  # malformed/unreadable `:Meta` read falls to the arming, and
+                  # `unread:TORTOISE_RESIDENCY` is not `absent:no-meta-node`.
+                  "declaration_read": route_provenance.get("declaration_read"),
                   # ⛔ WHY the marker says what it says. With
                   # `TORTOISE_RESIDENCY` off no declaration is read and the
                   # operator's arming IS the declaration (`arming:<flag>`), so a

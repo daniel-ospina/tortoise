@@ -199,6 +199,33 @@ def armed(record_dsn: str | None = None) -> bool:
         return False
 
 
+#: What ``declaration_read`` reports when the marker was never READ. Distinct from
+#: ``None``, which means the marker WAS read and held nothing. ⛔ The two have
+#: different repairs — one is a flag, the other is a `:Meta` node — so collapsing
+#: them is the same conflation ``declaration_source`` exists to end, one level up.
+MARKER_NOT_READ = "unread:TORTOISE_RESIDENCY"
+
+
+def _marker_read(declared) -> str:
+    """What the MARKER held, in the module's own `source` vocabulary.
+
+    ``None`` when ``read_declaration`` ran and found no ``:Meta`` node; a sentinel
+    when it never ran at all, because ``residency_enabled()`` is false and the
+    product reads no declaration anywhere on such a deployment (§2.0). A caller
+    that could not tell those apart would read *"nothing was declared"* off a
+    marker nobody asked.
+    """
+    from .residency import residency_enabled
+
+    if declared is not None:
+        return declared.source
+    return MARKER_NOT_READ if not residency_enabled() else _ABSENT_MARKER
+
+
+#: The marker WAS read and carried nothing: no `:Meta` node in this graph.
+_ABSENT_MARKER = "absent:no-meta-node"
+
+
 def set_read_route(g, out: dict | None = None):
     """The RESIDENCY route for ONE SET read — the search door's decision (#15546).
 
@@ -286,6 +313,11 @@ def set_read_route(g, out: dict | None = None):
     (``arming:TORTOISE_RECORD_TEXT_LEG``). Without it a measurement cannot tell
     *"the cache was declared partial"* from *"the leg was armed"*, and on an armed
     deployment with no ``:Meta`` node it would read ~100 % miss by construction.
+    ``declaration_read`` is the other half: what the MARKER held, verbatim, in this
+    module's ``source`` vocabulary. Its sentinels are load-bearing —
+    ``absent:no-meta-node`` (read, held nothing: write a ``:Meta`` node) vs
+    ``unread:TORTOISE_RESIDENCY`` (never read: arm the flag) — because those two
+    have different repairs and ``None`` would fold them.
     """
     from .residency import (
         COVERAGE_PARTIAL,
@@ -308,8 +340,7 @@ def set_read_route(g, out: dict | None = None):
         # `marker=None`, which is the pre-existing behaviour.
         if out is not None:
             out["declaration_source"] = None
-            out["declaration_read"] = (
-                declared.source if declared is not None else None)
+            out["declaration_read"] = _marker_read(declared)
         return route_residency(marker=None, coordinate=None)
     if out is not None:
         out["declaration_source"] = declaration.source
@@ -321,8 +352,7 @@ def set_read_route(g, out: dict | None = None):
         # one (`malformed:'partal'`) both fall to this leg's arming, so the sink
         # would report `arming:TORTOISE_RECORD_TEXT_LEG` — identical to a graph
         # with no `:Meta` node at all, and identical to each other.
-        out["declaration_read"] = (
-            declared.source if declared is not None else None)
+        out["declaration_read"] = _marker_read(declared)
     # ⭐ THE SET-READ ARM OF `mark_residency`, and `hits=0` is not a lie about the
     # answer. `hits > 0` exists to let a NON-EMPTY answer prove visibility for a
     # read that NAMED a key; a set read names none, and a non-empty answer proves
