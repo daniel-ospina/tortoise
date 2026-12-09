@@ -254,14 +254,39 @@ class _SurlyLen:
         return iter(self._items)
 
 
+class _LyingLen:
+    """A container of 51 items whose `len` claims 1 — a `__len__` is a CLAIM.
+
+    Only the builtins in `_COUNTED_BY_LEN` are counted by their own `len`; anything
+    else is materialised, so a caller cannot talk the cap down by declaring a
+    smaller size than it will hand the writer.
+    """
+
+    def __init__(self, items):
+        self._items = list(items)
+
+    def __len__(self):
+        return 1
+
+    def __iter__(self):
+        return iter(self._items)
+
+
+class _LyingLenList(list):
+    """The same lie on a `list` SUBCLASS — the exact-type rule must catch it too."""
+
+    def __len__(self):
+        return 1
+
+
 class _SurlyGetitem:
     """Mapping-like: `__getitem__` refuses integer keys, no `__len__`/`__iter__`.
 
-    Iteration reaches it through the `__getitem__` fallback, so the WRITER refuses
-    with a KeyError — and the cap must not turn that into a traceback out of the
-    tool: counting is an aid, and a container the cap cannot walk is handed BACK
-    for the SDK to refuse inside `_safe`, exactly where the refusal lived before
-    this cap existed.
+    Iteration reaches it through the `__getitem__` fallback, so the writer would
+    refuse with a KeyError — and the cap must not turn that into a traceback out of
+    the tool. A container the cap cannot walk is REFUSED here as a tool-level param
+    error (`ERR_INVALID`): the write would fail on the same walk, and the helper runs
+    before `_safe`, so it must ANSWER rather than raise.
     """
 
     def __getitem__(self, key):
@@ -305,6 +330,8 @@ class TestTheNewArgumentIsOnTheOptionsGuardrails:
             "generator": iter(ids),
             "getitem-only sequence": _SequenceOnly(ids),
             "len that raises": _SurlyLen(ids),
+            "len that lies": _LyingLen(ids),
+            "list subclass that lies": _LyingLenList(ids),
         }
         for label, payload in arms.items():
             out = mcp_server.tortoise_file_decision(
@@ -338,18 +365,22 @@ class TestTheNewArgumentIsOnTheOptionsGuardrails:
         monkeypatch.setattr(mcp_server, "_transport_mode", type(
             "_M", (), {"get": staticmethod(lambda: "http")})())
 
-        # ⛔ AND A CONTAINER THE CAP CANNOT WALK IS THE SDK'S TO REFUSE (#15520
-        # review, round 5). Counting is an aid; a failure to materialise must hand
-        # the value BACK (count 0) so the identical iteration failure happens
-        # inside `_safe` — the door's error shape — instead of becoming a traceback
-        # out of a tool that used to answer with a structured refusal.
+        # ⛔ AND A CONTAINER THE CAP CANNOT WALK IS REFUSED, not handed on and not
+        # raised out (#15520 review, rounds 5-6). `_menu` answers -1, the door
+        # answers ERR_INVALID — a tool-level param error — because the write would
+        # fail on the same walk, and the helper runs BEFORE `_safe`, so it must
+        # answer: a raise here leaves the tool instead of the door's error shape,
+        # and a count of 0 here would let a caller step past the cap.
         out = mcp_server.tortoise_file_decision(
             options=[], evidence=[], choice=0,
             option_entities=_SurlyGetitem())
-        assert isinstance(out, dict) and out.get("error"), out
+        assert isinstance(out, dict), out
+        assert out.get("code") == mcp_server.ERR_INVALID, (
+            "a menu the door cannot walk must be a tool-level param refusal, "
+            "never a raise out of the tool", out)
         assert _graph(sdk).ro_query(
             "MATCH (e:Event) RETURN count(*)").result_set[0][0] == 0, (
-            "an unwalkable menu wrote something before the SDK refused it")
+            "an unwalkable menu wrote something before it was refused")
         gen = [sdk.create_entity("object", f"yielded option {i}",
                                  objectKind="WorkItem")["node"]["id"]
                for i in (1, 2)]

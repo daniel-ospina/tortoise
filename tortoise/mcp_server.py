@@ -5940,10 +5940,16 @@ def tortoise_file_decision(options: Any, evidence: Any,
     # #329 batch caps
     from tortoise.quota import MAX_FILE_DECISION_EVIDENCE, MAX_FILE_DECISION_OPTIONS
 
+    #: Containers whose `len` IS the walk — exactly these types, not subclasses.
+    #: `__len__` on anything else is a CLAIM (a container of 51 ids may answer 1),
+    #: and a cap that believes it is a cap the caller writes through.
+    _COUNTED_BY_LEN = frozenset(
+        {list, tuple, dict, set, frozenset, str, bytes, bytearray, range})
+
     def _menu(value: Any) -> tuple[Any, int]:
         """The value the writer will iterate, and how many items that is.
 
-        ⛔ THE CAP IS A SIZE TEST, NOT A TYPE TEST (#15520 review, rounds 2-3).
+        ⛔ THE CAP IS A SIZE TEST, NOT A TYPE TEST (#15520 review, rounds 2-6).
         `isinstance(value, list)` is a cap a caller steps around by wrapping the
         same ids in another container: `_parse` decodes JSON **strings** only, so
         a JSON OBJECT arrives as a `dict` and a direct caller can pass a tuple —
@@ -5952,44 +5958,46 @@ def tortoise_file_decision(options: Any, evidence: Any,
         fix: 51 ids as a list → `ERR_QUOTA`, the same 51 as a tuple or as a dict's
         keys → 51 edges written.
 
-        A `str` is SIZED, not exempted: `_parse` has already decoded a real JSON
-        list/object, so a string surviving to here is the un-decoded form the
-        writer iterates one CHARACTER at a time (`labels = list(options)`,
-        `for ev in evidence`) — 51 WorkItems out of one "option", which is the
-        amplification this cap exists to stop.
+        The count and the value are returned TOGETHER, and they are derived from
+        ONE walk: a value whose type is in `_COUNTED_BY_LEN` is counted by its own
+        `len` (the same number the writer walks — those are the builtins, where
+        `len` IS the truth), and EVERYTHING ELSE is materialised through the
+        ordinary iteration protocol and counted as the list the writer receives.
+        Materialising is what makes the invariant hold rather than merely read
+        well: a `__len__` of the caller's own invention cannot move the count, a
+        generator cannot be counted and then written empty, and the legacy
+        `__getitem__`-only sequence (no `__len__`, no `__iter__`, still iterable)
+        still walks.
 
-        The count and the value are returned TOGETHER so they cannot disagree.
-        A container whose `len` will not answer is MATERIALISED here — the legacy
-        `__getitem__` sequence protocol (no `__len__`, no `__iter__`, still
-        iterable), an iterator, a `__len__` that raises — because handing the
-        writer back an object we could not count would let it write a number
-        nobody bounded (or none at all, if counting consumed it).
+        A `str` is sized like any builtin, and NOT exempted: `_parse` has already
+        decoded a real JSON list/object, so a string surviving to here is the
+        un-decoded form the writer iterates one CHARACTER at a time
+        (`labels = list(options)`, `for ev in evidence`) — 51 WorkItems out of one
+        "option", which is the amplification this cap exists to stop.
 
-        A NON-iterable value is handed through uncounted (0): there is nothing to
-        cap, and the SDK's own refusal is the structured one this door must not
-        replace by raising before `_safe`, which is where the write happens. The
-        SAME goes for an iterable that will not iterate for us: the materialisation
-        below is a COUNTING aid, so a failure inside it hands the value back with 0
-        and lets the identical failure happen where it belongs — inside `_safe`.
-        (0 cannot under-count a SUCCESSFUL write: the write walks the value the same
-        way we just failed to.)
+        A value that cannot be walked at all — a scalar, or a container whose
+        iteration raises — is REFUSED here as `-1`, and the caller answers
+        `ERR_INVALID` (a tool-level param error, never a raise: this helper runs
+        BEFORE `_safe`, so raising would take the exception out of the tool). The
+        refusal is not an over-block: the write would fail on the same walk. It is
+        also not the `#1934` case `_tag_gate` records — that note forbids refusing
+        a NON-list value the SDK writes happily, and this is a value it cannot
+        iterate at all.
 
-        A non-list value is CAPPED, never refused outright: `_tag_gate` records
-        the reason (#1934) — this door must not refuse a write the SDK accepts.
+        A non-list value that IS walkable is CAPPED, never refused outright, for
+        that same #1934 reason.
         """
         if value is None:
             return None, 0
+        if type(value) in _COUNTED_BY_LEN:
+            return value, len(value)
         try:
-            return value, len(value)
-        except Exception:  # an uncooperative `len` is not a refusal
-            pass
-        if hasattr(value, "__iter__") or hasattr(value, "__getitem__"):
-            try:
-                value = list(value)
-            except Exception:  # an uncooperative iterable is the SDK's to refuse
-                return value, 0
-            return value, len(value)
-        return value, 0
+            value = list(value)
+        except Exception:
+            # Not walkable: no iteration, no reliable count. Refuse rather than
+            # hand back a number the caller could step past.
+            return value, -1
+        return value, len(value)
 
     options, n_options = _menu(options)
     evidence, n_evidence = _menu(evidence)
@@ -5998,24 +6006,26 @@ def tortoise_file_decision(options: Any, evidence: Any,
     else:
         n_option_entities = 0
 
-    if n_options > MAX_FILE_DECISION_OPTIONS:
-        return _SafeError({"error": f"file_decision options exceed the cap "
-                                    f"({MAX_FILE_DECISION_OPTIONS})",
-                           "code": ERR_QUOTA})
-    if n_evidence > MAX_FILE_DECISION_EVIDENCE:
-        return _SafeError({"error": f"file_decision evidence exceeds the cap "
-                                    f"({MAX_FILE_DECISION_EVIDENCE})",
-                           "code": ERR_QUOTA})
-    # ⛔ THE NEW ARGUMENT IS ON THE SAME AXIS AS `options`, so it takes the same cap.
-    # `option_entities` opens the MENU instead of the labels (one `consideredIn`
-    # edge plus one existence probe per id, `sdk._file_decision`), and it arrived
-    # as a kwarg the two caps above never saw: 500 ids paid one quota unit and
-    # cleared a batch cap the description path respects. Counted in the weight too,
-    # because the cap bounds ONE call and the weight is what the abuse engine sees.
-    if n_option_entities > MAX_FILE_DECISION_OPTIONS:
-        return _SafeError({"error": f"file_decision option_entities exceed the cap "
-                                    f"({MAX_FILE_DECISION_OPTIONS})",
-                           "code": ERR_QUOTA})
+    # ONE loop, so the three arguments cannot drift apart in shape: a value the
+    # helper could not read is ERR_INVALID, a walkable one over its cap is
+    # ERR_QUOTA, and the bodies are the ones these doors already answer with.
+    for _name, _n, _cap in (
+            ("options", n_options, MAX_FILE_DECISION_OPTIONS),
+            ("evidence", n_evidence, MAX_FILE_DECISION_EVIDENCE),
+            ("option_entities", n_option_entities, MAX_FILE_DECISION_OPTIONS)):
+        if _n < 0:
+            return _SafeError({"error": f"file_decision {_name} is not a readable "
+                                        "list of items", "code": ERR_INVALID})
+        if _n > _cap:
+            return _SafeError({"error": f"file_decision {_name} exceed the cap "
+                                        f"({_cap})",
+                               "code": ERR_QUOTA})
+    # ⛔ `option_entities` is on the SAME AXIS as `options`: it opens the MENU
+    # instead of the labels (one `consideredIn` edge plus one existence probe per
+    # id, `sdk._file_decision`), and it arrived as a kwarg the two caps above never
+    # saw — 500 ids paid one quota unit and cleared a batch cap the description
+    # path respects. It is in the weight too, because the cap bounds ONE call and
+    # the weight is what the abuse engine sees.
     result = _safe(_quota_gated(_get_org_sdk().write_question, "points",
                           abuse_weight=lambda r, a, k: (
                               1
