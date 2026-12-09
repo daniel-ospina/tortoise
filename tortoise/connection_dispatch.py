@@ -3132,11 +3132,18 @@ _CAUSE_SPANS_VERB = "source-spans-verb"
 #:
 #: ⚠️ THIS IS NOT THE LANGUAGE'S PREPOSITION SET: a spelling it does not carry (*"recorded
 #: verbatim by Alice …"* — an adverb first, with no clause separator) still reads as
-#: ATTRIBUTIVE, so the participle clause is absorbed into the identity and the pair keeps the
-#: PRE-EXISTING write this change does not close. That class is DECLARED in the README's
-#: residual 2, with its measurement. Closing it needs a structural read of the participle's own
-#: clause, which changes what the typer treats as `core` — the blast radius #15667 was filed
-#: for rather than folded in.
+#: ATTRIBUTIVE, so the participle clause is absorbed into the identity. ⛔ And that class is a
+#: WRITE, not a curiosity: with a conjunction before the predicate the agent is dropped by the
+#: backward scan's `_SOURCE_STOP` restart, both sides type the same record, and a NAND is
+#: written between two witnesses; with no conjunction the leg answers `None`, which is the
+#: rung hole this arm exists to close. Both are pre-existing (measured on `origin/main`),
+#: declared in the README's residual 2, and pinned `xfail(strict=True)` — closing them needs a
+#: structural read of the participle's own clause, which changes what the typer treats as
+#: `core` — the blast radius #15667 was filed for rather than folded in.
+#:
+#: ⚠️ The `_AUXILIARIES` half can only fire on a spelling English does not normally produce
+#: (*"recorded is …"*), so it is a guard for non-canonical/ASR input rather than for the two
+#: shapes above; its only possible effect is a MISS, never a write.
 _CLAUSE_HEADING_TOKENS: frozenset[str] = _PREPOSITIONS | _AUXILIARIES
 
 

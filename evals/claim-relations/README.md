@@ -192,14 +192,16 @@ The columns, so they cannot be read as more than they are:
   token count had not been applied to the clock).
   Per ambiguous pair that is 1,323 Jev input tokens or 431 in / 5 out chat-model
   tokens — measured **$0.0000617/pair** for the chat model at the priced row. ⛔ **Quote the
-  per-pair basis and stop there, which is this file's own policy three bullets above:**
-  30 pairs × $0.0000617 reproduces the table's `0.00186`, while a per-run token AGGREGATE does
-  not divide into it — the runs report 12,501 in / 137-143 out for the whole 30-pair pass (that
-  is ≈$0.00179 for the pass, and ≈416 in/pair, not the 431 the per-pair basis names). ⛔ (NOT
-  `0.00142 / 23`, and not a per-run total over a pair count: an earlier cut divided the run's
-  aggregate by `29`, a denominator nothing in this file publishes and which contradicts this
-  section's own "30 ambiguous pairs cost 90 calls" — an unsupported derivation,
-  `#15652` reviews 22 and 24, measured) — and for
+  per-pair basis and stop there, which is this file's own policy three bullets above; do not
+  present it as a token-for-token reconciliation of the row.** ×30 pairs that is $0.001851,
+  and the row above carries `0.00186` — a ~0.5% gap, inside the completion-token spread this
+  file already documents (137-143 out per run), so the two are quoted as a PAIR and not
+  reconciled. ⛔ The per-run AGGREGATE is a different granularity and must not be divided by a
+  pair count: 12,501 in / 137-143 out for the 30-pair pass is ≈416.7 in/pair and ≈$0.00179
+  for the pass, NOT the 431 the per-pair basis names (431 × 30 = 12,930 ≠ 12,501). ⛔ And
+  neither `0.00142 / 23` nor a per-run total over `29` is a derivation: `29` reproduces 431
+  only by coincidence (`12,501 / 29 = 431.07`) and nothing in this file publishes a 29-pair
+  run (`#15652` reviews 22 and 24, measured) — and for
   Jev a token count rather than a price.
   - **The escalate rung is a third of that**, and it is the shape the capture flag
     arms: 30 pairs → 30 calls, 4,323 in / 50 out tokens, `$0.000619` priced =
@@ -334,10 +336,24 @@ FLAG, not a missing capability.
      ⚠️ And a SENTENCE-INITIAL participle whose FIRST following token the leg does not
      recognise (an adverb, *"Recorded clearly by Alice the lease says the rent is 1000."*)
      absorbs its clause into the identity — source `recorded clearly by alice the lease`
-     (measured). That class is PRE-EXISTING and unchanged by this review: two different agents
-     still separate (`neutral`), one agent stating two rents still contradicts, and the
-     identity is merely ugly. Closing it needs a structural read of the participle's own
-     clause, the blast radius that also leaves residual 5 with #15667.
+     (measured). ⛔ **THAT CLASS IS NOT "MERELY UGLY", and an earlier cut of this line said it
+     was.** Measured on the tree that declared it, one adverb exposes BOTH halves of the write
+     class this issue exists to stop, and neither is a regression of the arm — both reproduce
+     on `origin/main`:
+
+     - **a WRITE, not a miss**: put a conjunction before the predicate and the backward scan
+       restarts after it, dropping the agent — `"Recorded clearly by Alice but the lease says
+       the rent is 1000."` / `"… Bob but … 1200."` types `the lease` on BOTH sides and records
+       a `contradiction` with a NAND between two witnesses;
+     - **the rung hole**: `"Reported clearly by Alice the office is in Lisbon."` / `"… Bob …
+       Porto."` answers `None`, so an armed decider writes through it.
+
+     Both are pinned `xfail(strict=True)` in `tests/test_14924_nand_constraint.py` — a real fix
+     turns them into XPASSes and the markers must go with it — so this is a declared residual
+     with its measurement attached, not an implied one. One agent stating two rents still
+     contradicts, as it should. Closing the class needs a structural read of the participle's
+     own clause, the blast radius that also leaves residual 5 with #15667 (`#15667` carries the
+     measurement).
 
   3. an apostrophe-less OWNER whose name does not end in `s` (`"Alice report says …"`) is
      still read as a record, because that arm keys on the plural `s` that ASR emits and

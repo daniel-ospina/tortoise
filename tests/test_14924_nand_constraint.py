@@ -8823,10 +8823,15 @@ class TestAReportIsNotAClaim:
         # left the pair to the rung (`Reported by Alice, the office is in Lisbon.` / `… Bob …
         # Porto.` — `held` unarmed, `contradiction` with a decider). Both are pinned on the
         # CAUSE, because `None` is the rung hole this arm exists to close.
-        # ⛔ AND THE GUARD IS NOT A WORD LIST (#15652 review 23, measured): reading only the
-        # token after the participle let ONE interposed adverb (`recorded today BY Alice`) or
-        # an unlisted preposition (`recorded THROUGH Alice`) restore the same witness NAND,
-        # so every spelling below is a live regression test for the RULE, not for a string.
+        # ⛔ AND THE GUARD IS PARTLY A WORD LIST, WHICH IS WHY THE RESIDUAL IS DECLARED
+        # (#15652 reviews 23-24, measured): signal (a) is a membership test on a FINITE
+        # table. `by` without punctuation and `through` before a conjunction are the two
+        # spellings that pin it — delete either word from `_PREPOSITIONS` and the pair it
+        # carries WRITES a NAND between two witnesses instead of abstaining. The comma'd and
+        # semicolon'd spellings below are carried by the SEPARATOR, not by the table, so they
+        # are not evidence about it. A first token the table does not carry keeps the
+        # pre-existing identity-absorbing read, which is residual 2, not a property this arm
+        # claims.
         for a, b in (
                 ("Reported by Alice, the office is in Lisbon.",
                  "Reported by Bob, the office is in Porto."),
@@ -8849,7 +8854,16 @@ class TestAReportIsNotAClaim:
                 ("Reported by Alice the office is in Lisbon.",
                  "Reported by Bob the office is in Porto."),
                 ("reported by alice the office is in lisbon",
-                 "reported by bob the office is in porto")):
+                 "reported by bob the office is in porto"),
+                # ⛔ AND ONE SPELLING THAT ONLY THE TABLE CAN CARRY (#15652 review 24,
+                # measured): with a conjunction before the predicate and no clause separator
+                # before the agent, the backward scan restarts after the conjunction and
+                # DROPS the agent — both sides type `the lease`. With `through` in
+                # `_PREPOSITIONS` the participle is clause-heading and the pair is neutral;
+                # delete `through` and this pair WRITES a NAND between two witnesses, which is
+                # what makes the membership signal a pin rather than a claim.
+                ("Recorded through Alice but the lease says the rent is 1000.",
+                 "Recorded through Bob but the lease says the rent is 1200.")):
             passive = attribution_decision(a, b)
             assert passive is not None, (a, b)
             assert passive["verdict"] == NLI_NEUTRAL, (a, b, passive)
@@ -9106,6 +9120,42 @@ class TestAReportIsNotAClaim:
             "The 2024 lease says the licence limit is 20.",
             "The 2026 lease says the licence limit is 25.")
         assert seats is not None and seats["verdict"] == NLI_CONTRADICTION, seats
+
+    @pytest.mark.xfail(strict=True, reason=(
+        "a sentence-initial participle whose FIRST token is an adverb (`Recorded clearly by "
+        "Alice …`) is not recognised as clause-heading, and when a conjunction follows the "
+        "agent the backward scan drops it: both sides type the SAME record and a NAND is "
+        "written between two witnesses. Pre-existing (measured on main), declared in "
+        "evals/claim-relations/README.md residual 2, and closing it needs the structural read "
+        "of the participle's own clause tracked with #15667"))
+    def test_an_adverb_before_the_agent_does_not_write_between_two_witnesses(self) -> None:
+        """⛔ THE DECLARED RESIDUAL IS A WRITE AND A RUNG HOLE, NOT "MERELY UGLY".
+
+        Residual 2 declares the first-token class (an adverb before the agent) and an
+        earlier cut of it described the consequence as an ugly identity that still
+        separates two agents. Measured on the tree that shipped it, that is false in two
+        directions, and this pin holds both so the declaration cannot drift back:
+
+        * with a CONJUNCTION before the predicate the agent is dropped by the backward
+          scan's ``_SOURCE_STOP`` restart, both sides type ``the lease``, and the pair
+          WRITES — the exact class #15646 exists to stop;
+        * with no conjunction the leg answers ``None``, which is the rung hole the arm
+          exists to close (an armed decider writes through it).
+
+        Both reproduce on ``origin/main``, so neither is a regression of this branch: the
+        defect is the DECLARATION claiming the class is safe. `xfail(strict=True)` means a
+        real fix turns this into an XPASS and the marker must be deleted with it.
+        """
+        from tortoise.connection_dispatch import attribution_decision
+
+        duplicated = attribution_decision(
+            "Recorded clearly by Alice but the lease says the rent is 1000.",
+            "Recorded clearly by Bob but the lease says the rent is 1200.")
+        assert duplicated is not None and not writes_nand(duplicated), duplicated
+        untyped = attribution_decision(
+            "Reported clearly by Alice the office is in Lisbon.",
+            "Reported clearly by Bob the office is in Porto.")
+        assert untyped is not None, untyped
 
     def test_the_armed_rung_cannot_overrule_attribution_and_the_write_gate_follows(
             self) -> None:
