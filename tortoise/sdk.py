@@ -40282,9 +40282,14 @@ class TortoiseSDK:
         an ordinary ENTITY playing that role, never a `pointKind: option` Point
         (#14910). So the call writes:
 
-          * the decision **Event**, concluded at write time (``endedAt`` + the word
-            ``live`` — the table's row 3, which `live.refuse_event_lifecycle_state`
-            enforces);
+          * the decision **Event**, created OPEN — the table's row 2, ``status
+            'live'`` and NO ``endedAt`` — and CONCLUDED by the ``selectedIn`` write
+            below, which stamps ``endedAt`` (row 3). ⛔ The end is left to that
+            door, not stamped at creation: an exception anywhere between the two
+            used to leave an ended decision with no selection, which
+            ``participation_roles`` reads as *weighed and passed over* for every
+            option — a decision recorded as having rejected its whole menu, minted
+            by a failure (#15147 S10 review cycle 2);
           * one ``consideredIn`` participation edge per option → the decision
             (the declared predicate S4 landed; the ROLE is derived from the
             ``selectedIn`` edges and never stored);
@@ -40347,7 +40352,11 @@ class TortoiseSDK:
             choice: 0-indexed index into the options (the chosen option)
             option_entities: ids of existing entities to use as the options
 
-        Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...]}.
+        Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...]},
+        plus — ADDITIVE, when the selection door supplied them — ``close_readings``
+        (the numbers the ranking saw at the close) and ``concluded`` /
+        ``added_to_menu`` from that door's echo. The first four keys are
+        unchanged, so a caller reading the documented contract is unaffected.
         """
         # Local import: `decide_wiring` is a leaf module (no imports of its own) and
         # is the declared home of the predicate and of the default option kind — the
@@ -40428,7 +40437,15 @@ class TortoiseSDK:
         #    `selectedIn` EDGE (below), because a field could only ever hold one
         #    chosen option. There is no decision Point: a claim cannot be the
         #    process (#15147 S1/S2).
-        now = _now_iso()
+        #    ⛔ ONE SPELLING FOR BOTH ENDS. `startedAt` used to carry
+        #    `_now_iso()`'s microsecond precision while the door stamps `endedAt`
+        #    truncated to whole seconds — so the end landed BEFORE the start on
+        #    essentially every call (`…T12:00:00Z` < `…T12:00:00.123456+00:00`),
+        #    and the record said the deliberation concluded before it opened.
+        #    Same formatter as the door, so the window cannot invert.
+        from datetime import UTC, datetime
+
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         decision = self._create_event(
             f"Decision: {labels[choice]}",
             eventKind="decision",

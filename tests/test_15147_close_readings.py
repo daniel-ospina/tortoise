@@ -303,6 +303,58 @@ def test_a_reissued_selection_writes_nothing_and_a_partial_one_completes(sdk):
     assert len(finished) == 2, "the retry completed the record, it did not gap it"
 
 
+def test_a_reading_whose_source_link_never_landed_is_reported_every_time(sdk):
+    """A gap that nothing else can repair is never retired by a retry's silence.
+
+    ``link_source_to_entity`` is a ``MATCH … MERGE`` that answers ``None``, so a
+    ``:Source`` link can be absent with no error — and nothing re-issues it for an
+    option that already has its reading. So BOTH exits report the gap: the one
+    that completes a partial record (which rewrites the missing rows only) and the
+    one that finds nothing left to write. A retry that answered "already recorded"
+    and nothing else would turn a real gap into a silent one.
+    """
+    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    decision_id = filed["decision_id"]
+    rows = decision_readings.stored_close_readings(sdk, decision_id)
+    kept, lost = rows[0], rows[1]
+
+    # A HALF-written record, plus a provenance gap on the row that survived.
+    _graph(sdk).query("MATCH (e:Event {eventId: $i}) DETACH DELETE e",
+                      params={"i": lost["eventId"]})
+    _graph(sdk).query(
+        "MATCH (s:Source)-[r:references]->(e:Event {eventId: $i}) DELETE r",
+        params={"i": kept["eventId"]})
+
+    completed = decision_readings.close_readings(sdk, decision_id,
+                                                 if_absent=True)
+    assert [row["option_id"] for row in completed["written"]] == [lost["optionId"]]
+    assert completed["provenance_unlinked"] == [kept["eventId"]], (
+        "the row the retry did NOT rewrite still carries its gap")
+
+    # …and the fast path (nothing left to write) reports it too.
+    _graph(sdk).query(
+        "MATCH (s:Source)-[r:references]->(e:Event {eventId: $i}) DELETE r",
+        params={"i": kept["eventId"]})
+    again = decision_readings.close_readings(sdk, decision_id, if_absent=True)
+    assert again["written"] == []
+    assert again["reason"] == "already recorded"
+    assert again["provenance_unlinked"] == [kept["eventId"]]
+
+
+def test_the_deliberation_window_never_inverts(sdk):
+    """``startedAt <= endedAt`` — the end is stamped by the selection, not before it.
+
+    ⛔ The two ends are written by two different places (the create, and the
+    ``selectedIn`` door), so they must agree on ONE spelling: with microseconds on
+    one and whole seconds on the other, the end lands *before* the start on every
+    call and the record says the deliberation concluded before it opened.
+    """
+    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    props = _event(sdk, filed["decision_id"])
+    assert props["startedAt"] and props["endedAt"]
+    assert props["startedAt"] <= props["endedAt"]
+
+
 def test_an_option_that_is_not_an_object_is_still_linked(sdk):
     """A Point option gets ``aboutPoint`` — the predicate that can address it.
 

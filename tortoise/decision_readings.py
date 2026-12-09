@@ -319,21 +319,27 @@ def _recorded_readings(sdk, decision_id: str) -> dict[str, str]:
 
 
 def _menu_option_ids(sdk, decision_id: str) -> list[str]:
-    """The options the decision WEIGHED — its ``consideredIn`` menu, by id.
+    """The options the decision WEIGHED — from the ranking's own derivation.
 
     ⛔ IDS, not a count. A count cannot answer "is every weighed option
     recorded": a deleted option leaves its reading behind (the ``:Event``
     survives the entity; the ``consideredIn`` edge does not) and a menu that then
     GROWS can reach the same cardinality with a gap inside it — the arithmetic
     says "complete" while a weighed option has no reading at all.
+
+    ⛔ AND THE POPULATION IS `participation_roles`', NOT A SECOND QUERY. The
+    coverage gate must ask about exactly the ids `_rank_options` writes
+    ``optionId`` from, and its own Cypher spells the member key
+    ``coalesce(o.id, o.name)``. A local spelling that adds ``o.eventId`` — which
+    an earlier cut of this function did — is a DIFFERENT set: an option carrying
+    ``eventId`` but no ``id`` made the gate ask for an id the readings can never
+    carry (so it never fired), and two options whose ``id``/``eventId`` cross
+    collapsed to one element (so it fired with a weighed option unrecorded). One
+    derivation, borrowed.
     """
-    rows = sdk._get_proj().g.ro_query(
-        "MATCH (o)-[:consideredIn]->(d:Event) WHERE d.id = $d OR d.eventId = $d "
-        "RETURN DISTINCT coalesce(o.id, o.eventId, o.name)",
-        params={"d": decision_id},
-    ).result_set
-    return [row[0] for row in rows
-            if isinstance(row[0], str) and row[0]]
+    from .decide_wiring import participation_roles
+
+    return sorted(participation_roles(sdk, decision_id)["roles"])
 
 
 def _provenance_linked(sdk, reading_id: str, source_url: str) -> bool:
@@ -449,7 +455,14 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
     source_url = f"{SOURCE_URL_PREFIX}{resolved}"
     written: list[dict] = []
     unlinked: list[str] = []
-    provenance_unlinked: list[str] = []
+    # ⛔ THE ROWS THIS CALL DOES NOT REWRITE ARE STILL CHECKED. A reading whose
+    # `:Source` link no-opped stays unlinked forever — nothing re-issues the
+    # write for an already-recorded option — so a retry that only probed the rows
+    # it was about to create would report a gap exactly once and then retire it
+    # by saying "already recorded". Both exits report, not just the fast one.
+    provenance_unlinked: list[str] = [
+        reading_id for reading_id in recorded.values()
+        if reading_id and not _provenance_linked(sdk, reading_id, source_url)]
 
     for row in pending:
         option_id = row["option_id"]
