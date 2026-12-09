@@ -339,10 +339,17 @@ def cohort_org_ids(since: str) -> list[str]:
         _logger.error(
             "cost cohort exceeds the priced bound (fail-closed): bound=%s "
             "resolved=%s", _MAX_COHORT_ORGS, len(ids))
+        # ⛔ NO COHORT SIZE IN THE BODY (review round 6, P2 — the same rule the
+        # spend arm now follows): `len(ids)` is every org in the cohort, so it
+        # tells one tenant how many OTHERS share it, and the resolved count is
+        # already on the operator line above. The BOUND is our published
+        # configuration, not tenant data, so naming it is deliberate: it is
+        # what makes the refusal explainable ("we gate up to N") and it does
+        # not describe the cohort itself.
         raise QuotaCheckError(
-            f"cohort is larger than the {_MAX_COHORT_ORGS}-org bound this cap "
-            f"will gate ({len(ids)} orgs) — refusing to evaluate the ceiling "
-            f"over a partial cohort (fail-closed)"
+            f"the cost cohort is larger than the {_MAX_COHORT_ORGS}-org bound "
+            "this cap can gate - refusing to evaluate the ceiling over a "
+            "partial cohort"
         )
     return ids
 

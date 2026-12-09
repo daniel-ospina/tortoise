@@ -1146,8 +1146,14 @@ def test_cohort_larger_than_the_priced_bound_fails_closed(monkeypatch):
     monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
     monkeypatch.setattr(sc, "get_control_plane", lambda: plane)
 
-    with pytest.raises(QuotaCheckError, match="larger than the"):
+    with pytest.raises(QuotaCheckError, match="larger than the") as caught:
         _cc.cohort_org_ids(COHORT_SINCE)
+    # ⛔ WHICH bound is published; the RESOLVED COUNT is not (review round 6,
+    # P2). The bound is our configuration (explains the refusal), the count is
+    # every org in the cohort — i.e. how many OTHER tenants a caller here shares
+    # it with — so it belongs on the operator line only.
+    assert f"{over} orgs" not in str(caught.value), caught.value
+    assert "orgs)" not in str(caught.value), caught.value
 
     # and the bound is exactly where it says it is: one fewer org resolves
     plane.orgs = plane.orgs[:_cc._MAX_COHORT_ORGS]
