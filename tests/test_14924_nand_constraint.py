@@ -9175,15 +9175,20 @@ class TestAReportIsNotAClaim:
             "Recorded, the very detailed quarterly finance lease says the rent is 1000."
         ).anonymous_cause == _CAUSE_UNSTATED
         # ⛔ AND THE HEADING TABLE IS PINNED, WHICH IT WAS NOT (#15679 review, measured): with
-        # `headed = False` this whole file stayed GREEN (431 passed at this head) while BOTH halves of
-        # `_CLAUSE_HEADING_TOKENS` stopped being read. The cost differs per half, and both are
-        # misses of a kind the leg is allowed to make but must not make SILENTLY: the
+        # `headed = False` this whole file stayed GREEN (431 passed at this head) while BOTH
+        # halves of `_CLAUSE_HEADING_TOKENS` stopped being read. The cost differs per half, and
+        # both are misses of a kind the leg is allowed to make but must not make SILENTLY: the
         # PREPOSITION half turned its pair back into the `contradiction` the tree #15679 was
-        # CUT ON (`92f2efb952`, main before this arm) records
-        # (a TRUE contradiction lost), and the AUXILIARY half handed its pair to the rung
-        # (`None`), which an armed decider can answer with a NAND. Each row below is carried by
-        # ONE half of the table — drop `in` from `_PREPOSITIONS` and the first reds; drop `is`
-        # from `_AUXILIARIES` and the second does.
+        # CUT ON (`92f2efb952`, main before this arm) records (a TRUE contradiction lost), and
+        # the AUXILIARY half handed its pair to the rung (`None`), which an armed decider can
+        # answer with a NAND. ⛔ AND THE MUTANT THAT PROVES EACH ROW REMOVES ITS HALF FROM THE
+        # COMBINED TABLE, not a member from its set: `_CLAUSE_HEADING_TOKENS = _PREPOSITIONS`
+        # (aux half gone) reds THIS AUXILIARY row at `heading_pair is not None`, and the mirror
+        # `= _AUXILIARIES` (preposition half gone) reds THIS PREPOSITION row at the verdict
+        # assert — 1 failed / 430 passed each, measured (#15711 review round 3). ⚠️ Dropping
+        # `is` from `_AUXILIARIES` does NOT demonstrate the aux row: it reds FIRST at the
+        # `is confirming` predicate-form pin (line 9005), which is a different, pre-existing
+        # assertion, so that mutation cannot detect the loss of this row.
         for a, b, why in (
                 ("Recorded in March the lease says the rent is 1000.",
                  "Recorded in March the lease says the rent is 1200.",
