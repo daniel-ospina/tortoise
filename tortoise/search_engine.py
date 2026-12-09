@@ -2405,14 +2405,16 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
         # by construction.
         entry["residencySource"] = residency_source
     if residency_declaration_read is not None:
-        # WHAT THE MARKER HELD (`meta:residency` · `malformed:…` ·
-        # `unreadable:…` · `absent:no-meta-node` · `unread:TORTOISE_RESIDENCY`),
-        # which `residencySource` cannot report once a declaration falls through
-        # to this leg's arming. ⛔ The last two are DIFFERENT and neither is
-        # `None`: "the marker was read and held nothing" is repaired by writing a
-        # `:Meta` node, "the marker was never read" by arming
-        # `TORTOISE_RESIDENCY` — different repairs, so the trace must not fold
-        # them (`record_lexical._marker_read`).
+        # WHAT THE MARKER HELD, which `residencySource` cannot report once a
+        # declaration falls through to this leg's arming. ⛔ The two sentinels are
+        # DIFFERENT: `absent:no-meta-node` (read, held nothing — write a `:Meta`
+        # node) vs `unread:TORTOISE_RESIDENCY` (never read — arm the flag), so the
+        # trace must not fold them into `None` (`record_lexical._marker_read`).
+        # ⚠️ The key is ABSENT in one more state, and absence is not a value: no
+        # router was asked at all (`sdk._record_lexical_searcher` with no graph
+        # handle, so `route is None`) — nothing was decided, so there is nothing
+        # to report. The vocabulary above is complete only for reads where a
+        # decision exists.
         entry["residencyDeclaration"] = residency_declaration_read
     return entry
 

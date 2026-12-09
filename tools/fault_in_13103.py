@@ -293,7 +293,7 @@ def _measure_leg(scope, query: str, limit: int) -> dict:
 
 
 def _measure_tail(graph, scope, query: str, limit: int, sdk_like=None,
-                  leg_budget_ms: int = 500) -> dict:
+                  leg_budget_ms: int = 500, routed_reason: str | None = None) -> dict:
     """`run_fts_query` WITH the fault-in tail, through the SEARCH DOOR.
 
     ⛔ THROUGH THE DOOR, not `rt.searcher(...)` directly. The door
@@ -318,6 +318,15 @@ def _measure_tail(graph, scope, query: str, limit: int, sdk_like=None,
     pg_text = _record_lexical_searcher(
         sdk_like, timeout_ms=leg_budget_ms,
         projection=SimpleNamespace(g=graph))
+    # ⛔ THE DOOR WAS ASKED, SO ITS ANSWER MUST BE THE ROUTER'S. A door that
+    # stopped consulting the router (always returning a searcher when armed)
+    # leaves every downstream check green — the tail still finds the needle — so
+    # the routing half of this change would be reported, never measured.
+    door_reason = getattr(pg_text, "residency_reason", None)
+    if routed_reason is not None and door_reason != routed_reason:
+        _fail("the SEARCH DOOR handed back a searcher that does not carry the "
+              f"router's reason (door={door_reason!r}, router={routed_reason!r}) "
+              "— the leg is no longer routed")
     if pg_text is None:
         # ⛔ Do NOT name a cause here: the door returns `None` for four reasons
         # (leg unarmed, router `serve`, an unresolvable tenant, a swallowed
@@ -566,11 +575,13 @@ def main(argv: list[str] | None = None) -> int:
 
     sdk_like = _SdkLike()
     leg = _measure_leg(scope, NEEDLE_QUERY, args.limit)
-    tail = _measure_tail(graph, scope, NEEDLE_QUERY, args.limit, sdk_like)
+    tail = _measure_tail(graph, scope, NEEDLE_QUERY, args.limit, sdk_like,
+                         routed_reason=route.reason)
     #: THE SATURATED ARM (#15546): the graph answers in full and the record-only
     #: node must still come back. Measured through the SAME two functions the
     #: empty-answer arm uses, so the two cannot drift.
-    sat = _measure_tail(graph, scope, SATURATED_QUERY, args.limit, sdk_like)
+    sat = _measure_tail(graph, scope, SATURATED_QUERY, args.limit, sdk_like,
+                        routed_reason=route.reason)
     sat_ids = [row[0] for row in sat["rows"]]
     tail_ids = [row[0] for row in tail["rows"]]
     missing = [pid for pid in tail_ids if pid not in

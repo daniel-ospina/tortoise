@@ -212,12 +212,22 @@ def test_the_search_door_routes_through_the_residency_router(monkeypatch):
         else:
             monkeypatch.setenv("TORTOISE_RESIDENCY", flag)
         _declare(monkeypatch, ABSENT)
-        route = rl.set_read_route(object())
+        sink: dict = {}
+        route = rl.set_read_route(object(), sink)
         assert route.fetches_record, (
             f"an ABSENT declaration must not read as `hot` (flag={flag!r}): the "
             "leg would be armed and inert")
         assert route.reason == "residency-miss"
         assert route.coordinate is None, "a set read names no label:key coordinate"
+        # ⛔ The sentinel follows the FLAG POSITION, and the difference is the
+        # whole point: with the marker read, a graph with no `:Meta` node reports
+        # `absent:no-meta-node`; with it unread, `unread:TORTOISE_RESIDENCY`.
+        # (`read_declaration` returns a ResidencyDeclaration whose `source` is
+        # None when there is no `:Meta` node, so keying the first sentinel on the
+        # OBJECT being None left it unreachable and folded it back into None.)
+        expected = ("absent:no-meta-node" if flag else "unread:TORTOISE_RESIDENCY")
+        assert sink["declaration_read"] == expected, (
+            f"flag={flag!r}")
 
     # 2. An explicit COMPLETE declaration says the cache can see everything, so
     #    the record adds nothing — and the DOOR supplies no searcher at all.
@@ -272,9 +282,9 @@ def test_the_search_door_routes_through_the_residency_router(monkeypatch):
     monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
     # ⛔ BOTH flags, and that is the point of the arm: with `TORTOISE_RESIDENCY`
     # off no declaration is read ANYWHERE, so the malformed `:Meta` node is not
-    # seen at all (`declaration_read is None` — indistinguishable from absent,
-    # because there it IS absent). The broken-declaration case only exists with
-    # the marker armed.
+    # seen at all — and `declaration_read` then reports
+    # `unread:TORTOISE_RESIDENCY`, NOT `absent:no-meta-node`: the marker was
+    # never asked. The broken-declaration case only exists with the marker armed.
     monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
     _declare(monkeypatch, _declaration(residency.COVERAGE_COMPLETE,
                                        "malformed:'partal'"))
@@ -341,7 +351,11 @@ def test_a_failing_record_leg_never_costs_the_graphs_answer():
                       "label not served")))
     entry = next(e for e in declined if e.get("provenance") == "record_lexical")
     assert entry.get("reason") == "record_text_declined"
+    assert entry.get("residency") == "residency-miss", (
+        "a DECLINE still says why the leg was asked — the two have different "
+        "repairs, and this site is a different call from the appending one")
     assert entry.get("residencySource") == "arming:TORTOISE_RECORD_TEXT_LEG"
+    assert entry.get("residencyDeclaration") == "malformed:'partal'"
 
 
 def test_the_fault_in_label_is_present_only_and_never_reads_as_an_absence():

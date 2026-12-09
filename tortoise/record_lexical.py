@@ -206,20 +206,23 @@ def armed(record_dsn: str | None = None) -> bool:
 MARKER_NOT_READ = "unread:TORTOISE_RESIDENCY"
 
 
-def _marker_read(declared) -> str:
+def _marker_read(declared, *, read: bool) -> str:
     """What the MARKER held, in the module's own `source` vocabulary.
 
-    ``None`` when ``read_declaration`` ran and found no ``:Meta`` node; a sentinel
-    when it never ran at all, because ``residency_enabled()`` is false and the
-    product reads no declaration anywhere on such a deployment (§2.0). A caller
-    that could not tell those apart would read *"nothing was declared"* off a
-    marker nobody asked.
-    """
-    from .residency import residency_enabled
+    ⛔ ``read`` IS PASSED IN, never re-derived. ``residency_enabled()`` decides once,
+    at the top of :func:`set_read_route`; asking it a second time here would be a
+    second decision over the same evidence, and if the two disagreed the field
+    would report ``absent:no-meta-node`` — *"the marker was read and held
+    nothing"* — for a call that never read it.
 
+    ⛔ AND "READ, HELD NOTHING" IS ``declared.source is None``, NOT ``declared is
+    None``. ``read_declaration`` returns a real ``ResidencyDeclaration`` when there
+    is no ``:Meta`` node (``residency.py``), so keying the sentinel on the object
+    would leave it unreachable and leave the fold this field exists to undo.
+    """
     if declared is not None:
-        return declared.source
-    return MARKER_NOT_READ if not residency_enabled() else _ABSENT_MARKER
+        return declared.source or _ABSENT_MARKER
+    return _ABSENT_MARKER if read else MARKER_NOT_READ
 
 
 #: The marker WAS read and carried nothing: no `:Meta` node in this graph.
@@ -329,7 +332,8 @@ def set_read_route(g, out: dict | None = None):
     )
     from .residency_router import route_residency
 
-    declared = read_declaration(g) if residency_enabled() else None
+    marker_on = residency_enabled()
+    declared = read_declaration(g) if marker_on else None
     if declared is not None and declared.source == f"meta:{DECLARATION_META_KEY}":
         declaration = declared
     elif is_truthy(os.environ.get(ARMING_ENV)):
@@ -340,7 +344,7 @@ def set_read_route(g, out: dict | None = None):
         # `marker=None`, which is the pre-existing behaviour.
         if out is not None:
             out["declaration_source"] = None
-            out["declaration_read"] = _marker_read(declared)
+            out["declaration_read"] = _marker_read(declared, read=marker_on)
         return route_residency(marker=None, coordinate=None)
     if out is not None:
         out["declaration_source"] = declaration.source
@@ -352,7 +356,7 @@ def set_read_route(g, out: dict | None = None):
         # one (`malformed:'partal'`) both fall to this leg's arming, so the sink
         # would report `arming:TORTOISE_RECORD_TEXT_LEG` — identical to a graph
         # with no `:Meta` node at all, and identical to each other.
-        out["declaration_read"] = _marker_read(declared)
+        out["declaration_read"] = _marker_read(declared, read=marker_on)
     # ⭐ THE SET-READ ARM OF `mark_residency`, and `hits=0` is not a lie about the
     # answer. `hits > 0` exists to let a NON-EMPTY answer prove visibility for a
     # read that NAMED a key; a set read names none, and a non-empty answer proves
