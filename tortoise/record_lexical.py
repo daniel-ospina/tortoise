@@ -199,10 +199,11 @@ def armed(record_dsn: str | None = None) -> bool:
         return False
 
 
-#: What ``declaration_read`` reports when the marker was never READ. Distinct from
-#: ``None``, which means the marker WAS read and held nothing. ⛔ The two have
-#: different repairs — one is a flag, the other is a `:Meta` node — so collapsing
+#: What ``declaration_read`` reports when the marker was never READ. ⛔ NOT ``None``
+#: and NOT ``absent:no-meta-node``: "read, held nothing" is the latter, and the two
+#: have different repairs — one is a flag, the other a `:Meta` node — so collapsing
 #: them is the same conflation ``declaration_source`` exists to end, one level up.
+#: (``_marker_read`` never returns ``None``: a ``None`` would re-create that fold.)
 MARKER_NOT_READ = "unread:TORTOISE_RESIDENCY"
 
 

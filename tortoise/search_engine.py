@@ -2410,10 +2410,11 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
         # DIFFERENT: `absent:no-meta-node` (read, held nothing — write a `:Meta`
         # node) vs `unread:TORTOISE_RESIDENCY` (never read — arm the flag), so the
         # trace must not fold them into `None` (`record_lexical._marker_read`).
-        # ⚠️ The key is ABSENT in one more state, and absence is not a value: no
-        # router was asked at all (`sdk._record_lexical_searcher` with no graph
-        # handle, so `route is None`) — nothing was decided, so there is nothing
-        # to report. The vocabulary above is complete only for reads where a
+        # ⚠️ The key is ABSENT in TWO states, and absence is not a value: no router
+        # was asked at all — `sdk._record_lexical_searcher` with no graph handle
+        # (`route is None`), and a caller that supplies `pg_text` directly without
+        # `residency_reason` (a tool, or a test) — nothing was decided, so there is
+        # nothing to report. The vocabulary above is complete only where a
         # decision exists.
         entry["residencyDeclaration"] = residency_declaration_read
     return entry

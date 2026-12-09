@@ -296,6 +296,34 @@ def test_the_search_door_routes_through_the_residency_router(monkeypatch):
         "collapsing them makes a broken declaration invisible")
 
 
+def test_the_residency_flag_is_read_once_per_route(monkeypatch):
+    """One decision per read: the flag is asked ONCE, then passed down.
+
+    `set_read_route` reads `TORTOISE_RESIDENCY` at the top and hands the answer to
+    `_marker_read`. Asking it twice is not a micro-optimisation: if the two reads
+    disagreed the sink would report `absent:no-meta-node` — *"the marker was read
+    and held nothing"* — for a call that never read it, which is a fabricated
+    diagnosis in the module whose subject is not doing that.
+    """
+    from tortoise import record_lexical as rl
+    from tortoise import residency
+
+    calls = []
+    monkeypatch.setattr(residency, "residency_enabled",
+                        lambda: (calls.append(1), True)[1])
+    monkeypatch.setattr(residency, "read_declaration",
+                        lambda g, **kw: residency.ResidencyDeclaration())
+    monkeypatch.setattr(residency, "mark_residency",
+                        lambda *a, **kw: residency.RESIDENCY_NOT_HOT)
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+    sink: dict = {}
+    rl.set_read_route(object(), sink)
+    assert len(calls) == 1, (
+        f"the flag was read {len(calls)}x in one route — a second read can "
+        "disagree with the first and fabricate a diagnosis")
+    assert sink["declaration_read"] == "absent:no-meta-node"
+
+
 def test_a_resident_hit_wins_over_the_records_copy_of_it():
     """The record's SCORE never replaces a resident hit's — on either arm.
 

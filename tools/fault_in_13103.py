@@ -318,32 +318,32 @@ def _measure_tail(graph, scope, query: str, limit: int, sdk_like=None,
     pg_text = _record_lexical_searcher(
         sdk_like, timeout_ms=leg_budget_ms,
         projection=SimpleNamespace(g=graph))
-    # ⛔ THE DOOR WAS ASKED, SO ITS ANSWER MUST BE THE ROUTER'S. A door that
+    # ⛔ A MISSING SEARCHER IS DECIDED FIRST, and as a CHECK rather than an abort:
+    # a door that hands back nothing while the router said `fetch-record` is a
+    # MEASURED product inconsistency, so it belongs in the report at exit 3 — not
+    # in "no verdict" at exit 2, which is for a measurement that could not be
+    # taken. (Bailing out here also skipped every later arm and never emitted the
+    # `route` field the message pointed at.)
+    if pg_text is None:
+        # ⛔ Do NOT name a cause: the door returns None for four reasons (leg
+        # unarmed, router `serve`, an unresolvable tenant, a swallowed exception)
+        # and this function cannot tell them apart.
+        return {"rows": [], "leg_trace": [], "warm_ms": None,
+                "door": {"supplied": False, "reason": None,
+                         "expected": routed_reason}}
+    # ⛔ AND THE DOOR WAS ASKED, SO ITS ANSWER MUST BE THE ROUTER'S. A door that
     # stopped consulting the router (always returning a searcher when armed)
     # leaves every downstream check green — the tail still finds the needle — so
     # the routing half of this change would be reported, never measured.
     door_reason = getattr(pg_text, "residency_reason", None)
-    if routed_reason is not None and door_reason != routed_reason:
-        _fail("the SEARCH DOOR handed back a searcher that does not carry the "
-              f"router's reason (door={door_reason!r}, router={routed_reason!r}) "
-              "— the leg is no longer routed")
-    if pg_text is None:
-        # ⛔ Do NOT name a cause here: the door returns `None` for four reasons
-        # (leg unarmed, router `serve`, an unresolvable tenant, a swallowed
-        # exception), and this function cannot tell them apart — while the probe
-        # has already asked the ROUTER one call earlier. Asserting "the router
-        # routed serve" when the router said `fetch-record` is the same
-        # two-events-one-repair conflation this leg exists to end.
-        _fail("the SEARCH DOOR supplied no record searcher for run_fts_query — "
-              "see the `route` field for the router's own answer; the door also "
-              "returns None when the leg is unarmed, the DSN is unresolved, or "
-              "an exception was swallowed")
     leg_trace: list[dict] = []
     t0 = time.perf_counter()
     rows = run_fts_query(graph, query, entity_type="point", limit=limit,
                          timeout_ms=5000, leg_trace=leg_trace, pg_text=pg_text)
     elapsed_ms = (time.perf_counter() - t0) * 1000
-    return {"rows": rows, "leg_trace": leg_trace, "warm_ms": elapsed_ms}
+    return {"rows": rows, "leg_trace": leg_trace, "warm_ms": elapsed_ms,
+            "door": {"supplied": True, "reason": door_reason,
+                     "expected": routed_reason}}
 
 
 def _measure_fault_in(sdk_like, org: str, gid: str, ids: list[str]) -> dict:
@@ -418,8 +418,26 @@ def _measure_index(scope, query: str, limit: int, seed_dsn: str,
 
 
 
+def _door_supplies(measured: dict) -> bool:
+    """Did the DOOR hand back a searcher while the router said `fetch-record`?"""
+    door = measured.get("door") or {}
+    expected = door.get("expected")
+    # No expectation (unarmed probe) = no verdict on this check; `True` keeps the
+    # three-state rule: an arm that was not asked cannot fail.
+    return True if expected is None else bool(door.get("supplied"))
+
+
+def _door_matches_router(measured: dict) -> bool:
+    """Does the searcher's own reason equal the router's? See `_measure_tail`."""
+    door = measured.get("door") or {}
+    expected = door.get("expected")
+    if expected is None or not door.get("supplied"):
+        return True
+    return door.get("reason") == expected
+
+
 def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
-                    limit: int) -> dict:
+                    limit: int, routed_reason: str | None = None) -> dict:
     """Close the window with `#13989`'s OWN policy, then search through it.
 
     ⛔ THIS INVENT NO POLICY. `projection_eviction.make_room` is the merged
@@ -500,8 +518,9 @@ def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
     pg_text = _record_lexical_searcher(
         _SdkLike(), timeout_ms=500, projection=SimpleNamespace(g=graph))
     if pg_text is None:
-        _fail("the SEARCH DOOR supplied no record searcher for the eviction arm "
-              "— see the `route` field; the leg is off on every real search")
+        return {"door": {"supplied": False, "reason": None,
+                         "expected": routed_reason},
+                "nonresident_key_still_found": False}
     after_rows = run_fts_query(graph, "vendor invoices item 7", entity_type="point",
                                limit=limit, timeout_ms=5000, pg_text=pg_text)
     return {
@@ -649,6 +668,18 @@ def main(argv: list[str] | None = None) -> int:
         # that is not about the code under measurement.
         checks["nonresident_key_still_found"] = bool(
             window.get("nonresident_key_still_found"))
+        # ⛔ THE SAME DOOR CHECK, on the arm that runs LAST — otherwise a door that
+        # stopped consulting the router is caught in `_measure_tail` and invisible
+        # here, which is the hole the check exists to close.
+        checks["window_door_matches_router"] = _door_matches_router(window)
+
+    #: ⛔ THE ROUTING HALF, MEASURED. `_measure_tail` supplies a searcher while
+    #: the router said `fetch-record` — a door that stopped asking the router
+    #: still finds the needle, so without this the routing would be reported,
+    #: never measured. Both arms, because both go through the door.
+    checks["door_supplies_searcher_when_routed"] = _door_supplies(tail)
+    checks["door_matches_router"] = _door_matches_router(tail)
+    checks["saturated_door_matches_router"] = _door_matches_router(sat)
 
     index = {} if args.skip_index_arms else _measure_index(
         scope, NEEDLE_QUERY, args.limit, args.seed_dsn or args.record_dsn)
@@ -678,10 +709,15 @@ def main(argv: list[str] | None = None) -> int:
         "leg": {"count": leg["count"], "cold_ms": round(leg["cold_ms"], 2),
                 "top": [r[0] for r in leg["rows"][:5]]},
         "tail": {"rows": [r[0] for r in tail["rows"]][:10],
-                 "warm_ms": round(tail["warm_ms"], 2),
+                 "warm_ms": (round(tail["warm_ms"], 2)
+                             if tail["warm_ms"] is not None else None),
+                 #: The DOOR's own answer vs the ROUTER's — the routing half of
+                 #: this change, which the needle-finding checks cannot see.
+                 "door": tail.get("door"),
                  "leg_trace": tail["leg_trace"]},
         "saturated_tail": {"rows": [r[0] for r in sat["rows"]][:10],
                            "warm_ms": round(sat["warm_ms"], 2),
+                           "door": sat.get("door"),
                            "leg_trace": sat["leg_trace"]},
         "fault_in": {"ids": sorted(fault["entries"]),
                      "content_chars": len(entry["content"]) if entry else 0,
