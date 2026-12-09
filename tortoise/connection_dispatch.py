@@ -2051,10 +2051,13 @@ def _continuity_cues_in(tokens: Sequence[str]) -> frozenset[str]:
     a hit here is NOT proof of continuity: the cue tokens are HOMONYMS as well as
     assertions (``the distillery's still now runs 500 litres an hour``, ``a stay of
     execution``, ``the remains were reburied``), so a cue can refuse the state leg on a
-    pair that really did change. The direction of that error is the bounded one — a
-    refusal falls through to ``held``, which writes nothing — and it is recorded as a
-    residual on #15630 rather than solved here, because separating the senses needs the
-    cue's own CLAUSE (which is not built: the match is whole-sentence).
+    pair that really did change. The direction of that error is bounded but NOT free: the
+    refusal writes nothing itself, yet `held` joins :func:`held_pairs`, and
+    :func:`veto_held_operators` then refuses a model-declared NAND on the same pair (that
+    pair was already in the set as a supersession, so the veto is not this refusal's
+    doing — the point is that "writes nothing" is not the same as "costs nothing").
+    Separating the senses needs the cue's own CLAUSE, which is not built: the match is
+    whole-sentence. Filed as residual (iii) on #15630 with the other five.
     """
     seq = [str(t) for t in tokens]
     found: set[str] = set()
@@ -2270,6 +2273,14 @@ def _triage_one(
     # `held`. The issue's own wording draws the same line: *"a marker is not a change
     # argument when THE SIDE CARRYING IT also asserts continuity"*.
     continuity = _continuity_cues_in(_raw_token_seq(b.get("content")))
+    # ⛔ THE INITIALIZER IS LOAD-BEARING (#15630 review 2, P1 — a regression this branch
+    # introduced and then removed): the only other assignment is inside
+    # `if check_pair is not None`, so without this line a box where
+    # `tortoise.constraint_incompatibility` cannot be imported raises UnboundLocalError at
+    # the check below instead of recording `arithmetic_leg_unavailable` — the exact
+    # "a leg that vanishes must say so" failure the arm below was written to end, and at
+    # the product seam it takes the whole NAND stage down with it.
+    constraint_verdict = None
     try:
         from .constraint_incompatibility import check_pair
     except ImportError:
@@ -2406,10 +2417,13 @@ def _triage_one(
         # this refuses. Narrowing `offered` for a refused pair would keep the module's
         # escalation ladder and was the alternative considered; refusing the pair outright
         # is preferred because the evidence in hand already says it is not a conflict.
-        # ⚠️ WHAT A REFUSAL COSTS, stated exactly: it writes nothing ITSELF, but `held`
-        # joins `held_pairs`, and `veto_held_operators` then REFUSES a model-declared NAND
-        # on the same pair (#14983) — so a refusal can also suppress a conflict write. That
-        # is the price of the clause-blind residuals below, not a property of "held".
+        # ⚠️ WHAT A REFUSAL COSTS, stated exactly (review 2): NOTHING INCREMENTAL on the
+        # veto path. The supersession it replaces also made `writes_nand` False, so the
+        # pair was already in `held_pairs` and `veto_held_operators` already refused a
+        # model-declared NAND on it. What changes is the LABEL and the interval: a false
+        # replacement is no longer recorded as one. The clause-blind residuals below are
+        # therefore not "free because held writes nothing" — they are bounded because the
+        # outcome is reported (`held`) rather than written.
         #
         # ⛔ RESIDUALS, recorded rather than claimed closed (filed on #15630): this set is
         # a DETECTOR, not the property. (i) A marker scoping over an ADDITION in a
@@ -2434,8 +2448,9 @@ def _triage_one(
             "verdict": "held", "label": None, "band": "held",
             # ⛔ `rung` NAMED EXPLICITLY (review). Without it the record kept the
             # function's initial default (`scope`), which would attribute a refuse-nothing
-            # decision to a rung that never answered — the per-rung reliability read and
-            # `docs/evidence/14911-nand-audit` both read this field.
+            # decision to a rung that never answered — the NAND-audit readers in
+            # `docs/evidence/14911-nand-audit/` (`enumerate_nand.py`, `classify_nand.py`)
+            # group by this field.
             "rung": "held",
             "continuity_refused": sorted(continuity),
             # ⛔ THE SENTENCE STATES WHAT WAS MEASURED, not the conclusion drawn from it

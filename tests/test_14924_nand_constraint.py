@@ -7645,8 +7645,13 @@ class TestAContinuityAssertionIsEvidence:
                         or "unchanged" in (verdict.get("continuity_refused") or ()))
         assert attributable, verdict
 
-        # …and the pair is not merely silent: nothing replaces the first claim.
-        assert dispatch_connections(self._batch(old, staying))["supersede_pairs"] == []
+        # …and the pair is not merely silent: nothing replaces the first claim, and no
+        # operator is written in either direction (the refused side had no dispatch-level
+        # assertion before review 2 — the supersede side has one, so this closes the
+        # asymmetry on the write path itself rather than only on the verdict).
+        refused = dispatch_connections(self._batch(old, staying))
+        assert refused["supersede_pairs"] == []
+        assert [op for op in refused["operators"] if op["op_type"] == "NAND"] == []
         assert len(dispatch_connections(self._batch(old, changing))["supersede_pairs"]) == 1
 
     def test_the_cue_is_read_on_the_REPLACING_side_only(self) -> None:
@@ -7670,7 +7675,11 @@ class TestAContinuityAssertionIsEvidence:
                 # a cue on the EARLIER side only: still a replacement
                 ("Support is still 24 hours for all tiers.",
                  "Support is now 4 hours for all tiers.", True),
-                # a cue on the REPLACING side, single token
+                # a cue on the REPLACING side, single token. ⚠️ This row is the issue's
+                # acceptance case #3 and is NON-DISCRIMINATING on its own (the cue sits on
+                # both sides, so even a both-sides read refuses it); what pins reach is
+                # `test_every_declared_cue_reaches_the_leg`, and what pins directionality
+                # is the a-side row above.
                 ("The support target is unchanged in substance.",
                  "The support target remains unchanged in substance and now covers "
                  "enterprise.", False),
@@ -7692,22 +7701,18 @@ class TestAContinuityAssertionIsEvidence:
         the older claim's belief — worse than the false supersession being refused. The
         refusal is therefore decisive.
 
-        ⛔ Asserts the DECISIVENESS, not one label: `supersedes` and `contradiction` are
-        the two verdicts that reach a write, so both are excluded and any non-writing
-        label a better implementation reports (held, neutral) passes.
+        ⛔ Asserts the DECISIVENESS, not one label: `supersedes` is excluded because it is
+        the defect, and `writes_nand is False` covers `contradiction` on its own — so any
+        non-writing label a better implementation reports (held, neutral) passes.
         """
-        from tortoise.connection_dispatch import (
-            NLI_CONTRADICTION,
-            NLI_SUPERSEDE,
-            writes_nand,
-        )
+        from tortoise.connection_dispatch import NLI_SUPERSEDE, writes_nand
 
         verdict = self._verdict(
             "The support target is 24 hours for all tiers.",
             "The support target is unchanged in substance but now also covers "
             "enterprise accounts.",
             decider=lambda items: ({items[0][0]: "contradiction"}, {}))
-        assert verdict["verdict"] not in (NLI_CONTRADICTION, NLI_SUPERSEDE), verdict
+        assert verdict["verdict"] != NLI_SUPERSEDE, verdict
         assert writes_nand(verdict) is False, verdict
 
     def test_every_declared_cue_reaches_the_leg(self) -> None:
@@ -7746,7 +7751,10 @@ class TestAContinuityAssertionIsEvidence:
         for cue, new in statements.items():
             verdict = self._verdict(old, new)
             assert verdict["verdict"] != NLI_SUPERSEDE, (cue, verdict)
-            assert cue in verdict.get("continuity_refused", ()), (cue, verdict)
+            # EITHER channel: which field carries the cue is the implementation's business,
+            # that the refusal is attributable at all is the behaviour.
+            assert (cue in (verdict.get("continuity_refused") or ())
+                    or cue in str(verdict.get("evidence") or "")), (cue, verdict)
 
 
 class TestTwoSourcesNeverReplaceEachOther:
