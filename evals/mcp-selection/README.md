@@ -80,7 +80,7 @@ python3 evals/mcp-selection/run.py --variants clusters                 # scripte
 python3 evals/mcp-selection/run.py --variants clusters --transport pi  # graded, 6 conditions
 ```
 
-The same 62 wordings and the same fixed distractor set, against three surfaces:
+The same 64 wordings and the same fixed distractor set, against three surfaces:
 
 | row | surface | description text |
 |---|---|---|
@@ -262,10 +262,12 @@ argument correctness. Every call runs with no builtin tools, no `AGENTS.md`, no 
 no extensions (`-nt -nc -ns -ne`) in a scratch cwd, so the model sees **only** that text.
 Queries go in batches (`--batch`, default 24) so one long list cannot degrade the tail by
 attention alone, and the two bands are interleaved before batching — the easy band is
-exactly 24 wordings, so concatenating them would make batch 1 all-easy and every later
+26 wordings, so concatenating them would make batch 1 all-easy and every later
 batch all-confusable, and any per-call effect would land 1:1 on the band comparison. ⛔ The
-last batch is still confusable-only (14 of 38): round-robin exhausts the 24 easy wordings
-first, so a call that fails there costs that band alone. It is also not cluster-even (`write
+last batch is mostly confusable but NOT confusable-only (14 of 38 confusable, plus 2 of
+the 26 easy): round-robin exhausts the easy band first and leaves those two in the last
+call, so a call that fails there costs the confusable band AND two easy wordings. It is
+also not cluster-even (`write
 6 / find 4 / relate 4 / source 0` in that last call), so the same call is reported per
 cluster beside the table rather than read as a per-cluster verdict on its own. That is reported as
 `answered`/`expected` and never scored, and it does not touch the long↔short comparison,
