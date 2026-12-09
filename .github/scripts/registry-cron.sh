@@ -75,8 +75,8 @@ DRIVER_DOWN_MIN="${BACKUP_DRIVER_DOWN_THRESHOLD_MIN:-240}"
 # ⛔ CITED BY NAME, NOT BY LINE (#14981 review F8, twice in one session): this
 # anchor was `:1763`, then `:1770`, then `:1778` as comment blocks were added
 # above it — each edit reddened a cite that had just been re-measured, which is
-# the rot class `tests/test_docs_citation_refs.py` records ("cite the target by
-# NAME, never by line number"). The symbol cannot move.
+# the rot class the now-DELETED `tests/test_docs_citation_refs.py` recorded ("dead doc citations —
+# cite the target by NAME ... or repair the line number"). The symbol cannot move.
 # Deliberately NOT DRIVER_DOWN_MIN (240 = 24 missed polls), which bounds a
 # different question: "has a sweep landed inside the driver-down window".
 WATCHER_STALE_MIN="${BACKUP_WATCHER_STALE_MIN:-30}"
