@@ -425,6 +425,26 @@ FLAG, not a missing capability.
      `recorded minutes of the meeting say …` is attributive and still contradicts (pinned),
      which is why the scan does not read the whole table.
 
+     ⚠️ THIS COSTS THE SIBLING SPELLINGS TOO, where the adjunct belongs to the PARTICIPLE
+     rather than to a noun: `Recorded for the board, the minutes say the rent is 1000.` /
+     `… 1200.` and `Recorded as annex 4, the report says …` / `… 1200.` answer `neutral` here,
+     where `origin/main` contradicted — it typed `recorded for the board the minutes` on both
+     sides, and `annex the report` for the second (the `4` is dropped by the two-character
+     minimum). ⛔ AND (a) ALONE CARRIES THEM: drop the preposition half of the heading set and
+     the COMMA-FREE spelling — `Recorded for the board the minutes say the rent is 1000.` /
+     `… 1200.`, `neutral` here too — goes back to `contradiction` with a NAND between the two
+     `recorded for the board the minutes` identities, measured; the comma spellings are then left
+     to (b), whose own unique shape is `Recorded, the lease says …` (pinned, no preposition after
+     the participle at all). So neither signal can be dropped without opening one spelling, and
+     the agent-set narrowing touched only (c), which fires on none of them. A MISS, never a write:
+     every SEALING exit is the anonymous frame, and these spellings are pinned in that direction in
+     `tests/test_14924_nand_constraint.py`. ⚠️ The arm's OTHER exit — the ATTRIBUTIVE decline — is
+     no guarantee in the other direction: it can type and contradict (`recorded minutes for the
+     audit say …`) and it can also harvest nothing and leave the pair to the rung (`Recorded today
+     the office is in Lisbon.` / `… Porto.` → `None`, measured here and on main) — the same
+     pre-existing rung hole residual 2 declares. Separating an adjunct from a clause heading is
+     the structural read of the participle's own clause (#15667).
+
      ⛔ (c) IS NOT REDUNDANT WITH (a): with (a)+(b) alone, `recorded today by alice the office
      is in lisbon` / `… bob … porto` answers `None` — the RUNG hole an armed decider can answer
      with a NAND, which is the row this whole arm was opened for — and `Recorded today through
