@@ -17,7 +17,7 @@ a contradiction at all.
 | the mechanical band's restatement / localised-refutation test | a stated denial, and (correctly) a restatement as NO relation |
 | a change word ("now", "moved", "no longer", "switched") with one standing source | a **replacement** instead of a contradiction |
 | the closed-choice rung (`decider`, e.g. Jev over the three NLI labels) | everything the band cannot settle |
-| the escalation rung (`escalate`, the caller's own chat model) | **two armable shapes**: with the decider armed too (`jev+llm`), only what the closed-choice rung declines; `TORTOISE_S3_DISPATCH_ESCALATE=1` ALONE (`llm-escalate`), every pair the band cannot settle — no decider exists, so nothing is declined first, and that is where `report-001` gets recorded |
+| the escalation rung (`escalate`, the caller's own chat model) | **two armable shapes**: with the decider armed too (`jev+llm`), only what the closed-choice rung declines; `TORTOISE_S3_DISPATCH_ESCALATE=1` ALONE (`llm-escalate`), every pair the band cannot settle — no decider exists, so nothing is declined first |
 | nothing answers | `held` — reported, never guessed, writes nothing |
 
 Hard guards, in code and never in a prompt:
@@ -95,6 +95,12 @@ records reported speech.** `TORTOISE_S3_DISPATCH_ESCALATE=1` alone → the
 what runs is Jev, i.e. the `jev` row (87 calls, 4 false alarms, `report-001` IS recorded
 as a contradiction). Read the row for the configuration you are arming — arming both
 without the hedge/report guard inherits the second.
+
+⚠️ **And the two shapes do NOT have the same false alarms.** `llm-escalate` has three
+(both aesthetic pairs + `hedge-003`) and records **no** report; the `jev`/`jev+llm`
+profile has four — the same three plus `report-001`. So the REPORT half of the missing
+guard belongs to the decider rung, not to the escalate rung; do not attach it to
+`TORTOISE_S3_DISPATCH_ESCALATE`.
 
 ⚠️ **A credential that is PRESENT but cannot succeed is refused too, not scored.**
 The variable check is necessary and not sufficient: an expired or scope-limited key, a
