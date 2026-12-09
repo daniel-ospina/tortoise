@@ -79,7 +79,7 @@ Postgres classifies `tools/test_lane.py` as **one** `file` lexeme. Our term list
 (`tools|test|lane|py|test_lane`) addresses terms the index never holds — the `#8933` defect exactly
 one store over. **All 30 `path` rows are lost at every width**, which is the whole −10 pts at k ≥ 10:
 
-```
+```text
 $ SELECT * FROM ts_debug('simple','tools/test_lane.py');
   file | File or path name | tools/test_lane.py | {simple} | simple | {tools/test_lane.py}
 ```
@@ -126,7 +126,7 @@ which both runs show.
 
 **And the product actually ships the index-free state.** Driven live on this worktree's lane:
 
-```
+```text
 record armed                      → CALL db.indexes() : 0 FULLTEXT rows
 TORTOISE_GRAPH_FULLTEXT_INDEX=1   → 5 FULLTEXT rows
 reopen without the override       → 0 FULLTEXT rows + Meta{graph_fts_retired_15597}, schema still current
