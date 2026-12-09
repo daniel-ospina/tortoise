@@ -1182,10 +1182,14 @@ def _s3_dispatch_jev_enabled() -> bool:
     wire: the ambiguous band's rung is a JEV closed ``choice`` through
     ``s2_decision_seam.classify_decider`` (the ladder's ``jev`` rung — 3 rounds,
     2-of-3 via ``batch_normalise.closed_choice``), and that is a NETWORK call on
-    the capture path for every ambiguous parent/predicate decision. Unarmed, the
-    dispatch is BAND-ONLY: the easy majority is decided deterministically and an
-    ambiguous decision is ``held`` (reported, never guessed) — which is the same
-    shape the eval measured, where no JEV credential resolved at all.
+    the capture path for every ambiguous parent/predicate decision. Unarmed — and
+    ⛔ with ``TORTOISE_S3_DISPATCH_ESCALATE`` also unarmed, since #15629 added a
+    second rung — the dispatch is BAND-ONLY: the easy majority is decided
+    deterministically and an ambiguous decision is ``held`` (reported, never
+    guessed) — which is the same shape the eval measured, where no JEV credential
+    resolved at all. An earlier cut of this sentence said "unarmed, the dispatch is
+    BAND-ONLY" unconditionally, which stopped being true the moment the escalate
+    flag existed.
 
     ⛔ Callers must be able to tell which shape ran, so the rung that answered is
     on every decision record (``connection_dispatch.stats.bands``) rather than
@@ -1194,6 +1198,52 @@ def _s3_dispatch_jev_enabled() -> bool:
     decision stays ``held``.
     """
     return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_JEV"))
+
+
+def _s3_dispatch_escalate_enabled() -> bool:
+    """``#15629``: arm the dispatch's ``escalate`` rung — the caller's own model.
+
+    OFF by default, and it is a SEPARATE flag from ``TORTOISE_S3_DISPATCH_JEV``
+    on purpose: the Jev flag's meaning ("construct the seam's decider") stays
+    exactly what it was, so every existing armed configuration behaves
+    identically and an unarmed capture stays byte-identical to ``main``.
+
+    Armed, the dispatch is handed a second rung: the pairs the cheap checks
+    cannot settle are put to the box's own chat model
+    (``llm_choice.as_escalate``) instead of being ``held``. ⛔ **WITH THIS FLAG
+    ALONE that is EVERY ambiguous pair, not only the ones a closed-choice rung
+    declined** — ``connection_dispatch._ask`` calls ``escalate`` whenever it is
+    supplied, and in this configuration no decider exists to decline first. So
+    escalate-only is the MAXIMUM-network shape: one paid call per ambiguous pair.
+    (With ``TORTOISE_S3_DISPATCH_JEV=1`` as well it does become the rung the
+    decider declines to.) An earlier cut of this sentence said "the pairs the
+    cheap checks cannot settle AND the closed-choice rung declines", which read as
+    though escalate-only were the rarer shape; it is the opposite.
+
+    Arming it on a box with no chat-model key fails CLOSED at call time
+    (``llm_choice.ask`` returns ``None``) and the pair stays ``held``, which writes
+    nothing.
+    ⛔ The two flags are independent and BOTH are needed for the full ladder
+    (decider then escalate). ``TORTOISE_S3_DISPATCH_ESCALATE=1`` alone arms only
+    the ESCALATE slot — and ⛔ **it is NOT the ``llm`` row ``evals/claim-relations``
+    reports, which an earlier cut of this docstring claimed.** That row puts the
+    chat model in the DECIDER slot (``llm_choice.as_decider`` — 3 rounds, 2-of-3
+    agreement, ``rung: "jev"``), a slot NO production flag wires at all: the only
+    decider the capture path constructs is ``s2_decision_seam.classify_decider``.
+    The escalate slot is ALSO the ``jev+llm`` row's second leg, and that corpus never
+    reaches it because Jev answers every pair it is asked — so ``jev+llm`` is not
+    this flag's evidence either. ⛔ **Its evidence is the ``llm-escalate`` row**,
+    added after an earlier cut of this docstring claimed the rung "has no eval row of
+    its own": it does, and it is this flag's shape — the chat model in the ESCALATE
+    slot ALONE, one call per pair, 29 calls, `$0.00060`, 8–9 of 11 caught with 3
+    false alarms (``evals/claim-relations/README.md``, and the row is ±1 case between
+    runs because the provider is not deterministic at temperature 0). What is
+    additionally measured for the wiring is ``tests/test_15629_eval_mechanism_param.py``:
+    the slot is supplied when armed, nothing is supplied when unarmed, an arming
+    failure reaches the capture's warnings, and the rung's spend reaches the dispatch
+    receipt.
+    """
+    return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_ESCALATE"))
 
 
 def _s4_delta_enabled() -> bool:
@@ -17430,6 +17480,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     connection_dispatch: dict = {"stats": {}, "decisions": [], "nand": [],
                                  "warnings": []}
     if complete_list and (complete_list.get("entities") or []):
+        # ⛔ ARMING FAILURES GET THEIR OWN LIST, NOT `connection_dispatch` (#15633
+        # review). The dict above is REBOUND from `_cd` a few lines below, so a
+        # warning appended to it was discarded — measured: with `as_escalate` patched
+        # to raise, the capture reported `connection_dispatch.warnings: []` and the
+        # operator holding the armed flag was told nothing. The pre-existing Jev arm
+        # had the identical flaw; both now write here and this list is merged into
+        # the result.
+        _arm_warnings: list[str] = []
         try:
             from tortoise.connection_dispatch import dispatch_connections
 
@@ -17445,16 +17503,54 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
 
                     _s3_decider = classify_decider()
                 except Exception as _dec_exc:
-                    connection_dispatch.setdefault("warnings", []).append(
+                    _arm_warnings.append(
                         "connection dispatch: the jev rung could not be armed "
                         f"({type(_dec_exc).__name__}: {_dec_exc}) — every "
                         "ambiguous decision stays held")
-            _cd = dispatch_connections(complete_list, decider=_s3_decider)
+            # `#15629`: the ESCALATE rung — the caller's own chat model, behind its
+            # own flag (`_s3_dispatch_escalate_enabled`). Unarmed (the default) this
+            # is `None` and the dispatch is exactly what it was: the rung list on
+            # every decision record still says which rung answered, so a reader can
+            # tell the two shapes apart without this flag being inferred.
+            #
+            # ⛔ The rung gets a caller-owned ``stats`` dict and its spend is folded
+            # into ``connection_dispatch["stats"]`` below, because the ``escalate``
+            # contract returns only the ANSWER — unlike ``decider``, which returns
+            # ``(assignments, stats)`` and is folded by the dispatch itself. Without
+            # this the rung's calls, tokens and charge appeared in NO receipt at all.
+            #
+            # ⛔ SCOPE OF THAT FIX, stated precisely because an earlier cut of this
+            # comment overclaimed it: the fold makes the spend visible in the
+            # DISPATCH RECEIPT (``result["connection_dispatch"]["stats"]``), NOT in
+            # the session's own ``stats["llm"]`` roll-up — no ``_rollup_llm`` call
+            # takes the dispatch stats. That is true of the ``decider`` rung too, so
+            # it is a gap in the dispatch seam rather than one this flag introduces;
+            # tracked as `#15635` and not claimed as repaired here.
+            _s3_escalate = None
+            _s3_escalate_stats: dict = {}
+            if _s3_dispatch_escalate_enabled():
+                try:
+                    from tortoise.llm_choice import as_escalate
+
+                    _s3_escalate = as_escalate(stats=_s3_escalate_stats)
+                except Exception as _esc_exc:
+                    _arm_warnings.append(
+                        "connection dispatch: the escalate rung could not be armed "
+                        f"({type(_esc_exc).__name__}: {_esc_exc}) — every "
+                        "ambiguous decision the closed-choice rung declines stays held")
+            _cd = dispatch_connections(complete_list, decider=_s3_decider,
+                                       escalate=_s3_escalate)
+            if _s3_escalate_stats:
+                _cd_stats = _cd.setdefault("stats", {})
+                _cd_stats["cost_usd"] = (
+                    float(_cd_stats.get("cost_usd") or 0.0)
+                    + float(_s3_escalate_stats.get("cost_usd") or 0.0))
+                _cd_stats["escalate"] = dict(_s3_escalate_stats)
             connection_dispatch = {
                 "stats": _cd.get("stats") or {},
                 "decisions": _cd.get("decisions") or [],
                 "nand": _cd.get("nand") or [],
-                "warnings": _cd.get("warnings") or [],
+                "warnings": _arm_warnings + list(_cd.get("warnings") or ()),
             }
             _new_rel = list(_cd.get("relations") or [])
             if _new_rel:

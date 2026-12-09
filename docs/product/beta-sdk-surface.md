@@ -128,20 +128,21 @@ person managing their own account).
 > logic survives as the internal `_graph_count`). `config/surface-manifest.yml`'s
 > `high_water_counts` pin does **not** move, and the approved 40 does not grow.
 
-**40 methods** against **110** today. **MCP: 28 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07) — every row except the tenancy block (28–39), `write_knowledge_batch`
+**40 methods** against **111** served MCP tools today. **MCP: 29 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (28–39), `write_knowledge_batch`
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That
-arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target is **28**,
+arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target is **29**,
 because #3540 (2026-10-17) added `tortoise_manage_sources`, which was never on this list — the two
-switches it retires were not target tools — and #15195 (2026-12-07) added the choice-set door
-`tortoise_choices`, which has no SDK twin at all (it is served by the private `_choice_set_write`
-seam, so no public method is minted) and is therefore declared in the MCP-only table below. The
-**served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head it is
-**110 = 28 live + 82 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 28`).
+switches it retires were not target tools — #15195 (2026-12-07) added the choice-set door
+`tortoise_choices`, and #15147 S9 added the read-only ranking door `tortoise_rank_options`. Neither
+of the two latter doors has an SDK twin at all (each is served by a private seam — `_choice_set_write`
+and `_rank_options` — so no public method is minted), so both are declared in the MCP-only table
+below. The **served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head
+it is **111 = 29 live + 82 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 29`).
 
 > **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
-> current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **28** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **22** have neither — no target name matches a served name verbatim.
+> current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim.
 > The old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do not look for it.
 Until it lands, the only per-tool mapping is `docs/product/bridge-table.md`, which maps every
 *current* tool to its destination but does not name the target's replacing name.
@@ -242,6 +243,7 @@ method table. `tests/test_bridge_table.py` reads this table, so the two declarat
 |---|---|
 | `manage_sources` | owner ruling B on #3540 (2026-10-12) |
 | `choices` | owner ruling 2026-12-07 (#15195): the 28th target, served by the private choice-set write seam, so there is no SDK method row to twin |
+| `rank_options` | owner approval 2026-12-04 (#15147 S9): served by the private ranking seam, so there is no SDK method row to twin. It landed on a branch whose own base had 28 targets; merged with `choices` the target is 29 |
 
 ## Provisioning: primitives, and the credential carries the tenant
 
@@ -330,7 +332,7 @@ Cognee's config-supplied ontology. Pack curation is a **user/builder** concern, 
   surface is frozen for beta, not permanently closed.
 - **The SDK/REST surface is the natural home.** The pack catalog is *content*, not agent memory, so
   a per-graph pack operation belongs with the tenancy/pack operations (SDK + REST), not the MCP
-  tool list (28 targets since #15540; 27 as of #3540).
+  tool list (29 targets since #15540's `choices` and #15147 S9's `rank_options`; 27 as of #3540).
 
 **Where a post-beta per-graph pack operation would slot in:** an SDK/REST operation addressed to
 **one memory graph** — list / install / remove on that graph, plus authoring a user-supplied pack

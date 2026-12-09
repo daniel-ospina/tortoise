@@ -196,3 +196,98 @@ DISTRACTORS = [
     ("memory_store", "Store a short fact in long-term memory for later recall."),
     ("memory_recall", "Recall stored facts that are semantically related to a query."),
 ]
+
+# --- the CLUSTER projection — a MERGED surface (#15521) --------------------------
+# ⛔ THIS CHANGES NO PRODUCT SURFACE. Like `shorten()`, it is a PROJECTION of the catalogue
+# this eval feeds the model; making `tool_registry.py` match needs the owner (#4282).
+# The four clusters collapse to ONE door each taking an `op` — 19 member doors become 4 and
+# the other 9 stay, so a merged surface is 13 doors. The ADVERTISED catalogue AND the case
+# expectations go through this same map, so a merged run is scored on what it was shown.
+CLUSTER_DOORS = {"write": "tortoise_write", "find": "tortoise_find",
+                 "relate": "tortoise_relate", "source": "tortoise_source"}
+
+#: The member doors of each cluster. The op IS the member's own verb, so `OPS` is derived
+#: rather than retyped — there is no second list that can drift from the cluster membership.
+CLUSTER_MEMBERS = {
+    "write": ("create_entity", "update_knowledge", "write_question", "record_decision",
+              "supersede_knowledge"),
+    "find": ("search_knowledge", "list_knowledge", "graph_overview",
+             "get_historical_knowledge"),
+    "relate": ("link_entities", "explore_connections", "review_link_candidates",
+               "adjust_relationship", "check_connection", "approve_merge"),
+    "source": ("manage_sources", "register_source", "manage_source_trust",
+               "index_sources_from_directory"),
+}
+
+#: member door -> (cluster, op); `run.py --check` asserts this tiles the case set exactly.
+OPS = {f"tortoise_{op}": (cluster, op)
+       for cluster, ops in CLUSTER_MEMBERS.items() for op in ops}
+
+#: TWO merged wordings, because the question is not the count but the TEXT. `projected` is
+#: what a mechanical merge yields (a lead plus the op list); `authored` is what a real merge
+#: would NEED — one line per op naming what separates it from its sibling.
+CLUSTER_DESC = {
+    "projected": {
+        "write": "Write to the knowledge graph. op selects: create_entity | update_knowledge | "
+                 "write_question | record_decision | supersede_knowledge. Returns the node.",
+        "find": "Read from the knowledge graph. op selects: search_knowledge | list_knowledge | "
+                "graph_overview | get_historical_knowledge. Returns results.",
+        "relate": "Work with the links between nodes. op selects: link_entities | "
+                  "explore_connections | review_link_candidates | adjust_relationship | "
+                  "check_connection | approve_merge. Returns the edge or its neighbours.",
+        "source": "Work with sources. op selects: manage_sources | register_source | "
+                  "manage_source_trust | index_sources_from_directory. Returns the source.",
+    },
+    "authored": {
+        "write": (
+            "Write to the knowledge graph. `op` selects the write:\n"
+            "  op=create_entity — a NEW node: type=subject|object|event|document|point|diary; "
+            "`props` carries the fields, and a belief is type=point.\n"
+            "  op=update_knowledge — change fields on an EXISTING node (props), annotate a link "
+            "(annotation={bias,precision,consistency,directness}), or RETRACT it "
+            "(invalid_at=/valid_until=). Not for making a new node.\n"
+            "  op=write_question — file an OPEN question with options= and a preferred choice=; "
+            "not a decision and not a set of alternatives.\n"
+            "  op=record_decision — record that a question was RESOLVED, with the approver and "
+            "the approved claims.\n"
+            "  op=supersede_knowledge — replace a node with a successor and KEEP the old one "
+            "(old_id, new_id); history is preserved, unlike a retraction.\n"
+            "Returns the node plus any nudges/advisories."),
+        "find": (
+            "Read from the knowledge graph. `op` selects the read:\n"
+            "  op=search_knowledge — find by TEXT (query=), meaning-ranked; mode= selects the "
+            "full-text, tag, session and entry-point arms.\n"
+            "  op=list_knowledge — browse one COLLECTION by kind= (claim|source|batch|namespace|"
+            "topic|diary); takes no query.\n"
+            "  op=graph_overview — the orientation call: what kinds are in this graph and how "
+            "many (section=).\n"
+            "  op=get_historical_knowledge — what was TRUE at a date (point_id, at_date): walks "
+            "the CORRECTS chain, so it returns superseded rows a search will not.\n"
+            "Returns results/total/hasMore for the search and list arms."),
+        "relate": (
+            "Work with the LINKS between nodes. `op` selects:\n"
+            "  op=link_entities — WRITE an edge between two nodes; relation= decides which "
+            "writer (IMPL/NAND, supports/refutes, wasDerivedFrom, references).\n"
+            "  op=explore_connections — walk the EXISTING edges outward from a node (node_id=, "
+            "hops=); this is the graph-path read.\n"
+            "  op=review_link_candidates — connections found but NOT made, read-only (kind=).\n"
+            "  op=adjust_relationship — damp an existing edge's strength (strength=, reason=) or "
+            "annotate it.\n"
+            "  op=check_connection — what a CREDENTIAL reaches (key_id=): graph, scopes, "
+            "delegation. Not a graph walk.\n"
+            "  op=approve_merge — act on a dedup/temporal candidate (candidate_id=, "
+            "action=merge|reject).\n"
+            "Returns the edge, the neighbours, or the review outcome."),
+        "source": (
+            "Work with sources — the places knowledge came from. `op` selects:\n"
+            "  op=manage_sources — configure the FEEDS we read from (action=list|enable|disable, "
+            "source=github_issues|github_documents|agent_sessions).\n"
+            "  op=register_source — DECLARE a source exists; the URL is its identity (url=, "
+            "tier=).\n"
+            "  op=manage_source_trust — grade an EXISTING source (url= with tier=, or score= "
+            "with assessor= and rationale=).\n"
+            "  op=index_sources_from_directory — register a directory's files as sources "
+            "(directory=); NOTHING is extracted.\n"
+            "Returns the source, its state, or the honest indexing summary."),
+    },
+}

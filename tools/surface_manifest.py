@@ -46,7 +46,7 @@ WHAT `check` DOES NOT PROVE — APPROVAL IS NOT MACHINE-CARRIED
 
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
-    docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK
+    docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK
     surface in tortoise/__all__.py (owner, 40 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them.
 
@@ -326,7 +326,7 @@ _PROVENANCE_RECORD = """\
 
 
 MANIFEST_HEADER = (
-    "# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 40 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.\n"
+    "# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 40 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.\n"
     "#\n"
     "# ROW SET vs APPROVAL. The `sdk:` rows are the frozen baseline of the public SDK surface\n"
     "# as it exists today (`counts.sdk_public_methods`, derived \u2014 never typed into a comment)\n"    "# because the required `surface-guard` job compares the live class against them and is run\n"
@@ -359,11 +359,19 @@ MANIFEST_HEADER = (
     "# while `tools: 28` survived \u2014 a raise left with no reason attached). Authorised by\n"
     "# `docs/product/canonical-mcp-tools.md`'s \"Amended 2026-12-07\" (relayed by PR #15519):\n"
     "# the owner approved ONE new door, `tortoise_choices` (target 27 -> 28), which #15540\n"
-    "# landed. `counts:` now derives 28, so the pin sits AT the live surface \u2014 the same\n"
-    "# rule as every LOWERED line below, read in the other direction: slack ABOVE the live\n"
-    "# surface is a false PASS waiting to happen, and so is a ceiling BELOW an approved door.\n"
-    "# The SDK count is unchanged (39): the door is served by the private\n"
+    "# landed. The SDK count is unchanged (39): the door is served by the private\n"
     "# `_choice_set_write` seam, so no 40th public method was minted.\n"
+    "#\n"
+    "# RAISED 28 \u2192 29 (tools) on 2026-12-08 by #15147 S9, the batch that ADDED\n"
+    "# `tortoise_rank_options` \u2014 the read-only, decision-scoped ranking. This is the SECOND\n"
+    "# approved raise, and it STACKS on the one above rather than competing with it: main\n"
+    "# carries `tortoise_choices` (28) and this branch adds the ranking door (29), so the pin\n"
+    "# sits AT the surface this tree derives, 29. Every rule below still applies, including\n"
+    "# the one this raise must not be used to relax \u2014 slack above the live surface is a\n"
+    "# false PASS waiting to happen. The tool exists because the contract it serves CANNOT\n"
+    "# live on `tortoise_check_confidence` (that tool persists; this one writes nothing), and\n"
+    "# the owner approved the addition on #15147 (2026-12-04), recorded as the fourth entry\n"
+    "# in `docs/product/canonical-mcp-tools.md`.\n"
     "#\n"
     "# LOWERED 28 \u2192 27 (tools) on 2026-12-04 by #14919, the batch that ARCHIVED\n"
     "# `tortoise_ingest` \u2014 the LAST door outside the approved 27. The door could not leave\n"
@@ -1126,7 +1134,7 @@ def read_approval(path: Path | None = None) -> dict:
 
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
-    docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK
+    docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK
     surface in tortoise/__all__.py (owner, 40 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them.
 
