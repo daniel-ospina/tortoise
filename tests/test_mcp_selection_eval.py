@@ -269,6 +269,16 @@ def test_check_reports_on_an_empty_case_set_and_gates_only_what_the_variant_meas
     assert any("both bands must be populated" in b for b in bad), bad
     assert any("round-robin plan is empty" in b for b in bad), bad
     monkeypatch.undo()
+    # (a2) a cluster declared FIRST with a door but an EMPTY membership: the tiling arms pass,
+    #      so `next()` had no candidate and raised a message-less StopIteration over the very
+    #      door-count diagnosis `check()` had already appended.
+    monkeypatch.setattr(run.C, "CLUSTER_DOORS", {"draft": "tortoise_draft", **run.C.CLUSTER_DOORS})
+    monkeypatch.setattr(run.C, "CLUSTER_MEMBERS", {"draft": (), **run.C.CLUSTER_MEMBERS})
+    for wording in run.C.CLUSTER_DESC.values():
+        monkeypatch.setitem(wording, "draft", "a draft door")
+    bad = run.check()
+    assert any("no cluster has BOTH" in b or "not the 14" in b for b in bad), bad
+    monkeypatch.undo()
     # (b) a corpus with no `⛔` manual left: `descriptions` must still refuse (its `short` arm
     #     would measure `long` against itself), and `clusters` — which never calls `shorten()` —
     #     must run. Driven through `main()` so the CALL SITE is pinned, not just the parameter.
@@ -494,12 +504,12 @@ def test_the_merge_experiment_reports_three_surfaces_and_three_levels():
 
 
 def test_an_advertised_distractor_is_not_counted_as_an_invented_door():
-    """`foreign` and `off-catalogue` are two events, and lumping them made both unreadable.
+    """`foreign` and `off-catalogue` are two events, and the CONDITION is what separates them.
 
     ⛔ A model that answers `github_list_issues` in the `+distractors` arm is not hallucinating:
     it was HANDED that name and told to choose only from the catalogue. That reach is the tax the
-    arm exists to measure. A door in no catalogue shown is the other event. The miss list must
-    also carry the chosen NAME — `off-catalogue/None` alone was identical for both.
+    arm exists to measure. The SAME reply in the paired arm names a door never shown, which is
+    the invented case — so the split is keyed on what the condition offered, never on the name.
     """
     run = _module()
     cases = _cases()
@@ -508,10 +518,19 @@ def test_an_advertised_distractor_is_not_counted_as_an_invented_door():
     invented = "tortoise_a_door_nobody_offers"
 
     foreign = run.score_levels(
-        conf, {i: {"tool": distractor} for i in range(1, len(conf) + 1)}, "clusters")
+        conf, {i: {"tool": distractor} for i in range(1, len(conf) + 1)}, "clusters",
+        with_distractors=True)
     assert foreign["foreign"] == len(conf), foreign
     assert foreign["off_catalogue"] == 0, foreign
     assert distractor in foreign["misses"][0]["got"], foreign["misses"][0]
+
+    # ⛔ AND IN THE PAIRED ARM THE SAME REPLY IS AN INVENTED DOOR: that catalogue did not
+    # contain the name, so keying the split on the distractor LIST alone booked a hallucination
+    # as a reach and reported `off-catalogue 0` for a run that named doors it was never shown.
+    unshown = run.score_levels(
+        conf, {i: {"tool": distractor} for i in range(1, len(conf) + 1)}, "clusters")
+    assert unshown["off_catalogue"] == len(conf), unshown
+    assert unshown["foreign"] == 0, unshown
 
     hall = run.score_levels(
         conf, {i: {"tool": invented} for i in range(1, len(conf) + 1)}, "clusters")
@@ -576,6 +595,25 @@ def test_the_merge_levels_are_scored_on_what_the_surface_offers(monkeypatch):
     assert run.reached(invented, "shipped") == ("off-catalogue", None)
     assert run.reached({"tool": None}, "clusters") == (None, None)
     assert run.reached({"tool": "  "}, "shipped") == (None, None)
+
+    # ⛔ A PADDED NAME IS THE SAME ANSWER. `reached()` strips, so a raw comparison elsewhere made
+    # the identical reply a hit at the cluster level and a miss in the shipped/exact columns —
+    # an asymmetry that penalised the SHIPPED arm only, for whitespace.
+    padded = {i: {"tool": f"  {a['tool']}  ", "args": a.get("args")}
+              for i, a in door_with(lambda op: op).items()}
+    assert run.score(conf, padded, "clusters")["hits"] == len(conf)
+    one = conf[:1]
+    member_padded = {1: {"tool": f"  {one[0][0]['tool']}  "}}
+    assert run.score(one, member_padded)["hits"] == 1
+    assert run.score_levels(one, member_padded, "shipped")["cluster"]["hits"] == 1
+    unclustered = [(c, q) for c, q in run.trials(cases.EASY) if cases.OPS.get(c["tool"]) is None][:1]
+    exact_padded = {1: {"tool": f" {unclustered[0][0]['tool']} "}}
+    assert run.score_levels(unclustered, exact_padded, "clusters")["exact"]["hits"] == 1
+
+    # The op level reads `args["op"]` and nothing else, so the prompt must SAY where `op` goes —
+    # otherwise a placement convention is scored as merge cost, which is the prompt omission the
+    # hint exists to prevent.
+    assert '"args"' in run._OP_HINT, run._OP_HINT
 
     # The projection must resolve every clustered case, and the checks must SAY SO — deleting
     # the tiling arm must redden this, not leave it green.

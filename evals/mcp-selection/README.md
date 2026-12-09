@@ -110,12 +110,16 @@ neither a cluster hit nor an op hit. ⛔ Two different events land there and the
 SEPARATELY, because lumping them made `off-catalogue N` unreadable: **`foreign`** is a reach for
 one of the 30 advertised distractors — the model was handed that name in the `+distractors` arm,
 so it is the tax that arm exists to measure — while **`off-catalogue`** is a door in no catalogue
-shown at all, i.e. an invented one. The cluster/op miss list carries the chosen NAME, not only
-`off-catalogue/None`, so the two are distinguishable there as well. And because a merged door
+shown at all, i.e. an invented one. ⛔ The CONDITION decides which, never the name: the same
+`github_list_issues` reply is `foreign` in the `+distractors` arm and `off-catalogue` in its
+paired arm, where that name was never shown (keying the split on the distractor LIST booked a
+hallucination as a reach and reported `off-catalogue 0` for a run that named doors it had not
+seen). The cluster/op miss list carries the chosen NAME, not only `off-catalogue/None`, so the
+two are distinguishable there as well. And because a merged door
 carries `op` in its SCHEMA in
-any real merge, the prompt states that `op` exists — this transport passes prose with no
-parameter schemas, and without that sentence the op level would measure a prompt omission
-rather than the cost of merging.
+any real merge, the prompt says `op` exists AND where it goes (`args`) — this transport passes
+prose with no parameter schemas, and without that the op level would measure a prompt omission,
+or a placement convention, rather than the cost of merging.
 
 ### Measured — 3 complete graded runs (`deepseek-flash`, batch 24, 62 wordings)
 

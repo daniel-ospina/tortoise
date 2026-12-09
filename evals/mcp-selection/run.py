@@ -266,8 +266,8 @@ class TransportFailed(RuntimeError):
 _OP_HINT = """
 
 WHEN A TOOL TAKES `op`
-Some tools take an `op` argument selecting WHICH operation you mean. When yours does, set
-"op" to the exact op name from its catalogue entry."""
+Some tools take an `op` argument selecting WHICH operation you mean. When yours does, put the
+exact op name from its catalogue entry in `args`, as {"args": {"op": "<op name>"}}."""
 
 
 def _one_call(queries: list[str], catalogue: list[tuple[str, str]], model: str,
@@ -414,7 +414,11 @@ def score(items: list[tuple[dict, str]], answers: dict[int, dict], surface: str 
         cluster, op = C.OPS.get(want_tool, (None, None))
         # On a merged surface an exact hit is the right cluster AND op — else every clustered
         # item misses for a surface never offered the member, the unfairness this must not have.
-        hit = (got.get("tool") == want_tool if surface == "shipped" or cluster is None
+        # ⛔ STRIPPED on both sides, like `reached()`: the raw comparison made the same padded
+        # answer a hit at the cluster level and a miss here, which penalised the SHIPPED arm
+        # only (a merged clustered trial never takes this branch).
+        hit = ((got.get("tool") or "").strip() == want_tool
+               if surface == "shipped" or cluster is None
                else reached(got, surface) == (cluster, op))
         if hit:
             hits += 1
@@ -438,7 +442,8 @@ def score(items: list[tuple[dict, str]], answers: dict[int, dict], surface: str 
     return {"n": len(items), "hits": hits, "arg_hits": arg_hits, "misses": misses}
 
 
-def score_levels(items: list[tuple[dict, str]], answers: dict[int, dict], surface: str) -> dict:
+def score_levels(items: list[tuple[dict, str]], answers: dict[int, int] | dict,
+                 surface: str, with_distractors: bool = False) -> dict:
     """The three levels the MERGE experiment is decided on — never averaged into one.
 
     * `cluster` — did it reach the right cluster? The merged door IS the whole cluster, so
@@ -454,11 +459,13 @@ def score_levels(items: list[tuple[dict, str]], answers: dict[int, dict], surfac
     """
     out = {"cluster": {"hits": 0, "n": 0}, "op": {"hits": 0, "n": 0},
            "exact": {"hits": 0, "n": 0}, "off_catalogue": 0, "foreign": 0, "misses": []}
-    # ⛔ A NAME THE MODEL WAS HANDED IS NOT A HALLUCINATION. The `+distractors` arm puts 30 foreign
-    # tools in the catalogue and says "choose only from it", so a reach for `github_list_issues`
-    # is that arm's whole point — lumping it with an invented door made the counter read `N
-    # hallucinated doors` for `N reach-outs`, and the two are byte-identical in the miss list.
-    foreign_tools = {n for n, _ in C.DISTRACTORS}
+    # ⛔ A NAME THE MODEL WAS HANDED IS NOT A HALLUCINATION — but only WHERE IT WAS HANDED IT.
+    # The `+distractors` arm puts 30 foreign tools in the catalogue and says "choose only from
+    # it", so a reach for `github_list_issues` there is that arm's whole point. In the paired
+    # arm the SAME reply names a door the model never saw, which is the invented case. Keying
+    # this on the distractor list alone booked both as `foreign` — the condition split is what
+    # separates them, so it is passed in rather than inferred from the name.
+    foreign_tools = {n for n, _ in C.DISTRACTORS} if with_distractors else set()
     for i, (case, query) in enumerate(items, 1):
         answer = answers.get(i) or {}
         got_name = (answer.get("tool") or "").strip()
@@ -468,7 +475,10 @@ def score_levels(items: list[tuple[dict, str]], answers: dict[int, dict], surfac
             out["foreign" if got_name in foreign_tools else "off_catalogue"] += 1
         if want_cluster is None:
             out["exact"]["n"] += 1
-            if answer.get("tool") == case["tool"]:
+            # ⛔ STRIPPED, like `reached()`: comparing the raw string here made the same
+            # answer a hit at the cluster level and a miss in this column, which penalised the
+            # SHIPPED arm only (a merged clustered trial goes through `reached()`).
+            if got_name == case["tool"]:
                 out["exact"]["hits"] += 1
             continue
         out["cluster"]["n"] += 1
@@ -774,14 +784,25 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None,
         # door on `shipped` are names the surface does not offer.
         # ⛔ The cluster is taken FROM THE DATA: the name is an internal label, so renaming it
         # used to `StopIteration` here and kill the unrelated `descriptions` run.
-        cluster0 = next(iter(C.CLUSTER_DOORS))
-        member = next(n for n, (cl, _) in C.OPS.items() if cl == cluster0)
-        if reached({"tool": member}, "clusters") != ("off-catalogue", None):
-            bad.append(f"a shipped member name ({member}) was credited on the merged surface")
-        if reached({"tool": member}, "shipped") != (cluster0, C.OPS[member][1]):
-            bad.append(f"a shipped member name ({member}) was NOT read as its cluster on shipped")
-        if reached({"tool": C.CLUSTER_DOORS[cluster0]}, "shipped") != ("off-catalogue", None):
-            bad.append("a merged door was credited on the SHIPPED surface")
+        # ⛔ And the MEMBER lookup needs a default: a cluster declared first with a door but an
+        # EMPTY membership is `consistent` (the tiling arms passed), so `next()` had no candidate
+        # and raised a message-less StopIteration — pre-empting the door-count diagnosis that
+        # this same `check()` had already appended. `check()` gates every variant, so a
+        # traceback here discards the finding instead of reporting it.
+        cluster0 = next(iter(C.CLUSTER_DOORS), None)
+        member = next((n for n, (cl, _) in C.OPS.items() if cl == cluster0), None)
+        if cluster0 is None or member is None:
+            bad.append("no cluster has BOTH a merged door and at least one member, so the "
+                       "fairness arms have nothing to probe — a cluster declared without a "
+                       "membership is not a projection")
+        else:
+            if reached({"tool": member}, "clusters") != ("off-catalogue", None):
+                bad.append(f"a shipped member name ({member}) was credited on the merged surface")
+            if reached({"tool": member}, "shipped") != (cluster0, C.OPS[member][1]):
+                bad.append(f"a shipped member name ({member}) was NOT read as its cluster on "
+                           f"shipped")
+            if reached({"tool": C.CLUSTER_DOORS[cluster0]}, "shipped") != ("off-catalogue", None):
+                bad.append("a merged door was credited on the SHIPPED surface")
     return bad
 
 
@@ -892,7 +913,7 @@ def run(transport: str, model: str, short: dict[str, str], batch: int,
                 "args_measured": surface == "shipped",
                 "tokens": {"ours": ours, "others": other,
                            "our_share": round(ours / max(ours + other, 1), 3)},
-                "levels": score_levels(all_items, answers, surface),
+                "levels": score_levels(all_items, answers, surface, with_d),
                 "easy": score([t for b, _, t in plan if b == "easy"],
                               _answers_for(plan, answers, lambda e: e[0] == "easy"), surface),
                 "confusable": score([t for b, _, t in plan if b == "confusable"],
