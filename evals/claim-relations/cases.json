@@ -587,6 +587,28 @@
    "why": "#15652 review 17: a CHANGE argument BARRED by a refutation cue — the state leg's own negation bar refuses the pair, and both values hold at DIFFERENT TIMES, so they can both be true. The leg answers neutral; falling through to the same-source denial arm wrote a NAND here (measured)"
   },
   {
+   "id": "report-029",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "Alice's report about the lease says the rent is 1000.",
+   "b": "Bob's report about the lease says the rent is 1200.",
+   "why": "#15652 review 18: an INTRA-PHRASE preposition belongs to the source identity. Cutting at 'about' kept only its object ('the lease', a record), discarded the owner that made it a VOICE, and the same-source arm wrote a NAND between two witnesses (measured through the production path, no rung)"
+  },
+  {
+   "id": "report-030",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "Alice after the meeting said the rent is 1000.",
+   "b": "Bob after the meeting said the rent is 1200.",
+   "why": "#15652 review 18: the same defect in the temporal spelling — 'after' cut the source at the preposition, both sides reduced to 'the meeting', and two speakers' accounts wrote a NAND"
+  },
+  {
    "id": "hedge-004",
    "kind": "hedge",
    "want": "nothing",

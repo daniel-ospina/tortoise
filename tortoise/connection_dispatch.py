@@ -463,9 +463,22 @@ _SOURCE_STOP: frozenset[str] = frozenset({
     "i", "this", "these", "those", "there", "here", "not", "no", "also", "then",
     "is", "are", "was", "were", "am", "be", "been", "being", "has", "have", "had",
     "do", "does", "did", "will", "would", "shall", "can", "could", "may", "might",
-    "must", "should", "with", "after", "before", "via", "about", "per", "into",
-    "over", "under",
+    "must", "should",
 }) | _CHANGE_MARKER_WORDS
+
+#: ⛔ THE PREPOSITIONS THAT LIVE INSIDE A NOUN PHRASE, AND THE ONE ARM THEY MAY NOT STOP
+#: (#15652 review 18, measured). This is the ``from`` lesson (:data:`_SOURCE_STOP`'s own
+#: comment) applied to the rest of the list: these words were stops too, so a BACKWARD scan
+#: cut the source at the preposition and kept only its OBJECT — *"Alice's report about the
+#: lease"* reduced to ``the lease``, a RECORD, with the owner — the thing that made it a
+#: VOICE — discarded. Alice's and Bob's accounts then normalised to the SAME identity and the
+#: same-source arm wrote a NAND between two witnesses, through the production path with NO
+#: rung armed. Measured shapes that wrote: ``about`` , ``after`` , ``before`` , ``via`` ,
+#: ``per`` , ``with`` , ``into`` , ``over`` , ``under``. They stay in the FORWARD set below,
+#: where a determiner already ends the phrase.
+_SOURCE_INTERNAL_PREPOSITIONS: frozenset[str] = frozenset({
+    "with", "after", "before", "via", "about", "per", "into", "over", "under",
+})
 
 #: …plus, for a FORWARD scan only, the determiners a content noun phrase begins with
 #: (``according to **the** 2024 lease, the office …``): the source ends where the reported
@@ -473,7 +486,7 @@ _SOURCE_STOP: frozenset[str] = frozenset({
 _DETERMINERS: frozenset[str] = frozenset({
     "the", "a", "an", "its", "their", "our", "his", "her", "this", "those", "these",
 })
-_SOURCE_FORWARD_STOP: frozenset[str] = _SOURCE_STOP | _DETERMINERS
+_SOURCE_FORWARD_STOP: frozenset[str] = _SOURCE_STOP | _SOURCE_INTERNAL_PREPOSITIONS | _DETERMINERS
 
 #: The source nouns that name an authoritative RECORD — a document that speaks for the
 #: fact it records — as opposed to a VOICE (a person, an utterance). ⛔ This is the one

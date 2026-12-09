@@ -110,7 +110,7 @@ printing the no-model baseline under the model's name.
 
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
-none          12/17      5/5        0/46      23      0          -      free  0.4-4 s
+none          12/17      5/5        0/48      23      0          -      free  0.4-4 s
 jev           16/17      5/5        2/39†      0     69          -  unpriced   18-25 s
 llm           15-16/17   5/5        2/39†      0     69    0.00142    priced   38-140 s
 llm-escalate  15-16/17   5/5        2/39†      0     23    0.00047    priced   13-49 s
@@ -119,9 +119,9 @@ jev+llm       16/17      5/5        2/39†      0     69          -  unpriced  
 
 † **The armed rows are CARRIED, not re-measured: they were taken on the 61-case corpus, whose
 `nothing` population was `39`** (this box has no model credential — `run.py --mechanism jev`
-refuses, which is the documented fail-closed behaviour). The corpus is `68` items / `46`
-`nothing` here, so an armed row re-measured today would print `…/46`; the `none` row IS
-re-measured at this head (`0/46`, it needs no credential). The numerator cannot move with the
+refuses, which is the documented fail-closed behaviour). The corpus is `70` items / `48`
+`nothing` here, so an armed row re-measured today would print `…/48`; the `none` row IS
+re-measured at this head (`0/48`, it needs no credential). The numerator cannot move with the
 denominator: the added `report-022`…`028` cases are all `want: nothing` and are decided by the
 attribution LEG, which runs before any rung under every mechanism — no rung is asked for them,
 so `calls` cannot move either. Re-run the armed rows where a key resolves before quoting a new
@@ -302,6 +302,14 @@ FLAG, not a missing capability.
      is 1000"* / *"The landlord audit says the rent is 1200"* → `contradiction`,
      `writes_nand=True` (measured; the phrase's head is `audit`, a record noun). Closing it
      needs a possessive/agent read on a pre-modifier, not a wider noun list.
+     ⚠️ And one spelling still reaches this class THROUGH an intra-phrase preposition:
+     *"Alice per the lease said the rent is 1000."* / *"Bob per the lease said … 1200."* →
+     `contradiction`, `writes_nand=True` (measured; both phrases type as `record`, because the
+     owner arm reads `by`/`from`/`of` and no arm reads `per`). #15652 review 18 lifted the nine
+     prepositions OUT of the backward source stop set — that fixed `about`/`after`/`with`/
+     `before`/`via`/`into`/`over`/`under` (`report-029`/`report-030` pin two of them), which had
+     cut the source at the preposition and written a NAND between two WITNESSES; `per` is left
+     as the one spelling that still lands in this list.
 
   3. an apostrophe-less OWNER whose name does not end in `s` (`"Alice report says …"`) is
      still read as a record, because that arm keys on the plural `s` that ASR emits and
@@ -319,7 +327,7 @@ FLAG, not a missing capability.
      handed the pair to the rung for the same reason — and it is filed as **#15667** rather
      than folded in: reading a frame whose reported content PRECEDES it changes what the typer treats
      as `core`, which is the one edit that can turn a typed assertion into a report. The
-     `none` arm cannot see it (`held`, no write), which is why `0/46` does not cover it;
+     `none` arm cannot see it (`held`, no write), which is why `0/48` does not cover it;
      `tests/test_14924_nand_constraint.py` carries it as an `xfail(strict=True)` against the
      behaviour that SHOULD hold.
   ⛔ A hedge does NOT outrank a state change: the deferral runs first, so `"the limit is
@@ -333,7 +341,7 @@ design is cluttered" are recorded as conflicts. The owner ruling — relayed ont
 [boundary correction 7364569946](https://github.com/daniel-ospina/tortoise/issues/14924#issuecomment-7364569946),
 not left in a chat — is that aesthetic judgements are *encoded requirements*: subjective,
 and still critical for a founder handing autonomy to agents. Under that reading these two
-are **correct**, so Jev reads **16 caught of 68** — the two recorded false alarms ARE these
+are **correct**, so Jev reads **16 caught of 70** — the two recorded false alarms ARE these
 pairs, not errors — rather than carrying them as wrong. They are now the ONLY false alarms
 any mechanism records on this corpus.
 
