@@ -829,3 +829,37 @@ class TestDeclaredModulatorSurvivesRebuild:
                 f"after={after} — the PointRevised extras did not fold")
         finally:
             sdk.close()
+
+    def test_a_legacy_reassertion_RETRACTS_the_declaration_across_a_rebuild(self, tmp_path):
+        """The REVERSE direction: a declaration superseded by a `strength=` write.
+
+        #15666 review P1 — `_mitigate_operator(strength=…)` on a node that
+        already carried `mitigation_charge`/`_magnitude` stored the number and
+        left the pair in place, so `mitigation_modulator_for_row` (which prefers
+        the pair) kept pricing the SUPERSEDED declaration. The write now states
+        both keys as `None`, which the live `SET n += $props` applies as a
+        REMOVAL — and this pins the other half of that contract: the clear must
+        survive `rebuild_all`, or a rebuild resurrects a declaration the caller
+        retracted, on the property that decides the SIGN of the effect.
+        """
+        sdk, events = _fresh_sdk(tmp_path)
+        try:
+            _src, _claim, op_id = _impl_chain(sdk)
+            sdk._mitigate_operator(op_id, "same reason", charge="increase",
+                                   magnitude="strong")
+            assert compute_operator_weight(sdk._get_proj(), op_id) == \
+                pytest.approx(BASE_WEIGHT * 2.00)
+            sdk._mitigate_operator(op_id, "same reason", strength=0.50)
+            before = compute_operator_weight(sdk._get_proj(), op_id)
+            assert before == pytest.approx(BASE_WEIGHT * 0.50), (
+                "the legacy re-assertion did not retract the declared boost")
+
+            sdk._get_proj().rebuild_all(events, confirm_destructive=True)
+
+            after = compute_operator_weight(sdk._get_proj(), op_id)
+            assert after == pytest.approx(before), (
+                f"a rebuild resurrected the RETRACTED declaration: "
+                f"before={before}, after={after} — the explicit `None` clear "
+                f"did not fold through PointRevised")
+        finally:
+            sdk.close()

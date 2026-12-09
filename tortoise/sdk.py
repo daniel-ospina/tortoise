@@ -30144,7 +30144,12 @@ class TortoiseSDK:
         # kind — a mitigation modulates the operator bridge it attacks
         # ((op:Point {is_operator:true})-[:mitigated_by]->(m:Point),
         # w_eff = w × m, weights.py::compute_operator_weight — a ladder cell,
-        # NOT the superseded #2315 `1 - strength`). It
+        # NOT the superseded #2315 `1 - strength`). The `strength` a legacy
+        # caller passes IS that #2315 number, GRADED onto the closed `decrease`
+        # ladder of the signed modulator (#14936): 0.10 ⇒ ×0.80, 0.30 ⇒ ×0.625,
+        # 0.50 ⇒ ×0.50 at full premise confidence. ⛔ the superseded
+        # `w_eff = w × (1 − strength)` is exact only at 0.20 / 0.375 / 0.50, so
+        # it is not the arithmetic to reason from). It
         # has no op_type and no bridge, so it cannot be spelled as an operator
         # here. Refuse loudly and NAME the correct path — a bare
         # "invalid op_type" leaves the caller with no route to the mechanism.
@@ -31120,8 +31125,9 @@ class TortoiseSDK:
         declaration** — the pair is removed, so the number the caller declared
         is what prices (#14936 review P1-A: it used to resolve through the
         surviving pair, i.e. the write applied nothing and could invert the
-        direction). That removal is also the only way to go back to a
-        dampener.
+        direction). The two spellings are ONE declaration and the later write
+        governs (#15666 review P1); that removal is also the only way to go
+        back to a dampener.
 
         The declaration is NOT how true the reason is and is NOT fused into the
         mitigation point's Beta prior (#2199 knock-on decision 3 — the
@@ -31347,7 +31353,9 @@ class TortoiseSDK:
             # back to a dampener"), which had no door at all before. A `None`
             # value in `SET n += $props` DELETES the property, so the removal is
             # spelled rather than left to be re-discovered; the keys are written
-            # on BOTH arms so the pair can never survive a legacy call.
+            # on BOTH arms so the pair can never survive a legacy call. The
+            # removal replays through the `PointRevised` fold, which treats an
+            # explicit `None` as the documented clear (#15666 review P1).
             _decl = ({"mitigation_charge": charge,
                       "mitigation_magnitude": magnitude} if declared else
                      {"mitigation_charge": None,

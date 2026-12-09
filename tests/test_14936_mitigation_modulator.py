@@ -228,6 +228,64 @@ class TestConfidenceScale:
             MITIGATION_CHARGE_DECREASE, "moderate", 0.4) == pytest.approx(
                 0.625 ** 0.8)
 
+    def test_both_spellings_of_one_declaration_price_IDENTICALLY(self):
+        """⛔ #15666 review P1-1: ε is not optional on the legacy branch.
+
+        `strength=` and the closed pair are documented as ONE declaration, so
+        they must agree at EVERY confidence — including a doubted one, where
+        the missing ε was invisible to the engine-level suite.
+        """
+        for confidence in (0.0, 0.4, MITIGATION_CONFIDENCE_NEUTRAL):
+            legacy = _weight(mitigations=[_row(strength=0.30, confidence=confidence)])
+            declared = _weight(mitigations=[
+                _row(MITIGATION_CHARGE_DECREASE, "moderate", confidence=confidence)])
+            assert legacy == pytest.approx(declared), (
+                f"confidence {confidence}: the legacy spelling priced {legacy} "
+                f"but the declared pair priced {declared} — one declaration "
+                "with two prices")
+
+    def test_the_legacy_helper_is_the_FULL_EFFECT_price(self):
+        """`mitigation_factor_for_strength` is the ladder's cell at ε = 1.
+
+        The read path is `mitigation_modulator_for_row`; it equals this cell at
+        neutral confidence AND ABOVE (ε is capped at 1.0), so it is only a
+        DOUBTED row that must never be priced from the helper.
+        """
+        for strength in (0.10, 0.30, 0.375, 0.50):
+            full = mitigation_factor_for_strength(strength)
+            assert full == mitigation_modulator_factor(
+                MITIGATION_CHARGE_DECREASE, legacy_strength_grade(strength),
+                MITIGATION_CONFIDENCE_NEUTRAL)
+            assert mitigation_modulator_for_row(
+                strength=strength,
+                confidence=MITIGATION_CONFIDENCE_NEUTRAL) == pytest.approx(full)
+            doubted = mitigation_modulator_for_row(strength=strength,
+                                                  confidence=0.4)
+            assert doubted == pytest.approx(full ** 0.8), (
+                f"strength={strength} at confidence 0.4 priced {doubted}, not "
+                f"{full} ** 0.8 — the helper is not the ε = 1 cell")
+            if full != 1.0:
+                assert doubted != pytest.approx(full), (
+                    f"a DOUBTED row priced from the helper: strength={strength} "
+                    "ignored ε entirely")
+
+    def test_a_REFUTED_premise_leaves_a_legacy_mitigation_EXACTLY_neutral(self):
+        """⛔ #15666 review P1-1: ε is not optional on the legacy branch.
+
+        `strength=` and the closed pair are documented as ONE declaration, so
+        they must agree at every confidence. Skipping ε on the legacy branch
+        left a refuted premise's mitigation dampening ×0.625 while the declared
+        spelling of the same grade was exactly neutral — and made
+        `tools/migrate_mitigation_ladder.py` move live EP output while calling
+        itself bookkeeping.
+        """
+        for strength in (0.10, 0.30, 0.375, 0.50):
+            m = mitigation_modulator_for_row(strength=strength, confidence=0.0)
+            assert m == 1.0, (
+                f"a refuted premise's legacy strength={strength} mitigation "
+                f"still modulated the operator's weight by {m}; "
+                "ε = 0 must mean EXACTLY neutral (M ** 0 == 1.0)")
+
     def test_an_unreadable_confidence_reads_as_neutral_not_as_zero(self):
         for bad in (None, "nonsense", float("nan")):
             assert mitigation_confidence_scale(bad) == 1.0, (
@@ -257,6 +315,25 @@ class TestTheAbsentCellIsRefused:
         with pytest.raises(ValueError, match="not a declared grade"):
             TortoiseSDK._mitigate_operator(
                 object(), "op-1", "why", charge="decrease", magnitude="a bit")
+
+    def test_an_unknown_CHARGE_is_named_as_the_fault(self):
+        """⛔ #15666 review P2-5: name the field that is actually wrong.
+
+        Both `KeyError`s used to funnel into the `increase × decisive` message,
+        so `charge='up' × 'slight'` told the caller to change a MAGNITUDE that
+        was valid. The two faults need two answers or the correction sends the
+        caller round a second round trip.
+        """
+        with pytest.raises(ValueError) as exc:
+            mitigation_multiplier("up", "slight")
+        msg = str(exc.value)
+        assert "not a declared charge" in msg, msg
+        assert "decrease, increase" in msg, msg
+        assert "no valid cell" not in msg, msg
+        # …and the genuine hole still says WHAT to change.
+        with pytest.raises(ValueError) as hole:
+            mitigation_multiplier(MITIGATION_CHARGE_INCREASE, "decisive")
+        assert "no valid cell" in str(hole.value), hole.value
 
     def test_a_stored_hole_never_resolves_to_a_down_shift(self):
         """Only a raw graph write can create the pair; the READ must not invert it.
@@ -330,18 +407,23 @@ class TestLegacyMigration:
             "legacy_strength": 0.30,
         }, "the raw value must survive the mapping as `legacy_strength`"
 
-    def test_the_migration_round_trips_through_the_engine(self):
+    @pytest.mark.parametrize("confidence", [0.0, 0.4, MITIGATION_CONFIDENCE_NEUTRAL])
+    def test_the_migration_round_trips_through_the_engine(self, confidence):
         """A migrated row prices exactly as the un-migrated row did.
 
         The migration must be INVISIBLE to EP: it records the declaration, it
-        does not change the weight.
+        does not change the weight. ⛔ At EVERY confidence, not only neutral —
+        the old form of this test passed `confidence=NEUTRAL` to the migrated
+        row alone, which is exactly why it could not see the legacy branch's
+        missing ε (#15666 review P1-1).
         """
         for strength in (0.10, 0.30, 0.50):
-            before = _weight(mitigations=[_row(strength=strength)])
+            before = _weight(mitigations=[_row(strength=strength,
+                                               confidence=confidence)])
             props = legacy_mitigation_props(strength)
             after = _weight(mitigations=[_row(props["mitigation_charge"],
                                              props["mitigation_magnitude"],
-                                             confidence=MITIGATION_CONFIDENCE_NEUTRAL)])
+                                             confidence=confidence)])
             assert before == pytest.approx(after), (
                 f"migrating a {strength} row changed its weight "
                 f"({before} -> {after})")
@@ -398,6 +480,29 @@ def test_stacking_is_max_DISPLACEMENT_not_a_product():
         _weight(mitigations=[_row(MITIGATION_CHARGE_DECREASE, "decisive")]))
 
 
+def test_a_symmetric_pair_ties_DOWN_in_both_row_orders():
+    """The tie-break must fire for EVERY grade in BOTH row orders.
+
+    ⛔ #15666 review P2-A: `strong` is the only symmetric pair whose log
+    magnitudes are exact reciprocals. At `slight`/`moderate` the two `|ln m|`
+    differ in the last digit (5.6e-17), so an `==` tie-break let the BOOST win —
+    the opposite of the documented "doubt beats enthusiasm" (measured on the
+    reviewed head: ×1.25 and ×1.60 were returned for both orders).
+    """
+    for magnitude in ("slight", "moderate", "strong"):
+        down_only = _weight(mitigations=[
+            _row(MITIGATION_CHARGE_DECREASE, magnitude)])
+        for rows in ([_row(MITIGATION_CHARGE_DECREASE, magnitude),
+                      _row(MITIGATION_CHARGE_INCREASE, magnitude)],
+                     [_row(MITIGATION_CHARGE_INCREASE, magnitude),
+                      _row(MITIGATION_CHARGE_DECREASE, magnitude)]):
+            assert _weight(mitigations=rows) == pytest.approx(down_only), (
+                f"a symmetric {magnitude} pair did not tie DOWN (rows: "
+                f"{[r[1] for r in rows]}): the tie-break is not firing, so the "
+                "governing modulator depends on which row the graph returns "
+                "first")
+
+
 def test_an_operator_with_no_mitigation_is_untouched():
     assert _weight() == pytest.approx(1.0)
     # A mitigation row that declares nothing reads as the documented default,
@@ -414,13 +519,21 @@ def test_an_unknown_operator_reads_as_neutral():
     #14936's rewrite of the suite dropped: the canned `_fake_proj` always
     returns an identity row, so nothing exercised `if not rows`. Restored from
     the deleted `test_weights_mitigation.py::test_unknown_operator_returns_1`
-    as a behaviour test on the shipped engine.
+    as a behaviour test on the shipped engine, and independently re-added as
+    #15666 review P2-4 by the other fix lane — the two are ONE behaviour, so
+    they are ONE test rather than two that must drift together.
+
+    The stub returns `[]` for EVERY query, which also proves the return is
+    EARLY: a code path that went on to read `rows[0]` would raise instead of
+    pricing 1.0.
     """
     def empty_query(_q, params=None):
         return types.SimpleNamespace(result_set=[])
 
     proj = types.SimpleNamespace(g=types.SimpleNamespace(query=empty_query))
-    assert compute_operator_weight(proj, "no-such-operator") == 1.0
+    assert compute_operator_weight(proj, "no-such-operator") == 1.0, (
+        "an unknown operator id must read as the NEUTRAL weight, not raise and "
+        "not inherit a modulator")
 
 
 @pytest.mark.parametrize("magnitude", ("slight", "moderate", "strong"))
@@ -444,8 +557,6 @@ def test_the_tie_break_holds_for_EVERY_symmetric_pair(magnitude):
             f"{magnitude} tie resolved to {both} (down={down}, up={up}) in row "
             f"order {first}/{second} — doubt must beat enthusiasm, and the choice "
             "must not depend on the graph's row order")
-
-
 def test_the_annotation_factor_is_still_neutral_by_default():
     """The control for test 1: `_rating(0.5)` must be exactly 1.0.
 
@@ -584,3 +695,45 @@ class TestEndToEnd:
             base * expected), (
             f"a strength={strength} write over increase×strong did not price "
             f"×{expected} — the declaration was neither applied nor removed")
+
+    def test_a_legacy_reassertion_RETRACTS_the_declared_pair(self):
+        """The LAST write governs, whichever spelling it used (#15666 review P1).
+
+        Before the fix a `strength=` call on a node that already carried a
+        declared pair stored the number, echoed it back, and left EP pricing the
+        OLD declaration — `mitigation_modulator_for_row` prefers the pair over
+        `mitigation_strength`, so the caller's dampening was silently ignored.
+        Measured shape: `increase × strong` (w × 2.0) re-asserted with
+        `strength=0.5` kept w × 2.0 while the reply said 0.5.
+        """
+        from tortoise.sdk import TortoiseSDK
+        sdk = TortoiseSDK(db_path=None, namespace=f"test_mit14936_{uuid.uuid4().hex[:8]}")
+        claim, op_id = self._chain(sdk)
+        base = self._weight(sdk, op_id, claim["id"])
+
+        sdk._mitigate_operator(op_id, "bears on it more", charge="increase",
+                               magnitude="strong")
+        assert self._weight(sdk, op_id, claim["id"]) == _pytest.approx(
+            base * MITIGATION_MODULATOR_MAX)
+        first = sdk._get_proj().g.query(
+            "MATCH (o:Point {id:$id})-[:mitigated_by]->(m:Point) RETURN m.id",
+            params={"id": op_id}).result_set
+
+        # The legacy spelling now RETRACTS the declaration it supersedes.
+        sdk._mitigate_operator(op_id, "barely bears on it now", strength=0.5)
+        stored = sdk._get_proj().g.query(
+            "MATCH (o:Point {id:$id})-[:mitigated_by]->(m:Point) "
+            "RETURN m.id, m.mitigation_charge, m.mitigation_magnitude, "
+            "m.mitigation_strength", params={"id": op_id}).result_set
+        assert len(stored) == 1, stored
+        mit_id, charge, magnitude, strength = stored[0]
+        assert mit_id == first[0][0], (
+            "the re-assertion minted a second mitigation instead of updating "
+            f"the current one: {first} -> {stored}")
+        assert (charge, magnitude) == (None, None), (
+            "the superseded declaration survived the legacy write: "
+            f"charge={charge!r} magnitude={magnitude!r} strength={strength!r}")
+        assert float(strength) == _pytest.approx(0.5), strength
+        # ...and the weight is the one the caller asked for, not the stale boost.
+        assert self._weight(sdk, op_id, claim["id"]) == _pytest.approx(base * 0.50), (
+            "the legacy write stored 0.5 but the engine did not price it")

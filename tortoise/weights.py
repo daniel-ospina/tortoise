@@ -67,19 +67,19 @@ link's relevance, neutral exactly 1.0 — it is not a one-way dampener):
   ``16 × 2.0 = 32 → 10``, and a dampening was absorbed too — but only the
   grades whose step was smaller than the overshoot: the legacy band's
   ``strength ≤ 0.375`` (``1 − m ≤ 0.375``, i.e. ``m ≥ 0.625`` — most of that
-  band) evaluated ``16 × 0.625 = 10.0 → 10`` and changed nothing, which is the
-  ``slight``/``moderate`` pair on the new ladder. A ``strong`` decrease was NOT
-  in that set: ``16 × 0.50 = 8.0`` moved, which is why #2315's ``strong`` was
-  the one grade that appeared to work. That is the defect the placement exists
-  to close, pinned by ``tests/test_14936_mitigation_modulator.py`` for EVERY
-  ``op_type``.
+  band) evaluated ``16 × 0.80 = 12.8 → 10`` and ``16 × 0.625 = 10.0 → 10`` and
+  changed nothing, which is the ``slight``/``moderate`` pair on the new ladder.
+  A ``strong`` decrease was NOT in that set: ``16 × 0.50 = 8.0`` moved, which is
+  why #2315's ``strong`` was the one grade that appeared to work. That is the
+  defect the placement exists to close, pinned by
+  ``tests/test_14936_mitigation_modulator.py`` for EVERY ``op_type``.
 * STACKING (v1): ``max |ln m|`` — the strongest DISPLACEMENT governs and
   modulators never multiply together, which preserves the #2315 no-stacking
-  ruling in a world where "strongest" is no longer a scalar order. On a
-  ``|ln m|`` tie (equal within :data:`MITIGATION_TIE_TOLERANCE`, because the
-  symmetric pairs are reciprocals only in exact arithmetic) the DOWN side
-  governs (doubt beats enthusiasm) so the choice cannot depend on the graph's
-  row order. See ``_strongest_modulator``.
+  ruling in a world where "strongest" is no longer a scalar order. On a tie —
+  meaning within :data:`MITIGATION_TIE_TOLERANCE` in log space, NOT an exact
+  ``==``, which silently resolved a symmetric ``slight``/``moderate`` pair UP —
+  the DOWN side governs (doubt beats enthusiasm), so the choice cannot depend on
+  the graph's row order. See ``_strongest_modulator``.
 * LEGACY ROWS. ``mitigation_strength`` (the #2315 number) is still read and
   still written: :func:`legacy_strength_grade` maps it onto the ``decrease``
   ladder (``s ≤ 0.293 ⇒ slight``, ``≤ 0.441 ⇒ moderate``, else ``strong`` — and
@@ -169,12 +169,13 @@ MITIGATION_CONFIDENCE_SCALE = 2.0
 
 #: How close two ``|ln m|`` displacements must be to count as a TIE (#14936
 #: review P2-A). The ladder's symmetric pairs (0.80/1.25, 0.625/1.60, 0.50/2.00)
-#: are exact reciprocals in ARITHMETIC and differ in their last float bits, so
-#: an exact equality test is not a tie test. Adjacent grades differ by ≥0.2 in
-#: log space — five orders of magnitude above this — so the tolerance cannot
-#: absorb a genuine ordering.
+#: are exact reciprocals in ARITHMETIC and differ in their last float bits — a
+#: symmetric pair is an EXACT reciprocal only for ``strong`` (``ln 0.80`` and
+#: ``ln 1.25`` differ by 5.6e-17) — so an exact equality test is not a tie test
+#: and silently resolved the ``slight``/``moderate`` ties UP. Adjacent grades
+#: differ by ≥0.22 in log space (``ln 1.25 = 0.223``), five orders of magnitude
+#: above this, so the tolerance cannot absorb a genuine ordering.
 MITIGATION_TIE_TOLERANCE = 1e-9
-
 #: Legacy-strength → ladder grade. The thresholds are the GEOMETRIC MIDPOINTS
 #: of the adjacent ``decrease`` multipliers, expressed on the #2315 strength
 #: scale ``s = 1 - factor``: sqrt(0.80 × 0.625) = 0.70711 → s = 0.29289, and
@@ -240,8 +241,18 @@ def mitigation_multiplier(charge: str, magnitude: str) -> float:
     try:
         return row[charge]
     except (KeyError, TypeError):
-        # The hole. Named explicitly so the message states the RULING rather
-        # than "key error".
+        # TWO different faults funnel through the same missing cell, and naming
+        # the wrong one sends the caller to change the field that is correct
+        # (#15666 review P2-5: `charge='up' × 'slight'` answered "change your
+        # MAGNITUDE" when the fault was the charge spelling).
+        if charge not in MITIGATION_CHARGES:
+            raise ValueError(
+                f"mitigation charge {charge!r} is not a declared charge — the "
+                f"vocabulary is {', '.join(MITIGATION_CHARGES)}. Magnitude "
+                f"'{magnitude}' is a valid grade; resubmit with one of those "
+                "two charges.") from None
+        # The genuine hole (a DECLARED charge with no cell). Named explicitly so
+        # the message states the RULING rather than "key error".
         raise ValueError(
             f"mitigation charge {charge!r} × magnitude {magnitude!r} has no "
             "valid cell: 'increase' stops at 'strong' (×2.00) because "
@@ -317,8 +328,15 @@ def mitigation_modulator_for_row(strength=None, charge=None, magnitude=None,
            (``decrease × moderate``), the same answer an unreadable
            ``mitigation_strength`` has always got.
     2. **Neither declared** (every pre-#14936 row) → ``decrease`` at
-       :func:`legacy_strength_grade` of the stored strength. Never
-       ``decisive``, never a boost.
+       :func:`legacy_strength_grade` of the stored strength, attenuated by
+       the same ε. Never ``decisive``, never a boost. ⛔ The attenuation is
+       NOT skipped here: ε is the scale of the mitigating PREMISE's own
+       confidence (module docstring), and exempting legacy rows made the two
+       spellings of ONE declaration price differently (``strength=0.30``
+       ×0.625 against ``decrease × moderate`` ×0.687 at confidence 0.4, and
+       ×0.625 against exactly 1.0 at a REFUTED premise) — so the migration
+       tool silently moved every non-neutral row's EP output while calling
+       itself bookkeeping (#15666 review P1-1).
     3. **Exactly one declared** → the missing half is filled from the default,
        so a partial declaration is a declaration and not an exception.
 
@@ -329,8 +347,13 @@ def mitigation_modulator_for_row(strength=None, charge=None, magnitude=None,
     ABSENT (or terminal), not by a mitigation with no declaration.
     """
     if charge is None and magnitude is None:
-        return mitigation_multiplier(MITIGATION_CHARGE_DECREASE,
-                                     legacy_strength_grade(strength))
+        # ⛔ ε applies to the legacy branch too — see (2) above. Skipping it made
+        # `strength=0.30` and `decrease × moderate` disagree at every
+        # confidence but neutral, and made a REFUTED premise's legacy
+        # mitigation keep dampening when the declared spelling went neutral.
+        return mitigation_modulator_factor(MITIGATION_CHARGE_DECREASE,
+                                           legacy_strength_grade(strength),
+                                           confidence)
     charge = MITIGATION_CHARGE_DEFAULT if charge is None else charge
     magnitude = MITIGATION_MAGNITUDE_DEFAULT if magnitude is None else magnitude
     if magnitude not in MITIGATION_MAGNITUDES or charge not in MITIGATION_CHARGES:
@@ -348,7 +371,14 @@ def mitigation_modulator_for_row(strength=None, charge=None, magnitude=None,
 
 
 def mitigation_factor_for_strength(strength: float | None) -> float:
-    """The factor a LEGACY ``mitigation_strength`` resolves to (#14936).
+    """The ladder cell a LEGACY ``mitigation_strength`` grades to — the
+    FULL-effect (ε = 1) price, NOT the read path's resolution.
+
+    ⛔ The read path is :func:`mitigation_modulator_for_row`, which applies the
+    mitigating premise's ε to this cell (`M ** ε`); this helper is that same
+    cell with ε = 1, i.e. the price at neutral confidence. Never hand a DOUBTED
+    row to it: a legacy `strength=0.30` at confidence 0.4 prices ×0.687 through
+    the read path, not the ×0.625 this returns (#15666 review P1-1).
 
     ``mitigation_factor_for_strength(0.50) == 0.50`` (``strong``, exactly the
     old ``1 - 0.50``), ``0.30 → 0.625`` (``moderate``) and ``0.10 → 0.80``
@@ -358,8 +388,7 @@ def mitigation_factor_for_strength(strength: float | None) -> float:
     continuum let a caller express a magnitude nobody could interpret, and the
     ladder trades that resolution for a declared, shared vocabulary.
     """
-    return mitigation_multiplier(MITIGATION_CHARGE_DECREASE,
-                                 legacy_strength_grade(strength))
+    return mitigation_modulator_for_row(strength=strength)
 
 
 def legacy_mitigation_props(strength) -> dict:
@@ -795,10 +824,15 @@ def _strongest_modulator(factors: list[float]) -> float | None:
     first out of the graph would make the operator's weight depend on row
     order.
 
-    THE TIE-BREAK: on an exact ``|ln m|`` tie the DOWN side governs. Doubt
-    beats enthusiasm — the conservative reading, and the one consistent with
-    this module's asymmetry at the extremes (relevance has a floor and no
-    ceiling). It is deterministic, which is the property that matters.
+    THE TIE-BREAK: on an ``|ln m|`` tie the DOWN side governs. Doubt beats
+    enthusiasm — the conservative reading, and the one consistent with this
+    module's asymmetry at the extremes (relevance has a floor and no ceiling).
+    "Tie" means within :data:`MITIGATION_TIE_TOLERANCE` in log space, NOT
+    ``==``: a symmetric pair is an exact reciprocal only for ``strong``, so an
+    exact comparison made a ``slight``/``moderate`` tie resolve UP (measured:
+    ``|ln 0.80|`` and ``|ln 1.25|`` differ by 5.6e-17, and the boost won), which
+    is the opposite of the ruling. Adjacent grades are ≥0.22 apart in log
+    space, so the tolerance cannot absorb a real ordering.
 
     ⛔ "EXACT" MEANS WITHIN :data:`MITIGATION_TIE_TOLERANCE`, NOT FLOAT-EQUAL
     (#14936 review P2-A). `abs(log(0.80))` and `abs(log(1.25))` are equal in

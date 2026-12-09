@@ -6637,28 +6637,36 @@ class TestOperatorSemantics2552:
         """op_03: a risk/concern claim is its OWN durable point (never fused
         into the action that closes it) and a mitigation is a graded
         dampener ON AN OPERATOR edge (src = action content, target_edge =
-        the dampened edge, strength 0.10-0.50 read on the DECREASE ladder —
-        never a refutation) — the shared rule block reaches both mapping
-        stages.
+        the dampened edge, strength 0.10-0.50 graded onto the `decrease`
+        ladder read as the DECREASE ladder — never a refutation) — the shared
+        rule block reaches both mapping stages.
 
-        ⛔ THE FORMULA IS THE CORRECTED ONE (#14936 review P2-B). This used to
-        pin `w_eff = w * (1 - strength)`, the formula the #14936 ruling
-        SUPERSEDES: the engine now prices `w * m` with `m` a ladder cell, so
-        the prompt was teaching the model an effect the engine does not
-        compute (`0.30` yields ×0.625, not ×0.70), and every extracted
+        ⛔ THE FORMULA IS THE CORRECTED ONE (#14936 review P2-B / #15666 review
+        P2-3). This used to pin `w_eff = w * (1 - strength)`, the formula the
+        #14936 ruling SUPERSEDES: the engine now prices `w * m` with `m` a
+        ladder cell, so the prompt was teaching the model an effect the engine
+        does not compute (`0.30` yields ×0.625, not ×0.70), and every extracted
         mitigation landed weaker than the prompt told it to expect. Asserting
         the stale string was itself the defect — a pin on prose that the code
-        had already left behind.
+        had already left behind. The pin therefore now runs the other way, and
+        asserts BOTH halves of the live rule: the ladder the engine actually
+        grades onto, and the `w * m` composition it prices with.
         """
         for prompt in (v2.render_s2_prompt(), v2.render_s4_prompt("S", {}, {}),
                        v2.render_s2_prompt(core_only=True),
                        v2.render_s4_prompt("S", {}, {}, core_only=True)):
             assert "RISK/RELEVANCE CLAIMS ARE DURABLE POINTS" in prompt
             assert "MITIGATES = graded relevance dampener ON AN OPERATOR edge" in prompt
-            assert "w_eff = w * m" in prompt
+            assert "w_eff = w * m" in prompt, (
+                "the prompt no longer states the composition the engine prices "
+                "with — `w_eff = w * m`, `m` a ladder cell")
+            assert "the engine GRADES that number" in prompt
+            assert "0.10 = ×0.80, 0.30 = ×0.625, 0.50 = ×0.50" in prompt
             assert "1 - strength" not in prompt, (
-                "the prompt still teaches the superseded #2315 formula the "
-                "engine no longer computes")
+                "the prompt still hands the model #2315's `1 - strength` "
+                "arithmetic; the engine grades the number onto the closed "
+                "ladder, so a reader who copies it writes a weight that no "
+                "longer exists")
 
     def test_s4_prompt_carries_decision_reversal_rule_and_contract_key(self):
         """op_04: the S4 rules carry the DECISION/CLAIM REVERSAL recipe

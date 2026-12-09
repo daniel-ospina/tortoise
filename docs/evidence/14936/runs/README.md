@@ -1,14 +1,26 @@
 # Run artifacts — #14936
 
-**19 committed JSON files, from 18 distinct runs.** Copied out of the gitignored `.worktree-report/` so the
-measured numbers have durable per-run backing. Every figure quoted in `learnings.md` resolves to one (or, for the
-goal metric, BOTH) of these — see the two probe runs below.
+**21 committed JSON files, from 19 distinct runs.** Copied out of the gitignored `.worktree-report/` so the
+measured numbers have durable per-run backing.
 
-⛔ **FILES ≠ RUNS, and the count said 19 before this was checked.** `probe.json` is `{"narrative": <run>}` and
-`narrative.json` IS that same `<run>` object — one run committed as a wrapper plus its payload — so the files
-number 19 and the runs number 18. (They are not byte-identical FILES: one is wrapped. They are the same RUN.)
-The goal metric quoted in `learnings.md` §8 and `ONTOLOGY.md` §8 came from the OTHER probe, which was measured
-in a gitignored directory and never copied — see `om-probe/` below.
+⛔ **FILES ≠ RUNS, and a file count is not a run count.** TWO runs are committed as a wrapper PLUS its payload:
+`probe.json` is `{"narrative": <run>}` and `narrative.json` IS that same `<run>` object, and `om-probe/probe.json`
+is the same wrapper around `om-probe/narrative.json` (verified: the payload compares equal). So the files number
+**21** and the distinct runs number **19** — the two pairs are not byte-identical FILES, they are the same RUN.
+
+⛔ **What that covers, and what it does not (#15666 review P2-1).** The table below is the complete list. It backs
+every figure in `learnings.md` that names a run file — including the operating-model probe, BOTH of whose runs are
+here as `narrative.json` (run A) and `om-probe/narrative.json` (run B), so `learnings.md` §8's 4/33 goal-metric
+figure and `ONTOLOGY.md` §8's citation of it ARE backed and can be re-derived from this repository. It does **not**
+back these two claims, listed here so the gap is visible instead of implied by a sentence that overstated it:
+
+- §2's baseline repeats — **five runs** of one unchanged prompt, **0.08 / 0.16 / 0.16 / 0.20 / 0.24** — only **0.08**
+  has a committed artifact (`baseline.json`). `baseline@cap3000.json` is a different CAP ARM (0.16), and `keep_bias` /
+  `positive_kinds` / `no_rule` are the committed VARIANT runs that happen to score 0.20 / 0.20 / 0.24, so a repeat landing
+  on them cannot be separated from them here. The other four repeats have **no committed per-run artifact**; their
+  provenance is issue comment **7515904551** (the experiment sweep).
+- §2's rewrite arm (**0.52**, and its *"3,272 vs 8,413 chars"*) — **no committed artifact**. Provenance: issue comment
+  **7515253218**, which is also where the 0.24 BEFORE-row it is compared against comes from.
 
 **Why they were gitignored, and why that was wrong:** `.worktree-report/` is ignored by the repo's own rule (line 161 of
 `.gitignore`), which is right for a lane's scratch state — but these files are not scratch. They are the evidence for
@@ -16,7 +28,7 @@ claims in a merged document. A number whose raw artifact is ignored is a number 
 
 | file | what it holds | referenced by |
 |---|---|---|
-| `baseline.json`, `baseline@cap3000.json`, `no_rule.json`, `no_rule_examples.json`, `keep_bias.json`, `positive_kinds.json`, `completeness_floor.json`, `completeness_floor@cap3000.json`, `pointer_only.json`, `sweep.json`, `*@cap*.narrative.md` | the **7-variant S1 prompt sweep** and the two cap arms — per-item overlap ratios, per-lane tallies, the narrative each produced | `learnings.md` §2 |
+| `baseline.json`, `baseline@cap3000.json`, `no_rule.json`, `no_rule_examples.json`, `keep_bias.json`, `positive_kinds.json`, `completeness_floor.json`, `completeness_floor@cap3000.json`, `pointer_only.json`, `sweep.json` | the **7-variant S1 prompt sweep** and the two cap arms — per-item overlap ratios, per-lane tallies, the narrative each produced | `learnings.md` §2 |
 | `kind-menu.json` | the **six-arm menu experiment** — same points, six menus, per-row gold/assigned/overlap | `learnings.md` §4 |
 | `kind-oracle.json`, `kind-oracle-nodup.json` | the **oracle** (gold sentence, no extraction) with and without the duplicated kind removed | `learnings.md` §1 |
 | `kind-arm.json`, `kind-arm-forced.json`, `kind-arm-nosim.json`, `kind-arm-fixed.json` | the **two-stage classifier** through its four configurations (baseline tail, forced adjudication, no similarity, with descriptions+widening) | `learnings.md` §6 |

@@ -365,19 +365,36 @@ class KindClassifier:
                 # kind). `_apply_classify_kinds` writes the answer with no
                 # section check, so nothing downstream caught it.
                 #
-                # The shortlist's kinds are added back because they are already
-                # section-restricted and may carry no description (the core
-                # object/subject/event kinds). Similarity is the kNN score where
-                # known, else 0.0 — the model chooses by KIND FIT.
-                restrict = self._restrict(item.get("type"))
+                # ⛔ And the kNN's own candidates are UNIONED back, not replaced
+                # (#15666 review B pass-2): `descriptions` carries the PACK and
+                # POINT kinds only — the core object/subject kinds live in
+                # `master["objects"]` and never reach it — so replacing `top`
+                # silently DROPPED every core kind the retrieval had proposed
+                # (measured on the real spec: an entity's top-5 lost
+                # `core:Project`/`core:Problem`/…, i.e. the likeliest answer).
+                # The menu therefore only ever WIDENS, which is what this step is
+                # supposed to do. The shortlist's kinds are added back because
+                # they are already section-restricted and may carry no
+                # description (the core object/subject/event kinds). Similarity
+                # is the kNN score where known, else 0.0 — the model chooses by
+                # KIND FIT.
+                #
+                # ⛔ The section check is applied to the UNIONED kNN kinds too,
+                # not only to `descriptions` (one rule for the whole menu):
+                # `top` normally arrives already restricted by
+                # `index.nearest(restrict=…)`, so this is a no-op in production —
+                # but it is the boundary the step exists to hold, and a menu that
+                # only re-checks HALF of itself is a boundary with a hole in it.
                 known = {k: s for k, s in top}
-                menu = [k for k in self._descriptions
-                        if restrict is None or k in restrict]
-                for k, _sim in top:
-                    if k not in menu and (restrict is None or k in restrict):
-                        menu.append(k)
-                if menu:
-                    top = [(k, known.get(k, 0.0)) for k in menu]
+                allow = self._restrict(item.get("type"))
+                widened = [(k, known.get(k, 0.0)) for k in self._descriptions
+                           if allow is None or k in allow]
+                offered = {k for k, _s in widened}
+                widened.extend((k, s) for k, s in top
+                               if k not in offered
+                               and (allow is None or k in allow))
+                top = widened
+
             try:
                 reranked = self._near_miss_rerank(top)
             except Exception as e:  # fail-open: a raising rerank must not
@@ -415,6 +432,18 @@ class KindClassifier:
                     # the classification batch must not abort on a raising
                     # seam — fail-open, mirroring the rerank path
                     pass
+                continue
+            if len({k for k, _s in top}) <= 1:
+                # ⛔ #15666 review (B, pass 2) — ONE candidate is not a decision.
+                # The per-type section restriction can leave a single kind (a
+                # POINT's menu is `statement` alone), and a tail call over a
+                # one-item menu cannot change the answer: it bills an
+                # adjudication call per batch whose only possible reply is the
+                # kind already chosen, and it reports tail work that provably
+                # cannot affect the result. Resolve it deterministically.
+                stats["assigned_knn"] += 1
+                assignments[iid] = {"kind": top[0][0], "margin": top[0][1],
+                                    "mode": "knn"}
                 continue
             stats["adjudication_tail"] += 1
             tail.append((iid, item, top))

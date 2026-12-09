@@ -2773,9 +2773,16 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
             node_id=str(op_id),
             detail=(f"Low-confidence operator {op_id} (conf={conf}) → "
                     f"'{tgt_content}' has no mitigation"),
-            # strength= is the SDK/MCP kwarg — sanctioned band [0.10, 0.50],
-            # 0.50 = strongest dampening (single source: tortoise/weights.py
-            # module docstring, #2315); the skill's relevance-attack range.
+            # #14936 — the remediation's own arithmetic, stated because the
+            # superseded one is what a reader still has in their head (#15666
+            # review P2-3). `strength=` is the LEGACY spelling: it is ANSWERED
+            # FOR OLD CALLERS (the #3883 shim keeps it working) and the engine
+            # GRADES it onto the `decrease` arm of the closed modulator — 0.10 ⇒
+            # ×0.80, 0.30 ⇒ ×0.625, 0.50 ⇒ ×0.50 at full premise confidence.
+            # ⛔ 0.30 is NOT ×0.70: `w_eff = w * (1 - strength)` is exact only at
+            # 0.20 / 0.375 / 0.50 of the old scale, and it is the arithmetic the
+            # ladder REPLACED. A new caller should name the grade
+            # (`magnitude='moderate'`, charge defaulting to decrease).
             fix=(f"tortoise_mitigate_operator({_quoted(op_id)}, 'Relevant because...', "
                  "strength=0.3)"),
         )

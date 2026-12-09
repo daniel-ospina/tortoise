@@ -2,16 +2,16 @@
 
 > ⛔ **A RECORDED SNAPSHOT, not the current render.** The audited prompt predates changes that each alter it —
 > #15642 (three new relations, the `qualifier` field, `core:outcome`) and #14964 (document kinds out of the claim menu:
-> `dev:runbook` and `dev:architectureDoc` are still listed in this snapshot). Re-rendering today measures **38,766 chars**,
-> MASTER LIST 1,512 → 1,683, pack kinds 47 → 45, EVENTS 29,381 → 29,155, carve-out 7,255 → 7,486. The table below is
-> deliberately left as measured — it is the audit of *that* render, and `learnings.md` §6 quotes these figures. For a
-> current render, write a new dated file and restate the figures there rather than overwriting this one.
->
-> ⚠️ **The 38,766 figure is itself a past measurement as of this PR's review fixes.** Two blocking findings changed
-> the render again: the #15642 `dependsOn` gloss now RIDES the output contract
-> (`extractor_v2._relation_narrowing_sentence`, built from `pack_registry.SEMANTICS_DESCRIPTIONS`), and the MITIGATES
-> rule states the corrected `w_eff = w * m` ladder instead of the superseded formula. Re-rendered after both:
-> **39,411 chars** (flag-on default) / 29,966 (core-only). The table below remains the audit of the 38,590 render.
+
+> `dev:runbook` and `dev:architectureDoc` are still listed in this snapshot). It has moved again since (#14936's graded
+> mitigation ladder, then the #15642 relation-narrowing sentence), so a "today's render" character count is a moving
+> target and is deliberately **not** re-pinned here — re-measure it rather than trusting a number in this file (#15666
+> review). What did NOT move: MASTER LIST 1,512 → 1,683 and pack kinds 47 → 45. ⛔ The per-region sizes below (EVENTS,
+> carve-out) DID move with those last two edits — both regions are edited by them — so **every figure in this file is a
+> figure of the audited render, not of today's prompt**. The table below is deliberately left as measured — it is the
+> audit of *that* render, and `learnings.md` §6 quotes these figures. For a current render, write a new dated file and
+> restate the figures there rather than overwriting this one.
+
 
 ## Share per region (largest first)
 

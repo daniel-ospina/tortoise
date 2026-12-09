@@ -418,6 +418,84 @@ def test_dependson_is_refused_as_the_inverse_spelling_of_serves():
     assert len(drops2) == 1
 
 
+def test_a_REFUSED_serves_does_not_take_its_inverse_with_it():
+    """The inverse is dropped only when the `serves` edge it mirrors LANDS.
+
+    #15666 review P2: the suppression set used to be built from the STATED list,
+    so a `serves` that its own validation refused (here: a qualifier on a meaning
+    that takes none) still took the `dependsOn` down with it — BOTH halves of one
+    fact lost, and the drop row asserting "the `serves` edge is written" about an
+    edge that does not exist. The dependency is then the only surviving spelling
+    of the fact, so it is the one written.
+    """
+    idx = {"ops": [("id-o", "workflow")], "billing": [("id-b", "workflow")]}
+    refused_serves = {"src": "ops", "dst": "billing", "predicate": "serves",
+                      "qualifier": "read"}
+    inverse = {"src": "billing", "dst": "ops", "predicate": "dependsOn"}
+    for order in ([inverse, refused_serves], [refused_serves, inverse]):
+        edges, drops = plan_relation_edges(list(order), idx)
+        assert [e.predicate for e in edges] == ["dependsOn"], [
+            (e.predicate, e.src_name, e.dst_name) for e in edges]
+        assert len(drops) == 1, [d.reason for d in drops]
+        assert "INVERSE SPELLING" not in drops[0].reason, drops[0].reason
+        # The one refusal is the `serves`'s own, and it names the qualifier.
+        assert drops[0].predicate == "serves", drops[0]
+        # The written edge is the pair the remaining statement named, in its
+        # stated direction.
+        assert (edges[0].src_name, edges[0].dst_name) == ("billing", "ops")
+
+
+def test_a_RE_PREDICATED_or_FOLDED_serves_still_suppresses_its_inverse():
+    """The suppression follows the STATEMENT's verb, not the predicate written.
+
+    "The `serves` edge is written" is TRUE in both of these shapes, and the
+    duplicate fact it would reintroduce is exactly what the arm exists to refuse
+    — so the landed test must find the statement on the edge, wherever the
+    writer put it:
+
+    * a pack's declared hierarchy RE-PREDICATES the pair (a `serves` between
+      `dev:epic` and `dev:issue` is written as `hasPart`);
+    * a second stated verb over the same pair is FOLDED onto the first edge
+      rather than minting one, so it is named on `folded`, never as the edge's
+      own predicate.
+
+    Matching on the WRITTEN predicate failed both: the `dependsOn` was planned as
+    a second edge for the same fact, with `drops == []` and a receipt that
+    reconciled (`written=2`), so nothing reported it.
+    """
+    idx = {"epic": [("id-e", "dev:epic")], "issue": [("id-i", "dev:issue")]}
+    serves = {"src": "epic", "dst": "issue", "predicate": "serves"}
+    inverse = {"src": "issue", "dst": "epic", "predicate": "dependsOn"}
+
+    # 1. the hierarchy re-predicates the pair.
+    for order in ([serves, inverse], [inverse, serves]):
+        edges, drops = plan_relation_edges(list(order), idx)
+        assert len(edges) == 1, [(e.predicate, e.stated_predicate) for e in edges]
+        assert edges[0].stated_predicate == "serves", edges[0]
+        assert edges[0].predicate == "hasPart", edges[0]
+        assert [d.predicate for d in drops] == ["dependsOn"], [
+            d.reason for d in drops]
+        assert "INVERSE SPELLING" in drops[0].reason, drops[0].reason
+
+    # 2. the `serves` is ABSORBED by an earlier stated verb over the same pair.
+    edges, drops = plan_relation_edges(
+        [{"src": "epic", "dst": "issue", "predicate": "hasPart"},
+         serves, inverse], idx)
+    assert len(edges) == 1, [(e.predicate, e.folded) for e in edges]
+    assert edges[0].folded == ("serves",), edges[0].folded
+    assert [d.predicate for d in drops] == ["dependsOn"], [
+        d.reason for d in drops]
+
+    # 3. ...and with NO `serves` stated at all the dependency still writes —
+    #    the arm refuses the inverse SPELLING, never a prerequisite.
+    edges, drops = plan_relation_edges(
+        [{"src": "epic", "dst": "issue", "predicate": "hasPart"}, inverse],
+        idx)
+    assert [e.predicate for e in edges] == ["hasPart", "dependsOn"], [
+        (e.predicate, e.stated_predicate) for e in edges]
+    assert not drops, [d.reason for d in drops]
+
+
 # ── 4. `dependsOn` is a PREREQUISITE, not a generic need ───────────────────
 
 def test_dependson_still_writes_a_prerequisite_and_says_so():
@@ -530,3 +608,40 @@ def test_a_pack_may_subclass_outcome(tmp_path):
     assert registry.load_all() == 1, registry.errors
     assert not registry.errors, registry.errors
     assert "om:serviceOutcome" in registry.expand_kind("outcome")
+
+
+# ── 6. the narrowing REACHES the chooser (not just the registry map) ───────
+
+def test_the_narrowing_rides_the_prompt_on_every_variant():
+    """⛔ #15666 review P1-D — a gloss no chooser reads is a comment.
+
+    `SEMANTICS_DESCRIPTIONS["dependsOn"]` carries the owner's narrowing
+    (PREREQUISITE, not a generic "needs"), and nothing the model READ carried it,
+    so the vocabulary change could not move a single emission. The sentence is
+    built FROM the registry, rendered into the output contract, and the contract
+    is the same on all four S2/S4 variants (core-only is derived by `.replace`).
+
+    ⚠️ This asserts the gloss REACHES the chooser. It does NOT claim the prompt
+    *works* — that is an experiment, not a test.
+    """
+    from tortoise import extractor_v2 as v2
+
+    gloss = SEMANTICS_DESCRIPTIONS["dependsOn"]
+    for label, prompt in (
+        ("s2", v2.render_s2_prompt()),
+        ("s4", v2.render_s4_prompt("S", {}, {})),
+        ("s2-core", v2.render_s2_prompt(core_only=True)),
+        ("s4-core", v2.render_s4_prompt("S", {}, {}, core_only=True)),
+    ):
+        assert gloss in prompt, (
+            f"{label}: the narrowed `dependsOn` gloss never reaches the prompt — "
+            "the model cannot choose it over `serves`/`access`")
+        assert "PREREQUISITE" in prompt, label
+        # The two neighbours it must be distinguished FROM are named in their own
+        # words, so the choice is between three DEFINITIONS, not three labels.
+        assert SEMANTICS_DESCRIPTIONS["serves"] in prompt, label
+        assert SEMANTICS_DESCRIPTIONS["access"] in prompt, label
+    # The contract itself carries it in both variants — the injection point the
+    # render reads, so a future re-render cannot silently drop it.
+    assert gloss in v2.OUTPUT_CONTRACT
+    assert gloss in v2.OUTPUT_CONTRACT_CORE_ONLY

@@ -510,14 +510,17 @@ VALUE_FIDELITY_RULE = (
 # product semantics, recorded in ``docs/ONTOLOGY.md`` §3.9 / §3.1 and the
 # #2315 product decision of 2026-09-07, as AMENDED by the #14936 owner ruling
 # of 2026-12-09): a mitigation attacks the OPERATOR (the connection) as a
-# graded MODULATOR (``w_eff = w * m``, ``m`` a ladder cell — neutral exactly
-# 1.0), never a refutation. The extraction contract below still emits the
-# LEGACY numeric ``strength``, which reads as the DECREASE side of that ladder
-# (``weights.legacy_strength_grade``): 0.10-0.29 => x0.80, 0.30-0.44 => x0.625,
-# 0.45-0.50 => x0.50. It is NOT the superseded ``1 - strength`` formula — the
-# engine does not compute that any more, and a prompt that teaches it makes
-# every extracted mitigation systematically weaker than the model was told.
-# A same-session decision reversal is state/validity semantics;
+# signed graded MODULATOR (``w_eff = w * m``, ``m`` a ladder cell — neutral
+# exactly 1.0), never a refutation. The extraction contract below still emits
+# the LEGACY numeric ``strength``, which reads as the DECREASE side of that
+# ladder (``weights.legacy_strength_grade``): 0.10-0.29 => x0.80,
+# 0.30-0.44 => x0.625, 0.45-0.50 => x0.50. ⛔ The old
+# ``w_eff = w * (1 - strength)`` arithmetic is NOT the engine's any more: it is
+# exact only at 0.20 / 0.375 / 0.50 of the legacy scale, so a stated 0.30
+# prices ×0.625 and not the 0.70 that formula predicts (#15666 review P2-3).
+# A prompt that teaches it makes every extracted mitigation systematically
+# weaker than the model was told. A same-session decision reversal is
+# state/validity semantics;
 # a CROSS-SESSION point correction is a CORRECTS supersession — point-level
 # "supersedes" refs resolve against the S3 search results, so they are
 # cross-session by construction.
@@ -558,10 +561,11 @@ OPERATOR_SEMANTICS_RULE = (
     "  its OWN point and emit MITIGATES with src = the action point's exact\n"
     "  content, dst = the risk point's exact content, target_edge = the\n"
     "  operator edge whose relevance the action dampens, strength 0.10-0.50\n"
-    "  — the legacy spelling of the DECREASE ladder: 0.10-0.29 => x0.80,\n"
-    "  0.30-0.44 => x0.625, 0.45-0.50 => x0.50. The engine prices\n"
-    "  w_eff = w * m with m that ladder cell — the superseded #2315 formula\n"
-    "  is NOT how this prices: a graded dampener, NEVER a refutation.\n"
+    "  — the engine GRADES that number to the `decrease` ladder's nearest step,\n"
+    "  which prices 0.10 = ×0.80, 0.30 = ×0.625, 0.50 = ×0.50 at full premise\n"
+    "  confidence. The engine prices w_eff = w * m with m that ladder cell —\n"
+    "  the superseded #2315 formula is NOT how this prices: a graded dampener,\n"
+    "  NEVER a refutation, and no boost is expressible through this number.\n"
     "  A direct point-to-point refutation is NAND territory (a separate\n"
     "  operator), not a stronger MITIGATES).\n"
     "- ONE MITIGATES PER PAIR (#8503): the graph holds each claim as its OWN\n"
@@ -1878,6 +1882,67 @@ def compile_stories(stories: list[str]) -> str:
 
 
 # ── S2: MAP TO EMBED — the draft prompt (owner-in-the-loop v1) ─────────────
+
+# ── #15642: the NARROWED relations, at the door that CHOOSES one ──────
+#
+# ⛔ WHY THIS EXISTS. ``pack_registry.SEMANTICS_DESCRIPTIONS`` holds the owner's
+# narrowing — ``dependsOn`` is a PREREQUISITE, not a generic "needs" — and a map
+# with no product consumer is a comment: a reviewer measured that nothing the
+# model reads carried the distinction, so the vocabulary change could not move
+# a single emission (#15666 review P1-D). This sentence is BUILT FROM that map,
+# so the prompt and the vocabulary cannot drift, and it rides BOTH contract
+# variants because ``OUTPUT_CONTRACT_CORE_ONLY`` is derived from this constant by
+# ``.replace``. It sits AFTER the JSON block on purpose: it is guidance for
+# choosing ``semantics``, not a field.
+#
+# Fail-OPEN on an unreadable registry (the same direction the qualifier import
+# below documents): an import failure leaves the prompt as it was rather than
+# aborting extractor import over a sentence.
+try:
+    from tortoise import pack_registry as _pack_registry
+except Exception:
+    _pack_registry = None
+
+
+#: The meanings the sentence names, and therefore the ones it must be able to
+#: read. A missing one degrades the whole sentence rather than raising: this runs
+#: at IMPORT (it builds ``OUTPUT_CONTRACT``), so a ``KeyError`` here would take
+#: out every importer of this module over a prompt sentence.
+_NARROWED_MEANINGS = ("dependsOn", "serves", "access")
+
+
+def _relation_narrowing_sentence() -> str:
+    """The three #15642 meanings a chooser actually confuses, in their own words.
+
+    Built from ``pack_registry.SEMANTICS_DESCRIPTIONS`` *and*
+    ``RELATION_QUALIFIER_VALUES`` / ``RELATION_QUALIFIER_REQUIRED`` rather than
+    retyped: a gloss or a qualifier list duplicated here would drift from the one
+    the writer validates against, which is the failure this sentence exists to
+    close (#15666 review C).
+    """
+    if _pack_registry is None:
+        return ""
+    gloss = getattr(_pack_registry, "SEMANTICS_DESCRIPTIONS", None) or {}
+    if not gloss or any(not gloss.get(k) for k in _NARROWED_MEANINGS):
+        return ""
+    values = "|".join(sorted(getattr(_pack_registry, "RELATION_QUALIFIER_VALUES", ()) or ()))
+    required = sorted(getattr(_pack_registry, "RELATION_QUALIFIER_REQUIRED", ()) or ())
+    qualifier_note = ""
+    if values and required:
+        qualifier_note = (
+            f" — and {', '.join(required)} REQUIRES a qualifier ({values}): an "
+            "unqualified one is a different fact, not a weaker one.\n"
+        )
+    else:
+        qualifier_note = "\n"
+    return (
+        "\nRELATION CHOICE — pick the meaning by its own definition, not by "
+        "what sounds closest (#15642):\n"
+        f"  dependsOn = {gloss['dependsOn']}\n"
+        f"  serves = {gloss['serves']}\n"
+        f"  access = {gloss['access']}{qualifier_note}"
+    )
+
 
 OUTPUT_CONTRACT = """{
   "entities": [{"name": str, "kind": str, "lifecycle": "created|changed|unchanged|superseded", "supersedes": "existing-id|null", "note": str|null}],
@@ -15866,35 +15931,6 @@ _CONTRACT_EVENTS_ANCHOR = '  "events": [{"content": str,'
 #: this prose), so one injection reaches every prompt that carries the contract.
 _CONTRACT_RELATIONS_ANCHOR = (
     "a per-item aggregate of coincidences is not a relation.")
-
-
-def _relation_narrowing_sentence() -> str:
-    """The #15642 meaning distinction, IN THE PROMPT the model chooses from.
-
-    ⛔ WHY IT LIVES HERE AND NOT ONLY IN ``SEMANTICS_DESCRIPTIONS`` (#14936
-    review P1-D): that map is the vocabulary's own gloss, and until this
-    function it had exactly ONE consumer in the tree — a test. `dependsOn` was
-    narrowed from the generic "needs" to PREREQUISITE by the #15642 ruling, but
-    the channel where a meaning is CHOSEN (this contract, rendered into S2/S4)
-    spelled the closed set as bare names with no gloss — so the model kept
-    reaching for the vague label and the 12 %-connectivity symptom the
-    amendment was meant to reduce could not move. The asymmetry that gives it
-    away: the ruling's OTHER rule (`qualifier` REQUIRED for `access`) DID reach
-    this line, so one half of the amendment was wired and the other was not.
-
-    The words are READ FROM ``SEMANTICS_DESCRIPTIONS`` rather than retyped, so
-    the gloss the model sees and the gloss the pack registry declares cannot
-    drift — a second copy is how the two would come to disagree.
-    """
-    from .pack_registry import SEMANTICS_DESCRIPTIONS
-
-    return (
-        "⛔ WHICH MEANING (#15642) — do not default to `dependsOn`: "
-        f"`dependsOn` = {SEMANTICS_DESCRIPTIONS['dependsOn']}; "
-        f"`serves` = {SEMANTICS_DESCRIPTIONS['serves']}; "
-        f"`access` = {SEMANTICS_DESCRIPTIONS['access']}. Using `dependsOn` for "
-        "provision or use is the vagueness the narrowing removes."
-    )
 
 
 #: #14936 review P1-D — THE GLOSS RIDES THE CONTRACT ITSELF, not a render-time
