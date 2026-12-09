@@ -3091,37 +3091,47 @@ _BE_FORMS: frozenset[str] = frozenset({"is", "are", "was", "were", "am", "been",
 #: 3.6 KB content field). Nothing real needs a longer identity than this.
 _SOURCE_MAX_TOKENS = 6
 
+#: Every preposition the leg knows, used to decide whether a SENTENCE-INITIAL reporting
+#: participle heads a clause of its own (*"recorded **by** Alice"*, *"recorded **in** March"*)
+#: or modifies the noun that follows it (*"recorded minutes"*).
+_PREPOSITIONS: frozenset[str] = frozenset({
+    "about", "above", "across", "after", "against", "along", "alongside", "among", "amid",
+    "around", "as", "at", "atop", "before", "behind", "below", "beneath", "beside", "between",
+    "beyond", "by", "circa", "concerning", "despite", "down", "during", "except", "for",
+    "from", "given", "in", "including", "inside", "into", "like", "near", "notwithstanding",
+    "of", "off", "on", "onto", "out", "outside", "over", "past", "per", "regarding", "since",
+    "than", "through", "throughout", "to", "toward", "towards", "under", "until", "up",
+    "upon", "versus", "via", "with", "within", "without",
+})
+
 #: WHICH arm produced the ANONYMOUS report — carried so the neutral's evidence names the cause
 #: that actually fired instead of listing both (#15652 review 16). Four arms reach it: a PASSIVE
 #: with no stated source, a source phrase LONGER than :data:`_SOURCE_MAX_TOKENS` (whose identity
 #: is deliberately not typed rather than compared from a truncation), a statement whose subject
 #: is UNSTATED (a pronoun, or a reporting participle that heads a clause of its own), and a
 #: FORWARD identity that spans a reporting predicate.
-#: The tokens that prove a SENTENCE-INITIAL reporting participle GOVERNS something rather than
-#: modifying the noun after it: a preposition (the participle then heads a clause of its own —
-#: *"recorded **by** Alice"*, *"recorded **in** March"*, *"recorded **through** Alice"*) or an
-#: auxiliary. Read together with the clause separators, and scanned over the whole span up to
-#: the next reporting predicate — see the empty-phrase arm of :func:`_attribution_frame` for why
-#: looking at one word is not enough.
+#: The tokens that OPEN A CLAUSE when they are the FIRST token after a SENTENCE-INITIAL
+#: reporting participle — any preposition (the participle then heads a clause of its own:
+#: *"recorded **by** Alice"*, *"recorded **in** March"*, *"recorded **per** Alice"*) or an
+#: auxiliary — read together with the clause separators. See the empty-phrase arm of
+#: :func:`_attribution_frame`.
 #:
-#: ⚠️ THIS TABLE IS NOT THE LANGUAGE'S PREPOSITION SET and must not be described as one: an
-#: unrecognised preposition (*regarding*, *concerning*, *notwithstanding*) is not in it, so the
-#: participle reads as ATTRIBUTIVE and the identity absorbs the clause — the pre-existing
-#: behaviour, MEASURED as a WRITE on the tree before this change
-#: (*"Recorded regarding Alice the lease says the rent is 1000."* / *"… concerning Bob … 1200."*
-#: → `contradiction`, source `recorded regarding alice the lease`). Adding a word here narrows
-#: that hole by one spelling; it does not close it. A structural fix (does the participle's
-#: clause have its own subject?) is NOT attempted here — it changes what the typer treats as
-#: `core`, the same blast radius #15667 was filed rather than folded in for.
-_PREPOSITIONS: frozenset[str] = frozenset({
-    "about", "above", "across", "after", "against", "along", "among", "around", "as", "at",
-    "before", "behind", "below", "beneath", "beside", "between", "beyond", "by", "circa",
-    "despite", "down", "during", "except", "for", "from", "in", "inside", "into", "like",
-    "near", "of", "off", "on", "onto", "out", "outside", "over", "past", "per", "since",
-    "than", "through", "throughout", "to", "toward", "towards", "under", "until", "up",
-    "upon", "via", "with", "within", "without",
-})
-_GOVERNING_TOKENS: frozenset[str] = _PREPOSITIONS | _AUXILIARIES
+#: ⛔ ONLY THE FIRST TOKEN, and NOT any preposition in the span: a preposition INSIDE the
+#: subject noun phrase is part of what the participle modifies (*"recorded minutes **of the
+#: meeting** say …"*, *"recorded statements **from the tenant** say …"*, *"recorded interviews
+#: **with staff** say …"*), and treating those as verbal loses a SAME-SOURCE contradiction
+#: that main records (#15652 review 24, measured — one source giving one slot two values; note
+#: that the `of`/`from`/`with` spellings type as VOICES, so this is the one-source arm, not the
+#: two-records arm, and `recorded minutes for the audit` is the one that types `record`).
+#:
+#: ⚠️ THIS IS NOT THE LANGUAGE'S PREPOSITION SET: a spelling it does not carry (*"recorded
+#: verbatim by Alice …"* — an adverb first, with no clause separator) still reads as
+#: ATTRIBUTIVE, so the participle clause is absorbed into the identity and the pair keeps the
+#: PRE-EXISTING write this change does not close. That class is DECLARED in the README's
+#: residual 2, with its measurement. Closing it needs a structural read of the participle's own
+#: clause, which changes what the typer treats as `core` — the blast radius #15667 was filed
+#: for rather than folded in.
+_CLAUSE_HEADING_TOKENS: frozenset[str] = _PREPOSITIONS | _AUXILIARIES
 
 _CAUSE_PASSIVE = "passive"
 _CAUSE_TOO_LONG = "source-too-long"
@@ -3257,21 +3267,29 @@ def _attribution_frame(words: Sequence[str],
                 # OWN — skipping it let the backward window run past that clause and collapse
                 # two witnesses into one identity (a NAND, no rung armed), or left the pair to
                 # the rung.
-                # ⛔ THE DISCRIMINATOR IS NOT THE NEXT WORD. A list read off `words[i + 1]` is
-                # defeated by one interposed adverb (*"recorded today BY Alice"*) or one
-                # unlisted preposition (*"recorded THROUGH Alice"*), and a temporal PP
-                # (*"recorded IN March"*) heads its own clause without naming an agent. The
-                # rule is therefore structural — the participle is ATTRIBUTIVE only while
-                # nothing GOVERNS it: no clause separator, and no preposition or auxiliary,
-                # between it and the next reporting predicate. That covers the punctuation-less
-                # ASR spelling too (*"reported by alice the office is in lisbon"*).
+                # ⛔ TWO SIGNALS, AND ONLY ONE TOKEN IS READ (#15652 review 23-24, measured).
+                # (a) The FIRST token after the participle: a preposition or an auxiliary
+                #     there means it heads a clause of its own — *"recorded **by** Alice"*,
+                #     *"recorded **in** March"*, *"recorded **per** Alice"* — and no agent is
+                #     required for that (`in March` is verbal without one).
+                # (b) A CLAUSE SEPARATOR anywhere before the next reporting predicate: the
+                #     punctuation-less ASR spelling of the same shape
+                #     (*"reported by alice the office is in lisbon"*) is caught by (a), and a
+                #     participle closed by a comma (*"Recorded, the lease says …"*) by (b).
+                # ⛔ BUT NOT EVERY PREPOSITION IN THE SPAN: one INSIDE the subject noun phrase
+                # belongs to what the participle modifies (*"recorded minutes **of the
+                # meeting** say …"*, *"recorded statements **from the tenant** say …"*), and
+                # reading the whole span turned those into unidentified sources, losing the
+                # SAME-SOURCE contradiction main records (one source, two values — the `of` and
+                # `from` spellings type as VOICES, so it is that arm and not the two-records
+                # one).
                 later = next((index for index in range(i + 1, len(words))
                               if words[index] in REPORT_PREDICATES), len(words))
-                governed = any(
-                    (breaks[index] if index < len(breaks) else False)
-                    or words[index] in _GOVERNING_TOKENS
-                    for index in range(i + 1, later))
-                if not i and not governed:
+                headed = (i + 1 < len(words)
+                          and words[i + 1] in _CLAUSE_HEADING_TOKENS)
+                separated = any(breaks[index] if index < len(breaks) else False
+                                for index in range(i + 1, later))
+                if not i and not headed and not separated:
                     continue
                 return "", i + 1, _CAUSE_UNSTATED
             return phrase, i + 1, ""

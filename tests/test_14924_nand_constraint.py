@@ -8856,14 +8856,50 @@ class TestAReportIsNotAClaim:
             assert not writes_nand(passive), (a, b, passive)
         assert claim_type(
             "Reported by Alice, the office is in Lisbon.").anonymous_cause == _CAUSE_UNSTATED
-        # …and the ATTRIBUTIVE spelling still types, which is why the guard reads what
-        # GOVERNS the participle (a separator, a preposition, an auxiliary) rather than
-        # refusing every sentence-initial one.
+        # …and the ATTRIBUTIVE spelling still types, which is why the guard reads only the
+        # participle's FIRST token (plus clause separators) rather than refusing every
+        # sentence-initial one.
+        # ⛔ AND A PREPOSITION INSIDE THE SUBJECT NOUN PHRASE IS NOT A CLAUSE HEADER (#15652
+        # review 24, measured): scanning the whole span for any preposition turned
+        # *"recorded minutes OF the meeting say …"*, *"recorded statements FROM the tenant say
+        # …"*, *"recorded interviews WITH staff say …"* and *"recorded minutes FOR the audit say
+        # …"* into unidentified sources, losing the SAME-SOURCE contradiction main records.
+        # Each must still contradict. ⚠️ Only the `for the audit` spelling types `record`: the
+        # `of`/`from`/`with` ones are VOICES because the HEAD-noun test decides the class and
+        # the phrase's head is the preposition's object (`meeting`, `tenant`, `staff` — none of
+        # them a record noun), so this pins the one-source-two-values arm, not the two-records
+        # arm.
         # ⛔ THE PUNCTUATION-LESS SPELLING IS PINNED TOO (#15652 review 23, measured): with no
         # comma or semicolon the separator arm cannot see it, so the GOVERNING tokens carry it —
         # and ASR emits exactly this shape.
         assert claim_type(
             "Recorded minutes say the rent is 1000.").source_class == "record"
+        for a, b in (
+                ("Recorded minutes of the meeting say the rent is 1000.",
+                 "Recorded minutes of the meeting say the rent is 1200."),
+                ("Recorded statements from the tenant say the rent is 1000.",
+                 "Recorded statements from the tenant say the rent is 1200."),
+                ("Recorded interviews with staff say the rent is 1000.",
+                 "Recorded interviews with staff say the rent is 1200."),
+                ("Recorded minutes for the audit say the rent is 1000.",
+                 "Recorded minutes for the audit say the rent is 1200.")):
+            pp_subject = attribution_decision(a, b)
+            assert pp_subject is not None, (a, b)
+            assert pp_subject["verdict"] == NLI_CONTRADICTION, (a, b, pp_subject)
+        # ⛔ AND A SEPARATOR ALONE ALSO SEALS THE PARTICIPLE'S CLAUSE (#15652 review 24,
+        # measured): with no preposition after it the shape is a declared MISS (README
+        # residual 6) and must answer `neutral` rather than fall through to the rung. ⚠️ What
+        # this pin adds over the `Recorded today by Alice; …` pair above is the CAUSE and the
+        # preposition-less spelling — that pair already reds if the separator term is deleted,
+        # because its first token (`today`) is not a heading.
+        separator_only = attribution_decision(
+            "Recorded, the very detailed quarterly finance lease says the rent is 1000.",
+            "Recorded, the very detailed quarterly finance lease says the rent is 1200.")
+        assert separator_only is not None, separator_only
+        assert separator_only["verdict"] == NLI_NEUTRAL, separator_only
+        assert claim_type(
+            "Recorded, the very detailed quarterly finance lease says the rent is 1000."
+        ).anonymous_cause == _CAUSE_UNSTATED
 
         # ⛔ A SPANNED VERB IS REFUSED ON THE FORWARD FRAME ONLY (#15652 review 19/21): the
         # forward scan can run past a reporting verb (`according to Alice said the lease`

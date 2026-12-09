@@ -292,8 +292,7 @@ FLAG, not a missing capability.
   (`report-021` pins the earlier-side ordering), including a marker ANYWHERE
   (`"the logo was revised yesterday"` defers a pair to the state leg), which is the
   state leg's own pre-existing breadth (#15630 residuals (i)/(ii)), not a new read.
-  ⛔ **FIVE OF THESE ARE A WRITE, not a miss, and are named rather than left to be discovered**
-  (residual **6** below is the one exception — it is a MISS, and it says so):
+  ⛔ **FIVE OF THESE ARE A WRITE, not a miss, and are named rather than left to be discovered:**
 
   1. **Two RESOLVED identities that are compatible** — a pair of names the graph HAS resolved,
      whose CONTAINMENT or ALIAS relation the graph does not hold, is a slot swap to this leg.
@@ -330,6 +329,13 @@ FLAG, not a missing capability.
      `before`/`via`/`into`/`over`/`under` (`report-029`/`report-030` pin two of them), which had
      cut the source at the preposition and written a NAND between two WITNESSES; `per` is left
      as the one spelling that still lands in this list.
+     ⚠️ And a SENTENCE-INITIAL participle whose FIRST following token the leg does not
+     recognise (an adverb, *"Recorded clearly by Alice the lease says the rent is 1000."*)
+     absorbs its clause into the identity — source `recorded clearly by alice the lease`
+     (measured). That class is PRE-EXISTING and unchanged by this review: two different agents
+     still separate (`neutral`), one agent stating two rents still contradicts, and the
+     identity is merely ugly. Closing it needs a structural read of the participle's own
+     clause, the blast radius that also leaves residual 5 with #15667.
 
   3. an apostrophe-less OWNER whose name does not end in `s` (`"Alice report says …"`) is
      still read as a record, because that arm keys on the plural `s` that ASR emits and
@@ -391,20 +397,16 @@ FLAG, not a missing capability.
      reads the source as `recorded in march the lease` — a verbal clause inside the identity,
      which is how *"Recorded by Alice; … says …"* / *"… by Bob …"* collapsed two witnesses into
      ONE record and wrote a NAND with no rung armed (measured on main before this fix). The
-     discriminator is POSITIONAL, not the single word after the participle: the participle is
-     attributive only while nothing GOVERNS it — no clause separator, no preposition and no
-     auxiliary between it and the next reporting predicate. Looking at one word is defeated by
-     one interposed adverb (`recorded today by Alice`, pinned), and a temporal PP
-     (`recorded in March`) heads its own clause without naming an agent.
+     discriminator is POSITIONAL and reads the FIRST token after the participle, plus the
+     clause separators: a preposition or an auxiliary there means the participle heads a clause
+     of its own (`recorded in March`, `recorded per Alice`, `recorded by Alice`), and a
+     separator anywhere before the next reporting predicate means the same. A preposition
+     INSIDE the subject noun phrase is NOT enough — `recorded minutes of the meeting say …`
+     is attributive and still contradicts (pinned), which is why the scan reads one token and
+     not the whole span.
 
-     ⚠️ The preposition table is FINITE: an unrecognised one (`regarding`, `concerning`,
-     `notwithstanding`) still reads as attributive, so those spellings keep the PRE-EXISTING
-     write (*"Recorded regarding Alice the lease says the rent is 1000."* / *"… concerning Bob …
-     1200."* → `contradiction`, source `recorded regarding alice the lease`, measured on the
-     tree before this change). That is a WRITE class and it is declared here rather than
-     implied closed; closing it needs a structural read of the participle's own clause, which
-     changes what the typer treats as `core` — the same blast radius that leaves residual 5
-     with #15667.
+     ⚠️ The preposition table is FINITE: a first token it does not carry keeps the pre-existing
+     identity-absorbing behaviour, which is declared under residual 2 with its measurement.
   ⛔ A hedge does NOT outrank a state change: the deferral runs first, so `"the limit is
   roughly 24 hours"` / `"the limit is now 4 hours"` still SUPERSEDES — the hedge rule only
   decides the pairs no change argument claims.
