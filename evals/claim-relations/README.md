@@ -135,12 +135,21 @@ neither leg asks a rung. With the attribution leg forced `False` on the same 83-
 corpus the `none` row reads `6/17`, `10/10`, `0/56`, `63 held` — so the leg is worth
 +6 caught and −32 held at no cost, and it loses nothing the band had.
 
-⛔ **ALL FIVE ROWS ARE RE-MEASURED ON THE MERGED 83-CASE CORPUS, on a box where every
-credential resolves.** An earlier cut of this table carried the armed rows with a `‡`
-because no Jev or chat-model key resolved there; that is no longer the state of this
-measurement, and a CARRIED row must never be quoted as a run. `calls` fell with the
-corpus arithmetic (90 → **72** on the 3-round decider, 30 → **24** on the single-shot
-escalate) because a pair the attribution leg decides is never offered to a rung.
+⛔ **THE ARMED ROWS ARE RE-RUNS ON THE MERGED 83-CASE CORPUS — and the LIMIT of their
+provenance is stated, because the difference between a re-measured row and a CARRIED one is
+the whole rule.**
+An earlier cut carried them with a `‡` ("no credential resolves on this box"). They were then
+re-run where the Jev and chat-model keys DO resolve — on the authoring lane's box, at the head
+this table ships from — and the figures above are that run's. ⚠️ **There is NO committed run
+artifact and the record names no host**, so this paragraph is not evidence a reader can check
+from here: what makes the difference mechanical is re-running the one command
+(`uv run python evals/claim-relations/run.py --all`) on a box whose keys resolve, and a box
+where they do not — the reviewer's and the verification lane's both returned `False` from
+`s2_decision_seam.is_available()` and `llm_choice.is_available()` — can neither confirm nor
+contradict an armed figure. Quote an armed row with that caveat attached, and never quote a
+carried one as a run. `calls` fell with the corpus arithmetic (90 → **72** on the 3-round
+decider, 30 → **24** on the single-shot escalate) because a pair the attribution leg decides
+is never offered to a rung.
 
 ⚠️ **The `llm-escalate` row wobbles WIDER than ±1 case, and the reason is the shape of
 that slot rather than noise in the verdict.** It asks the model ONCE per pair with no
@@ -310,9 +319,11 @@ FLAG, not a missing capability.
   the two branches that merged produced two incompatible sets of them on corpora that no
   longer exist at this head, and a before/after across different case sets is not a
   measurement. What IS measured for them at this head is the AFTER column of the table
-  above — every armed row was re-run on the merged 83-case corpus here, on a box where the
-  credentials resolve. For the cross-guard question use the same-corpus three-way table,
-  which needs no credential at all.
+  above — every armed row was re-run on the merged 83-case corpus on the authoring lane's
+  box, where the credentials resolve (⚠️ no committed run artifact and no host name in the
+  record: see the provenance paragraph under the table for why a box without keys cannot
+  verify an armed figure). For the cross-guard question use the same-corpus three-way
+  table, which needs no credential at all.
   ⛔ **The remaining two false alarms are the aesthetic pairs**, and they are correct
   under the owner ruling below; the attribution leg does not touch them, and neither does
   any mechanism. ⚠️ Known residuals of the leg, stated rather than discovered later, most in

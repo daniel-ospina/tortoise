@@ -4481,19 +4481,25 @@ def _triage_one(
         #
         # 2. ATTRIBUTION DEFERS ON A CHANGE ARGUMENT IN TWO SHAPES, and ONLY THE SECOND is
         #    conditional on framing. `attribution_decision` returns `None` when:
-        #      (i) `b` argues a change and the sources are not demonstrably distinct. This one
-        #          is UNCONDITIONAL on framing, and it is deliberate: the state leg owns a
-        #          change argument. ⚠️ NAMED RESIDUAL, not covered by 3's safety argument:
+        #      (i) `b` argues a change, the pair carries NO refutation cue, and the sources are
+        #          not demonstrably distinct. This one is UNCONDITIONAL on framing — a FRAMED
+        #          pair that argues a change still defers, because the state leg owns it, and
+        #          that is deliberate. ⚠️ NAMED RESIDUAL, not covered by 3's safety argument:
         #          it means a FRAMED pair where the later side argues a change
         #          (*"Alice said the office is in Lisbon"* / *"the office is now in Porto"*)
         #          is handed to the state leg and can SUPERSEDE the report. That is the
         #          #14924 division (*logic contradicts, state supersedes*) applied to a
         #          change argument, it writes no NAND, and it is PRE-EXISTING — not a
         #          property this ordering establishes or protects;
-        #      (ii) a change is barred by an unclaimed refutation cue AND neither side is
-        #          framed by a source (no report, no anonymous side). Here framing DOES
-        #          decide: where a source frames a barred change the leg answers `NEUTRAL`
-        #          instead of deferring (review 17, measured — deferring there handed
+        #      (ii) a change is barred by a REFUTATION CUE on either side — a RAW cue read, NOT
+        #          the claim-subtracted denial the state leg's own bar uses, so a marker's own
+        #          `no longer` bars here too — AND the pair is framed by NOTHING: no source on
+        #          either side and no anonymous report either. Here framing DOES decide: where a
+        #          source frames a barred change — or an anonymous report does, meaning one
+        #          whose identity is not TYPED (a passive, an unstated subject, a phrase longer
+        #          than the identity window, a phrase that runs past a reporting predicate) —
+        #          the leg answers `NEUTRAL` instead of deferring (review 17, measured —
+        #          deferring there handed
         #          *"the contract says the fee is not capped"* / *"… now says … capped"* to the
         #          rung, which wrote a NAND between two values that hold at different times).
         #    What the deferral buys is stated and measured: without shape (ii)'s unframed arm
