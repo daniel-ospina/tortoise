@@ -110,18 +110,20 @@ printing the no-model baseline under the model's name.
 
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
-none          12/17      5/5        0/45      23      0          -      free  0.4-4 s
+none          12/17      5/5        0/46      23      0          -      free  0.4-4 s
 jev           16/17      5/5        2/45†      0     69          -  unpriced   18-25 s
 llm           15-16/17   5/5        2/45†      0     69    0.00142    priced   38-140 s
 llm-escalate  15-16/17   5/5        2/45†      0     23    0.00047    priced   13-49 s
 jev+llm       16/17      5/5        2/45†      0     69          -  unpriced   17-24 s
 ```
 
-† **The armed rows were keyed on the 61-case corpus and are NOT re-measured at 67** (this
-box has no model credential — `run.py --mechanism jev` refuses). The denominator moved
-because the six added `report-022`…`027` cases are decided by the attribution LEG: it runs
-before any rung under every mechanism, so no rung is asked for them and the numerators and
-the `calls` column cannot move. Re-run them where a key resolves before quoting a new one.
+† **The armed rows were keyed on the 61-case corpus (`/39` `nothing` at the time) and are
+NOT re-measured at the 68-item corpus** (this box has no model credential — `run.py
+--mechanism jev` refuses). The denominator moved because the added `report-022`…`028`
+cases are decided by the attribution LEG: it runs before any rung under every mechanism, so
+no rung is asked for them and the numerators and the `calls` column cannot move. The `none`
+row IS re-measured (it needs no credential): `0/46`. Re-run the armed rows where a key
+resolves before quoting a new one.
 
 ⚠️ **The two chat-model rows move by ±1 CASE between runs** (measured after `#15646`:
 `llm` 15 and 16, `llm-escalate` 15 and 16, false alarms 2/45 in all; the provider is not
@@ -312,7 +314,7 @@ design is cluttered" are recorded as conflicts. The owner ruling — relayed ont
 [boundary correction 7364569946](https://github.com/daniel-ospina/tortoise/issues/14924#issuecomment-7364569946),
 not left in a chat — is that aesthetic judgements are *encoded requirements*: subjective,
 and still critical for a founder handing autonomy to agents. Under that reading these two
-are **correct**, so Jev reads **16 caught of 67** — the two recorded false alarms ARE these
+are **correct**, so Jev reads **16 caught of 68** — the two recorded false alarms ARE these
 pairs, not errors — rather than carrying them as wrong. They are now the ONLY false alarms
 any mechanism records on this corpus.
 

@@ -576,6 +576,17 @@
    "why": "an alias — one identity, two spellings. Same evidence rule as report-026: unresolved, so not typed. Two RESOLVED identities the graph has not aliased still write (README residual list)"
   },
   {
+   "id": "report-028",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "same",
+   "constraint": "none",
+   "a": "The contract says the fee is not capped.",
+   "b": "The contract now says the fee is capped.",
+   "why": "#15652 review 17: a CHANGE argument BARRED by a refutation cue — the state leg's own negation bar refuses the pair, and both values hold at DIFFERENT TIMES, so they can both be true. The leg answers neutral; falling through to the same-source denial arm wrote a NAND here (measured)"
+  },
+  {
    "id": "hedge-004",
    "kind": "hedge",
    "want": "nothing",

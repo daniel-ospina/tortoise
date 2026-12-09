@@ -2400,6 +2400,7 @@ class ClaimType:
     def as_record(self) -> dict:
         return {"hedged": self.hedged, "source": self.source,
                 "source_class": self.source_class, "anonymous": self.anonymous,
+                "anonymous_cause": self.anonymous_cause,
                 "core": list(self.core)}
 
 
@@ -3038,7 +3039,21 @@ def attribution_decision(text_a: object, text_b: object, *,
         different_sources = bool(
             typed_a.source and typed_b.source
             and _identities_distinct(typed_a.source, typed_b.source))
-        if not different_sources and not (cues_a or cues_b):
+        if not different_sources and (cues_a or cues_b):
+            # ⛔ A BARRED CHANGE IS NOT A CONTRADICTION (#15652 review 17, measured). The
+            # refutation cue is what refuses this pair to the state leg (that leg's own
+            # negation bar), and the first revision let it fall through to the same-source
+            # DENIAL arm — which WROTE a NAND between two values that hold at DIFFERENT
+            # TIMES: *"The contract says the fee is not capped."* / *"The contract now says
+            # the fee is capped."* Both statements can be true, and a NAND moves EP, so the
+            # leg answers `NEUTRAL` rather than falling into a write. The residue is a MISS
+            # (the change relation is not recorded), which is the safe direction.
+            return decided(
+                NLI_NEUTRAL,
+                "one side argues a CHANGE and the reported content carries a refutation "
+                "cue, so the state leg's own negation bar refuses the pair — two values at "
+                "different times can both be true, so nothing is written and no rung is asked")
+        if not different_sources:
             if markers_b:
                 # the state leg's own shape (`b` is the REPLACING side) — defer to it.
                 return None

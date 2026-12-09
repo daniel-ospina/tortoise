@@ -56,7 +56,7 @@ EVAL = REPO / "evals" / "claim-relations" / "run.py"
 #: already answered every one of them safely, which is exactly why the corpus had to pin
 #: them — a regression there is a false NAND, the one direction a miss cannot compensate.
 BASELINE = {"caught_min": 12, "conflicts": 17, "replaced_min": 5, "replaces": 5,
-            "false_alarms": 0, "nothing": 45, "held_max": 23}
+            "false_alarms": 0, "nothing": 46, "held_max": 23}
 
 
 def _load_eval():
@@ -74,7 +74,7 @@ def run():
 
 class TestTheEvalDrivesTheProductionPath:
     def test_every_case_is_decided_by_triage_pairs(self, run, monkeypatch):
-        """A spy on the PRODUCTION function sees all 67 cases, with real scopes."""
+        """A spy on the PRODUCTION function sees all 68 cases, with real scopes."""
         from tortoise import connection_dispatch
 
         seen: list[dict] = []
@@ -89,7 +89,7 @@ class TestTheEvalDrivesTheProductionPath:
         monkeypatch.setattr(connection_dispatch, "triage_pairs", spy)
         report = run.evaluate("none")
 
-        assert len(seen) == report["items"] == 67
+        assert len(seen) == report["items"] == 68
         for call in seen:
             # ⛔ AN EMPTY CANDIDATE SET IS A REAL PRODUCTION OUTCOME, not a defect: the
             # recall-first generators (`nand_candidates`) refuse a pair they cannot
@@ -132,7 +132,7 @@ class TestTheEvalDrivesTheProductionPath:
         report = run.evaluate("none")
         assert {row["rung"] for row in report["rows"]} == {"spy"}
         # every `want: conflict` is now caught and every `want: nothing` is a
-        # false alarm — because the VERDICT came from the spy, for all 67.
+        # false alarm — because the VERDICT came from the spy, for all 68.
         assert report["caught_count"] == BASELINE["conflicts"]
         assert report["false_alarm_count"] == BASELINE["nothing"]
 

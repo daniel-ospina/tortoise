@@ -8041,24 +8041,13 @@ class TestAReportIsNotAClaim:
             assert compatible["verdict"] == NLI_NEUTRAL, (a, b, compatible)
             assert not writes_nand(compatible), (a, b, compatible)
 
-        # … AND THE COMPLEMENT, on THE SAME TWO PAIRS (review, measured: asserting the
-        # complement on a THIRD pair left the residual with no discriminating test, which is
-        # how a false "this no longer writes" reached the README). With the two identities the
-        # pair actually NAMES resolved, containment and an alias still write — the pairs above
-        # abstain because the EVIDENCE is missing, not because the leg has learned
-        # containment (it has no place vocabulary; the README's residual 1 says so and these
-        # two sets are the ones its reproduction quotes).
-        for a, b, known in (
-                ("The 2024 lease says the office is in Lisbon.",
-                 "The 2026 lease says the office is in Portugal.",
-                 frozenset({"lisbon", "portugal"})),
-                ("The 2024 lease says the office is in Lisbon.",
-                 "The 2026 lease says the office is in Lisboa.",
-                 frozenset({"lisbon", "lisboa"}))):
-            still = attribution_decision(a, b, known_names=known)
-            assert still is not None and still["verdict"] == NLI_CONTRADICTION, (a, b, still)
-            assert writes_nand(still), (a, b, still)
-
+        # ⛔ THE COMPLEMENT IS **NOT** ASSERTED HERE (#15652 review 17, measured): with both
+        # identities RESOLVED, containment and an alias still write — *Lisbon IS in Portugal*
+        # — which is the README's declared write residual, not a property to pin. A test that
+        # asserts a known-defect write is the fixture the repo's test rule deletes ("the code
+        # IS the design"): the day the leg learns containment, it reds and its natural repair
+        # is a re-pin of the defect. The abstention above is the behaviour that ships, and the
+        # residual is stated in `evals/claim-relations/README.md` instead.
         # … and the CONTROL for the evidence rule: the SAME containment pair with the wrong
         # two names resolved (the value not among them) abstains — so what these two cases
         # measure is the resolved-identity read, not the place names themselves.
@@ -8285,14 +8274,18 @@ class TestAReportIsNotAClaim:
         # review 16 for the assertion): a message listing both arms left a reader unable to
         # tell which answered, and `assert "PASSIVE" not in evidence` passed on LETTER CASE
         # alone. The cause is threaded from the frame now, so each shape names its own arm.
-        assert "LONGER than the identity window" in truncated["evidence"], truncated
-        assert "PASSIVE" not in truncated["evidence"], truncated
+        # ⛔ AND THE CAUSE IS A FIELD OF THE STORED RECORD (#15652 review 17): the two arms
+        # were told apart only by the wording of one message, so an auditor could not read
+        # the discriminator back and the test was a log-wording pin. `anonymous_cause` is
+        # carried on the typed record now, and each shape is asserted on the RECORD.
+        assert truncated["typed"]["a"]["anonymous_cause"] == "source-too-long", truncated
+        assert truncated["typed"]["b"]["anonymous_cause"] == "source-too-long", truncated
         passive_pair = attribution_decision(
             "The office is said to be in Lisbon.",
             "The office is said to be in Porto.")
         assert passive_pair is not None, passive_pair
-        assert "PASSIVE" in passive_pair["evidence"], passive_pair
-        assert "LONGER than the identity window" not in passive_pair["evidence"], passive_pair
+        assert passive_pair["typed"]["a"]["anonymous_cause"] == "passive", passive_pair
+        assert passive_pair["typed"]["b"]["anonymous_cause"] == "passive", passive_pair
 
         # ⛔ A SEPARATOR *INSIDE* A DOCUMENT'S NAME IS NOT A CLAUSE BOUNDARY (#15652 review 13,
         # measured): trusting it made north/south tower truncate to the same tail, and the leg
