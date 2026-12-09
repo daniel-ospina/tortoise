@@ -24724,6 +24724,42 @@ class TortoiseSDK:
                     }
         _res = _dispatch(
             "create_edge", lambda: self._create_edge(rel, from_id, to_id))
+        # ── #15147 S10: the CLOSE READING, written at the close ────────────
+        # The numbers the ranking saw are recorded as ordinary measurements
+        # (`tortoise.decision_readings`), because a concluded decision owes its
+        # close record (design §6) and this door is the ONE place a decision
+        # becomes concluded (#15195). It runs AFTER the edge lands, so a refused
+        # selection writes no numbers, and it is IDEMPOTENT by an existence test
+        # (a re-issued selection must not append a second close record).
+        # ⛔ BEST-EFFORT, AND ECHOED — never raised and never silent (AX Rule 1).
+        # The selection is the RECORD of the decision; the reading is its audit.
+        # Losing the record because the audit failed would be the worse failure,
+        # and a swallowed failure would be the false PASS this repo's guards
+        # exist to remove — so a failure lands in the reply as
+        # `close_readings.error` and in the log, and the repair is one call:
+        # `decision_readings.close_readings(sdk, <decision id>)`.
+        if rel == "selectedIn" and isinstance(_res, dict):
+            try:
+                from .decision_readings import close_readings as _close_readings
+
+                _close = _close_readings(self, to_id, if_absent=True)
+                _selection_echo["close_readings"] = {
+                    "written": len(_close.get("written") or []),
+                    "as_of": _close.get("as_of"),
+                    "reason": _close.get("reason"),
+                    "unlinked": _close.get("unlinked") or [],
+                }
+            except Exception as _close_exc:  # the decision stands regardless
+                _logger.warning(
+                    "close readings NOT written for decision %s: %s", to_id,
+                    _close_exc)
+                _selection_echo["close_readings"] = {
+                    "written": 0,
+                    "error": str(_close_exc),
+                    "basis": ("the selection was recorded; the close reading "
+                              "is a separate write and failed — retry it with "
+                              "tortoise.decision_readings.close_readings"),
+                }
         if _selection_echo and isinstance(_res, dict):
             _res = {**_res, **_selection_echo}
         if _inferred and isinstance(_res, dict):
