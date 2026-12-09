@@ -67,7 +67,7 @@ Three steps, and only the last one is billed:
 | **extraction** | our extractor reads that data and produces claims; it consumes provider tokens doing it | ours |
 | **processed tokens** | what the extractor consumed, input + output across its passes — **the billed quantity** | ours, priced, published |
 
-**The bridge between step 1 and step 3 is a multiplier, not an identity: `processed ≈ 1.7 × data`** (§6.2 has the
+**The bridge between step 1 and step 3 is a multiplier, not an identity: `processed ≈ 1.7 × data`** (§6.1 has the
 curve). We charge the multiplier's output because it is the quantity that is actually variable, it is the same
 shape as the model bill a token-native team already reads, and it lets us state one rate that survives a change of
 extraction depth.
@@ -184,7 +184,7 @@ feature needs.
 
 | # | moment | what they see | what we never do |
 |---|---|---|---|
-| 1 | **choosing a plan** | the allowance in their unit *and* in theirs (*"1 M processed tokens — about 190 documents"*), the rate beyond it, and the fast-layer size | quote a number we cannot compute from a real meter |
+| 1 | **choosing a plan** | the allowance in their unit *and* in theirs (*"1 M processed tokens — about 63 documents"*), the rate beyond it, and the fast-layer size | quote a number we cannot compute from a real meter |
 | 2 | **before a large ingest** | the calculator: documents × average length, or agent tokens consumed → **Tortoise tokens** → money, as a **range** with the tolerance stated | start a job whose cost they have not seen |
 | 3 | **while work runs** | progress and running consumption for a bulk job; silence otherwise | nag, count down, or upsell mid-work |
 | 4 | **spending, with no budget set** | nothing, unless the trajectory breaks sharply — then one notice in **money** (*"on track for $X this month"*) | send a percentage of an allowance a real account exceeds 30-fold |
@@ -279,7 +279,7 @@ the next cycle" over a storage or graph cap is wrong.
 | alert | fires at | does maxing it stop the product? |
 |---|---|---|
 | **RAM** | 80 % / 100 % of the fast-search capacity (**tier + cap**) | **no** — the excess serves from the record; reads never fail, they stop being resident |
-| **Storage** | 80 % / 100 % of the storage capacity (**tier + cap**) | **yes** — new writes stop |
+| **Storage** | 80 % / 100 % of the storage capacity (**tier + cap**) | **only at a cap they set** — on an account with no way to bill it, at the allowance; otherwise the overage rate applies and writes continue (§1) |
 | **Extraction** | 80 % / 100 % **of a cap the customer set** — never of a tier allowance | **no, but work is deferred** — data is still stored and processed later |
 
 Three rules that keep this coherent with everything else in this document:
@@ -289,7 +289,7 @@ Three rules that keep this coherent with everything else in this document:
 2. **All three fire on the *contracted capacity* — the allowance plus any cap — because that is the customer's own
    number.** What differs is the denominator's *meaning*: for RAM and storage it is a quantity held, so the percentage
    is always meaningful; for extraction it is a flow, so the percentage only says something once a cap exists. A bare
-   tier allowance is never the denominator on its own (§6.7).
+   tier allowance is never the denominator on its own **for extraction** (§6.7).
 3. **The RAM alert must never imply that anything stopped.** It is the only one of the three where maxing out is a
    speed event, not a work event.
 

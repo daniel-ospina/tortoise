@@ -38,14 +38,15 @@ exceeded". Capacity before tier. Numbers in USD.
 ├──────────────────┬──────────────────┬───────────────────────────────────────────────┤
 │  INGEST          │  STORE           │  SPEED                                        │
 │                  │                  │                                               │
-│   ▓▓▓▓▓▓░░░░     │   ▓▓▓▓░░░░░░     │   ░░░░░░░░░░                                  │
+│   ▓▓▓▓▓░░░░░     │   ▓▓▓▓▓▓▓▓░░     │   ░░░░░░░░░░                                  │
 │                  │                  │                                               │
 │  [7] cap  $10.00 │  [10] cap $5.00  │  [13] cap  $0.00                              │
+│      +6.67 M tok │      +16.7 GB    │      0 MB                                     │
+│      ≈423 docs   │                  │                                               │
 │  [8] used $4.60  │  [11] used $4.00 │  [14] used $0.00                              │
-│      +3.9 M tok  │      +16.7 GB    │      0 MB                                     │
-│      ≈760 docs   │  [12] holding    │  [15] fast-search capacity 102 MB             │
-│                  │       1.3 GB     │       memory that could use it  321 MB        │
-│                  │       peak 1.5 GB│                                               │
+│                  │  [12] holding    │  [15] fast-search capacity 102 MB             │
+│                  │      13.3 GB     │       memory that could use it  321 MB        │
+│                  │      peak 13.5 GB│                                               │
 └──────────────────┴──────────────────┴───────────────────────────────────────────────┘
 ```
 
@@ -59,11 +60,11 @@ exceeded". Capacity before tier. Numbers in USD.
 | 4 | `This period: $8.60 used of $15.00 caps` |
 | 5 | `Ingest · Store · Speed` (legend, by colour) |
 | 6 | `Last 12 periods` |
-| 7 | `cap $10.00` + `+3.9 M tokens` + `≈760 documents` |
+| 7 | `cap $10.00` + `+6.67 M tokens` + `≈423 documents` |
 | 8 | `used $4.60` |
 | 10 | `cap $5.00` + `+16.7 GB` |
 | 11 | `used $4.00` |
-| 12 | `holding 1.3 GB · peak 1.5 GB` |
+| 12 | `holding 13.3 GB · peak 13.5 GB` |
 | 13 | `cap $0.00` + `0 MB` |
 | 14 | `used $0.00` |
 | 15 | `fast-search capacity 102 MB · memory that could use it 321 MB` |
@@ -132,7 +133,7 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 │      [30b] Amount      $ 14.00                                               │
 │      [31] covers this cycle's shortfall                                      │
 │                                                                              │
-│  [32] Your balance would become $20.00.                                      │
+│  [32] Your balance would become $34.00.                                      │
 │                                                                              │
 │                              [28] Cancel      [33] Add $14.00 once           │
 ```
@@ -148,7 +149,7 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 | 30 | `Use a one-off amount instead` (secondary link) |
 | 30b | `Amount` |
 | 31 | `covers this cycle's shortfall` |
-| 32 | `Your balance would become $20.00.` |
+| 32 | `Your balance would become $34.00.` |
 | 33 | `Add $14.00 once` |
 | 34 | `Add capacity` (monthly mode title) |
 | 35 | `Add capacity` (one-off mode title) |
@@ -177,11 +178,13 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 | 31 | `used $5.00` |
 | 32 | `New data is not being accepted. Raise the cap, or delete what you no longer need.` — **rendered in red with a warning icon**; the only red state in the panel, reserved for "work has stopped" |
 | 33 | `Change cap` |
+| 34 | `Processing is paused at your cap. Your data is still being stored, and processing resumes when the cap resets or you add capacity.` |
+| 35 | `The graph is full. Everything still works — items outside it are fetched when you search, so they can take a moment longer. Nothing is lost.` |
 
 **Ingest at cap reads:** `[34] Processing is paused at your cap. Your data is still being stored, and processing
 resumes when the cap resets or you add capacity.`
 
-**Speed at cap reads:** `[35] The fast layer is full. Everything still works — items outside it are fetched when you
+**Speed at cap reads:** `[35] The graph is full. Everything still works — items outside it are fetched when you
 search, so they can take a moment longer. Nothing is lost.`
 
 ---
@@ -309,7 +312,7 @@ actions: *add credits* (C, E) versus *raise the cap* (D), and a customer who is 
 |---|---|---|
 | **S1** | 1–8, 10–15 | the capacity page: balance, funding, aggregate bar, three gauges and their grounding |
 | **S2** | 16–20 | caps committing more than the balance |
-| **S3** | 21–29, 30–36 | the funding modal, both modes |
+| **S3** | 23, 25–29, 30b, 30–36 | the funding modal, both modes |
 | **S4** | 30–35 | a cap reached: storage, ingest, graph |
 | **S5** | 36–37 | the balance spent |
 | **S6** | 40–48 | the three alert emails and their buttons |
