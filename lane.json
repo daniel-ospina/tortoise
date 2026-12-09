@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-15147-surface-bringup-1796788718-p1259432-63767a5b",
+  "_sha": "f20e4fb6dd9fd4312c84876c63985f292f2caa2d",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/15147-surface-bringup.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15147-surface"
+    },
+    {
+      "kind": "sha",
+      "value": "5e33e5d35abc00bd2b3a30bdca9107e78546c2c6"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15147-surface"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 11630,
+  "ended_at": 1796800348,
+  "exit_code": 0,
+  "heartbeat_at": 1796800348,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15147-surface-bringup-1796788718-p1259432-63767a5b",
+  "lease_until": 1796836948,
+  "pid": 1259432,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796788718,
+  "state": "DONE",
+  "tag": "15147-surface-bringup",
+  "worktree": "/home/cmux/tortoise/.worktrees/15147-surface"
+}
