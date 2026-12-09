@@ -65,6 +65,16 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > (`tests/test_pack_content_v3.py::test_problem_family_kind_axis` measures `technicalDebt` → `claim` beside
 > `risk`/`bug` → `entity`, so the assertion is not constant).
 >
+> **The relation census moves with it.** `dev:risk` is now a *declared* Object kind, so
+> `docs/evidence/11083/pack-relation-census.json` gains it in the census's `dangling` set: declared by the dev
+> pack, and named as an endpoint by no declared relation or hierarchy — the same cell `competitor`,
+> `customer`, `software` and the rest of the declared-but-unconnected kinds occupy. That is the honest reading
+> and it is the substance of the move: `risk` is now classifiable and linkable **in principle**, and no pack
+> yet declares the relation that links it (`ownedBy`, `causes` → incident, or the requirement it threatens).
+> Choosing that relation is a separate decision and this entry does not make it. The artifact is regenerated
+> with `--write-probe` — its `written` column reproduced exactly, so the H1 pin compares a live re-derivation
+> rather than a hand edit.
+>
 > **`docs/ONTOLOGY.md` waits on the owner's approval of the exact diff** (that file's CRITICAL RULE), and two of
 > its passages still teach the retired shape: `:1097-1100` above, and §9's manifest sample at **`:1586`**, whose
 > `pointKinds: [technicalDebt, risk]` predates the move. The one sentence that would align each waits on that
