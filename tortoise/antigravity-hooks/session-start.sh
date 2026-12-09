@@ -22,31 +22,35 @@
 #      tolerant instead of claiming a shape.
 #   2. OAUTH against our hosted endpoint - see tortoise/antigravity_config.py.
 #   3. THE PAYLOAD. Documented (conversationId / transcriptPath / workspacePaths
-#      / cwd / hookEventName, plus fullyIdle + terminationReason on Stop). This
-#      hook reads those NAMES but tolerates their absence: an absent field must
-#      degrade to "file nothing, leave a breadcrumb", never to a crash.
+#      / cwd / hookEventName; `fullyIdle` + `terminationReason` belong to
+#      `Stop`, not this event). This hook reads only `conversationId` — it files
+#      nothing — and tolerates its absence: an unreadable payload must degrade
+#      to "leave a breadcrumb", never to a crash or to silence.
 #   4. TOOL NAMESPACING. Tools from a directly-configured server are lazy-loaded
 #      by default and reached through `call_mcp_tool`; a plugin's server is
 #      namespaced. This seam writes the DIRECT config entry (no plugin), so the
 #      prompt copy names the tool, not a client-specific spelling.
 #
 # ── THE EVENT ──────────────────────────────────────────────────────────────
-# `Stop` fires when the execution loop terminates. Its stdout is PARSED AS JSON
-# (the documented output is `{"decision": "continue"}` to keep the agent
-# going; any other value allows the stop), so this script's stdout must be a
-# JSON object and NOTHING ELSE. Diagnostics therefore go to the breadcrumb file
-# (see `_record_breadcrumb`), never to stdout.
+# `SessionStart` fires ONCE when a conversation starts, BEFORE the first model
+# invocation. Its stdout is PARSED AS JSON, and the only field this event
+# documents on output is `injectSteps` (an optional array of steps to inject
+# into the conversation) — there is no `decision` field here, that is `Stop`'s.
+# So this script prints exactly `{"injectSteps": []}`: a valid object that
+# injects nothing. Diagnostics go to the breadcrumb file (see
+# `_record_breadcrumb`), never to stdout — a stray line would corrupt the
+# conversation's first turn.
 #
-# `Stop` can fire MORE THAN ONCE per conversation (one per terminated execution
-# loop). The documented `fullyIdle` flag says whether the agent is really
-# finished, so the capture half only files when it is not `false`; a session
-# filed twice is de-duplicated by the server-side idempotency key regardless.
+# ⛔ THIS IS THE PROBE HALF, NOT THE CAPTURE HALF. Nothing is filed from here:
+# the payload carries `conversationId` but the session is not over, so filing
+# would capture a fragment. The capture half is `session-end.sh` on `Stop`,
+# which is also where the `fullyIdle` gate lives (this event has no such flag).
 #
 # ── WHY THIS HOOK DETACHES ─────────────────────────────────────────────────
-# A `Stop` handler that performs the capture POST synchronously holds the
-# agent's execution loop for the POST's duration. The hook therefore does the
-# minimum a synchronous handler may do — read stdin into a temp file and hand
-# off — and `nohup ... &` + `disown` the real worker. The Cursor seam
+# A `SessionStart` handler that performs the probe POST synchronously delays
+# the conversation's first turn by the POST's duration. The hook therefore does
+# the minimum a synchronous handler may do — read stdin into a temp file and
+# hand off — and `nohup ... &` + `disown` the real worker. The Cursor seam
 # (#3819) documents the same split for the same reason.
 #
 # Install once:
@@ -65,11 +69,10 @@
 # every new conversation, and a memory reflex is a product decision no session
 # capture needs.
 #
-# The probe is best-effort and injects NOTHING: `SessionStart` output is parsed
-# as JSON, so this script prints the empty result and nothing else —
-# `{"injectSteps": []}` would be the same statement with the key spelled out,
-# and a diagnostic on stdout would corrupt the conversation's first turn.
-# Diagnostics go to the breadcrumb file only.
+# The probe is best-effort and injects NOTHING: this script prints
+# `{"injectSteps": []}` — the documented output field, empty — and nothing
+# else. A diagnostic on stdout would corrupt the conversation's first turn, so
+# diagnostics go to the breadcrumb file only.
 
 set -uo pipefail
 

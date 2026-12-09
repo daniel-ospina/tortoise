@@ -322,14 +322,35 @@ def test_a_payload_without_a_transcript_leaves_evidence_and_files_nothing(
     assert "transcriptPath" in crumb["detail"]
 
 
-def test_the_stop_hook_never_fails_the_session(tmp_path):
-    """Fail-open: garbage on stdin, an empty payload and a missing payload all
-    exit 0 and still answer in JSON."""
+def test_the_stop_hook_never_fails_the_session_and_always_leaves_evidence(
+        tmp_path):
+    """Fail-open, AND never silent.
+
+    A payload the hook cannot read at ALL (not a JSON object, no usable
+    `python3`) must still leave a breadcrumb: the `Stop` payload is unverified
+    (#15607 unknown 3), so a shape surprise is the plausible failure and it has
+    to be REPORTABLE. ⛔ MEASURED BEFORE THIS GUARD: `IDLE` came out empty, the
+    idle gate read that as "not finished", and the run exited 0 with no capture
+    and no breadcrumb — the exact silence this seam's header promises never to
+    produce. Mutation: drop the empty-`IDLE` branch in the worker (or move the
+    idle gate above it) and the breadcrumb assertion REDs while the exit-code and
+    JSON assertions stay green — which is why they are asserted together.
+    """
+    home = tmp_path / "home"
     for stdin in ("", "not json at all", "[]"):
-        proc, _log = _run(STOP_HOOK, stdin, home=tmp_path / "home",
-                          tmp_path=tmp_path)
+        proc, log = _run(STOP_HOOK, stdin, home=home, tmp_path=tmp_path)
         assert proc.returncode == 0, (stdin, proc.stderr)
         assert json.loads(proc.stdout)["decision"] != "continue"
+        assert not log.exists(), (stdin, "nothing to file — capture must not run")
+    _wait_for(tmp_path / "bin" / "nohup.log", "NOHUP-DONE")
+    crumbs = list((home / ".tortoise" / "capture-errors").glob("*.json"))
+    assert crumbs, (
+        "an unreadable payload must leave evidence — a silent inert install is "
+        "the class #4314 removed")
+    crumb = json.loads(crumbs[0].read_text())
+    assert crumb["harness"] == "antigravity"
+    assert crumb["kind"] == "install-inert"
+    assert "could not read its stdin payload" in crumb["detail"]
 
 
 def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(

@@ -422,6 +422,21 @@ print(root0 or s(d.get("cwd")))
   CONVERSATION_ID="$(printf '%s\n' "$META" | sed -n '3p')"
   WORKSPACE_ROOT="$(printf '%s\n' "$META" | sed -n '4p')"
 
+  # ⛔ A PAYLOAD WE COULD NOT READ AT ALL IS ITS OWN STATE, AND IT MUST LEAVE
+  # EVIDENCE. `IDLE` empty means the parse produced NOTHING: stdin was not a
+  # JSON object, or no usable `python3` was on PATH. Both fall through the idle
+  # gate below (`"" != "1"`) into the "not finished" branch — silent
+  # no-capture — which is precisely the state this file's header promises
+  # degrades to "file nothing, leave a breadcrumb". It matters more here than
+  # anywhere else: the `Stop` payload is UNVERIFIED (#15607 unknown 3), so a
+  # shape surprise is the plausible failure. `_record_breadcrumb` is pure shell
+  # precisely so it still works when python3 is what is missing.
+  if [ -z "$IDLE" ]; then
+    _record_breadcrumb antigravity \
+      "the installed Antigravity Stop hook could not read its stdin payload (not a JSON object, or no usable python3 on PATH), so nothing was filed — the Stop payload is unverified (#15607 unknown 3) and this is the shape to report, not to work around"
+    exit 0
+  fi
+
   # Not the real end of the conversation — a later Stop will file it.
   [ "$IDLE" = "1" ] || exit 0
 
