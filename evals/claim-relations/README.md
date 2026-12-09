@@ -90,7 +90,7 @@ the first would describe a mechanism nobody can arm.
 
 ⛔ **WHICH ROW TO QUOTE, because the two flags give two profiles and one of them
 records reported speech.** `TORTOISE_S3_DISPATCH_ESCALATE=1` alone → the
-`llm-escalate` row (29 calls, 3 false alarms, NO `report-001`). **Both** flags → the
+`llm-escalate` row (30 calls, 3 false alarms, NO `report-001`). **Both** flags → the
 `jev+llm` row, and Jev answers every pair, so the escalation rung is never consulted:
 what runs is Jev, i.e. the `jev` row (87 calls, 4 false alarms, `report-001` IS recorded
 as a contradiction). Read the row for the configuration you are arming — arming both
@@ -114,15 +114,35 @@ printing the no-model baseline under the model's name.
 
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
-none           5/11      3/3        0/27      29      0          -      free  0.2-2 s
-jev            9/11      3/3        4/27       0     87          -  unpriced   20-25 s
-llm            8/11      3/3        3/27       0     87    0.00179    priced   64-140 s
-llm-escalate   8/11      3/3        3/27       0     29    0.00060    priced   21-49 s
-jev+llm        9/11      3/3        4/27       0     87          -  unpriced   18-24 s
+none           5/11      8/8        0/35      37      0          -      free  0.2-2 s
+jev            9/11      8/8        4/35       7     90          -  unpriced   20-26 s
+llm            8/11      8/8        3/35       7     90    0.00186    priced   64-140 s
+llm-escalate   9/11      8/8        3/35       7     30    0.00062    priced   21-49 s
+jev+llm        9/11      8/8        4/35       7     90          -  unpriced   18-26 s
 ```
 
+⛔ **THE CORPUS GREW FROM 41 TO 54 CASES IN `#15645`, so the columns are not comparable
+with the table this file carried before it** — the thirteen new `continuity-0NN` cases
+are the seven measured classes of the `#15630` guard plus a control, and they are the
+only cases whose verdicts moved. Read the pair, not the rate:
+
+| | before `#15645` | after |
+|---|---|---|
+| `none` | 5/11 caught, **3/3** replaced, 0/27 false alarms, 29 held | 5/11, **8/8**, 0/35, 37 held |
+| `jev` | 9/11, **3/3**, 4/27, 0 held | 9/11, **8/8**, 4/35, 7 held |
+
+The three cases that went from `held` to `supersedes` under BOTH mechanisms are the
+REGRESSIONS the guard introduced: *"the battery is now sealed, and the housing is still
+aluminium"*, *"support is now 4 hours and the price stays at $10"* and *"the distillery's
+still now runs 500 litres an hour"*. The two cases that went from `supersedes` to a
+refusal are the reported harm in its two spellings (*"hasn't changed"* / *"didn't change
+in substance but now covers enterprise"*), and *"`no longer` 24 hours … it is now 8
+hours"* is the fifth replacement — a declared marker that could never reach its leg
+before. `held` rises only because the corpus grew by thirteen cases, twelve of which are
+`want: nothing` and are held by the (correct) refusal.
+
 ⚠️ **The two chat-model rows move by ±1 CASE between runs** (measured: `llm` 8/11 and
-9/11 across runs, `llm-escalate` 8/11 and 9/11, false alarms 3/27 in both; the provider
+9/11 across runs, `llm-escalate` 8/11 and 9/11, false alarms 3/35 in both; the provider
 is not deterministic at temperature 0). Quote the range, never one digit as if it were
 a fixed property. **`none` and `jev` were identical in every run** (5/11 and 9/11).
 ⛔ **The WALL CLOCK is a range for the same reason and a wider one** — the same `llm`
@@ -142,7 +162,7 @@ closed-choice rung's 3-round rule or the escalation rung. Its `deterministic 31/
 and its `+ rung 38/41` measured a LOOKALIKE of the product — which is also why it
 reported "no model catches 0 of 11": the product's mechanical band catches FIVE of
 them with no model at all (a stated denial, the arithmetic leg) and the state leg
-catches all three replacements.
+catches all eight replacements.
 
 The columns, so they cannot be read as more than they are:
 
@@ -157,8 +177,8 @@ The columns, so they cannot be read as more than they are:
 - **cost** — `reported` is the vendor's own charge; `priced` is this repo's
   `token_rates` row applied to the MEASURED tokens, because the DeepSeek-direct
   route reports no charge. Jev reports TOKENS, not money (38,385 input tokens for
-  87 calls across 29 pairs), so its cost is left unpriced rather than invented.
-- **the per-capture figure**: 29 ambiguous pairs cost 87 calls (3 rounds each; the WALL
+  90 calls across 30 pairs), so its cost is left unpriced rather than invented.
+- **the per-capture figure**: 30 ambiguous pairs cost 90 calls (3 rounds each; the WALL
   CLOCK varies by tens of seconds, not a few — the `llm` row above spans 64-140 s on
   this box with no code change, and a later run measured 113 s; the COMPLETION-token
   count varies by a few units — the same runs read `llm` 12,501 in / 137, 139, 141,
@@ -174,7 +194,7 @@ The columns, so they cannot be read as more than they are:
   ten-fold understatement, corrected here) — and for
   Jev a token count rather than a price.
   - **The escalate rung is a third of that**, and it is the shape the capture flag
-    arms: 29 pairs → 29 calls, 4,167 in / 45 out tokens, `$0.000596` priced =
+    arms: 30 pairs → 30 calls, 4,323 in / 50 out tokens, `$0.000619` priced =
     `$0.0000206` per pair. Ten ambiguous pairs cost about **$0.0006** with the
     3-round decider and **$0.0002** with the single-shot escalate.
 
@@ -206,7 +226,7 @@ question (`singleOwner`), which the mechanical legs do not answer. The rung answ
 What the figures say about the DECISION STEP, as against the legs around it:
 
 - **The no-model path is not empty.** It catches 5 of 11 conflicts (a stated denial +
-the arithmetic leg) and all 3 replacements, and it never writes a false alarm. That is
+the arithmetic leg) and all 8 replacements, and it never writes a false alarm. That is
 the band `#14924`'s audit said was absent from real captures — the absence was the
 FLAG, not a missing capability.
 - **Two mechanism-agnostic reference points, and neither is the eval's to fix.**

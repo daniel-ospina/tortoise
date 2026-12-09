@@ -236,9 +236,22 @@ CHANGE_MARKERS: tuple[str, ...] = (
 #:
 #: ⛔ ``no change`` was in the first cut and was REMOVED too (review, measured): ``no`` is a
 #: :data:`NEGATION_CUES` token, so the state leg has already refused that pair at the
-#: negation bar — the member could never fire here. That pair therefore never supersedes
-#: (the #15630 harm does not occur for it); what it does do is reach the model rung, and
-#: that path is named as a residual rather than silently joined to this set.
+#: negation bar — the member could never fire here. That left the pair reaching the model
+#: rung, which answered ``contradiction`` on it and WROTE A NAND asserting two statements
+#: deny each other when one of them says nothing changed (#15645 class (v)).
+#:
+#: ⛔ SO WHERE DOES ``no change`` BELONG? NOT here, and not in the negation-cue reader — the
+#: home is :data:`NEGATED_CHANGE_WORDS` below, i.e. a POSITION rule read by
+#: :func:`_continuity_cues_in`. Two reasons, in the order that decides it:
+#:   1. The members are COMPOSITIONAL — every negation form (``not``/``no``/``never``) ×
+#:      every change word (``change``/``changed``/``different``), times the contraction
+#:      spellings :data:`CONTRACTIONS` expands — so a spelling list here needs one entry per
+#:      combination and still cannot fire, because ``no``/``not`` is a negation cue and a
+#:      declared member that the legacy bar can never reach is a cue declared and dead.
+#:   2. The negation-cue reader is the WRONG home: it exists to license a NAND, and the
+#:      whole point of class (v) is that *"has not changed"* does not deny anything.
+#: Declaring the position (a negation scoping a change word) is what lets the reader see
+#: the assertion WITHOUT teaching the NAND arm that a continuity claim is a denial.
 CONTINUITY_CUES: frozenset[str] = frozenset({
     "unchanged", "nothing changed", "still", "remains", "remain", "remained",
     "stays", "stay", "stayed", "as before", "unaffected",
@@ -246,8 +259,56 @@ CONTINUITY_CUES: frozenset[str] = frozenset({
 #: ⚠️ The past-tense members (``remained``, ``stayed``) are here because the first cut
 #: matched base forms only, and *"has remained 24 hours … but now also covers
 #: enterprise"* superseded (measured in review) — the reported defect one inflection
-#: away. ⛔ This is a DECLARED LIST, not a stemmer: an inflection outside these forms is
-#: not covered, and growing the list toward one is the widening this constant refuses.
+#: away. ⛔ This is a DECLARED LIST, not a stemmer: an inflection outside these forms and
+#: :data:`CONTINUITY_STEMS` below is not covered, and growing the list toward one is the
+#: widening this constant refuses.
+
+#: The verb STEMS a continuity assertion may be spelled with (#15645 class (iv)). A token
+#: equal to the stem plus one of :data:`_INFLECTION_SUFFIXES` is the same assertion as the
+#: declared base form, so *"has been **remaining** at 24 hours and now covers
+#: enterprise"* is the continuity claim ``remain`` and not a change.
+#:
+#: ⛔ THE LIMIT, stated so it is not grown indefinitely: only the two verbs above are
+#: stemmed, and only across the suffixes below — a closed, tiny space with no consonant
+#: doubling (``stoped``) and no irregular forms (``was``/``were`` are not read as
+#: ``be``). A form outside that space is NOT covered: that is what the declared list plus
+#: this closed suffix space buys, and it is why the answer is "stem the two verbs" rather
+#: than "add a stemmer".
+CONTINUITY_STEMS: frozenset[str] = frozenset({"remain", "stay"})
+_INFLECTION_SUFFIXES: tuple[str, ...] = ("s", "es", "ed", "d", "ing")
+
+#: The CHANGE words a negation must scope over before the pair reads as a CONTINUITY
+#: assertion instead of a denial (#15645 class (v)) — *"has not changed"*, *"is no
+#: different"*, *"no change"*. Read as a POSITION (negation cue immediately followed by
+#: one of these) by :func:`_continuity_cues_in`; see :data:`CONTINUITY_CUES` for why this
+#: is not a member of that list and not part of :data:`NEGATION_CUES`.
+#: ⛔ ``longer`` is deliberately absent: ``no longer`` is a genuine reversal
+#: (:data:`CUE_PARTNERS`) and a declared :data:`CHANGE_MARKERS` phrase.
+NEGATED_CHANGE_WORDS: frozenset[str] = frozenset({
+    "change", "changed", "changes", "changing", "different", "difference",
+})
+
+#: Where a CLAUSE ends, for the scope reads (:func:`_clause_carries`). A conjunction, a
+#: semicolon, a comma or a sentence break starts a new clause, which is what lets the
+#: continuity cue and the change marker be read against the clause that carries them
+#: instead of against the whole sentence (#15645 classes (i), (ii), (iii)).
+_CLAUSE_SPLIT_RE = re.compile(
+    r"\.\s+|[;,]\s*|\s+(?:and|but|while|whereas|although|though|yet|plus)\s+",
+    re.IGNORECASE)
+
+#: The tokens that put a cue in VERB position rather than NOUN position (#15645 class
+#: (iii)). ``still`` is read only after a copula or auxiliary (*"is still 24 hours"*) — a
+#: noun takes a determiner or a possessive (*"the distillery's still"*, *"a still"*), so
+#: the prefix test separates the senses without a noun blacklist. The verb cues
+#: (:data:`CONTINUITY_STEMS` and their declared forms) use :data:`_DETERMINERS` instead,
+#: because a verb is not preceded by one (*"a stay of execution"* is the noun).
+_COPULA_AUX: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "be", "been", "being", "am", "has", "have", "had",
+})
+_DETERMINERS: frozenset[str] = frozenset({
+    "a", "an", "the", "this", "that", "these", "those", "its", "their", "his",
+    "her", "our", "your", "my", "any", "some", "no",
+})
 
 #: The COSINE BASELINE's threshold — reported, never decisive.
 #:
@@ -272,6 +333,12 @@ BASELINE_COSINE_TAU = 0.80
 ANSWER_FILLER: frozenset[str] = frozenset({
     "because", "reason", "reasons", "so", "therefore", "thus", "hence",
     "since", "that", "which", "caused", "causes", "due",
+    # ⛔ ``substance`` is a HEDGE QUALIFIER, not content (#15645 class (ii)): *"unchanged
+    # **in substance**"* says HOW unchanged the value is, not what the value is. Without
+    # it a continuity clause looks like it asserts a new thing, and the clause-scope read
+    # in :func:`_continuity_cues_in` treated the reported pair's own wording as an
+    # out-of-scope clause.
+    "substance",
 })
 
 #: The cues a WEAKENING argument must show — the mitigation search's own set.
@@ -417,6 +484,37 @@ _STOPWORDS: frozenset[str] = frozenset({
 })
 
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'\-]+")
+
+#: Contracted forms expanded at TOKENISATION — before ANY cue reader sees the tokens
+#: (#15645 class (vi), the reported harm). *"…hasn't changed in substance but now covers
+#: enterprise"* superseded: ``hasn't`` is ONE token, so neither cue class saw it, and a
+#: marker elsewhere in the sentence decided the pair on its own.
+#:
+#: ⛔ The home for this is TOKENISATION, not a cue list. A cue list would need one entry
+#: per contraction spelling (and per cue class), and every reader that compares tokens
+#: would still see the contraction — so the fix is to hand every reader the SAME
+#: uncontracted words. Measured: with the expansion in place ``hasn't changed`` is
+#: ``has · not · changed``, which is the ``not changed`` continuity assertion
+#: (:data:`NEGATED_CHANGE_WORDS`) and not a change at all.
+#:
+#: ⛔ The mapping is DECLARED and the general ``n't`` rule is the fallback, so the
+#: irregular stems are named rather than derived. The rule covers the regular forms
+#: (``hasn't``→``has not``, ``didn't``, ``isn't``, ``aren't``, ``wasn't``, ``weren't``,
+#: ``couldn't``, ``shouldn't``, ``wouldn't``, ``doesn't``, ``don't``, ``haven't``,
+#: ``hadn't``, ``mustn't``, ``needn't``); these four cannot be derived from the suffix.
+#: ⚠️ LIMIT, stated rather than growable: only ``n't`` is expanded. ``'s``/``'re``/
+#: ``'ll``/``'ve``/``'d`` are left alone, because they contract a verb this module does
+#: not compare and expanding them would invent tokens the sentence never said.
+CONTRACTIONS: dict[str, tuple[str, ...]] = {
+    "won't": ("will", "not"),
+    "can't": ("can", "not"),
+    "shan't": ("shall", "not"),
+    "ain't": ("is", "not"),
+}
+
+#: Typographic apostrophes folded to ``'`` before tokenising, so a capture that used
+#: ``hasn’t`` is the SAME token as ``hasn't`` instead of ``hasn`` + a lost ``t``.
+_APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'"})
 
 
 # ── the declared declarations, read in one place ───────────────────────────
@@ -610,9 +708,39 @@ def _iter_names(value: object) -> tuple:
     return ()
 
 
+def _expand_contraction(token: str) -> tuple[str, ...]:
+    """:data:`CONTRACTIONS`' expansion of ONE token — declared first, ``n't`` second.
+
+    A contraction that is not declared and does not end in ``n't`` is returned as it
+    arrived: this is a normalisation step, never a stemmer.
+    """
+    declared = CONTRACTIONS.get(token)
+    if declared:
+        return declared
+    if token.endswith("n't") and len(token) > 3:
+        return (token[:-3], "not")
+    return (token,)
+
+
+def _tokenise(text: object) -> list[str]:
+    """THE token producer — every token view in this module comes through here.
+
+    ⛔ One producer, on purpose (#15645): the contraction expansion above is only worth
+    having if it reaches EVERY cue consumer, and a second tokeniser is how a fix lands
+    in one reader and silently not in the other (the ``#14910`` integrate-not-append
+    defect). :func:`_content_tokens` filters this for answers and comparisons;
+    :func:`_raw_token_seq` keeps it whole for the declared cue sets and for the
+    clause reads below.
+    """
+    out: list[str] = []
+    for token in _TOKEN_RE.findall(
+            str(text or "").casefold().translate(_APOSTROPHES)):
+        out.extend(_expand_contraction(token))
+    return out
+
+
 def _content_tokens(text: object) -> list[str]:
-    return [t for t in _TOKEN_RE.findall(str(text or "").casefold())
-            if t not in _STOPWORDS]
+    return [t for t in _tokenise(text) if t not in _STOPWORDS]
 
 
 def _content_set(text: object) -> frozenset[str]:
@@ -639,7 +767,7 @@ def _raw_token_seq(text: object) -> list[str]:
     :func:`_content_tokens`, which drops function words, and ``as`` is one of them —
     a cue list that silently loses ``as before`` is a cue declared and dead at once.
     """
-    return _TOKEN_RE.findall(str(text or "").casefold())
+    return _tokenise(text)
 
 
 def _batch_items(embed_list: Mapping) -> list[tuple[int, Mapping]]:
@@ -2038,36 +2166,199 @@ def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
     return frozenset(found)
 
 
-def _continuity_cues_in(tokens: Sequence[str]) -> frozenset[str]:
-    """The :data:`CONTINUITY_CUES` present in ``tokens`` — the counter-evidence to a
-    change marker.
+def _clauses(text: object) -> list[list[str]]:
+    """The statement's CLAUSES as token sequences — the unit every scope read uses.
 
-    Same style as :func:`_refutation_cues_in`, and here for the same reason: a cue is
-    read off the token SEQUENCE, not a set, because a multi-word cue is ONE cue made of
-    ADJACENT tokens (``nothing changed``, ``as before``). ``support is unchanged`` and
-    ``nothing here is a change`` are the cue and no cue.
-
-    ⛔ No collocation exceptions are declared, and — corrected after review, measured —
-    a hit here is NOT proof of continuity: the cue tokens are HOMONYMS as well as
-    assertions (``the distillery's still now runs 500 litres an hour``, ``a stay of
-    execution``, ``the remains were reburied``), so a cue can refuse the state leg on a
-    pair that really did change. The direction of that error is bounded but NOT free: the
-    refusal writes nothing itself, yet `held` joins :func:`held_pairs`, and
-    :func:`veto_held_operators` then refuses a model-declared NAND on the same pair (that
-    pair was already in the set as a supersession, so the veto is not this refusal's
-    doing — the point is that "writes nothing" is not the same as "costs nothing").
-    Separating the senses needs the cue's own CLAUSE, which is not built: the match is
-    whole-sentence. Filed as residual (iii) on #15630 with the other six, and for a false
-    refusal it is not a free outcome: the pair superseded correctly before this change.
+    A cue read over the whole sentence cannot tell *"the housing is still aluminium"*
+    from *"the battery is still replaceable"* (#15645 classes (i)-(iii)), so both the
+    continuity cue and the change marker are located in a CLAUSE and then asked whether
+    that clause is about the pair at all (:func:`_clause_carries`).
     """
-    seq = [str(t) for t in tokens]
+    chunks = [c for c in _CLAUSE_SPLIT_RE.split(str(text or "")) if c and c.strip()]
+    out = [toks for toks in (_tokenise(chunk) for chunk in chunks) if toks]
+    if out:
+        return out
+    whole = _tokenise(text)
+    return [whole] if whole else []
+
+
+def _clause_carries(clause: Sequence[str], *, anchor: frozenset[str],
+                    ignore: Iterable[str] = ()) -> bool:
+    """Whether a clause speaks about the answer this PAIR shares.
+
+    ``anchor`` is the pair's shared-answer VOCABULARY — derived in :func:`_triage_one`
+    from ``answer_a``/``answer_b``, so it is the same machinery the contradiction band
+    reads: the vocabulary both answers were computed AGAINST. A clause is about the pair
+    when it carries one of those tokens, or when, with the cue/marker tokens removed, it
+    asserts nothing else at all (a bare *"with no change"* / *"nothing changed"*
+    appendage — an elided subject inherits the statement's topic).
+
+    ⛔ THE DIRECTION OF THIS TEST IS THE FIX, not a tolerance: before it, a cue ANYWHERE
+    in the sentence counted, so a continuity clause about another subject or another
+    attribute refused a real change (#15645 (ii)/(iii) — pairs that superseded correctly
+    before #15630).
+
+    ⚠️ An EMPTY ``anchor`` falls back to the whole clause. A pair with no shared
+    vocabulary has no shared answer to scope against, so refusing to see a marker there
+    would lose real changes for no gained precision; the limit is stated rather than
+    silently applied.
+    """
+    if not anchor:
+        return True
+    if set(clause) & anchor:
+        return True
+    rest = ({t for t in clause if t not in _STOPWORDS}
+            - set(ignore) - anchor - ANSWER_FILLER)
+    return not rest
+
+
+#: :data:`CHANGE_MARKERS` split ONCE by shape — a one-token marker is a set-membership
+#: test, a phrase is an adjacency scan (:func:`_change_markers_in`).
+_ONE_TOKEN_MARKERS: frozenset[str] = frozenset(
+    marker for marker in CHANGE_MARKERS if " " not in marker)
+_MULTI_WORD_MARKERS: tuple[str, ...] = tuple(
+    marker for marker in CHANGE_MARKERS if " " in marker)
+
+
+def _phrase_positions(clause: Sequence[str], parts: Sequence[str]) -> list[int]:
+    """Every index at which ``parts`` occurs as CONSECUTIVE tokens in ``clause``."""
+    wanted = [str(p) for p in parts]
+    width = len(wanted)
+    if not width or width > len(clause):
+        return []
+    return [i for i in range(len(clause) - width + 1)
+            if [str(t) for t in clause[i:i + width]] == wanted]
+
+
+def _change_markers_in(text: object, *,
+                       anchor: frozenset[str]) -> tuple[frozenset[str], frozenset[str]]:
+    """The :data:`CHANGE_MARKERS` present in ``text`` AND ATTACHED TO THIS PAIR.
+
+    Returns ``(markers, tokens)``. ``tokens`` is every token the matched markers are
+    spelled with, which is what lets the state leg subtract them from the negation cues
+    — ``no longer`` is a declared change marker whose own ``no`` must not read as a
+    denial of the change it states (#15645 class (vii)).
+
+    ⛔ THE MARKER MUST BE ATTACHED TO THE PART OF THE ANSWER THAT CHANGED (#15645 class
+    (i)). *"…is 24 hours for all tiers"* / *"…is 24 hours for all tiers and now everyone
+    is happy"* carries ``now`` in a clause that says nothing about the pair, and the pair
+    superseded on that token alone. A marker is read only from a clause that carries the
+    pair's shared-answer vocabulary (:func:`_clause_carries`), so ``now`` scoping over an
+    ADDITION is not a change argument.
+
+    ⚠️ Residual, named rather than hidden: a marker attached to a SUBJECT-ELIDED clause
+    that shares none of the pair's vocabulary (*"Support is 24 hours. Now it is 4."*) is
+    not read as a change when another clause of the same statement carries the pair's
+    vocabulary. The read is vocabulary, not reference, and separating those needs the
+    coreference this module does not have.
+    """
     found: set[str] = set()
+    tokens: set[str] = set()
+    # ⛔ ONE-TOKEN and MULTI-WORD markers are matched differently on purpose: a one-token
+    # marker is a set-membership test per token, and only the phrases need an adjacency
+    # scan (measured: 19 markers × clauses of `_phrase_positions` was most of this
+    # reader's cost).
+    for clause in _clauses(text):
+        here = [marker for marker in _MULTI_WORD_MARKERS
+                if _phrase_positions(clause, marker.split())]
+        here += [token for token in clause if token in _ONE_TOKEN_MARKERS]
+        if not here:
+            continue
+        marker_tokens = {t for marker in here for t in marker.split()}
+        if not _clause_carries(clause, anchor=anchor, ignore=marker_tokens):
+            continue
+        found.update(here)
+        tokens |= marker_tokens
+    return frozenset(found), frozenset(tokens)
+
+
+def _continuity_candidates(clause: Sequence[str]) -> list[tuple[str, set[str]]]:
+    """``(cue, the tokens it is spelled with)`` for every continuity cue in ONE clause.
+
+    Three arms, and each exists to close a measured class rather than to widen a list:
+
+    * the DECLARED members (:data:`CONTINUITY_CUES`), multi-word ones as consecutive
+      tokens;
+    * the INFLECTION arm (:data:`CONTINUITY_STEMS` × :data:`_INFLECTION_SUFFIXES`) —
+      class (iv), the reported defect one inflection away;
+    * the NEGATED-CHANGE arm (:data:`NEGATED_CHANGE_WORDS`) — class (v): *"has not
+      changed"*, *"is no different"*, *"no change"*. The negation is CONSUMED by the
+      cue, exactly as :data:`CUE_PARTNERS` consumes ``longer``, so the pair's own
+      ``not`` is not later read as a denial of the continuity it states.
+
+    ⛔ The VERB-POSITION test (:data:`_COPULA_AUX` / :data:`_DETERMINERS`) is what stops
+    a homonym firing: *"the distillery's still now runs 500 litres an hour"* is a NOUN,
+    and it refused a real change (#15645 class (iii)). A noun blacklist is the other way
+    round and would never be finished.
+    """
+    out: list[tuple[str, set[str]]] = []
+    # ⛔ The MULTI-WORD arm is tested ONCE per clause, not once per token: run inside the
+    # token loop it re-scans the clause for every token (measured 12× on a 12-token
+    # clause), which is the whole cost of this reader.
+    singles: set[str] = set()
     for cue in CONTINUITY_CUES:
         parts = cue.split()
-        width = len(parts)
-        if any(seq[i:i + width] == parts for i in range(len(seq) - width + 1)):
-            found.add(cue)
-    return frozenset(found)
+        if len(parts) == 1:
+            singles.add(cue)
+        elif _phrase_positions(clause, parts):
+            out.append((cue, set(parts)))
+    for index, token in enumerate(clause):
+        previous = clause[index - 1] if index else None
+        if token in singles:
+            if token == "still":
+                if previous in _COPULA_AUX:
+                    out.append((token, {token}))
+            elif previous not in _DETERMINERS:
+                out.append((token, {token}))
+        # The INFLECTION arm applies only where the surface form is not already
+        # declared — the declared members are their own cues and reporting both would
+        # count one word twice.
+        if token in CONTINUITY_CUES or previous in _DETERMINERS:
+            continue
+        for stem in CONTINUITY_STEMS:
+            if any(token == stem + suffix for suffix in _INFLECTION_SUFFIXES):
+                out.append((stem, {token}))
+                break
+    for index, token in enumerate(clause):
+        if token not in NEGATION_CUES or index + 1 >= len(clause):
+            continue
+        following = clause[index + 1]
+        if following in NEGATED_CHANGE_WORDS:
+            out.append((f"{token} {following}", {token, following}))
+    return out
+
+
+def _continuity_cues_in(text: object, *,
+                        anchor: frozenset[str] = frozenset(),
+                        ) -> tuple[frozenset[str], frozenset[str]]:
+    """The continuity cues in ``text`` that are ABOUT THIS PAIR, and the tokens they use.
+
+    Returns ``(cues, tokens)``. Same style as :func:`_refutation_cues_in`, and here for
+    the same reason: a cue is read off the token SEQUENCE, not a set, because a multi-word
+    cue is ONE cue made of ADJACENT tokens (``nothing changed``, ``as before``).
+
+    ⛔ A CUE IS READ AGAINST THE ANSWER THE PAIR SHARES (#15645, and the fix for the two
+    REGRESSIONS (ii)/(iii)). The read is clause-scoped (:func:`_clause_carries`), so a
+    continuity assertion about ANOTHER SUBJECT or ANOTHER ATTRIBUTE of the same subject is
+    not seen: *"the battery is now sealed, and the housing is still aluminium"* supersedes,
+    as it did before #15630 introduced the guard. ⚠️ A cue read over the whole sentence
+    refused those pairs, and the cost was not free: the earlier claim's interval stays open
+    with the stale value current.
+
+    ⚠️ Residual, still true of the MATCHER: a cue can be a HOMONYM (class (iii)). The
+    verb-position test covers ``still`` after anything but a copula/auxiliary and the verb
+    cues after a determiner, which are the shapes the issue measured; a homonym that
+    survives both that and the clause scope is not covered here.
+    """
+    cues: set[str] = set()
+    tokens: set[str] = set()
+    for clause in _clauses(text):
+        for cue, spelled in _continuity_candidates(clause):
+            if not _clause_carries(clause, anchor=anchor, ignore=spelled):
+                continue
+            cues.add(cue)
+            tokens |= spelled
+    return frozenset(cues), frozenset(tokens)
 
 
 def _localised_refutation(answer_a: frozenset[str],
@@ -2260,20 +2551,40 @@ def _triage_one(
     # (false), and the record closed the interval the wrong way round — the fresh value
     # marked superseded and the stale one left live. A change is only evidence about the
     # side that states it.
-    change_marker = frozenset(
-        marker for marker in CHANGE_MARKERS
-        if re.search(r"\b" + re.escape(marker) + r"\b",
-                     str(b.get("content") or "").lower()))
-    # ⛔ A CONTINUITY ASSERTION ON THE SIDE CARRYING THE MARKER REFUSES THE STATE LEG
-    # (#15630), and the read is DIRECTIONAL for the same reason the marker is: a change
-    # is evidence about the side that STATES it, and a continuity claim on the EARLIER
-    # side describes that value's own persistence up to its own time — it says nothing
-    # about whether `b` later replaced it. Measured (review, and this is why the read is
-    # not on both sides): with the cue read on both, "Support is still 24 hours" /
-    # "Support is now 4 hours" — the canonical #14924 replacement — was refused to
-    # `held`. The issue's own wording draws the same line: *"a marker is not a change
-    # argument when THE SIDE CARRYING IT also asserts continuity"*.
-    continuity = _continuity_cues_in(_raw_token_seq(b.get("content")))
+    #
+    # ⛔ AND IT MUST BE ATTACHED TO THE PART OF THE ANSWER THAT CHANGED (#15645 class (i)):
+    # `_change_markers_in` reads a marker only from a CLAUSE that carries the pair's own
+    # shared-answer vocabulary, so a `now` scoping over an ADDITION beside a restated answer
+    # is not a change argument. `marker_tokens` is what the negation bar below subtracts —
+    # `no longer` is a declared change marker whose own `no` must not read as a denial
+    # (class (vii)).
+    #
+    # ⛔ THE PAIR'S SHARED-ANSWER VOCABULARY IS DERIVED FROM THE ANSWERS THEMSELVES: an
+    # answer is `tokens - subject_vocab - ANSWER_FILLER`, so subtracting it back gives the
+    # vocabulary each side's answer was computed AGAINST, and the pair's share of it is the
+    # anchor every clause read below is scoped to. This is the same machinery the
+    # contradiction band reads, not a second notion of "the same question".
+    a_tokens = frozenset(a.get("tokens") or _content_tokens(a.get("content")))
+    b_tokens = frozenset(b.get("tokens") or _content_tokens(b.get("content")))
+    shared_answer_vocab = ((a_tokens - answer_a - ANSWER_FILLER)
+                          & (b_tokens - answer_b - ANSWER_FILLER))
+    change_marker, marker_tokens = _change_markers_in(
+        b.get("content"), anchor=shared_answer_vocab)
+    # ⛔ A CONTINUITY ASSERTION IS EVIDENCE, AND IT IS READ AGAINST THE SAME ANCHOR (#15645).
+    # The read is DIRECTIONAL for the same reason the marker is: a change is evidence about
+    # the side that STATES it, and a continuity claim on the EARLIER side describes that
+    # value's own persistence up to its own time — it says nothing about whether `b` later
+    # replaced it. Measured (review of #15630, and this is why the read is not on both
+    # sides): with the cue read on both, "Support is still 24 hours" / "Support is now 4
+    # hours" — the canonical #14924 replacement — was refused to `held`.
+    #
+    # ⛔ IT NOW SEES THE NEGATED SPELLINGS (#15645 class (v)): `no change` / `has not
+    # changed` / `is no different` were excluded by the negation bar below, so they reached
+    # the model rung, which answered `contradiction` on them and WROTE A NAND — a denial
+    # asserted between two statements where one says nothing changed. A continuity
+    # assertion is not a denial, and the refusal below is decisive for exactly that reason.
+    continuity, continuity_tokens = _continuity_cues_in(
+        b.get("content"), anchor=shared_answer_vocab)
     # ⛔ THE INITIALIZER IS LOAD-BEARING (#15630 review 2, P1 — a regression this branch
     # introduced and then removed): the only other assignment is inside
     # `if check_pair is not None`, so without this line a box where
@@ -2374,7 +2685,26 @@ def _triage_one(
     # refusal was really the two-sources ruling or the denial bar (both of which decide
     # before this test is consulted). `_same_source` is a pure predicate and is still
     # only consulted once the cheap conditions hold.
-    state_leg = bool(change_marker) and not (cue_a or cue_b) and _same_source(a, b, scope)
+    #
+    # ⛔ `denial` IS WHAT IS LEFT OF THE NEGATION CUES AFTER TWO KINDS OF EVIDENCE TAKE
+    # THEIR OWN TOKENS BACK (#15645 classes (v) and (vii)):
+    #   * `marker_tokens` — the `no` of a matched `no longer` is part of the CHANGE the
+    #     statement asserts, not a denial of it, so a change spelled that way can finally
+    #     reach the leg it was declared for;
+    #   * `continuity_tokens` — the `not` of `not changed` belongs to the continuity
+    #     assertion, which the refusal below rules on.
+    # Everything else stays the denial bar it always was: a one-sided refutation is the
+    # band's evidence, never this leg's inference.
+    denial = (cue_a | cue_b) - marker_tokens - continuity_tokens
+    same_source = (bool(change_marker) or bool(continuity)) and _same_source(a, b, scope)
+    state_leg = bool(change_marker) and not denial and same_source
+    # ⛔ A CONTINUITY ASSERTION NEEDS NO CHANGE MARKER TO REFUSE (#15645 class (v)): *"the
+    # support target is 24 hours with no change"* carries no marker at all, and under the
+    # old gate it fell through to the model rung and came back `contradiction`. Continuity
+    # is direct evidence that nothing was replaced, so it is decisive on its own — and the
+    # `not denial` term keeps the guard narrow: a statement that ALSO denies something
+    # (`still 4 hours, not 24`) is decided by the band, not refused here.
+    continuity_is_evidence = bool(continuity) and not denial and same_source
     same_answer = answer_a == answer_b
     if same_answer:
         # A RESTATEMENT with high lexical overlap: the pair a similarity
@@ -2393,74 +2723,77 @@ def _triage_one(
                          f"same ({sorted(answer_a - cue_tokens)}), so the "
                          "two sides cannot both be true")}
         stats["scope"] += 1
-    elif state_leg and continuity:
-        # ── the STATE leg, REFUSED by a continuity assertion (#15630) ────────
-        # ⛔ AFTER the stated-denial band AND gated on NO negation cue. Being after the
-        # band is not enough on its own: the band only decides a pair it can LOCALISE,
-        # so "the battery is replaceable" / "it has now been sealed, so it is not
-        # replaceable" fell through to here and became a supersession — measured. A
-        # negation cue on either side means one side DENIES, and a denial is evidence
-        # while this leg is an inference.
+    elif continuity_is_evidence:
+        # ── the STATE leg, REFUSED by a continuity assertion (#15630, widened by #15645)
+        # ⛔ AFTER the stated-denial band, and NOT gated on the absence of negation cues any
+        # more — because one of the spellings that must be refused carries one (#15645 class
+        # (v)). Being after the band is not enough on its own: the band only decides a pair
+        # it can LOCALISE, so "the battery is replaceable" / "it has now been sealed, so it
+        # is not replaceable" falls through to here. The `denial` term in
+        # `continuity_is_evidence` is what keeps this narrow: a statement that denies
+        # something AND asserts continuity somewhere is decided by the band or the rung, not
+        # refused here.
         #
-        # ⛔ THE SAME BAR REFUSES A CONTINUITY CUE, and for the SAME reason: a continuity
-        # assertion is also evidence — the statement itself says nothing changed — while
-        # this leg is still an inference from the marker. Measured on the pre-fix leg:
-        # "The support target is 24 hours for all tiers" / "…is unchanged in substance
-        # but now also covers enterprise accounts" superseded the first claim on the
-        # token `now` alone, closing its interval and marking the stale value live — a
-        # replacement the second statement explicitly denies.
+        # ⛔ A CONTINUITY ASSERTION IS EVIDENCE — the statement itself says nothing changed —
+        # while this leg is an inference from a marker. Measured on the pre-fix leg: "The
+        # support target is 24 hours for all tiers" / "…is unchanged in substance but now
+        # also covers enterprise accounts" superseded the first claim on the token `now`
+        # alone, closing its interval and marking the stale value live — a replacement the
+        # second statement explicitly denies.
         #
         # ⛔ THE REFUSAL IS DECISIVE, and it does NOT hand the pair to the model rung
         # (review, measured). The caller offers `list(NLI_LABELS)`, whose closed choice has
         # no wall for "this pair asserts no change", so a refused pair was answered
         # `contradiction` there — and a contradiction WRITES A NAND, which moves the older
         # claim's belief, making the outcome strictly worse than the false supersession
-        # this refuses. Narrowing `offered` for a refused pair would keep the module's
-        # escalation ladder and was the alternative considered; refusing the pair outright
-        # is preferred because the evidence in hand already says it is not a conflict.
-        # ⚠️ WHAT A REFUSAL COSTS, stated exactly (review 2/3): NOTHING INCREMENTAL on the
-        # veto path — the supersession it replaces also made `writes_nand` False, so the
-        # pair was already in `held_pairs` and `veto_held_operators` already refused a
-        # model-declared NAND on it. What changes is the LABEL and the interval: a false
-        # replacement is no longer recorded as one. ⛔ But "writes nothing" is not "costs
-        # nothing": for residuals (ii)/(iii) the pair DID supersede correctly before this
-        # change, so the refusal drops a true replacement and the earlier claim's interval
-        # stays open. Those two are reported, not tidied away.
+        # this refuses. ⛔ THAT IS EXACTLY THE HARM #15645 class (v) MEASURED on the
+        # SPELLED-OUT negations, which the old negation gate kept out of this branch
+        # entirely: `"…has not changed …"`, `"…is no different"` and `"…no change"` were
+        # `held` with no decider and `contradiction` (+ a NAND row) with one. Gating the
+        # DECISION, not just the band, is what closes it: :data:`NEGATED_CHANGE_WORDS` makes
+        # the continuity assertion visible to this branch, the cue consumes its own `not`
+        # (`continuity_tokens`), and `test_a_continuity_assertion_never_writes_a_nand`
+        # drives a decider that answers `contradiction` to prove it is never asked.
         #
-        # ⛔ RESIDUALS, measured and filed on #15630 (comment 7541806855) — this set is a
-        # DETECTOR, not the property:
-        #   (i) a marker scoping over an ADDITION in a sentence that mentions no continuity
-        #       ("…is 24 hours for all tiers" / "…is 24 hours for all tiers and now
-        #       everyone is happy") still supersedes;
-        #  (ii) the cue is matched over the whole sentence, so a continuity clause about
-        #       ANOTHER subject — or, the commonest instance, about ANOTHER ATTRIBUTE of the
-        #       same subject ("Support is now 4 hours and the price stays at $10") — refuses
-        #       a real change;
-        # (iii) HOMONYMS ("the distillery's still now runs 500 litres an hour") refuse a
-        #       real change the same way;
-        #  (iv) a declared list, not a stemmer ("has been remaining at 24 hours and now
-        #       covers enterprise" still supersedes);
-        #   (v) a continuity claim spelled with a SPELLED-OUT negation ("has not changed",
-        #       "no different", and `no change`, which is why that member is not in the
-        #       set) is excluded by the negation bar above, so it cannot supersede — but it
-        #       reaches the model rung, and with a rung configured the measured verdict is
-        #       `contradiction`, which WRITES A NAND. That is the rung's pre-existing path
-        #       for the whole negation population, unchanged by this refusal;
-        #  (vi) a CONTRACTION ("hasn't" / "didn't") is a single token that is neither cue
-        #       class, so a marker elsewhere in the sentence still supersedes it into a
-        #       replacement: "…hasn't changed in substance but now covers enterprise" →
-        #       supersedes;
-        # (vii) `no longer` is a CHANGE_MARKERS member that can never reach this leg (it
-        #       carries a negation cue), so a change spelled that way is decided elsewhere:
-        #       `"…is no longer 24 hours … it is now 8 hours"` is `held` with no label when
-        #       no rung is configured and `contradiction` at the `choice` (jev) rung when
-        #       one is; a spelling whose answers LOCALISE (`"…is no longer 24 hours for all
-        #       tiers."`, remainder equal) is a `scope`-band contradiction either way. The
-        #       supersession its declaration exists for never happens.
-        # ⚠️ (ii) and (iii) are NOT free: there the pre-fix leg closed the earlier claim's
-        # interval CORRECTLY, and the refusal drops a true replacement — the stale value
-        # stays current. For those two the product outcome is worse than main's, which is
-        # why they are reported here rather than accepted as a safe direction.
+        # ⚠️ WHAT A REFUSAL COSTS, stated exactly: NOTHING INCREMENTAL on the veto path —
+        # the supersession it replaces also made `writes_nand` False, so the pair was already
+        # in `held_pairs` and `veto_held_operators` already refused a model-declared NAND on
+        # it. But "writes nothing" is not "costs nothing": a refusal DROPS a true replacement
+        # and leaves the earlier claim's interval open. That is why the cue is now read
+        # against the pair's shared answer (#15645 (ii)/(iii)): the three pairs that
+        # superseded correctly before #15630 and were refused by it are REACHED again, so
+        # this branch no longer fires on a continuity clause about another subject or another
+        # attribute.
+        #
+        # ⛔ THE SEVEN CLASSES ON #15630 (comment 7541806855) AND WHAT CLOSES EACH — stated
+        # here so the next reader does not have to re-derive them, and measured in
+        # `evals/claim-relations` (cases `continuity-001` … `continuity-013`):
+        #   (i) MARKER SCOPE — `_change_markers_in` reads a marker only from a clause that
+        #       carries the pair's shared-answer vocabulary, so "…is 24 hours for all tiers
+        #       and now everyone is happy" no longer supersedes (`continuity-001`).
+        #  (ii) CLAUSE SCOPE — `_continuity_cues_in` reads the cue through
+        #       `_clause_carries` against that same anchor, so "The battery is now sealed,
+        #       and the housing is still aluminium" and "Support is now 4 hours and the price
+        #       stays at $10" supersede again (`continuity-002/003`).
+        # (iii) HOMONYMS — the verb-position test in `_continuity_candidates` (`still` needs a
+        #       copula/auxiliary before it; the verb cues refuse a determiner), so "the
+        #       distillery's still now runs 500 litres an hour" supersedes again
+        #       (`continuity-004`). ⚠️ Residual: a homonym that survives both the position
+        #       test and the clause scope is not covered.
+        #  (iv) INFLECTION — `CONTINUITY_STEMS` × a closed suffix space, so "has been
+        #       remaining at 24 hours" is the continuity claim it is (`continuity-005`).
+        #   (v) SPELLED-OUT NEGATION — `NEGATED_CHANGE_WORDS`, and the decisive branch below
+        #       (`continuity-006/007/008`).
+        #  (vi) CONTRACTIONS — expanded at TOKENISATION (`CONTRACTIONS` + the general `n't`
+        #       arm), so "hasn't changed" is "has not changed" for EVERY cue reader
+        #       (`continuity-009/010`).
+        # (vii) `no longer` — its own tokens are subtracted from the negation bar
+        #       (`marker_tokens`), so the marker reaches the leg it was declared for
+        #       (`continuity-011`).
+        # ⚠️ STILL OPEN, named rather than tidied away: a marker on a subject-elided clause
+        # that shares no vocabulary with the pair (see `_change_markers_in`), and the
+        # homonym residual in (iii). Both are recall losses in the refusal direction, not
+        # fabrications.
         record |= {
             "verdict": "held", "label": None, "band": "held",
             # ⛔ `rung` NAMED EXPLICITLY (review). Without it the record kept the
@@ -2471,13 +2804,14 @@ def _triage_one(
             "rung": "held",
             "continuity_refused": sorted(continuity),
             # ⛔ THE SENTENCE STATES WHAT WAS MEASURED, not the conclusion drawn from it
-            # (review). "the statement itself says nothing changed" is FALSE for a homonym
-            # or an other-clause cue — what the matcher established is that a continuity
-            # cue occurs in the statement carrying the marker, which is the whole of the
-            # evidence this leg has.
-            "evidence": ("the statement carrying the change marker also carries a "
-                         f"CONTINUITY cue ({sorted(continuity)}), so the marker is not "
-                         "read as a change argument — held, and nothing is written"),
+            # (review of #15630). "the statement itself says nothing changed" is FALSE for a
+            # homonym or an other-clause cue — what the matcher established is that a
+            # continuity cue occurs in a clause about this pair, which is the whole of the
+            # evidence this leg has. ⛔ It also no longer presumes a marker: since #15645 a
+            # continuity assertion refuses on its own (`no change` carries none).
+            "evidence": ("the replacing statement carries a CONTINUITY cue "
+                         f"({sorted(continuity)}) about this pair, so nothing was replaced "
+                         "— held, and nothing is written"),
         }
         stats["held"] += 1
     elif state_leg:
