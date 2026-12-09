@@ -31,6 +31,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 RUN = REPO / "evals" / "mcp-selection" / "run.py"
 CASES = REPO / "evals" / "mcp-selection" / "cases.py"
@@ -480,8 +482,9 @@ def test_the_merge_levels_are_scored_on_what_the_surface_offers(monkeypatch):
     assert any("does not name op(s)" in b for b in bad_desc), bad_desc
 
 
-def test_an_abstention_is_scored_as_a_miss_not_as_a_gap(tmp_path):
-    """`{"tool": null}` is an ANSWER — the model declined to choose a door.
+@pytest.mark.parametrize("door", ["None", "''", "'   '"])
+def test_an_abstention_is_scored_as_a_miss_not_as_a_gap(tmp_path, door):
+    """A present-but-doorless `tool` is an ANSWER — the model named no door.
 
     ⛔ Measured defect this pins: abstentions were counted `malformed`, so they left the
     denominator and every merged run came back `60/62` INCOMPLETE — the model's refusal to
@@ -489,13 +492,17 @@ def test_an_abstention_is_scored_as_a_miss_not_as_a_gap(tmp_path):
     to the surface. The distinction that must survive: `tool` present-and-null is an
     abstention (answered, miss); `tool` ABSENT is schema drift (no answer) — the drift fake in
     `test_a_dead_or_misaligned_transport_is_not_reported_as_a_score` covers the second.
+
+    ⛔ The blank shapes are the third case and are pinned here rather than in a test of their
+    own: they name no door either, so they must stay IN the denominator. Routing them to
+    `malformed` would re-create the exact `60/62` trap above for a garbled reply.
     """
     fake = tmp_path / "pi"
     fake.write_text(
         "#!/usr/bin/env python3\n"
         "import json, re, sys\n"
         "n = len(re.findall(r'^\\d+\\. ', sys.argv[-1], re.M))\n"
-        "print(json.dumps({'answers': [{'i': i, 'tool': None, 'args': {}}"
+        f"print(json.dumps({{'answers': [{{'i': i, 'tool': {door}, 'args': {{}}}}"
         " for i in range(1, n + 1)]}))\n"
     )
     fake.chmod(0o755)

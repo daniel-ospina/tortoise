@@ -121,13 +121,13 @@ did is its own finding (below).
 |---|---|---|---|---|---|---|
 | `shipped` (28) | 39, 43, 41 | 38/39, 42/43, 40/41 | 18, 18, 18 | 4,486 | 100% | 32, 36, 34 |
 | `shipped` + distractors | 41, 40, 41 | 39/41, 40/40, 39/41 | 18, 18, 18 | 4,486 | 92% | 33, 34, 33 |
-| `clusters` (13, mechanical) | 38, 35, 36 | 35/38, 31/35, 34/36 | 18, 18, 18 | 1,807 | 100% | 29, 26, 28 |
-| `clusters` + distractors | 35, 38, 36 | 32/35, 34/38, **18/36** | 18, 18, 18 | 1,807 | 82% | 26, 29, **16** |
+| `clusters` (13, mechanical) | 38, 35, 36 | 35/38, 31/35, 34/36 | 18, 18, 18 | 1,800 | 100% | 29, 26, 28 |
+| `clusters` + distractors | 35, 38, 36 | 32/35, 34/38, **18/36** | 18, 18, 18 | 1,800 | 82% | 26, 29, **16** |
 | `clusters-authored` (13) | 38, 40, 38 | 37/38, 39/40, 36/38 | 18, 18, 18 | 2,329 | 100% | 31, 33, 30 |
 | `clusters-authored` + distractors | 40, 44, 42 | 39/40, 43/44, 42/42 | 18, 18, 18 | 2,329 | 86% | 33, 37, 36 |
 
 **The sentence these support:** merging the four clusters into four doors cuts our context by
-half to three-fifths — 4,486 → 1,807 tokens mechanical, 2,329 with a written manual — and
+half to three-fifths — 4,486 → 1,800 tokens mechanical, 2,329 with a written manual — and
 **buys no demonstrable accuracy gain.** With the text a mechanical merge yields, the merged
 arm reaches fewer clusters in **all six** paired runs (−1, −8, −5 without distractors; −6, −2,
 −5 with them), and its op rate falls to 89–94% (one run 18/36) against 97–98% shipped. With
@@ -151,7 +151,7 @@ What that does and does not say:
 - **It does not show the manual is worthless.** The authored text is the best merged arm on
   every level in the aggregate condition (44/44 cluster, 43/44 op), i.e. merging is only
   defensible with text written for the merged door — which is most of the token saving given
-  back (1,807 → 2,329).
+  back (1,800 → 2,329).
 - **It does not measure argument correctness or calls-to-complete.** This is a single-choice
   eval: every item is one call by construction, and `--transport pi` passes prose with no
   parameter schemas (see the limits below). "Calls to complete" is a different instrument.
@@ -168,7 +168,10 @@ cost of merging, in its purest form.
 `60/62 INCOMPLETE` — three attempts running, with the abstention invisible. `tool` present-and-null
 is now an answer (a null door, scored a miss, counted in `abstained`); `tool` ABSENT is still
 `malformed`, because that is schema drift. The two are different events and only the second is
-a broken transport.
+a broken transport. A PRESENT-but-BLANK `tool` (`""`) is the third case: it named no door, so it
+joins `abstained` and stays in the denominator rather than dropping the run to `INCOMPLETE` over
+a garbled reply — the report labels both shapes, so a blank is never described as a deliberate
+decline.
 
 ## What each transport can and cannot conclude
 
@@ -216,7 +219,7 @@ whose two arms are batched identically.
 
 ⛔ **Historical baseline.** These runs predate the #15563 description trim, so their token
 columns are the OLD corpus (`long` 5,256 = 21,025 chars; the shipped surface is now 4,486 =
-17,942 chars, the `shipped` row of the merge table above). Their selection numbers were also
+17,946 chars, the `shipped` row of the merge table above). Their selection numbers were also
 measured on the pre-trim text. Kept because they are the record of the long↔short comparison;
 do not pool them with the merge table's `shipped` row.
 

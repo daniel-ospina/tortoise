@@ -38,8 +38,8 @@ import cases as C  # noqa: E402
 from tortoise.tool_registry import TOOL_REGISTRY  # noqa: E402
 
 CHARS_PER_TOKEN = 4.0
-#: The label column is 30 wide because `clusters-authored+distractors` is 28 characters: at 22
-#: the longest row's numbers shift six columns right and land under the wrong header.
+#: The label column is 30 wide because `clusters-authored+distractors` is 29 characters: at 22
+#: the longest row's numbers shift seven columns right and land under the wrong header.
 _LABEL_W = 30
 #: The default `--batch`. Named because it is the CLI default AND the size the residual in
 #: `_plan()` is stated at; `check()` takes the batch it is given, so do not re-derive the plan
@@ -321,6 +321,13 @@ def ask_model(queries: list[str], catalogue: list[tuple[str, str]], model: str,
     is how a 0-based reply disappears, and a MISSING `tool` key is how a schema-drifted reply
     (`{"i": 3, "tool_name": ...}`) vanishes while `answered == expected` hides it. `tool`
     present-and-null is a different event from `tool` absent, and only the latter is drift.
+
+    ⛔ A PRESENT but BLANK `tool` (`""`, `"   "`) is the third case, and it joins `abstained`
+    rather than `malformed` ON PURPOSE: it named no door, which is what the abstention counter
+    exists to make visible, and routing it to `malformed` would drop it out of `got` — i.e.
+    exactly the `60/62` INCOMPLETE trap above, for a garbled reply instead of a refusal. It
+    stays in the denominator, scores a miss, and the report labels the bucket for both shapes
+    so a reader is not told a blank was a deliberate decline.
     """
     got: dict[int, dict] = {}
     malformed = abstained = 0
@@ -923,7 +930,7 @@ def render(report: dict) -> str:
         # ⛔ An abstention is a RESULT, not a gap: the model was shown the door and declined to
         # name one. It scores a miss (a null door) and is reported here so a reader can tell
         # "chose a sibling" from "chose nothing" — two different defects.
-        out += ["", f"abstentions (`tool: null` — declined to choose, scored a miss): {abst}"]
+        out += ["", f"abstentions (`tool` null or blank — no door named, scored a miss): {abst}"]
     short_ = [k for k, b in report["conditions"].items()
               if b["answered"] < b["expected"] or b["malformed"]]
     if short_:
