@@ -503,6 +503,20 @@ doc↔code pins.
 > removed arithmetic, rewrite it to name the **mechanism** and point at the private doc; do not
 > quote the arithmetic and do not delete the argument.
 >
+> ⚠️ **A DIMENSIONLESS MULTIPLE IS JUDGED BY WHAT READS IT (`#15605` refinement, and the fix for a
+> rule that did not reproduce its own table).** The question above is about dollars, and a multiple
+> is not the same disclosure: a ratio of two public rates that **a published argument is computed
+> at** stays, because withholding it deletes the argument rather than the number.
+> `STORAGE-ARCHITECTURE.md` §17.4.4–§17.4.5 is stated at `584×` (`$73 ÷ $0.125`) and `778.7×` (the
+> same ratio carried through the recorded 75 % occupancy) — those are that closed form's `ratio`, and
+> both remain; §17.4.6 **re-bases the same closed form** on the measured dollar ratio (`C ÷ D` = `609`,
+> not `778.7`) and says there why the rate ratio was the wrong basis, so a reader this rule sends to
+> §17.4.6 must not expect `778.7` in it. **Kept means kept as the method's operand, not a claim of secrecy:** `778.7×` inverts
+> in one multiplication to a per-GB conversion this rule withholds, §17.4.5 prints the derivation
+> rather than hiding it, and the **dollars** stay out. Conversely a multiple that carries nothing but
+> the removed cost claim — a “we cost N× the bill” line, or one whose operand is a withheld
+> normalisation — goes with the claim; do not keep it on the argument that the dollars are absent.
+>
 > ⛔ **A FIGURE RESTATED IS A FIGURE PUBLISHED.** Before adding a number that came from the
 > private repo, ask where that number is about to appear — the test that pins it, the fixture
 > that mirrors the artifact, the docstring that explains the derivation, the evidence bundle

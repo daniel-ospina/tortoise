@@ -508,8 +508,8 @@ says so (`signals_informative: false`).
 
 **Why the window exists at all:** a *complete* graph costs substantially more per tenant than the **storage
 target** the pricing rule sets (30 % of the tier's price, \$5.70 at solo) — **in total, and on its RAM line
-alone**; §8.1 carries that comparison and its arithmetic, which is cost basis and lives in the private company
-repo (see §8). Density does not fix it — the per-GB rate we pay for **graph data** is already the DENSEST
+alone**; §8.1 carries that comparison; its arithmetic is cost basis and lives in the private company repo
+(see §8). Density does not fix it — the per-GB rate we pay for **graph data** is already the DENSEST
 tier's — and density cannot
 shrink a tenant's own graph bytes; it only spreads the *fixed* lines. **The window is what makes the pricing work at scale.**
 

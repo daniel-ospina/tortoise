@@ -2159,7 +2159,7 @@ and that quotient carried through the 75 % occupancy is the per-GB cost basis of
 cells here would re-derive it in one multiplication, which is why they are gone rather than merely reworded.
 The **STARTUP** row stays in full, because its operands are all printed above (`$73 / 1 GB / month` and
 `$0.125 / GB / month`) and **the closed form, the break-even sweep and every `f`-conditional figure below run
-on that row**, not on this one — see §17.4.5 and §17.4.6, which are stated at `ratio = 778.7` throughout. A
+on that row**, not on this one — see §17.4.5, which is stated at `ratio = 778.7` throughout, and §17.4.6, which re-bases the same closed form on the measured dollar ratio (`C ÷ D` = 609, not 778.7). A
 reader who needs the PRO pair re-derives it from the two published rates and the 75 % rule.
 
 ```text
