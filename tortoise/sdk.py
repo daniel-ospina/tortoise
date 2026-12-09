@@ -67880,6 +67880,40 @@ class TortoiseSDK:
 
         return rederive_for_currency(self, node_id, verb)
 
+    # ⛔ PRIVATE ON PURPOSE, exactly like the choice-set doors above: a public SDK
+    # method is a surface change (`tools/sdk_surface.py` + `config/surface-manifest.json`)
+    # and an MCP tool is a second one, and #15389's lane has approval for neither.
+    # The engine is `tortoise.deprecation_cascade`; these two doors are the SDK's
+    # way in. APPEND-ONLY at the END of the class body for the same reason the
+    # block above records: a `tortoise/sdk.py:NNNNN` citation is a line anchor.
+
+    def _deprecation_cascade_preview(self, entity: str, *,
+                                     word: str | None = None,
+                                     max_depth: int | None = None,
+                                     successor: str | None = None,
+                                     successors: dict | None = None) -> dict:
+        """#15389's PREVIEW — writes nothing, returns the tree plus a token."""
+        from .deprecation_cascade import DEFAULT_MAX_DEPTH, preview_cascade
+
+        return preview_cascade(
+            self, entity, word=word,
+            max_depth=DEFAULT_MAX_DEPTH if max_depth is None else max_depth,
+            successor=successor, successors=successors)
+
+    def _deprecation_cascade_apply(self, entity: str, *,
+                                   word: str | None = None,
+                                   confirmation: str | None = None,
+                                   max_depth: int | None = None,
+                                   successor: str | None = None,
+                                   successors: dict | None = None) -> dict:
+        """#15389's CONFIRMED call — performs exactly the previewed set."""
+        from .deprecation_cascade import DEFAULT_MAX_DEPTH, apply_cascade
+
+        return apply_cascade(
+            self, entity, word=word, confirmation=confirmation,
+            max_depth=DEFAULT_MAX_DEPTH if max_depth is None else max_depth,
+            successor=successor, successors=successors)
+
 
 class _V2SessionMock:
     """Deterministic offline v2 extractor stand-in (TORTOISE_SESSION_LLM_MOCK=1,
