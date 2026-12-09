@@ -29391,27 +29391,38 @@ class TortoiseSDK:
         else:
             entity_predicate = "o.id = $oid"
             _space_params = {}
-        # The DB window MUST be taken from the NEWEST end (#7293): `limit=1`
-        # returns the CURRENT decision, never the earliest one. The concluded test
-        # is `decision_lifecycle`'s own pair of coalesced predicates (an absent
+        # The WINDOW must land on the NEWEST end (#7293): `limit=1` returns the
+        # CURRENT decision, never the earliest one. The concluded test is
+        # `decision_lifecycle`'s own pair of coalesced predicates (an absent
         # field, a null and the projection's empty string are the same absence),
         # so this read cannot answer differently from the module that owns the
         # rule; the KIND test is `names_a_decision` in Python below, for the
         # reasons `_KIND_PREFILTER` records (namespaces, case, padding).
+        #
+        # ⛔ THE KIND FILTER COMES BEFORE THE WINDOW, and the window is therefore
+        # NOT a Cypher `LIMIT` — the same order `decision_lifecycle._decision_rows`
+        # takes, for the reason recorded there: `CONTAINS 'decision'` is a
+        # SUPERSET of `names_a_decision` (it admits `indecision`, `decision_x`), so
+        # a Cypher `LIMIT` caps the SUPERSET and lets rows the predicate REJECTS
+        # consume the window. That is under-returning, not a rounding error:
+        # measured, two concluded decisions plus two NEWER non-decision events
+        # returned `[]` at `limit=2` — a chain that says "no decisions" about a
+        # topic that has them, which is the exact failure S7 exists to end.
+        from .lifecycle_vocabulary import DECISION_EVENT_KIND, names_a_decision
         rows = proj.g.query(
             "MATCH (e:Event)-[:aboutObject]->(o:Object) "
             f"WHERE {entity_predicate} "
             "  AND coalesce(e.endedAt, '') <> '' "
             "  AND coalesce(e.outcome, '') <> '' "
-            "  AND toLower(coalesce(e.eventKind, '')) CONTAINS 'decision' "
+            f"  AND toLower(coalesce(e.eventKind, '')) CONTAINS '{DECISION_EVENT_KIND}' "
             "RETURN coalesce(e.id, e.eventId), e.name, e.eventKind, "
             "       e.endedAt, e.outcome, e.status "
-            "ORDER BY e.endedAt DESC LIMIT $limit",
-            params={"oid": entity_id, "limit": limit, **_space_params},
+            "ORDER BY e.endedAt DESC",
+            params={"oid": entity_id, **_space_params},
         ).result_set
-        from .lifecycle_vocabulary import names_a_decision
+        # Filter first, THEN take the newest-end window, THEN order oldest-first.
         entries = [list(r) for r in rows
-                   if names_a_decision(r[2])]
+                   if names_a_decision(r[2])][:limit]
         # Oldest first, the way §7's reads and the AX copy describe the chain.
         entries.reverse()
         return [
@@ -39479,6 +39490,17 @@ class TortoiseSDK:
         EVENT's id: measured, an IMPL from an Event to a claim propagates exactly as
         from a Point (#15147's surface suite asserts the claim's confidence rises).
 
+        ⛔ `docs/ONTOLOGY.md` STILL PRINTS THE RETIRED POINT — §3.5's `produces`
+        row (`produces → :Point {pointKind:"humanApproval"}`) and §3.8's `#531`
+        block, which says that Point seeds the grounding a-vector and takes the
+        prior. §2 is NOT the stale one: it already says decisions are not
+        first-class Points and lists `humanApproval` as a LEGACY write kind, which
+        is this model. The file is owner-gated (`CRITICAL RULE`), and no approved
+        hunk covers §3.5/§3.8, so the departure is recorded as an `OVERRIDES`
+        comment on #15147 and the stale text is knowingly left alone — see the S7
+        note in the body below for what is and is not still true there. Do not
+        re-implement the Point to make the doc true.
+
         Deliberately NOT stored: no ``approved`` status flag on the artifact —
         approval is derived from the event stream at query time (ONTOLOGY §2).
 
@@ -39632,6 +39654,17 @@ class TortoiseSDK:
         #    approval no longer seeds grounding. The mechanism that carries an
         #    approval into its dependents' belief is the Beta(10,1) prior + the
         #    IMPL fan-out above — unchanged and asserted by the suite.
+        #    ⛔ `docs/ONTOLOGY.md` still prints the RETIRED shape, in TWO places:
+        #    §3.5's `produces` row and §3.8's `#531` block (which says the Point
+        #    seeds that a-vector and takes the prior). §2 is already consistent —
+        #    it says decisions are not first-class Points and lists
+        #    `humanApproval` as a LEGACY write kind. The file is OWNER-GATED
+        #    (`CRITICAL RULE`: explicit approval of the exact changes) and has no
+        #    approved hunk for those two sections, so they are KNOWINGLY stale:
+        #    the departure is recorded as an `OVERRIDES` comment on #15147 (where
+        #    the model itself was reversed) rather than minted here. Do NOT
+        #    re-implement the Point to make the doc true — a decision IS the Event
+        #    (#15147 §1), and the Point is what this method stopped writing.
         if hasattr(proj, "compute_grounding"):
             proj.compute_grounding()
 

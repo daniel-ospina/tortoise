@@ -5947,8 +5947,23 @@ def tortoise_file_decision(options: Any, evidence: Any,
         return _SafeError({"error": f"file_decision evidence exceeds the cap "
                                     f"({MAX_FILE_DECISION_EVIDENCE})",
                            "code": ERR_QUOTA})
+    # ⛔ THE NEW ARGUMENT IS ON THE SAME AXIS AS `options`, so it takes the same cap.
+    # `option_entities` opens the MENU instead of the labels (one `consideredIn`
+    # edge plus one existence probe per id, `sdk._file_decision`), and it arrived
+    # as a kwarg the two caps above never saw: 500 ids paid one quota unit and
+    # cleared a batch cap the description path respects. Counted in the weight too,
+    # because the cap bounds ONE call and the weight is what the abuse engine sees.
+    if isinstance(option_entities, list) and \
+            len(option_entities) > MAX_FILE_DECISION_OPTIONS:
+        return _SafeError({"error": f"file_decision option_entities exceed the cap "
+                                    f"({MAX_FILE_DECISION_OPTIONS})",
+                           "code": ERR_QUOTA})
     result = _safe(_quota_gated(_get_org_sdk().write_question, "points",
-                          abuse_weight=lambda r, a, k: 1 + len(a[0] or []) + len(a[1] or [])),
+                          abuse_weight=lambda r, a, k: (
+                              1
+                              + max(len(a[0] or []),
+                                    len((k or {}).get("option_entities") or []))
+                              + len(a[1] or []))),
                    options, evidence, choice, **(
                        {} if option_entities is None
                        else {"option_entities": option_entities}))

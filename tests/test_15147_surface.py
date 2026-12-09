@@ -226,6 +226,75 @@ class TestWriteQuestionWritesEntities:
             event.get("endedAt"), event.get("outcome"), event["status"]) is None
 
 
+class TestTheNewArgumentIsOnTheOptionsGuardrails:
+    """#15520 review P2 — `option_entities` arrived OUTSIDE both guardrails.
+
+    The door caps `options` at `MAX_FILE_DECISION_OPTIONS` and charges
+    `1 + len(options) + len(evidence)`; `option_entities` — which writes one
+    `consideredIn` edge plus one existence probe per id — is a kwarg neither
+    rule saw, so 500 existing ids bought 500 structural edges for ONE quota
+    unit, past the batch cap the description path respects. The fix is the same
+    axis, not a new mechanism: cap it like `options`, and weigh it as the MENU
+    (`max(options, option_entities)`, never the sum — the two name one menu).
+    """
+
+    def test_option_entities_is_capped_like_the_option_list(self, sdk,
+                                                            monkeypatch):
+        from tortoise import mcp_server
+        from tortoise.quota import MAX_FILE_DECISION_OPTIONS
+
+        monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+        # ⛔ REAL entities, so the count below can only mean "the cap refused before
+        # the write". Non-existent ids would be refused later by the SDK's own
+        # existence probe (`_file_decision`), which writes nothing either — so a
+        # fabricated id list makes the assertion hold on the UNFIXED code too and
+        # the test could not detect the defect it names (#15520 review 2).
+        ids = [sdk.create_entity("object", f"option {i}",
+                                 objectKind="WorkItem")["node"]["id"]
+               for i in range(MAX_FILE_DECISION_OPTIONS + 1)]
+        out = mcp_server.tortoise_file_decision(
+            options=[], evidence=[], choice=0, option_entities=ids)
+
+        assert isinstance(out, dict) and out.get("code") == mcp_server.ERR_QUOTA, out
+        assert "option_entities" in out["error"], out
+        assert _graph(sdk).ro_query(
+            "MATCH (e:Event) RETURN count(*)").result_set[0][0] == 0, (
+            "the cap refused AFTER the write — every one of those 51 ids would "
+            "have become a consideredIn edge")
+
+    def test_option_entities_is_weighed_on_the_same_axis(self, sdk, monkeypatch):
+        """The cap bounds ONE call; the weight is what the abuse engine sees."""
+        from tortoise import mcp_server
+
+        monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+        monkeypatch.setattr(mcp_server, "_transport_mode", type(
+            "_M", (), {"get": staticmethod(lambda: "http")})())
+        seen = []
+        real = mcp_server._quota_gated
+
+        def spy(fn, resource="points", **kwargs):
+            seen.append(kwargs.get("abuse_weight"))
+            return real(fn, resource, **kwargs)
+
+        monkeypatch.setattr(mcp_server, "_quota_gated", spy)
+        ids = [sdk.create_entity("object", f"API {name}",
+                                 objectKind="WorkItem")["node"]["id"]
+               for name in "ABC"]
+        out = mcp_server.tortoise_file_decision(
+            options=[], evidence=["A ships first"], choice=0,
+            option_entities=ids)
+        assert out.get("decision_id"), out
+        weight = seen[-1]
+        assert weight({}, ([], ["A ships first"], 0),
+                      {"option_entities": ids}) == 5, (
+            "1 + max(labels, entities) + evidence: the three ids ARE the menu, so "
+            "the weight is 1 + 3 + 1; a SUM over two names for one menu would "
+            "charge the labels twice")
+        # Omitted: the pre-finding formula, unchanged — the description path's
+        # weight did not move.
+        assert weight({}, (["a", "b"], ["e"], 0), {}) == 4
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # S7 — the read contracts follow: no decision Point, decision Events served
 # ══════════════════════════════════════════════════════════════════════════
@@ -334,17 +403,34 @@ class TestBeliefTimelineServesDecisionEvents:
         assert [r["decision_id"] for r in rows] == [prior, later], rows
 
     def test_limit_is_a_newest_end_window(self, sdk):
-        """#7293: `limit` keeps the CURRENT decision, never the earliest one."""
+        """#7293: `limit` keeps the CURRENT decision, never the earliest one.
+
+        ⛔ AND THE WINDOW IS TAKEN OVER DECISIONS, not over the superset the
+        Cypher prefilter selects (#15520 review P1). `CONTAINS 'decision'`
+        deliberately admits `indecision` and `decision_x`, so a limit applied in
+        Cypher lets rows the KIND predicate then REJECTS consume the window —
+        measured, the two conclusions below returned `[]` at `limit=2` once two
+        NEWER non-decision events existed. The decoys are those rows: concluded-
+        looking events whose kind merely CONTAINS the word.
+        """
         topic = sdk._create_object("pricing", objectKind="topic")["id"]
         ids = [_concluded_decision(sdk, f"Decision: {i}",
                                    f"2026-12-0{i + 1}T00:00:00Z",
                                    outcome="none", topic=topic)
                for i in range(3)]
+        for i, kind in enumerate(("indecision", "decision_x")):
+            sdk.create_entity(
+                "event", f"Not a decision: {kind}", eventKind=kind,
+                startedAt=f"2026-12-0{4 + i}T00:00:00Z",
+                endedAt=f"2026-12-0{4 + i}T00:00:00Z", outcome="none",
+                aboutObject=topic)
 
         one = sdk._belief_timeline(topic, limit=1)
         assert [r["decision_id"] for r in one] == [ids[-1]], one
         two = sdk._belief_timeline(topic, limit=2)
         assert [r["decision_id"] for r in two] == ids[-2:], two
+        assert [r["eventKind"] for r in sdk._belief_timeline(topic)] == (
+            ["decision"] * 3), "a superset row was served as a decision"
 
     def test_the_mcp_wrapper_keeps_its_envelope(self, sdk, monkeypatch):
         """S7 changes the ROWS, not the shape: `{"result": [...]}`, `-> dict`.
