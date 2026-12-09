@@ -6817,9 +6817,12 @@ def _cmd_install_antigravity(args) -> int:
         "starts. Restart Antigravity (or open a new conversation), then call "
         "the tortoise_health tool (Antigravity lazy-loads MCP tools: use "
         "call_mcp_tool with ServerName \"tortoise\" if it is not listed "
-        "directly). The first connection opens Tortoise's sign-in page — "
-        "sign in, pick the Organization you are onboarding, then Authorize. "
-        "Inspect what loaded with /hooks.")
+        "directly). If the first connection opens Tortoise's sign-in page, "
+        "sign in, pick the Organization you are onboarding, then Authorize — "
+        "⚠️ that OAuth leg has NOT been exercised against a live Antigravity "
+        "install (#15607 unknown 2), so if you see anything else, report what "
+        "you saw rather than working around it. Inspect what loaded with "
+        "/hooks.")
     print(
         "Capture is opt-in on this machine: without "
         f"{CAPTURE_OPT_IN_ENV}=1 in the shell that launches Antigravity the "

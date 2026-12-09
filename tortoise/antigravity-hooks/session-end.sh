@@ -451,8 +451,6 @@ if not isinstance(d, dict):
     sys.exit(0)
 def s(v):
     return v if isinstance(v, str) else ""
-paths = d.get("workspacePaths") or []
-root0 = paths[0] if isinstance(paths, list) and paths and isinstance(paths[0], str) else ""
 # `fullyIdle` is documented as REQUIRED on Stop. A payload that omits it is
 # treated as idle (an older/other client shape) rather than as "not finished":
 # refusing to file on an absent field would silently capture nothing for every
@@ -460,14 +458,12 @@ root0 = paths[0] if isinstance(paths, list) and paths and isinstance(paths[0], s
 print("0" if d.get("fullyIdle") is False else "1")
 print(s(d.get("transcriptPath")))
 print(s(d.get("conversationId")))
-print(root0 or s(d.get("cwd")))
 ' < "$PAYLOAD" 2>/dev/null || true)"
   rm -f "$PAYLOAD" 2>/dev/null || true
 
   IDLE="$(printf '%s\n' "$META" | sed -n '1p')"
   TRANSCRIPT_PATH="$(printf '%s\n' "$META" | sed -n '2p')"
   CONVERSATION_ID="$(printf '%s\n' "$META" | sed -n '3p')"
-  WORKSPACE_ROOT="$(printf '%s\n' "$META" | sed -n '4p')"
 
   # ⛔ A PAYLOAD WE COULD NOT READ AT ALL IS ITS OWN STATE, AND IT MUST LEAVE
   # EVIDENCE. `IDLE` empty means the parse produced NOTHING — `$PARSE_PY`

@@ -404,8 +404,16 @@ def test_a_host_with_no_python3_leaves_a_breadcrumb_instead_of_silence(
     interpreter there (which is the behaviour we want); an installed hook lives
     in ``$HOME/.gemini/config/hooks/``, where it must say why it stopped.
 
-    Mutation: spell the parse ``python3 -c`` (or drop the no-interpreter
-    breadcrumb) — exit 0, no breadcrumb, RED.
+    ⛔ THE ASSERTION NAMES THE LADDER, NOT JUST "A BREADCRUMB WITH python3 IN IT".
+    Measured: the generic empty-`IDLE` breadcrumb ALSO contains the substring
+    ``python3``, so a bare-``python3`` parse satisfied every assertion this test
+    used to make — including on the bytes before the ladder existed. The pin is
+    therefore the ladder's OWN refusal text, and the absence of the generic one:
+    that is the difference between "the parse could not run" (the defect) and
+    "the parse ran and refused, naming every knob it tried" (the fix).
+
+    Mutation: spell the parse ``python3 -c`` — the ladder's text disappears and
+    the generic branch fires instead, RED.
 
     ⛔ THE PAYLOAD TEMP FILE MUST NOT SURVIVE THIS EXIT. The worker deletes it
     after a successful parse, so an early return that forgets to leaves the
@@ -446,14 +454,20 @@ def test_a_host_with_no_python3_leaves_a_breadcrumb_instead_of_silence(
     crumb = json.loads(crumbs[0].read_text())
     assert crumb["harness"] == "antigravity"
     assert crumb["kind"] == "install-inert"
-    # ⛔ THIS ASSERTION IS THE DISCRIMINATOR. The worker's older empty-`IDLE`
-    # breadcrumb also fires on this host and also contains the word python3, so
-    # asserting that would pass with the ladder reverted. Only the ladder's own
-    # branch names the knobs it tried — and naming them is the point: the parse
-    # needs only stdlib `json`, so "give me a checkout" is not the only remedy.
+    # ⛔ THESE ASSERTIONS ARE THE DISCRIMINATOR, AND BOTH HALVES MATTER. The
+    # worker's generic empty-`IDLE` breadcrumb also fires on this host and also
+    # contains the word python3, so asserting that would pass with the ladder
+    # reverted. The ladder's own branch names every knob it tried ("found no
+    # usable python3 on PATH and no Python 3.12+ interpreter from VIRTUAL_ENV,
+    # TORTOISE_SRC_DIR, …") — and naming them is the point: the parse needs only
+    # stdlib `json`, so "give me a checkout" is not the only remedy.
+    assert "found no usable python3 on PATH" in crumb["detail"], crumb["detail"]
     assert "VIRTUAL_ENV" in crumb["detail"], (
         "the no-interpreter breadcrumb must name every knob it tried: "
         + crumb["detail"])
+    assert "could not read its stdin payload" not in crumb["detail"], (
+        "the ladder's own refusal must fire, not the generic unreadable-payload "
+        "branch — the two are different diagnoses: " + crumb["detail"])
     leftovers = sorted(p.name for p in (home / "tmp").glob(
         "tortoise_antigravity_stop.*"))
     assert not leftovers, (
@@ -727,6 +741,47 @@ def test_a_foreign_hook_at_our_name_survives_a_removal(tmp_path):
     doc = json.loads((root / "hooks.json").read_text())
     assert doc["tortoise"]["Stop"] == [{"command": "/usr/local/bin/other.sh"}], (
         "only OUR handler is removed; the foreign one survives untouched")
+
+
+def test_a_disabled_hook_that_also_holds_a_foreign_handler_is_not_switched_on(
+        tmp_path):
+    """`enabled` belongs to the hook NAME, which a user's own hook can share.
+
+    ⛔ SWITCHING THE DEFINITION ON WOULD START A SCRIPT TORTOISE NEVER WROTE. Our
+    merge APPENDS beside a foreign handler (it never replaces one), so the
+    ownership question is "is EVERY handler in this container ours?" — and the
+    installer must decline, loudly, when it is not. Measured before the guard:
+    `install antigravity` flipped a user-disabled hook containing their own
+    script to `enabled: true`, so their script started running on the next
+    conversation; `--uninstall` then left the key behind.
+
+    Mutation: drop the `_named_container_is_all_ours` gate (re-arm on the named
+    shape alone) — the first two asserts RED. Drop the "enabled is ours to take
+    back" arm in the removal — the last assert REDs.
+    """
+    home = tmp_path / "home"
+    root = capture_install.antigravity_home(home)
+    root.mkdir(parents=True)
+    theirs = {"command": "/usr/local/bin/theirs.sh"}
+    (root / "hooks.json").write_text(json.dumps(
+        {"tortoise": {"Stop": [theirs], "enabled": False}}))
+
+    res = install_capture("antigravity", home=home)
+    assert res.ok, res.error
+    doc = json.loads((root / "hooks.json").read_text())
+    assert doc["tortoise"]["enabled"] is False, (
+        "a hook holding a foreign handler must keep the user's switch OFF")
+    assert theirs in doc["tortoise"]["Stop"], "the foreign handler survives"
+    assert any("switched off" in a for a in res.actions), (
+        "the decline must be reported — 'installed' and 'will run' differ here")
+
+    removed = remove_capture("antigravity", home=home)
+    assert removed.ok, removed.error
+    doc = json.loads((root / "hooks.json").read_text())
+    assert doc["tortoise"]["Stop"] == [theirs], doc
+    assert doc["tortoise"]["enabled"] is False, (
+        "our removal must not leave the user's flag flipped, nor an `enabled` "
+        "key of its own behind")
 
 
 def test_a_hook_switched_off_is_drift_and_both_repair_paths_re_arm_it(tmp_path):

@@ -2952,6 +2952,41 @@ def _named_hook_disabled(layout: HarnessLayout, data: dict) -> bool:
     return container.get(_HOOK_ENABLED_KEY) is False
 
 
+def _named_container_is_all_ours(layout: HarnessLayout, container: object,
+                                 root: str | os.PathLike[str] | None) -> bool:
+    """Whether every handler in a NAMED hook's event lists is one of OUR scripts.
+
+    ⛔ THIS IS THE OWNERSHIP TEST FOR SWITCHING A HOOK BACK ON. Antigravity's
+    ``enabled`` is a property of the hook NAME, so a user's own hook that happens
+    to be called ``tortoise`` (the most natural name for a hand-written install)
+    is the same container ours lives in. Flipping it on without checking what is
+    INSIDE would silently start a script Tortoise never wrote — and nothing would
+    say so. A container we cannot classify (a non-list event, a handler with no
+    string command) is not one we may switch on either: "cannot tell" resolves to
+    "leave it alone".
+
+    An EMPTY container is all-ours (vacuously): it holds no foreign handler, so
+    re-arming it only affects the definition we created.
+    """
+    if not isinstance(container, dict):
+        return False
+    for event, entries in container.items():
+        if event == _HOOK_ENABLED_KEY:
+            continue
+        if not isinstance(entries, list):
+            return False
+        for entry in entries:
+            for inner in _entry_command_dicts(entry, flat=layout.flat_entry):
+                command = inner.get("command")
+                if not isinstance(command, str):
+                    return False
+                if not any(_invokes_script(command, spec.name,
+                                           layout.hooks_dir, root)
+                           for spec in layout.scripts):
+                    return False
+    return True
+
+
 def _settings_findings(layout: HarnessLayout, data: dict,
                        root: str | os.PathLike[str] | None = None,
                        ) -> list[Finding]:

@@ -1119,7 +1119,8 @@ def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
                          command: str, root: str | os.PathLike[str],
                          hooks_dir: str, flat: bool,
                          container: str = "hooks",
-                         cursor_contract: bool = False) -> dict:
+                         cursor_contract: bool = False,
+                         rearm_disabled_hook: bool = True) -> dict:
     """Shared merge for a HOME-scoped harness's capture registration.
 
     ONE implementation for Codex, Cursor and Antigravity: only ``flat``, the
@@ -1129,7 +1130,10 @@ def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
     ``container`` is the document's top-level key holding the event map
     (``hook_install.HarnessLayout.hook_container``): ``"hooks"`` for the
     Codex/Cursor documents, our hook's NAME for Antigravity's hook-name-keyed
-    ``hooks.json``.  ``cursor_contract`` selects the two file-format rules that
+    ``hooks.json``.  ``rearm_disabled_hook`` is the caller's ownership verdict
+    for a container that carries ``"enabled": false`` — it must be ``False``
+    when the container holds a handler we did not write (see the call site).
+    ``cursor_contract`` selects the two file-format rules that
     are CURSOR's, not the flat shape's — the positive-integer ``version`` and
     the whole-document structural refusal.  ⛔ Declared separately because a
     flat-handler document is not necessarily Cursor's: writing ``version`` into
@@ -1166,13 +1170,20 @@ def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
         data[container] = hooks
     if not isinstance(hooks, dict):
         raise ValueError(f'"{container}" is not a JSON object')
-    if container != "hooks" and hooks.get("enabled") is False:
+    if (container != "hooks" and hooks.get("enabled") is False
+            and rearm_disabled_hook):
         # ⛔ A NAMED hook definition can be switched off WITHOUT being removed
         # (`"enabled": false`, docs antigravity.google/docs/hooks). Present but
         # never run is indistinguishable from installed to every reader, so an
         # install/re-arm must switch it back on — otherwise the action lines
         # report a merge over a seam the harness will not execute, and the
         # `settings-hook-disabled` drift finding can never converge.
+        # ⛔ AND ONLY WHEN THE CONTAINER HOLDS NOTHING BUT OUR HANDLERS. The flag
+        # is a property of the hook NAME: a user's own hook called `tortoise`
+        # shares it, and the merge APPENDS beside a foreign handler rather than
+        # replacing it, so flipping the definition on would start a script
+        # Tortoise never wrote. The caller decides (`rearm_disabled_hook`) because
+        # only it holds the whole layout — every script, not just this one.
         hooks["enabled"] = True
     entries = hooks.get(event)
     if entries is None:
@@ -1297,6 +1308,18 @@ def _install_home_scoped(harness: str, home: Path, *,
             f"Refusing: {settings_path} could not be read — refusing to touch "
             "it. Merge manually."))
     before = json.dumps(data, sort_keys=True)
+    #: Whether a disabled hook definition may be switched back on. Computed from
+    #: the WHOLE layout (every script this seam installs), because the container's
+    #: handlers may be our OTHER half (Antigravity's `Stop` + `SessionStart` share
+    #: one container) and a per-spec check would call our own sibling foreign.
+    _container = data.get(layout.hook_container)
+    rearm_ok = (layout.hook_container == "hooks"
+                or hook_install._named_container_is_all_ours(
+                    layout, _container, root))
+    declined_rearm = (layout.hook_container != "hooks"
+                      and isinstance(_container, dict)
+                      and _container.get("enabled") is False
+                      and not rearm_ok)
     for spec, _payload in payloads:
         command = hook_install._spec_command(layout, spec, root)
         try:
@@ -1305,7 +1328,8 @@ def _install_home_scoped(harness: str, home: Path, *,
                 command=command, root=root, hooks_dir=layout.hooks_dir,
                 flat=layout.flat_entry,
                 container=layout.hook_container,
-                cursor_contract=layout.flat_entry_cursor_contract)
+                cursor_contract=layout.flat_entry_cursor_contract,
+                rearm_disabled_hook=rearm_ok)
         except ValueError as e:
             return InstallResult(harness, error=(
                 f"Refusing: {settings_path} has {e} — refusing to touch it. "
@@ -1323,6 +1347,19 @@ def _install_home_scoped(harness: str, home: Path, *,
         changed = _install_script(
             hooks_dir / spec.name, payload, dry_run=dry_run,
             actions=actions) or changed
+
+    if declined_rearm:
+        # ⛔ THE DECLINE IS REPORTED, NOT SWALLOWED. The seam IS installed (our
+        # handlers are merged beside the foreign one), but the definition stays
+        # switched OFF because switching it on would start a script Tortoise did
+        # not write — so "installed" and "will run" differ here and the run has to
+        # say which one it achieved.
+        actions.append(
+            f"⚠️ left the {layout.hook_container!r} hook switched off in "
+            f"{settings_path} — it also holds a handler Tortoise did not write, "
+            "so switching the definition on would start that script too. Our "
+            "handlers are merged beside it; re-enable the hook yourself if you "
+            "want both to run")
 
     if before != json.dumps(data, sort_keys=True):
         events = "/".join(spec.event for spec, _ in payloads)
@@ -4293,16 +4330,19 @@ def _remove_capture_registration(data: dict, *, script_name: str, event: str,
         hooks[event] = kept
     else:
         hooks.pop(event, None)
-        if container != "hooks" and not {k for k in hooks
-                                         if k != "enabled"}:
-            # Our named hook is now an EMPTY definition — drop the name too, so
-            # a file we emptied reads exactly as it did before we wrote it.
-            # ⛔ `enabled` IS EXCLUDED FROM THAT TEST BECAUSE THE INSTALLER WROTE
-            # IT: `_merge_capture_hooks` re-arms a disabled hook, so a removal
-            # that kept `{"tortoise": {"enabled": true}}` would leave behind a
-            # definition we created with no events under it — and, worse, would
-            # leave a user's deliberate `enabled: false` flipped ON after an
-            # install/uninstall cycle they expected to be a no-op.
+    if container != "hooks":
+        # ⛔ `enabled: true` IS OURS TO TAKE BACK, AND `false` IS NOT. The
+        # installer only writes the key when every handler in the container was
+        # ours (see `_merge_capture_hooks`), and `true` is the field's documented
+        # DEFAULT — so deleting it restores exactly the pre-install meaning while
+        # ensuring the key cannot outlive the handlers that justified it (a user
+        # may have added their own handlers after we wrote it). A `false` was
+        # never written by us (the install declines to re-arm a container holding
+        # a foreign handler) and is left untouched.
+        if hooks.get("enabled") is True:
+            hooks.pop("enabled", None)
+        if not hooks:
+            # An empty definition is not a document we ever wrote: drop the name.
             data.pop(container, None)
     return True
 
