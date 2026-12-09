@@ -2860,6 +2860,15 @@ _LOCATIVE_FRAMES: frozenset[str] = frozenset({
     "around", "off", "into", "toward", "towards", "across", "throughout",
 })
 
+#: ⛔ THE NAME ARM'S SLOT MUST BE **EXCLUSIVE**, and that is a SMALLER set (#15646 review 19,
+#: measured). The frames above are locative — they say where a value sits — but a RECIPIENT, an
+#: ORIGIN or a DIRECTION is not a one-value slot: *"the notice goes to Alice"* / *"… to Bob"*,
+#: *"the fee is due from Alice"* / *"… from Bob"* can BOTH be true, and reading them as one
+#: slot's two values wrote a NAND between two compatible statements (measured through the
+#: production path, and the guard-off counterfactual shows the write is new to this PR).
+#: ``in`` / ``at`` / ``on`` are the frames that name the one place something SITS IN.
+_EXCLUSIVE_NAME_FRAMES: frozenset[str] = frozenset({"in", "at", "on"})
+
 
 def _value_kind(raw: str, folded: str, known: frozenset[str]) -> str | None:
     """The KIND of value a substituted token can carry — or ``None``, which refuses.
@@ -2910,9 +2919,11 @@ def _slot_swap(a: ClaimType, b: ClaimType,
     2. both differing tokens are TYPED values of the SAME kind (:func:`_value_kind`) — a
        quantity for a quantity, a name for a name (this is what refuses *"the report says
        the drug is effective"* / *"… is safe"*: both are untyped lower-case words);
-    3. a NAME must be introduced by a locative preposition (:data:`_LOCATIVE_FRAMES`) —
-       *"in Lisbon"* / *"in Porto"* is one slot, while *"pays Alice"* / *"pays Bob"* and
-       *"was Alice"* / *"was Bob"* are an object or a role that can hold twice. A QUANTITY
+    3. a NAME must be introduced by an EXCLUSIVE locative preposition
+       (:data:`_EXCLUSIVE_NAME_FRAMES` — ``in`` / ``at`` / ``on``) — *"in Lisbon"* /
+       *"in Porto"* is one slot, while *"pays Alice"* / *"pays Bob"*
+       (a missing frame) and *"goes to Alice"* / *"goes to Bob"* (a RECIPIENT, not an
+       exclusive slot) are an object or a destination that can hold twice. A QUANTITY
        needs no frame: it is a value wherever it sits — as long as it is the clause's TAIL
        (``"the rent is 1000"`` / ``"… is 1200"``); a quantity followed by a shared unit
        (``"covers 20 seats"`` / ``"… 25 seats"``) is NOT recognised and abstains, which is
@@ -2953,8 +2964,8 @@ def _slot_swap(a: ClaimType, b: ClaimType,
     if kind_a == "name":
         if at >= len(a.raw_prev) or at >= len(b.raw_prev):
             return None
-        if (a.raw_prev[at] not in _LOCATIVE_FRAMES
-                or b.raw_prev[at] not in _LOCATIVE_FRAMES):
+        if (a.raw_prev[at] not in _EXCLUSIVE_NAME_FRAMES
+                or b.raw_prev[at] not in _EXCLUSIVE_NAME_FRAMES):
             return None
     return a.core[at], b.core[at]
 

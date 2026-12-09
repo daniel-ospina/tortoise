@@ -258,7 +258,7 @@ FLAG, not a missing capability.
   MULTI-token value (`third floor` /
   `second floor`) shifts the clause around the value and abstains; a name value the graph
   has NOT resolved is not typed at all, so an all-lower-case transcript (ASR output) of
-  `report-002`'s pair abstains — as does any place name the batch never resolved; a source
+  `report-002`'s pair abstains — as does any place name the batch never resolved; ⏐ **and an intra-phrase preposition makes one MISS that used to be a conflict** (measured): *"the 2024 lease about the tower says the rent is 1000."* / *"the 2026 lease about the tower says … 1200."* typed two RECORDS before the review-19 fix and was a conflict; the phrase is read WHOLE now, its head word is the preposition's object (`tower`, not a record noun), so the source is a VOICE and two voices record nothing. Declared because it loses a genuine two-record conflict, in the safe direction — `_source_class` abstains on an unrecognised head rather than guessing record-ness; a source
   in a POSTPOSED clause (`…, Alice said`) is not typed at all — a
   frame with no reported content behind it reports nothing — ⛔ **and that one is a MISS only
   while no rung is armed: the pair reaches the rung, which is free to write** (measured, see

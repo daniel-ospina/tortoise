@@ -8125,6 +8125,33 @@ class TestAReportIsNotAClaim:
              "The lease says the landlord pays Bob."),
             ("The minutes say the board thanked Alice.",
              "The minutes say the board thanked Bob."),
+            # ⛔ A RECIPIENT / ORIGIN / DIRECTION IS NOT AN EXCLUSIVE SLOT (#15646 review 19,
+            # measured): `to`, `from`, `toward(s)`, `into`, `around` sat in the locative frame
+            # set, so *"the notice goes to Alice"* / *"… to Bob"* — both TRUE — were read as one
+            # slot's two values and wrote a NAND. Only `in`/`at`/`on` name a place something
+            # sits in exactly one of.
+            ("The lease says the notice goes to Alice.",
+             "The lease says the notice goes to Bob."),
+            ("The lease says the rent is paid to Alice.",
+             "The lease says the rent is paid to Bob."),
+            ("The lease says the fee is due from Alice.",
+             "The lease says the fee is due from Bob."),
+            ("The report says the summary was sent to Alice.",
+             "The report says the summary was sent to Bob."),
+            # ⛔ AND THE NINE INTRA-PHRASE PREPOSITIONS, EACH OF WHICH WROTE (#15646 review
+            # 18, measured): the backward source scan cut at the preposition and kept only its
+            # OBJECT, so two named WITNESSES normalised to the same `the lease`/`the meeting`
+            # and the same-source arm wrote a NAND. Pinned as a loop over all nine because a
+            # fix re-added to one spelling at a time regressed silently: reverting `with`
+            # alone left the eval green and the other tests passing.
+            *((f"Alice's report {prep} the lease says the rent is 1000.",
+               f"Bob's report {prep} the lease says the rent is 1200.")
+              for prep in ("with", "after", "before", "via", "about", "per", "into",
+                           "over", "under")),
+            *((f"Alice {prep} the meeting said the rent is 1000.",
+               f"Bob {prep} the meeting said the rent is 1200.")
+              for prep in ("with", "after", "before", "via", "about", "per", "into",
+                           "over", "under")),
             # a plural NOUN that is also a predicate inflection is not a report frame
             ("The epic has a payments module.", "The epic has a reports module."),
             # ⛔ THREE POSSESSIVE SPELLINGS THAT WROTE A NAND (#15652 review 10,
