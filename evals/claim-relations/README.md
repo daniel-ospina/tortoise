@@ -346,10 +346,11 @@ FLAG, not a missing capability.
   is NOT asked — stated because an earlier cut of this line claimed the opposite); a plural-noun homonym (`X notes that …`, `the claims process`) is not a predicate
   either; `may` is not a hedge word because it is also the month; and the hedge read is
   LEXICAL and anywhere in the statement, so `"the report says the vendor could not deliver"`
-  loses its denial to the word `could`; and the CHANGE-MARKER DEFERRAL reads BOTH sides
-  (`report-021` pins the earlier-side ordering), including a marker ANYWHERE
-  (`"the logo was revised yesterday"` defers a pair to the state leg), which is the
-  state leg's own pre-existing breadth (#15630 residuals (i)/(ii)), not a new read.
+  loses its denial to the word `could`; and the CHANGE-MARKER DEFERRAL reads BOTH sides,
+  not only `b` (`report-021` pins the earlier-side ordering: with no refutation cue a marker
+  on the EARLIER side does not defer — it is answered by the earlier-side arm, `neutral`),
+  which is the state leg's own pre-existing breadth (#15630 residuals (i)/(ii)), not a new
+  read.
   ⛔ **FIVE OF THESE ARE A WRITE, not a miss, and are named rather than left to be discovered:**
 
   1. **Two RESOLVED identities that are compatible** — a pair of names the graph HAS resolved,
