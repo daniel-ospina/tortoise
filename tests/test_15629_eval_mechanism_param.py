@@ -526,18 +526,37 @@ class TestAContractionOrPrefixedDenialIsStillADenial:
     """⛔ The negation guard must see the STANDARD spelling of a denial.
 
     The guard exists because `"no contradiction here"` was measured returning
-    `contradiction` — a NAND the model had just refused. Its first cut tokenised with
-    `[a-z]+`, which splits `isn't` into `isn` + `t`, so six of its fourteen entries
-    (`isnt`, `arent`, `dont`, `doesnt`, `wont`, `cant`) could never match their own
-    standard form, and `non-<label>` / `<label>: false` were accepted outright. This is
-    a FAIL-OPEN on the one path that writes an operator edge, so it is pinned.
+    `contradiction` — a NAND the model had just refused. It took TWO cuts to close,
+    and both misses are pinned here so neither can come back:
+
+    1. it tokenised with `[a-z]+`, which splits `isn't` into `isn` + `t`, so its
+       contraction entries could never match their own standard form;
+    2. the repair then ENUMERATED six stems, which left fourteen standard denials
+       (`wasn't`, `didn't`, `hasn't`, `mustn't`, `ain't`, …) fail-OPEN.
+
+    Twenty-one stems exist in English and a list will always miss the next one, so the
+    guard now matches the `-n't` SHAPE. This is a FAIL-OPEN on the one path that
+    writes an operator edge, which is why it is pinned rather than described.
     """
 
     LABELS: ClassVar[tuple[str, ...]] = ("entailment", "contradiction", "neutral")
 
+    @pytest.mark.parametrize("stem", [
+        # the six an earlier enumeration happened to cover
+        "isn't", "aren't", "don't", "doesn't", "won't", "can't",
+        # the fourteen it left fail-open, each of which writes a refused edge
+        "wasn't", "weren't", "didn't", "wouldn't", "couldn't", "shouldn't",
+        "hasn't", "haven't", "hadn't", "mustn't", "needn't", "ain't",
+        "daren't", "shan't",
+    ])
+    def test_every_negated_contraction_is_a_denial(self, stem):
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in(f"{stem} a contradiction", self.LABELS) is None
+
     @pytest.mark.parametrize("reply", [
         "it isn't a contradiction",
-        "it isn\u2019t a contradiction",          # U+2019, the curly spelling
+        "this wasn't a contradiction",
         "contradiction doesn't hold",
         "contradiction: false",
         "contradiction is wrong",
@@ -547,6 +566,19 @@ class TestAContractionOrPrefixedDenialIsStillADenial:
         from tortoise.llm_choice import _offered_in
 
         assert _offered_in(reply, self.LABELS) is None
+
+    @pytest.mark.parametrize("apostrophe", ["'", "\u2019", "\u2018"])
+    def test_both_curly_apostrophes_are_seen(self, apostrophe):
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in(f"isn{apostrophe}t a contradiction", self.LABELS) is None
+
+    def test_a_contraction_shaped_LABEL_is_not_eaten_by_its_own_punctuation(self):
+        """The guard runs on the residue, so a label may spell its own `-n't`."""
+        from tortoise.llm_choice import _offered_in
+
+        assert _offered_in("Don't Panic Ltd", ["Don't Panic Ltd", "none"]) == (
+            "Don't Panic Ltd")
 
     @pytest.mark.parametrize("reply,expected", [
         ("contradiction", "contradiction"),

@@ -205,13 +205,24 @@ def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
     return _unless_denied(outer[0], haystack) if len(outer) == 1 else None
 
 
-#: Tokens that NEGATE a label rather than name one. ⛔ Written WITHOUT apostrophes
-#: because the haystack is de-apostrophised before tokenising — the standard
-#: spellings (``isn't``, ``doesn't``, ``can't``) tokenise as ``isn`` + ``t`` otherwise,
-#: which made six of these entries unreachable in their own standard form.
-_NEGATIONS = frozenset({"not", "no", "none", "neither", "nor", "cannot", "cant",
-                        "isnt", "arent", "dont", "doesnt", "wont", "never",
+#: Tokens that NEGATE a label rather than name one. The CONTRACTIONS are handled by
+#: :data:`_CONTRACTION` below rather than listed here — see why.
+_NEGATIONS = frozenset({"not", "no", "none", "neither", "nor", "cannot", "never",
                         "false", "wrong", "incorrect"})
+
+#: (U+2018 / U+2019 are the curly apostrophes a model emits as often as the ASCII one.)
+_APOSTROPHES = str.maketrans("", "", "'\u2018\u2019")
+
+#: ⛔ **A MARKER, not an enumeration — and that is the whole point.** Twenty-one
+#: negated contraction stems exist in English (``isn't``, ``wasn't``, ``didn't``,
+#: ``hasn't``, ``mustn't``, ``ain't``, …) and a hand-written list will always miss the
+#: next one: the first cut of this guard listed six, which meant fourteen standard
+#: denials — *"this wasn't a contradiction"* among them — matched the label and wrote
+#: the very edge the model had refused. Matching the ``-n't`` SHAPE closes the family
+#: in one rule. It runs on the residue BEFORE de-apostrophising, and on the residue so
+#: that a label spelling its own contraction (``"Don't Panic Ltd"``) is not eaten by
+#: its own punctuation.
+_CONTRACTION = re.compile(r"(?<![a-z0-9_])[a-z]+n['\u2018\u2019]t(?![a-z0-9_])")
 
 #: Prefixes that negate a label by being GLUED to it (``non-contradiction``). The
 #: hyphen is a word boundary, so the token scan below cannot see them as words.
@@ -238,8 +249,11 @@ def _unless_denied(label: str, haystack: str) -> str | None:
     if _NEG_PREFIX.search(haystack[:match.start()]):
         return None
     residue = haystack[:match.start()] + " " + haystack[match.end():]
-    # ⛔ De-apostrophise BEFORE tokenising: ``isn't`` must reach the ``isnt`` entry.
-    residue = residue.replace("'", "").replace("\u2019", "")
+    # ⛔ The contraction SHAPE first, on the un-stripped residue: any ``-n't`` is a
+    # denial, and only the shape can say so for all 21 stems.
+    if _CONTRACTION.search(residue):
+        return None
+    residue = residue.translate(_APOSTROPHES)
     words = set(re.findall(r"[a-z]+", residue))
     return None if words & _NEGATIONS else label
 
