@@ -26,6 +26,7 @@ from tortoise.deprecation_cascade import (
     REFUSAL_CONFIRMATION_REQUIRED,
     REFUSAL_CONFIRMATION_STALE,
     REFUSAL_ENTITY_UNRESOLVED,
+    REFUSAL_MAX_DEPTH_INVALID,
     REFUSAL_NOT_AN_ENDING,
     REFUSAL_NOT_STRUCTURE,
     REFUSAL_SUCCESSOR_REQUIRED,
@@ -341,6 +342,39 @@ def test_a_chain_prunes_to_the_fixpoint_and_a_depth_bound_is_reported(lane):
     assert lane.status(sub) is None            # reported, never silently pruned
 
 
+def test_a_parts_depth_is_structural_not_the_order_its_id_sorts_in(lane):
+    """A part's depth is 1 + the deepest whole that must end before it, so a part
+    that is the member of TWO wholes is always reported one level below the
+    deeper one.
+
+    `acme` sources `{middle, shared}` and `middle` also sources `{shared}`, so
+    `shared` must end after `middle`. The intermediate is created FIRST on
+    purpose: ids sort with creation order, and a depth taken from the round a
+    sibling happened to be planned in would put `shared` at `middle`'s own depth
+    — and at `max_depth=1` would END it inside a bound it is actually beyond.
+    """
+    acme = lane.product()
+    middle = lane.feature("hybrid ranking")      # created BEFORE the shared part
+    shared = lane.feature("vector recall")
+    lane.set_write(operation="add", word="hasPart", source=acme,
+                   members=[middle, shared])
+    lane.set_write(operation="add", word="hasPart", source=middle,
+                   members=[shared])
+
+    full = lane.preview(acme)
+
+    assert [(row["display"], row["depth"]) for row in full["would_end"]] == [
+        ("acme memory", 0), ("hybrid ranking", 1), ("vector recall", 2)]
+
+    bound = lane.preview(acme, max_depth=1)
+
+    assert bound["bounded"] is True
+    assert _ids(bound["would_end"]) == [acme, middle]
+    spared = {row["id"]: row["reason"] for row in bound["would_not"]}
+    assert shared in spared
+    assert "deeper than the cascade bound" in spared[shared]
+
+
 def test_a_has_part_cycle_terminates_and_ends_both_sides(lane):
     """`hasPart` is `<->` and nothing forbids a cycle: the walk must terminate on a
     bound it can report, never hang. A two-node cycle is the smallest one."""
@@ -395,6 +429,35 @@ def test_arguments_are_listed_but_never_ended_by_a_cascade(lane):
     assert {node: lane.status(node) for node in (claim, argument_part)} == before
 
 
+def test_the_argument_listing_does_not_depend_on_something_being_spared(lane):
+    """The referenced-arguments block must stand on its own: when every part in
+    the tree is being ended, nothing is spared, so the citing Point is disclosed
+    by the arguments block alone — and the block names the entity it argues about.
+
+    Reading the argued-about entity off the spared list makes the block work only
+    by accident: an empty spared list raises instead of listing the argument, and
+    a non-empty one names the wrong entity.
+    """
+    acme = lane.product()
+    feature = lane.feature("vector recall")
+    lane.set_write(operation="add", word="hasPart", source=acme, members=[feature])
+    claim = lane.point("vector recall is the differentiator")
+    lane.sdk.link_entities(relation="references", from_id=claim, to_id=acme)
+
+    preview = lane.preview(acme)
+
+    assert preview["would_not"] == []
+    assert [(entry["entity"], entry["rendered"]) for entry in preview["arguments"]] == [
+        (acme, "product:acme memory")]
+    assert [point["id"] for entry in preview["arguments"]
+            for point in entry["points"]] == [claim]
+    argued = next(row for row in preview["lines"] if "Point argues" in row)
+    assert "about product:acme memory" in argued
+
+    lane.apply(acme, confirmation=preview["confirmation"])
+    assert lane.status(claim) == "live"        # reported, never ended
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # The confirmation is bound to the plan it previewed
 # ══════════════════════════════════════════════════════════════════════════
@@ -431,6 +494,41 @@ def test_a_graph_that_changed_between_the_calls_is_refused_and_nothing_is_writte
     applied = lane.apply(acme, confirmation=fresh["confirmation"])
     assert applied["couplings_removed"] == fresh["couplings_removed"]
     assert lane.operators() == []
+
+
+def test_a_mitigation_added_after_the_preview_is_refused_not_lost_unannounced(lane):
+    """The confirmation is bound to the LOSS the preview disclosed, not only to
+    the nodes and the couplings: a mitigation attached between the two calls would
+    be deleted by a call whose preview promised the human the loss was zero — and
+    a mitigation is the one thing deleting an operator makes unrecoverable
+    (#15195's obligation, which is why the loss is disclosed at all).
+
+    The operator ids are unchanged by that edit, so a token bound only to the node
+    set and the couplings would confirm it.
+    """
+    acme = lane.product()
+    feature = lane.feature("vector recall")
+    lane.set_write(operation="add", word="hasPart", source=acme, members=[feature])
+    preview = lane.preview(acme)
+    assert (preview["couplings_removed"], preview["mitigations_lost"]) == (1, 0)
+
+    late = lane.point("a mitigation added after the preview")
+    for operator_id in lane.operators():
+        lane.query("MATCH (m:Point {id:$m}) MATCH (op:Point {id:$o}) "
+                   "MERGE (op)-[:mitigated_by]->(m)", m=late, o=operator_id)
+
+    with pytest.raises(CascadeRefused) as excinfo:
+        lane.apply(acme, confirmation=preview["confirmation"])
+
+    assert REFUSAL_CONFIRMATION_STALE in str(excinfo.value)
+    assert lane.status(acme) is None                   # nothing was written
+    assert lane.status(feature) is None
+    assert lane.operators()                            # no operator was deleted
+
+    fresh = lane.preview(acme)
+    assert fresh["mitigations_lost"] == 1
+    applied = lane.apply(acme, confirmation=fresh["confirmation"])
+    assert (applied["couplings_removed"], applied["mitigations_lost"]) == (1, 1)
 
 
 def test_a_confirmation_is_required_and_a_second_run_is_a_no_op(lane):
@@ -599,3 +697,26 @@ def test_the_root_must_resolve_and_be_structure(lane):
 
     assert lane.status(acme) is None
     assert lane.status(claim) == "live"
+
+
+def test_a_negative_depth_bound_is_refused_not_silently_ignored(lane):
+    """A caller can compute a bound (`depth - 1`) and hand it over negative. The
+    walk must refuse that, not end the root and report `bounded=False` — the
+    silent truncation the bound exists to make loud.
+
+    `0` stays meaningful: end only the root, and SAY every part was cut.
+    """
+    acme = lane.product()
+    lane.set_write(operation="add", word="hasPart", source=acme,
+                   members=[lane.feature("vector recall")])
+
+    with pytest.raises(CascadeRefused) as excinfo:
+        lane.preview(acme, max_depth=-1)
+    assert REFUSAL_MAX_DEPTH_INVALID in str(excinfo.value)
+    assert "`0`" in str(excinfo.value)         # the writable alternative
+    assert lane.status(acme) is None
+
+    root_only = lane.preview(acme, max_depth=0)
+
+    assert _ids(root_only["would_end"]) == [acme]
+    assert root_only["bounded"] is True

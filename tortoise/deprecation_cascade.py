@@ -126,6 +126,7 @@ REFUSAL_SUCCESSOR_REQUIRED = "successor required"
 REFUSAL_CONFIRMATION_REQUIRED = "confirmation required"
 REFUSAL_CONFIRMATION_STALE = "not the previewed plan"
 REFUSAL_CASCADE_INCOMPLETE = "cascade incomplete"
+REFUSAL_MAX_DEPTH_INVALID = "not a depth the walk can honour"
 
 
 def _refusal(state: str, detail: str, repair: str) -> str:
@@ -325,6 +326,26 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                 successor: str | None = None,
                 successors: dict[str, str] | None = None) -> CascadePlan:
     """Read the graph and decide the exact set — no writes, ever."""
+    # ⛔ A NEGATIVE BOUND IS REFUSED, NEVER INTERPRETED. `range(1, -1 + 2)` is
+    # empty, so the walk would end the root, evaluate no part and report
+    # `bounded=False` — the SILENT truncation this bound exists to make loud.
+    # `0` is meaningful (end only the root, every part reported as beyond the
+    # bound); anything below it gets a refusal naming that writable answer.
+    try:
+        bound = int(max_depth)
+    except (TypeError, ValueError) as exc:
+        raise CascadeRefused(_refusal(
+            REFUSAL_MAX_DEPTH_INVALID,
+            f"max_depth={max_depth!r} is not a whole number of levels",
+            "pass `0` to end only the root, or a positive number of levels")) from exc
+    if bound < 0:
+        raise CascadeRefused(_refusal(
+            REFUSAL_MAX_DEPTH_INVALID,
+            f"max_depth={max_depth!r} is negative, so the walk would truncate "
+            "before it starts and report nothing as truncated",
+            "pass `0` to end only the root (every part reported as beyond the "
+            "bound), or a positive number of levels"))
+
     proj = sdk._get_proj()
     requested = read_caller_status(word if word is not None else DEFAULT_WORD,
                                    kind="an entity", count=False)
@@ -396,7 +417,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
     spared: dict[str, tuple[str, str]] = {}
     bounded = False
 
-    for depth in range(1, int(max_depth) + 2):
+    for depth in range(1, bound + 2):
         frontier = sorted(n for n, row in planned.items() if row.depth == depth - 1)
         if depth == 1 and root_id not in planned:
             frontier = [root_id]              # heal an already-ended root's parts
@@ -417,7 +438,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
         load(candidates)
         load([w for ws in parents.values() for w in ws])
 
-        beyond_bound = depth > int(max_depth)
+        beyond_bound = depth > bound
         progressed = False
         for part in candidates:
             if part in planned:
@@ -452,7 +473,14 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                     word=part_word, reason="no live whole is left",
                     depth=depth, successor=part_successor)
                 progressed = True
-            elif all(w in planned for w in live_wholes):
+            elif all(w in planned and planned[w].depth < depth
+                     for w in live_wholes):
+                # ⛔ `planned[w].depth < depth` is load-bearing: a whole that was
+                # planned in THIS round has not ended before this part, so the
+                # part waits one round and takes 1 + its deepest whole's depth.
+                # Without it the part's depth (and, under a bound, whether it is
+                # ended at all) depended on whether its whole's id sorted before
+                # its own — the same graph could plan it at depth d or d+1.
                 justifying = [planned[w] for w in live_wholes]
                 part_word, part_successor = _part_word(
                     justifying, successors_by_id, part, requested)
@@ -466,11 +494,21 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                     depth=depth, successor=part_successor)
                 progressed = True
             else:
-                blocking = next(w for w in live_wholes if w not in planned)
-                spared[part] = (
-                    _rendered(node, part),
-                    f"still used by {_rendered(nodes.get(blocking), blocking)} "
-                    "(live)")
+                # ⛔ Nothing lands in `spared` for good here: every blocking whole
+                # is planned at THIS depth, so the part is re-candidated on the
+                # next pass and takes 1 + that whole's depth. The row is kept
+                # honest for the case the walk stops before then.
+                blocking = next(
+                    (w for w in live_wholes
+                     if w not in planned or planned[w].depth >= depth),
+                    live_wholes[-1])
+                blocking_rendered = _rendered(nodes.get(blocking), blocking)
+                if blocking in planned:
+                    reason = (f"its whole {blocking_rendered} is ending at this "
+                              "depth — it follows on the next pass")
+                else:
+                    reason = f"still used by {blocking_rendered} (live)"
+                spared[part] = (_rendered(node, part), reason)
         # A part spared at one depth can become plannable at the next (its LAST
         # unplanned whole gets planned), and the loop's frontier is the nodes
         # planned this round — so stop only when a round plans nothing.
@@ -484,7 +522,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
     planned_ids = {row.id for row in rows}
     impacts, operators, mitigations = _impacts(sdk, planned_ids)
     arguments = _referenced_arguments(proj, planned_ids, nodes)
-    digest = _digest(root_id, requested, rows, impacts)
+    digest = _digest(root_id, requested, rows, impacts, mitigations)
     spared_rows = tuple(sorted(
         ((part, rendered, reason) for part, (rendered, reason) in spared.items()
          if part not in planned_ids), key=lambda r: (r[2], r[0])))
@@ -587,13 +625,22 @@ def _referenced_arguments(proj, planned_ids: set[str], nodes: dict
 # ── the plan's identity: what the token is bound to ────────────────────────
 
 def _digest(root: str, word: str, rows: tuple[CascadeRow, ...],
-            impacts: tuple[SetImpact, ...]) -> str:
+            impacts: tuple[SetImpact, ...],
+            mitigations: tuple[str, ...]) -> str:
     """A stable fingerprint of the EXACT plan, token-bound at the preview.
 
     The predicted operator ids are part of it, not only the node set: a graph that
     gains a coupling between the two calls would otherwise be confirmed against a
     preview that never counted it, and the confirmed call would delete a coupling
     the human never saw.
+
+    ⛔ The distinct MITIGATIONS are part of it for the same reason, and they are
+    the unrecoverable half: a mitigation attached to an operator the cascade
+    deletes dies with it, so a mitigation added between the two calls would be
+    destroyed by a call whose preview promised the human the loss was zero. The
+    node set and the coupling ids cannot see that change — the operator ids are
+    unchanged — so without this the token binds to a plan that is not the loss
+    the human confirmed (#15195's obligation).
     """
     payload = {
         "root": root,
@@ -601,6 +648,7 @@ def _digest(root: str, word: str, rows: tuple[CascadeRow, ...],
         "rows": [[row.id, row.word, row.successor or ""] for row in rows],
         "sets": [[impact.set_id, impact.arm, list(impact.operators)]
                  for impact in impacts],
+        "mitigations": list(mitigations),
     }
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -667,11 +715,16 @@ def _render(plan: CascadePlan, token: str | None) -> list[str]:
     if plan.arguments:
         lines.append("")
         lines.append("REFERENCED ARGUMENTS — NOT deprecated, review for mootness")
-        for _node_id, _rendered, points in plan.arguments:
+        # ⛔ The argued-about entity comes from THIS row, never from a loop
+        # variable left over by the spared block above: naming the last spared
+        # entity is wrong, and an empty spared list made it an
+        # `UnboundLocalError` — so the block worked only when something happened
+        # to be spared, which is exactly when it is least needed.
+        for _node_id, argued_about, points in plan.arguments:
             count = len(points)
             lines.append(f"  {count} "
                          f"{'Point argues' if count == 1 else 'Points argue'}"
-                         f" about {rendered}")
+                         f" about {argued_about}")
             for point_id, text in points[:ARGUMENT_LIST_LIMIT]:
                 lines.append(f"  {point_id} \"{text}\"")
             if count > ARGUMENT_LIST_LIMIT:
