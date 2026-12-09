@@ -494,9 +494,16 @@ VALUE_FIDELITY_RULE = (
 #
 # What is DECIDED, and must not be re-litigated (these are the adopted
 # product semantics, recorded in ``docs/ONTOLOGY.md`` §3.9 / §3.1 and the
-# #2315 product decision of 2026-09-07): a mitigation attacks the OPERATOR
-# (the connection) as a graded dampener (w_eff = w * (1 - strength)), never a
-# refutation; a same-session decision reversal is state/validity semantics;
+# #2315 product decision of 2026-09-07, as AMENDED by the #14936 owner ruling
+# of 2026-12-09): a mitigation attacks the OPERATOR (the connection) as a
+# graded MODULATOR (``w_eff = w * m``, ``m`` a ladder cell — neutral exactly
+# 1.0), never a refutation. The extraction contract below still emits the
+# LEGACY numeric ``strength``, which reads as the DECREASE side of that ladder
+# (``weights.legacy_strength_grade``): 0.10-0.29 => x0.80, 0.30-0.44 => x0.625,
+# 0.45-0.50 => x0.50. It is NOT the superseded ``1 - strength`` formula — the
+# engine does not compute that any more, and a prompt that teaches it makes
+# every extracted mitigation systematically weaker than the model was told.
+# A same-session decision reversal is state/validity semantics;
 # a CROSS-SESSION point correction is a CORRECTS supersession — point-level
 # "supersedes" refs resolve against the S3 search results, so they are
 # cross-session by construction.
@@ -537,7 +544,10 @@ OPERATOR_SEMANTICS_RULE = (
     "  its OWN point and emit MITIGATES with src = the action point's exact\n"
     "  content, dst = the risk point's exact content, target_edge = the\n"
     "  operator edge whose relevance the action dampens, strength 0.10-0.50\n"
-    "  (w_eff = w * (1 - strength) — a graded dampener, NEVER a refutation.\n"
+    "  — the legacy spelling of the DECREASE ladder: 0.10-0.29 => x0.80,\n"
+    "  0.30-0.44 => x0.625, 0.45-0.50 => x0.50. The engine prices\n"
+    "  w_eff = w * m with m that ladder cell — the superseded #2315 formula\n"
+    "  is NOT how this prices: a graded dampener, NEVER a refutation.\n"
     "  A direct point-to-point refutation is NAND territory (a separate\n"
     "  operator), not a stronger MITIGATES).\n"
     "- ONE MITIGATES PER PAIR (#8503): the graph holds each claim as its OWN\n"
@@ -15835,6 +15845,60 @@ _MENTION_CONTRACT_LINE = (
 #: The anchor the mention line is injected ABOVE. ``content`` is the one field the
 #: core-only variants do not rewrite, so this marker is stable in all four.
 _CONTRACT_EVENTS_ANCHOR = '  "events": [{"content": str,'
+
+#: The tail of the ``relations`` contract's comment — the anchor the #15642
+#: MEANING gloss is appended to. Stable in all four contract variants (the
+#: core-only derivations rewrite `pointKind`/`eventKind`/`kind` values, never
+#: this prose), so one injection reaches every prompt that carries the contract.
+_CONTRACT_RELATIONS_ANCHOR = (
+    "a per-item aggregate of coincidences is not a relation.")
+
+
+def _relation_narrowing_sentence() -> str:
+    """The #15642 meaning distinction, IN THE PROMPT the model chooses from.
+
+    ⛔ WHY IT LIVES HERE AND NOT ONLY IN ``SEMANTICS_DESCRIPTIONS`` (#14936
+    review P1-D): that map is the vocabulary's own gloss, and until this
+    function it had exactly ONE consumer in the tree — a test. `dependsOn` was
+    narrowed from the generic "needs" to PREREQUISITE by the #15642 ruling, but
+    the channel where a meaning is CHOSEN (this contract, rendered into S2/S4)
+    spelled the closed set as bare names with no gloss — so the model kept
+    reaching for the vague label and the 12 %-connectivity symptom the
+    amendment was meant to reduce could not move. The asymmetry that gives it
+    away: the ruling's OTHER rule (`qualifier` REQUIRED for `access`) DID reach
+    this line, so one half of the amendment was wired and the other was not.
+
+    The words are READ FROM ``SEMANTICS_DESCRIPTIONS`` rather than retyped, so
+    the gloss the model sees and the gloss the pack registry declares cannot
+    drift — a second copy is how the two would come to disagree.
+    """
+    from .pack_registry import SEMANTICS_DESCRIPTIONS
+
+    return (
+        "⛔ WHICH MEANING (#15642) — do not default to `dependsOn`: "
+        f"`dependsOn` = {SEMANTICS_DESCRIPTIONS['dependsOn']}; "
+        f"`serves` = {SEMANTICS_DESCRIPTIONS['serves']}; "
+        f"`access` = {SEMANTICS_DESCRIPTIONS['access']}. Using `dependsOn` for "
+        "provision or use is the vagueness the narrowing removes."
+    )
+
+
+#: #14936 review P1-D — THE GLOSS RIDES THE CONTRACT ITSELF, not a render-time
+#: splice. `OUTPUT_CONTRACT` is the string the prompt EMBEDS (and the object the
+#: prompt/contract pins compare against), so appending here keeps one artifact:
+#: every render that carries the contract carries the narrowing, and a test that
+#: asserts `OUTPUT_CONTRACT in prompt` keeps meaning what it says. The core-only
+#: variant is rebuilt too, because it is a DERIVED string — editing only the base
+#: would leave the flag-on prompt (the arm #14936's measurements were taken on)
+#: with the bare names and no gloss.
+_RELATION_NARROWING_GLOSS = _relation_narrowing_sentence()
+OUTPUT_CONTRACT = OUTPUT_CONTRACT.replace(
+    _CONTRACT_RELATIONS_ANCHOR,
+    _CONTRACT_RELATIONS_ANCHOR + " " + _RELATION_NARROWING_GLOSS, 1)
+OUTPUT_CONTRACT_CORE_ONLY = OUTPUT_CONTRACT_CORE_ONLY.replace(
+    _CONTRACT_RELATIONS_ANCHOR,
+    _CONTRACT_RELATIONS_ANCHOR + " " + _RELATION_NARROWING_GLOSS, 1)
+
 
 
 def _prompt_contract(*, core_only: bool = False) -> str:

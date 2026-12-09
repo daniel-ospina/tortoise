@@ -30126,9 +30126,10 @@ class TortoiseSDK:
         ``create_direct_edge``'s refusal.
         """
         # #4937 (F1 ruling on #2552, 2026-09-23): MITIGATES is NOT an operator
-        # kind — a mitigation damps the operator bridge it attacks
+        # kind — a mitigation modulates the operator bridge it attacks
         # ((op:Point {is_operator:true})-[:mitigated_by]->(m:Point),
-        # w_eff = w × (1 − strength), weights.py::compute_operator_weight). It
+        # w_eff = w × m, weights.py::compute_operator_weight — a ladder cell,
+        # NOT the superseded #2315 `1 - strength`). It
         # has no op_type and no bridge, so it cannot be spelled as an operator
         # here. Refuse loudly and NAME the correct path — a bare
         # "invalid op_type" leaves the caller with no route to the mechanism.
@@ -30138,7 +30139,10 @@ class TortoiseSDK:
                 "the operator bridge it attacks — create the IMPL/NAND operator "
                 "first, then call sdk.mitigate_operator(id=<operator id>, "
                 "reason=..., strength=0.10..0.50) (MCP: "
-                "tortoise_mitigate_operator) to attach the dampener."
+                "tortoise_mitigate_operator) to attach the dampener. The legacy "
+                "`strength` reads as the DECREASE ladder (0.10-0.29 => x0.80, "
+                "0.30-0.44 => x0.625, 0.45-0.50 => x0.50); prefer "
+                "charge=/magnitude= for the closed pair."
             )
         if op_type not in ("IMPL", "NAND", "coherence", "composedOf",
                            "decomposesInto", "contains", "wraps"):

@@ -917,7 +917,9 @@ class Operator(BaseModel):
       mechanism of record is this node's ``op_type`` (#12067).
     * ``MITIGATES`` — the wire spelling of a **bridge-attack**: ``target``
       names the operator bridge it damps and ``strength`` names the dampening
-      (``w_eff = w × (1 − strength)``, weights.py). The commit path routes this
+      on the ``decrease`` side of the ladder
+      (``w_eff = w * m``, ``m`` from ``weights.MITIGATION_MODULATOR_LADDER`` —
+      NOT the superseded #2315 ``1 - strength``). The commit path routes this
       record to ``mitigate_operator``, which writes a mitigation Point +
       ``(op)-[:mitigated_by]->(m)`` — NEVER a generic operator (#4937, the F1
       ruling on #2552). The spelling is retained for backward compatibility

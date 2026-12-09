@@ -27,7 +27,10 @@ with all error paths fail-open and census-counted.
    (``{item_key: {content, candidates}}`` → ``{item_key: kind}`` —
    ``_parse_json`` handles objects, not arrays). The LLM's pick is
    closed-vocab gated against the index kinds; invalid picks fall back to
-   kNN top-1 (never a minted kind).
+   kNN top-1 (never a minted kind). ⛔ With ``widen_tail`` the candidates are
+   the WIDER section-restricted menu, never the whole declared vocabulary:
+   replacing the shortlist outright dropped the per-type restriction and let
+   an event item be handed a point kind (#14936 review P1-B).
 
 ## Fail-open + census
 
@@ -347,11 +350,34 @@ class KindClassifier:
                 continue
             # low margin → nearMiss rerank (tie-break only) → LLM tail
             if self._widen_tail and self._descriptions:
-                # offer the full declared menu, not the shortlist: a kind the kNN never
-                # proposed must still be choosable by the tail. Similarity is the kNN
-                # score where known, else 0.0 -- the model chooses by KIND FIT.
+                # Offer the WIDER menu for THIS ITEM'S OWN SECTION: a kind the
+                # kNN never proposed must still be choosable by the tail, but a
+                # kind outside the item's section never may be (#14936 review
+                # P1-B). `top` is REPLACED here, so without the restriction the
+                # per-type candidate set that
+                # `index.nearest(..., restrict=self._restrict(type))` just
+                # applied is thrown away for every item that reaches the tail.
+                # Measured on the real master: `descriptions` is
+                # `pack_kinds ∪ points` (46 entries — 45 pack kinds +
+                # `statement`) and ZERO of the 18 objects / 5 subjects /
+                # 7 events, so an EVENT item was handed a menu holding no event
+                # kind at all, and an ENTITY could be given `statement` (a POINT
+                # kind). `_apply_classify_kinds` writes the answer with no
+                # section check, so nothing downstream caught it.
+                #
+                # The shortlist's kinds are added back because they are already
+                # section-restricted and may carry no description (the core
+                # object/subject/event kinds). Similarity is the kNN score where
+                # known, else 0.0 — the model chooses by KIND FIT.
+                restrict = self._restrict(item.get("type"))
                 known = {k: s for k, s in top}
-                top = [(k, known.get(k, 0.0)) for k in self._descriptions]
+                menu = [k for k in self._descriptions
+                        if restrict is None or k in restrict]
+                for k, _sim in top:
+                    if k not in menu and (restrict is None or k in restrict):
+                        menu.append(k)
+                if menu:
+                    top = [(k, known.get(k, 0.0)) for k in menu]
             try:
                 reranked = self._near_miss_rerank(top)
             except Exception as e:  # fail-open: a raising rerank must not

@@ -32,6 +32,13 @@ WHAT IT DOES NOT DO
 - It does not test the kNN shortlist arm (the classifier does not expose its top-k);
   `core_only_names` is the closest available proxy for "a menu dominated by the
   generic kind".
+- ⛔ THE ALL-KINDS ARMS CROSS A SECTION BOUNDARY (#14936 review P1-B). Every point here
+  is a POINT, and `compile_kind_index_spec` excludes pack pointKinds — a point's own
+  section is `{statement}` — so offering a point the 48-kind pack+core menu is a menu
+  the classifier cannot legitimately offer. The arms measure the MODEL's choice from a
+  wide, defined menu (which is what the tool set out to ask); they are NOT a product
+  delta. `widen_tail` now preserves the item's section, and the shipped point tail menu
+  is `statement` + the point-restricted shortlist. See `learnings.md` §4 learning 5.
 """
 from __future__ import annotations
 

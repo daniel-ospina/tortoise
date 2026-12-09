@@ -712,6 +712,78 @@ class TestAdjudication:
         assert any("not a candidate" in w for w in out["warnings"])
 
 
+class TestWidenedTailKeepsTheItemsOwnSection:
+    """#14936 review P1-B — a widened menu must never cross the section boundary.
+
+    `widen_tail` REPLACED the kNN shortlist with the whole `descriptions` map,
+    which discarded the per-type restriction `index.nearest(...,
+    restrict=self._restrict(type))` had just applied. On the real master that
+    map is `pack_kinds ∪ points` — 46 entries, none of them an object, subject
+    or event — so an EVENT item's tail menu held no event kind at all and an
+    ENTITY could be handed `statement`, a POINT kind. Nothing downstream
+    caught it: `_apply_classify_kinds` writes the answer with no section check.
+
+    The assertions are on the OUTPUT (what the item can be assigned) and on
+    the OFFERED candidates' sections, so a future widening cannot reintroduce
+    the crossing without going red.
+    """
+
+    DESCRIPTIONS = {
+        "statement": "A durable belief or claim (a POINT kind)",
+        "dev:issue": "A tracked work item",
+    }
+
+    def _clf(self, model):
+        return KindClassifier(
+            encoder=KeywordEncoder(),
+            index=KindIndex.build(FIXTURE_SPEC, encoder=KeywordEncoder(), persist=False),
+            model=model,
+            descriptions=self.DESCRIPTIONS,
+            widen_tail=True,
+            # force both items into the tail (a confident answer would never
+            # reach the widened menu at all)
+            adjudicate_when_top1_in=frozenset({"core:occurrence", "dev:issue"}),
+        )
+
+    def test_an_event_or_entity_never_receives_a_point_kind(self):
+        seen: dict[str, list[str]] = {}
+
+        def resp(system, user):
+            payload = json.loads(user.split("ADJUDICATE:\n", 1)[1].split("\n\n", 1)[0])
+            seen.update({k: [c["kind"] for c in v["candidates"]]
+                         for k, v in payload.items()})
+            # The pick the OLD menu made possible: a point kind for every item.
+            return json.dumps({"i0": "statement", "i1": "statement"})
+
+        items = [{"id": "events:went live#0", "type": "event",
+                  "text": "the occurrence"},
+                 {"id": "entities:the ticket#0", "type": "entity",
+                  "text": "the ticket"}]
+        out = self._clf(MockModel(resp)).classify_items(items)
+
+        assert seen, "the items never reached the widened menu"
+        from tortoise.kind_classifier import _sections_for
+        for key, kinds in seen.items():
+            item_type = "event" if key == "i0" else "entity"
+            allowed = _sections_for(item_type)
+            for kind in kinds:
+                section = FIXTURE_SPEC[kind]["section"]
+                assert section in allowed, (
+                    f"{item_type} item was offered {kind!r} from section "
+                    f"{section!r} — the widened menu crossed the section "
+                    f"boundary: {kinds}")
+            assert "statement" not in kinds, (
+                f"a {item_type} item was offered the POINT kind `statement`: "
+                f"{kinds}")
+
+        # The point kind is not a candidate, so the pick is closed-vocab
+        # rejected and the item keeps its own section's kind.
+        assert out["stats"]["closed_vocab_rejects"] == 2
+        assert out["assignments"]["events:went live#0"]["kind"] == "core:occurrence"
+        assert out["assignments"]["entities:the ticket#0"]["kind"] == "dev:issue"
+        assert out["stats"]["assigned_llm"] == 0
+
+
 class TestClassifierConstruction:
     """The default-construction index path (final-review P1): production
     KindClassifier() builds/persists/loads the content-addressed index ONCE

@@ -6635,14 +6635,28 @@ class TestOperatorSemantics2552:
         """op_03: a risk/concern claim is its OWN durable point (never fused
         into the action that closes it) and a mitigation is a graded
         dampener ON AN OPERATOR edge (src = action content, target_edge =
-        the dampened edge, strength 0.10-0.50, w*(1-strength) never a
-        refutation) — the shared rule block reaches both mapping stages."""
+        the dampened edge, strength 0.10-0.50 read on the DECREASE ladder —
+        never a refutation) — the shared rule block reaches both mapping
+        stages.
+
+        ⛔ THE FORMULA IS THE CORRECTED ONE (#14936 review P2-B). This used to
+        pin `w_eff = w * (1 - strength)`, the formula the #14936 ruling
+        SUPERSEDES: the engine now prices `w * m` with `m` a ladder cell, so
+        the prompt was teaching the model an effect the engine does not
+        compute (`0.30` yields ×0.625, not ×0.70), and every extracted
+        mitigation landed weaker than the prompt told it to expect. Asserting
+        the stale string was itself the defect — a pin on prose that the code
+        had already left behind.
+        """
         for prompt in (v2.render_s2_prompt(), v2.render_s4_prompt("S", {}, {}),
                        v2.render_s2_prompt(core_only=True),
                        v2.render_s4_prompt("S", {}, {}, core_only=True)):
             assert "RISK/RELEVANCE CLAIMS ARE DURABLE POINTS" in prompt
             assert "MITIGATES = graded relevance dampener ON AN OPERATOR edge" in prompt
-            assert "w_eff = w * (1 - strength)" in prompt
+            assert "w_eff = w * m" in prompt
+            assert "1 - strength" not in prompt, (
+                "the prompt still teaches the superseded #2315 formula the "
+                "engine no longer computes")
 
     def test_s4_prompt_carries_decision_reversal_rule_and_contract_key(self):
         """op_04: the S4 rules carry the DECISION/CLAIM REVERSAL recipe
