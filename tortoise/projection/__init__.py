@@ -21850,7 +21850,16 @@ class FalkorProjection(
                     present.add((label, str(prop), str(kind).upper()))
         required = set(self._REQUIRED_RANGE_INDEXES)
         _ver = getattr(self, "_falkordb_version", None)
-        fts_required = _ver is None or _ver[0] >= 4
+        # #15597: the in-graph fulltext indexes are NO LONGER a required index on
+        # a store that answers text search from the record. Requiring them would
+        # make every retired graph read "not current" and take the full sweep on
+        # every construction — the churn `#4465` exists to prevent — and the
+        # sweep would then find nothing to create, because the placement says so.
+        # ⚠️ `fts_required` also gates the array-fixup below: that fixup exists to
+        # flatten `search_keys` INTO the fulltext index, so on a store with no
+        # index it is a label scan that buys nothing.
+        from tortoise.graph_text_index import enabled as _fts_placement
+        fts_required = (_ver is None or _ver[0] >= 4) and _fts_placement()
         if fts_required:
             required |= set(self._REQUIRED_FULLTEXT_INDEXES)
         # The FIELD SET proves the indexes EXIST, not that the one-time DATA
@@ -22433,6 +22442,15 @@ class FalkorProjection(
         takes the full sweep exactly as before. The bootstrap is never
         skipped, only the repeat of work already done.
         """
+        # #15597: THE RETIREMENT RUNS ON THE STEADY STATE TOO — the same reason
+        # `#11642`'s vector retirement does. A graph that already carries the
+        # fulltext indexes IS the schema-current fast path, so a retirement placed
+        # only in the create branch below would never reach the graphs that need
+        # it. `_retire_fulltext_indexes` is one-shot (a graph marker), so this is
+        # a single probe on every later setup.
+        from tortoise.graph_text_index import enabled as _fts_placement
+        if not _fts_placement():
+            self._retire_fulltext_indexes()
         if self._schema_is_current():
             # #4465 fast path. Everything the sweep would do is already true
             # of this graph; only the vector-index API handle has to be
@@ -22634,7 +22652,6 @@ class FalkorProjection(
         # ── Full-text & vector indexes require FalkorDB 4.x+ (#7779) ──
         _ver = getattr(self, '_falkordb_version', None)
         if _ver is None or _ver[0] >= 4:
-            # ── Full-text indexes ──
             # #15597: WHERE text search lives is a placement decision, and this
             # is the only place the graph-side index is built. `graph_text_index`
             # is its one home: a graph WITH a record answers from Postgres and
@@ -22642,11 +22659,8 @@ class FalkorProjection(
             # 1.585 s of instance-wide block at 90 k nodes with it, 0.032 s
             # without); a graph with NO record keeps it, because it has nowhere
             # else to answer from. `TORTOISE_GRAPH_FULLTEXT_INDEX` pins either
-            # way for a measurement.
-            from ..graph_text_index import enabled as _graph_fts_enabled
-            _build_graph_fts = _graph_fts_enabled()
-            if not _build_graph_fts:
-                self._retire_fulltext_indexes()
+            # way for a measurement. The retirement already ran above.
+            _build_graph_fts = _fts_placement()
             for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:
                 if not _build_graph_fts:
                     break
