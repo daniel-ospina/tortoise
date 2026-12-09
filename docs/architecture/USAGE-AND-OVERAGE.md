@@ -170,7 +170,7 @@ allowance without changing plan* — never a plan upgrade, and never a surprise.
 | under the allowance | normal | nothing |
 | over the allowance, recurring | work continues, billed at the rate | the usage figure, the overage line, and the rate |
 | over the allowance, no payment method (free / anonymous) | **refused at the allowance** — there is nothing to bill | the same refusal message as everyone else: the number, the reset, and the two actions |
-| over a **ceiling they set themselves** | stopped at the ceiling | exactly which ceiling, the number, and how to raise it |
+| over a **ceiling they set themselves** | stopped at the ceiling where the dimension can stop work (processing, storage); the graph only slows | exactly which ceiling, the number, and how to raise it |
 | over a reserved bulk balance | the job pauses or refuses | what remains, what it would cost to finish, and how to buy more |
 | an abnormal rate (safety throttle, not billing) | delayed with a retry hint, self-heals in under a minute | "slow down", never "you are out of allowance" |
 
@@ -194,8 +194,8 @@ feature needs.
 | 2 | **before a large ingest** | the calculator: documents × average length, or agent tokens consumed → **processed tokens** → money, as a **range** with the tolerance stated | start a job whose cost they have not seen |
 | 3 | **while work runs** | progress and running consumption for a bulk job; silence otherwise | nag, count down, or upsell mid-work |
 | 4 | **spending, with no budget set** | nothing, unless the trajectory breaks sharply — then one notice in **money** (*"on track for $X this month"*) | send a percentage of an allowance a real account exceeds 30-fold |
-| 5 | **a budget they set, at 80 %** | one notice: spent so far, projected month-end, the two ways to change it | offer a plan upgrade |
-| 6 | **a budget reached** | the work pauses at *their* ceiling: the exact figure, what finishing would cost, how to raise it | spend past it silently |
+| 5 | **a budget they set, at 80 %** | one notice: spent so far, where the trajectory ends (the ceiling and the date it is reached — §6.7), the two ways to change it | offer a plan upgrade |
+| 6 | **a budget reached** | the work stops at *their* ceiling (or, for the graph, only slows — nothing is lost): the exact figure, what finishing would cost, how to raise it | spend past it silently |
 | 7 | **the fast layer at 80 % / 100 %** | one notice each: nothing is lost, what a full layer means, how to add capacity | imply search has stopped working |
 | 8 | **at any time** | one usage view, **money first**: tokens processed this period, the charge so far, the projection, then the fast-layer gauge and the storage figure | show a percentage without the unit; show two numbers that can disagree |
 | 9 | **a refusal** | the quantity, the number, the reset, and the two real actions — *add capacity* or *buy credits* | "upgrade your plan" |
@@ -223,12 +223,13 @@ another.
 |---|---|---|
 | **Tier allowance** | the capacity included in the plan, in each dimension | **no** — forfeited each period |
 | **Balance** | **money the customer has put in**, spendable only on capacity, in **USD** | **yes** — never expires, never refunded |
-| **Cap** | a **per-dimension, per-period ceiling on spend** | **no** — a permission, not a purchase; unused permission simply lapses |
+| **Cap** | a **per-dimension, per-period ceiling on spend** — except **speed**, whose cap is a *capacity purchase* at `$85`/GB-month (§2.3) | **ingest / storage:** no — a permission, not a purchase; unused permission lapses. **speed:** yes — the capacity *is* the charge |
 | **Consumption** | what is used in a period, **debited from the balance** | n/a |
 
 **Two controls, and only two.** *Fund the balance* — a one-off top-up, a recurring monthly amount, or both; this is
 the only thing charged, and the only thing the customer approves. *Set three caps* — raising one costs nothing by
-itself; it lets the balance be spent there. **The funding surface defaults to every month** (owner, 2026-11-25); a one-off top-up is the secondary path. The
+itself; it lets the balance be spent there. **The exception is the speed cap**: it buys capacity at `$85`/GB-month
+(§2.3), so raising it *is* the purchase and it is funded from the balance like any other charge. **The funding surface defaults to every month** (owner, 2026-11-25); a one-off top-up is the secondary path. The
 modal states which one you are in, and the monthly path **sets a total**, never an increment.
 
 ```text
@@ -342,8 +343,8 @@ could be, and the phrase *"this is an estimate"* — never a quote.
 
 ⛔ **"A session that fills a 1 M-token context" is NOT 1 M tokens of text, and reading it as one overstates the cost by
 three orders of magnitude.** A session *consumes* context by re-sending the same material every turn; what we extract
-is the **transcript**, which is a small fraction of it. Measured over 1,297 real sessions, as a **mean per session**:
-**11.8 M tokens consumed,
+is the **transcript**, which is a small fraction of it. Measured over **a separate cohort of 1,297 real sessions —
+longer on average than §2.1's 489-session capture sample** — as a **mean per session**: **11.8 M tokens consumed,
 2.9 k tokens of transcript** — about **0.025 %**. So a session that burned a full 1 M of context hands us roughly
 **250 tokens of text**, i.e. ~7.4 k extractor tokens — **0.3 % of a solo plan's extraction budget, not 60 %**.
 

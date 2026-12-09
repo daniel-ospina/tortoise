@@ -20,12 +20,16 @@ per screen** — a reply is `S3-25 yes`, `S2-17 change to …`. The approval lis
 *processing · storage · graph*, because an alert is a sentence and the panel is a label. Either way: never "upgrade",
 never "allowance reached", never "limit exceeded". Capacity before tier. Numbers in USD.
 
-⚠️ **Every figure on these screens assumes the tier allowance is `$0`.** That is the only assumption under which the
-`used` values below are derivable from the decided rates alone (`$1.50`/M extractor tokens, `$0.30`/GB-month,
-`$85`/GB-month). The **included allowance per tier is undecided** (`USAGE-AND-OVERAGE.md` §9 decisions 1–2), and when
-it lands the arithmetic moves: `used` is net of it, so storage at a 13.3 GB peak with a 1.3 GB included amount reads
-`$3.60`, not `$4.00`, and the aggregate moves with it. The **copy, the numbering and the layout do not** — those are
-what this document exists to settle.
+⚠️ **The two metered dimensions on these screens — ingest and store — assume the tier allowance is `$0`.** That is
+the only assumption under which their `used` values are derivable from the decided rates alone (`$1.50`/M extractor
+tokens, `$0.30`/GB-month). Those **included allowances are undecided** (`USAGE-AND-OVERAGE.md` §9 decisions 1–2), and
+when they land the arithmetic moves: `used` is net of them, so storage at a 13.3 GB peak with a 1.3 GB included
+amount reads `$3.60`, not `$4.00`, and the aggregate moves with it. The **copy, the numbering and the layout do not**
+— those are what this document exists to settle.
+
+**The speed column is not part of that assumption.** `[15]`'s 102 MB is the plan's own included graph size — the live
+`max_graph_storage_mb`, a decided figure, not a `$0` allowance. `[77]` on the pricing block keeps `{X}` open for the
+same quantity, which is the one place it is still a placeholder.
 
 ---
 
@@ -46,7 +50,7 @@ what this document exists to settle.
 ├──────────────────┬──────────────────┬───────────────────────────────────────────────┤
 │  INGEST          │  STORE           │  SPEED                                        │
 │                  │                  │                                               │
-│   ▓▓▓▓▓░░░░░     │   ▓▓▓▓▓▓▓▓░░     │   ░░░░░░░░░░                                  │
+│   ▓▓▓▓▓░░░░░     │   ▓▓▓▓▓▓▓▓░░     │   ▓▓▓▓▓▓▓▓▓▓                                  │
 │                  │                  │                                               │
 │  [7] cap  $10.00 │  [10] cap $5.00  │  [13] cap  $0.00                              │
 │      +6.67 M tok │      +16.7 GB    │      0 MB                                     │
@@ -70,6 +74,7 @@ what this document exists to settle.
 | 6 | `Last 12 periods` |
 | 7 | `cap $10.00` + `+6.67 M tokens` + `≈422 documents` |
 | 8 | `used $4.60` |
+| 9 | `included in your plan` — the floor label a gauge shows at zero (`USAGE-AND-OVERAGE.md` §5.1); conditional, so S1 renders none of the three (no gauge is at zero) |
 | 10 | `cap $5.00` + `+16.7 GB` |
 | 11 | `used $4.00` |
 | 12 | `holding 13.1 GB · peak 13.3 GB` |
@@ -85,7 +90,8 @@ The box appears after a cap change (or a balance change) when `caps > balance`.
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────────────┐
-│  [!] [16] Your caps allow $34.00 this period. Your balance covers $20.00.           │
+│  [!] [16] Your caps allow $34.00 this period. Your balance covers $20.00 — with the │
+│      overdraft, $26.80 is spendable.                                                │
 │      [17] Your balance is missing $14.00 to cover your cap allowance.               │
 │      [18] Unused balance carries forward.                                           │
 │                                                                                     │
@@ -95,7 +101,7 @@ The box appears after a cap change (or a balance change) when `caps > balance`.
 
 | # | string |
 |---|---|
-| 16 | `Your caps allow $34.00 this period. Your balance covers $20.00.` |
+| 16 | `Your caps allow $34.00 this period. Your balance covers $20.00 — with the overdraft, $26.80 is spendable.` |
 | 17 | `Your balance is missing $14.00 to cover your cap allowance.` |
 | 18 | `Unused balance carries forward.` |
 | 19 | `Continue without` |
@@ -123,7 +129,7 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 │      [25] New amount      $ 34.00   / month                                  │
 │      [23] currently $10.00                                                   │
 │                                                                              │
-│  [27] Charged today: $24.00 — the difference for the rest of this cycle      │
+│  [27] Charged today: ${prorated} — prorated for the rest of this cycle       │
 │                                                                              │
 │  [30] Use a one-off amount instead                                           │
 │                                                                              │
@@ -153,7 +159,7 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 | 23 | `currently $10.00` — subordinate, below the field |
 | 25 | `New amount` — a **total**, prefilled with the combined caps; `/ month` suffix |
 | 26 | `Your caps need $34.00 a month. Anything unused carries forward and never expires.` |
-| 27 | `Charged today: $24.00 — the difference for the rest of this cycle` |
+| 27 | `Charged today: ${prorated} — prorated for the rest of this cycle` |
 | 28 | `Cancel` |
 | 29 | `Set to $34.00 / month` |
 | 30 | `Use a one-off amount instead` (secondary link) |
@@ -278,8 +284,7 @@ breath, which neither of the alternatives did.
 
 #### Ingest
 
-> **Subject:** `[44] Processing is at {n}% of your contracted capacity`
->
+> **Subject:** `[44] Processing is at {n}% of your contracted capacity`>
 > **Body:** `[45] You've used {spent} of your {cap} processing capacity this cycle — {n}%. At this rate you will
 > reach your ceiling around {date}. Your data is still saved, but it stops being processed once the cap is reached;
 > the renewal on the {day} of the month does not bring it forward. To keep processing now, add credits to your
