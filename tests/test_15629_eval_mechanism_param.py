@@ -414,7 +414,15 @@ class TestThePromptIsChosenByShape:
         assert (system_for(item_id) is _SYSTEM_PAIR) is pair
 
     def test_ask_passes_the_shape_through(self, monkeypatch):
-        """The slot must forward `item_id`, or every question gets the default."""
+        """⛔ PAIR-shaped ids, so removing the wiring REDS these.
+
+        An earlier cut of this arm asked with a choice-shaped id and asserted the
+        choice prompt — which is also what an UN-wired ``ask()`` produces (the
+        default IS the choice wording), so deleting ``item_id=item_id`` left it
+        green. The pair id is the discriminating choice, and the mirror leg on
+        ``as_decider`` covers the slot that keeps the published `llm` row on the
+        pair wording.
+        """
         from tortoise import llm_choice
 
         seen: list[str] = []
@@ -427,5 +435,13 @@ class TestThePromptIsChosenByShape:
                 return "none"
 
         escalate = llm_choice.as_escalate(model=_Model())
-        escalate("part_of:Acme", "Acme; candidate parents: Foo", ["Foo", "none"])
-        assert seen and seen[0] is llm_choice._SYSTEM_CHOICE
+        escalate("nli:points:0-1", "A: x\nB: y", ["none", "contradiction"])
+        assert seen and seen[0] is llm_choice._SYSTEM_PAIR, (
+            "as_escalate dropped item_id, so a statement pair got the choice prompt")
+
+        seen.clear()
+        decide = llm_choice.as_decider(model=_Model())
+        decide([("nli:points:0-1", "A: x\nB: y", ["none", "contradiction"])])
+        assert seen and seen[0] is llm_choice._SYSTEM_PAIR, (
+            "as_decider dropped item_id — this is the slot the README's `llm` row "
+            "is measured under")

@@ -43,7 +43,9 @@ ELEMENT, and an ``item_id`` IS available here (the slot is
 asks about a RELATION BETWEEN TWO statements, not about one element, so a clause
 that fixes the answer to an element id would misdescribe the question it is framing.
 The two wordings therefore coexist by necessity, and a reader auditing the
-untrusted-data control must read :data:`_SYSTEM` here — the seam's text is not in
+untrusted-data control must read :data:`_SYSTEM_PAIR` / :data:`_SYSTEM_CHOICE` here
+(the wording in force depends on the question's shape — see :func:`system_for`) — the
+seam's text is not in
 force on this path.
 """
 from __future__ import annotations
@@ -197,9 +199,14 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
         stats: dict | None = None, item_id: object = None) -> str | None:
     """One closed-choice question — the primitive both shapes are built on.
 
-    ``item_id`` selects the system prompt by shape (:func:`system_for`); omit it and
-    the shape-agnostic wording is used, which is correct for a caller that has no
-    shape to declare.
+    ``item_id`` selects the system prompt by shape (:func:`system_for`). ⛔ **Omitting
+    it does NOT make the wording shape-agnostic** — it selects
+    :data:`_SYSTEM_CHOICE`, which states only the answer contract and tells the model
+    the message "asks ONE question". That is right for a choice shape and WRONG for a
+    pair of statements (measured worse: forcing the choice wording on the `nli` leg
+    moves the eval from 3 false alarms to 4, `report-001` flipping to a
+    contradiction). A caller posing a statement pair MUST pass the shape through
+    ``item_id``.
     """
     labels = list(offered)
     if len(labels) < 2:

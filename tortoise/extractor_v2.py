@@ -1182,10 +1182,14 @@ def _s3_dispatch_jev_enabled() -> bool:
     wire: the ambiguous band's rung is a JEV closed ``choice`` through
     ``s2_decision_seam.classify_decider`` (the ladder's ``jev`` rung — 3 rounds,
     2-of-3 via ``batch_normalise.closed_choice``), and that is a NETWORK call on
-    the capture path for every ambiguous parent/predicate decision. Unarmed, the
-    dispatch is BAND-ONLY: the easy majority is decided deterministically and an
-    ambiguous decision is ``held`` (reported, never guessed) — which is the same
-    shape the eval measured, where no JEV credential resolved at all.
+    the capture path for every ambiguous parent/predicate decision. Unarmed — and
+    ⛔ with ``TORTOISE_S3_DISPATCH_ESCALATE`` also unarmed, since #15629 added a
+    second rung — the dispatch is BAND-ONLY: the easy majority is decided
+    deterministically and an ambiguous decision is ``held`` (reported, never
+    guessed) — which is the same shape the eval measured, where no JEV credential
+    resolved at all. An earlier cut of this sentence said "unarmed, the dispatch is
+    BAND-ONLY" unconditionally, which stopped being true the moment the escalate
+    flag existed.
 
     ⛔ Callers must be able to tell which shape ran, so the rung that answered is
     on every decision record (``connection_dispatch.stats.bands``) rather than
@@ -1205,12 +1209,20 @@ def _s3_dispatch_escalate_enabled() -> bool:
     identically and an unarmed capture stays byte-identical to ``main``.
 
     Armed, the dispatch is handed a second rung: the pairs the cheap checks
-    cannot settle AND the closed-choice rung declines are put to the box's own
-    chat model (``llm_choice.as_escalate``) instead of being ``held``. That is a
-    NETWORK call per ambiguous pair, which is why it is off by default; arming it
-    on a box with no chat-model key fails CLOSED at call time (``llm_choice.ask``
-    returns ``None``) and the pair stays ``held``, which writes nothing.
+    cannot settle are put to the box's own chat model
+    (``llm_choice.as_escalate``) instead of being ``held``. ⛔ **WITH THIS FLAG
+    ALONE that is EVERY ambiguous pair, not only the ones a closed-choice rung
+    declined** — ``connection_dispatch._ask`` calls ``escalate`` whenever it is
+    supplied, and in this configuration no decider exists to decline first. So
+    escalate-only is the MAXIMUM-network shape: one paid call per ambiguous pair.
+    (With ``TORTOISE_S3_DISPATCH_JEV=1`` as well it does become the rung the
+    decider declines to.) An earlier cut of this sentence said "the pairs the
+    cheap checks cannot settle AND the closed-choice rung declines", which read as
+    though escalate-only were the rarer shape; it is the opposite.
 
+    Arming it on a box with no chat-model key fails CLOSED at call time
+    (``llm_choice.ask`` returns ``None``) and the pair stays ``held``, which writes
+    nothing.
     ⛔ The two flags are independent and BOTH are needed for the full ladder
     (decider then escalate). ``TORTOISE_S3_DISPATCH_ESCALATE=1`` alone arms only
     the ESCALATE slot — and ⛔ **it is NOT the ``llm`` row ``evals/claim-relations``
