@@ -1061,6 +1061,14 @@ def test_a_reconsidered_spare_row_that_is_not_bound_cut_keeps_its_live_holder(la
     cascade bound (max_depth=1)” with `bounded=True` over a retry that ends nothing
     (`max_depth=2` ends the identical set) — measured, and it left the whole suite
     GREEN, because only the positive direction of the new branch was pinned.
+
+    ⛔ WHAT THIS TEST DOES *NOT* DISCRIMINATE (measured): zeroing `reconsider` leaves
+    this receipt BYTE-IDENTICAL — the round-1 spared row already says `still used by
+    feature:w (live)`, which is also the correct answer — so no assertion here
+    depends on the row having been reconsidered. The removal of `reconsider` is
+    caught by its sibling `test_a_spare_row_from_an_earlier_round_is_rejudged_
+    against_the_last_cut_set`; this one pins the other half, that a reconsidered part
+    is not DECLARED cut.
     """
     r = lane.product("acme")
     p, a, w = lane.feature("p"), lane.feature("a"), lane.feature("w")
@@ -1079,7 +1087,10 @@ def test_a_reconsidered_spare_row_that_is_not_bound_cut_keeps_its_live_holder(la
         f"{reasons[p]!r}")
     assert reasons[w] == "still used by product:gamma (live)", reasons[w]
     assert cut["bounded"] is False
-    _no_live_reason_names_a_bound_cut(cut)
+    # ⛔ no `_no_live_reason_names_a_bound_cut(cut)` here, deliberately: with
+    # `bounded is False` no row can start with “deeper than the cascade bound”, so
+    # that helper's cut set is necessarily empty and the call would grade nothing.
+    # It grades where `bounded` is True (the sibling positive test).
 
     # …and the bound really is not the reason: a deeper walk ends the same set
     deeper = lane.preview(r, max_depth=2)
