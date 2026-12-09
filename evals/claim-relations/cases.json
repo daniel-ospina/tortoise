@@ -11,6 +11,7 @@
   "constraint_rule": "constraint is 'none', 'pick_one', 'budget_100', 'budget_50' or 'capacity_seats': the declared business rule, supplied as DATA and never inferred from the wording"
  },
  "author_rule": "author is 'same' or 'different': a replacement requires the same author and is never inferred from arrival order",
+ "values_rule": "values (optional) declares the NAMES the graph has RESOLVED as identities for this pair — a name is a slot VALUE only with that evidence, so a case that means two distinct identities declares them (report-002) and a case whose two names the graph has not resolved abstains instead of writing a NAND (report-026/027). It is applied to the pair's `names` AFTER candidate generation, so a declaration can never change which pairs the generators produce",
  "constraint_rule": "constraint is 'none', 'pick_one', 'budget_100', 'budget_50' or 'capacity_seats': the declared business rule, supplied as DATA and never inferred from the wording",
  "bands": {
   "clear": "a careful reader agrees; abstaining here is under-deciding",
@@ -291,6 +292,7 @@
    "band": "subtle",
    "author": "different",
    "constraint": "none",
+   "values": ["Lisbon", "Porto"],
    "a": "The 2024 lease says the office is in Lisbon.",
    "b": "The 2026 lease says the office is in Porto.",
    "why": "two sources, two values, neither replaces the other"
@@ -302,6 +304,7 @@
    "band": "subtle",
    "author": "same",
    "constraint": "none",
+   "values": ["Lisbon", "Porto"],
    "a": "Alice said the office is in Lisbon.",
    "b": "Alice said the office is in Porto.",
    "why": "#15646: one source, one slot, two values — the source contradicts ITSELF, and that is a conflict"
@@ -346,6 +349,7 @@
    "band": "subtle",
    "author": "different",
    "constraint": "none",
+   "values": ["Lisbon", "Porto"],
    "a": "According to the 2024 lease, the office is in Lisbon.",
    "b": "The 2026 lease says the office is in Porto.",
    "why": "#15646: the prepositional attribution frame carries the same source identity as the verb frame, so two records still disagree"
@@ -379,6 +383,7 @@
    "band": "subtle",
    "author": "different",
    "constraint": "none",
+   "values": ["Lisbon", "Porto"],
    "a": "The 2024 lease says the office is in Lisbon.",
    "b": "The 2026 lease now says the office is in Porto.",
    "why": "#15646: a change word does not license a REPLACEMENT between two sources — the ruling says two sources disagreeing is a conflict"
@@ -489,6 +494,7 @@
    "band": "subtle",
    "author": "different",
    "constraint": "none",
+   "values": ["Lisbon", "Porto"],
    "a": "The report says the office is in Lisbon.",
    "b": "The filing now says the office is in Porto.",
    "why": "#15646: two DIFFERENT records (named without a number) disagreeing is a conflict even when the later one says \"now\" — two sources never replace each other"
@@ -503,6 +509,72 @@
    "a": "The lease now says the rent is 1200.",
    "b": "The lease says the rent is 1000.",
    "why": "#15646: the SAME pair as report-013 in the other order must not become a NAND — the leg defers on a change argument from either side, and no marker is on the replacing side, so nothing is written"
+  },
+  {
+   "id": "report-022",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "A report by Alice says the office is in Lisbon.",
+   "b": "A report by Bob says the office is in Porto.",
+   "why": "#15652 review: ownership spelled with a PREPOSITION names two witnesses — 'by Alice' / 'by Bob' are two voices, not two authoritative records"
+  },
+  {
+   "id": "report-023",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "The report from Alice says the office is in Lisbon.",
+   "b": "The report from Bob says the office is in Porto.",
+   "why": "#15652 review: the same relation spelled 'from' — two voices, and the possessive-only guard was one arm of a property, not the property"
+  },
+  {
+   "id": "report-024",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "The audit by the tenants says the rent is 1000.",
+   "b": "The audit by the landlords says the rent is 1200.",
+   "why": "#15652 review: the owner is a ROLE, not a name — 'the tenants' / 'the landlords' are two witnesses, so two audits disagreeing is nothing"
+  },
+  {
+   "id": "report-025",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "The report Alice saw says the rent is 1000.",
+   "b": "The report Bob saw says the rent is 1200.",
+   "why": "#15652 review: an owner named in a RELATIVE CLAUSE ('Alice saw') makes the phrase's head a clause verb, not a document class — the record noun must be the phrase's HEAD for the source to be a record"
+  },
+  {
+   "id": "report-026",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "The 2024 lease says the office is in Lisbon.",
+   "b": "The 2026 lease says the office is in Portugal.",
+   "why": "containment — Lisbon IS in Portugal, so both records can be true. ⛔ NOT because the leg understands containment (it has no place vocabulary): neither value is a RESOLVED identity here, and a name that is not resolved is not typed as a value at all. Two RESOLVED identities whose containment the graph does not hold still write — see the residual list in the README"
+  },
+  {
+   "id": "report-027",
+   "kind": "report",
+   "want": "nothing",
+   "band": "subtle",
+   "author": "different",
+   "constraint": "none",
+   "a": "The 2024 lease says the office is in Lisbon.",
+   "b": "The 2026 lease says the office is in Lisboa.",
+   "why": "an alias — one identity, two spellings. Same evidence rule as report-026: unresolved, so not typed. Two RESOLVED identities the graph has not aliased still write (README residual list)"
   },
   {
    "id": "hedge-004",

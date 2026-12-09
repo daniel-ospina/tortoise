@@ -275,8 +275,29 @@ def scopes_for(case: dict) -> list[dict]:
     """
     batch = batch_for(case)
     constraints = CONSTRAINTS.get(str(case.get("constraint") or ""), ())
-    return connection_dispatch.nand_candidates(
+    scopes = connection_dispatch.nand_candidates(
         batch, batch["entities"], constraints=constraints)
+    # ⛔ A CASE THAT MEANS TWO DISTINCT IDENTITIES DECLARES THEM (``values``), and the
+    # declaration lands on the pair's ``names`` — the field ``_attribution_decides``
+    # reads as ``known_names``, i.e. the identities the graph has RESOLVED. *"the office
+    # is in Lisbon"* / *"… in Porto"* is a CONFLICT only with that evidence: capitalisation
+    # is not evidence of two distinct identities, which is why an unresolved value
+    # abstains (and why *"… in Lisbon"* / *"… in Portugal"* no longer writes a NAND —
+    # measured in review).
+    #
+    # ON THE ROW, NOT ON ``about_entities``: the declaration is applied AFTER candidate
+    # generation on purpose, so a case's LABEL can never change which pairs the
+    # generators produce (a declaration that silently re-scoped the pair — measured: it
+    # made the scope band answer "the same answer" for `report-003` — would grade the
+    # declaration instead of the leg).
+    declared = frozenset(
+        connection_dispatch._fold(name) for name in (case.get("values") or ())
+        if connection_dispatch._fold(name))
+    if declared:
+        for scope in scopes:
+            for row in scope.get("assertions") or ():
+                row["names"] = frozenset(row.get("names") or ()) | declared
+    return scopes
 
 
 def build_mechanism(name: str, meter: _Meter | None = None):

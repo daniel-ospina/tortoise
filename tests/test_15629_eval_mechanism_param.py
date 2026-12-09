@@ -46,11 +46,17 @@ EVAL = REPO / "evals" / "claim-relations" / "run.py"
 #: caught floor from 5 to 12: the attribution leg decides SIX pairs the band could not
 #: (report-002/003/007/009/010/020) and turns the report/hedge `want: nothing` pairs from
 #: `held` into `neutral`, which is the improvement the issue asked for — so the floor
-#: records it rather than leaving room to lose it again. (`report-006` is NOT one of the
-#: six: the localised-refutation band decides it before the leg is reached, which is the
-#: band's authority being intact.)
+#: records it rather than leaving room to lose it again. (`report-006` is NOT one of them:
+#: the localised-refutation band decides it before the leg is reached, which is the band's
+#: authority being intact.)
+#: ⛔ The six cases added for the #15652 review (report-022…027) are the WRITE side of the
+#: same rule — four spellings of ownership (a prepositional `by`, `from`, a role owner, a
+#: relative clause) and two compatible-value pairs (containment, an alias). All six record
+#: nothing, so they move `nothing` and the item count and NOT the outcome floors: the leg
+#: already answered every one of them safely, which is exactly why the corpus had to pin
+#: them — a regression there is a false NAND, the one direction a miss cannot compensate.
 BASELINE = {"caught_min": 12, "conflicts": 17, "replaced_min": 5, "replaces": 5,
-            "false_alarms": 0, "nothing": 39, "held_max": 23}
+            "false_alarms": 0, "nothing": 45, "held_max": 23}
 
 
 def _load_eval():
@@ -68,7 +74,7 @@ def run():
 
 class TestTheEvalDrivesTheProductionPath:
     def test_every_case_is_decided_by_triage_pairs(self, run, monkeypatch):
-        """A spy on the PRODUCTION function sees all 61 cases, with real scopes."""
+        """A spy on the PRODUCTION function sees all 67 cases, with real scopes."""
         from tortoise import connection_dispatch
 
         seen: list[dict] = []
@@ -83,7 +89,7 @@ class TestTheEvalDrivesTheProductionPath:
         monkeypatch.setattr(connection_dispatch, "triage_pairs", spy)
         report = run.evaluate("none")
 
-        assert len(seen) == report["items"] == 61
+        assert len(seen) == report["items"] == 67
         for call in seen:
             # ⛔ AN EMPTY CANDIDATE SET IS A REAL PRODUCTION OUTCOME, not a defect: the
             # recall-first generators (`nand_candidates`) refuse a pair they cannot
@@ -126,7 +132,7 @@ class TestTheEvalDrivesTheProductionPath:
         report = run.evaluate("none")
         assert {row["rung"] for row in report["rows"]} == {"spy"}
         # every `want: conflict` is now caught and every `want: nothing` is a
-        # false alarm — because the VERDICT came from the spy, for all 61.
+        # false alarm — because the VERDICT came from the spy, for all 67.
         assert report["caught_count"] == BASELINE["conflicts"]
         assert report["false_alarm_count"] == BASELINE["nothing"]
 
