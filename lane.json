@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-E3-1796781741-p2647579-13b015e4",
+  "_sha": "21eb0f49875229ee4f274618b4d19e79c3eccf44",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/E3.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15521-cluster-variant"
+    },
+    {
+      "kind": "sha",
+      "value": "fcf096993bdd2cc3ba0dcb66c8750a97b0756334"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/.worktrees/E3"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 22200,
+  "duration_s": 14494,
+  "ended_at": 1796796235,
+  "exit_code": 0,
+  "heartbeat_at": 1796796235,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-E3-1796781741-p2647579-13b015e4",
+  "lease_until": 1796818435,
+  "pid": 2647579,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796781741,
+  "state": "DONE",
+  "tag": "E3",
+  "worktree": "/home/cmux/.worktrees/E3"
+}
