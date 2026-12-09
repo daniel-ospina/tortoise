@@ -908,6 +908,14 @@ def test_neither_repair_path_switches_on_a_hook_that_holds_a_foreign_handler(
     "{hook} --tag=$(/usr/local/bin/theirs.sh)",
     "{hook} ${{UNSET:-$(/usr/local/bin/theirs.sh)}}",
     "{hook} ${{X:-`/usr/local/bin/theirs.sh`}}",
+    # ⛔ A SHELL'S `-c` FLAG IS NOT ALWAYS ADJACENT TO THE SHELL WORD. Options sit
+    # between them (`bash -e -c`, `bash --norc -c`) and a launcher may precede
+    # (`env bash -e -c`); an index lookback certified every one of these.
+    'bash -e -c "{hook}; /usr/local/bin/theirs.sh"',
+    'env bash --norc -c "{hook}; /usr/local/bin/theirs.sh"',
+    # ⛔ ARITHMETIC SUBSTITUTES, and the tokenizer drops the expansion — so a
+    # token-level test cannot see `$(…)` hidden inside it.
+    "{hook} $(( $(/usr/local/bin/theirs.sh) ))",
 ])
 def test_a_compound_handler_is_never_treated_as_ours(tmp_path, compound):
     """`_invokes_script` answers "does this line EXECUTE our hook" — so a line
@@ -953,6 +961,8 @@ def test_a_quoted_argument_on_our_handler_is_still_ours(tmp_path):
     ours = str(root / "hooks" / "tortoise-session-end.sh")
     doc = json.loads((root / "hooks.json").read_text())
     doc["tortoise"]["Stop"] = [{"command": f"'{ours}' --flag \"a & b; c\""}]
+    # …and a descriptor dup is not a chain: `2>&1` runs nothing.
+    doc["tortoise"]["SessionStart"] = [{"command": f"{ours} 2>&1"}]
     doc["tortoise"]["enabled"] = False
     (root / "hooks.json").write_text(json.dumps(doc, indent=2))
 

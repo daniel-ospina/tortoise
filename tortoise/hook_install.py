@@ -2968,6 +2968,33 @@ def _named_hook_disabled(layout: HarnessLayout, data: dict) -> bool:
     return container.get(_HOOK_ENABLED_KEY) is False
 
 
+def _command_opens_shell_command_string(
+        tokens: list[tuple[str, bool, bool]], index: int) -> bool:
+    """Whether the CURRENT command opened a shell command string before
+    ``tokens[index]`` — i.e. a shell word followed by one of its `-c` flags.
+
+    The token at ``index`` is a quoted span; this answers "is it that string?".
+    A shell's options may sit between the two (`bash -e -c`, `bash --norc -c`),
+    and a launcher may precede them (`env bash -e -c`), so this scans the current
+    command instead of looking two tokens back — the adjacency test it replaces
+    certified every one of those compounds as ours.
+    """
+    sees_shell = False
+    for j in range(index):
+        tok, quoted, _lead = tokens[j]
+        if not quoted and (tok in _SEPARATORS or tok in _GROUP):
+            sees_shell = False  # a new command started: forget the shell
+            continue
+        if quoted:
+            continue
+        word = tok.rsplit("/", 1)[-1]
+        if word in _SHELLS:
+            sees_shell = True
+        elif sees_shell and tok in _SHELL_COMMAND_FLAGS:
+            return True
+    return False
+
+
 def _named_container_is_all_ours(layout: HarnessLayout, container: object,
                                  root: str | os.PathLike[str] | None) -> bool:
     """Whether every handler in a NAMED hook's event lists is one of OUR scripts.
@@ -3018,6 +3045,14 @@ def _named_container_is_all_ours(layout: HarnessLayout, container: object,
                 tokens = _split_command(command)
                 if not tokens:
                     return False  # unterminated quote: nothing executes
+                # ⛔ ARITHMETIC IS NOT INERT, AND THE TOKENIZER DROPS IT. bash
+                # substitutes inside `$(( … ))` — `$(( 1 + $(theirs) ))` RUNS
+                # theirs — and `_split_command` removes the whole expansion from
+                # the stream, so no token-level test can see it. `(( … ))` (the
+                # arithmetic COMMAND) disappears the same way. Neither shape
+                # belongs in a hook registration, so "cannot tell" → refuse.
+                if "$((" in command or "((" in command:
+                    return False
                 for index, (tok, quoted, lead_literal) in enumerate(tokens):
                     ours_here = any(
                         _token_is_our_script(tok, spec.name, layout.hooks_dir,
@@ -3041,17 +3076,27 @@ def _named_container_is_all_ours(layout: HarnessLayout, container: object,
                             continue
                         if "$(" in tok or "`" in tok:
                             return False
-                        shell_command_string = (
-                            index >= 2
-                            and not tokens[index - 1][1]
-                            and tokens[index - 1][0] in _SHELL_COMMAND_FLAGS
-                            and tokens[index - 2][0].rsplit("/", 1)[-1]
-                            in _SHELLS)
-                        if shell_command_string and any(
-                                ch in tok for ch in (";", "|", "&", "\n")):
+                        # ⛔ NOT AN INDEX LOOKBACK. `bash -e -c "…; …"`, `bash
+                        # --norc -c …`, `env bash -e -c …` put options between
+                        # the shell and `-c`; an adjacency test missed every one
+                        # of them and certified the compound as ours. The
+                        # question is "did a shell's command-string flag open
+                        # this command?", answered by the tokens of the CURRENT
+                        # command only.
+                        if (_command_opens_shell_command_string(tokens, index)
+                                and any(ch in tok for ch in
+                                        (";", "|", "&", "\n"))):
                             return False
                         continue
                     if tok in _SEPARATORS or tok == "`":
+                        # `2>&1`/`>&2`: the `&` here duplicates a descriptor, it
+                        # does not chain a command — and a registration written
+                        # `<hook> 2>&1` is ours, not a foreign container.
+                        if tok == "&" and index >= 1:
+                            prev = tokens[index - 1][0]
+                            if _REDIRECT_OPS.issuperset({prev}) \
+                                    or _REDIRECT_RE.match(prev):
+                                continue
                         return False
                     # ⛔ SUBSTITUTION IS NOT OWN-TOKEN. `_split_command` only
                     # emits a STANDALONE `$`/`<`/`>` when the character starts a
