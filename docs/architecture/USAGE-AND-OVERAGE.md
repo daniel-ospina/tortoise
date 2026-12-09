@@ -45,8 +45,8 @@ Three quantities. One is free.
 
 | quantity | the customer's question | unit | charged? | can it stop their work? |
 |---|---|---|---|---|
-| **Processing** | *how much can I put in?* | **our extractor's tokens** — 1.7× the data for one large item, up to ~37× for tiny ones (§6.1) | **yes** — allowance, then a per-unit rate | only at a ceiling **they** set — or at the allowance on an account with no way to bill it |
-| **Storage** | *how much can I keep?* | bytes retained | **yes** — allowance, then a per-unit rate | the same two cases |
+| **Processing** | *how much can I put in?* | **our extractor's tokens** — 1.7× the data for one large item, up to ~37× for tiny ones (§6.1) | **yes** — allowance, then a per-unit rate | only at a ceiling **they** set — at the allowance on an account with no way to bill it, or when the balance and its credit line are both spent (§5.2 E) |
+| **Storage** | *how much can I keep?* | bytes retained | **yes** — allowance, then a per-unit rate | the same three cases |
 | **Fast layer** | *how fast does it come back?* | MB of resident data | **no** — a plan size, buyable as an add-on | **never** |
 | **Reads and serving** | *what does using it cost?* | — | **no** — free by decision | never |
 
@@ -92,8 +92,9 @@ relative to the data that produced them, so using one as a proxy for the other i
 
 ### 2.2 Storage — what they keep
 
-**Definition.** Bytes of their data retained in the durable store, measured per account, read once per
-period as a gauge (what is held now), not as a flow (what was written).
+**Definition.** Bytes of their data retained in the durable store, measured per account, recorded across the period
+as a **high-water mark** (the most that was held at any point), not as a flow (what was written) and not as a closing
+balance — §5 charges the peak, because a period that spikes and then cleans up is billed for the spike.
 
 - This is the **only** storage we bill. It is one number per account, regardless of how many graphs or
   representations an item has.
@@ -156,7 +157,7 @@ allowance without changing plan* — never a plan upgrade, and never a surprise.
 
 | settlement path | when it applies | how it works |
 |---|---|---|
-| **Recurring** (default) | normal month-to-month consumption | the allowance is included; anything beyond it is debited from the funded balance at the per-unit rate (§5.1), and whatever the period does not use carries forward. The work is never interrupted. |
+| **Recurring** (default) | normal month-to-month consumption | the allowance is included; anything beyond it is debited from the funded balance at the per-unit rate (§6.6; storage §2.2), and whatever the period does not use carries forward. The work is never interrupted while balance or credit line remains. |
 | **Bulk** (opt-in) | a large one-off ingest, typically at onboarding | we estimate the job, **reserve** the cost against purchased credits before it starts, and settle against actuals after. The job cannot exceed the balance. |
 
 **At the boundary:**
@@ -171,8 +172,10 @@ allowance without changing plan* — never a plan upgrade, and never a surprise.
 | an abnormal rate (safety throttle, not billing) | delayed with a retry hint, self-heals in under a minute | "slow down", never "you are out of allowance" |
 
 **A ceiling is the customer's own safety measure, and it defaults to off.** With no ceiling, a paying customer
-is never stopped — that is the recorded position: we do not refuse a paying customer's data on a
-consumption meter. A ceiling exists because some customers want one, not because we require it.
+is never stopped **on the meter** — that is the recorded position: we do not refuse a paying customer's data on a
+consumption meter. The one case that stops them is not a meter decision at all: once the funded balance **and** its
+credit line are both spent, the money is gone and the work stops (§5.2 E). A ceiling exists because some customers
+want one, not because we require it.
 
 **Overage never changes the plan.** If a customer wants a bigger allowance *and* fewer features than the
 next tier, that is a reason for a small add-on, not a reason to sell them a tier. Plan changes are for
@@ -185,7 +188,7 @@ feature needs.
 | # | moment | what they see | what we never do |
 |---|---|---|---|
 | 1 | **choosing a plan** | the allowance in their unit *and* in theirs (*"1 M processed tokens — about 63 documents"*), the rate beyond it, and the fast-layer size | quote a number we cannot compute from a real meter |
-| 2 | **before a large ingest** | the calculator: documents × average length, or agent tokens consumed → **Tortoise tokens** → money, as a **range** with the tolerance stated | start a job whose cost they have not seen |
+| 2 | **before a large ingest** | the calculator: documents × average length, or agent tokens consumed → **processed tokens** → money, as a **range** with the tolerance stated | start a job whose cost they have not seen |
 | 3 | **while work runs** | progress and running consumption for a bulk job; silence otherwise | nag, count down, or upsell mid-work |
 | 4 | **spending, with no budget set** | nothing, unless the trajectory breaks sharply — then one notice in **money** (*"on track for $X this month"*) | send a percentage of an allowance a real account exceeds 30-fold |
 | 5 | **a budget they set, at 80 %** | one notice: spent so far, projected month-end, the two ways to change it | offer a plan upgrade |
@@ -193,7 +196,7 @@ feature needs.
 | 7 | **the fast layer at 80 % / 100 %** | one notice each: nothing is lost, what a full layer means, how to add capacity | imply search has stopped working |
 | 8 | **at any time** | one usage view, **money first**: tokens processed this period, the charge so far, the projection, then the fast-layer gauge and the storage figure | show a percentage without the unit; show two numbers that can disagree |
 | 9 | **a refusal** | the quantity, the number, the reset, and the two real actions — *add capacity* or *buy credits* | "upgrade your plan" |
-| 10 | **the invoice** | one line per billed quantity, reconciling exactly to the usage view | an invoice line the usage view cannot explain |
+| 10 | **the invoice** | the funding charge for the period — plus any outstanding debt, invoiced on cancellation (§5.2) — with the per-unit debits carried as a statement reconciling exactly to the usage view | an invoice line the usage view cannot explain |
 
 **Vocabulary, everywhere.** *Nothing is lost.* *Add capacity.* *Data processed.* *Stored.* Never:
 *allowance reached*, *upgrade*, *may miss*, *exact match*, or a bare percentage.
@@ -245,7 +248,8 @@ and what happens at the cap.
 
 **The panel.** Balance and its funding sit at the top; the aggregate bar shows **consumption against the sum of the
 caps** (the balance is a different fact and is not in that bar); three vertical gauges carry a `$` slider each, with
-zero as the floor reading *"included in your plan"*; and each gauge grounds the money in the customer's own
+zero as the floor reading *"included in your plan"* — except extraction, whose tier allowance is undecided, so that
+gauge's floor reads consumption only (§9 decision 1); and each gauge grounds the money in the customer's own
 quantity — RAM in MB plus the RAM-eligible memory they hold, storage in GB held / peak / authorised, extraction in
 tokens and ≈ documents. A cap larger than the balance **plus its credit line** is not enforceable, so the panel shows
 **effective cap = `min(cap, balance + credit line)`** and warns when the caps sum above the balance, offering to fund the gap with
@@ -386,7 +390,7 @@ provider bill, because a bill counts the same file reads over and over while we 
 says it plainly: *"the size of the sessions you would hand us"*.
 
 > 300 M tokens of sessions → ≈1.7–6.5× (depends on how long your sessions are) → 510 M–1.95 B extractor tokens →
-> **$765 – $2,930** at $1.50 per million.
+> **$765 – $2,925** at $1.50 per million.
 
 The range is the honest output. If the customer picks a session length from the same six stops (a single turn, a
 short session, a long coding session), the band narrows to a number — which is the path most teams will take.
@@ -493,7 +497,7 @@ of record and `pricing.json` is the live billing artifact.
 |---|---|---|---|---|
 | 1 M tokens, one big session | 1.71 M | $2.56 | $0.69 | 3.7× |
 | 1,000 documents | 15.78 M | $23.67 | $5.66 | 4.2× |
-| 300 M tokens of sessions (mixed) | 510 M – 1.95 B | $765 – $2,930 | $207 – $640 | 3.7× – 4.6× |
+| 300 M tokens of sessions (mixed) | 510 M – 1.95 B | $765 – $2,925 | $207 – $640 | 3.7× – 4.6× |
 
 **What an allowance sized from the price actually buys** — our cost, spending 5 % of the subscription on processing:
 
@@ -599,5 +603,6 @@ does not roll over.
 
 **Related:** this document's numbers and derivations are drawn from the working analysis in
 `CONSUMPTION-MODEL-CHANGELOG.md`; the physical storage design is `STORAGE-ARCHITECTURE.md`; the search
-leg placement and its measured quality cost are `SEARCH-ARCHITECTURE.md`; the rates of record are
-`product/pricing.json`.
+leg placement and its measured quality cost are `SEARCH-ARCHITECTURE.md`; the extraction rate's record is §6.6 above
+(entered here pending that file's re-cut), and `product/pricing.json` is the live billing artifact for the rates it
+publishes.

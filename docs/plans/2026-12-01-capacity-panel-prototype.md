@@ -45,7 +45,7 @@ never "allowance reached", never "limit exceeded". Capacity before tier. Numbers
 │      +6.67 M tok │      +16.7 GB    │      0 MB                                     │
 │      ≈422 docs   │                  │                                               │
 │  [8] used $4.60  │  [11] used $4.00 │  [14] used $0.00                              │
-│                  │  [12] holding    │  [15] fast-search capacity 102 MB             │
+│                  │  [12] holding    │  [15] graph capacity 102 MB                   │
 │                  │      13.1 GB     │       memory that could use it  321 MB        │
 │                  │      peak 13.3 GB│                                               │
 └──────────────────┴──────────────────┴───────────────────────────────────────────────┘
@@ -68,7 +68,7 @@ never "allowance reached", never "limit exceeded". Capacity before tier. Numbers
 | 12 | `holding 13.1 GB · peak 13.3 GB` |
 | 13 | `cap $0.00` + `0 MB` |
 | 14 | `used $0.00` |
-| 15 | `fast-search capacity 102 MB · memory that could use it 321 MB` |
+| 15 | `graph capacity 102 MB · memory that could use it 321 MB` |
 
 ---
 
@@ -260,7 +260,7 @@ search, so they can take a moment longer. Nothing is lost.`
 
 ⚠️ **Three things corrected here, flagged rather than silently changed:** *"Storage does not rest"* → **"Storage does
 not reset"**; *"Continue as is will lead"* → **"Continuing as things are will make search slightly slower"**; and the
-*"Nothing recurs."* reassurance is deleted from `[32]`, because a line that only exists to pre-empt a worry reads as
+*"Nothing recurs."* reassurance is deleted from `S4-32`, because a line that only exists to pre-empt a worry reads as
 noise.
 
 **"Fast layer" and "search cache" are both retired.** The working noun is **graph**, with the explanation the owner
