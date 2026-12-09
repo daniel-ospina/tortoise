@@ -3384,7 +3384,10 @@ def test_the_served_notice_sentence_is_pinned_as_a_sentence_and_as_a_fact(monkey
         f"records (withdrawn/superseded/closed), ENUMERATED — it takes no `query`; "
         f"`{SCOPE_ALL}` = both, and the value that answers a TEXT question across "
         f"them — but only in `mode='hybrid'`: the other arms REFUSE `'{SCOPE_HISTORY}'` "
-        f"and `'{SCOPE_ALL}'` (they have no population to name) and serve the live graph. "
+        f"and `'{SCOPE_ALL}'` (they have no population to name) and serve their own read — "
+        f"the live graph by default, with `include_retracted` reaching the ended rows on "
+        f"`full_text`/`tag` and a text or relevance match able to return one on "
+        f"`entry_points`/`issue_insight`. "
         f"An unknown value is refused naming the set. On `mode='hybrid'`, a "
         f"history-shaped question with `scope` omitted or `'{SCOPE_CURRENT}'`, on a "
         f"`point`/`object`/`subject` family and without `include_retracted`, also "
@@ -3471,6 +3474,30 @@ def test_the_served_notice_sentence_is_pinned_as_a_sentence_and_as_a_fact(monkey
     for note in (omitted, named):
         assert f"'{SCOPE_HISTORY}'" in note and f"'{SCOPE_ALL}'" in note, (
             f"the note does not name the words that reach the ended records: {note!r}")
+
+    # "…with `include_retracted` reaching the ended rows on `full_text`/`tag`" — the
+    # clause this test exists to keep truthful says the enumeration arms are NOT the
+    # live graph alone (round 10 said "serve the live graph", which the same schema's
+    # `include_retracted` field contradicts), so the ONE switch that reaches those rows
+    # there is exercised on the arm that carries it. The `entry_points` half of the same
+    # clause is pinned where that arm's stages are
+    # (`test_the_entry_points_arm_honours_a_named_current`: an omitted word issues no
+    # currency predicate at all).
+    from tortoise.sdk import TortoiseSDK as _Sdk
+    _arm = _Sdk.__new__(_Sdk)
+    _arm._query_points_by_tag = lambda tag, **kw: [
+        {"id": "live", "content": "still standing", "status": "live"},
+        {"id": "ended", "content": "was retracted", "status": "retracted"},
+    ]
+    assert [r["id"] for r in _arm.search_knowledge(
+        mode="tag", tag="t")["results"]] == ["live"], (
+        f"an enumeration arm served an ended row WITHOUT the alias, so the clause's "
+        f"\"by default\" half is false: {_arm.search_knowledge(mode='tag', tag='t')!r}")
+    assert [r["id"] for r in _arm.search_knowledge(
+        mode="tag", tag="t", include_retracted=True)["results"]] == ["live", "ended"], (
+        f"the help says `include_retracted` reaches the ended rows on `full_text`/`tag` "
+        f"and the tag arm no longer serves one — the clause is wider than the code: "
+        f"{_arm.search_knowledge(mode='tag', tag='t', include_retracted=True)!r}")
 
 
 def test_a_sent_but_empty_query_still_gets_the_scope_sentence(monkeypatch):

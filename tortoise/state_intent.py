@@ -258,8 +258,9 @@ def history_with_query_refusal(include_retracted: bool = False) -> str:
     refused for a caller who ALSO carries a ranking knob, and for a caller who also
     carried the deprecated `include_retracted=True` it lands in the conflict sentence
     (that alias and a named `history` ask for two populations at once). Following a
-    remedy must not lead to another refusal — the rule this whole family of sentences
-    exists for.
+    remedy must not lead to another refusal THIS FAMILY CAN SEE: `offset` is outside it
+    (no `hybrid` read applies one) and is covered by the arm guard's own message, which
+    names where it IS applied.
     """
     # ⛔ NAMES WHAT ELSE IS IN THE WAY, not only `query` (#15583 review, P2 — measured):
     # a caller who also carries the alias is sent to the conflict sentence by the
