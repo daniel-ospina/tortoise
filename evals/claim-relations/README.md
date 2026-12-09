@@ -81,19 +81,19 @@ catches all three replacements.
 
 The columns, so they cannot be read as more than they are:
 
-* **caught** — a `want: conflict` case recorded as a contradiction or as an
+- **caught** — a `want: conflict` case recorded as a contradiction or as an
   incompatibility the numbers proved; **replaced** — a `want: replace` case
   recorded as a supersession; **false alarm** — a `want: nothing` case that wrote
   anything (contradiction, constraint or supersession). The two failures are
   counted apart and never averaged.
-* **held** — the mechanical band could not decide AND no rung answered. Holding
+- **held** — the mechanical band could not decide AND no rung answered. Holding
   writes nothing, which is correct-but-uninformative on a `want: nothing` case and
   a MISS on the others.
-* **cost** — `reported` is the vendor's own charge; `priced` is this repo's
+- **cost** — `reported` is the vendor's own charge; `priced` is this repo's
   `token_rates` row applied to the MEASURED tokens, because the DeepSeek-direct
   route reports no charge. Jev reports TOKENS, not money (38,385 input tokens for
   87 calls across 29 pairs), so its cost is left unpriced rather than invented.
-* **the per-capture figure**: 29 ambiguous pairs cost 87 calls (3 rounds each; wall
+- **the per-capture figure**: 29 ambiguous pairs cost 87 calls (3 rounds each; wall
   clock on this box varies by a few seconds between runs, the counts do not).
   Per ambiguous pair that is 1,323 Jev input tokens or 431 in / 5 out chat-model
   tokens — measured $0.0000062/pair for the chat model at the priced row, and for
@@ -126,17 +126,17 @@ question (`singleOwner`), which the mechanical legs do not answer. The rung answ
 
 What the figures say about the DECISION STEP, as against the legs around it:
 
-* **The no-model path is not empty.** It catches 5 of 11 conflicts (a stated denial +
+- **The no-model path is not empty.** It catches 5 of 11 conflicts (a stated denial +
 the arithmetic leg) and all 3 replacements, and it never writes a false alarm. That is
 the band `#14924`'s audit said was absent from real captures — the absence was the
 FLAG, not a missing capability.
-* **Two mechanism-agnostic reference points, and neither is the eval's to fix.**
+- **Two mechanism-agnostic reference points, and neither is the eval's to fix.**
   `conflict-003` ("vendor A is cheaper than B" / "vendor B is cheaper than A") is
   pre-empted by the mechanical band's set-equality restatement test, so NO rung is ever
   asked. `report-002` ("the 2024 lease says Lisbon" / "the 2026 lease says Porto") is a
   disagreement between two REPORTED claims, and both models answer `neutral`. Both
   need work outside this harness.
-* ⚠️ **The production path applies NO hedge/report guard, and that is measured here.**
+- ⚠️ **The production path applies NO hedge/report guard, and that is measured here.**
   A hedge ("we think vendor A is the better fit") and a report of what someone said
   ("Alice said the office is in Lisbon") are recorded as contradictions by both
   mechanisms. The harness this eval replaced *did* have `stance` guards — it was a
