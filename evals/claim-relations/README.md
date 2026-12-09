@@ -17,7 +17,7 @@ a contradiction at all.
 | the mechanical band's restatement / localised-refutation test | a stated denial, and (correctly) a restatement as NO relation |
 | a change word ("now", "moved", "no longer", "switched") with one standing source | a **replacement** instead of a contradiction |
 | the closed-choice rung (`decider`, e.g. Jev over the three NLI labels) | everything the band cannot settle |
-| the escalation rung (`escalate`, the caller's own chat model) | **two shapes**: with a decider, only what the closed-choice rung declines; ARMED ALONE (the only shape a capture can arm today) **every pair the band cannot settle** — no decider exists, so nothing is declined first |
+| the escalation rung (`escalate`, the caller's own chat model) | **two armable shapes**: with the decider armed too (`jev+llm`), only what the closed-choice rung declines; `TORTOISE_S3_DISPATCH_ESCALATE=1` ALONE (`llm-escalate`), every pair the band cannot settle — no decider exists, so nothing is declined first, and that is where `report-001` gets recorded |
 | nothing answers | `held` — reported, never guessed, writes nothing |
 
 Hard guards, in code and never in a prompt:
@@ -87,6 +87,14 @@ DECIDER slot, where the ladder asks 3 times and requires 2-of-3 agreement;
 `llm-escalate` puts it in the ESCALATE slot, which asks ONCE — the shape
 `TORTOISE_S3_DISPATCH_ESCALATE=1` alone actually arms on a capture. Measuring only
 the first would describe a mechanism nobody can arm.
+
+⛔ **WHICH ROW TO QUOTE, because the two flags give two profiles and one of them
+records reported speech.** `TORTOISE_S3_DISPATCH_ESCALATE=1` alone → the
+`llm-escalate` row (29 calls, 3 false alarms, NO `report-001`). **Both** flags → the
+`jev+llm` row, and Jev answers every pair, so the escalation rung is never consulted:
+what runs is Jev, i.e. the `jev` row (87 calls, 4 false alarms, `report-001` IS recorded
+as a contradiction). Read the row for the configuration you are arming — arming both
+without the hedge/report guard inherits the second.
 
 ⚠️ **A credential that is PRESENT but cannot succeed is refused too, not scored.**
 The variable check is necessary and not sufficient: an expired or scope-limited key, a
