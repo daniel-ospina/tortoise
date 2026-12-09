@@ -2132,10 +2132,19 @@ def get_cohort_spend_usd(org_ids: list[str],
                 "cohort spend read failed (fail-closed): orgs=%s window=[%s, "
                 "%s) error=%r", len(ids), period.start_iso, period.end_iso, e,
                 exc_info=True)
+            # ⛔ NO COHORT SIZE AND NO WINDOW IN THIS BODY (review round 5, P2):
+            # the count is `len(ids)` over EVERY org in the cohort, and
+            # `enforce_cohort_cost_cap` returns early unless the caller IS in
+            # it — so "for N org(s)" would tell one tenant how many OTHER
+            # tenants share its cohort. That is the same rule
+            # `cohort_cost.enforce_cohort_cost_cap` states for the 402 one call
+            # above (*"The client-visible message carries NO cohort-wide
+            # figure"*): the figures go to the operator line below and to the
+            # internal sinks, never to the tenant body.
             raise QuotaCheckError(
-                f"the cohort spend could not be read for {len(ids)} org(s) in "
-                f"[{period.start_iso}, {period.end_iso}) - refusing rather "
-                "than reading an unmeasured cohort as having spent nothing"
+                "the cohort spend could not be read for this billing period - "
+                "refusing rather than reading an unmeasured cohort as having "
+                "spent nothing"
             ) from e
     sdk = _reg_sdk()
     rows = sdk._get_registry().query(

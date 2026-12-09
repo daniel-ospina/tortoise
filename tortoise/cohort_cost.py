@@ -506,9 +506,9 @@ def enforce_cohort_cost_cap(org: dict | None, *,
         report_unenforceable_cap(str(org_id), e)
         return
     # ⛔ ATTRIBUTION for the SPEND arm too (review round 4): `metering` logs the
-    # cause but only knows the cohort size and window, so a tenant quoting the
-    # curated body ("the cohort spend could not be read for N org(s) in [X, Y)")
-    # is indistinguishable from every other tenant of that size and window. Same
+    # cause but does not know WHICH tenant was refused, so a tenant quoting the
+    # curated body ("the cohort spend could not be read for this billing
+    # period") is indistinguishable from every other tenant of that cohort. Same
     # rule as the resolution arm above: the cause one frame down, the attribution
     # here, the wording state-neutral so it cannot be read as a different fault.
     try:

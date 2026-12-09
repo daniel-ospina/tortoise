@@ -1274,6 +1274,16 @@ def test_an_unreachable_cohort_plane_refuses_without_echoing_the_fault(
     assert any("team-refused" in m for m in spend_lines
                if "unreadable" in m), (
         f"the spend refusal is not attributable to the tenant: {spend_lines}")
+    # ⛔ AND IT PUBLISHES NO COHORT-WIDE FIGURE (review round 5, P2). `ids` is
+    # the WHOLE cohort and `enforce_cohort_cost_cap` only refuses a caller that
+    # is IN it, so a body naming the count tells one tenant how many OTHER
+    # tenants it shares a cohort with — the same cross-tenant disclosure
+    # `enforce_cohort_cost_cap` rules out for the 402 ("carries NO cohort-wide
+    # figure"). The figures belong on the operator line, which the assertion
+    # above already pins.
+    assert "org(s)" not in spend_body, spend_body
+    assert "2026-" not in spend_body, (
+        f"the tenant body publishes the cohort window: {spend_body}")
 
 
 # ── 6. the cap's OWN configuration contract (fail-open is the whole risk) ───
