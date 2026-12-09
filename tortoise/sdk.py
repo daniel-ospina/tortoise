@@ -29969,7 +29969,12 @@ class TortoiseSDK:
         # It is the same shape `decision_lifecycle.concluded_decisions` takes, and
         # that module remains the owner of the rule; this read only adds the topic
         # scope and the newest-end window.
-        rows = proj.g.query(
+        #
+        # ⛔ `ro_query`, never `query`: this is a READ, and GRAPH.QUERY CREATES the
+        # graph it does not find. §17.1's census reds a read that reaches the write
+        # handle with no declared lane, and it is right to — the write handle is how
+        # a read becomes an undeclared write.
+        rows = proj.g.ro_query(
             "MATCH (s)-[:selectedIn]->(e:Event)-[:aboutObject]->(o:Object) "
             f"WHERE {entity_predicate} "
             "  AND coalesce(e.endedAt, '') <> '' "

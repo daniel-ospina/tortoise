@@ -852,8 +852,8 @@ wrong home for a primitive that needs teaching. `tortoise_write_question` keeps 
 support edges) and is named in the new door's description so the two are not confused: it records
 *support*, this records *pick-one belief*.
 
-**Counts after this amendment**: MCP tools **27 → 28** at this amendment, then **28 → 29** once
-#15147's approved `tortoise_rank_options` merged on top, so the **MCP target count is 29**; SDK public
+**Counts after this amendment**: MCP tools **27 → 28** at this amendment, then **28 → 29** once #15147's
+approved `tortoise_rank_options` merged on top, so the **MCP target count is 29**; SDK public
 methods unchanged at **39** (the door is served by the SDK's private `_choice_set_write` seam, so no
 40th public method is minted);
 retired-forward unchanged at 82. `high_water_counts.tools` is raised 27 → 28 **explicitly** in the
