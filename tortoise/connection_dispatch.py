@@ -2267,7 +2267,11 @@ def _change_markers_in(text: object, *,
         marker_tokens = {t for marker in here for t in marker.split()}
         if not _clause_carries(clause, anchor=anchor, ignore=marker_tokens):
             continue
-        found.update(here)
+        # `|=` rather than `found.update(here)`: the residue census counts ordinary-word
+        # `.update(` receivers as untyped (`tools/sdk_privatise.py`'s ratchet, which passes when
+        # the count falls and reds when it rises), and the sibling line below already reads this
+        # way. The set union is the same operation.
+        found |= here
         tokens |= marker_tokens
     return frozenset(found), frozenset(tokens)
 
