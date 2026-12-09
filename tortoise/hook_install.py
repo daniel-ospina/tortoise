@@ -1543,6 +1543,21 @@ _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 #: is ``--close-from`` (an option VALUE) and must not be recursed into.
 _SHELL_COMMAND_FLAGS = frozenset({"-c", "-lc", "-cl", "-ic"})
 
+#: The same question, answered the way bash does: a short-option CLUSTER
+#: containing ``c`` (``-ec``, ``-xc``, ``-euc``) is a command string too, and an
+#: enumerated set misses every cluster nobody thought of. ``--``-prefixed words
+#: are long options and never carry it.  Used by BOTH the ownership predicate and
+#: ``_invokes_script``'s recursion, because they must agree: when they did not,
+#: `bash -ec "<ours>; theirs"` was certified ours AND read the string's argv0 as
+#: the executed command.
+_REPARSING_COMMANDS = frozenset({"eval", ".", "source"})
+
+
+def _is_shell_command_flag(tok: str) -> bool:
+    """Whether ``tok`` is a shell flag whose NEXT token is a command string."""
+    return tok in _SHELL_COMMAND_FLAGS or (
+        not tok.startswith("--") and tok.startswith("-") and "c" in tok[1:])
+
 #: Shell separators that start a new command within a compound command line.
 _SEPARATORS = frozenset({"&&", "||", ";", "|", "&"})
 
@@ -2422,7 +2437,7 @@ def _invokes_script(command: str, script_name: str,
             options = _OPTIONS_WITH_ARG.get(launcher_word, frozenset())
             long_booleans = _BOOLEAN_LONG.get(launcher_word, frozenset())
             short_booleans = _BOOLEAN_SHORT.get(launcher_word, frozenset())
-            if launcher_word in _SHELLS and tok in _SHELL_COMMAND_FLAGS:
+            if launcher_word in _SHELLS and _is_shell_command_flag(tok):
                 # A shell's ``-c`` argument is a command STRING to re-parse.
                 recurse_next = True
             elif tok == "--":
@@ -2993,7 +3008,7 @@ def _command_opens_shell_command_string(
         word = tok.rsplit("/", 1)[-1]
         if word in _SHELLS:
             sees_shell = True
-        elif sees_shell and not quoted and tok in _SHELL_COMMAND_FLAGS:
+        elif (sees_shell and not quoted and _is_shell_command_flag(tok)):
             return True
     return False
 
@@ -3056,6 +3071,17 @@ def _named_container_is_all_ours(layout: HarnessLayout, container: object,
                 # belongs in a hook registration, so "cannot tell" → refuse.
                 if "$((" in command or "((" in command:
                     return False
+                # ⛔ TWO SHAPES A HOOK REGISTRATION NEVER NEEDS AND A DENYLIST
+                # CANNOT FOLLOW. `eval`/`.`/`source` RE-PARSE their arguments, so
+                # a quoted separator after them is not inert (`eval <ours> ';'
+                # theirs` runs theirs) — they cannot be prefix-transparent. And
+                # `$'…'` (ANSI-C quoting) can encode any separator invisibly to
+                # the token text. Both decline.
+                if any(not q and t.rsplit("/", 1)[-1] in _REPARSING_COMMANDS
+                       for t, q, _ in tokens):
+                    return False
+                if any("'" in t[1:] and t.startswith("$") for t, _, _ in tokens):
+                    return False
                 for index, (tok, quoted, lead_literal) in enumerate(tokens):
                     ours_here = any(
                         _token_is_our_script(tok, spec.name, layout.hooks_dir,
@@ -3092,20 +3118,18 @@ def _named_container_is_all_ours(layout: HarnessLayout, container: object,
                             return False
                         continue
                     if tok in _SEPARATORS or tok == "`":
-                        # `2>&1`/`>&2`: the `&` here duplicates a descriptor, it
-                        # does not chain a command — and a registration written
-                        # `<hook> 2>&1` is ours, not a foreign container.
-                        # ⛔ ONLY THE DESCRIPTOR-DUP SPELLING. The test must be
-                        # an EXACT, UNQUOTED operator followed by an fd number:
-                        # `_REDIRECT_RE` is a PREFIX match, so it also matched
-                        # `>/dev/null` — and `<hook> >/dev/null & theirs` then
-                        # certified as ours while bash ran the second command.
+                        # ⛔ ONLY THE DESCRIPTOR-DUP SPELLING, FOR ANY FD. The
+                        # test must be an EXACT, UNQUOTED `N>` operator followed
+                        # by an fd number: a PREFIX regex also matched
+                        # `>/dev/null` (so `<hook> >/dev/null & theirs` passed),
+                        # and membership in `_REDIRECT_OPS` only covers fds 1/2
+                        # (so a hand-edited `<hook> 3>&1` could never converge).
                         if tok == "&" and index >= 1:
                             prev_tok, prev_quoted, _ = tokens[index - 1]
                             next_tok = (tokens[index + 1][0]
                                         if index + 1 < len(tokens) else "")
                             if (not prev_quoted
-                                    and prev_tok in _REDIRECT_OPS
+                                    and re.fullmatch(r"\d*>", prev_tok)
                                     and next_tok.isdigit()):
                                 continue
                         return False

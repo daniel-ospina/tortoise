@@ -923,6 +923,13 @@ def test_neither_repair_path_switches_on_a_hook_that_holds_a_foreign_handler(
     "{hook} 2>err & /usr/local/bin/theirs.sh",
     # ⛔ THE SHELL WORD MAY BE QUOTED: `_as_launcher` accepts `'/bin/bash' -c`.
     '"bash" -c "{hook}; /usr/local/bin/theirs.sh"',
+    # ⛔ A CLUSTERED `-c` IS A COMMAND STRING TOO (`-ec` is the ordinary
+    # "errexit + command" spelling); an enumerated set missed it.
+    'bash -ec "{hook}; /usr/local/bin/theirs.sh"',
+    # ⛔ `eval` RE-PARSES its arguments, so a QUOTED separator after it is live,
+    # and `$'…'` (ANSI-C quoting) can encode a separator invisibly.
+    "eval {hook} ';' /usr/local/bin/theirs.sh",
+    "eval {hook} $'\\n' /usr/local/bin/theirs.sh",
 ])
 def test_a_compound_handler_is_never_treated_as_ours(tmp_path, compound):
     """`_invokes_script` answers "does this line EXECUTE our hook" — so a line
@@ -971,6 +978,7 @@ def test_a_quoted_argument_on_our_handler_is_still_ours(tmp_path):
     # …and a descriptor dup is not a chain: `2>&1` runs nothing.
     doc["tortoise"]["SessionStart"] = [{"command": f"{ours} 2>&1"}]
     doc["tortoise"]["PreToolUse"] = [{"command": f"{ours} 1>&2"}]
+    doc["tortoise"]["Notification"] = [{"command": f"{ours} 3>&1"}]
     doc["tortoise"]["enabled"] = False
     (root / "hooks.json").write_text(json.dumps(doc, indent=2))
 
