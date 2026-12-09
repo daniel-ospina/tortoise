@@ -381,7 +381,7 @@ The multipliers below are taken **from that measurement**, on the same 5.2 k / 1
 | 1 M tokens | 192 documents at the median length (5.2 k each) | 12.44 M | **12.4×** |
 | 1 M tokens | 652 sessions of typical size (1.5 k each) | 23.74 M | **23.7×** |
 | 1 M tokens | 940 short articles (1 k each) | — | **unmeasured** |
-| 1 M tokens | 5,000 notes (200 each) | — | **unmeasured** |
+| 1 M tokens | ≈15,000 notes (66 each — §6.2's note) | — | **unmeasured** |
 
 So the planning numbers are: **≈2.5× for large items, ≈12.4× for average documents, ≈24× for typical sessions,
 and higher the smaller the items get.** A calculator that quotes one number for all five is wrong by an order of
@@ -397,17 +397,23 @@ transparency about which assumption produced the number. The calculator shows th
 could be, and the phrase *"this is an estimate"* — never a quote.
 
 ⛔ **"A session that fills a 1 M-token context" is NOT 1 M tokens of text, and reading it as one overstates the
-spend by about 35× and the amount of text read by three orders of magnitude.** A session *consumes* context by
+spend by at least ~66× and the amount of text read by three orders of magnitude.** A session *consumes* context by
 re-sending the same material every turn; what we extract
 is the **transcript**, which is a small fraction of it. Measured over **a separate cohort of 1,297 real sessions —
 longer on average than §2.1's 489-session capture sample** — as a **mean per session**: **11.8 M tokens consumed,
 2.9 k tokens of transcript** — about **0.025 %**. So a session that burned a full 1 M of context hands us roughly
-**250 tokens of text** — a twentieth of the median document — so it spends about what a median document spends,
-**not in proportion to its size**. On the measured per-stage shape (two of the three stages near-constant) the fits
-put it near **69 k extractor tokens**, i.e. **~2.3 % of a solo plan's recommended 3 M allowance** — and the reading
-this replaces, which treats the 1 M of consumed context as 1 M of extraction input, would be **about 80 % of
-it** — 2.20 M in plus 0.20 M out = 2.41 M on the same fits. The
-figure is a fit-based estimate, not a measurement: nothing that small is in the measured set (§6.1).
+**250 tokens of text** — a twentieth of the median document — so it spends far less than its context suggests, and
+**not in proportion to its size**: the measured median session (1,534 tokens of transcript) already spends **36,415
+extractor tokens**, ≈**1.2 %** of a solo plan's recommended 3 M allowance, because per-item overhead dominates every
+small shape. The reading this replaces, which treats the 1 M of consumed context as 1 M of extraction input, would
+be **about 80 %** of it — 2.20 M in plus 0.20 M out = 2.41 M.
+
+⛔ **And the 36,415 is the measured figure; a 250-token session is not in the measured set (§6.1).** The report's
+document fits (`45,503 + 2.159 × T` in, `22,802 + 0.180 × T` out, fitted on 50 documents) put a 250-token item near
+**69 k** — but they already put the *measured* median session at ~72 k against its measured 36,415, because their
+constant and output terms are document terms and the output fit's R² is 0.020. Those fits are not a source for a
+session figure, so this document does not use them for one; where a small session's spend is needed before it is
+measured, it is stated as unmeasured.
 
 The cost driver is **the number of items, not the size of the context**: per-item overhead dominates every small
 item, so *how many sessions a customer sends* is the quantity that moves the bill, and *how long each agent's context
@@ -660,7 +666,7 @@ These are the owner's. The design is complete without them; each is a number or 
 
 | # | decision | recommendation |
 |---|---|---|
-| 1 | **The extraction rate and the included extraction allowance** | the rate **this design carries is $1.50 per million extractor tokens** (§6.6; stated in `#14245`'s consolidated capacity spec, and still **awaiting the owner's word** on `#14275`); the *included allowance* per tier is undecided. ⛔ **Until both exist the extraction gauge ships READ-ONLY — consumption only, no cap slider and no dollar translation** (`#14275`, 2026-12-02 §5: *"the capacity panel ships with the extraction gauge showing consumption only … because the measurement exists but the two numbers do not"*). The rate-derived cap, the tokens-and-documents translation and the percentage of the **extraction cap** are the **target once decision 1 lands** — not the ship state, and not to be rendered meanwhile. The ingest alert's percentage is gated with it. **So is the credit line**, whose base is `0.20 × (tier allowance + cap)` (§5.1) — with the allowance undecided its value is unevaluable, so extraction's hard stop and states C/E ship gated too, or on a `0.20 × cap` fallback if the owner prefers that. Inventing a tier allowance would be the one number we would have to walk back |
+| 1 | **The extraction rate and the included extraction allowance** | the rate **this design carries is $1.50 per million extractor tokens** (§6.6; stated in `#14245`'s consolidated capacity spec, and still **awaiting the owner's word** on `#14275`); the *included allowance* per tier is undecided. ⛔ **Until both exist the extraction gauge ships READ-ONLY — consumption only, no cap slider and no dollar translation** (`#14275`, 2026-12-02 §5: *"the capacity panel ships with the extraction gauge showing consumption only … because the measurement exists but the two numbers do not"*). The rate-derived cap, the tokens-and-documents translation and the percentage of the **extraction cap** are the **target once decision 1 lands** — not the ship state, and not to be rendered meanwhile. The ingest alert's percentage is gated with it. **So is the credit line**, whose base is `0.20 × (tier allowance + cap)` (§5.1): with the allowance undecided, the credit line and the **cap-set** hard stop are unevaluable, so the extraction cap slider, its C/threshold notices and the cap-set half of its hard stop ship gated — or on a `0.20 × cap` fallback if the owner prefers that. ⛔ **The no-ceiling branch is NOT gated:** §5.1 fixes it at `hard stop = max(0, balance)` with the credit line at zero, and the allowance never enters, so the state most paying accounts are in — and **state E**, which §5.2 defines *as* that stop — are computable today and must not be withheld. Inventing a tier allowance would be the one number we would have to walk back |
 | 2 | **The per-tier included amounts — the storage allowance in money, and the resident graph size in MB** | the rates are decided; neither included amount is confirmed. `product/pricing.json` records both as `DERIVED, NOT OWNER-CONFIRMED`. The storage figure is needed because the credit line's base is `tier + cap` **in money**; the graph figure is the RAM notice's denominator (§5.3 rule 1) |
 | 3 | **Whether the free tier gets a one-off processing bundle** | yes, small and non-renewing — it is how a trial user finds out what the product does |
 | 4 | **Whose inbox the alerts reach** | the account owner; admin copied where an admin role exists (team). Solo and pro have no admin role, so the owner is the only recipient |
