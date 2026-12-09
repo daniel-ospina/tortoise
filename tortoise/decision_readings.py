@@ -529,7 +529,11 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
 
     return {"decision_id": resolved, "as_of": ended_at, "written": written,
             "skipped": sorted(recorded), "unlinked": unlinked,
-            "provenance_unlinked": provenance_unlinked,
+            # ⛔ SORTED AT THE RETURN, not only at the seed: the loop appends the
+            # rows it just created, so a mixed reply (one recorded gap, one new)
+            # would otherwise come back in a different order from the fast exit's
+            # `sorted(...)` — the same field, two exits, two orders.
+            "provenance_unlinked": sorted(provenance_unlinked),
             "source_url": source_url,
             "reason": None if written else "already recorded"}
 
