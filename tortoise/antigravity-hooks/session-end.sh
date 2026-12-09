@@ -470,18 +470,18 @@ print(root0 or s(d.get("cwd")))
   WORKSPACE_ROOT="$(printf '%s\n' "$META" | sed -n '4p')"
 
   # ⛔ A PAYLOAD WE COULD NOT READ AT ALL IS ITS OWN STATE, AND IT MUST LEAVE
-  # EVIDENCE. `IDLE` empty means the parse produced NOTHING. With the ladder
-  # above, "no interpreter anywhere" already exited earlier, so what reaches
-  # here is either a `$PARSE_PY` that did not produce the four lines — it is
-  # missing, not executable, or present-but-not-a-working-python (the "shell
-  # script wearing the name `python3`" shape the guard block names) — or a
-  # payload the interpreter refused (not JSON, not a JSON object). Both fall
-  # through the idle gate below (`"" != "1"`) into the "not finished" branch —
-  # silent no-capture — which is precisely the state this file's header promises
-  # degrades to "file nothing, leave a breadcrumb". It matters more here than
-  # anywhere else: the `Stop` payload is UNVERIFIED (#15607 unknown 3), so a
-  # shape surprise is the plausible failure. `_record_breadcrumb` is pure shell
-  # precisely so it still works when the interpreter is what is broken.
+  # EVIDENCE. `IDLE` empty means the parse produced NOTHING — `$PARSE_PY`
+  # produced none of its four lines (missing, not executable, or
+  # present-and-executable but not a working python: the "shell script wearing
+  # the name `python3`" shape the guard block names), or the payload was not a
+  # JSON object. The ladder above already exits when NO interpreter resolves,
+  # so this is the parse-failed state. ⛔ WITHOUT THIS BRANCH both cases fall
+  # through the idle gate below (`"" != "1"`) into the "not finished" path and
+  # exit 0 in SILENCE — which is exactly the state this file's header promises
+  # never happens (#4314). It matters more here than anywhere else: the `Stop`
+  # payload is UNVERIFIED (#15607 unknown 3), so a shape surprise is the
+  # plausible failure. `_record_breadcrumb` is pure shell, so the evidence
+  # still gets written when the interpreter is what is broken.
   if [ -z "$IDLE" ]; then
     _record_breadcrumb antigravity \
       "the installed Antigravity Stop hook could not read its stdin payload: $PARSE_PY produced no fields (it may be missing, not executable, or not a working python — a stub wearing the name), or the payload is not a JSON object, so nothing was filed. The Stop payload is unverified (#15607 unknown 3), so this is the shape to report, not to work around; if PYTHON_BIN is set, check that it runs a real python"
