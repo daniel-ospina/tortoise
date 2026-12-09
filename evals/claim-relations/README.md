@@ -256,12 +256,14 @@ FLAG, not a missing capability.
   | a change argument on the EARLIER side (`report-021`) | `nothing` | the state leg is directional, so the leg records nothing rather than letting a rung call a temporal update a conflict |
   | a source denying its own content (`report-006`) | `conflict` | the CONTROL — and it is decided by the LOCALISED-REFUTATION band before the leg is reached, which is the band's authority staying intact |
 
-  The measured effect on this corpus, per mechanism (before → after, the guard being the
-  only behavioural delta): `none` 6→**12** caught, `jev` 13→**16**, `llm` 12→**16**,
-  `llm-escalate` 12→**15**, `jev+llm` 13→**16**; false alarms `jev` 14→**2**, `llm` 7→**2**,
-  `llm-escalate` 7→**2**, `jev+llm` 14→**2**, `none` 0→0. Model calls also fall — `jev`
-  138→**69**, `llm` 138→**69**, `llm-escalate` 46→**23** — because a pair the leg decides is
-  never asked.
+  The measured effect on this corpus, per mechanism, is stated for the NO-MODEL row only,
+  because it is the only one re-measured here: `none` **6→12** caught, `0→0` false alarms,
+  `63→31` held. ⛔ The ARMED rows' before/after figures are deliberately NOT repeated here
+  (#15652 review 21): they were measured on a 61-case corpus that no longer exists at this
+  head, the two branches that merged since produced two incompatible sets of them, and no
+  credential resolves on this box to settle which — the `‡` note under the table says which
+  corpus the table's armed cells came from, and re-running them where a key resolves is the
+  only way to quote new ones.
   ⛔ **The remaining two false alarms are the aesthetic pairs**, and they are correct
   under the owner ruling below; the attribution leg does not touch them, and neither does
   any mechanism. ⚠️ Known residuals of the leg, stated rather than discovered later, most in
@@ -382,7 +384,7 @@ design is cluttered" are recorded as conflicts. The owner ruling — relayed ont
 [boundary correction 7364569946](https://github.com/daniel-ospina/tortoise/issues/14924#issuecomment-7364569946),
 not left in a chat — is that aesthetic judgements are *encoded requirements*: subjective,
 and still critical for a founder handing autonomy to agents. Under that reading these two
-are **correct**, so Jev reads **16 caught of 70** — the two recorded false alarms ARE these
+are **correct**, so an armed row's two recorded false alarms ARE these
 pairs, not errors — rather than carrying them as wrong. They are now the ONLY false alarms
 any mechanism records on this corpus.
 

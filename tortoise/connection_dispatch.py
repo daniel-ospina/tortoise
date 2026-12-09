@@ -3101,7 +3101,19 @@ def _names_a_predicate(tokens: Sequence[str]) -> bool:
     NOUN PHRASE, so a predicate inside it means the window ran past the phrase, and the
     report is then an UNIDENTIFIED source rather than a typed one.
     """
-    return any(token in REPORT_PREDICATES for token in tokens)
+    # ⛔ AND A MODIFIER THAT *IS* A PREDICATE HOMONYM IS NOT A SPANNED VERB (#15652 review
+    # 21, measured): applying this to the whole candidate refused ``the recorded deed`` and
+    # ``the stated terms`` too, turning a genuine two-record conflict into a miss AND vetoing
+    # the extraction arm's own NAND on it. A predicate is only a SPANNED VERB when a
+    # non-determiner token PRECEDES it inside the candidate — ``alice said the lease`` (the
+    # window ran past the phrase) versus ``the recorded deed`` (the participle is the
+    # modifier). ⚠️ Residual, stated: a modifier placed BEFORE the participle
+    # (``the recently recorded deed``) still abstains — a miss, never a write.
+    for index, token in enumerate(tokens):
+        if token in REPORT_PREDICATES and any(
+                earlier not in _DETERMINERS for earlier in tokens[:index]):
+            return True
+    return False
 
 
 def _attribution_frame(words: Sequence[str],

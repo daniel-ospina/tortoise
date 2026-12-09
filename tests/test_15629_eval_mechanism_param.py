@@ -39,9 +39,9 @@ EVAL = REPO / "evals" / "claim-relations" / "run.py"
 #: and a better band must be allowed to improve them without a re-pin. That distinction
 #: is the repo rule (`AGENTS.md`, "Tests prove the product works"): a test whose only
 #: repair is re-pinning a number is pinning the design, not the behaviour. Measured at
-#: this head: caught 12, replaced 5, false alarms 0, held 23 — the bounds below are what
-#: must never regress. An earlier cut asserted equality on all three and would have
-#: reddened the day the band learned `conflict-004`.
+#: the merged 83-case head: caught 12, replaced 10, false alarms 0, held 31 — the bounds
+#: below are what must never regress. An earlier cut asserted equality on all three and
+#: would have reddened the day the band learned `conflict-004`.
 #: ⛔ The #15646 corpus (34 report/hedge cases) moved the corpus counts and RAISED the
 #: caught floor from 5 to 12 (measured on ONE corpus: without the leg the `none` arm catches
 #: 6 of the 17 conflict pairs, with it 12 — the floor's rise from the older 41-item corpus's
