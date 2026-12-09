@@ -187,12 +187,13 @@ driving main's file through the same harness yields the MERGED row, not the 6/17
 tree that reads `6/17` is `#15645`'s, which is what the row's label says. ⚠️ The same has
 happened to the second row's branch: its tip now carries both legs because main — which by
 then carried `#15645` — was MERGED into it, so it also yields the MERGED row (measured).
-⛔ The second row reproduces from that branch's HEAD BEFORE the merge and NOT from an earlier
-commit on it: the absence of a `continuity_is_evidence` arm is necessary but NOT sufficient —
-earlier commits on the branch lack the arm too and yield different counts on the same 83-case
-set (measured `7/56` at one of them), because the dispatch module is not byte-identical across
-that range. The tree that reads `4/56` is that pre-merge head, identified by its position as
-the merge's first parent, not by the branch name.
+⛔ The second row reproduces from that branch's HEAD BEFORE the merge — the merge's first
+parent — and the absence of a `continuity_is_evidence` arm is necessary but NOT sufficient to
+pick a tree: every commit of the branch lacks the arm (measured: 0 references across the whole
+range), yet only some reproduce `4/56` — others give `7/56`, `6/56` or `10/56` on the same
+83-case set (measured), because the dispatch module is not byte-identical across that range.
+So read the figures as that pre-merge head's, identified by its position, not by the arm's
+absence and not by the branch name.
 
 Same cases, same scopes, same scoring; only the dispatch module differs. The MERGED row reproduces
 `run.py --mechanism none` exactly (12/17, 10/10, 0/56, 31 held, 78 correct).
