@@ -2029,7 +2029,8 @@ def _dir_suffix_matches(tok: str, hooks_dir: str) -> bool:
 
 def _token_is_our_script(tok: str, script_name: str, hooks_dir: str | None,
                          root: str | os.PathLike[str] | None = None,
-                         *, lead_literal: bool = False) -> bool:
+                         *, lead_literal: bool = False,
+                         require_absolute: bool = False) -> bool:
     """True when a single EXECUTED token names our script under ``hooks_dir``.
 
     ``lead_literal`` says the token's first character is a ``$`` bash does NOT
@@ -2039,8 +2040,17 @@ def _token_is_our_script(tok: str, script_name: str, hooks_dir: str | None,
 
     Basename alone is not enough; the rejected forms are documented in
     :func:`_invokes_script`.
+
+    ``require_absolute`` is the OWNERSHIP-GATE switch (``absolute_command``
+    layouts): the handler runs from the AGENT's cwd, not the install root, so a
+    relative or ``$VAR``-prefixed token resolves against a directory this
+    module cannot know and is therefore never certifiably ours.  Drift
+    detection leaves it False — it must still recognise the ``$PWD``/relative
+    spellings so it can flag and repair them.
     """
     if Path(tok).name != script_name:
+        return False
+    if require_absolute and (tok.startswith("$") or not os.path.isabs(tok)):
         return False
     if hooks_dir is None:
         return True
@@ -2089,7 +2099,8 @@ def _token_is_our_script(tok: str, script_name: str, hooks_dir: str | None,
 def _invokes_script(command: str, script_name: str,
                     hooks_dir: str | None,
                     root: str | os.PathLike[str] | None = None,
-                    *, matched: list[str] | None = None) -> bool:
+                    *, matched: list[str] | None = None,
+                    require_absolute: bool = False) -> bool:
     """True when a command line EXECUTES our script under ``hooks_dir``.
 
     ``matched``, when given, receives the raw token the classifier resolved as
@@ -2322,7 +2333,8 @@ def _invokes_script(command: str, script_name: str,
             # unknowable, and a conditional RHS behind it is judged foreign.
             query_operand_pending = False
             if _token_is_our_script(tok, script_name, hooks_dir, root,
-                                    lead_literal=lead_literal):
+                                    lead_literal=lead_literal,
+                                    require_absolute=require_absolute):
                 query_list_status = ("failure" if query == "negated"
                                      else "success")
             continue
@@ -2334,7 +2346,8 @@ def _invokes_script(command: str, script_name: str,
             # shell's positional args ($0, $1, …), not commands.
             expect_cmd = False
             if _invokes_script(tok, script_name, hooks_dir, root,
-                               matched=matched):
+                               matched=matched,
+                               require_absolute=require_absolute):
                 return True
             continue
         if skip_next:
@@ -2485,7 +2498,8 @@ def _invokes_script(command: str, script_name: str,
             continue
         expect_cmd = False
         if _token_is_our_script(tok, script_name, hooks_dir, root,
-                                lead_literal=lead_literal):
+                                lead_literal=lead_literal,
+                                require_absolute=require_absolute):
             if matched is not None:
                 matched.append(tok)
             return True
@@ -3028,6 +3042,12 @@ def _named_container_is_all_ours(layout: HarnessLayout, container: object,
 
     An EMPTY container is all-ours (vacuously): it holds no foreign handler, so
     re-arming it only affects the definition we created.
+
+    ⛔ ``absolute_command`` LAYOUTS RUN FROM THE AGENT'S CWD. A relative or
+    ``$VAR``-prefixed command in such a layout resolves against the cwd, not
+    the install root, so it is declined outright (``require_absolute``) —
+    certifying it would switch on a script at a path this module cannot prove
+    is ours.
     """
     if not isinstance(container, dict):
         return False
@@ -3085,7 +3105,8 @@ def _named_container_is_all_ours(layout: HarnessLayout, container: object,
                 for index, (tok, quoted, lead_literal) in enumerate(tokens):
                     ours_here = any(
                         _token_is_our_script(tok, spec.name, layout.hooks_dir,
-                                             root, lead_literal=lead_literal)
+                                             root, lead_literal=lead_literal,
+                                             require_absolute=layout.absolute_command)
                         for spec in layout.scripts)
                     if quoted:
                         # ⛔ A QUOTED SPAN IS NOT AUTOMATICALLY INERT, AND NOT
@@ -3148,7 +3169,8 @@ def _named_container_is_all_ours(layout: HarnessLayout, container: object,
                         # `x=$(…)`, `<(...)`, `>(...)`: a command runs too.
                         return False
                 if not any(_invokes_script(command, spec.name,
-                                           layout.hooks_dir, root)
+                                           layout.hooks_dir, root,
+                                           require_absolute=layout.absolute_command)
                            for spec in layout.scripts):
                     return False
     return True

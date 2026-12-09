@@ -1028,6 +1028,65 @@ def test_a_quoted_hook_path_with_a_shell_metacharacter_is_still_ours(tmp_path):
         f"{upgrade.actions}")
 
 
+@pytest.mark.parametrize("foreign_command", [
+    # ⛔ ``absolute_command`` runs the handler from the AGENT's cwd, NOT the
+    # install root. A relative or ``$VAR``-prefixed command therefore resolves
+    # against a directory the ownership gate cannot know — bash runs the script
+    # at THAT path, not the install's — so the gate must decline it. Certifying
+    # it flipped `enabled` and started a script at a path the predicate could
+    # not prove was ours (review finding, fixed by `require_absolute`).
+    "hooks/tortoise-session-end.sh",
+    "$PWD/hooks/tortoise-session-end.sh",
+    "${PWD}/hooks/tortoise-session-end.sh",
+    "$CLAUDE_PROJECT_DIR/hooks/tortoise-session-end.sh",
+])
+def test_a_relative_or_variable_command_is_never_certified_ours(
+        tmp_path, foreign_command):
+    """A relative/``$VAR`` command must not be certified "ours" on an
+    absolute-command layout.
+
+    The command is parked under a NON-``layout.scripts`` event (`SessionEnd`),
+    so the merge loop never rewrites it to our absolute path: it survives both
+    repair paths, and the ownership predicate is the ONLY thing standing between
+    the gate and a foreign script.
+
+    Mutation: drop the `require_absolute` term from `_named_container_is_all_ours`
+    — the predicate certifies the command, both repair paths flip `enabled`,
+    and the first two assertions RED.
+    """
+    home = tmp_path / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    ours_end = str(root / "hooks" / "tortoise-session-end.sh")
+    ours_start = str(root / "hooks" / "tortoise-session-start.sh")
+    doc = json.loads((root / "hooks.json").read_text())
+    doc["tortoise"] = {
+        "Stop": [{"type": "command", "command": ours_end}],
+        "SessionStart": [{"type": "command", "command": ours_start}],
+        "SessionEnd": [{"type": "command", "command": foreign_command}],
+        "enabled": False,
+    }
+    (root / "hooks.json").write_text(json.dumps(doc, indent=2))
+
+    upgrade = hook_install.upgrade_install(root, "antigravity")
+    assert upgrade.refused is None, upgrade.refused
+    after = json.loads((root / "hooks.json").read_text())["tortoise"]
+    assert after["enabled"] is False, (
+        f"`hooks upgrade` switched on a command that resolves elsewhere: "
+        f"{foreign_command!r}")
+    assert after["SessionEnd"][0]["command"] == foreign_command, (
+        "the foreign command must survive the repair — the predicate, not the "
+        "merge loop, is what this test pins")
+
+    again = install_capture("antigravity", home=home)
+    assert again.ok, again.error
+    assert json.loads((root / "hooks.json").read_text())["tortoise"][
+        "enabled"] is False, (
+        f"`install antigravity` switched on a command that resolves elsewhere: "
+        f"{foreign_command!r}")
+    assert any("switched off" in a for a in again.actions), again.actions
+
+
 def test_install_then_status_is_clean_and_upgrade_is_a_no_op(tmp_path):
     """The installer produces state the drift detector calls current, and the
     repair path changes nothing — the layout-registry contract every sibling
