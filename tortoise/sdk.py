@@ -1301,7 +1301,8 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
         return None
 
 
-def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None):
+def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
+                            out=None):
     """The lexical leg's RECORD searcher for THIS request — or ``None`` (#13103).
 
     The fault-in tail of :func:`search_engine.run_fts_query`. A
@@ -1366,6 +1367,18 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None):
     four-argument shape above is load-bearing, and a callable carrying its own
     provenance is how the tail names WHY the record was asked in ``leg_trace``
     without the ordering pass learning a new parameter.
+
+    ⛔ ``out`` IS HOW A STAND-DOWN SURVIVES THE ``None`` (#15546 review). ``None`` means one
+    of several things and only ONE of them is a decision — the ``serve`` route
+    above. Without a channel for it, an armed leg a COMPLETE declaration turned
+    OFF is indistinguishable in ``leg_trace`` from a deployment that never armed
+    the leg at all: the `#13610` failure mode (built, deployed, never taken) in
+    the trace that exists to detect it. The caller-owned sink is the shape
+    ``record_lexical.set_read_route`` already takes (``out``), and the door fills
+    it with ``declined_reason`` / ``route_reason`` on the ``serve`` arm; the
+    caller writes the ``declined`` entry. ⚠️ NO CAUSE IS NAMED FOR THE OTHER ``None``
+    paths (unarmed, no tenant, a swallowed exception) — the door cannot tell them
+    apart, and inventing a reason is the conflation this leg exists to end.
     """
     try:
         from .record_lexical import armed, searcher, set_read_route
@@ -1385,7 +1398,7 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None):
         # exception) — stated here because three paragraphs used to promise an
         # unconditional override that only exists in one of the two flag positions.
         route = None
-        provenance: dict = {}
+        provenance: dict = out if out is not None else {}
         if projection is not None:
             route = set_read_route(projection.g, provenance)
             # ⛔ WHICH DECLARATION PRODUCED THE VERDICT (#15546 review). The route
@@ -1400,6 +1413,14 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None):
             # silent (#4999).
             declared_by = provenance.get("declaration_source")
         if route is not None and not route.fetches_record:
+            if out is not None:
+                # ⛔ THE DECISION, NAMED WHERE IT IS MADE. `route.route` is `serve`
+                # here, so the reason is the route's own name rather than a
+                # narrative: `residency-serve` reads as a residency verdict in the
+                # same vocabulary as `residency-miss`, which is what a trace
+                # consumer keys on.
+                out["declined_reason"] = f"residency-{route.route}"
+                out["route_reason"] = route.reason
             return None
         reader = searcher(carried=getattr(sdk, "_record_tenant", None),
                           timeout_ms=timeout_ms)
@@ -49857,7 +49878,27 @@ class TortoiseSDK:
         # the read for the graph branch after a cancellation. Derived with the
         # identical expression degradation_chain uses (`int(elevated or
         # VECTOR_LEG_BUDGET_MS)`) rather than a second guess at it.
+        # ⛔ "WAS THIS LEG ASKED" — ONE definition, TWO consumers (#15546 review).
+        # It gates the record leg's STAND-DOWN entry (written a few lines below)
+        # AND the `#8447` truncation proof (`_lost_leg_owners`), so a second
+        # spelling of it could drift from the first and let a leg that was never
+        # asked carry an entry that says it stood down. Same predicate
+        # ``degradation_chain`` submits on: a leg is asked only when its strategy
+        # is enabled AND it has a question (the dense leg needs a query VECTOR).
+        # A leg never asked is a DECLARED capability gap — no embedder installed,
+        # say — not a drop from a set this read matched.
+        _asked_legs = {
+            "fts": bool(strategies.get("fts") and query),
+            "vector": bool(strategies.get("vector") and query_vec),
+            "structural": bool(strategies.get("structural")),
+        }
         _leg_budget_ms = int(_elevated_timeout_ms or VECTOR_LEG_BUDGET_MS)
+        # ⛔ THE ROUTE'S STAND-DOWN IS CARRIED OUT OF THE DOOR, because `None` is
+        # not a verdict (#15546 review). Hoisted above the call so the sink is in
+        # scope where the trace entry is written, below.
+        _text_route: dict = {}
+        _pg_text = _record_lexical_searcher(
+            self, timeout_ms=_leg_budget_ms, projection=proj, out=_text_route)
         raw_results = degradation_chain(
             graph, query, struct_kind, query_vec, strategies,
             entity_type=entity_type, limit=str_limit,
@@ -49917,9 +49958,34 @@ class TortoiseSDK:
             # DSN, no tenant) keeps the graph branch byte-identically, which is
             # correct: the payload is still in the graph and its index still
             # covers it.
-            pg_text=_record_lexical_searcher(self, timeout_ms=_leg_budget_ms,
-                                             projection=proj),
+            pg_text=_pg_text,
         )
+
+        # ⛔ AND ONLY WHEN THE LEG WAS ASKED (#15546 review). A `query=None` full
+        # scan activates `structural` alone (`classify_query`) and asks no text leg,
+        # so there is nothing to stand down — and an `fts` entry on that trace
+        # DEFEATS the `#12382` hatch that lets a structural-only read out of
+        # `declared_degraded_read` (the filter removes non-LEG entries only, and
+        # this one names a real leg slot). Measured shape: a correct 3-row full
+        # scan with the record leg armed and a COMPLETE `:Meta` node WOULD declare
+        # `degraded_read: True, vector_leg_unavailable: True, reason="leg_absent"`
+        # — blaming an embedder the read never consulted (the reviewer exercised the
+        # two predicates over both traces). Same predicate `_asked_legs` publishes,
+        # taken from the single definition above, because this entry is written first.
+        if (status_trace is not None and _asked_legs["fts"]
+                and _text_route.get("declined_reason")):
+            # ⛔ AN ARMED LEG STOOD DOWN IS NOT AN UNARMED DEPLOYMENT, and the
+            # difference has a different repair: the first is a residency
+            # declaration to revisit, the second is `TORTOISE_RECORD_TEXT_LEG`.
+            # The shipped behaviour wrote NOTHING here, so a COMPLETE `:Meta`
+            # declaration read exactly like a leg nobody ever armed.
+            status_trace.append(_trace_entry(
+                "fts", ran=False, degraded=False,
+                reason=_text_route["declined_reason"], count=0, declined=True,
+                provenance="record_lexical",
+                residency=_text_route.get("route_reason"),
+                residency_source=_text_route.get("declaration_source"),
+                residency_declaration_read=_text_route.get("declaration_read")))
 
         if _bm25_lexical and "vector" not in _floored_legs:
             # #8488: re-score the lexical slot in-process. Bounded by
@@ -49988,29 +50054,18 @@ class TortoiseSDK:
         # circuit breaker was invisible — its rows were never read and are
         # unreachable, exactly like rows behind the cap. Ask the trace.
         #
-        # ``_asked_legs`` mirrors ``degradation_chain``'s own submit predicate (a
-        # leg is only asked when the strategy is enabled AND it has a question:
-        # the sparse/structural legs need a query, the dense leg needs a query
-        # VECTOR). A leg that was never asked is a DECLARED capability gap — no
-        # embedder installed, say — not a drop from a set this read matched;
-        # ``status: degraded`` is the field that reports it, and marking every
-        # read on a keyword-only deployment truncated would be the false positive
-        # that trains readers to ignore this marker.
-        #
-        # ⛔ COMPUTED HERE, BEFORE the first early return below. The fold used to
-        # sit with the exactness proof, ~700 lines further down, so the two
-        # returns that leave this block (the #4028 floored vector leg, and
-        # ``no_fallback_applicable``) shipped ``truncated: false`` over a read
-        # whose sparse leg never answered — 0 rows marked COMPLETE over a store
-        # that was only half read. Every return after this point consults it.
+        # ``_asked_legs`` is computed ABOVE the chain (#15546 review: it gates
+        # the record leg's stand-down entry too, so it has one definition). It
+        # mirrors ``degradation_chain``'s own submit predicate, and it must be
+        # complete BEFORE the first early return below: the fold used to sit with
+        # the exactness proof, ~700 lines further down, so the two returns that
+        # leave this block (the #4028 floored vector leg, and
+        # ``no_fallback_applicable``) shipped ``truncated: false`` over a read whose
+        # sparse leg never answered — 0 rows marked COMPLETE over a store that was
+        # only half read. Every return after this point consults it.
         #
         # ``skip_from`` is the BM25 arm's provenance (see the call site): its
         # entries are appended after the chain and describe the ARM.
-        _asked_legs = {
-            "fts": bool(strategies.get("fts") and query),
-            "vector": bool(strategies.get("vector") and query_vec),
-            "structural": bool(strategies.get("structural")),
-        }
         from .truncation import lost_leg_owners as _lost_leg_owners
         _lost_legs = _lost_leg_owners(
             _asked_legs, status_trace, skip_from=_bm25_trace_start)

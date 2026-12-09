@@ -877,10 +877,16 @@ ranks. This is a second candidate generator whose union is by RANK, so a faulted
 reachability — and, on a SATURATED answer, can also displace a hit the resident graph found: the two
 ranked lists INTERLEAVE (a strong record match can land at position 2 of the pool), so up to
 `FAULT_IN_TAIL_MAX_ROWS` of the graph's lowest-ranked rows leave the leg's answer, while no row's
-SCORE is ever changed. ⚠️ **The earlier claim that it "can never displace a hit the resident graph
-found" is CORRECTED**: appending every record row at a rank ≥ `limit` meant a faulted-in candidate could never be
-seen once the graph's answer was full, which is exactly the deployed probe. On a saturated answer the
-two ranked lists are fused by `FAULT_IN_RRF_K` (the caller's own fusion constant) and each row keeps
+SCORE is ever changed. ⛔ **This is a deliberate CHANGE, not a correction of what shipped.** The
+pre-`#15546` code never reached the record on a saturated answer at all — it early-returned on
+`len(resident) >= limit` in `8cfd687cde:tortoise/search_engine.py` (`run_fts_query`'s tail) and
+appended only below `limit` — so *"can never displace a hit the resident graph found"* was an
+accurate description of the code that existed. What it was NOT was an accurate description of the deployed
+behaviour: with the leg armed, a record-only node whose words are in the query was unfindable on
+exactly the answers a partial cache produces, which is the measured probe. This change buys that
+findability on purpose and states its price — up to `FAULT_IN_TAIL_MAX_ROWS` of the graph's
+lowest-ranked rows give way — rather than keeping the old property and the old blindness.
+On a saturated answer the two ranked lists are unified by RANK and each row keeps
 its own scorer's score, with equal rank keeping the RESIDENT row first; the record's share of the pool
 is capped per query by `FAULT_IN_TAIL_MAX_ROWS`. The scorer is Postgres's own, and it was chosen on
 measurement rather than taste: #13099 measured it on
@@ -910,8 +916,10 @@ ceiling, which §9.1 attributes to the LEG and not to the window. The window's o
 the record's rather than appended to, so on a partial cache the record's strongest matches for a query
 **take pool slots** from that answer — capped per query (`FAULT_IN_TAIL_MAX_ROWS`), and only ever the
 graph's LOWEST-ranked rows (equal rank keeps the resident row first). This section used to say *"a tail
-cannot out-rank the window it fills"*; with rank fusion it can, which is why the earlier
-*"can never displace a hit the resident graph found"* claim was corrected rather than kept. That is a
+cannot out-rank the window it fills"*; with rank fusion it can, so the earlier *"can never displace a
+hit the resident graph found"* property was **given up deliberately** — it was true of the code that
+shipped (the tail never reached the record on a saturated answer), and it was blind on a partial
+cache — rather than kept. That is a
 RANKING change and it arrives **ahead of the measurement that was to decide whether Postgres text
 search serves our queries at least as well** (`#14015`, the `_`-preserving tokeniser gate, and
 `#15597`'s owner direction). What is recorded here and nowhere else: the tokenisers still differ

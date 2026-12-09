@@ -315,36 +315,37 @@ def _measure_tail(graph, scope, query: str, limit: int, sdk_like=None,
     # CEILING (`RECORD_STATEMENT_TIMEOUT_MS`, 15 000 ms) and measures a read no
     # search ever makes — and would hide the folded arm's per-statement
     # multiplier behind a budget that never trips it.
+    door_verdict: dict = {}
     pg_text = _record_lexical_searcher(
         sdk_like, timeout_ms=leg_budget_ms,
-        projection=SimpleNamespace(g=graph))
+        projection=SimpleNamespace(g=graph), out=door_verdict)
     # ⛔ A MISSING SEARCHER IS DECIDED FIRST, and as a CHECK rather than an abort:
     # a door that hands back nothing while the router said `fetch-record` is a
     # MEASURED product inconsistency, so it belongs in the report at exit 3 — not
     # in "no verdict" at exit 2, which is for a measurement that could not be
     # taken. (Bailing out here also skipped every later arm and never emitted the
     # `route` field the message pointed at.)
-    # ⛔ Do NOT name a cause when it is absent: the door returns None for four
-    # reasons (leg unarmed, router `serve`, an unresolvable tenant, a swallowed
-    # exception) and this function cannot tell them apart. The artifact is still
-    # COMPLETE — `warm_ms` is a number and `door` says what happened — because a
-    # `None` here used to reach `round()` in `main` and take the whole run (and its
-    # `--json-out`) down with it, turning a measured inconsistency into a crash.
+    # ⛔ AND THE DOOR NOW SAYS WHICH `None` IT MEANT (#15546 review): a `serve`
+    # route is a DECISION and arrives as `declined_reason`, so the artifact can
+    # name it instead of leaving four causes folded into one. ⚠️ "No
+    # `declined_reason`", never "an empty sink": `set_read_route` fills the sink
+    # with the declaration provenance BEFORE the searcher is built, so a
+    # tenant-less read leaves it populated and only this key absent — the "no key
+    # vs never filled" distinction its own `out` contract exists to keep.
     if pg_text is None:
         return {"rows": [], "leg_trace": [], "warm_ms": 0.0,
-                "door": _door_payload(None, routed)}
+                "door": _door_payload(None, routed, door_verdict)}
     # ⛔ AND THE DOOR WAS ASKED, SO ITS ANSWER MUST BE THE ROUTER'S. A door that
     # stopped consulting the router (always returning a searcher when armed)
     # leaves every downstream check green — the tail still finds the needle — so
     # the routing half of this change would be reported, never measured.
-
     leg_trace: list[dict] = []
     t0 = time.perf_counter()
     rows = run_fts_query(graph, query, entity_type="point", limit=limit,
                          timeout_ms=5000, leg_trace=leg_trace, pg_text=pg_text)
     elapsed_ms = (time.perf_counter() - t0) * 1000
     return {"rows": rows, "leg_trace": leg_trace, "warm_ms": elapsed_ms,
-            "door": _door_payload(pg_text, routed)}
+            "door": _door_payload(pg_text, routed, door_verdict)}
 
 
 def _measure_fault_in(sdk_like, org: str, gid: str, ids: list[str]) -> dict:
@@ -419,7 +420,7 @@ def _measure_index(scope, query: str, limit: int, seed_dsn: str,
 
 
 
-def _door_payload(pg_text, routed: dict | None) -> dict:
+def _door_payload(pg_text, routed: dict | None, verdict: dict | None = None) -> dict:
     """What the DOOR supplied, recorded in one shape for every arm.
 
     ``expects_searcher`` is ``route.fetches_record`` — the router's own verdict on
@@ -427,13 +428,24 @@ def _door_payload(pg_text, routed: dict | None) -> dict:
     a legitimate ``serve`` route also carries a reason, so keying on the reason
     alone reports a correct ``None`` as a door failure (the false fire this check
     was written to remove). ``routed=None`` means the arm did not ask the router at
-    all, which is NOT a pass either — ``_door_checks`` says so rather than
-    silently returning True.
+    all, which is NOT a pass either — ``_door_supplies`` / ``_door_matches_router`` say so
+    rather than silently returning True.
+
+    ⛔ ``verdict`` is the door's OWN sink (``sdk._record_lexical_searcher(out=...)``)
+    and it is the only place a STAND-DOWN is NAMED: on a ``serve`` route there is
+    no searcher to carry ``residency_reason``, so without this the artifact could
+    say "no searcher" and not whether that was a decision or a failure. ⚠️ It is
+    ``declined_reason``, never "the sink is empty" — the sink also carries the
+    declaration provenance on every ASSESSED arm.
     """
+    verdict = verdict or {}
     return {"supplied": pg_text is not None,
             "reason": getattr(pg_text, "residency_reason", None),
             "expected": routed["reason"] if routed else None,
-            "expects_searcher": bool(routed["fetches_record"]) if routed else None}
+            "expects_searcher": bool(routed["fetches_record"]) if routed else None,
+            "declined": verdict.get("declined_reason"),
+            "declaration_source": verdict.get("declaration_source"),
+            "declaration_read": verdict.get("declaration_read")}
 
 
 def _door_supplies(measured: dict) -> bool:
@@ -537,8 +549,10 @@ def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
     class _SdkLike:
         _record_tenant = (org, gid)
 
+    door_verdict: dict = {}
     pg_text = _record_lexical_searcher(
-        _SdkLike(), timeout_ms=500, projection=SimpleNamespace(g=graph))
+        _SdkLike(), timeout_ms=500, projection=SimpleNamespace(g=graph),
+        out=door_verdict)
     if pg_text is None:
         # ⛔ THE SWEEP ALREADY RAN (`dry_run=False` above), so its evidence must
         # survive a door that then supplied nothing: reporting a bare dict here made
@@ -552,7 +566,7 @@ def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
             "report_reason": report.reason,
             "search_after_eviction": [],
             "nonresident_key_still_found": False,
-            "door": _door_payload(None, routed),
+            "door": _door_payload(None, routed, door_verdict),
         }
     after_rows = run_fts_query(graph, "vendor invoices item 7", entity_type="point",
                                limit=limit, timeout_ms=5000, pg_text=pg_text)
@@ -566,7 +580,7 @@ def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
         # ⛔ NON-VACUOUS: `p7` is not in the graph at all (see `_seed_graph`), so
         # this is only true if the record answered it.
         "nonresident_key_still_found": any(r[0] == "p7" for r in after_rows),
-        "door": _door_payload(pg_text, routed),
+        "door": _door_payload(pg_text, routed, door_verdict),
     }
 
 def main(argv: list[str] | None = None) -> int:
@@ -637,6 +651,18 @@ def main(argv: list[str] | None = None) -> int:
     sat = _measure_tail(graph, scope, SATURATED_QUERY, args.limit, sdk_like,
                         routed=routed)
     sat_ids = [row[0] for row in sat["rows"]]
+    #: THE GRAPH'S OWN LEG ON THE SAME QUERY, with the record tail switched OFF
+    #: (`pg_text=None`). ⛔ `sat` is the FUSED answer: it holds `limit` rows
+    #: whenever the record can fill the page — the short arm tops the graph's
+    #: answer up, the saturated one interleaves into it — so its LENGTH is a fact
+    #: about the record's candidates, never about the graph's answer, and the
+    #: first version's `len(sat["rows"]) >= limit` was true over a SHORT graph
+    #: answer too. "The graph answered in full" is a fact about THIS list, and
+    #: only about it.
+    from tortoise.search_engine import run_fts_query as _run_fts_query
+    sat_graph_rows = _run_fts_query(
+        graph, SATURATED_QUERY, entity_type="point", limit=args.limit,
+        timeout_ms=5000)
     tail_ids = [row[0] for row in tail["rows"]]
     missing = [pid for pid in tail_ids if pid not in
                {f"p{i}" for i in range(RESIDENT_COUNT)}]
@@ -660,7 +686,7 @@ def main(argv: list[str] | None = None) -> int:
         #: still in it. Both halves matter — a short graph answer proves nothing
         #: (that arm passed before the fix), and a full one with the needle
         #: present is the deployed defect closed.
-        "saturated_graph_answer_is_full": len(sat["rows"]) >= args.limit,
+        "saturated_graph_answer_is_full": len(sat_graph_rows) >= args.limit,
         "needle_found_on_saturated_answer": NEEDLE_ID in sat_ids,
         # ⛔ the CUSTOMER-VISIBLE assertion: the node came back WITH CONTENT.
         "needle_content_returned": bool(
@@ -752,6 +778,11 @@ def main(argv: list[str] | None = None) -> int:
                  #: this change, which the needle-finding checks cannot see.
                  "door": tail.get("door"),
                  "leg_trace": tail["leg_trace"]},
+        #: The GRAPH'S own answer for the same query — the population the
+        #: `saturated_graph_answer_is_full` check is about, printed so a reader
+        #: can see the arm was SATURATED rather than infer it from a boolean.
+        "saturated_graph": {"count": len(sat_graph_rows),
+                            "top": [r[0] for r in sat_graph_rows[:5]]},
         "saturated_tail": {"rows": [r[0] for r in sat["rows"]][:10],
                            "warm_ms": round(sat["warm_ms"], 2),
                            "door": sat.get("door"),
