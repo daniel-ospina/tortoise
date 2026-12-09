@@ -1353,12 +1353,16 @@ def _install_home_scoped(harness: str, home: Path, *,
         # handlers are merged beside the foreign one), but the definition stays
         # switched OFF because switching it on would start a script Tortoise did
         # not write — so "installed" and "will run" differ here and the run has to
-        # say which one it achieved.
+        # say which one it achieved. A `--dry-run` says the same thing in the
+        # conditional, because nothing was written: the past tense on a file this
+        # run never touched is the #15626 review's finding.
+        verb = "[dry-run] would leave" if dry_run else "⚠️ left"
+        merged = "would be merged" if dry_run else "are merged"
         actions.append(
-            f"⚠️ left the {layout.hook_container!r} hook switched off in "
+            f"{verb} the {layout.hook_container!r} hook switched off in "
             f"{settings_path} — it also holds a handler Tortoise did not write, "
             "so switching the definition on would start that script too. Our "
-            "handlers are merged beside it; re-enable the hook yourself if you "
+            f"handlers {merged} beside it; re-enable the hook yourself if you "
             "want both to run")
 
     if before != json.dumps(data, sort_keys=True):

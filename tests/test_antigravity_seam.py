@@ -826,6 +826,54 @@ def test_a_hook_switched_off_is_drift_and_both_repair_paths_re_arm_it(tmp_path):
     assert hook_install.detect_install(root, "antigravity") == []
 
 
+def test_neither_repair_path_switches_on_a_hook_that_holds_a_foreign_handler(
+        tmp_path):
+    """`enabled` is a property of the hook NAME, so the most natural name for a
+    hand-written Antigravity hook (`tortoise`) shares the container ours lives
+    in. Switching that definition on starts a script Tortoise never wrote.
+
+    ⛔ BOTH repair paths must decline, because `hooks status` recommends
+    `hooks upgrade` as the repair — a gate on one path only means the tool's own
+    hint runs the user's script. Measured before this pin: `install` declined and
+    `upgrade` switched it on.
+
+    Mutation: drop the `_named_container_is_all_ours` term from
+    `_merge_settings` (or from its `rearm_ok`) — `upgrade` flips the flag and the
+    first assertion REDs; drop the decline branch and the reported-action
+    assertion REDs.
+    """
+    home = tmp_path / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    doc = json.loads((root / "hooks.json").read_text())
+    doc["tortoise"] = {
+        "Stop": [{"command": "/usr/local/bin/their-own-hook.sh"}],
+        "enabled": False,
+    }
+    (root / "hooks.json").write_text(json.dumps(doc, indent=2))
+
+    upgrade = hook_install.upgrade_install(root, "antigravity")
+    assert upgrade.refused is None, upgrade.refused
+    after = json.loads((root / "hooks.json").read_text())["tortoise"]
+    assert after["enabled"] is False, (
+        "`hooks upgrade` switched on a definition holding a handler Tortoise "
+        "did not write — that starts the user's script")
+    assert any("switched off" in a for a in upgrade.actions), (
+        f"the decline must be reported, not silent: {upgrade.actions}")
+    # And the state is reported as a MANUAL fix, so `hooks status` stops
+    # recommending a command that declines.
+    kinds = {f.kind for f in hook_install.detect_install(root, "antigravity")}
+    assert "settings-hook-disabled-foreign" in kinds, kinds
+    assert hook_install.is_manual_fix("settings-hook-disabled-foreign")
+
+    # The install/`record on` path declines for the same container.
+    again = install_capture("antigravity", home=home)
+    assert again.ok, again.error
+    assert json.loads((root / "hooks.json").read_text())["tortoise"][
+        "enabled"] is False, "install switched on the user's hook"
+    assert any("switched off" in a for a in again.actions), again.actions
+
+
 def test_install_then_status_is_clean_and_upgrade_is_a_no_op(tmp_path):
     """The installer produces state the drift detector calls current, and the
     repair path changes nothing — the layout-registry contract every sibling

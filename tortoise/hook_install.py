@@ -1459,6 +1459,10 @@ MANUAL_FIX_KINDS = frozenset({
     "not-readable",
     "foreign-script",
     "foreign-artifact",
+    # A hook definition that is switched off AND holds a handler Tortoise did
+    # not write: switching it on starts that script, so the repair is the
+    # user's call — never a `hooks upgrade` recommendation (#15626 review).
+    "settings-hook-disabled-foreign",
 })
 
 
@@ -2976,7 +2980,17 @@ def _named_container_is_all_ours(layout: HarnessLayout, container: object,
         if not isinstance(entries, list):
             return False
         for entry in entries:
-            for inner in _entry_command_dicts(entry, flat=layout.flat_entry):
+            # ⛔ AN ENTRY WE CANNOT READ IS NOT AN ENTRY WE MAY SWITCH ON. A bare
+            # string, a nested wrapper, a prompt hook — `_entry_command_dicts`
+            # yields NOTHING for all of them, and the loop below would then add
+            # no evidence either way and call the container ours. "Cannot tell"
+            # resolves to "leave it alone", which is what this docstring says
+            # and what the rest of the guard block already does for every
+            # interpreter it is about to execute.
+            inners = list(_entry_command_dicts(entry, flat=layout.flat_entry))
+            if not inners:
+                return False
+            for inner in inners:
                 command = inner.get("command")
                 if not isinstance(command, str):
                     return False
@@ -2993,11 +3007,22 @@ def _settings_findings(layout: HarnessLayout, data: dict,
     hooks = data.get(layout.hook_container) or {}
     findings: list[Finding] = []
     if _named_hook_disabled(layout, data):
+        # ⛔ WHO OWNS THE CONTAINER DECIDES WHO REPAIRS IT. When it also holds a
+        # handler Tortoise did not write, switching the definition on would
+        # start that script — a decision only the user can make — so the
+        # finding is a MANUAL fix and the "run `hooks upgrade`" hint (which
+        # consults `MANUAL_FIX_KINDS`) stops pointing at a path that declines.
+        ours_only = _named_container_is_all_ours(
+            layout, data.get(layout.hook_container), root)
         findings.append(Finding(
-            "settings-hook-disabled",
+            "settings-hook-disabled" if ours_only
+            else "settings-hook-disabled-foreign",
             f"{layout.harness} hooks.json holds our hook "
             f"{layout.hook_container!r} with \"enabled\": false — the harness "
-            "will never run it, so this seam captures nothing",
+            "will never run it, so this seam captures nothing"
+            + ("" if ours_only else ", and that definition also holds a "
+               "handler Tortoise did not write, so re-enabling it is your "
+               "call (it would start that script too)"),
         ))
     if layout.flat_entry_cursor_contract:
         # Cursor's validator rejects the WHOLE document — after which NO hook
@@ -3686,13 +3711,21 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
     if not isinstance(hooks, dict):
         hooks = {}
         data[layout.hook_container] = hooks
-    if _named_hook_disabled(layout, data):
-        # ⛔ THE RE-ARM IS GATED ON THE NAMED-HOOK SHAPE, exactly like the
-        # detector above and `capture_install._merge_capture_hooks`. The
-        # event-keyed documents (Claude/Codex/Cursor) have no per-hook
-        # `enabled` sibling — their `hooks` value IS the event map — so an
-        # ungated rewrite would invent a field the harness never writes and
-        # report re-enabling a hook that was never switched off.
+    #: ⛔ OWNERSHIP, NOT JUST SHAPE. `enabled` is a property of the hook NAME on
+    #: Antigravity, so a hand-written hook the user called `tortoise` shares the
+    #: container ours lives in — and switching it on starts their script. Both
+    #: repair paths must ask the same question, because they are the same
+    #: decision: `capture_install`'s install/`record on` already gates on this,
+    #: and a divergent verdict here meant the tool's own "run `hooks upgrade` to
+    #: repair" hint switched on a script Tortoise never wrote.
+    rearm_ok = (layout.hook_container == "hooks"
+                or _named_container_is_all_ours(layout, hooks, root))
+    if _named_hook_disabled(layout, data) and rearm_ok:
+        # ⛔ THE RE-ARM IS GATED ON THE NAMED-HOOK SHAPE (and, above, on the
+        # container being OURS). The event-keyed documents (Claude/Codex/Cursor)
+        # have no per-hook `enabled` sibling — their `hooks` value IS the event
+        # map — so an ungated rewrite would invent a field the harness never
+        # writes and report re-enabling a hook that was never switched off.
         hooks[_HOOK_ENABLED_KEY] = True
         # ⛔ `changed` IS NOT IMPLIED BY APPENDING AN ACTION. `upgrade_install`
         # writes the document only when this returns True, so the first cut
@@ -3702,6 +3735,16 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
         actions.append(
             f"settings: re-enabled the {layout.hook_container!r} hook in "
             f"{layout.harness} hooks.json (it carried \"enabled\": false)")
+    elif (layout.hook_container != "hooks" and isinstance(hooks, dict)
+          and hooks.get(_HOOK_ENABLED_KEY) is False and not rearm_ok):
+        # The decline is REPORTED, never swallowed: our registration is merged
+        # beside theirs, the definition stays off, and the run says which one it
+        # achieved instead of claiming a repair it declined to make.
+        actions.append(
+            f"⚠️ left the {layout.hook_container!r} hook switched off in "
+            f"{layout.harness} hooks.json — the same container holds a handler "
+            "Tortoise did not write, so switching it on would start that "
+            "script too. Re-enable it yourself if you want both to run")
     for spec in layout.scripts:
         entries = hooks.get(spec.event)
         if not isinstance(entries, list):

@@ -23,8 +23,10 @@
 #   2. OAUTH against our hosted endpoint - see tortoise/antigravity_config.py.
 #   3. THE PAYLOAD. Documented (conversationId / transcriptPath / workspacePaths
 #      / cwd / hookEventName, plus fullyIdle + terminationReason on Stop). This
-#      hook reads those NAMES but tolerates their absence: an absent field must
-#      degrade to "file nothing, leave a breadcrumb", never to a crash.
+#      hook reads `fullyIdle`, `transcriptPath` and `conversationId` — it does
+#      NOT read `workspacePaths`/`cwd` — and it tolerates every one of them
+#      being absent: an absent field must degrade to "file nothing, leave a
+#      breadcrumb", never to a crash.
 #   4. TOOL NAMESPACING. Tools from a directly-configured server are lazy-loaded
 #      by default and reached through `call_mcp_tool`; a plugin's server is
 #      namespaced. This seam writes the DIRECT config entry (no plugin), so the
@@ -467,7 +469,7 @@ print(s(d.get("conversationId")))
 
   # ⛔ A PAYLOAD WE COULD NOT READ AT ALL IS ITS OWN STATE, AND IT MUST LEAVE
   # EVIDENCE. `IDLE` empty means the parse produced NOTHING — `$PARSE_PY`
-  # produced none of its four lines (missing, not executable, or
+  # produced none of its three lines (missing, not executable, or
   # present-and-executable but not a working python: the "shell script wearing
   # the name `python3`" shape the guard block names), or the payload was not a
   # JSON object. The ladder above already exits when NO interpreter resolves,
