@@ -156,7 +156,7 @@ allowance without changing plan* — never a plan upgrade, and never a surprise.
 
 | settlement path | when it applies | how it works |
 |---|---|---|
-| **Recurring** (default) | normal month-to-month consumption | the allowance is included; anything beyond it is billed at the per-unit rate on the next invoice. The work is never interrupted. |
+| **Recurring** (default) | normal month-to-month consumption | the allowance is included; anything beyond it is debited from the funded balance at the per-unit rate (§5.1), and whatever the period does not use carries forward. The work is never interrupted. |
 | **Bulk** (opt-in) | a large one-off ingest, typically at onboarding | we estimate the job, **reserve** the cost against purchased credits before it starts, and settle against actuals after. The job cannot exceed the balance. |
 
 **At the boundary:**
@@ -353,7 +353,7 @@ range above is stated as a range for exactly this reason.
 Most people do not know how many tokens their corpus is. They know documents, words, or megabytes. All of them are
 the same quantity, and this is the only translator in the product:
 
-> **1,000,000 tokens ≈ 750,000 words ≈ 3–4 MB of text ≈ 190 documents of average length.**
+> **1,000,000 data tokens ≈ 750,000 words ≈ 3–4 MB of text ≈ 190 documents of average length.**
 
 | what they have | words | ≈ tokens | ≈ size |
 |---|---|---|---|
@@ -484,6 +484,11 @@ Because cost per extractor token is nearly constant, **one rate serves every sha
 extractor tokens** we are at a ~3.7× to 4.6× markup over cost across documents, long sessions and short sessions
 alike, and the customer's bill moves only with how much data they send and how it is chunked.
 
+⚠️ **This rate is recorded here, not in `product/pricing.json`.** That artifact is still to be re-cut: it publishes
+the retired `write_ops` unit as its `overage_unit` at `$5` per 10 k and carries no extraction rate at all (§8), so
+the two files must not be read as agreeing until that re-cut lands. Where they differ, this document is the design
+of record and `pricing.json` is the live billing artifact.
+
 | what they hand us | extractor tokens | their charge at $1.50/M | our cost | markup |
 |---|---|---|---|---|
 | 1 M tokens, one big session | 1.71 M | $2.56 | $0.69 | 3.7× |
@@ -579,7 +584,7 @@ These are the owner's. The design is complete without them; each is a number or 
 
 | # | decision | recommendation |
 |---|---|---|
-| 1 | **The extraction rate and the included extraction allowance** | the rate is **decided: $1.50 per million extractor tokens** (§6.6, owner 2026-11-25); the *included allowance* per tier is undecided. We **measure** extraction consumption today — the **allowance value** is the missing number, and until it exists the extraction gauge ships **read-only**: consumption shown, no cap slider, no $ translation. Inventing a tier allowance would be the one number we would have to walk back |
+| 1 | **The extraction rate and the included extraction allowance** | the rate is **decided: $1.50 per million extractor tokens** (§6.6, owner 2026-11-25); the *included allowance* per tier is undecided. We **measure** extraction consumption today — the **allowance value** is the missing number, and until it exists the extraction gauge ships **rate-derived only**: consumption and the cap, in money, with the tokens-and-documents translation the decided $1.50 rate fully determines — but **no percentage of a tier allowance**, no "included in your plan" figure, and no tier-allowance translation, because that percentage's denominator is precisely the missing number. The ingest alert's percentage is gated with it. Inventing a tier allowance would be the one number we would have to walk back |
 | 2 | **The included storage allowance, in money** | the rate is decided; the included amount is not. Needed because the credit line's base is `tier + cap` **in money** |
 | 3 | **Whether the free tier gets a one-off processing bundle** | yes, small and non-renewing — it is how a trial user finds out what the product does |
 | 4 | **Whose inbox the alerts reach** | the account owner; admin copied where an admin role exists (team). Solo and pro have no admin role, so the owner is the only recipient |
