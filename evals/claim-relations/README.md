@@ -353,10 +353,13 @@ FLAG, not a missing capability.
      tree, so the marker is gone and the pin is plain: signal (c) is the fix. ⛔ (c) reads
      `by`/`through`/`via`/`per` as AGENT prepositions even when a word sits between them, so
      both spellings above now abstain instead of typing `the lease` twice. What remains of the
-     class is the preposition the agent set deliberately does not carry —
-     `"Recorded today regarding Alice the lease says the rent is 1000."` / `"… concerning Bob …
-     1200."` still types `recorded today regarding alice the lease` / `… bob …` and WRITES
-     (measured; main carries it too) — recorded on **#15685**. One agent stating two rents still
+     class is the preposition the agent set deliberately does not carry, and it keeps BOTH modes
+     of this residual — `"Recorded today regarding Alice the lease says the rent is 1000."` /
+     `"… concerning Bob … 1200."` still ABSORBS the clause into the identity
+     (`recorded today regarding alice the lease` / `… bob …`) and WRITES, and
+     `"Recorded today regarding Alice the office is in Lisbon."` / `"… concerning Bob … Porto."`
+     still answers `None` — the rung hole (both measured on this tree; main carries them too) —
+     recorded on **#15685**. One agent stating two rents still
      contradicts, as it should. Closing what is left needs a structural read of the
      participle's own clause, the blast radius that also leaves residual 5 with #15667.
 
@@ -444,10 +447,15 @@ FLAG, not a missing capability.
        agency`, `… via email`, `… per the audit`). A MISS, and the trade is the one this leg
        makes everywhere else: the first-token-only read leaves the RUNG hole above, which can
        WRITE, where this can only miss.
-     · an interposed word followed by a preposition OUTSIDE the agent set (`Recorded today
-       regarding Alice the lease says …`) still reads as attributive and keeps the pre-existing
-       write of residual 2. The agent set cannot grow to cover it without taking the subject-NP
-       shapes above. Recorded on **#15685**; closing either one needs the structural read of the
+     · an interposed word followed by a preposition OUTSIDE the agent set keeps BOTH failure
+       modes of residual 2, not just the write — measured on this tree:
+       `Recorded today regarding Alice the lease says the rent is 1000.` / `… concerning Bob …
+       1200.` → `contradiction` with sources `recorded today regarding alice the lease` /
+       `… bob …` (the participle clause ABSORBED into the identity, not an attributive read of
+       `recorded minutes`), and `Recorded today regarding Alice the office is in Lisbon.` /
+       `… concerning Bob … Porto.` → `None`, which is the RUNG hole an armed decider writes
+       through. The agent set cannot grow to cover it without taking the subject-NP shapes
+       above. Recorded on **#15685**; closing either one needs the structural read of the
        participle's own clause that also leaves residual 5 with #15667.
   ⛔ A hedge does NOT outrank a state change: the deferral runs first, so `"the limit is
   roughly 24 hours"` / `"the limit is now 4 hours"` still SUPERSEDES — the hedge rule only
