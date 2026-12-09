@@ -2497,16 +2497,23 @@ def _change_markers_in(text: object, *,
         #   b="…for all tiers. Now it also covers Slack."
         # superseded (base: held) — class (i) again, one `a` over. `rest` already removes
         # `ignore`, so the *"asserts nothing else"* and elided arms are untouched BY `rest`.
-        # ⛔ BUT NOT BY `inherits` (review of 57565a6d1f, P2 — measured): the elided arm ALSO
-        # requires `statement_carries`, and that is read ONCE per statement with the
-        # UNREDUCED `anchor` (above the loop), so a continuing clause whose only anchor
-        # overlap is a marker's own spelling still sets `inherits` and an elided
-        # value-substituting clause is admitted — the same class one arm over. NARROW (it
-        # needs the marker's spelling inside the pair's shared-answer vocabulary AND a
-        # numeral-substituting anaphor clause) and NAMED rather than fixed: reducing
-        # `inherits` needs a statement-wide pre-pass for the marker tokens, which moves the
-        # PLAIN clause read — the same reason class (i)'s own residual is filed as #15663
-        # instead of folded in here. ⚠️ Stated cost: a clause whose ONLY
+        # ⛔ AND `inherits` DOES SEE THE UNREDUCED ANCHOR — BUT THE DIFFERENCE IS MEASURED
+        # INERT (review of 57565a6d1f, P2, then a reviewer's re-measurement of the note this
+        # paragraph used to carry). The elided arm ALSO requires `statement_carries`, and that
+        # is read ONCE per statement with the UNREDUCED `anchor` (above the loop), so in
+        # principle a continuing clause whose only anchor overlap is a marker's own spelling
+        # still sets `inherits`. ⛔ MEASURED, IT DOES NOT MOVE ANY DECISION: computing
+        # `inherits` with `anchor - CHANGE_MARKERS tokens` changes 0 of the eval pack's
+        # decisions (this lane's own run) and 0 of 1,305 decision records on a wider corpus
+        # (a reviewer's run) — so the note that used to call this a NARROW residual, and to
+        # price closing it as a statement-wide pre-pass, was wrong twice over. The reason the
+        # gate rarely rejects is structural: `anchor` is a subset of `b`'s tokens and every
+        # such token lives in SOME clause, so `_statement_carries` is true for any ordinary
+        # anchor — it is NOT the "another clause" read its own docstring describes, and the
+        # admissions in the shape above come from a genuinely non-marker anchor token in
+        # another clause, or from the empty-anchor fallback named below. ⚠️ That gap between
+        # `_statement_carries`' docstring and what it measures is OPEN and untracked; the
+        # marker SCOPE work is #15663, which is where it belongs. ⚠️ Stated cost: a clause whose ONLY
         # anchor overlap was its own marker/negation tokens no longer carries, so six
         # `a="…is no different"` / `b="…It is no longer 24 hours"` pairs stop superseding.
         # ⚠️ Stated EXCEPTION: when the marker IS the pair's entire shared vocabulary the reduced
