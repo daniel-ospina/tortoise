@@ -27321,9 +27321,15 @@ class InstallProbeRequest(BaseModel):
         # like a recorded probe.
         key = f"install_probe_{v}"
         if v not in _SESSION_HARNESS_VALUES or key not in _ALLOWED_STATE_KEYS:
+            # Derived, never re-spelled: the refusal used to name a hardcoded
+            # pair ("claude, pi") that went stale the moment a third probe key
+            # was registered (#15607).
+            registered = sorted(
+                k[len("install_probe_"):] for k in _ALLOWED_STATE_KEYS
+                if k.startswith("install_probe_"))
             raise ValueError(
                 f"no install-probe surface registered for harness {v!r} "
-                "(registered: claude, pi)")
+                f"(registered: {', '.join(registered)})")
         return v
 
 

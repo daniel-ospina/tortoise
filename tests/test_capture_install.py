@@ -6794,6 +6794,39 @@ def test_float_timeout_parity_between_install_and_status(tmp_path):
         f"upgrade lowered the float timeout: {upgrade.actions}")
 
 
+def test_the_enabled_rearm_never_invents_a_key_in_an_event_keyed_document(tmp_path):
+    """#15626 review 2 finding 5: `"enabled": false` is a NAMED-hook concept.
+
+    Antigravity keys `hooks.json` by hook name (`{"tortoise": {…}}`), so our
+    registration can sit in the file switched OFF without being removed. The
+    event-keyed documents (Claude/Codex/Cursor) have no such sibling — their
+    `hooks` value IS the event map — so `_merge_settings` must not read one
+    there: an ungated re-arm invents a field the harness never writes, reports
+    "re-enabled" over a hook that was never off, and `hooks upgrade` then
+    writes it into the user's `settings.json`.
+
+    Mutation: drop the `_named_hook_disabled(layout, data)` gate (go back to
+    `hooks.get("enabled") is False`) — this REDs on the surviving `False`.
+    """
+    data = {"hooks": {"enabled": False}}
+    actions: list[str] = []
+    hook_install._merge_settings(
+        hook_install.get_layout("claude"), data, actions, tmp_path)
+    assert data["hooks"]["enabled"] is False, (
+        "the re-arm rewrote an `enabled` key in an event-keyed document")
+    assert not [a for a in actions if "re-enabled" in a], (
+        f"reported re-enabling a hook the harness cannot disable: {actions}")
+
+    # …while the NAMED shape still re-arms (the drift repair it exists for).
+    named = {"tortoise": {"enabled": False}}
+    layout = hook_install.get_layout("antigravity")
+    named_actions: list[str] = []
+    hook_install._merge_settings(layout, named, named_actions, tmp_path)
+    assert named["tortoise"]["enabled"] is True, (
+        "a disabled named hook must be re-armed by its repair path")
+    assert any("re-enabled" in a for a in named_actions), named_actions
+
+
 @pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
 def test_non_finite_timeout_is_never_a_budget(tmp_path, literal):
     """A JSON ``NaN``/``Infinity`` timeout is not a budget on ANY surface.

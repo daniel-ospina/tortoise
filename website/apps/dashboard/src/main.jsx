@@ -10542,7 +10542,7 @@ function claimIntentInFlight() {
   // `wizardHarness: null` is the SETTINGS default, and it is the value the
   // Settings bundle RESOLVES. The wizard mount still passes the pick
   // (`harnessPickEstablished ? wizardHarness : null`) but nothing on that mount
-  // READS it — the seven harness rows left the wizard for the harness page, so
+  // READS it — the harness rows left the wizard for the harness page, so
   // `HarnessStatusCard` (the prop's only reader) now renders Settings-only,
   // behind `surface !== DEMAND_SURFACE_WIZARD`.
   //

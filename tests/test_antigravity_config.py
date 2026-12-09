@@ -410,3 +410,14 @@ def test_entry_present_is_read_only_and_never_raises(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text("{oops")
     assert ag.entry_present(bad) is False
+    # A truthy NON-OBJECT `mcpServers` is the one shape both writers refuse; the
+    # predicate answers read-only questions about a file we do not own, so it
+    # returns False there instead of raising.
+    # Mutation: `(data.get("mcpServers") or {}).get(...)` — `AttributeError:
+    # 'int' object has no attribute 'get'` on this document.
+    odd = tmp_path / "odd.json"
+    odd.write_text('{"mcpServers": 5}')
+    assert ag.entry_present(odd) is False
+    original = odd.read_text()
+    assert ag.entry_present(odd) is False
+    assert odd.read_text() == original, "the predicate must not write"

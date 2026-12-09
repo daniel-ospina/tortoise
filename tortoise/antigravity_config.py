@@ -515,9 +515,15 @@ def _write(path: Path, text: str, *, mode: int | None = None) -> None:
 def entry_present(path: str | os.PathLike[str]) -> bool:
     """Whether OUR entry is in the config at ``path`` (read-only, never raises).
 
-    The uninstall report and the CLI's closing hint both ask this, so a machine
-    that still has the tool surface connected is never described as
-    disconnected.
+    A read-only predicate over a file we do NOT own, so every shape that cannot
+    answer the question is ``False`` rather than an exception: an unreadable
+    path, JSON that does not parse, a top level that is not an object, and an
+    ``mcpServers`` that is not an object (``{"mcpServers": 5}`` used to raise
+    ``AttributeError`` — the same shape both writers refuse, guarded here too).
+
+    No production caller today — ``install_mcp_entry`` reports from its own
+    ``MergeResult`` and the CLI reads that. Exported for the read-only question
+    (the test surface asks it); wire a caller before this docstring claims one.
     """
     text, error = _read(Path(path))
     if error:
@@ -526,7 +532,10 @@ def entry_present(path: str | os.PathLike[str]) -> bool:
         data = _load(text)
     except ValueError:
         return False
-    return _entry_is_ours((data.get("mcpServers") or {}).get(MCP_SERVER_NAME))
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict):
+        return False
+    return _entry_is_ours(servers.get(MCP_SERVER_NAME))
 
 
 def _merge_file(path: Path, *, api_key: str | None) -> MergeResult:

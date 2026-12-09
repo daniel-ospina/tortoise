@@ -389,7 +389,46 @@ _worker() {
   PAYLOAD="${TORTOISE_ANTIGRAVITY_PAYLOAD:-}"
   [ -n "$PAYLOAD" ] && [ -f "$PAYLOAD" ] || exit 0
 
-  META="$(python3 -c '
+  # ⛔ THE PARSE INTERPRETER IS RESOLVED, NOT ASSUMED. A GUI-launched client
+  # starts with no shell profile, so `python3` may be absent from PATH entirely.
+  # The parse below used to be spelled `python3 -c`, which yielded NOTHING
+  # there; the worker then fell through to the `IDLE` test and exited 0 in
+  # SILENCE — the one failure this file's breadcrumbs exist to prevent (#4314),
+  # on the host class where capture would otherwise have worked.
+  #
+  # ORDER, and why: the operator's own knob first (`PYTHON_BIN` is "honoured
+  # as-is — never probed, never second-guessed" per the guard block), then the
+  # ambient interpreter, then `$VIRTUAL_ENV`, then a resolved checkout. The
+  # parse needs nothing but stdlib `json`, so a bare interpreter is ENOUGH —
+  # the checkout ladder is the last resort, not a gate on the first two.
+  PARSE_PY="${PYTHON_BIN:-}"
+  if [ -z "$PARSE_PY" ]; then
+    PARSE_PY="$(command -v python3 || true)"
+  fi
+  if [ -z "$PARSE_PY" ] && [ -n "${VIRTUAL_ENV:-}" ]; then
+    PARSE_PY="$(_tortoise_dir_python "$VIRTUAL_ENV" || true)"
+  fi
+  if [ -z "$PARSE_PY" ]; then
+    for CANDIDATE in "${TORTOISE_SRC_DIR:-}" \
+                     "$(cat "${HOME:-/nonexistent}/.tortoise/hook-src-dir" 2>/dev/null || true)" \
+                     "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd || true)"; do
+      if [ -n "$CANDIDATE" ] && [ -d "$CANDIDATE/tortoise" ]; then
+        PARSE_PY="$(_tortoise_dir_python "$CANDIDATE" || true)"
+        [ -n "$PARSE_PY" ] && break
+      fi
+    done
+  fi
+  if [ -z "$PARSE_PY" ]; then
+    # The payload temp file holds the whole hook payload (including the last
+    # user input): it is removed on EVERY exit from this point on, not only on
+    # the ones that reached the parse.
+    rm -f "$PAYLOAD" 2>/dev/null || true
+    _record_breadcrumb antigravity \
+      "the installed Antigravity Stop hook found no usable python3 on PATH and no runnable interpreter from PYTHON_BIN, VIRTUAL_ENV, TORTOISE_SRC_DIR, \$HOME/.tortoise/hook-src-dir or ../.., so it could not read the payload and captured nothing. Remedy: put a working python3 on PATH, set PYTHON_BIN to one, or set TORTOISE_SRC_DIR to a checkout with a working .venv"
+    exit 0
+  fi
+
+  META="$("$PARSE_PY" -c '
 import sys
 # CWE-427: drop the process cwd before importing `json` — `python -c` puts cwd
 # at sys.path[0], so a planted ./json.py in the workspace would execute here.

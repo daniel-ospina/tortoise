@@ -3651,11 +3651,13 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
     if not isinstance(hooks, dict):
         hooks = {}
         data[layout.hook_container] = hooks
-    if hooks.get(_HOOK_ENABLED_KEY) is False:
-        # `hooks upgrade` / `install <h>` is an explicit re-arm request. Leaving
-        # the flag off would make the repair path report a fix it did not make
-        # while the drift finding below kept firing (an installer and its own
-        # detector disagreeing about the same file).
+    if _named_hook_disabled(layout, data):
+        # ⛔ THE RE-ARM IS GATED ON THE NAMED-HOOK SHAPE, exactly like the
+        # detector above and `capture_install._merge_capture_hooks`. The
+        # event-keyed documents (Claude/Codex/Cursor) have no per-hook
+        # `enabled` sibling — their `hooks` value IS the event map — so an
+        # ungated rewrite would invent a field the harness never writes and
+        # report re-enabling a hook that was never switched off.
         hooks[_HOOK_ENABLED_KEY] = True
         # ⛔ `changed` IS NOT IMPLIED BY APPENDING AN ACTION. `upgrade_install`
         # writes the document only when this returns True, so the first cut

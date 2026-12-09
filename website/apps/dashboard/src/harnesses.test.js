@@ -63,7 +63,7 @@ test('DE2E-5: the 9-harness vocabulary — self-install (6) + teach-human (3, in
   assert.equal(HARNESS_ORDER.length, 9)
   assert.deepEqual([...HARNESS_ORDER].sort(), [...Object.keys(HARNESS_NAMES)].sort())
   const split = [...HARNESS_SELF_INSTALL, ...HARNESS_TEACH_HUMAN].sort()
-  assert.deepEqual(split, [...HARNESS_ORDER].sort(), 'self-install ∪ teach-human == all 8')
+  assert.deepEqual(split, [...HARNESS_ORDER].sort(), 'self-install ∪ teach-human == all 9')
   const overlap = HARNESS_SELF_INSTALL.filter((h) => HARNESS_TEACH_HUMAN.includes(h))
   assert.equal(overlap.length, 0, 'self-install and teach-human are disjoint')
   // #15545 stage 3: hermes joins the self-install class — a local agent with a

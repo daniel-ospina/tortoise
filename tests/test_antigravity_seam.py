@@ -38,7 +38,9 @@ unverified unknowns on #15607.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -369,6 +371,180 @@ def test_the_stop_hook_never_fails_the_session_and_always_leaves_evidence(
         assert crumb["harness"] == "antigravity", (stdin, crumb)
         assert crumb["kind"] == "install-inert", (stdin, crumb)
         assert "nothing was filed" in crumb["detail"], (stdin, crumb)
+
+
+def _bare_tool_path(bindir: Path) -> Path:
+    """A PATH holding ONLY the coreutils the hook needs — and no ``python3``.
+
+    A GUI-launched Antigravity starts with no shell profile, so this is the
+    host class the breadcrumbs exist for. ``/usr/bin`` is deliberately absent:
+    keeping it would keep that host's ``python3`` reachable and the test would
+    exercise nothing.
+    """
+    bindir.mkdir(parents=True, exist_ok=True)
+    _install_fake_nohup(bindir)
+    for tool in ("bash", "cat", "dirname", "basename", "tr", "date",
+                 "mkdir", "rm", "mktemp", "sed"):
+        found = shutil.which(tool)
+        assert found, f"this box has no {tool!r} to build a bare PATH from"
+        (bindir / tool).symlink_to(found)
+    return bindir
+
+
+def test_a_host_with_no_python3_leaves_a_breadcrumb_instead_of_silence(
+        tmp_path):
+    """#15626 review 2 finding 1, reproduced: the worker parsed with a BARE
+    ``python3``, so on a PATH without one the parse yielded nothing and the
+    hook fell through to the ``IDLE`` test and exited 0 in SILENCE — capturing
+    nothing with no evidence, the one failure this file's breadcrumbs exist to
+    prevent (#4314).
+
+    The INSTALLED hook is used on purpose: run from the repo checkout, its
+    ``../..`` IS a working tree and the resolution ladder would find a usable
+    interpreter there (which is the behaviour we want); an installed hook lives
+    in ``$HOME/.gemini/config/hooks/``, where it must say why it stopped.
+
+    Mutation: spell the parse ``python3 -c`` (or drop the no-interpreter
+    breadcrumb) — exit 0, no breadcrumb, RED.
+
+    ⛔ THE PAYLOAD TEMP FILE MUST NOT SURVIVE THIS EXIT. The worker deletes it
+    after a successful parse, so an early return that forgets to leaves the
+    whole Stop payload (last user input included) in ``$TMPDIR`` for every
+    event on the one host class this fix exists for. Mutation: drop the
+    ``rm -f "$PAYLOAD"`` from the no-interpreter branch — the final assert REDs.
+    """
+    home = tmp_path / "home"
+    install = install_capture("antigravity", home=home)
+    assert install.ok, install.error
+    installed = (capture_install.antigravity_home(home) / "hooks"
+                 / "tortoise-session-end.sh")
+    assert installed.is_file()
+    # The install records THIS checkout in `hook-src-dir`, and that record is
+    # the documented workaround for a GUI client — so point it at a missing
+    # directory: this test is about the host where NOTHING usable resolves.
+    (home / ".tortoise" / "hook-src-dir").write_text(
+        str(home / "no-checkout"), encoding="utf-8")
+
+    bindir = _bare_tool_path(tmp_path / "bin")
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),          # ⛔ no /usr/bin ⇒ no python3 anywhere
+        "TORTOISE_SRC_DIR": str(home / "no-checkout"),
+        "TMPDIR": str(home / "tmp"),
+    }
+    (home / "tmp").mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["/bin/bash", str(installed)],
+        input=_stop_payload(_transcript(tmp_path)),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["decision"] != "continue"
+    _wait_for(bindir / "nohup.log", "NOHUP-DONE")
+    crumbs = list((home / ".tortoise" / "capture-errors").glob("*.json"))
+    assert crumbs, "no python3 must leave a breadcrumb, never silence"
+    crumb = json.loads(crumbs[0].read_text())
+    assert crumb["harness"] == "antigravity"
+    assert crumb["kind"] == "install-inert"
+    assert "python3" in crumb["detail"], crumb["detail"]
+    leftovers = sorted(p.name for p in (home / "tmp").glob(
+        "tortoise_antigravity_stop.*"))
+    assert not leftovers, (
+        f"the worker exited without removing its payload temp file: {leftovers}")
+
+
+def test_an_unusable_interpreter_leaves_a_breadcrumb_not_silence(tmp_path):
+    """The other half of the same finding: a `python3` that exists, runs and
+    returns no fields (a stub wearing the name — the guard block's
+    "EXISTENCE IS NOT USABILITY" shape, or a payload that is not a JSON object)
+    used to look like "not idle" and exit 0 silently.
+
+    The worker's empty-`IDLE` branch must fire for this host too, and its
+    message must cover the INTERPRETER cause: a breadcrumb that blames the
+    payload shape alone sends the user to the wrong file.
+
+    Mutation: drop the empty-`IDLE` branch — exit 0, nothing filed, no
+    breadcrumb, RED.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    bindir = _bare_tool_path(tmp_path / "bin")
+    silent = bindir / "python3"
+    silent.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    silent.chmod(0o755)
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),      # the stub is the ONLY interpreter reachable
+        "TORTOISE_SRC_DIR": str(home / "no-checkout"),
+        "TMPDIR": str(home / "tmp"),
+    }
+    (home / "tmp").mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)], input="[]",
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["decision"] != "continue"
+    _wait_for(bindir / "nohup.log", "NOHUP-DONE")
+    crumbs = list((home / ".tortoise" / "capture-errors").glob("*.json"))
+    assert crumbs, "an unusable interpreter must leave a breadcrumb, not silence"
+    crumb = json.loads(crumbs[0].read_text())
+    assert crumb["kind"] == "install-inert"
+    assert "nothing was filed" in crumb["detail"], crumb["detail"]
+    assert "no usable python3" in crumb["detail"], (
+        "the breadcrumb must name the interpreter as a possible cause, not "
+        "only the payload shape: " + crumb["detail"])
+
+
+def test_the_documented_python_bin_override_is_honoured_by_the_parse(tmp_path):
+    """#15626 review, finding 3: the parse ladder consulted only paths that
+    CONTAIN a checkout, so the file's own documented knob (`PYTHON_BIN`,
+    "honoured as-is — never probed") could not supply the parse interpreter —
+    the parse needs nothing but stdlib `json` and no checkout at all.
+
+    Bare PATH, no checkout, `PYTHON_BIN` set to a working interpreter: the
+    parse must SUCCEED, which is visible as the LATER breadcrumb (the payload
+    carries no `transcriptPath`) instead of the no-interpreter one.
+
+    Mutation: drop the `PARSE_PY="${PYTHON_BIN:-}"` term — the worker reports
+    "found no usable python3" and REDs here.
+    """
+    home = tmp_path / "home"
+    install = install_capture("antigravity", home=home)
+    assert install.ok, install.error
+    installed = (capture_install.antigravity_home(home) / "hooks"
+                 / "tortoise-session-end.sh")
+    (home / ".tortoise" / "hook-src-dir").write_text(
+        str(home / "no-checkout"), encoding="utf-8")
+
+    bindir = _bare_tool_path(tmp_path / "bin")
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),            # no python3 on PATH
+        "PYTHON_BIN": sys.executable,   # …but the operator supplied one
+        "TORTOISE_SRC_DIR": str(home / "no-checkout"),
+        "TMPDIR": str(home / "tmp"),
+    }
+    (home / "tmp").mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({
+        "hookEventName": "Stop",
+        "conversationId": "conv-no-transcript",
+        "fullyIdle": True,
+    })
+    proc = subprocess.run(
+        ["/bin/bash", str(installed)], input=payload,
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["decision"] != "continue"
+    _wait_for(bindir / "nohup.log", "NOHUP-DONE")
+    crumbs = list((home / ".tortoise" / "capture-errors").glob("*.json"))
+    assert crumbs, "an inert run must leave a breadcrumb"
+    detail = json.loads(crumbs[0].read_text())["detail"]
+    assert "transcriptPath" in detail, (
+        "PYTHON_BIN was not honoured for the parse — the worker reported the "
+        "interpreter failure instead of reaching the transcript check: " + detail)
+    assert "no usable python3" not in detail, detail
 
 
 def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(

@@ -58,7 +58,8 @@
 # Install once:
 #   tortoise install antigravity        # this hook + its hooks.json registration
 #
-# The hook ALWAYS exits 0: memory capture must never block or fail a session.
+# The hook ALWAYS exits 0: a best-effort install beacon must never block or
+# fail a conversation.
 
 #
 # ── WHAT THIS HALF DOES ────────────────────────────────────────────────────
@@ -433,15 +434,20 @@ _probe() {
     exit 0
   fi
 
+  # ⛔ THE PROBE'S OUTPUT IS DISCARDED, NOT CAPTURED. It used to land in
+  # `_PROBE_ERR`, which nothing read — a variable that looked like a diagnostic
+  # channel and carried the notice of a failed probe nowhere. Both streams go
+  # to /dev/null: stdout because this half never writes to it, stderr because a
+  # failed beacon is not worth a user-visible line.
   ARGS=(session probe --harness antigravity)
   if [ -n "$TORTOISE_BIN" ]; then
-    _PROBE_ERR="$("$TORTOISE_BIN" "${ARGS[@]}" 2>&1 >/dev/null)" || true
+    "$TORTOISE_BIN" "${ARGS[@]}" >/dev/null 2>&1 || true
   else
     PYTHON_BIN="${PYTHON_BIN:-$(_tortoise_dir_python "$TORTOISE_MODULE" || true)}"
     [ -n "$PYTHON_BIN" ] || exit 0
-    _PROBE_ERR="$("$PYTHON_BIN" -c \
+    "$PYTHON_BIN" -c \
       'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; sys.path.insert(0, sys.argv[1]); from tortoise.__main__ import main; raise SystemExit(main(sys.argv[2:]))' \
-      "$TORTOISE_MODULE" "${ARGS[@]}" 2>&1 >/dev/null)" || true
+      "$TORTOISE_MODULE" "${ARGS[@]}" >/dev/null 2>&1 || true
   fi
   # A failed probe writes NOTHING: the row simply stays "no sessions yet", and
   # a breadcrumb would be an install-INERT note about a best-effort beacon.

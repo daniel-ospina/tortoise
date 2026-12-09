@@ -1037,6 +1037,27 @@ def test_every_harness_the_wizard_hands_the_installer_is_accepted():
         "exits 2.")
 
 
+def test_the_installer_closing_hint_covers_every_harness_it_installs_for():
+    """#15607: the closing "Next: restart your agent" block has its OWN
+    ``case "$HARNESS"``, separate from the ``DEST=`` case that decides where the
+    skills go — and it had no arm for Antigravity (nor for Hermes before it), so
+    those users got the cue line followed by nothing at all.
+
+    The ``DEST=`` case is the set the script accepts; the hint case must cover
+    it. Mutation: drop the ``antigravity)`` (or ``hermes)``) arm — RED.
+    """
+    installer = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
+                 / "install-tortoise-skills.sh").read_text(encoding="utf-8")
+    accepted = set(re.findall(r"^\s{2}([\w-]+)\)\s*DEST=", installer, re.M))
+    assert accepted, "installer conveys no --harness arms; parse is stale"
+    tail = installer[installer.index("Next: restart your agent"):]
+    hints = set(re.findall(r"^\s{4}([\w-]+)\)", tail[:tail.index("esac")],
+                           re.M))
+    assert accepted <= hints, (
+        "these harnesses are installed for but get an EMPTY closing cue — no "
+        f"restart/verify line: {sorted(accepted - hints)}")
+
+
 def test_m8_installer_ships_the_three_capabilities_not_onboarding():
     """#4365: onboarding is DELIVERED AS INSTRUCTIONS, not installed as a
     skill — the installer ships the three reusable capabilities only. The
