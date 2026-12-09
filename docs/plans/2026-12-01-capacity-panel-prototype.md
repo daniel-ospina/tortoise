@@ -183,8 +183,8 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 │  [31] used $5.00                                         │
 │       +16.7 GB                                           │
 │                                                          │
-│  [32] New data is not being accepted. Raise the cap, or  │
-│       delete what you no longer need.                    │
+│  [32] New data is not being accepted. Raise the cap.     │
+│                                                          │
 │  [33] Change cap                                         │
 └──────────────────────────────────────────────────────────┘
 ```
@@ -193,7 +193,7 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 |---|---|
 | 30 | `cap $5.00` |
 | 31 | `used $5.00` |
-| 32 | `New data is not being accepted. Raise the cap, or delete what you no longer need.` — **rendered in red with a warning icon**; the only red state in the panel, reserved for "work has stopped" |
+| 32 | `New data is not being accepted. Raise the cap.` — **rendered in red with a warning icon**; the only red state in the panel, reserved for "work has stopped" |
 | 33 | `Change cap` |
 | 34 | `Processing is paused at your cap. Your data is still being stored, and processing resumes when the cap resets or you add capacity.` |
 | 35 | `The graph is full. Everything still works — items outside it are fetched when you search, so they can take a moment longer. Nothing is lost.` |
@@ -247,7 +247,7 @@ search, so they can take a moment longer. Nothing is lost.`
 
 | dimension | does it come back by waiting? |
 |---|---|
-| **storage** | **no** — the data is held; only deleting or buying capacity frees it |
+| **storage** | **no** — the data is held; only buying capacity frees this cycle's charge (deleting lowers a later cycle's peak) |
 | **processing** | **yes** — the allowance renews at the start of the next billing cycle |
 | **graph** | **no** — nothing frees on a schedule; it stays slower until you buy capacity or the working set changes |
 
