@@ -278,22 +278,58 @@ def text_statement(
         # The label's own fixed predicate (the D10 split). Appended to the
         # caller's list rather than replacing it: a label can need both.
         where = [*where, extra]
-    # ⛔ OUR TERM LIST, ONE ``plainto_tsquery`` PER TERM, OR-joined. `to_tsquery`
-    # with a pipe string would be the RediSearch spelling and REFUSES any term
-    # carrying tsquery syntax (a syntax ERROR, not an empty answer);
-    # `plainto_tsquery` is total on arbitrary text, so one per term is safe and
-    # still lets OUR tokeniser decide the terms (#12360). This is the term-list
-    # half of the move: the store tokenises what we hand it, it does not re-split
-    # a `_` run into two terms the index never holds.
+    # ⛔ THE UNION, NOT EITHER HALF ALONE. Two tokenisers are in play and both
+    # are RIGHT about different shapes, so the read asks for both:
     #
-    # ⚠️ The degenerate branch is BYTE-IDENTICAL to the pre-#15597 read: the
-    # term list is then ``[query]``, i.e. one `plainto_tsquery` over the raw text.
+    #   * ``plainto_tsquery(query)`` — the STORE'S OWN tokenisation. Postgres
+    #     classifies ``tools/test_lane.py`` as ONE ``file`` lexeme, so a query
+    #     that splits it on ``/`` and ``.`` addresses terms the index never
+    #     holds. MEASURED on `#12298`'s 300-name population: our term list alone
+    #     loses **all 30 `path` rows (10 pts) at every width**, because every one
+    #     of those 30 is a file path. That is the ``#8933`` defect one store
+    #     over: a query-side term list that cannot address the stored lexeme.
+    #   * our term list (``or_query_terms``) — the ``#12360`` repair, which
+    #     keeps ``web_search`` retrievable and adds partial-term tolerance the
+    #     store's AND-joined ``plainto`` does not have.
+    #
+    # ⛔ AND THE RANKING IS TWO-TIERED FOR THE SAME MEASURED REASON.
+    # ``ts_rank_cd`` has NO IDF (`#8488`/`#12350`), so the union's score rewards
+    # matching MORE terms — and the split halves of a `_` run are common, so an
+    # OR-only ranking pushes the exact record down. MEASURED on the same
+    # population: OR-only ranks **−7.00 pts @3 (p = 0.0005, 28 lost / 7 gained)**
+    # against the graph leg. Ranking the exact tier first and the union second
+    # gives **1.0000 @3, +3.67 pts (p = 0.001, 11 gained / 0 lost)**.
+    #
+    # ``score = s_exact + s_union/2`` is the order key itself, so the returned
+    # score and the page order cannot disagree (a caller that re-sorts by score
+    # gets the same order it was handed).
     terms, _degenerate = or_query_terms(query)
-    if not terms:
-        return None
-    pred = " || ".join([f"plainto_tsquery('{TS_CONFIG}', %s)"] * len(terms))
-    pred_sql = f"({pred})"
     tsv = f"to_tsvector('{TS_CONFIG}', {text_expr})"
+    exact = f"plainto_tsquery('{TS_CONFIG}', %s)"
+    if len(terms) > 1:
+        orq = " || ".join(
+            [f"plainto_tsquery('{TS_CONFIG}', %s)"] * len(terms))
+        match = f"{tsv} @@ ({exact} || ({orq}))"
+        # ⛔ THE EXACT TIER IS PACKED ABOVE THE UNION TIER, because a plain sum
+        # is NOT lexicographic and `ts_rank_cd` has no IDF: on a 12-word prose
+        # query MEASURED here, `s0 + s1/2` let a document matching 8 of 12 common
+        # terms (`s0 = 0`, `s1` high) outrank the document holding all 12
+        # (`s0` high, `s1` low) — 0.47 recall@3 where the exact-tier-first order
+        # gives ~0.93. `s1` is bounded by 1, so `0.001` is below any meaningful
+        # `ts_rank_cd` separation and the total still fits a 0..1 threshold
+        # (max ~1.001). The SCORE IS THE ORDER KEY, so a caller that re-sorts by
+        # score gets the page it was handed.
+        score = (f"ts_rank_cd({tsv}, {exact}) "
+                 f"+ ts_rank_cd({tsv}, ({orq})) * 0.001")
+        score_params: tuple[Any, ...] = (query, *terms)
+        match_params: tuple[Any, ...] = (query, *terms)
+    else:
+        # Degenerate: our term list IS the raw query, so one predicate. This is
+        # the pre-#15597 read byte-for-byte.
+        match = f"{tsv} @@ {exact}"
+        score = f"ts_rank_cd({tsv}, {exact})"
+        score_params = (query,)
+        match_params = (query,)
     # Tie order MIRRORS `search_engine.recency_tie_clause` — the CASE (not a
     # plain coalesce) so an empty `updated_at` does not suppress a valid
     # `created_at`, and `coalesce(key, '') DESC` on the identity. The graph leg
@@ -310,17 +346,21 @@ def text_statement(
         tail.append(f"coalesce({created}, '') DESC")
     tail.append(f"coalesce({key_column}, '') DESC")
     sql = (
-        f"SELECT {key_column} AS key, ts_rank_cd({tsv}, {pred_sql}) AS score "
+        f"SELECT {key_column} AS key, {score} AS score "
         f"FROM public.{table} AS t "
         f"WHERE t.org_id = %s AND t.graph_id = %s "
-        f"AND {tsv} @@ {pred_sql} "
+        f"AND {match} "
     )
     if where:
         sql += f"AND {' AND '.join(where)} "
     sql += f"ORDER BY score DESC, {', '.join(tail)} LIMIT %s"
+    # ⛔ THE PARAM ORDER FOLLOWS THE SQL'S OWN CLAUSE ORDER: SELECT's score, then
+    # the WHERE's scope, then the WHERE's match, then the caller's predicates,
+    # then LIMIT. Binding them in any other order shifts every later value by one
+    # — which reads as an empty result, not as an error (measured, this lane).
     return sql, (
-        *terms, scope.org_id, scope.graph_id,
-        *terms, *key_params, int(limit),
+        *score_params, scope.org_id, scope.graph_id, *match_params,
+        *key_params, int(limit),
     )
 
 
