@@ -366,23 +366,42 @@ def _op(answer: dict) -> str | None:
     return op.strip().removeprefix("tortoise_") if isinstance(op, str) and op.strip() else None
 
 
+def _offered(surface: str) -> set[str]:
+    """The door NAMES a surface offers: the merged doors, plus the doors the merge leaves alone.
+
+    `reached()` needs this to tell three events apart that all look like "not a cluster":
+    a name NO surface offers (off-catalogue), an abstention (named nothing), and one of the 9
+    doors the merge never touches (offered, and scored at the `exact` level).
+    """
+    live = live_descriptions()
+    if surface != "clusters":
+        return set(live)
+    return set(_DOOR_OF) | (set(live) - set(C.OPS))
+
+
 def reached(answer: dict, surface: str) -> tuple[str | None, str | None]:
     """What an answer REACHED on the surface it was shown, as `(cluster, op)`.
 
     ⛔ ONE reading for both surfaces, so the arms are scored on the same axes. ⛔ A name the
     surface does NOT offer is `off-catalogue` in BOTH directions (a member on the merged
     surface, a merged door on `shipped`): crediting either scores a call that would be refused.
+
+    ⛔ `off-catalogue` covers an INVENTED name too, not only the two cross-surface ones. An
+    answer that names `tortoise_approve_merge_candidate` — neither live nor retired — used to
+    return `(None, None)`, i.e. the same reading as an abstention: the counter under-reported
+    it and the miss list described a hallucinated door as "named nothing". The set of names
+    the surface really offers is what separates the two, so it is read from the catalogue.
     """
     tool = (answer.get("tool") or "").strip()
+    if not tool:
+        return None, None
     if surface == "clusters":
         if tool in _DOOR_OF:
             return _DOOR_OF[tool], _op(answer)
-        if tool in C.OPS:
-            return "off-catalogue", None
-        return None, None
+        return (None, None) if tool in _offered("clusters") else ("off-catalogue", None)
     if tool in C.OPS:
         return C.OPS[tool]
-    return ("off-catalogue", None) if tool in _DOOR_OF else (None, None)
+    return (None, None) if tool in _offered("shipped") else ("off-catalogue", None)
 
 
 def score(items: list[tuple[dict, str]], answers: dict[int, dict], surface: str = "shipped") -> dict:
@@ -618,8 +637,15 @@ def check(batch: int = DEFAULT_BATCH, short: dict[str, str] | None = None) -> li
     # plan fair while the run restored the exact confound this guard exists to refuse.
     calls = [plan[i:i + batch] for i in range(0, len(plan), batch)]
     totals = {n: sum(1 for _, cl, _ in plan if cl == n) for n in C.CLUSTERS}
+    if not calls:
+        # ⛔ AN EMPTY PLAN REACHED `max()` AND RAISED. `check()` gates every run, so a
+        # truncated `cases.py` produced a ValueError traceback instead of the diagnosis — the
+        # empty-band finding above is the message, and the crash replaced it. `default=0` below
+        # is what keeps this arm REPORTING.
+        bad.append("the round-robin plan is empty — no trial to place, so the one-call-per-"
+                   "cluster guard cannot be evaluated (the empty-band finding above is why)")
     for name, total in totals.items():
-        widest = max(sum(1 for _, cl, _ in call if cl == name) for call in calls)
+        widest = max((sum(1 for _, cl, _ in call if cl == name) for call in calls), default=0)
         if total and widest == total:
             # ⛔ Name a remedy that CAN work for what the guard actually observed. "Round-robin
             # ACROSS clusters" is a NO-OP wherever this fires on the shipped plan: `_plan()`

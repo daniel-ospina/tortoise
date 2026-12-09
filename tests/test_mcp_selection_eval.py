@@ -469,6 +469,32 @@ def test_the_merge_levels_are_scored_on_what_the_surface_offers(monkeypatch):
     wrong_op = run.score_levels(conf, door_with(lambda op: "not_" + op), "clusters")
     assert wrong_op["cluster"]["hits"] == len(conf), "the right cluster was not credited"
     assert wrong_op["op"]["hits"] == 0, f"the wrong op was credited: {wrong_op['op']}"
+    # ⛔ `score()` applies the SAME rule for the band columns (`easy`/`confusable`/per-cluster),
+    # which report the merged conditions in the table — so a merged-surface hit must require the
+    # op there too, not only the cluster.
+    assert run.score(conf, door_with(lambda op: "not_" + op), "clusters")["hits"] == 0
+    assert run.score(conf, door_with(lambda op: op), "clusters")["hits"] == len(conf)
+    # ⛔ And the `exact` level — the 9 doors the merge never touches, i.e. the control column —
+    # must require the EXACT name. Crediting any answer there would make "18/18 in all eighteen
+    # cells" unfalsifiable, and only its DENOMINATOR was pinned before.
+    exact = [(c, q) for c, q in run.trials(cases.EASY) if cases.OPS.get(c["tool"]) is None]
+    assert exact, "the easy band carries no unclustered case, so the control column is untested"
+    exact_ok = run.score_levels(
+        exact, {i: {"tool": c["tool"]} for i, (c, _) in enumerate(exact, 1)}, "clusters")
+    assert exact_ok["exact"]["hits"] == exact_ok["exact"]["n"] == len(exact), exact_ok
+    exact_bad = run.score_levels(
+        exact, {i: {"tool": "tortoise_a_name_nobody_offers"} for i in range(1, len(exact) + 1)},
+        "clusters")
+    assert exact_bad["exact"]["hits"] == 0, exact_bad
+
+    # A name NEITHER surface offers is off-catalogue, not an abstention: an abstention reaches
+    # nothing (a null door, scored a miss), while a hallucinated door is the event the
+    # `off_catalogue` counter exists to report and the miss list must not call it "named nothing".
+    invented = {"tool": "tortoise_approve_merge_candidate_but_invented"}
+    assert run.reached(invented, "clusters") == ("off-catalogue", None)
+    assert run.reached(invented, "shipped") == ("off-catalogue", None)
+    assert run.reached({"tool": None}, "clusters") == (None, None)
+    assert run.reached({"tool": "  "}, "shipped") == (None, None)
 
     # The projection must resolve every clustered case, and the checks must SAY SO — deleting
     # the tiling arm must redden this, not leave it green.

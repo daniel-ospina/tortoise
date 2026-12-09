@@ -130,11 +130,11 @@ did is its own finding (below).
 half to three-fifths — 4,486 → 1,800 tokens mechanical, 2,329 with a written manual — and
 **buys no demonstrable accuracy gain.** With the text a mechanical merge yields, the merged
 arm reaches fewer clusters in **all six** paired runs (−1, −8, −5 without distractors; −6, −2,
-−5 with them), and its op rate falls to 89–94% (one run 18/36) against 95–100% shipped
-(97.1% pooled over the six shipped cells). With the AUTHORED text it is behind in four of
-the six paired runs (−1, −3, −3, −1) and ahead in two (+4, +1), so the aggregate condition —
-the one this eval exists to measure — is a wash: mean 42.0 cluster hits against 40.7, 98.4%
-op against 96.7%. **No gain is demonstrated and
+−5 with them), and its op rate falls to 89–94% in five of six runs (the sixth 18/36) against
+95–100% shipped (97.1% pooled over the six shipped cells). With the AUTHORED text it is behind
+in four of the six paired runs (−1, −3, −3, −1) and ahead in two (+4, +1), so the aggregate
+condition — the one this eval exists to measure — is a wash: mean 42.0 cluster hits against
+40.7, 98.4% op against 96.7%. **No gain is demonstrated and
 none is excluded** at n=44 with one model; what the data does show is that the accuracy cost
 depends on the text (real under a mechanical merge, not resolvable once the merged door has a
 manual), while the nine doors the merge never touches stay perfect — 18/18 in all eighteen
@@ -152,8 +152,8 @@ What that does and does not say:
   instrument, not about the 27-point study.
 - **It does not show the manual is worthless.** The authored text is the best merged arm on
   every level in the aggregate condition (44/44 cluster, 43/44 op), i.e. merging is only
-  defensible with text written for the merged door — which is most of the token saving given
-  back (1,800 → 2,329).
+  defensible with text written for the merged door — which gives back about a fifth of the
+  token saving (1,800 → 2,329: 529 of the 2,686 tokens the mechanical merge saves).
 - **It does not measure argument correctness or calls-to-complete.** This is a single-choice
   eval: every item is one call by construction, and `--transport pi` passes prose with no
   parameter schemas (see the limits below). "Calls to complete" is a different instrument.
@@ -190,14 +190,17 @@ answers `tortoise_approve_merge` correctly on both wordings in all four conditio
 graded run answered `tortoise_approve_merge_candidate`; it answers one `write_question`
 wording correctly in all four while a graded run routed that wording to `tortoise_choices`.
 Only **in aggregate** does it under-report, and only against the SAME condition: scripted
-`long` is 28/62 (15 easy + 13 confusable) where graded `long` is 55–56/62 across the three
-runs below. ⛔ Do not pair the scripted long row with the best cell of another condition —
-that comparison is the one this paragraph forbids. Every condition carries
+`long` is 28/62 (15 easy + 13 confusable) where graded `long` is 55–56/62 in the HISTORICAL
+baseline runs below (pre-#15563 trim — the scripted figure here is measured on the current
+corpus, so read the gap as transport, not as corpus). ⛔ Do not pair the scripted long row
+with the best cell of another condition — that comparison is the one this paragraph forbids.
+Every condition carries
 `"graded": false` in the JSON and the header says so, so a cell cannot be quoted as a score.
 It is here because it is the mode CI can run, and because it moves when a description moves —
 which also means `evals/README.md`'s "the deterministic mode is the one that must not regress"
 does **not** transfer to this eval: 39–47% (scripted, across conditions: 24–29 of 62) against
-89–97% (graded) shows the deterministic number is not a proxy for the graded one here.
+89–97% (graded, the same historical baseline) shows the deterministic number is not a proxy for
+the graded one here.
 
 **`--transport pi`** is the graded number: a real model, our **descriptions** pasted into
 the prompt as `name :: description` lines, tool names out. ⛔ That is not quite the
