@@ -100,11 +100,11 @@ printing the no-model baseline under the model's name.
 
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
-none           5/11      3/3        0/27      29      0          -      free     1.7s
-jev            9/11      3/3        4/27       0     87          -  unpriced    22.7s
-llm            8/11      3/3        3/27       0     87    0.00179    priced    64.9s
-llm-escalate   8/11      3/3        3/27       0     29    0.00060    priced    21.0s
-jev+llm        9/11      3/3        4/27       0     87          -  unpriced    20.9s
+none           5/11      3/3        0/27      29      0          -      free     2.0s
+jev            9/11      3/3        4/27       0     87          -  unpriced    23.6s
+llm            8/11      3/3        3/27       0     87    0.00179    priced    64.3s
+llm-escalate   8/11      3/3        3/27       0     29    0.00060    priced    22.1s
+jev+llm        9/11      3/3        4/27       0     87          -  unpriced    21.9s
 ```
 
 ⚠️ **The two chat-model rows move by ±1 CASE between runs** (measured: `llm` 8/11 and
