@@ -216,6 +216,33 @@ CHANGE_MARKERS: tuple[str, ...] = (
     "revised", "corrected", "cancelled", "canceled", "has moved", "has relocated",
 )
 
+#: Assertions that the value did NOT change — the counter-evidence to a change marker
+#: (#15630). *"The support target is unchanged in substance but now also covers
+#: enterprise accounts"* carries :data:`CHANGE_MARKERS`' ``now`` and is read as a
+#: replacement, yet the statement's own subject is that nothing was replaced: ``now``
+#: scopes over an ADDITION beside a continuity assertion, not over a new value.
+#:
+#: ⛔ Declared, and deliberately tiny — the same discipline as :data:`ANSWER_FILLER` and
+#: :data:`REFUTATION_CUES`. A wide "this did not change" list is how the state leg stops
+#: being able to see a real change. Multi-word entries (``no change``, ``as before``) are
+#: ONE cue matched as consecutive tokens, the way :data:`CHANGE_MARKERS`' multi-word
+#: entries act as one literal phrase rather than as their parts.
+#:
+#: ⛔ ``continues`` / ``continue`` were in the first cut and were REMOVED (measured): they
+#: assert persistence of a TREND, which is the opposite of standing still — *"Revenue
+#: continues to grow and is now $12M"* superseded before the set existed and must keep
+#: superseding. A member that suppresses a real change is the exact failure this set's
+#: own size discipline exists to prevent.
+CONTINUITY_CUES: frozenset[str] = frozenset({
+    "unchanged", "no change", "nothing changed", "still", "remains", "remain",
+    "remained", "stays", "stay", "stayed", "as before", "unaffected",
+})
+#: ⚠️ The past-tense members (``remained``, ``stayed``) are here because the first cut
+#: matched base forms only, and *"has remained 24 hours … but now also covers
+#: enterprise"* superseded (measured in review) — the reported defect one inflection
+#: away. ⛔ This is a DECLARED LIST, not a stemmer: an inflection outside these forms is
+#: not covered, and growing the list toward one is the widening this constant refuses.
+
 #: The COSINE BASELINE's threshold — reported, never decisive.
 #:
 #: ``#14911``'s ``T-nand`` tier exists to compare the two mechanisms, and the
@@ -594,7 +621,19 @@ def _raw_tokens(text: object) -> frozenset[str]:
     (``both``, ``same``). Keeping both views explicit is what stops a cue from
     being declared and dead at the same time.
     """
-    return frozenset(_TOKEN_RE.findall(str(text or "").casefold()))
+    return frozenset(_raw_token_seq(text))
+
+
+def _raw_token_seq(text: object) -> list[str]:
+    """:func:`_raw_tokens`' SEQUENCE — the same view, adjacency preserved.
+
+    A multi-word declared cue (:data:`CONTINUITY_CUES`' ``no change`` / ``as before``)
+    is ONE cue, and a set cannot see that two tokens are adjacent. ⛔ It is also why the
+    continuity read is not fed a row's ``token_seq``: that view is
+    :func:`_content_tokens`, which drops function words, and ``as`` is one of them —
+    a cue list that silently loses ``as before`` is a cue declared and dead at once.
+    """
+    return _TOKEN_RE.findall(str(text or "").casefold())
 
 
 def _batch_items(embed_list: Mapping) -> list[tuple[int, Mapping]]:
@@ -1993,6 +2032,34 @@ def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
     return frozenset(found)
 
 
+def _continuity_cues_in(tokens: Sequence[str]) -> frozenset[str]:
+    """The :data:`CONTINUITY_CUES` present in ``tokens`` — the counter-evidence to a
+    change marker.
+
+    Same style as :func:`_refutation_cues_in`, and here for the same reason: a cue is
+    read off the token SEQUENCE, not a set, because a multi-word cue is ONE cue made of
+    ADJACENT tokens (``no change``, ``as before``). ``support is unchanged`` and
+    ``nothing here is a change`` are the cue and no cue.
+
+    ⛔ No collocation exceptions are declared, and — corrected after review, measured —
+    a hit here is NOT proof of continuity: the cue tokens are HOMONYMS as well as
+    assertions (``the distillery's still now runs 500 litres an hour``, ``a stay of
+    execution``, ``the remains were reburied``), so a cue can refuse the state leg on a
+    pair that really did change. The direction of that error is the bounded one — a
+    refusal falls through to ``held``, which writes nothing — and it is recorded as a
+    residual on #15630 rather than solved here, because separating the senses needs the
+    cue's own CLAUSE (which is not built: the match is whole-sentence).
+    """
+    seq = [str(t) for t in tokens]
+    found: set[str] = set()
+    for cue in CONTINUITY_CUES:
+        parts = cue.split()
+        width = len(parts)
+        if any(seq[i:i + width] == parts for i in range(len(seq) - width + 1)):
+            found.add(cue)
+    return frozenset(found)
+
+
 def _localised_refutation(answer_a: frozenset[str],
                           answer_b: frozenset[str],
                           cue_a: frozenset[str],
@@ -2187,7 +2254,16 @@ def _triage_one(
         marker for marker in CHANGE_MARKERS
         if re.search(r"\b" + re.escape(marker) + r"\b",
                      str(b.get("content") or "").lower()))
-    constraint_verdict = None
+    # ⛔ A CONTINUITY ASSERTION ON THE SIDE CARRYING THE MARKER REFUSES THE STATE LEG
+    # (#15630), and the read is DIRECTIONAL for the same reason the marker is: a change
+    # is evidence about the side that STATES it, and a continuity claim on the EARLIER
+    # side describes that value's own persistence up to its own time — it says nothing
+    # about whether `b` later replaced it. Measured (review, and this is why the read is
+    # not on both sides): with the cue read on both, "Support is still 24 hours" /
+    # "Support is now 4 hours" — the canonical #14924 replacement — was refused to
+    # `held`. The issue's own wording draws the same line: *"a marker is not a change
+    # argument when THE SIDE CARRYING IT also asserts continuity"*.
+    continuity = _continuity_cues_in(_raw_token_seq(b.get("content")))
     try:
         from .constraint_incompatibility import check_pair
     except ImportError:
@@ -2272,6 +2348,15 @@ def _triage_one(
     # ⛔ BOTH EMPTY is a restatement, not a missing comparison: an assertion whose
     # answer set is empty says nothing the subject vocabulary and the connectives
     # have not already said, so two such assertions do not disagree.
+    # ⛔ THE STATE LEG'S ADMISSION TEST, COMPUTED ONCE (#15630 review). Both the arm that
+    # fires it and the arm that REFUSES it must agree on what "this pair reached the
+    # state leg" means, and a refusal recorded under a weaker condition than the one that
+    # would have fired is a record naming an unearned reason — measured: a pair with NO
+    # change marker recorded "refused by a CONTINUITY assertion", and so did a pair whose
+    # refusal was really the two-sources ruling or the denial bar (both of which decide
+    # before this test is consulted). `_same_source` is a pure predicate and is still
+    # only consulted once the cheap conditions hold.
+    state_leg = bool(change_marker) and not (cue_a or cue_b) and _same_source(a, b, scope)
     same_answer = answer_a == answer_b
     if same_answer:
         # A RESTATEMENT with high lexical overlap: the pair a similarity
@@ -2290,15 +2375,58 @@ def _triage_one(
                          f"same ({sorted(answer_a - cue_tokens)}), so the "
                          "two sides cannot both be true")}
         stats["scope"] += 1
-    elif (change_marker and not (cue_a or cue_b)
-          and _same_source(a, b, scope)):
-        # ── the STATE leg (#14924) ─────────────────────────────────────────
+    elif state_leg and continuity:
+        # ── the STATE leg, REFUSED by a continuity assertion (#15630) ────────
         # ⛔ AFTER the stated-denial band AND gated on NO negation cue. Being after the
         # band is not enough on its own: the band only decides a pair it can LOCALISE,
         # so "the battery is replaceable" / "it has now been sealed, so it is not
         # replaceable" fell through to here and became a supersession — measured. A
         # negation cue on either side means one side DENIES, and a denial is evidence
         # while this leg is an inference.
+        #
+        # ⛔ THE SAME BAR REFUSES A CONTINUITY CUE, and for the SAME reason: a continuity
+        # assertion is also evidence — the statement itself says nothing changed — while
+        # this leg is still an inference from the marker. Measured on the pre-fix leg:
+        # "The support target is 24 hours for all tiers" / "…is unchanged in substance
+        # but now also covers enterprise accounts" superseded the first claim on the
+        # token `now` alone, closing its interval and marking the stale value live — a
+        # replacement the second statement explicitly denies.
+        #
+        # ⛔ THE REFUSAL IS DECISIVE, and it does NOT hand the pair to the model rung
+        # (review, measured). The rung's closed choice has no wall for "this pair asserts
+        # no change", so a refused pair was answered `contradiction` there — and a
+        # contradiction WRITES A NAND, which moves the older claim's belief, making the
+        # outcome strictly worse than the false supersession this refuses. `held` writes
+        # nothing, so the direction of the error is a missing replacement rather than a
+        # wrong one, and the pair is REPORTED rather than silent.
+        #
+        # ⛔ RESIDUALS, recorded rather than claimed closed (filed on #15630): this set is
+        # a DETECTOR, not the property. (i) A marker scoping over an ADDITION in a
+        # sentence that never mentions continuity ("…is 24 hours for all tiers" /
+        # "…is 24 hours for all tiers and now everyone is happy") still supersedes —
+        # nothing here reads what `now` scopes over. (ii) The cue is matched over the
+        # whole sentence, so a continuity clause about ANOTHER subject refuses a real
+        # change ("The battery is now sealed, and the housing is still aluminium") — the
+        # conservative direction, and clause scoping is not built here. (iii) The cue
+        # tokens have HOMONYMS that are not continuity at all ("the distillery's still now
+        # runs 500 litres an hour"), which (ii)'s clause scoping would separate and nothing
+        # here does. (iv) The list is a declared set, not a stemmer.
+        record |= {
+            "verdict": "held", "label": None, "band": "held",
+            # ⛔ `rung` NAMED EXPLICITLY (review). Without it the record kept the
+            # function's initial default (`scope`), which would attribute a refuse-nothing
+            # decision to a rung that never answered — the per-rung reliability read and
+            # `docs/evidence/14911-nand-audit` both read this field.
+            "rung": "held",
+            "continuity_refused": sorted(continuity),
+            "evidence": ("the state leg was refused by a CONTINUITY assertion "
+                         f"({sorted(continuity)}): the statement carrying the change "
+                         "marker itself says nothing changed, so the marker is not a "
+                         "change argument — held, and nothing is written"),
+        }
+        stats["held"] += 1
+    elif state_leg:
+        # ── the STATE leg (#14924) ─────────────────────────────────────────
         record |= {
             "verdict": NLI_SUPERSEDE, "label": NLI_SUPERSEDE,
             "band": "change", "rung": "change",
