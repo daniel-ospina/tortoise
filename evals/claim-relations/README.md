@@ -17,6 +17,7 @@ a contradiction at all.
 | the mechanical band's restatement / localised-refutation test | a stated denial, and (correctly) a restatement as NO relation |
 | a change word ("now", "moved", "no longer", "switched") with one standing source | a **replacement** instead of a contradiction |
 | the closed-choice rung (`decider`, e.g. Jev over the three NLI labels) | everything the band cannot settle |
+| the ATTRIBUTION leg (`#15646`, decided with NO model and BEFORE any rung) | what each claim is ABOUT: a hedge asserts nothing, a report of a source's content cannot be contradicted by the world, two records disagreeing about one slot IS a conflict |
 | the escalation rung (`escalate`, the caller's own chat model) | **two armable shapes**: with the decider armed too (`jev+llm`), only what the closed-choice rung declines; `TORTOISE_S3_DISPATCH_ESCALATE=1` ALONE (`llm-escalate`), every pair the band cannot settle — no decider exists, so nothing is declined first |
 | nothing answers | `held` — reported, never guessed, writes nothing |
 
@@ -28,11 +29,10 @@ Hard guards, in code and never in a prompt:
   the dates fall and however good the sources are.
 - **A *taste* is not a hedge.** A *taste* is different — see the owner ruling below: an
   opinion of quality is an encoded requirement, so "elegant" and "cluttered" about the
-  same design IS a disagreement the product records. ⛔ **The hedge/report half of this
-  guard is NOT in the shipped path**: it belonged to the lookalike this eval replaced,
-  and the measured gap is recorded under "The production path applies NO hedge/report
-  guard" below. Read this bullet as the taste rule that SHIPPED, never as "hedges and
-  reports stay `nothing`" — the run says otherwise, and says it case by case.
+  same design IS a disagreement the product records. The other half of that guard —
+  **hedges and reports of what a source said → `nothing`** — is now IN the shipped path
+  as the attribution leg (`#15646`); see "The ATTRIBUTION leg" below for what it decides
+  and the two false alarms it leaves.
 
 ## Bands
 
@@ -88,19 +88,15 @@ DECIDER slot, where the ladder asks 3 times and requires 2-of-3 agreement;
 `TORTOISE_S3_DISPATCH_ESCALATE=1` alone actually arms on a capture. Measuring only
 the first would describe a mechanism nobody can arm.
 
-⛔ **WHICH ROW TO QUOTE, because the two flags give two profiles and one of them
-records reported speech.** `TORTOISE_S3_DISPATCH_ESCALATE=1` alone → the
-`llm-escalate` row (29 calls, 3 false alarms, NO `report-001`). **Both** flags → the
-`jev+llm` row, and Jev answers every pair, so the escalation rung is never consulted:
-what runs is Jev, i.e. the `jev` row (87 calls, 4 false alarms, `report-001` IS recorded
-as a contradiction). Read the row for the configuration you are arming — arming both
-without the hedge/report guard inherits the second.
-
-⚠️ **And the two shapes do NOT have the same false alarms.** `llm-escalate` has three
-(both aesthetic pairs + `hedge-003`) and records **no** report; the `jev`/`jev+llm`
-profile has four — the same three plus `report-001`. So the REPORT half of the missing
-guard belongs to the decider rung, not to the escalate rung; do not attach it to
-`TORTOISE_S3_DISPATCH_ESCALATE`.
+⛔ **WHICH ROW TO QUOTE, because the two flags give two profiles.**
+`TORTOISE_S3_DISPATCH_ESCALATE=1` alone → the `llm-escalate` row (24 calls). **Both**
+flags → the `jev+llm` row, and Jev answers every pair, so the escalation rung is never
+consulted: what runs is Jev, i.e. the `jev` row (72 calls). ⚠️ Before `#15646` those two
+profiles had DIFFERENT false alarms (`report-001` only on the decider rung), which is
+why the report half of the guard was once attributed to Jev rather than to the escalate
+rung. That distinction is now MOOT for this corpus: every armed row records the same two
+false alarms, both aesthetic, and no row records a report. Read the row for the
+configuration you are arming; do not inherit the pre-`#15646` reading of it.
 
 ⚠️ **A credential that is PRESENT but cannot succeed is refused too, not scored.**
 The variable check is necessary and not sufficient: an expired or scope-limited key, a
@@ -114,26 +110,31 @@ printing the no-model baseline under the model's name.
 
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
-none           5/11      3/3        0/27      29      0          -      free  0.2-2 s
-jev            9/11      3/3        4/27       0     87          -  unpriced   20-25 s
-llm            8/11      3/3        3/27       0     87    0.00179    priced   64-140 s
-llm-escalate   8/11      3/3        3/27       0     29    0.00060    priced   21-49 s
-jev+llm        9/11      3/3        4/27       0     87          -  unpriced   18-24 s
+none          12/17      5/5        0/39      23      0          -      free  0.4-4 s
+jev           16/17      5/5        2/39       0     69          -  unpriced   18-25 s
+llm           15-16/17   5/5        2/39       0     69    0.00142    priced   38-140 s
+llm-escalate  15-16/17   5/5        2/39       0     23    0.00047    priced   13-49 s
+jev+llm       16/17      5/5        2/39       0     69          -  unpriced   17-24 s
 ```
 
-⚠️ **The two chat-model rows move by ±1 CASE between runs** (measured: `llm` 8/11 and
-9/11 across runs, `llm-escalate` 8/11 and 9/11, false alarms 3/27 in both; the provider
-is not deterministic at temperature 0). Quote the range, never one digit as if it were
-a fixed property. **`none` and `jev` were identical in every run** (5/11 and 9/11).
+⚠️ **The two chat-model rows move by ±1 CASE between runs** (measured after `#15646`:
+`llm` 15 and 16, `llm-escalate` 15 and 16, false alarms 2/39 in all; the provider is not
+deterministic at temperature 0, and the escalate rung asks ONCE with no 2-of-3 vote). Quote
+the range, never one digit as if it were a fixed property. **`none` was identical in every
+run** (6 caught before, 12 after); an ARMED row's BEFORE column also wobbles by ±1 (the
+pre-change `jev` measured 13 caught on one run and 12 on another), so quote the after column
+as the fixed one and treat a ±1 in the before column as the same provider noise.
 ⛔ **The WALL CLOCK is a range for the same reason and a wider one** — the same `llm`
-COMMAND measured 64 s and 140 s across runs on this box without any code change (a
-later run read 113 s, inside that range), so the column above
+COMMAND measured 38 s and 140 s across runs on this box without any code change, so the
+column above
 gives the range across runs rather than a single figure that reads as a property of the
 mechanism. The CALL COUNTS and the INPUT-token counts were identical in every run, and
 the priced cost rounds to the same figure at 5 dp — quote those. ⛔ The COMPLETION-token
-count is NOT fixed: it moves by a few units between runs (measured `llm`
-12501 in / 137, 139, 141, 141, 143 out), which is why the per-pair figure below quotes
-it as a small range rather than a constant.
+count is NOT fixed: it moves by a few units between runs (measured on the pre-`#15646`
+corpus, `llm` 137, 139, 141, 141, 143 out for a fixed 12,501 in), which is why the
+per-pair figure below quotes
+it as a small range rather than a constant. At this head the `llm` row measured
+10,335 in / 116 out once; treat the completion half as approximate.
 
 ⛔ **These numbers REPLACE the ones this file carried before `#15629`, and the
 reason is the issue: the old harness called its own controller.** It ran
@@ -142,7 +143,10 @@ closed-choice rung's 3-round rule or the escalation rung. Its `deterministic 31/
 and its `+ rung 38/41` measured a LOOKALIKE of the product — which is also why it
 reported "no model catches 0 of 11": the product's mechanical band catches FIVE of
 them with no model at all (a stated denial, the arithmetic leg) and the state leg
-catches all three replacements.
+catches all 5 replacements. ⛔ `#15646` moved the catch count again, and the reason
+is the same discipline one layer further out: the ATTRIBUTION leg decides SIX of the
+seventeen conflict-labelled pairs the band could not, so the no-model path now catches
+TWELVE of seventeen.
 
 The columns, so they cannot be read as more than they are:
 
@@ -156,25 +160,19 @@ The columns, so they cannot be read as more than they are:
   a MISS on the others.
 - **cost** — `reported` is the vendor's own charge; `priced` is this repo's
   `token_rates` row applied to the MEASURED tokens, because the DeepSeek-direct
-  route reports no charge. Jev reports TOKENS, not money (38,385 input tokens for
-  87 calls across 29 pairs), so its cost is left unpriced rather than invented.
-- **the per-capture figure**: 29 ambiguous pairs cost 87 calls (3 rounds each; the WALL
-  CLOCK varies by tens of seconds, not a few — the `llm` row above spans 64-140 s on
-  this box with no code change, and a later run measured 113 s; the COMPLETION-token
-  count varies by a few units — the same runs read `llm` 12,501 in / 137, 139, 141,
-  141, 143 out. `calls` and `input_tokens` did not move: 87 / 12,501 on every run.
-  ⛔ An earlier cut of this parenthetical said "wall clock varies by a few seconds …
-  the counts do not", which understated the wall clock by ~25× and contradicted the
-  range published 30 lines above: the same half-fix this bullet records for the
-  token count had not been applied to the clock).
-  Per ambiguous pair that is 1,323 Jev input tokens or 431 in / 5 out chat-model
-  tokens — measured **$0.0000617/pair** for the chat model at the priced row
-  (`0.001789 / 29`; the measured spend is 12,501 in / 139 out over 87 calls, which is
-  `$0.0000206` per CALL — an earlier cut of this line published `$0.0000062`, a
-  ten-fold understatement, corrected here) — and for
+  route reports no charge. Jev reports TOKENS, not money (30,414 input tokens for
+  69 calls across 23 pairs), so its cost is left unpriced rather than invented.
+- **the per-capture figure**: 23 ambiguous pairs cost 69 calls (3 rounds each) — 30,414
+  Jev input tokens, or for the chat model 9,891 in / ~117 out and `$0.00142` priced. The
+  WALL CLOCK varies by tens of seconds, not a few — the `llm` row above spans 38-140 s on
+  this box with no code change — and the COMPLETION-token count by a few units between
+  runs; `calls` and the INPUT-token counts did not move.
+  Per ambiguous pair that is 1,322 Jev input tokens or 430 in / ~5 out chat-model
+  tokens — measured **$0.0000616/pair** for the chat model at the priced row
+  (`0.00142 / 23`) — and for
   Jev a token count rather than a price.
   - **The escalate rung is a third of that**, and it is the shape the capture flag
-    arms: 29 pairs → 29 calls, 4,167 in / 45 out tokens, `$0.000596` priced =
+    arms: 23 pairs → 23 calls, 3,297 in / 39-41 out tokens, `$0.00047` priced =
     `$0.0000206` per pair. Ten ambiguous pairs cost about **$0.0006** with the
     3-round decider and **$0.0002** with the single-shot escalate.
 
@@ -205,32 +203,66 @@ question (`singleOwner`), which the mechanical legs do not answer. The rung answ
 
 What the figures say about the DECISION STEP, as against the legs around it:
 
-- **The no-model path is not empty.** It catches 5 of 11 conflicts (a stated denial +
-the arithmetic leg) and all 3 replacements, and it never writes a false alarm. That is
+- **The no-model path is not empty.** It catches 12 of 17 conflicts (a stated denial,
+the arithmetic leg, and the SIX report pairs the attribution leg decides) and all 5
+replacements, and it never writes a false alarm. That is
 the band `#14924`'s audit said was absent from real captures — the absence was the
 FLAG, not a missing capability.
-- **Two mechanism-agnostic reference points, and neither is the eval's to fix.**
+- **One mechanism-agnostic reference point is still the eval's to record, not to fix.**
   `conflict-003` ("vendor A is cheaper than B" / "vendor B is cheaper than A") is
   pre-empted by the mechanical band's set-equality restatement test, so NO rung is ever
-  asked. `report-002` ("the 2024 lease says Lisbon" / "the 2026 lease says Porto") is a
-  disagreement between two REPORTED claims, and both models answer `neutral`. Both
-  need work outside this harness.
-- ⚠️ **The production path applies NO hedge/report guard, and that is measured here.**
-  The harness this eval replaced *did* have `stance` guards — it was a lookalike, and its
-  guard never shipped. ⛔ **The three mechanisms do NOT answer this the same way, so
-  state them apart** (per-case verdicts, `--all` at this head):
-  - **`jev` / `jev+llm`** — 4 false alarms: `subjective-003`, `subjective-004` (both
-    CORRECT under the owner ruling below), `hedge-003` (a hedge) and `report-001`
-    ("Alice said the office is in Lisbon" — a REPORT of what someone said, recorded as a
-    contradiction).
-  - **`llm` / `llm-escalate`** — 3: the two aesthetically-correct ones and `hedge-003`.
-    Neither flags a report; `report-002` is a MISS (`neutral` where a conflict is
-    wanted), not a false alarm.
+  asked, under every mechanism.
+- ✅ **The ATTRIBUTION leg decides the hedge/report class, with no model and before any
+  rung (`#15646`).** It types each claim — a hedge asserts nothing; a statement whose
+  subject is a source and whose predicate is REPORTED CONTENT is a claim about THAT
+  source's content, carrying the source's identity — and then decides:
 
-  So the guard gap is not one class but two, and the REPORT half belongs to Jev — the
-  rung the capture path actually ships. Arming it without that guard records reported
-  speech as a contradiction, so the guard belongs on the list before the flag is turned
-  on. **This is the eval's most useful current output.**
+  | pair | verdict | why |
+  |---|---|---|
+  | report vs direct claim (`report-001`, `report-005`) | `nothing` | the world cannot contradict what a source said |
+  | two VOICES disagreeing (`report-004`, `report-011`) | `nothing` | both reports can be true; a person is not a record |
+  | one source contradicting itself (`report-003`) | `conflict` | one source, one slot, two values |
+  | two authoritative RECORDS (`report-002`, `report-007`, `report-009`, `report-010`, `report-020`) | `conflict` | the `#14924` ruling: two sources disagreeing is a conflict, never a replacement — even when the later one says "now" |
+  | two VOICES from one company (`report-012`) | `nothing` | an affiliation is not the identity: `Alice from Acme` and `Bob from Acme` are two sources |
+  | a swapped ATTRIBUTE, or an OBJECT (`report-008`, `report-015`) | `nothing` | "effective"/"safe" and "pays Alice"/"pays Bob" can both hold; a name is a value only in a LOCATIVE frame, and a value must be TYPED |
+  | a PASSIVE report with no source (`report-014`) | `nothing` | "the office is said to be …" reports reported content; with no source identity there is nothing to compare |
+  | one source STATING A CHANGE (`report-013`, `report-017`) | `replace` | *logic contradicts, state supersedes* — the state leg owns this pair, and the leg defers to it, even when two mentions spell the document differently |
+  | a differing PERIOD / YEAR / IDENTIFIER inside the content (`report-016`) | `nothing` | different times do not compete (`period-001`'s own rule), and a value is the clause's TAIL — not any differing token |
+  | an OWNER named in the source phrase (`report-018`, `report-019`) | `nothing` | `Alice's statement` / `the statement by Alice` names an owner, not a document class — two witnesses are two voices |
+  | a change argument on the EARLIER side (`report-021`) | `nothing` | the state leg is directional, so the leg records nothing rather than letting a rung call a temporal update a conflict |
+  | a source denying its own content (`report-006`) | `conflict` | the CONTROL — and it is decided by the LOCALISED-REFUTATION band before the leg is reached, which is the band's authority staying intact |
+
+  The measured effect on this corpus, per mechanism (before → after, the guard being the
+  only behavioural delta): `none` 6→**12** caught, `jev` 13→**16**, `llm` 12→**16**,
+  `llm-escalate` 12→**15**, `jev+llm` 13→**16**; false alarms `jev` 14→**2**, `llm` 7→**2**,
+  `llm-escalate` 7→**2**, `jev+llm` 14→**2**, `none` 0→0. Model calls also fall — `jev`
+  138→**69**, `llm` 138→**69**, `llm-escalate` 46→**23** — because a pair the leg decides is
+  never asked.
+  ⛔ **The remaining two false alarms are the aesthetic pairs**, and they are correct
+  under the owner ruling below; the attribution leg does not touch them, and neither does
+  any mechanism. ⚠️ Known residuals of the leg, stated rather than discovered later, all in
+  the SAFE direction (a miss, never a write): a MULTI-token value (`third floor` /
+  `second floor`) shifts the clause around the value and abstains; a **lower-case** value is
+  not typed as a proper noun, so an all-lower-case transcript (ASR output) of `report-002`'s
+  pair abstains; a source in a POSTPOSED clause (`…, Alice said`) is not typed at all — a
+  frame with no reported content behind it reports nothing — and a predicate behind a
+  **clause separator** is refused (`_CLAUSE_SEPARATORS`), so
+  `"the 2024 lease, which was signed in March, says …"` is not typed: when the OTHER side is
+  typed the pair then reads as report-vs-assertion and records nothing (a MISS, and the rung
+  is NOT asked — stated because an earlier cut of this line claimed the opposite); ⛔ AND A
+  SHAPE THIS LEG CANNOT TYPE BETWEEN ONE SOURCE, OR BETWEEN TWO RECORDS, IS READ AS
+  COMPATIBLE: *"the lease says the office is closed"* / *"… open"* records nothing. Deferring
+  was measured and is WORSE — it hands the pair to the rung, which wrote a false NAND for
+  *"pays Alice"* / *"… pays Bob"* — so the miss is declared here rather than traded for a
+  write; a plural-noun homonym (`X notes that …`, `the claims process`) is not a predicate
+  either; `may` is not a hedge word because it is also the month; and the hedge read is
+  LEXICAL and anywhere in the statement, so `"the report says the vendor could not deliver"`
+  loses its denial to the word `could`; and the CHANGE-MARKER DEFERRAL reads `b` for a marker
+  ANYWHERE (`"the logo was revised yesterday"` defers a pair to the state leg), which is the
+  state leg's own pre-existing breadth (#15630 residuals (i)/(ii)), not a new read.
+  ⛔ A hedge does NOT outrank a state change: the deferral runs first, so `"the limit is
+  roughly 24 hours"` / `"the limit is now 4 hours"` still SUPERSEDES — the hedge rule only
+  decides the pairs no change argument claims.
 
 ⚠️ **Two of the false alarms are LABEL questions, not mechanism errors.**
 "The service is fast" vs "the service is slow" and "the design is elegant" vs "the
@@ -239,7 +271,8 @@ design is cluttered" are recorded as conflicts. The owner ruling — relayed ont
 [boundary correction 7364569946](https://github.com/daniel-ospina/tortoise/issues/14924#issuecomment-7364569946),
 not left in a chat — is that aesthetic judgements are *encoded requirements*: subjective,
 and still critical for a founder handing autonomy to agents. Under that reading these two
-are **correct**, so Jev reads **9 caught, 2 wrong of 41** rather than 9 caught, 4 wrong.
+are **correct**, so Jev reads **16 caught, 2 wrong of 61** rather than 15 caught, 4 wrong.
+They are now the ONLY false alarms any mechanism records on this corpus.
 
 ⛔ **The ruling's boundary, carried here so a lane applying the guard cannot over-extend
 it:** it does **not** reach hedges, reports of what someone said, or vague-vs-precise
@@ -257,17 +290,12 @@ decider answers `act: "denies"` — correctly — and the controller then return
 because a same-topic signal was read as a different-thing signal. A DENIAL is a denial
 whatever the granularity. ⛔ **The production path does not solve this pair, and the run
 is the evidence:** under `--mechanism none` it is `held` (`verdict: "held"`,
-`rung: "held"`) — one of the six misses, NOT one of the 5 catches — and under
+`rung: "held"`) — one of the five misses, NOT one of the 12 catches — and under
 `--mechanism llm` the closed-choice slot answers `neutral`, which is also a miss. So the
 granularity bug was real and the shipped band has the same blind spot on this pair,
 which is exactly what measuring the real path was for. An earlier cut of this paragraph
 claimed the band decided it with no model at all; that reading was wrong, and it is
 corrected here rather than deleted because a reader re-deriving this file will assume it.
-
-**The remaining gap is a REPORTED claim**: "the 2024 lease says Lisbon" / "the 2026
-lease says Porto" is a disagreement between two sources and both mechanisms answer
-`neutral`. That is the same shape as the belief-report boundary recorded on #14924 and
-it needs the reported-claim modelled, not a broader guard.
 
 ## `source_of_truth`
 
