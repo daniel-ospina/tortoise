@@ -5946,7 +5946,7 @@ def tortoise_file_decision(options: Any, evidence: Any,
     _COUNTED_BY_LEN = frozenset(
         {list, tuple, dict, set, frozenset, str, bytes, bytearray, range})
 
-    def _menu(value: Any) -> tuple[Any, int]:
+    def _menu(value: Any, truth_tested: bool = False) -> tuple[Any, int]:
         """The value the writer will iterate, and how many items that is.
 
         ⛔ THE CAP IS A SIZE TEST, NOT A TYPE TEST (#15520 review, rounds 2-6).
@@ -5985,10 +5985,12 @@ def tortoise_file_decision(options: Any, evidence: Any,
         iterate at all.
 
         A non-list value that IS walkable is CAPPED, never refused outright, for
-        that same #1934 reason — and neither is a FALSY one, which the writer never
-        walks at all: `sdk._file_decision` tests `if options:` and falls back to the
-        graph's own names, so `options=0` beside `option_entities` is a working call
-        and must keep working. Only a value the writer WILL iterate can be refused.
+        that same #1934 reason — and only `options` is exempt when it is FALSY, with
+        a count of 0: `sdk._file_decision` TRUTH-TESTS that one (`if options:` and
+        falls back to the graph's own names), so a falsy `options` is never walked.
+        `evidence` and `option_entities` are iterated UNCONDITIONALLY (a `for` and a
+        comprehension), so a falsy one is still walked and must still be sized —
+        `truth_tested` says which argument this is, per call.
 
         The builtin test is IDENTITY, never `in`: a metaclass can define
         `__eq__`/`__hash__` so that `type(value) in frozenset({list, ...})` is True
@@ -5999,21 +6001,22 @@ def tortoise_file_decision(options: Any, evidence: Any,
         if any(type(value) is kind for kind in _COUNTED_BY_LEN):
             return value, len(value)
         try:
-            if not value:
-                # Falsy and not a builtin: nothing for the writer to walk. Handed
-                # through unchanged, exactly as it was before this cap existed.
-                return value, 0
-        except Exception:  # an uncooperative `__bool__` is not a refusal
-            pass
-        try:
-            value = list(value)
+            walkable = list(value)
         except Exception:
-            # Not walkable: no iteration, no reliable count. Refuse rather than
-            # hand back a number the caller could step past.
+            # Not walkable. The WRITER cannot walk it either, so the write would
+            # fail on the same iteration — that is what makes refusal safe for the
+            # arguments it iterates. For `options` a falsy value is not even
+            # reached (`if options:`), so hand it through untouched.
+            if truth_tested:
+                try:
+                    if not value:
+                        return value, 0
+                except Exception:  # an uncooperative `__bool__` is not a refusal
+                    pass
             return value, -1
-        return value, len(value)
+        return walkable, len(walkable)
 
-    options, n_options = _menu(options)
+    options, n_options = _menu(options, truth_tested=True)
     evidence, n_evidence = _menu(evidence)
     if option_entities is not None:
         option_entities, n_option_entities = _menu(option_entities)

@@ -308,6 +308,24 @@ class _MetaclassLenClaim(metaclass=_ClaimingMetaclass):
         return iter(self._items)
 
 
+class _FalsyFull:
+    """A container that says it is EMPTY while it yields its items.
+
+    Only `options` may be exempted when falsy (the writer truth-tests it);
+    `evidence` and `option_entities` are iterated UNCONDITIONALLY, so a falsy one is
+    still walked and a truthiness short-circuit would be an uncapped write.
+    """
+
+    def __init__(self, items):
+        self._items = list(items)
+
+    def __bool__(self):
+        return False
+
+    def __iter__(self):
+        return iter(self._items)
+
+
 class _SurlyGetitem:
     """Mapping-like: `__getitem__` refuses integer keys, no `__len__`/`__iter__`.
 
@@ -421,15 +439,36 @@ class TestTheNewArgumentIsOnTheOptionsGuardrails:
             "MATCH (:Object)-[:consideredIn]->(e:Event) RETURN count(*)"
         ).result_set[0][0] == 2, "the materialised menu did not reach the graph"
 
-        # ⛔ AND A FALSY VALUE IS NOT REFUSED (#15520 review, round 7): the writer
-        # never walks it — `_file_decision` tests `if options:` and takes the
-        # labels from the graph — so `options=0` beside a real menu is a working
-        # call and the cap must not turn it into ERR_INVALID.
+        # ⛔ AND A FALSY VALUE IS EXEMPT ONLY WHERE THE WRITER TRUTH-TESTS IT (#15520
+        # review, round 8). `_file_decision` truth-tests `options` (`if options:` and
+        # labels from the graph), so `options=0` beside a real menu is a working call
+        # and the cap must not turn it into ERR_INVALID. `evidence` and
+        # `option_entities` are iterated UNCONDITIONALLY, so a container that merely
+        # CLAIMS to be empty is still walked — and must still be capped.
+        monkeypatch.setattr(mcp_server, "_transport_mode", type(
+            "_M", (), {"get": staticmethod(lambda: "http")})())
         out = mcp_server.tortoise_file_decision(
             options=0, evidence=[], choice=0, option_entities=gen)
         assert out.get("decision_id"), (
             "a falsy `options` was refused even though the writer never walks it",
             out)
+        out = mcp_server.tortoise_file_decision(
+            options=[], evidence=[], choice=0,
+            option_entities=_FalsyFull(ids))
+        assert out.get("code") == mcp_server.ERR_QUOTA, (
+            "a falsy-but-iterable menu cleared the cap", out)
+        from tortoise.quota import MAX_FILE_DECISION_EVIDENCE
+        out = mcp_server.tortoise_file_decision(
+            options=[], choice=0,
+            evidence=_FalsyFull(range(MAX_FILE_DECISION_EVIDENCE + 1)),
+            option_entities=gen)
+        assert out.get("code") == mcp_server.ERR_QUOTA, (
+            "falsy-but-iterable evidence cleared the cap", out)
+        # …and a non-iterable `option_entities` (walked unconditionally) is still the
+        # door's param refusal, not a count of 0 handed to the SDK.
+        out = mcp_server.tortoise_file_decision(
+            options=[], evidence=[], choice=0, option_entities=0)
+        assert out.get("code") == mcp_server.ERR_INVALID, out
 
     def test_option_entities_is_weighed_on_the_same_axis(self, sdk, monkeypatch):
         """The cap bounds ONE call; the weight is what the abuse engine sees."""
