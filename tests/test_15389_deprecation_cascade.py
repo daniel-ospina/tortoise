@@ -293,6 +293,41 @@ def test_the_distinct_mitigation_count_is_counted_once_across_sets(lane):
     assert (applied["couplings_removed"], applied["mitigations_lost"]) == (2, 1)
 
 
+def test_a_mitigation_on_a_coupling_that_survived_is_not_reported_lost(lane):
+    """The mitigation is the UNRECOVERABLE half of the write (#15195), so the
+    confirmed call must report the loss that actually happened, not the loss the
+    preview predicted.
+
+    The predicted delete can leave a coupling alive (the delete door refuses one
+    operator — the way this path is reached, which is why no existing test covers
+    it: every other test asserts `couplings_survived == []`). That operator still
+    carries its mitigation, so `mitigations_lost` must not count it — reporting
+    `1 mitigation lost` next to `1 couplings NOT removed` claims a destruction the
+    same receipt says did not happen.
+    """
+    acme = lane.product()
+    features = [lane.feature("vector recall"), lane.feature("hybrid ranking")]
+    lane.set_write(operation="add", word="hasPart", source=acme, members=features)
+    kept = lane.operator_ids("hasPart")[0]
+    lane.dampen(kept)
+
+    preview = lane.preview(acme)
+    assert (preview["couplings_removed"], preview["mitigations_lost"]) == (2, 1)
+
+    real_delete = lane.sdk._delete_point
+    lane.sdk._delete_point = lambda op_id: (
+        False if op_id == kept else real_delete(op_id))
+
+    applied = lane.apply(acme, confirmation=preview["confirmation"])
+
+    assert applied["couplings_survived"] == [kept]
+    assert applied["couplings_removed"] == 1
+    # the surviving coupling still holds its mitigation: nothing was lost
+    assert applied["mitigations_lost"] == 0
+    assert "mitigation" not in applied["receipt"]
+    assert "1 couplings NOT removed" in applied["receipt"]
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # The pruning rule: a part survives while ANY whole is live
 # ══════════════════════════════════════════════════════════════════════════
@@ -329,6 +364,37 @@ def test_a_part_with_another_live_whole_survives_and_is_listed_with_why(lane):
     # …and beta's edge still holds the endpoint up, so a later cascade from beta
     # is the one that ends it.
     assert lane.preview(endpoint)["would_end"][0]["depth"] == 0
+
+
+def test_a_part_held_up_by_a_live_whole_is_spared_for_that_reason_even_under_a_bound(lane):
+    """The issue names THREE distinct reasons a part does not end — an argument, a
+    live whole, and the depth bound — so a preview that reports the wrong one
+    fails the row it exists to satisfy.
+
+    `deep` is held up by a live `beta` that nothing is ending, so raising
+    `max_depth` would change NOTHING: the bound is not what spared it. Reporting
+    "deeper than the cascade bound" would, and `bounded=True` would invite exactly
+    that pointless retry (and a second walk of the graph).
+    """
+    acme, beta = lane.product("acme memory"), lane.product("beta memory")
+    middle = lane.feature("hybrid ranking")
+    deep = lane.feature("vector recall")
+    lane.set_write(operation="add", word="hasPart", source=acme, members=[middle])
+    lane.set_write(operation="add", word="hasPart", source=middle, members=[deep])
+    lane.link(beta, deep)                     # a second, LIVE whole above `deep`
+
+    unbounded = {row["id"]: row["reason"] for row in lane.preview(acme)["would_not"]}
+    assert unbounded[deep] == "still used by product:beta memory (live)"
+
+    bounded = lane.preview(acme, max_depth=1)
+
+    spared = {row["id"]: row["reason"] for row in bounded["would_not"]}
+    assert _ids(bounded["would_end"]) == [acme, middle]
+    assert spared[deep] == "still used by product:beta memory (live)"
+    assert "deeper than the cascade bound" not in spared[deep]
+    # nothing was cut by the bound, so nothing invites a retry that cannot help
+    assert bounded["bounded"] is False
+    assert "the walk stopped at the depth bound" not in bounded["receipt"]
 
 
 def test_a_chain_prunes_to_the_fixpoint_and_a_depth_bound_is_reported(lane):
@@ -593,8 +659,21 @@ def test_an_interrupted_cascade_is_completed_by_the_next_run(lane):
 
     assert _ids(preview["would_end"]) == [feature]
     assert preview["would_end"][0]["reason"] == "no live whole is left"
-    lane.apply(acme, confirmation=preview["confirmation"])
+    # ⛔ The receipt is the contract the human confirms, so its header must name
+    # what THIS call ends. `acme` is already deprecated and `apply` deliberately
+    # does not re-write it, so heading the receipt "deprecating acme" names a
+    # write that will not happen.
+    header = preview["receipt"].splitlines()[0]
+    assert "already ended" in header
+    assert "product:acme memory" in header
+    assert "deprecating product:acme memory" not in preview["receipt"]
+    assert "feature:vector recall" in preview["receipt"]
+
+    applied = lane.apply(acme, confirmation=preview["confirmation"])
+
     assert lane.status(feature) == "deprecated"
+    assert "deprecating product:acme memory" not in applied["receipt"]
+    assert "product:acme memory, which was already ended" in applied["receipt"]
 
 
 def test_a_nothing_to_cascade_headline_does_not_claim_the_subtree_is_ended(lane):
@@ -628,10 +707,17 @@ def test_a_nothing_to_cascade_headline_does_not_claim_the_subtree_is_ended(lane)
     assert "live entity" not in argued["receipt"]
     assert "2 entities below it are NOT ended by this call" in argued["receipt"]
 
-    # the same headline when the walk was cut by the bound
+    # the same headline when the walk was cut by the bound. The part added here
+    # has NO live whole left (its only whole is the already-ended root), so the
+    # bound is exactly what stopped the walk — the bound is the real reason, and
+    # `endpoint` above is spared for the other one.
+    leftover = lane.feature("legacy import")
+    lane.set_write(operation="add", word="hasPart", source=root, members=[leftover])
     cut = lane.preview(root, max_depth=0)
 
     assert cut["would_end"] == []
+    assert {row["id"]: row["reason"] for row in cut["would_not"]}[leftover] \
+        == "deeper than the cascade bound (max_depth=0)"
     assert cut["bounded"] is True
     assert "the walk stopped at the depth bound" in cut["receipt"]
 
