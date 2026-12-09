@@ -40320,6 +40320,14 @@ class TortoiseSDK:
         IS the ``selectedIn`` edge, and ``outcome`` survives in this reply only as
         the answer to "which one did you choose" (removing the key would be a
         breaking contract change for no benefit).
+
+        ⛔ #15147 S10 adds two ADDITIVE keys — ``close_readings`` (the numbers the
+        ranking saw, written at the close: ``{written, skipped, as_of, reason,
+        unlinked, provenance_unlinked}``, or ``{written: None, error, basis}`` if
+        that separate write failed part-way) and, when the door supplied them,
+        ``concluded`` / ``added_to_menu``. They are echoes of what the selection
+        DOOR did, propagated rather than discarded: a failed close write used to
+        be invisible from this door, which is the one every caller uses.
         """
         return self._file_decision(options, evidence, choice,
                                    option_entities=option_entities)
@@ -40405,18 +40413,26 @@ class TortoiseSDK:
                 option_ids.append(node["id"])
         chosen_id = option_ids[choice]
 
-        # 2. The DECISION — one Event for the whole deliberation (§1), concluded at
-        #    write time: `endedAt` + the word, which is row 3 of the state table.
-        #    ⛔ No `outcome` property: since #15195 the selection is a `selectedIn`
-        #    EDGE (below), because a field could only ever hold one chosen option.
-        #    There is no decision Point: a claim cannot be the process (#15147
-        #    S1/S2).
+        # 2. The DECISION — one Event for the whole deliberation (§1). ⛔ NO
+        #    `endedAt` YET: the decision opens here and is CONCLUDED by the
+        #    selection below, which is the door that stamps the end (#15195).
+        #    That is not cosmetic — it is the failure surface. Stamping the end
+        #    at creation meant any later step that raised (the evidence write, an
+        #    `IMPL` operator) left an `:Event` with `endedAt` set and NO
+        #    `selectedIn` edge, which `participation_roles` reads as *weighed and
+        #    passed over* for every option: a decision recorded as having
+        #    rejected everything it weighed, minted by an exception. With the
+        #    stamp left to the selection, the same failure leaves the decision
+        #    OPEN — which says exactly what happened (#15147 S10 review cycle 2).
+        #    ⛔ No `outcome` property either: since #15195 the selection is a
+        #    `selectedIn` EDGE (below), because a field could only ever hold one
+        #    chosen option. There is no decision Point: a claim cannot be the
+        #    process (#15147 S1/S2).
         now = _now_iso()
         decision = self._create_event(
             f"Decision: {labels[choice]}",
             eventKind="decision",
             startedAt=now,
-            endedAt=now,
             status="live",
         )
         decision_id = decision.get("eventId") or decision["id"]
@@ -40468,19 +40484,34 @@ class TortoiseSDK:
         #    the private `_create_edge`: the `selectedIn` semantics — the concluded
         #    stamp, the menu self-heal, the refusal on a `deprecated` /
         #    `superseded` decision, and the CLOSE READING (#15147 S10) — live in
-        #    that door and nowhere else. On THIS path the first three are already
-        #    satisfied (the record is fresh, `endedAt` is set above, and the menu
-        #    edges were written in step 3), so the door's work is the close reading
-        #    alone; routing through it keeps ONE owner so a later variant that
-        #    selects into an EXISTING decision cannot silently skip the refusal.
+        #    that door and nowhere else. On THIS path the menu is already written
+        #    (step 3) and the record is fresh, so the door's remaining work is the
+        #    concluded stamp and the close reading; routing through it keeps ONE
+        #    owner so a later variant that selects into an EXISTING decision
+        #    cannot silently skip the refusal.
+        #
+        #    ⛔ ITS REPLY IS PROPAGATED (`close_readings`, `concluded`,
+        #    `added_to_menu`). The door echoes what it supplied or could not
+        #    write (AX rule 1), and this caller used to DISCARD the return — so a
+        #    close write that failed part-way was invisible from the one surface
+        #    everyone actually uses (`tortoise_write_question`), while the door's
+        #    own comment promised it reached the reply (#15147 S10 review cycle 2).
+        #    Additive keys only: the reply's existing four keys are unchanged.
         from .decide_wiring import SELECTION_PREDICATE
-        self.link_entities(SELECTION_PREDICATE, chosen_id, decision_id)
+        _selection = self.link_entities(SELECTION_PREDICATE, chosen_id,
+                                        decision_id)
+        _selection_echo = ({
+            key: _selection[key]
+            for key in ("close_readings", "concluded", "added_to_menu")
+            if isinstance(_selection, dict) and key in _selection
+        })
 
         return {
             "decision_id": decision_id,
             "outcome": chosen_id,
             "option_ids": option_ids,
             "evidence_ids": evidence_ids,
+            **_selection_echo,
         }
 
     def record_decision(self, approver_id: str, artifact_id: str,

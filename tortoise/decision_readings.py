@@ -293,38 +293,47 @@ def _reading_name(decision_id: str, option_id: str) -> str:
     return f"Close reading: {option_id} (decision {decision_id})"
 
 
-def _recorded_option_ids(sdk, decision_id: str) -> set[str]:
-    """The options this decision ALREADY has a close reading for.
+def _recorded_readings(sdk, decision_id: str) -> dict[str, str]:
+    """The close readings this decision already has, as ``option id -> reading id``.
 
     ⛔ PER OPTION, not per decision. A close write that failed halfway leaves the
     options before the failure recorded; a per-decision yes/no would then either
     declare the partial record complete (silently losing the rest) or append
-    duplicates of the ones already there. With a set, the retry writes exactly
-    the missing rows and a re-issued selection writes none.
+    duplicates of the ones already there. With this map, the retry writes exactly
+    the missing rows and a re-issued selection writes none — and the reading id
+    is kept so the retry can also re-CHECK the provenance of the rows it does not
+    rewrite (a ``:Source`` link that never landed cannot be reported a second
+    time if the retry only knows the option is present).
     """
     rows = sdk._get_proj().g.ro_query(
         "MATCH (e:Event) WHERE e.decisionId = $d AND e.eventKind = $k "
-        "RETURN e.optionId",
+        "RETURN e.optionId, coalesce(e.eventId, e.id)",
         params={"d": decision_id, "k": READING_EVENT_KIND},
     ).result_set
-    return {row[0] for row in rows if isinstance(row[0], str) and row[0]}
+    out: dict[str, str] = {}
+    for row in rows:
+        option_id = row[0]
+        if isinstance(option_id, str) and option_id:
+            out[option_id] = row[1] if isinstance(row[1], str) else ""
+    return out
 
 
-def _menu_size(sdk, decision_id: str) -> int:
-    """How many options the decision weighed — the ``consideredIn`` menu.
+def _menu_option_ids(sdk, decision_id: str) -> list[str]:
+    """The options the decision WEIGHED — its ``consideredIn`` menu, by id.
 
-    One aggregate, asked only on the ``if_absent`` path, so a re-issued selection
-    that has nothing left to write does not pay for a scenario run.
+    ⛔ IDS, not a count. A count cannot answer "is every weighed option
+    recorded": a deleted option leaves its reading behind (the ``:Event``
+    survives the entity; the ``consideredIn`` edge does not) and a menu that then
+    GROWS can reach the same cardinality with a gap inside it — the arithmetic
+    says "complete" while a weighed option has no reading at all.
     """
     rows = sdk._get_proj().g.ro_query(
         "MATCH (o)-[:consideredIn]->(d:Event) WHERE d.id = $d OR d.eventId = $d "
-        "RETURN count(DISTINCT o)",
+        "RETURN DISTINCT coalesce(o.id, o.eventId, o.name)",
         params={"d": decision_id},
     ).result_set
-    try:
-        return int(rows[0][0] or 0) if rows else 0
-    except (TypeError, ValueError):
-        return 0
+    return [row[0] for row in rows
+            if isinstance(row[0], str) and row[0]]
 
 
 def _provenance_linked(sdk, reading_id: str, source_url: str) -> bool:
@@ -400,15 +409,28 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
             "weighed so far are a READ (`tortoise_rank_options`), not a record; "
             "concluding it (a `selectedIn` edge) writes them")
 
-    already: set[str] = _recorded_option_ids(sdk, resolved) if if_absent else set()
-    menu_size = _menu_size(sdk, resolved) if if_absent else 0
-    if if_absent and already and menu_size and len(already) >= menu_size:
-        # Nothing left to write — the common re-issued-selection case, answered
-        # without paying for a scenario run.
-        return {"decision_id": resolved, "as_of": ended_at, "written": [],
-                "skipped": sorted(already), "unlinked": [],
-                "provenance_unlinked": [], "source_url": None,
-                "reason": "already recorded"}
+    recorded: dict[str, str] = (_recorded_readings(sdk, resolved)
+                               if if_absent else {})
+    if if_absent and recorded:
+        # ⛔ COVERAGE, not cardinality: every option the decision WEIGHED must
+        # have a reading. Equal counts are not that answer.
+        menu_ids = _menu_option_ids(sdk, resolved)
+        if menu_ids and set(menu_ids) <= set(recorded):
+            # Nothing left to write — the common re-issued-selection case,
+            # answered without paying for a scenario run. The provenance is still
+            # RE-CHECKED: a `:Source` link that no-opped on the first call cannot
+            # be re-linked by anything else, so a reply that only says "already
+            # recorded" would retire the report of a gap that is still there.
+            source_url = f"{SOURCE_URL_PREFIX}{resolved}"
+            missing = sorted(
+                reading_id for reading_id in recorded.values()
+                if reading_id and not _provenance_linked(
+                    sdk, reading_id, source_url))
+            return {"decision_id": resolved, "as_of": ended_at, "written": [],
+                    "skipped": sorted(recorded), "unlinked": [],
+                    "provenance_unlinked": missing,
+                    "source_url": source_url,
+                    "reason": "already recorded"}
 
     # The ranking — the SAME call the served read answers with, so the stored
     # number is the number that was on screen rather than a second calculation
@@ -422,7 +444,7 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
                 "source_url": None, "reason": "ended without a selection"}
 
     rows = ranking.get("options") or []
-    pending = [row for row in rows if row["option_id"] not in already]
+    pending = [row for row in rows if row["option_id"] not in recorded]
     labels_by_id = _option_labels(sdk, [row["option_id"] for row in pending])
     source_url = f"{SOURCE_URL_PREFIX}{resolved}"
     written: list[dict] = []
@@ -491,7 +513,7 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = False) -> dict:
         })
 
     return {"decision_id": resolved, "as_of": ended_at, "written": written,
-            "skipped": sorted(already), "unlinked": unlinked,
+            "skipped": sorted(recorded), "unlinked": unlinked,
             "provenance_unlinked": provenance_unlinked,
             "source_url": source_url,
             "reason": None if written else "already recorded"}

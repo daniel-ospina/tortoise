@@ -222,6 +222,12 @@ def test_the_reading_carries_its_source_and_is_readable_from_the_option(sdk):
     assert {url for (url,) in sources} == {f"decision:{decision_id}"}
     assert len(sources) == 2, "one source link per reading"
 
+    # ⛔ AND THE SERVED REPLY CARRIES THE RESULT. `write_question` used to discard
+    # the selection door's echo, so a close write that failed part-way was
+    # invisible from the one surface every caller uses.
+    assert filed["close_readings"]["written"] == 2
+    assert filed["close_readings"]["reason"] is None
+
     shown = latest_readings(sdk, filed["outcome"],
                             event_kind=decision_readings.READING_EVENT_KIND)
     assert len(shown) == 1
@@ -282,13 +288,17 @@ def test_a_reissued_selection_writes_nothing_and_a_partial_one_completes(sdk):
     # (b) A HALF-written record (the shape a mid-loop failure leaves): the retry
     # completes it, writing exactly the missing option and nothing else.
     lost = after[0]["optionId"]
+    kept = after[1]["optionId"]
     _graph(sdk).query(
         "MATCH (e:Event {eventId: $i}) DETACH DELETE e",
         params={"i": after[0]["eventId"]})
     completed = decision_readings.close_readings(sdk, decision_id,
                                                  if_absent=True)
     assert [row["option_id"] for row in completed["written"]] == [lost]
-    assert lost in completed["skipped"] or len(completed["skipped"]) == 1
+    # The option that SURVIVED the partial write is the one reported as skipped;
+    # `lost` is the one that was written, so reporting it as skipped would be a
+    # false accept.
+    assert completed["skipped"] == [kept]
     finished = decision_readings.stored_close_readings(sdk, decision_id)
     assert len(finished) == 2, "the retry completed the record, it did not gap it"
 
