@@ -290,6 +290,19 @@ def _set_parents(states: list[SetState], part: str) -> list[str]:
     return [state.source for state in states if part in state.live]
 
 
+def _has_parts(proj, states: list[SetState], part: str) -> bool:
+    """Does ``part`` have parts of its OWN — a `hasPart` set or a bare edge?
+
+    Used by the bound's disclosure: a bound can only truncate the HEAL through a
+    node that has something below it. An ended LEAF beyond the bound was cut by
+    nothing, so sparing it as “stopped … before its parts” (and setting
+    `bounded`) names a cut that did not happen and promises a retry that can end
+    nothing new. Cheap by construction: the set half is in memory, and the bare
+    half is one query for one id.
+    """
+    return bool(_set_parts(states, part)) or bool(_bare_children(proj, [part]))
+
+
 # ── the walk ───────────────────────────────────────────────────────────────
 
 def _successors_map(proj, successors: dict[str, str] | None
@@ -487,13 +500,34 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
             # truncation is DISCLOSED (and `bounded` set, because raising
             # `max_depth` genuinely can end something new) with a reason that
             # speaks about its PARTS, never about the ended part itself.
+            #
+            # ⛔ AND THE DISCLOSURE IS ONLY TRUE WHERE THE WALK ACTUALLY STOPPED
+            # SHORT. Two guards, both measured:
+            #   * `part not in expanded` — the node's parts were NOT examined.
+            #     An ended node is often a candidate in the SAME round its own
+            #     parts are being candidated (it is both a frontier member and a
+            #     part of something planned at the boundary: `acme → beta`,
+            #     `acme → feat`, `beta → feat` with `feat` ended, at
+            #     `max_depth=1`). Its parts own that round's disclosure, so
+            #     claiming “stopped … before its parts” claims a truncation of
+            #     parts the walk is enumerating RIGHT NOW, and the `bounded` it
+            #     sets invites a retry that ends exactly the same entities.
+            #   * `_has_parts(part)` — it has parts to stop short of. An ended
+            #     LEAF beyond the bound was never truncated by anything, so the
+            #     sentence names a cut that did not happen and the `bounded`
+            #     flag promises a retry that can end nothing new — the very
+            #     over-claim the `live_wholes` branch below exists to refuse.
+            # Pinned by
+            # tests/test_15389_deprecation_cascade.py::
+            # test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut.
             if not _currency(node)[0]:
                 if beyond_bound:
-                    spared[part] = (
-                        _rendered(node, part),
-                        "already ended — the walk stopped at the depth bound "
-                        f"(max_depth={max_depth}) before its parts")
-                    bounded = True
+                    if part not in expanded and _has_parts(proj, has_part, part):
+                        spared[part] = (
+                            _rendered(node, part),
+                            "already ended — the walk stopped at the depth bound "
+                            f"(max_depth={max_depth}) before its parts")
+                        bounded = True
                 else:
                     next_frontier.append(part)
                 continue

@@ -496,6 +496,14 @@ def test_a_part_held_up_by_a_live_whole_is_spared_for_that_reason_even_under_a_b
     # cascade bound" — a cut that never happened to it. What the bound DID cut is
     # its PARTS, and that truncation must be disclosed (and `bounded` set, because
     # a deeper bound can still find a live orphan below an ended part).
+    #
+    # ⛔ `ended` gets a part of its own for THIS arm, because the disclosure is
+    # true only where the walk actually stopped short of something: as a bare LEAF
+    # it was cut by nothing, and sparing it there was the over-claim
+    # `test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut` pins.
+    orphan = lane.feature("orphan below the ended part")
+    lane.set_write(operation="add", word="hasPart", source=ended, members=[orphan])
+
     beyond = lane.preview(acme, max_depth=0)
 
     beyond_reasons = {row["id"]: row["reason"] for row in beyond["would_not"]}
@@ -531,6 +539,53 @@ def test_a_bound_that_stops_at_an_ended_part_is_reported_and_a_deeper_one_heals(
 
     assert healed["bounded"] is False
     assert _ids(healed["would_end"]) == [leaf]
+
+
+def test_an_ended_part_is_not_disclosed_as_bound_cut_when_nothing_was_cut(lane):
+    """An already-ended node the walk had ALREADY walked past — or one with no
+    parts at all — is not the bound's doing, and claiming it was promises a retry
+    that ends nothing new.
+
+    Shape (the first case): `acme -> beta`, `acme -> feat`, `beta -> feat` with
+    `feat` already ended and a leaf. At `max_depth=1` `feat` is a candidate in
+    the SAME round its own parts are candidated — it is in the frontier because
+    `beta` (planned at the boundary) is its whole. A disclosure that does not
+    check that reports “the walk stopped … before its parts” about a node whose
+    parts were enumerated right there, and sets `bounded`, whose whole purpose is
+    to invite a retry. A retry at `max_depth=2` ends exactly the same entities.
+
+    The second case is the ended LEAF beyond the bound: it has nothing below it,
+    so nothing was truncated and no retry can help.
+    """
+    acme = lane.product("acme")
+    beta, feat = lane.feature("beta"), lane.feature("auth endpoint")
+    lane.link(acme, beta)
+    lane.link(acme, feat)
+    lane.link(beta, feat)
+    lane.sdk.update_knowledge(feat, status="deprecated")
+
+    cut = lane.preview(acme, max_depth=1)
+
+    # nothing was cut by the bound, so no row and no retry invitation
+    assert feat not in {row["id"] for row in cut["would_not"]}
+    assert "the walk stopped at the depth bound" not in cut["receipt"]
+    assert cut["bounded"] is False
+
+    # …and the deeper run is the SAME answer, which is what makes the retry pointless
+    deeper = lane.preview(acme, max_depth=2)
+    assert _ids(deeper["would_end"]) == _ids(cut["would_end"])
+    assert deeper["bounded"] is False
+
+    # the ended LEAF beyond the bound: no parts, so no truncation to disclose
+    other = lane.product("other")
+    leaf = lane.feature("legacy import")
+    lane.link(other, leaf)
+    lane.sdk.update_knowledge(leaf, status="deprecated")
+
+    at_zero = lane.preview(other, max_depth=0)
+
+    assert leaf not in {row["id"] for row in at_zero["would_not"]}
+    assert at_zero["bounded"] is False
 
 
 def test_a_chain_prunes_to_the_fixpoint_and_a_depth_bound_is_reported(lane):
