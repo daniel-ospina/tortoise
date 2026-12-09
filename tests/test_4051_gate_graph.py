@@ -574,6 +574,112 @@ def test_a_factory_failure_is_fail_closed_and_attributable(monkeypatch, caplog):
     assert any(f"team={TEST_ORG_ID}" in m and "resource=points" in m for m in lines), lines
 
 
+def test_graph_quota_gate_foreign_fault_is_referenced_not_echoed(
+        monkeypatch, caplog):
+    """#15356: the quota gate's count fault answers a REFERENCE, not the seam's text.
+
+    `_graph_quota_gate` counts through `sdk._graph_count`, i.e. a registry query
+    or a PostgREST call. That seam's own message can carry the control-plane
+    host, a port, a query string or a datastore path, and the route used to
+    answer `detail=f"Quota check failed: {e}"` — the tenant read all of it. The
+    arm must answer a generic message PLUS a quotable `err_<12 hex>`, with the
+    SAME reference beside the full text on the server-side line.
+
+    Mutation this REDs: restore `detail=f"Quota check failed: {e}"` — the leaked
+    markers come straight back and the reference disappears.
+    """
+    import asyncio
+    import logging
+    import re
+
+    leaked = (
+        "registry query failed: GET https://cp.internal:8443/rest/v1/graphs"
+        "?select=id&apikey=service-role ssl:///var/lib/tortoise/registry/db"
+    )
+
+    class _CountBoom:
+        def _graph_count(self, _org_id):
+            raise OSError(leaked)
+
+    monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "registry")
+    monkeypatch.setattr(ha, "_make_sdk", lambda **_kw: _CountBoom())
+    org = {"id": TEST_ORG_ID, "tier": "free", "max_graphs": 1}
+
+    with (
+        caplog.at_level(logging.ERROR, logger="tortoise.hosted_api"),
+        pytest.raises(HTTPException) as ei,
+    ):
+        asyncio.run(ha._graph_quota_gate(org))
+
+    assert ei.value.status_code == 500, ei.value
+    detail = str(ei.value.detail)
+    for marker in ("cp.internal", "service-role", "/var/lib/tortoise"):
+        assert marker not in detail, detail
+    ref = re.search(r"err_[0-9a-f]{12}", detail)
+    assert ref is not None, detail
+    # The operator half: the SAME reference beside the full text.
+    lines = [r.getMessage() for r in caplog.records
+             if r.name == "tortoise.hosted_api"]
+    assert any(ref.group(0) in m and "cp.internal" in m for m in lines), lines
+
+
+def test_post_insert_recount_fault_is_referenced_not_echoed(
+        monkeypatch, caplog):
+    """#15356: the POST-INSERT re-count backstop has its own arm, and its own pin.
+
+    The backstop runs AFTER the graph row is written, so it cannot promise
+    "nothing was created" (the rollback is best-effort by its own contract). Its
+    fault is the same foreign seam text as the pre-check's, so it must be
+    genericised behind a reference too — and say what is TRUE: the rollback was
+    ATTEMPTED.
+
+    Mutation this REDs: drop the arm's `_error_ref()` / restore `{e}` in the
+    detail, or assert a rollback that succeeded ("Nothing was created").
+    """
+    import logging
+    import re
+
+    leaked = (
+        "post-insert count failed: GET https://cp.internal:8443/rest/v1/graphs"
+        "?apikey=service-role (connect ECONNREFUSED 10.0.0.7:8443)"
+    )
+    rolled: dict = {}
+
+    class _Sdk:
+        def _graph_create(self, org_id, name, kind="custom"):
+            return {"graph_id": "g_0011aabb",
+                    "namespace": f"org_{org_id}_g_0011aabb"}
+
+        def _graph_count(self, _org_id):
+            raise OSError(leaked)
+
+    monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "registry")
+    monkeypatch.setattr(ha, "_make_sdk", lambda **_kw: _Sdk())
+    monkeypatch.setattr(
+        ha, "_rollback_graph",
+        lambda org_id, graph: rolled.update(org_id=org_id, graph=graph))
+    org = {"id": TEST_ORG_ID, "tier": "free", "max_graphs": 1}
+
+    with (
+        caplog.at_level(logging.ERROR, logger="tortoise.hosted_api"),
+        pytest.raises(HTTPException) as ei,
+    ):
+        ha._provision_graph(org, "n-postinsert", None, None)
+
+    assert ei.value.status_code == 500, ei.value
+    # The rollback was attempted on the graph this call had just written.
+    assert rolled.get("graph", {}).get("id") == "g_0011aabb", rolled
+    detail = str(ei.value.detail)
+    for marker in ("cp.internal", "service-role", "10.0.0.7"):
+        assert marker not in detail, detail
+    assert "Nothing was created" not in detail, detail
+    ref = re.search(r"err_[0-9a-f]{12}", detail)
+    assert ref is not None, detail
+    lines = [r.getMessage() for r in caplog.records
+             if r.name == "tortoise.hosted_api"]
+    assert any(ref.group(0) in m and "cp.internal" in m for m in lines), lines
+
+
 def _ruff_binary() -> str | None:
     """The pinned `ruff` the REQUIRED lint leg runs, or `None` if it is absent.
 
