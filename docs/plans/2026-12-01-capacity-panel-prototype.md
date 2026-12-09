@@ -143,7 +143,7 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │  [35] Add capacity                                          [x]              │
 │                                                                              │
-│  [36] A one-off amount tops up your balance for this cycle only.             │
+│  [36] A one-off amount adds to your balance. Unused money carries forward.   │
 │                                                                              │
 │      [30b] Amount      $ 14.00                                               │
 │      [31] covers this cycle's shortfall                                      │
@@ -169,7 +169,7 @@ month"*. So: one amount field, defaulting to **what the caps need**, with the cu
 | 33 | `Add $14.00 once` |
 | 34 | `Add capacity` (monthly mode title) |
 | 35 | `Add capacity` (one-off mode title) |
-| 36 | `A one-off amount tops up your balance for this cycle only.` |
+| 36 | `A one-off amount adds to your balance. Unused money carries forward.` |
 
 ---
 
@@ -266,7 +266,7 @@ search, so they can take a moment longer. Nothing is lost.`
 | caps in effect | message |
 |---|---|
 | **storage + processing** | `No more data can be added to memory, and nothing new is extracted from your data sources. Processing resumes at the start of the next billing cycle, or you can raise the cap and add credits to resume now. Storage does not reset — ask your agent to delete data, or purchase more storage capacity.` |
-| **storage only** | `No more data can be added to memory. Storage does not reset — ask your agent to delete data, or purchase more storage capacity.` |
+| **storage only** | `No more data can be added to memory. Add credits to resume now — nothing frees up by waiting. Or delete data to make room.` |
 | **processing only** | `Nothing new is extracted from your data sources. It resumes at the start of the next billing cycle, or you can raise the cap and add credits to resume now.` |
 | **graph** | `Your graph allowance is maxed out. We mirror some of your data to a graph for faster search. Continuing as things are will make search slightly slower for your least-used data, or purchase more credits and raise the overage cap for faster search now.` |
 | **any pair or all three** | the applicable lines above, in the order **storage → processing → graph**, never merged into one clause |
@@ -284,7 +284,7 @@ breath, which neither of the alternatives did.
 
 #### Ingest
 
-> **Subject:** `[44] Processing is at {n}% of your contracted capacity`>
+> **Subject:** `[44] Processing is at {n}% of your contracted capacity`
 > **Body:** `[45] You've used {spent} of your {cap} processing capacity this cycle — {n}%. At this rate you will
 > reach your ceiling around {date}. Your data is still saved, and it stops being processed once the cap is reached;
 > processing resumes at the start of the next billing cycle, on the {day} of the month. To keep processing now, add
