@@ -4034,3 +4034,17 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   item 1 changes only WHICH failure messages the report carries — the traversal adds rows and still
   decides nothing, so no registered bar moves with it.
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.
+
+### 10.54 — `#15731` deletes the pre-registration checker, so its cites become HISTORICAL and the digest is re-cut (2026-12-10, `#15731`)
+
+- **What moved: nothing this record freezes.** No metric, denominator, threshold, class set, corpus
+  pin, split or `steps` block is touched — the numbers this file exists to freeze are byte-identical.
+- **What changed:** annotations at §1.1, §1.5, §1.6 and §3.7 record that
+  `tools/capstone_preregistration_check.py` and `tests/test_7949_c2_door.py` were DELETED with the rest
+  of the `#7949`/`#9075` document-pin suite under the `#14948` ruling, so the checks those sections
+  describe in the present tense are past tense now: nothing re-derives `fixtures_hash` or the token
+  denominator in CI, nothing reds a door-census name, and no gate refuses a stale `document_sha256`.
+  §1.5's note states the same for the section's `tests/test_7949_c2_door.py` claims, and §7's note
+  stands where its command is written.
+- **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file. The
+  re-cut is the rule's own remedy, not a re-registration: the registration's numbers do not move.

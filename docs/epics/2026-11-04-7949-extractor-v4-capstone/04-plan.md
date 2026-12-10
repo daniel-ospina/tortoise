@@ -28,7 +28,8 @@ in-scope items, E2E-1…8, D-S1…D-S5) · `03-test-design.md` / **#11454** (18 
 > ⚠️ **STATUS (#15731, 2026-12): every `tools/capstone_preregistration_check.py` citation in this plan
 > is HISTORICAL.** The checker and its CI step were DELETED with the rest of the `#7949`/`#9075`
 > document-pin suite under the `#14948` ruling ("measuring the artifact is not measuring the product"),
-> so the line numbers this plan cites (`:404`, `:592`, `:4035-4040`, `:4083-4090`, `:4028-4090`) name a
+> so the line numbers this plan cites (`:384`, `:399`, `:404`, `:405`, `:592`, `:4028-4090`,
+> `:4035-4040`, `:4083-4090`, `:4201-4230`) name a
 > file that no longer exists, and **nothing refuses the cells they describe**. They are kept as the
 > record of what the gate enforced when these rows were written; re-read them from git at a
 > pre-#15731 commit if needed. Where a sentence below says the gate "refuses" something, read it as
