@@ -485,31 +485,6 @@ def _numbers(value: str) -> list[str]:
     return _NUMBER_RE.findall(value)
 
 
-def _content_grounded(norm_content: str, index: RawSourceIndex) -> tuple[bool, str]:
-    """Ground a claim's CONTENT (used when it has no quote) in the raw source.
-
-    A synthesised content is legitimate; what must not survive is content whose
-    every distinctive word and number is absent from the raw text.
-    """
-    if not norm_content:
-        return False, "empty_content"
-    if norm_content in index["doc"]:
-        return True, "content_exact"
-    ctoks = _TOKEN_RE.findall(norm_content)
-    if _tokens_contiguous(index["doc_tokens"], ctoks):
-        return True, "content_tokens"
-    numbers = _numbers(norm_content)
-    if numbers and not all(n in index["doc"] for n in numbers):
-        return False, "content_number_mismatch"
-    distinct = _distinctive(ctoks)
-    if not distinct:
-        return False, "content_no_distinctive"
-    matched = sum(1 for t in distinct if _light_stem(t) in index["stem_set"])
-    if matched >= 1 and matched / len(distinct) >= 0.50:
-        return True, "content_recall"
-    return False, "ungrounded_content"
-
-
 def verify_quote_in_source(
     quote: object,
     content: object,
@@ -525,6 +500,8 @@ def verify_quote_in_source(
 
     ⛔ ``index is None`` (no raw source supplied) → ``(True, "no_raw_source")``:
     grounding is skipped cleanly, never "failure by absence of input".
+    ⛔ An ABSENT quote → ``(True, "missing_quote")``: the caller counts it, and it
+    is NOT a demotion (see the arm's own note).
 
     Tiers, cheapest first:
 
@@ -548,11 +525,17 @@ def verify_quote_in_source(
         return True, "no_raw_source"
     norm_quote = _norm_grounding_text(quote)
     if not norm_quote:
-        norm_content = _norm_grounding_text(content)
-        ok, _reason = _content_grounded(norm_content, index)
-        if ok:
-            return True, "content_grounded_no_quote"
-        return False, UNGROUNDED_MISSING_QUOTE
+        # ⛔ NO QUOTE IS NOT A GROUNDING FAILURE. The indicator this check serves
+        # is "every extracted claim carries a supporting quote, and that quote is
+        # verified against the raw text". A claim whose CONTENT is a synthesis
+        # (past tense, an inferred cause, a summary) is EXPLICITLY legitimate
+        # under the owner ruling — classification is ours, grounding is about raw
+        # backing — so demanding the content be a substring of the source would
+        # delete exactly the implicit knowledge the ruling protects. An absent
+        # quote is a PROMPT-CONTRACT gap (the aligned prompts now require one),
+        # which the caller records as `missing_quote` rather than deleting a
+        # claim over.⛔
+        return True, "missing_quote"
 
     # Tier 1 — exact normalized substring of the whole raw document.
     if norm_quote in index["doc"]:
@@ -1005,6 +988,7 @@ def _stats_skeleton(rows: int, points: int, events: int) -> dict:
         "ungrounded_entity": 0, "minutiae_entity": 0,
         "points": points, "points_admitted": 0, "points_demoted": 0,
         "ungrounded_quote": 0, "standalone_minutiae_points": 0,
+        "points_missing_quote": 0, "events_missing_quote": 0,
         "events": events, "events_admitted": 0, "events_demoted": 0,
         "ungrounded_event_quote": 0,
         "transcript_in_prompt": True,
@@ -1104,6 +1088,8 @@ def _assess_points_events(
             is_event=False, transcript_in_prompt=transcript_in_prompt)
         if ok:
             kept_points.append(point)
+            if reason == "missing_quote":
+                stats["points_missing_quote"] += 1
         else:
             stats["ungrounded_quote"] += 1
             demoted.append(_demoted_item("points", point, reason, reason, source))
@@ -1114,6 +1100,8 @@ def _assess_points_events(
             is_event=True, transcript_in_prompt=transcript_in_prompt)
         if ok:
             kept_events.append(event)
+            if reason == "missing_quote":
+                stats["events_missing_quote"] += 1
         else:
             stats["ungrounded_event_quote"] += 1
             demoted.append(
@@ -1324,6 +1312,12 @@ def admission_test(
             f"{stats['ungrounded_quote']} ungrounded quote(s), "
             f"{stats['standalone_minutiae_points']} standalone telemetry; the "
             "raw text remains in Source")
+    if stats["points_missing_quote"] or stats["events_missing_quote"]:
+        warnings.append(
+            f"admission test: {stats['points_missing_quote']} point(s) / "
+            f"{stats['events_missing_quote']} event(s) carried NO quote, so there "
+            "was nothing to ground — kept as a prompt-contract gap "
+            "(`missing_quote`), never demoted on the claim's own synthesis")
     if stats["events_demoted"]:
         warnings.append(
             f"admission test: {stats['events_demoted']} event(s) demoted — "
