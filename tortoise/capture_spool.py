@@ -5050,12 +5050,12 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
       the entry, kept and re-armable by ``--retry-terminal``). No PASS deferral is
       counted — the arm returns before ``summary.deferred`` and before the ordinary
       retry write, so the only charge is the one ``_quarantine_entry`` makes —
-      because no wait clears it, and the four attempt charges the
-      pre-#14700 code spent on it (doubling from a 30 s first window) were the
-      defect: QUARANTINING collapses that cycle to the single window above, so
-      three of the four charges are gone and the fourth is the one
-      ``_quarantine_entry`` keeps. This row is the one #14700 added, so it is named here rather than
-      left to be inferred from the two ``409`` rows above.
+      because no wait clears it. The pre-#14700 cost was the ORDINARY deferral:
+      one charge per pass, doubling from a 30 s first window and never bounded —
+      nothing terminalised the entry, so it was charged again on every later drain
+      for as long as the policy stayed off. QUARANTINING collapses that to the
+      single window above. This row is the one #14700 added, so it is named here
+      rather than left to be inferred from the two ``409`` rows above.
     * ``5xx`` / transport / ``408`` / ``3xx`` — attempts: deferral; recorded: NO.
     * a PERMANENT refusal (``422``/``400``/…) — attempts: quarantine; recorded: NO:
       ``_flush_one`` QUARANTINES it before any of the arms above
@@ -5511,9 +5511,11 @@ def _flush_claimed(
     # count stopped at the first `break` — a capacity stop or a lost claim — so a
     # pass that broke early saw a TRUNCATED parked set while a parked entry was still
     # on disk: the RE-ARM list was a prefix, so a filing pass re-armed only the
-    # entries it had walked and the ones past the break stayed terminal with nothing
-    # left to retry them. (Before the carry moved to a record-time scan, this same
-    # truncation also disabled the carry and let the `attempted` arm write `ok`.)
+    # entries it had walked — the ones past the break were re-armed by no pass
+    # until one that both walks them and files something, so their retry waited on
+    # however long the break kept landing early. (Before the carry moved to a
+    # record-time scan, the same truncation also disabled the carry and let the
+    # `attempted` arm write `ok`.)
     # The Pi leg pre-scans all of `ranked` for the same reason
     # (`tortoise-capture.ts` `policyParked`); THIS is what makes the two agree.
     # ⛔ AND IT IS COUNTED BEFORE THE `only_session_id` FILTER, so a TARGETED pass
@@ -6154,11 +6156,12 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # record FIRST, then marks the entry `terminal_failure` and KEEPS the turn
         # log (#7708 — the bytes on disk may be the only copy).
         # `--retry-terminal` re-arms it the moment recording is switched back on,
-        # so nothing is lost; what is dropped is three of the four attempt charges on
-        # a condition no wait can lift (the cycle collapses to the single window
-        # `_quarantine_entry` keeps), and the
-        # mislabelling that made an operator read an org
-        # policy as a quota story.
+        # so nothing is lost; what is dropped is a PER-PASS charge on a condition no
+        # wait can lift — the entry used to be re-charged on EVERY later drain (one
+        # charge per pass, doubling, with nothing to terminalise it) and is now
+        # charged once, by `_quarantine_entry`, whose window a re-arm keeps — and
+        # the mislabelling that made an operator read an org policy as a quota
+        # story.
         #
         # ⛔ AND IT SITS **BELOW** THE `_entry_is_filed` RE-READ, not above it
         # (review finding): a conflict whose content a concurrent flush filed
