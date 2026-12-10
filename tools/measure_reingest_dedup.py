@@ -1554,28 +1554,20 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             warnings.append(
                 f"{name}: type changed {type(was).__name__} -> "
                 f"{type(now).__name__}")
+        elif not isinstance(was, bool):
+            # ⛔ Same type, NOT bool, and not numeric (the numeric arm above took
+            # every int/float). A string or a list is not the number the metric
+            # MEANS, so it is not gradable: `"10" -> "9"` on a `higher` metric
+            # used to grade `improved` and report `safe=True` while `"9" ->
+            # "10"` was a false BLOCK from the same comparison — both sides of
+            # the same defect. Refused, like every other ungradable state.
+            status = "ungraded"
+            ungraded_orderable.append(name)
+            warnings.append(f"{name}: value is not a number")
         elif direction == "zero":
-            try:
-                status = _grade_zero(was, now)
-            except TypeError:
-                # Same type, not orderable (a structured value): never
-                # traceback out of `compare()` — the refusal path must stay
-                # reachable, and a CLI that dies with exit 1 reads as "the tool
-                # broke" rather than "these receipts are not comparable".
-                status = "ungraded"
-                ungraded_orderable.append(name)
-                warnings.append(f"{name}: value is not orderable")
+            status = _grade_zero(was, now)
         elif direction == "higher":
-            try:
-                status = "improved" if now > was else "regressed"
-            except TypeError:
-                # Same type, not orderable (a structured value): report it,
-                # never traceback — the refusal path must stay reachable, and a
-                # comparison that dies with exit 1 reads as "the tool broke"
-                # rather than "these receipts are not comparable".
-                status = "ungraded"
-                ungraded_orderable.append(name)
-                warnings.append(f"{name}: value is not orderable")
+            status = "improved" if now > was else "regressed"
         else:
             status = "ungraded"
         if direction == "ungraded":
@@ -1847,6 +1839,14 @@ def main(argv: list[str] | None = None) -> int:
                         f"REFUSED: the {side} file's `{key}` is not an object",
                         file=sys.stderr)
                     return 2
+            # ⛔ …down to the field the RENDERER dereferences: the comparison
+            # header slices `head.commit`, so a number/list/object there raised
+            # out of `main()` after the gate had admitted the file.
+            commit = (loaded.get("head") or {}).get("commit")
+            if commit is not None and not isinstance(commit, str):
+                print(f"REFUSED: the {side} file's `head.commit` is not a "
+                      "string", file=sys.stderr)
+                return 2
         result = compare(before, after)
         if not args.quiet and args.json != "-":
             print(render_comparison(result))

@@ -435,6 +435,18 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     assert partial_metric["comparable"] is False
     assert partial_metric["safe"] is False
 
+    # ⛔ Same-typed and ORDERABLE is not the same as GRADABLE: `"10" -> "9"` on a
+    # `higher` metric used to grade `improved` (safe=True) while `"9" -> "10"`
+    # was a false BLOCK from the same comparison. A string is not the number the
+    # metric means.
+    strings = baseline.compare(
+        {"tool": baseline.TOOL, "mode": "offline",
+         "metrics": {"paraphrase_source_attachments": "10"}},
+        {"tool": baseline.TOOL, "mode": "offline",
+         "metrics": {"paraphrase_source_attachments": "9"}})
+    assert [r["status"] for r in strings["rows"]] == ["ungraded"]
+    assert strings["comparable"] is False and strings["safe"] is False
+
     structured = baseline.compare(
         {"tool": baseline.TOOL, "mode": "offline",
          "metrics": {"never_across_unsafe_folds": {"a": 1}}},
@@ -514,7 +526,8 @@ def test_the_compare_cli_returns_the_documented_grading_verdict(tmp_path, capsys
     # …including the fields `compare()` dereferences but the first gate did not
     # check: a string `head` / a list `coverage` used to raise AttributeError out
     # of `main()` (exit 1) instead of refusing the file.
-    for key, bad in (("head", "3e7e47bc"), ("coverage", [1, 2])):
+    for key, bad in (("head", "3e7e47bc"), ("coverage", [1, 2]),
+                     ("head", {"commit": 1})):
         payload = json.loads(Path(before).read_text(encoding="utf-8"))
         payload[key] = bad
         path = tmp_path / f"bad_{key}.json"
