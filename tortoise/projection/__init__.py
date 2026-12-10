@@ -8819,18 +8819,31 @@ _CANONICAL_ENTITY_ID_PROPS: tuple[tuple[str, str], ...] = (
     ("Source", "id"), ("Event", "id"),
 )
 #: #4649 — the SECOND identity key a canonical label may be addressed by, so the
-#: write paths agree with the read path on what an entity's identity is. Only
-#: ``Source`` has one: ``url`` is a Source's canonical identity (``#5012``), and
-#: ``_link_source``/``_mint_source_stub`` mint url-only stubs with NO ``id`` —
-#: yet ``_CANONICAL_ENTITY_ID_PROPS`` matches them by ``id``, so every write to
-#: one matched nothing and ``_update_entity``'s ``return self._get_entity(...)``
-#: handed the caller the UNCHANGED node with no error (a silent write loss).
+#: write paths agree with the read path on what an entity's identity is. Two
+#: labels have one:
+#:
+#: * ``Source`` → ``url``: ``url`` is a Source's canonical identity (``#5012``),
+#:   and ``_link_source``/``_mint_source_stub`` mint url-only stubs with NO
+#:   ``id`` — yet ``_CANONICAL_ENTITY_ID_PROPS`` matches them by ``id``, so every
+#:   write to one matched nothing and ``_update_entity``'s
+#:   ``return self._get_entity(...)`` handed the caller the UNCHANGED node with
+#:   no error (a silent write loss).
+#: * ``Event`` → ``eventId``: ``id`` became the Event's canonical key in #15734,
+#:   and ``eventId`` became its mirrored READ ALIAS — the property every caller
+#:   and every legacy node still names it by. Without this row a
+#:   ``update_knowledge(eventId, …)`` would match NOTHING on any ``:Event`` that
+#:   carries only the alias (a PRE-#15734 node minted by `session_indexer`, or
+#:   one a raw writer created after `_heal_event_identity` had already run its
+#:   one-shot pass) — and that is the SAME silent write loss this tuple exists
+#:   to close, one label over. ⛔ It is a FALLBACK, never a second identity:
+#:   consumers try the primary key first, so the primary MATCH text — and its
+#:   #327 index plan — is unchanged for every id-carrying node.
+#:
 #: The read path has always resolved them (``_RESOLVE_BRANCHES``'s own comment
-#: names the case). Consumers try the primary key first and fall back to these
-#: ONLY on a miss, so the primary MATCH text — and its #327 index plan — is
-#: unchanged for every id-carrying node.
+#: names the case).
 _CANONICAL_ENTITY_SECONDARY_ID_PROPS: tuple[tuple[str, str], ...] = (
     ("Source", "url"),
+    ("Event", "eventId"),
 )
 _CANONICAL_ENTITY_LABELS: frozenset[str] = frozenset(
     label for label, _ in _CANONICAL_ENTITY_ID_PROPS)
@@ -21602,6 +21615,14 @@ class FalkorProjection(
     _RESOLVE_BRANCHES = (
         ("Point", "id"), ("Subject", "id"), ("Object", "id"),
         ("Source", "id"),
+        # ⛔ #15734: `Event` is a canonical `id`-keyed label now, so it gets an
+        # `id` branch of its OWN rather than relying on the `eventId` branch's
+        # `by_id` shortcut (which existed because the two used to be
+        # interchangeable). The alias stays a branch too — a caller may still
+        # hand an `eventId`, and a PRE-#15734 node may carry only that — and it
+        # comes SECOND, so a resolved id names the canonical key first and
+        # `_resolve_entity` dedupes the two hits by node identity.
+        ("Event", "id"),
         ("Event", "eventId"), ("Source", "url"),
     )
 
