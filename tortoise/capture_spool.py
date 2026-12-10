@@ -1506,10 +1506,16 @@ def refusal_code_list(codes: dict[str, int] | None) -> str:
 
     ``code=<name> ×n`` when an attempt count is worth seeing, the bare
     ``code=<name>`` for a single one, and — for a pass that deferred NOTHING —
-    the literal ``no refusals``, so the parenthetical never renders as ``()``.
+    the literal ``no deferrals``, so the parenthetical never renders as ``()``.
     Never empty for a deferral: `flush_spool` buckets every deferred attempt
     through :func:`refusal_code`, which is total. Mirrors the Pi leg's
     ``refusalCodeList`` so both legs print one grammar.
+
+    ⛔ It says ``no deferrals``, NOT ``no refusals`` (review finding): a
+    quarantined entry (the #14700 terminal policy arm) is a refusal that produced
+    no deferral, and the old wording printed "no refusals" on the very line whose
+    neighbouring `discarded 1` records one — self-contradicting text on an
+    operator line, which is the failure mode this whole issue is about.
 
     Why it exists at all: ``deferred N`` is the line #14700 measured, and it counts
     refusals without naming one — a ``409`` (a policy no wait clears) and a ``429``
@@ -1519,7 +1525,7 @@ def refusal_code_list(codes: dict[str, int] | None) -> str:
     """
     rows = [(code, n) for code, n in (codes or {}).items() if n > 0]
     if not rows:
-        return "no refusals"
+        return "no deferrals"
     return ", ".join(
         f"code={code} ×{n}" if n > 1 else f"code={code}" for code, n in rows)
 
@@ -4987,11 +4993,21 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
         # made `tortoise doctor` pass while the recording policy was still off —
         # newly reachable because a 409 can now write `blocked` at all (review
         # finding). Any other stale cause IS superseded here, unchanged.
+        #
+        # ⛔ AND `_STANDING_REFUSAL_REASONS` IS IN THE SET, not just the two 409
+        # codes #15765 listed (review finding). The TERMINAL policy arm is the one
+        # cause whose evidence on disk does NOT decay: the entry it refused is
+        # `terminal_failure`, so no later pass can ever retry it and no later pass
+        # can produce evidence that the policy lifted. Leaving it out made
+        # `blocked`/`capture_recording_disabled` survive exactly one quiet pass and
+        # then be overwritten by an unrelated `503` — after which the box read
+        # `capture: OK (0 queued)` with the capture still unfiled. Measured:
+        # pass1 = blocked/recording-disabled, pass2 (503 on a new entry) = ok.
         prior = read_capture_status(root)
         prior_reason = (prior or {}).get("reason")
-        prior_is_conflict = prior_reason in (CAPTURE_STATE_CONFLICT_CODE,
-                                             CAPTURE_IN_FLIGHT_CODE)
-        if prior_is_conflict and summary.filed == 0:
+        prior_is_standing = prior_reason in _STANDING_REFUSAL_REASONS or (
+            prior_reason in (CAPTURE_STATE_CONFLICT_CODE, CAPTURE_IN_FLIGHT_CODE))
+        if prior_is_standing and summary.filed == 0:
             record = dict(prior)
             record["updated_at"] = _now_iso()
         else:
@@ -5813,49 +5829,6 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # `conflict['code']` is ALWAYS present, so that shape cannot recur.
         summary.conflict = conflict
         summary.conflict_refusals += 1
-        if conflict["terminal"]:
-            # #14700: THE POLICY 409 — the ONE conflict on this route that no
-            # client-side wait clears.
-            #
-            # ⛔ WHY THIS ARM EXISTS AT ALL, given the comment above says the retry
-            # is untouched. The retry IS untouched for every 409 the CLIENT cannot
-            # resolve: `capture_receipts.capture_outcome` keeps every 409
-            # `retryable`, and it must, because an untyped 409 may be #3129's
-            # in-flight race. What changed is that the server now TYPES both arms
-            # (`hosted_api._capture_recording_disabled_body`), so "recording is off
-            # for this org" stopped being an inference from a missing field and
-            # became a code this leg can read. That is the branch #14700 asked for
-            # — "any 409 that is not the in-flight one is the policy, and policy is
-            # terminal" — and it is taken here, ABOVE the shared status table,
-            # precisely so the table's parity across both legs and over the whole
-            # status space is not disturbed by it.
-            #
-            # ⛔ TERMINAL IS NOT DESTRUCTIVE, and the distinction is the whole
-            # safety argument: `_quarantine_entry` writes the ledger record FIRST,
-            # then marks the entry `terminal_failure` and KEEPS the turn log
-            # (#7708 — the bytes on disk may be the only copy).
-            # `session drain --retry-terminal` re-arms it the moment recording is
-            # switched back on, so nothing is lost; what is dropped is four 30 s
-            # backoffs on a condition no wait can lift, and the mislabelling that
-            # made an operator read an org policy as a quota story.
-            #
-            # Unreachable for the IN-FLIGHT code (its `terminal` is False) and for
-            # an UNTYPED 409 (`capture_state_conflict`, also False), so neither can
-            # be stranded by a guess.
-            summary.conflict_record = conflict
-            message = _parsed_refusal_message(conflict.get("detail") or "")
-            summary.discarded.append(_quarantine_entry(
-                root, meta, DISCARD_HTTP_REJECTED,
-                # status + code + the server's own sentence: the three things an
-                # operator needs, and the reason #14700 asks for a drop that is not
-                # silent.
-                f"HTTP 409 code={conflict['code']}: "
-                f"{message or 'session recording is disabled for this org'}"
-                " — not retried; recording-off is an org policy no wait clears"
-                " (re-arm with 'tortoise session drain --retry-terminal')",
-                now_ms,
-            ))
-            return
     # Re-read before the backoff write-back for the same reason as the CAS
     # above: never clobber newer turns written while the POST was in flight.
     pending = read_spool_meta(root, sid) or meta
@@ -5871,6 +5844,47 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # promising a retry that will never be attempted.
         if conflict is not None:
             summary.conflict_skipped += 1
+        return
+    if conflict is not None and conflict["terminal"]:
+        # #14700: THE POLICY 409 — the ONE conflict on this route that no client-side
+        # wait clears.
+        #
+        # ⛔ WHY THIS ARM EXISTS AT ALL, given the comment above says the retry is
+        # untouched. It still is, for every 409 the CLIENT cannot resolve:
+        # `capture_receipts.capture_outcome` keeps every 409 `retryable`, and it
+        # must, because an untyped 409 may be #3129's in-flight race. What changed
+        # is that the server now TYPES both arms
+        # (`hosted_api._capture_recording_disabled_body`), so "recording is off for
+        # this org" stopped being an inference from a missing field and became a
+        # code this leg can read. That is the branch #14700 asked for — any 409
+        # that is not the in-flight one is the policy, and policy is terminal —
+        # taken ABOVE the shared status table so the table's parity across both
+        # legs and over the whole status space is not disturbed by it.
+        #
+        # ⛔ TERMINAL IS NOT DESTRUCTIVE: `_quarantine_entry` writes the ledger
+        # record FIRST, then marks the entry `terminal_failure` and KEEPS the turn
+        # log (#7708 — the bytes on disk may be the only copy).
+        # `--retry-terminal` re-arms it the moment recording is switched back on,
+        # so nothing is lost; what is dropped is four 30 s backoffs on a condition
+        # no wait can lift, and the mislabelling that made an operator read an org
+        # policy as a quota story.
+        #
+        # ⛔ AND IT SITS **BELOW** THE `_entry_is_filed` RE-READ, not above it
+        # (review finding): a conflict whose content a concurrent flush filed
+        # inside our POST window RESOLVED, and the box is not "blocked" — the same
+        # rule the deferred conflict states for `conflict_record`. Deciding here
+        # also means a peer-filed entry gets no spurious ledger record and no
+        # `terminal_failure` marker for content that is already on the server.
+        summary.conflict_record = conflict
+        message = _parsed_refusal_message(conflict.get("detail") or "")
+        summary.discarded.append(_quarantine_entry(
+            root, meta, DISCARD_HTTP_REJECTED,
+            f"HTTP 409 code={conflict['code']}: "
+            f"{message or 'session recording is disabled for this org'}"
+            " — not retried; recording-off is an org policy no wait clears"
+            " (re-arm with 'tortoise session drain --retry-terminal')",
+            now_ms,
+        ))
         return
     pending["attempts"] = _attempts(meta) + 1
     pending["next_attempt_at_ms"] = now_ms + backoff_delay(pending["attempts"]) * 1000
