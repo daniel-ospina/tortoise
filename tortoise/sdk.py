@@ -43641,7 +43641,11 @@ class TortoiseSDK:
         TARGETS, so ``_mark_dirty``'s reverse-BFS still re-reaches it and its
         factor still recomputes.
 
-        What stays a root is every id that a converged pass can actually CLEAR:
+        What stays a root is every id that SOME converged pass can actually
+        CLEAR (the conservative form: an id that only a pass which never runs
+        would reach is retained, not dropped — measured on a draft claim, a
+        claim whose only factor belongs to a `draft` operator, and a claim whose
+        only factor belongs to a legacy `op_type`-only operator):
         the claims (``ep._non_operator`` admits them), the #9269 OPERATOR-SHAPED
         nodes an operator FEEDS (the sweep clears those by classification), and
         the nodes a REAL operator (``is_operator = true``) feeds — EP seeds

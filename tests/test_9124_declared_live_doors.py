@@ -561,10 +561,11 @@ _UNRESOLVED = {
     "_belief_point_ids",
     # #15691: `_claims_only` is the substitution half of that resolution — it
     # drops the ids no pass can clear and substitutes their `IMPL|NAND` targets.
-    # Its only statement is `UNWIND $ops MATCH (o:Point {id: oid})-[:IMPL|NAND]->
-    # (c:Point) WHERE <plain claim> RETURN DISTINCT c.id` — a read, with no
+    # Its only statement is `UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->
+    # (c:Point) WHERE o.is_operator = true AND <ep._non_operator(c)>
+    # RETURN DISTINCT c.id` — a read, with no
     # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and no record appended
-    # (its other two handle reaches are through `_never_clearable_roots`, the row
+    # (its other handle reach is through `_never_clearable_roots`, the row
     # below). Same posture as the row above: it exists to decide what `_mark_dirty`
     # should stamp, and the stamp happens in `_mark_dirty` under the calling
     # door's lane.
@@ -577,8 +578,8 @@ _UNRESOLVED = {
     # `UNWIND $ids MATCH (n:Point {id: pid}) WHERE ((n.is_operator = true) OR
     #  n.op_type IS NOT NULL) RETURN DISTINCT n.id` and
     # `UNWIND $ids MATCH (o:Point)-[:IMPL|NAND]->(n:Point {id: pid}) WHERE
-    #  o.is_operator = true OR (n.is_operator IS NOT NULL AND
-    #  n.is_operator <> false) RETURN DISTINCT n.id` — reads, with no
+    #  o.is_operator = true OR (<operator-ish o> AND <shaped n>)
+    #  RETURN DISTINCT n.id` — reads, with no
     # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and no record appended.
     # It decides what `_mark_dirty` should stamp; the stamp happens in
     # `_mark_dirty` under the calling door's lane.
