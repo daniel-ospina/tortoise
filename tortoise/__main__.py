@@ -10812,6 +10812,7 @@ def _cmd_session_drain(api_key: str, api_url: str,
     )
     from tortoise.capture_spool import (
         flush_spool,
+        refusal_code_list,
         refusal_label,
         reset_terminal_entries,
         spool_dir,
@@ -10904,6 +10905,13 @@ def _cmd_session_drain(api_key: str, api_url: str,
         # every conflict self-clears, so the last-observed one is then the honest
         # answer and there is nothing to choose between them.
         conflict = summary.conflict_record or summary.conflict
+        # #14700: the POLICY arm is TERMINAL — the entry was recorded and KEPT, not
+        # re-armed for a retry, so a line promising "deferred on their own backoff
+        # clock" would be false for it. Named on the same line as the code that
+        # decided it.
+        terminal = (" — TERMINAL: kept on disk, not retried (re-arm with "
+                    "'tortoise session drain --retry-terminal')"
+                    if conflict.get("terminal") else "")
         print(f"spool drain: capture conflict "
               f"({refusal_label(conflict.get('status'),
                                 str(conflict.get('detail') or ''))}"
@@ -10911,7 +10919,8 @@ def _cmd_session_drain(api_key: str, api_url: str,
               f"{summary.conflict_deferred} deferred on their own backoff clock"
               + (f", {summary.conflict_skipped} already filed by a concurrent "
                  f"writer (skipped)" if summary.conflict_skipped else "")
-              + "; NOT a capacity refusal, nothing was dropped",
+              + "; NOT a capacity refusal, nothing was dropped"
+              + terminal,
               file=_sys.stderr)
     # #4197: a store-only 2xx delivered by THIS drain is the same silent loss
     # the ledger exists to close — turns stored, no import receipt (by design),
@@ -10931,7 +10940,12 @@ def _cmd_session_drain(api_key: str, api_url: str,
     if summary.attempted or summary.discarded or summary.probe_refusals \
             or summary.held_by_backoff or summary.terminal:
         print(
-            f"spool drain: filed {summary.filed}, deferred {summary.deferred}, "
+            f"spool drain: filed {summary.filed}, deferred {summary.deferred} "
+            # #14700: WHICH refusal — `deferred N` alone counted refusals without
+            # naming one, so a 409 (a policy no wait clears) and a 429 (the box at
+            # its ceiling) read identically here. Total by construction, so no
+            # deferral is ever counted without a label.
+            f"({refusal_code_list(summary.refusal_codes)}), "
             f"skipped {summary.skipped} "
             f"({summary.held_by_backoff} waiting on backoff), "
             f"held back {summary.held_back}, "
