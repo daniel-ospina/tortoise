@@ -3104,9 +3104,21 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # test_the_step1_eval_evidence_doc_selects_core_not_tier1.
              "docs/ax/how-to-use-tortoise-step1-eval.md",
              # `tools/` is a flat NON_PYTHON_PREFIXES entry too, so the checker was
-             # swallowed by the same early return; its pins are `core`-registered
+             # swallowed by the same early return; its pins were `core`-registered
              # and hermetic, so `core` is the right lane (the shape
              # `tools/lane_stash.py` above takes).
+             # ⚠️ STATUS (#15731, 2026-12): its ONLY direct pin
+             # (`tests/test_e1_e2_measurement.py`) was DELETED with the rest of the
+             # `#7949`/`#9075` document-pin suite, so this row no longer buys coverage OF
+             # the checker — no test in the tree imports or executes it. Nor does the
+             # reader it is kept for read the artifact it grades: the checker opens only
+             # `args.log`, while `tests/test_9889_capstone_probes.py` reads the bundle's
+             # `probes/` and `preregistration.json`. The row is kept so that a
+             # checker-only diff still reaches the `core` capstone evidence pool rather
+             # than the docs-only early return (measured:
+             # `select(['tools/e1_e2_census_check.py'])` -> surfaces=['core'], the
+             # evidence pins present). That is a weaker justification than its neighbours
+             # make, and it is stated plainly: a check on THIS TOOL is unowned.
              "tools/e1_e2_census_check.py",
              # #9080 (#9089 review): the capstone gate itself
              # (`tools/capstone_verdict_check.py`) — the closing rule for epic

@@ -66,7 +66,8 @@ marked green off closed children, with no artifact at all. This closes that.
         the same rule (a GREEN row's cited sha must not predate the frozen
         registration), and it fires only for GREEN rows — which is why a bundle
         can pass here and still red there (#9089 review P2). Do not grow a third
-        copy of this rule: change `check_ordering` and let this row reference it.
+        copy of this rule: if the commit-level form is reinstated it belongs in the
+        gate that reads the record, not here (there is no `check_ordering` to change).
         ⛔ STATUS (#15731, 2026-12): `tools/capstone_preregistration_check.py` was DELETED under the `#14948` ruling ("measuring the artifact is not measuring the product"), so the reference above is HISTORICAL — it names the tool that used to own this rule, not a live sibling. Nothing enforces it in CI any more; re-read it from git at a pre-#15731 commit if needed.
     V6  non-green requires a named blocker (``#NNN``) — *name the blocking issue*;
         a ``refusal`` row must cite a capstone log that carries that row
@@ -155,8 +156,10 @@ SCHEMA = "capstone-verdict-v1"
 #: owner's issue says the opposite. `#11673`'s review reverted its own edit to `#7949`'s close
 #: condition and relayed the precedent that governs: the five ``A``-rows were *"registered here,
 #: before any ``A``-row run is scored … registered, measured, reported, **not closing**"* (§3.7).
-#: ``E6`` follows that pattern — the RECORD must carry it (``REQUIRED_CRITERIA`` in
-#: ``capstone_preregistration_check.py``), a table may score it (``RECOGNISED_CRITERIA``), and an
+#: ``E6`` follows that pattern — the RECORD must carry it (``REQUIRED_CRITERIA``, which lived in
+#: ``capstone_preregistration_check.py`` until #15731 DELETED that tool with the `#7949`/`#9075`
+#: document-pin suite, so the requirement is recorded and enforced by nothing),
+#: a table may score it (``RECOGNISED_CRITERIA``), and an
 #: epic CAN close 5-of-5 with it red. That is the recorded rule, not an oversight; promoting a row
 #: into the closing set is a re-registration (V2's row set, V9's `5/5` and §3.1 all change), which
 #: is the owner's call.
@@ -187,8 +190,11 @@ A_CRITERIA = ("A1", "A2", "A3", "A4", "A5")
 E6_CRITERIA = ("E6",)
 #: Every id this tool ACCEPTS as a criterion id. Membership here is what V2's unknown-criterion arm
 #: reads and what the DECIDED-ONCE arm counts over — it is vocabulary, never a requirement, and it
-#: is deliberately wider than both `CRITERIA` (the closing set) and `REQUIRED_CRITERIA` in
-#: ``capstone_preregistration_check.py`` (what the RECORD must carry).
+#: is deliberately wider than both `CRITERIA` (the closing set) and `REQUIRED_CRITERIA`
+#: (what the RECORD must carry — that symbol lived in ``capstone_preregistration_check.py``,
+#: DELETED in #15731; the set it held, ``(*CORE_REQUIRED_CRITERIA, "E6")``, is recorded in
+#: ``docs/epics/2026-11-04-7949-extractor-v4-capstone/05-verify.md`` item 0 and in
+#: ``PRE-REGISTRATION.md``, and nothing enforces it now).
 RECOGNISED_CRITERIA = (*CRITERIA, *E6_CRITERIA, *A_CRITERIA)
 STEPS = ("S0", "S1", "S2.1", "S2.2", "S2.3", "S3", "S5", "S6")
 #: The two states a CONDITIONAL step may be accounted in (#10215). ``observed``
