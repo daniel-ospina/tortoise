@@ -1340,6 +1340,24 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # lane flip. Do not cite it as a measured leak (review finding, baf951165).
     "test_cli_config_show.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"'],
+    # #14936 (`test_14936_mitigation_modulator.py`) — DELIBERATE_URI, four sites, and
+    # the RESTORE is why none of them is the #2062 leak: the module-level probe writes
+    # `os.environ["TORTOISE_DB_URI"]` at IMPORT (to decide whether a graph answers), and
+    # its `finally:` puts the previous value back — or `os.environ.pop`s the key it
+    # created when there was none before — so the process-global state is identical after
+    # the probe whether it connected or not. The fourth site is the live class's
+    # function-scoped `monkeypatch.setenv`, auto-undone at teardown.
+    # ⚠️ This row closes the red #14318 records (four of the seventeen sites it listed;
+    # #15666 landed them undeclared). It is here rather than in a separate PR because
+    # `tests/test_uri_env_mutations_declared.py` is in THIS change's diff and the harness
+    # refuses a lane report that records a failing suite, so a disclosure alone could not
+    # land. The classification is the SUBJECT-side reading: the URI VALUE is what the
+    # probe measures against (a docker DSN it may or may not reach), never an ambient
+    # target a test claims coverage on.
+    "test_14936_mitigation_modulator.py": [
+        r'os\.environ\[\s*"TORTOISE_DB_URI"\s*\]',
+        r'os\.environ\.pop\(\s*"TORTOISE_DB_URI"',
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"'],
     # #11112/#11113 `turn_parity_census`: the FOUR sites here are the helpers that
     # build a REAL embedded store (`_embedded_store_with_tortoise`, its EMPTY
     # twin — a default bind, i.e. one `(:Meta)` and ZERO Points, nothing seeded
