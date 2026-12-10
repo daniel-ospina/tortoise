@@ -801,7 +801,10 @@ def qualifier_subject(declared_meaning: object, predicate: object) -> str:
     # answered "declares nothing" and fell back to the verb, which made the
     # record arm strip a qualifier the plan then demanded and false-blocked a
     # correct pack declaration (#15737 review P1). Canonicalising the ANSWER
-    # also means every refusal names the declared spelling.
+    # also means every leg names the SAME word in its refusal, so two warnings
+    # about one declaration cannot appear to contradict each other — the
+    # refusal names the CANONICAL spelling (`access`), never the spelling the
+    # record happened to use.
     for layer in (verb, meaning):
         if not layer:
             continue
