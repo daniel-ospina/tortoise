@@ -9,7 +9,10 @@ names, so Work Units 1–5 can be graded against a before/after instead of
 against a memory of what "felt" duplicated.
 
     axis 1  exact re-ingest   — same URL and different URL: point delta,
-                                source-link delta, LLM calls.
+                                source-link delta. (Adjudication CALLS are NOT
+                                measured on this path — the ladder takes the
+                                arbiter's verdict as an argument and consults no
+                                model; see `cost` and `coverage`.)
     axis 2  paraphrase        — two wordings of one fact (#14691 doc-03 /
                                 doc-06 shape): duplicate Point vs source
                                 attachment.
@@ -93,7 +96,8 @@ USAGE
 
 Exit codes: ``0`` a receipt was produced (a baseline FAILURE is still a
 measurement, never an error), ``2`` the target was refused / usage was wrong,
-``1`` the run itself broke (the receipt says where), ``3`` ``--compare`` found
+``1`` the run itself broke (the ``BROKEN:`` line on stderr says where; no
+receipt is written), ``3`` ``--compare`` found
 the comparison UNSAFE or NOT COMPARABLE — the grading path's verdict, distinct
 from all three measurement outcomes, so a caller can tell "the fix regressed
 precision" from "the tool broke".
@@ -114,13 +118,14 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-#: 3 — the metric surface changed (2026-12-10: `never_across_rivals_superseded`
-#: added, `reingest_llm_calls` moved out of the graded set; then the per-axis
-#: `llm_calls` fields were DELETED and `cost.offline_adjudication_calls` became
-#: `None` — the offline ladder has no adjudication seam, so it cannot be
-#: counted). A comparison across a version change is refused by
-#: :func:`compare` rather than graded, because a metric that did not exist
-#: cannot have "improved".
+#: 3 — the metric surface changed (2026-12-10): `reingest_llm_calls` left the
+#: graded set, then the per-axis `llm_calls` fields were DELETED and
+#: `cost.offline_adjudication_calls` became `None` (the offline ladder has no
+#: adjudication seam, so it cannot be counted); `never_across_rivals_closed`
+#: replaced the word-matching `never_across_rivals_superseded`; and
+#: `paraphrase_skipped_folds` was added. A comparison across a version change is
+#: refused by :func:`compare` rather than graded, because a metric that did not
+#: exist cannot have "improved".
 SCHEMA_VERSION = 3
 ISSUE = "15700"
 TOOL = "measure_reingest_dedup"
@@ -703,18 +708,26 @@ def _attachment_count(rows: list[dict[str, Any]]) -> int:
     return sum(1 for r in rows if r["attached"])
 
 
-def _axis_paraphrase_reingest() -> dict[str, Any]:
-    """Axis 2 — two wordings of one fact. Duplicate Point vs source attach."""
+def _axis_paraphrase_reingest(*, first_source: str = "session:doc-03",
+                              second_source: str = "session:doc-06"
+                              ) -> dict[str, Any]:
+    """Axis 2 — two wordings of one fact. Duplicate Point vs source attach.
+
+    The two source keys are parameters ONLY so the fold/attach split can be
+    measured where the two disagree: pass the SAME key twice and the second pass
+    is an idempotent re-read (it folds and attaches nothing). The corpus pair
+    itself always uses two documents.
+    """
     ledger = _ClaimLedger()
-    first = [ledger.ingest(s, "session:doc-03") for s in GOAL_WORDING_A_SENTENCES]
+    first = [ledger.ingest(s, first_source) for s in GOAL_WORDING_A_SENTENCES]
     canonical = {p["content"] for p in ledger.points.values()}
 
-    second = [ledger.ingest(s, "session:doc-06")
+    second = [ledger.ingest(s, second_source)
               for s in GOAL_WORDING_B_SENTENCES]
 
     narrow_ledger = _ClaimLedger()
-    narrow_ledger.ingest(PARAPHRASE_A, "session:doc-02")
-    narrow = narrow_ledger.ingest(PARAPHRASE_B, "session:doc-06")
+    narrow_ledger.ingest(PARAPHRASE_A, first_source)
+    narrow = narrow_ledger.ingest(PARAPHRASE_B, second_source)
 
     return {
         "corpus_pair": {
@@ -833,8 +846,12 @@ def _axis_never_across() -> dict[str, Any]:
         # any non-ADD word is counted instead, so a rename cannot buy silence.
         "rivals_closed": sum(
             1 for r in rows if r["kind"] == "rival" and r["decision"] != "ADD"),
+        # VALUE-REVISION rows only: a rival decided UPDATE is a rival CLOSED
+        # (`rivals_closed`), not a value revision, and counting it here told a
+        # reader that nine extra value revisions occurred.
         "value_revisions_taken_as_update": sum(
-            1 for r in rows if r["decision"] == "UPDATE"),
+            1 for r in rows
+            if r["kind"] == "value_revision" and r["decision"] == "UPDATE"),
         "disclosures": [
             "The graded FOLD predicate is 'no FOLD' (NOOP/MERGE). For a "
             "value-revision pair an UPDATE is the designed path for a changed "
@@ -1526,13 +1543,10 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             if direction == "zero":
                 status = _grade_zero(was, now)
             elif direction == "higher":
-                try:
-                    status = "improved" if now > was else "regressed"
-                except TypeError:
-                    # Same type, not orderable (a structured value): report it,
-                    # never traceback — the refusal path must stay reachable.
-                    status = "ungraded"
-                    warnings.append(f"{name}: value is not orderable")
+                # Two numbers always compare: the non-orderable case (a
+                # structured value) cannot reach this arm, and is refused below
+                # with `ungraded_orderable` so it reads as a non-comparison.
+                status = "improved" if now > was else "regressed"
             else:
                 status = "ungraded"
         elif type(was) is not type(now):
@@ -1807,6 +1821,17 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, json.JSONDecodeError) as exc:
             print(f"REFUSED: cannot read a receipt to compare: {exc}", file=sys.stderr)
             return 2
+        # ⛔ VALID JSON IS NOT A RECEIPT. `compare()` reads `metrics` as a
+        # mapping, so `{"metrics": [1, 2]}` used to traceback out of here with
+        # exit 1 — which the contract above assigns to "the run itself broke" —
+        # while the honest answer is "these files are not receipts" (exit 2).
+        for side, loaded in (("BEFORE", before), ("AFTER", after)):
+            if not isinstance(loaded, dict) or not isinstance(
+                    loaded.get("metrics"), dict):
+                print(
+                    f"REFUSED: the {side} file is not a receipt (`metrics` must "
+                    "be an object of metric -> value)", file=sys.stderr)
+                return 2
         result = compare(before, after)
         if not args.quiet and args.json != "-":
             print(render_comparison(result))

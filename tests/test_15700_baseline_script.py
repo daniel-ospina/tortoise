@@ -272,7 +272,7 @@ def test_an_offline_run_gives_the_callers_environment_back():
             os.environ.pop(name, None)
 
 
-def test_the_claim_ledger_still_separates_same_from_different():
+def test_the_claim_ledger_still_separates_same_from_different(monkeypatch):
     """The measurement's own control: identical folds, unrelated does not.
 
     Without this a ledger that folded EVERYTHING (or nothing) would make axis 2
@@ -309,12 +309,31 @@ def test_the_claim_ledger_still_separates_same_from_different():
     assert unrelated["minted"], "an unrelated claim must never fold into it"
     assert ledger.point_count() == 2
 
-    # ⛔ And the PUBLICATION of the split, not just the row flags: the count must
+    # ⛔ And the AGGREGATION of the split, not just the row flags: the count must
     # be of LINKS, not of folds. On these three rows the pre-fix expression
     # (`not minted and not skipped_fold`) reads 2 while only ONE source was ever
-    # linked — the mutant that reverts `source_attachments` to it survives every
-    # receipt-level assertion at this head (the corpus pair's second pass is all
-    # ADDs), so the discriminating case is pinned here.
+    # linked — so this pins `_attachment_count` against a discriminating row set
+    # (the corpus pair itself cannot produce one: its second pass is a different
+    # source and all ADDs at this head).
+    #
+    # ⛔ And the RECEIPT FIELD must be derived from it. Driven here with the
+    # axis's two source keys set to the SAME key, which is the only state where
+    # the two derivations disagree (the second pass is then an idempotent
+    # re-read: it folds and attaches nothing). Reverting the field to the folded
+    # expression reds this — measured.
+    with monkeypatch.context() as patch:
+        # Exact repeats, so the second pass is a re-read of a fact the first pass
+        # already holds (and of the SAME source, which is what makes it attach
+        # nothing).
+        patch.setattr(baseline, "GOAL_WORDING_B_SENTENCES",
+                      tuple(baseline.GOAL_WORDING_A_SENTENCES))
+        same_source_axis = baseline._axis_paraphrase_reingest(
+            first_source="session:doc-03", second_source="session:doc-03")
+    same_pair = same_source_axis["corpus_pair"]
+    assert same_pair["folded"] > 0
+    assert same_pair["source_attachments"] == 0
+    assert same_pair["source_attachments"] == baseline._attachment_count(
+        same_pair["second_ingest"])
     rows = [first, repeat, same_source]
     assert baseline._attachment_count(rows) == 1
     assert sum(1 for r in rows
@@ -402,6 +421,31 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     assert vanished["safe"] is False
     assert "paraphrase_duplicate_points" in vanished["regressions"]
 
+    # ⛔ The two other "not gradable" refusals, each of which restored a
+    # `safe=True` false PASS when deleted (measured): an AFTER-only `higher`
+    # metric has no baseline, and a `zero` metric whose values are the same type
+    # but NOT ORDERABLE cannot be graded either. Both are refusals, like their
+    # siblings, never a `new`/`ungraded` row that still counts as safe.
+    no_baseline_higher = _receipt()
+    del no_baseline_higher["metrics"]["paraphrase_narrow_folded"]
+    partial_metric = baseline.compare(
+        no_baseline_higher, _receipt(paraphrase_narrow_folded=False))
+    assert [r["status"] for r in partial_metric["rows"]
+            if r["metric"] == "paraphrase_narrow_folded"] == ["new"]
+    assert partial_metric["comparable"] is False
+    assert partial_metric["safe"] is False
+
+    structured = baseline.compare(
+        {"tool": baseline.TOOL, "mode": "offline",
+         "metrics": {"never_across_unsafe_folds": {"a": 1}}},
+        {"tool": baseline.TOOL, "mode": "offline",
+         "metrics": {"never_across_unsafe_folds": {"b": 2}}})
+    assert [r["status"] for r in structured["rows"]] == ["ungraded"]
+    assert structured["comparable"] is False
+    assert structured["safe"] is False
+    assert any("not gradable" in problem
+               for problem in structured["comparisons_refused"])
+
     # Two receipts from different instruments are not a before/after at all.
     other_mode = _receipt()
     other_mode["mode"] = "container"
@@ -461,6 +505,11 @@ def test_the_compare_cli_returns_the_documented_grading_verdict(tmp_path, capsys
     # …and an unreadable / wrong-shaped pair is a REFUSAL (2), never a traceback.
     assert baseline.main(["--compare", before, str(tmp_path / "nope.json"),
                           "--quiet"]) == 2
+    wrong_shape = tmp_path / "wrong.json"
+    wrong_shape.write_text(json.dumps({"tool": baseline.TOOL, "metrics": [1, 2]}),
+                           encoding="utf-8")
+    assert baseline.main(["--compare", before, str(wrong_shape), "--quiet"]) == 2
+    assert baseline.main(["--compare", str(wrong_shape), before, "--quiet"]) == 2
 
     # `--json -` means the comparison IS stdout: a summary table appended after
     # it makes it unparseable, so the rendering must be suppressed.
@@ -498,6 +547,12 @@ def test_axis_three_grades_a_closed_rival_on_ANY_word_not_a_specific_one(
             axis = baseline._axis_never_across()
         # Every rival was closed by a word the derivation must not care about.
         assert axis["rivals_closed"] == axis["rival_pairs"] > 0, word
+        # …and the value-revision tally counts VALUE-REVISION rows only. Without
+        # the kind filter it reported every UPDATE row, so this state (every
+        # rival retired) told a reader that nine extra value revisions occurred.
+        if word == "UPDATE":
+            assert axis["value_revisions_taken_as_update"] == \
+                axis["value_revision_pairs"]
         # …and the value-revision half is NOT graded as a closure, which is what
         # keeps the fail-closed rule from reddening a designed value revision.
         assert axis["value_revision_pairs"] > 0
