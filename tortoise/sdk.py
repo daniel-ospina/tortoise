@@ -61347,18 +61347,33 @@ class TortoiseSDK:
                 # is `#13632` part 3 (the contract compares SIZES, it cannot prove
                 # membership), and closing it means making the contract identity-aware, not
                 # weakening this door back to a permanent keep.
+                # ⛔ AND EVERY ARM IS GATED ON THE VALUE, NOT THE KEY (`#13971`).
+                # `embedding=None` is the caller's DELETE sentinel on this door
+                # (`SET n += {k: null}` REMOVES the property, matching `update_point`),
+                # so popping the KEY turns a documented clear into a silent no-op — and
+                # on the non-`Point` branch it also drops the key from the journaled
+                # `EntityMutated.state`, so the clear would not survive a rebuild either.
+                # `:Point`'s arm below has carried this test since this change; leaving
+                # the other four keyed on PRESENCE made the same caller action ("clear
+                # this vector") do the opposite thing depending on the label. A `None`
+                # is not a vector to retire, so keeping it in the props can never
+                # re-write a mirror the gate retired — it can only remove one.
                 with self._record_tenant_scope():
-                    if label == "Subject" and not _derived_mirror_required("subject"):
+                    if (label == "Subject" and not _derived_mirror_required("subject")
+                            and _props_base.get("embedding") is not None):
                         props = dict(_props_base)
                         props.pop("embedding", None)
-                    if label == "Object" and not _derived_mirror_required("object"):
+                    if (label == "Object" and not _derived_mirror_required("object")
+                            and _props_base.get("embedding") is not None):
                         props = dict(_props_base)
                         props.pop("embedding", None)
-                    if label == "Event" and not _derived_mirror_required("event"):
+                    if (label == "Event" and not _derived_mirror_required("event")
+                            and _props_base.get("embedding") is not None):
                         props = dict(_props_base)
                         props.pop("embedding", None)
                     if (label == "Source" and not _derived_mirror_required("document")
-                            and not _derived_mirror_required("source")):
+                            and not _derived_mirror_required("source")
+                            and _props_base.get("embedding") is not None):
                         props = dict(_props_base)
                         props.pop("embedding", None)
                     # ⛔ AND `:Point` (#13971), on BOTH of its types. `:Point` is ONE label

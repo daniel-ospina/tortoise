@@ -607,6 +607,47 @@ def test_update_entity_Point_clear_survives_the_stop_arm(sdk, monkeypatch):
         "— the node keeps text computed for a vector it no longer has")
 
 
+def test_an_explicit_clear_survives_the_stop_arm_on_every_gated_label(sdk, monkeypatch):
+    """`#13971`: `embedding=None` CLEARS the vector on every gated label.
+
+    ⛔ ONE CALLER ACTION, ONE OUTCOME. `None` is the DELETE sentinel on this door
+    (`SET n += {k: null}` REMOVES the property, matching `update_point`), so an arm that
+    pops the KEY turns a documented clear into a silent no-op — and on the non-`Point`
+    branch it also drops the key from the journaled `EntityMutated.state`, so the clear
+    would not survive a rebuild either. `:Point`'s arm carries this test
+    (`test_update_entity_Point_clear_survives_the_stop_arm`); this is the same behaviour
+    for the four labels whose arms keyed on PRESENCE, which made one caller action
+    ("clear this vector") do the opposite thing depending on the label.
+
+    The row write is asserted alongside it, because the arm under test is the one that
+    rebinds `props`: a fix that skipped the whole write would otherwise look correct.
+    """
+    g = sdk._get_proj().g
+    _gate_map(monkeypatch, set())
+    cases = (
+        ("Object", "CREATE (n:Object {id:'obj-13826-clear', name:'w', embedding:$e})",
+         "obj-13826-clear", "(n:Object {id:'obj-13826-clear'})", "name", "w"),
+        ("Subject", "CREATE (n:Subject {id:'sub-13826-clear', name:'w', embedding:$e})",
+         "sub-13826-clear", "(n:Subject {id:'sub-13826-clear'})", "name", "w"),
+        ("Source", "CREATE (n:Source {id:'src-13826-clear', name:'p', embedding:$e})",
+         "src-13826-clear", "(n:Source {id:'src-13826-clear'})", "name", "p"),
+        ("Event",
+         "CREATE (n:Event {eventId:'ev-13826-clear', eventKind:'k', embedding:$e})",
+         "ev-13826-clear", "(n:Event {eventId:'ev-13826-clear'})", "eventKind", "k"),
+    )
+    for label, create, key, match, other_prop, other_val in cases:
+        g.query(create, params={"e": list(VEC)})
+        assert _prop(g, match, "embedding") is not None, (
+            f"the `:{label}` fixture carries no vector to clear")
+        sdk.update_knowledge(key, embedding=None)
+        assert _prop(g, match, "embedding") is None, (
+            f"a `:{label}` write with `embedding=None` (the DELETE sentinel) was popped "
+            "out of the props on the stop arm — the property was never removed, so the "
+            "caller's clear silently did nothing")
+        assert _prop(g, match, other_prop) == other_val, (
+            f"the `:{label}` ROW write did not land beside the clear")
+
+
 def test_update_entity_journals_the_gated_state(sdk, monkeypatch):
     """The strip must SURVIVE a rebuild, so the journal cannot carry the vector.
 
