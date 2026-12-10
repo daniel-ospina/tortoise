@@ -356,7 +356,7 @@ the window.
 ### Reading "deferred" correctly
 
 `deferred N` means **retryable, still on disk, will be attempted again**. There
-are three shapes and they are all recoverable:
+are five shapes and they are all recoverable:
 
 - `429 capture_capacity_saturated` (`#12992`) — the in-flight ceiling. A capture
   holds its admission slot for its WHOLE extraction, so the next POST of the
@@ -364,6 +364,35 @@ are three shapes and they are all recoverable:
   what `backpressure` measured: ONE client, ceiling 1, 2 s extraction → 2 of 4
   refused with `in_flight 1 / limit 1`). It clears on its own — wait. A second
   drainer only makes it likelier; the rehearsal never ran two.
+- `409 capture_session_in_flight` (`#14700`) — a CONFLICT about one session, not
+  a rate: two capture producers are installed on one box (`reflect-hook` and
+  `tortoise-capture`) and both file the same session on shutdown, so the loser
+  is refused with `Retry-After: 30`. It clears on its own once the winner
+  finishes — the retry then takes the server's REPLAY branch and the turns file.
+  ⛔ This one is charged to the entry's `attempts` (it is about that entry) and is
+  deliberately NOT written as a box state in `status.json`: it is the normal race,
+  not a drain problem. Named on every line as `code=capture_session_in_flight`; a
+  `spool drain: capture conflict (…)` line means an entry was refused — either it
+  is waiting on its backoff clock or a concurrent writer filed it first (the line
+  prints `N refusals, M deferred …, K already filed by a concurrent writer
+  (skipped)`), and nothing was dropped.
+- `409 capture_state_conflict` (`#14700`) — a `409` the server did not TYPE, i.e.
+  one with no `code` and no advertised wait. On this route that is usually the
+  org's "session recording is disabled" POLICY, which no retry clears — the fix is
+  server-side: enable recording in the dashboard (Memory sources > Agent
+  sessions), or `tortoise_manage_sources(action="enable", source="agent_sessions")`,
+  or for a per-graph override `PATCH /v1/graphs/<gid> {"recording": true}` /
+  the `tortoise_graph_set_recording` MCP tool. (⛔ NOT `tortoise record on` —
+  that installs the LOCAL capture seam on this machine, which is already
+  installed, because the capture is being POSTed; it cannot clear a server-side
+  refusal, and it needs `--harness` anyway.) ⚠️ A pre-#14704 in-flight race is NOT
+  this case: it advertises its wait in the `Retry-After` header, which the client
+  reads, so it is recognised and clears on the next pass. Only a `409` with neither
+  a code nor a wait anywhere is indistinguishable from the policy, so read `detail`
+  before acting.
+  A 409 that is genuinely the policy IS recorded as `capture: BLOCKED (… 409
+  capture state conflict)` in `status.json` (and reported by `tortoise doctor`),
+  because it refuses every pass until a human acts.
 - `504` at the transport bound — the ack window was missed. Re-run.
 - a transport error (`status=None`) — the spool backs off exponentially
   (`backoff_delay(attempts)`), so a later pass picks it up.
@@ -531,6 +560,8 @@ and files everything".
 | `429 Rate limit exceeded. 100 points/minute per API key.` | the KEY's request budget, not the capture ceiling | wait 60 s; drain slower / in batches (Stage 3b). Entries are deferred, not lost |
 | `429 capture_capacity_saturated` | the in-flight ceiling (`#12992`): the previous capture's extraction still holds its slot | wait (`retry_after` 30 s); drain with ONE drainer paced under its own extraction latency (that is `#14342` D1). The rehearsal reproduced this with ONE drainer, so it is not evidence that a second client is needed to hit it |
 | `… skipped N (M waiting on backoff)` | M entries parked by `backoff_delay`, up to 6 h | this is not a failure to fix by retrying — wait, or the first pass should have been paced |
+| `spool drain: capture conflict (HTTP 409 code=…)` | one entry lost a race to another producer on this box (`capture_session_in_flight`), or a `409` the server did not type (`capture_state_conflict`) | read the `code=`: an in-flight race needs nothing (the next pass replays it); `capture_state_conflict` needs `detail` read — if it is the recording-disabled policy, enable it **server-side** (dashboard Memory sources > Agent sessions, or `tortoise_manage_sources(action="enable", source="agent_sessions")`, or `PATCH /v1/graphs/<gid> {"recording": true}`). ⛔ NOT `tortoise record on` — that installs the LOCAL capture seam, which is already installed because the capture is being POSTed; it cannot clear a server-side refusal, and it needs `--harness` anyway |
+| `capture: BLOCKED (n queued, 409 capture state conflict)` | a `409` with no `code` and no advertised wait — usually the org's recording-disabled policy; a pre-#14704 in-flight race and a proxy that strips the wait look the same and clear by themselves | read `detail`: if it names the recording policy, enable it server-side (dashboard Memory sources > Agent sessions, or `tortoise_manage_sources(enable, agent_sessions)`); if it names an in-flight duplicate, re-run a drain — the record supersedes itself on the next pass that files anything |
 | `504` with `stage=capture_extract` | ack window missed — the extraction outran it | re-run; idempotent. The entry is confirmed and filed anyway when the record landed |
 | `terminal N > 0` | permanent 4xx recorded | fix the cause, then `--retry-terminal` |
 | `discarded X > 0` | a permanent, non-retryable defect was recorded in `discarded.jsonl` | read `~/.tortoise/capture-spool/discarded.jsonl`; the entry is KEPT |

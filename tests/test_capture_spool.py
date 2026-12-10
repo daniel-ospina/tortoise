@@ -5056,6 +5056,64 @@ def test_the_health_line_is_the_SAME_STRING_on_both_legs(tmp_path):
     assert proc.stdout.strip().splitlines()[-1] == python_line
 
 
+def test_the_health_line_is_the_SAME_STRING_on_both_legs_for_the_409_reasons(tmp_path):
+    """#14700: the two conflict causes get their OWN words on that shared line, and
+    the sameness has to be RUNTIME, not two independent literals — either leg may
+    write `status.json` (a mixed-version fleet writes both), and the other leg
+    renders it.
+
+    The record is written by HAND here on purpose: the two legs must render these
+    codes IDENTICALLY, so a future change cannot give one leg its own vocabulary.
+    Only the `capture_state_conflict` half is reachable from a record a leg writes
+    today (`_is_recordable_conflict` keeps the in-flight race off the box); the
+    in-flight case is pinned as vocabulary agreement, and so that a record written
+    by a PEER — or by an older extension on a mixed-version box — still renders the
+    same string.
+
+    MUTATION THAT REDS THIS: change `capture_spool._refusal_label`'s or
+    `tortoise-capture.ts``s `refusalLabel`'s wording for either code, or give one
+    leg its own vocabulary.
+    """
+    from tortoise.capture_spool import (
+        CAPTURE_IN_FLIGHT_CODE,
+        CAPTURE_STATE_CONFLICT_CODE,
+        capture_health_line,
+        write_capture_status,
+    )
+
+    node = _node_that_can_strip_ts()
+    ext = (REPO / "tortoise" / "pi-hooks" / "tortoise-capture.ts").as_uri()
+    cases = [
+        (CAPTURE_IN_FLIGHT_CODE, "capture: BLOCKED (1 queued, 409 capture in flight)"),
+        (CAPTURE_STATE_CONFLICT_CODE, "capture: BLOCKED (1 queued, 409 capture state conflict)"),
+    ]
+    for reason, expected in cases:
+        root = tmp_path / ("spool-" + reason)
+        write_spool_entry(root, _snapshot("parity-" + reason))
+        write_capture_status(root, {
+            "version": 1,
+            "state": "blocked",
+            "reason": reason,
+            "status": 409,
+            "updated_at": "2026-12-10T00:00:00.000Z",
+        })
+        python_line = capture_health_line(root).line
+        assert python_line == expected, python_line
+
+        driver = tmp_path / ("health-parity-" + reason + ".mjs")
+        driver.write_text(
+            f'import {{ captureHealthLine }} from "{ext}";\n'
+            f'console.log(captureHealthLine({json.dumps(str(root))}).line);\n',
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node, "--experimental-strip-types", str(driver)],
+            capture_output=True, text=True, timeout=60, cwd=str(REPO),
+        )
+        assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+        assert proc.stdout.strip().splitlines()[-1] == python_line, reason
+
+
 def _ts_health_opts(api_key, bounds) -> dict:
     """The Pi leg's `captureHealthLine` options for one parity case.
 

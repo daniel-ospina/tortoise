@@ -99,6 +99,12 @@ import {
   pruneSpool,
   acquireDrainClaim,
   capacityRefusal,
+  conflictRefusal,
+  recordableConflict,
+  refusalCode,
+  refusalCodeLine,
+  CAPTURE_IN_FLIGHT_CODE,
+  CAPTURE_STATE_CONFLICT_CODE,
   drainClaimPathFor,
   DRAIN_CLAIM_VERSION,
   claimIsStale,
@@ -7744,6 +7750,318 @@ test("#14350: a capacity refusal is NAMED durably, and clears on the next pass",
   const accepted = statusFetch(200);
   await sessionStartLines(spool, accepted.fetchImpl);
   assert.equal(readCaptureStatus(spool)?.state, "ok", "a free slot clears the record");
+});
+
+// ── #14700: a 409 is its OWN class — labelled, kept, visible ─────────────
+//
+// The measured defect (`~/.tortoise/capture-retry.log`, 2026-11-25):
+//
+//   20:58:25Z capture retry STARTED (attempt 2/4, last: HTTP 429 code=capture_capacity_saturated retry_after=30s)
+//   21:29:44Z capture retry STARTED (attempt 2/4, last: HTTP 409 retry_after=30s)
+//
+// The 429 names its cause, the 409 carries a status and a wait and nothing else.
+// On this leg the same fold showed up as one anonymous `deferred` count, so a
+// full box and a session two producers were racing read identically.
+
+const IN_FLIGHT_409 = {
+  code: "capture_session_in_flight",
+  message: "a capture for this session_id is already in flight — retry shortly",
+  retry_after: 30,
+};
+
+test("#14700: the typed in-flight 409 is named by the SERVER's code, never capacity", () => {
+  // MUTATION THAT REDS THIS: fall back to `CAPTURE_CAPACITY_CODE` for any 409, or
+  // delete `conflictRefusal` (the refusal then has no identity at all).
+  const typed = conflictRefusal({ status: 409, detail: JSON.stringify({ detail: IN_FLIGHT_409 }) });
+  assert.equal(typed?.status, 409);
+  assert.equal(typed?.code, CAPTURE_IN_FLIGHT_CODE);
+  assert.equal(typed?.retry_after, 30);
+  assert.equal(
+    capacityRefusal({ status: 409, detail: JSON.stringify({ detail: IN_FLIGHT_409 }) }),
+    undefined,
+    "a 409 must never be classified as the capacity story",
+  );
+});
+
+test("#14700: an UNTYPED 409 still gets a code of its own", () => {
+  // The org-POLICY 409 (recording disabled) carries no `code` — that absence is
+  // the gap. MUTATION THAT REDS THIS: make `code` optional for an untyped body →
+  // the line loses its label on exactly the deployments the status trigger is for.
+  const policy = conflictRefusal({
+    status: 409,
+    detail: JSON.stringify({ detail: "Session recording is disabled for this team/graph" }),
+  });
+  assert.equal(policy?.code, CAPTURE_STATE_CONFLICT_CODE);
+  assert.ok(policy?.detail?.includes("Session recording is disabled"));
+  assert.equal(policy?.retry_after, undefined);
+  assert.equal(
+    capacityRefusal({ status: 409, detail: JSON.stringify({ detail: "nope" }) }),
+    undefined,
+  );
+});
+
+test("#14700: every refusal status renders a code, so no line can be unlabelled", () => {
+  // MUTATION THAT REDS THIS: return `undefined`/`""` from `refusalCode` for a
+  // status with no server category → #14700's measured line is reachable again.
+  const rows: Array<[number | null | undefined, string, string]> = [
+    [undefined, "", "capture_no_response"],
+    [409, JSON.stringify({ detail: IN_FLIGHT_409 }), CAPTURE_IN_FLIGHT_CODE],
+    [409, JSON.stringify({ detail: "prose only" }), CAPTURE_STATE_CONFLICT_CODE],
+    [429, JSON.stringify({ detail: { code: CAPTURE_CAPACITY_CODE } }), CAPTURE_CAPACITY_CODE],
+    // The server's own category always wins over the status fallback: the lane has
+    // a SECOND 429 and relabelling it would name a cause the server never sent.
+    [429, JSON.stringify({ detail: { code: "ingest_rate_limited" } }), "ingest_rate_limited"],
+    [402, "", "quota_exceeded"],
+    [503, "HTTP 503", "capture_server_error"],
+    [422, "bad payload", "capture_unprocessable"],
+    [301, "", "capture_redirect"],
+    // The Python leg's out-of-range bound, mirrored: both legs must render one
+    // input the same way (the bound was added to one leg only in round 1).
+    [1e10, "", "capture_no_response"],
+    [10 ** 20, "", "capture_no_response"],
+  ];
+  for (const [status, detail, expected] of rows) {
+    assert.equal(refusalCode(status, detail), expected, `code for ${status}`);
+    const line = refusalCodeLine(status, detail);
+    assert.ok(line.includes(`code=${expected}`), `unlabelled line: ${line}`);
+    assert.ok(!line.includes("code=undefined"), `undefined code in: ${line}`);
+  }
+});
+
+test("#14700: a 409 is NAMED and does NOT stop the pass the way capacity does", async () => {
+  // One session conflicts; the next one files. MUTATION THAT REDS THIS: route the
+  // conflict through the capacity arm (`stopped = "capacity"` + `continue`) → the
+  // entry behind it is never attempted, so one racing session stalls the backlog.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-racing"));
+  writeSpoolEntry(spool, snapshot("sess-fine"));
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+    if (body.session_id === "sess-racing") {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: IN_FLIGHT_409 }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ session_id: body.session_id }) };
+  };
+  const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl: fetchImpl as never, now: 1 });
+  assert.equal(summary.conflict?.code, CAPTURE_IN_FLIGHT_CODE);
+  assert.equal(summary.conflictRefusals, 1);
+  assert.equal(summary.deferred, 1, "the conflicted entry keeps its deferral");
+  assert.equal(summary.filed, 1, "a 409 must NOT stop the pass");
+  assert.notEqual(summary.stopped, "capacity");
+  assert.equal(summary.capacity, undefined);
+  // The bytes stay, on the backoff clock — and `attempts` IS charged, because the
+  // refusal is about this entry (unlike a box-level capacity refusal).
+  const meta = readSpoolEntry(spool, "sess-racing");
+  assert.equal(meta?.filed_key, undefined);
+  assert.equal(meta?.attempts, 1);
+});
+
+test("#14700: an UNTYPED 409 that advertises a wait is NOT a box state", async () => {
+  // The class test must not key on the CODE alone: a `409` carrying an advertised
+  // wait is the in-flight race, and on a pre-#14704 server it arrives with NO code
+  // — so `conflictRefusal` names it `capture_state_conflict`, the same name the org
+  // policy gets. A code-only gate promoted the race into `capture: BLOCKED` on
+  // every deployment that does not type the body.
+  //
+  // MUTATION THAT REDS THIS: gate on `code !== CAPTURE_IN_FLIGHT_CODE` instead of
+  // `recordableConflict`.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-legacy"));
+  await sessionStartLines(spool, statusFetch(409, { retry_after: 30 }).fetchImpl);
+  const recorded = readCaptureStatus(spool);
+  assert.notEqual(recorded?.state, "blocked", "an advertised wait means the race, not the box");
+});
+
+test("#14700: a 429 still takes the capacity path and charges nothing", async () => {
+  // The sibling row, pinning that the capacity arm is untouched.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-cap"));
+  const refused = statusFetch(429, { code: CAPTURE_CAPACITY_CODE, retry_after: 30 });
+  const summary = await flushSpool(TEST_CFG, {
+    dir: spool,
+    fetchImpl: refused.fetchImpl,
+    now: 1,
+  });
+  assert.equal(summary.stopped, "capacity");
+  assert.equal(summary.capacity?.code, CAPTURE_CAPACITY_CODE);
+  assert.equal(summary.conflict, undefined);
+  assert.equal(summary.conflictRefusals, undefined);
+  const meta = readSpoolEntry(spool, "sess-cap");
+  assert.equal(meta?.attempts ?? 0, 0, "a box-level refusal must not be charged");
+});
+
+test("#14700: the in-flight 409 is NOT promoted to a box state, the untyped one is", async () => {
+  // The 409 is an ENTRY verdict — `flushSpool` charges it to `attempts`, unlike a
+  // capacity refusal — so a healthy box that merely raced another writer must not
+  // report `capture: BLOCKED` (measured: the race happens on ~35% of captured
+  // sessions, because two producers are installed on one box; `tortoise doctor`
+  // maps `blocked` to ❌ and exits 1). What IS durably recorded is the class no
+  // wait clears: the untyped `capture_state_conflict`.
+  //
+  // MUTATIONS THAT RED THIS: record `summary.conflict` unconditionally (the
+  // pre-review shape) → the first assertion flips to `blocked`; or drop the
+  // conflict arm entirely → the second half records `ok` and the standing policy
+  // block is invisible again.
+  const racing = tmpSpool();
+  writeSpoolEntry(racing, snapshot("sess-race"));
+  await sessionStartLines(racing, statusFetch(409, IN_FLIGHT_409).fetchImpl);
+  assert.notEqual(
+    readCaptureStatus(racing)?.state,
+    "blocked",
+    "a self-clearing per-session race must not be the box's durable state",
+  );
+
+  const policy = tmpSpool();
+  writeSpoolEntry(policy, snapshot("sess-policy"));
+  await sessionStartLines(
+    policy,
+    statusFetch(409, "Session recording is disabled for this team/graph").fetchImpl,
+  );
+  const recorded = readCaptureStatus(policy);
+  assert.equal(recorded?.state, "blocked");
+  assert.equal(recorded?.status, 409);
+  assert.equal(recorded?.reason, CAPTURE_STATE_CONFLICT_CODE);
+});
+
+test("#14700: the two legs render the SAME words for both conflict reasons", async () => {
+  // Both legs read one shared `status.json`, and `refusalLabel` is what turns its
+  // `reason` into the health line's cause word. The #14350 capacity row pinned this
+  // for one reason; #14700 adds two more, and without this row the two legs can
+  // diverge silently (the Python leg's words are pinned by
+  // `tests/test_14700_capture_409_conflict_label.py`).
+  //
+  // MUTATION THAT REDS THIS: change either `refusalLabel` arm's wording.
+  const rows: Array<[string, number, string]> = [
+    [CAPTURE_IN_FLIGHT_CODE, 409, "capture: BLOCKED (1 queued, 409 capture in flight)"],
+    [CAPTURE_STATE_CONFLICT_CODE, 409, "capture: BLOCKED (1 queued, 409 capture state conflict)"],
+  ];
+  for (const [reason, status, expected] of rows) {
+    const spool = tmpSpool();
+    writeSpoolEntry(spool, snapshot(`sess-${reason}`));
+    writeCaptureStatus(spool, {
+      version: 1,
+      state: "blocked",
+      reason,
+      status,
+      updated_at: new Date().toISOString(),
+    });
+    assert.equal(captureHealthLine(spool, { apiKey: "k" }).line, expected, reason);
+  }
+});
+
+test("#14700: a mixed pass keeps the BOX cause — the legs do not disagree", async () => {
+  // Entry A 409, entry B 402 in ONE pass. Python has always been an `if/elif`
+  // chain (quota > capacity > conflict); this leg's capacity and conflict arms
+  // were independent `if`s that overwrote it, so the shared `status.json` said
+  // `409 capture in flight` when the Pi leg ran last and `402 quota` when Python
+  // did — one box, two causes.
+  //
+  // MUTATION THAT REDS THIS: make the conflict arm an unconditional `if` again.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-a"));
+  writeSpoolEntry(spool, snapshot("sess-b"));
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+    if (body.session_id === "sess-a") {
+      return { ok: false, status: 409, json: async () => ({ detail: IN_FLIGHT_409 }) };
+    }
+    return {
+      ok: false,
+      status: 402,
+      json: async () => ({ detail: { code: "quota_exceeded" } }),
+    };
+  };
+  await sessionStartLines(spool, fetchImpl);
+  const recorded = readCaptureStatus(spool);
+  assert.equal(recorded?.reason, "quota_exceeded", "the box cause outranks the entry one");
+  assert.equal(recorded?.status, 402);
+});
+
+test("#14700: the RECORD does not depend on queue order (policy, then in-flight)", async () => {
+  // `summary.conflict` is last-wins, so a record derived from it kept the
+  // in-flight code and wrote NOTHING when a policy 409 came first — losing a
+  // standing block because of spool order. `conflictRecord` is a separate slot.
+  //
+  // MUTATION THAT REDS THIS: derive the record from `summary.conflict` (with a
+  // boolean beside it) instead of `summary.conflictRecord`.
+  for (const order of [["policy", "racing"], ["racing", "policy"]]) {
+    const spool = tmpSpool();
+    for (const sid of order) writeSpoolEntry(spool, snapshot(`sess-${sid}`));
+    const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+      if (String(body.session_id).endsWith("policy")) {
+        return {
+          ok: false,
+          status: 409,
+          json: async () => ({ detail: "Session recording is disabled for this team/graph" }),
+        };
+      }
+      return { ok: false, status: 409, json: async () => ({ detail: IN_FLIGHT_409 }) };
+    };
+    await sessionStartLines(spool, fetchImpl);
+    const recorded = readCaptureStatus(spool);
+    assert.equal(recorded?.state, "blocked", `order ${order.join(">")}`);
+    assert.equal(recorded?.reason, CAPTURE_STATE_CONFLICT_CODE, `order ${order.join(">")}`);
+  }
+});
+
+test("#14700: a pre-#14704 in-flight 409 is recognised by its HEADER wait", async () => {
+  // The legacy server sends `Retry-After` as a HEADER over a bare prose body, so
+  // the in-flight race has no `code` and no body `retry_after`. `post()` now keeps
+  // the header on `PostResult.retry_after_s`, so the race is recognised WITHOUT
+  // prose-matching the sentence (#4614).
+  //
+  // MUTATION THAT REDS THIS: drop the header read in `post()`/`conflictRefusal` →
+  // the normal race is recorded as a standing `capture: BLOCKED`.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-legacy"));
+  const fetchImpl = async () => ({
+    ok: false,
+    status: 409,
+    headers: { get: (name: string) => (name.toLowerCase() === "retry-after" ? "30" : null) },
+    json: async () => ({
+      detail: "a capture for this session_id is already in flight — retry shortly",
+    }),
+  });
+  await sessionStartLines(spool, fetchImpl as never);
+  const recorded = readCaptureStatus(spool);
+  assert.notEqual(recorded?.state, "blocked", "the race is not a box state");
+});
+
+test("#14700: the conflict counts are CONFLICT-scoped, not the pass totals", async () => {
+  // One policy 409 (deferred on its own clock) plus an unrelated 503 (also
+  // deferred): the PASS total is 2, the conflict's is 1. The report line reads
+  // `conflictDeferred`/`conflictSkipped`; printing `summary.deferred` reported the
+  // 503 as the conflict's (review finding, both legs).
+  //
+  // MUTATION THAT REDS THIS: print `summary.deferred` (or `refusals - deferred`)
+  // instead of the conflict-scoped counters.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-policy"));
+  writeSpoolEntry(spool, snapshot("sess-flaky"));
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+    if (body.session_id === "sess-policy") {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: "Session recording is disabled for this team/graph" }),
+      };
+    }
+    return { ok: false, status: 503, json: async () => ({ detail: "upstream is down" }) };
+  };
+  const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl: fetchImpl as never, now: 1 });
+  assert.equal(summary.conflictRefusals, 1);
+  assert.equal(summary.conflictDeferred ?? 0, 1, "the conflict's own deferral");
+  assert.equal(summary.conflictSkipped ?? 0, 0);
+  assert.equal(summary.deferred, 2, "the PASS total also carries the 503's deferral");
+  // `flushSpool` does not write `status.json` (the extension's `recordOutcome`
+  // does); the record itself is pinned by the durable-record rows above.
+  assert.equal(summary.conflictRecord?.code, CAPTURE_STATE_CONFLICT_CODE);
 });
 
 test("#14350: an EXPIRED lease is never RESURRECTED by its own holder", async () => {
