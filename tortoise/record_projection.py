@@ -4285,6 +4285,15 @@ def _upsert_statement(
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in col_values)
     if updates:
         updates += ", "
+    # ⛔ `||` is a MERGE, not a replace (a later partial carrier that omits a key
+    # keeps the earlier value) — and it is a merge over ALREADY-DECIDED values.
+    # #15708 considered unioning `aliases` here in SQL and rejected it: the array's
+    # contents are admitted, deduped and capped by `alias_policy` on the write, and
+    # `_aliasText`'s ORDER is part of its value, so a SQL-side union/re-derivation
+    # would be a SECOND implementation of the policy with a different ordering —
+    # live and replay would then disagree on the very property the record exists to
+    # reproduce. The union lives in the writer (`projection.entities`), which sees
+    # the stored array; this layer stores what it was given.
     updates += f"props = {node.table}.props || EXCLUDED.props"
     sql = (
         f"INSERT INTO public.{node.table} ({', '.join(columns)}) "
@@ -5591,6 +5600,26 @@ def _op_dispatch_statements(
     node = Node(table, str(label), NODE_TABLES[table][1])
     state = payload.get("state")
     state = state if isinstance(state, Mapping) else {}
+    # ── #15708: derive the alias MIRROR, in Python, exactly once ──
+    # A record whose `state` carries `aliases` must also carry `_aliasText`, or the
+    # record leg's text expression (`record_lexical.LABEL_SERVED`, now
+    # `... || coalesce(props->>'_aliasText', '')`) indexes nothing for it — and a
+    # record-sourced rebuild would materialise a node the journal replay makes
+    # searchable. Deriving it here (rather than in the trigger/SQL) is deliberate:
+    # `_aliasText`'s ORDERING is part of its value — the graph's fold derives it
+    # with `alias_policy.derive_alias_text` — and a `string_agg(DISTINCT …)` in
+    # SQL has no stable order, which would make live and replay disagree on the
+    # property. ONE derivation, in the language the graph side uses.
+    # ⛔ A COPY: `payload["state"]` is the caller's dict and is also read by the
+    # journal; writing a derived key into it would change the record's own bytes.
+    _state = dict(state)
+    if "aliases" in _state and "_aliasText" not in _state:
+        from .alias_policy import derive_alias_text
+
+        _derived_text = derive_alias_text(_state.get("aliases"))
+        if _derived_text is not None:
+            _state["_aliasText"] = _derived_text
+    state = _state
     # The record's identity is the journal `id` — the SAME key the graph fold
     # matches (`_ENTITY_ID_PROP`). Since #9881 that is also the table's `node_key`
     # for every label this dispatch reaches; `state.name`/`state.url` remain a
