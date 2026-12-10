@@ -86,9 +86,15 @@ FIELDS: tuple[str, ...] = (
     "actor_user_id",
 )
 
-#: HTTP header → field. Only names this tree owns are read; ``User-Agent`` is
-#: captured as ``client_version`` because that is the only thing a
-#: ``console/1.2.3`` style UA reliably states.
+#: HTTP header → field. Only names this tree OWNS are read, and every one of
+#: them begins ``x-tortoise-``: a recording audit trail must be something the
+#: client deliberately declared. ⛔ ``User-Agent`` was captured as
+#: ``client_version`` in the first cut and it was wrong — measured
+#: ``from_headers({"user-agent": "curl/8.5.0"})`` returned a context, so an
+#: AMBIENT header every HTTP client sends became a recorded provenance claim, and
+#: the additivity contract ("no ``X-Tortoise-*`` header ⇒ nothing recorded")
+#: was false. ``Mcp-Session-Id`` stays because it is a protocol-level identifier
+#: the MCP transport itself mints, not a product guess about the caller.
 _HEADER_FIELDS: dict[str, str] = {
     "x-tortoise-harness": "harness",
     "x-tortoise-client": "client",
@@ -96,7 +102,6 @@ _HEADER_FIELDS: dict[str, str] = {
     "x-tortoise-model": "model",
     "x-tortoise-session-id": "mcp_session_id",
     "mcp-session-id": "mcp_session_id",
-    "user-agent": "client_version",
 }
 
 #: Process environment → field. The stdio lane has no request, so the harness

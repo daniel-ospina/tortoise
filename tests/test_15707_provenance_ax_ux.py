@@ -167,7 +167,7 @@ def test_a_write_with_no_recording_identity_is_byte_identical(sdk, monkeypatch):
 
 # ── 4. capture + sanitization ──────────────────────────────────────────────
 
-def test_capture_reads_what_is_declared_and_never_invents(self=None):
+def test_capture_reads_what_is_declared_and_never_invents():
     """The two capture sources, and the sanitizer that bounds them.
 
     ``from_headers``/``from_env`` are the only inputs, and a request or process
@@ -178,7 +178,14 @@ def test_capture_reads_what_is_declared_and_never_invents(self=None):
     """
     assert rc.from_headers({}) is None
     assert rc.from_env({}) is None
-    assert rc.from_headers({"user-agent": "   "}) is None
+    # ⛔ An AMBIENT header every HTTP client sends is not a declaration. The
+    # first cut captured `User-Agent` as `client_version`, so `curl/8.5.0`
+    # produced a recorded provenance claim and the additivity contract
+    # ("no `X-Tortoise-*` header ⇒ nothing recorded") was false.
+    assert rc.from_headers({"user-agent": "curl/8.5.0"}) is None
+    assert rc.from_headers({"user-agent": "curl/8.5.0",
+                            "accept": "*/*"}) is None
+    assert rc.from_headers({"Mcp-Session-Id": "sess-1"}) is not None
 
     http = rc.from_headers({
         "X-Tortoise-Harness": "pi\n2026-01-01 FORGED-LINE",
@@ -209,3 +216,39 @@ def test_capture_reads_what_is_declared_and_never_invents(self=None):
     assert round_trip == env_recorded
     assert rc.parse_recorded_by("not json") is None
     assert rc.parse_recorded_by(None) is None
+
+
+# ── 5. the legacy Object lane does not silently swallow the moved kind ─────
+
+def test_the_legacy_object_lane_reports_a_kind_that_moved_to_subject(caplog):
+    """A legacy transcript naming `agent` is REPAIRED **and reported**.
+
+    `tortoise/extractor.py`'s Phase-2 conversation stage writes Objects only and
+    validates its `objectKind` against a closed vocabulary. After #15707 moved
+    `agent` onto the Subject axis, that lane can no longer carry the kind — which
+    is correct — but folding it into the same silent `other` bucket as a
+    model-invented kind is not: every such mention is a real entity the modern
+    tree files as a `:Subject`, and nothing else in that path says so. The
+    repair stays (a silent relabel onto another LABEL would be the #2489 class),
+    and the degradation is logged once.
+    """
+    import logging
+
+    from tortoise import extractor as legacy
+
+    legacy._warned_moved_kinds.clear()
+    with caplog.at_level(logging.WARNING, logger="tortoise.extractor"):
+        assert legacy._normalize_object_kind("agent") == "other"
+        assert legacy._normalize_object_kind("AGENT") == "other"
+    warnings = [r for r in caplog.records if "SUBJECT kind" in r.getMessage()]
+    assert len(warnings) == 1, (
+        "the moved kind must be reported — and reported ONCE per process, "
+        f"not on every mention (got {len(warnings)})")
+    assert "create_subject" in warnings[0].getMessage()
+
+    # A kind that never existed is a different thing and stays quiet: the
+    # closed-vocab repair is not a provenance event.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="tortoise.extractor"):
+        assert legacy._normalize_object_kind("hologram") == "other"
+    assert not [r for r in caplog.records if "SUBJECT kind" in r.getMessage()]

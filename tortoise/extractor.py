@@ -396,10 +396,37 @@ _OBJECT_KIND_VOCAB = frozenset({
 })
 
 
+#: #15707: kinds that LEFT the Object axis in the owner's 2026-12-09 4C ruling.
+#: A legacy transcript that names one is not a vocabulary typo — it names a real
+#: entity the modern tree files on the SUBJECT layer — so it must not be folded
+#: into the same silent ``other`` bucket as a model hallucination. This lane
+#: writes Objects only (re-labelling it here would be the #2489 silent-relabel
+#: class), so the honest move is to repair the kind AND say so, once.
+_MOVED_TO_SUBJECT_AXIS = frozenset({"agent"})
+_warned_moved_kinds: set[str] = set()
+
+
 def _normalize_object_kind(kind: str) -> str:
-    """DE2E-N7: unknown objectKind values fall back to 'other'."""
+    """DE2E-N7: unknown objectKind values fall back to 'other'.
+
+    #15707: a kind that moved from the Object axis to the Subject axis is
+    reported before it is repaired — see `_MOVED_TO_SUBJECT_AXIS`. It still
+    normalizes to ``'other'`` (this stage writes Objects and a silent relabel
+    onto another LABEL is the #2489 class), but the degradation is now visible
+    in the log instead of indistinguishable from a model inventing a kind.
+    """
     k = str(kind or "other").strip().lower()
-    return k if k in _OBJECT_KIND_VOCAB else "other"
+    if k in _OBJECT_KIND_VOCAB:
+        return k
+    if k in _MOVED_TO_SUBJECT_AXIS and k not in _warned_moved_kinds:
+        _warned_moved_kinds.add(k)
+        logger.warning(
+            "extractor: objectKind %r is a §5 SUBJECT kind since #15707 (owner "
+            "ruling 2026-12-09) and this legacy conversation stage writes "
+            "Objects only, so the mention is recorded as 'other'. File it with "
+            "create_subject(subjectKind=%r) — or let the v2 extractor, which "
+            "carries both axes, type it.", k, k)
+    return "other"
 
 
 def _named_kind(key: str, value: object) -> dict:

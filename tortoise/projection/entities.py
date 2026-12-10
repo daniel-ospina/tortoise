@@ -905,8 +905,8 @@ _CONNECTOR_HASH_EXCLUDED: frozenset = frozenset({
     # #15707 axis 3: the recording-audit trailer is envelope METADATA — a
     # re-published connector item whose harness/model changed is the SAME item,
     # so its content digest must not move (the same rule `actor_user_id` and
-    # `ts` follow one line up).
-    "recorded_by",
+    # `ts` follow one line up). `recording_context` is its writer-side alias.
+    "recorded_by", "recording_context",
     "corrects", "_merge_run_id", "__runId",
 })
 

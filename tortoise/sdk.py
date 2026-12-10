@@ -17475,6 +17475,12 @@ class TortoiseSDK:
         that passes the parameter explicitly AND a prop named ``ts`` keeps the
         old ``event.update(extra)`` precedence.
         """
+        # #15707 axis 3 — ONE resolution for BOTH journals. This is the
+        # `#9078` lesson, and calling `_recorded_by_envelope()` once per branch
+        # was the shape that would have re-created the divergence it closes: the
+        # graph payload and the JSONL envelope are two copies of one fact, so
+        # they must be two copies of one READ.
+        _recorded_by = _recorded_by_envelope()
         # ── Graph event store (#432) ──────────────────────────────
         # #2353: `PointRevised` (content/validity/status revisions) is a
         # JSONL-only record by default — the store carries claim TRANSITIONS,
@@ -17511,9 +17517,8 @@ class TortoiseSDK:
             # deliberately returns None for "nothing but an actor", so a
             # write with no harness/client/model/session identity keeps the
             # envelope byte-identical to what shipped before this.
-            recorded_by = _recorded_by_envelope()
-            if recorded_by is not None:
-                graph_payload["recorded_by"] = recorded_by
+            if _recorded_by is not None:
+                graph_payload["recorded_by"] = _recorded_by
             # #9208: bound BEFORE the try so the handler below cannot raise
             # `NameError` on the one path where `_get_proj()` (or the import)
             # is itself what failed — an exception in an exception handler
@@ -17706,12 +17711,10 @@ class TortoiseSDK:
         # (after event.update(extra)), matching the graph branch order.
         if _jsonl_actor is not None:
             event["actor_user_id"] = _jsonl_actor
-        # #15707 axis 3: the same LAST write on the JSONL envelope. Two
-        # journals, one fact — a divergence here is exactly the class `#9078`
-        # was about, so both are stamped from ONE resolution.
-        _jsonl_recorded_by = _recorded_by_envelope()
-        if _jsonl_recorded_by is not None:
-            event["recorded_by"] = _jsonl_recorded_by
+        # #15707 axis 3: the same LAST write on the JSONL envelope, from the
+        # ONE resolution taken at the head of this method.
+        if _recorded_by is not None:
+            event["recorded_by"] = _recorded_by
         # #13331 — ONE CHOKEPOINT (epic #7879 surface S2). The append, the
         # record projection and the cache fold are now ONE call, so this door
         # cannot order them differently from the SDK's or the miner's. The
