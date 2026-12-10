@@ -419,17 +419,26 @@ def test_an_inert_extracted_from_names_a_remedy_its_type_can_honour(tmp_path):
     the same write does wire at this head — which is why the subject arm below
     grades the walk it produces rather than the gap it used to leave. The
     payload also carried `{argument, shape}` and no `kind`, while its sibling
-    `no_source` carries `kind` and this file branches on that key: a structured
-    remedy nothing can dispatch on.
+    `no_source` carries `kind` and this file, at that commit, branched on that
+    key: a structured remedy nothing could dispatch on.
 
     So this applies the remedy the payload names, per type, and asserts the
     GRAPH result — the same standard `test_no_source_is_advised_where_the_remedy
     _works` holds `no_source` to.
 
-    MUTATION THAT MUST RED: restore the shared message/remedy (one sentence and
-    `{argument, shape}` for every type) — the arms no longer branch, so a
-    `references_chain` remedy would leave the subject arm un-appliable and the
-    graph assertion below red.
+    MUTATION THAT MUST RED: one mutant per half of the claim, because the two
+    halves are graded in different places. Restore the retired
+    `references_chain` remedy (or the shared `{argument, shape}` message with no
+    `kind`) and `assert remedy.get("kind") == "inline_source"` below reds before
+    any graph read — the arms no longer branch, so a non-performable remedy is
+    caught at the PAYLOAD. Then wall off the write that remedy names — drop
+    `Subject` from `link_source_to_entity`'s `valid`, or restore the deleted
+    subject gap in `sdk._wire_inline_source` — and the walk below reds
+    (`walked == 1` / the `:Source` count), which is what makes this a claim
+    about behaviour rather than about a string.
+    ⛔ THE PAYLOAD MUTANT ALONE CANNOT RED THE WALK: this test writes the
+    advertised SHAPE itself, so its graph assertion grades the write, and at
+    this head an inline `source={'url': …}` really does wire a `:Subject`.
     """
     sdk = _sdk(tmp_path)
     proj = sdk._get_proj()
