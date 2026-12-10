@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-3.kprfix-orch-15737-1796943900-p946327-e6489b0c",
+  "_sha": "acc22a21c5b9a66edec661ae31d1e3c2024d903d",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/orch-15737.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14936-fork-reconciliation"
+    },
+    {
+      "kind": "sha",
+      "value": "6a6021a22941901248761b68d02bf9d2af3d8fac"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/orch-15737"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 2677,
+  "ended_at": 1796946577,
+  "exit_code": 0,
+  "heartbeat_at": 1796946577,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-orch-15737-1796943900-p946327-e6489b0c",
+  "lease_until": 1796950777,
+  "pid": 946327,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796943900,
+  "state": "DONE",
+  "tag": "orch-15737",
+  "worktree": "/home/cmux/tortoise/.worktrees/orch-15737"
+}
