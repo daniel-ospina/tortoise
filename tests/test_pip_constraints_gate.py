@@ -1554,7 +1554,7 @@ def test_a_process_substitution_inside_a_pure_print_is_still_a_PROGRAM(tmp_path,
     refused, which is what makes the wrapper the defect rather than the construct.
 
     ⛔ NOT fixed by adding `<(` to the operator list: that reds the COMMITTED tree at
-    `python-ci.yml:1597` (`done < <(printf … | python3 -c …)`, a legitimate redirect FROM a
+    `python-ci.yml:1570` (`done < <(printf … | python3 -c …)`, a legitimate redirect FROM a
     substitution — the control below), and two of the four shapes still slip past the uv arm's
     redirect stripper. The inner program is recursed into instead, so the wrapper's own words
     cannot decide the verdict.
@@ -1587,7 +1587,7 @@ def test_a_process_substitution_inside_a_pure_print_is_still_a_PROGRAM(tmp_path,
     rc, err = _verdict(control, capsys)
     assert rc == 0, (
         "`done < <(...)` / `< <(...)` is a legitimate redirect FROM a substitution and appears in "
-        f"the committed tree (python-ci.yml:1597); refusing it is the false-block twin:\n{err}")
+        f"the committed tree (python-ci.yml:1570); refusing it is the false-block twin:\n{err}")
 
 
 def test_a_shadow_on_the_EXEMPT_BLOCK_s_LAST_LINE_is_not_swallowed(tmp_path, capsys) -> None:

@@ -18650,7 +18650,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # arming unless the step states an explicit off (#11065 cycle 8 review, P2).
     # ⚠️ `auto` resolves to OFF when `RUNNER_ENVIRONMENT !== "github-hosted"`
     # (`src/utils/inputs.ts:61-66`, at the **v7** ref this repo actually uses), and
-    # `python-ci.yml:867-870` records that
+    # `python-ci.yml:840-843` records that
     # `scripts/ci_runner_gate.sh` attaches `ubuntu-latest` to the SELF-HOSTED pool — which is
     # the runner class the measured incident ran on. So on this repo's own pool the bare
     # form is inert, and this arm is CONSERVATIVE there rather than derived; it is derived
@@ -19067,7 +19067,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "distributions\" — the dev-group registry wheels that `uv sync --frozen` "
         "re-resolves cold on every shard are what this cache exists to keep (NOT "
         "the torch set: that is `pip`'s cache, which this job restores read-only). "
-        "The `OVERRIDES:` line at .github/workflows/python-ci.yml:1033-1040 records "
+        "The `OVERRIDES:` line at .github/workflows/python-ci.yml:1006-1013 records "
         "why this job departs from the vendor's CI recommendation; use plain "
         "`uv cache prune`.")
 

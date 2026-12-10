@@ -4399,7 +4399,7 @@ _WALL_CLOCK_BARE_HANDLE_RE = r"`:\d"
 #: lines since — measured 4071 the week #6744 opened — so no count belongs in this note), which is why
 #: nothing read them. The pin catches drift from ANY insert above the cited step, not from this
 #: branch's.
-_WALL_CLOCK_STALE_CITATIONS = ("python-ci.yml:3635", "python-ci.yml:2277-2282", "python-ci.yml:3624-3631")
+_WALL_CLOCK_STALE_CITATIONS = ("python-ci.yml:3608", "python-ci.yml:2250-2255", "python-ci.yml:3597-3604")
 
 
 def _unregistered_wall_clock_citations(
@@ -4430,7 +4430,7 @@ _REFUSAL_ANCHOR = "Cost when GitHub-hosted is healthy"
 #:
 #: `.github/workflows/ci.yml` cited the `#11057 review P2` note inside python-ci.yml's own
 #: `actions/checkout` step — the insertion that put that file's gate at `fetch-depth: 0` — as
-#: `python-ci.yml:4234-4244`. That number was WRONG WHEN IT WAS WRITTEN (it landed on
+#: `python-ci.yml:4207-4217`. That number was WRONG WHEN IT WAS WRITTEN (it landed on
 #: `- uses: actions/checkout@v4`), and `_refusal_citation_problems` could not catch it as a second
 #: target: its single anchor is the `test-slow` refusal paragraph's OPENER, so EVERY
 #: `python-ci.yml:<n>` in these two files must be that line — a legitimate second citation target has
@@ -5003,11 +5003,11 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
     # real files cannot be it matching nothing. `:1891` is one of the numbers those two files
     # carried before this round corrected them; the control only needs it to NOT be the opener.
     assert _refusal_citation_problems(
-        "The required legs CANNOT be routed here: `python-ci.yml:1891` — refused.", workflow_lines
+        "The required legs CANNOT be routed here: `python-ci.yml:1864` — refused.", workflow_lines
     ), "the checker no longer sees the pre-#6744 citation it exists for — it would pass the drift"
 
     # ── The DE-NUMBERED pointer: prose instead of a number, and it must still RESOLVE ─────────────
-    # `ci.yml` used to carry `python-ci.yml:4234-4244` for the `#11057 review P2` note — the head of
+    # `ci.yml` used to carry `python-ci.yml:4207-4217` for the `#11057 review P2` note — the head of
     # the sentence above it. The number was wrong when written (it landed on
     # `- uses: actions/checkout@v4`) and the arm above CANNOT express a second citation target: its
     # only anchor is the refusal paragraph's opener, so every `python-ci.yml:<n>` in these files must

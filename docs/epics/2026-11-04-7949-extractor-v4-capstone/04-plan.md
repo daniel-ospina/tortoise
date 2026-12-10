@@ -316,7 +316,10 @@ collision above — `a5_slots` is dropped, not registered); and `a4_typed_statem
 beside its replacement.
 
 ⛔ **P1 from the substep 6–7 gate: a SECOND bundle shares `capstone-preregistration/v1`, and the checker runs on
-both in ONE CI step.** `python-ci.yml:512` invokes the checker with `--dir docs/evidence/7949-capstone … --dir
+both in ONE CI step.** ⚠️ *(Recorded as it stood; the step and the checker were DELETED by `#15731` under the
+`#14948` ruling — the bundles and their records stay as archival evidence, nothing runs this check in CI any
+more. The argument below is unchanged and still explains why the schema is bundle-scoped.)* The step invoked the
+checker with `--dir docs/evidence/7949-capstone … --dir
 docs/evidence/5087-hypothesis`, and `5087-hypothesis/preregistration.json`'s criteria carry **only**
 `{id, metric, denominator, threshold}` — no `threshold_basis`, no `measurement_visible_to_author`, and its `corpus`
 has **no `pinned_by` at all**. So §4.1's "every existing criterion carries them — a missing one is a hard failure"

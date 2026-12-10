@@ -596,7 +596,7 @@ nailed: a count recorded when a check landed, and never re-derived after the nex
 ``ci-introduced-failure`` and ``DEFERRABLE_LEGS`` "do not exist" and that the leg-table pointer is out
 of range, measured against a ``python-ci.yml`` of **3791** lines. At this head that file is **5870**
 lines and every clause of the doctrine holds: the job is declared at
-``.github/workflows/python-ci.yml:5397`` (``if: always() && #15408's fork-PR skip``, ``actions:
+``.github/workflows/python-ci.yml:5370`` (``if: always() && #15408's fork-PR skip``, ``actions:
 read``, ``GH_TOKEN``, and "Reading the run's jobs and their step logs is the whole requirement"), it
 is in ``python-ci-gate``'s
 ``needs:`` (:5629) and in the gate's own ``LEGS_FILE`` table (the
@@ -665,7 +665,7 @@ count-agnostic. Name a lane:
 
 (CI is unaffected: the `test` job runs `core`/`tier1` under the COMPUTED lane —
 `TORTOISE_DB_URI` only on the full/push arm, `TORTOISE_TEST_CARVE_OUT=1` with no URI
-on every PR run (`.github/workflows/python-ci.yml:1244-1275`, wired at `:1784-1789`) —
+on every PR run (`.github/workflows/python-ci.yml:1217-1248`, wired at `:1784-1789`) —
 so this module must stay lane-agnostic: no DB, no URI, no graph. A docs-only PR is
 `full=false`, i.e. this file's own load-bearing `tier1` run is URI-less.)
 
@@ -2399,7 +2399,7 @@ def test_every_verdict_artifact_lives_in_a_per_batch_directory() -> None:
     # 3. The MEASURED incident this whole section argues from is a LIVE-SOURCE fact, so it is READ
     #    out of the workflow rather than restated. Round 40's reviewer reported the citation as
     #    stale and prescribed run `40238275534`; measured at this head the doctrine's number is the
-    #    CORRECT one (`python-ci.yml:2013`, "MEASURED (run 40808264676, `test-slow (a)`)", with the
+    #    CORRECT one (`python-ci.yml:1986`, "MEASURED (run 40808264676, `test-slow (a)`)", with the
     #    quoted sentence verbatim at `:2018`), so the defect was never the number — it was that
     #    NOTHING bound the number to its source, which is what lets a re-measured rerun leave a
     #    stale one behind. The rule this PR already applies to `needs: changes` and to the
@@ -3857,7 +3857,7 @@ def test_the_unreproduced_gate_legs_are_named() -> None:
         )
 
     # `changes` is the diff SELECTOR: a non-deferrable row of the gate's own leg
-    # table (`.github/workflows/python-ci.yml:5702` — the row itself; `:5701` is the
+    # table (`.github/workflows/python-ci.yml:5675` — the row itself; `:5701` is the
     # `cat > "$LEGS_FILE" <<'LEGS'` opener — not in `DEFERRABLE_LEGS`), and the one leg
     # whose failure makes every other leg skip — the selection a batch's pytest run cannot
     # exercise (#10400 P3). It is argued in its own sentences, so it is pinned in the bullet.

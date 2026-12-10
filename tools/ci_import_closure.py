@@ -1258,7 +1258,7 @@ def _artifacts(repo: str, run_id: int) -> list[dict]:
 # So a leg has a CANDIDATE SET (most specific first) and the caller takes the
 # FIRST candidate present in the run's listing.
 ARTIFACT_NAME_OVERRIDES: dict[str, list[str]] = {
-    # `test-record-postgres` (`python-ci.yml:3733`) has NO `name:`, so
+    # `test-record-postgres` (`python-ci.yml:3706`) has NO `name:`, so
     # its check run is the job id; `:3856` uploads the LITERAL
     # `pytest-log-record-postgres` — the `test-` prefix is not in the artifact.
     "test-record-postgres": ["pytest-log-record-postgres"],
@@ -1266,7 +1266,7 @@ ARTIFACT_NAME_OVERRIDES: dict[str, list[str]] = {
     "test-d14-hosted-api": ["pytest-log-d14-hosted-api"],
     # The BARE matrix name is shard 0, whose `name:` suffix is `''` while its
     # ARTIFACT label is `a` (`tools/ci_selection.py:3687-3689`; the upload at
-    # `python-ci.yml:3160` uses `matrix.label`). The check run therefore reads
+    # `python-ci.yml:3133` uses `matrix.label`). The check run therefore reads
     # `test-carve-out` while the artifact is `pytest-log-test-carve-out-a` — the
     # `-a` is not a guess, it is pinned against the selector itself by
     # `test_the_bare_carve_out_artifact_label_matches_the_selector`.
@@ -1444,7 +1444,7 @@ def _is_junit_member(name: str) -> bool:
 
     ⛔ `--junitxml` TAKES A CALLER-CHOSEN PATH (#10143 review P2). Matching only
     a member that `endswith("junit.xml")` made the d14 leg unreadable BY
-    CONSTRUCTION: `python-ci.yml:4034` runs it with `--junitxml=/tmp/junit-d14.xml`
+    CONSTRUCTION: `python-ci.yml:4007` runs it with `--junitxml=/tmp/junit-d14.xml`
     and uploads that file, so that leg's ground truth was never parsed — it read
     as "no junit in the artifact" (a permanent false PARTIAL) and its failures
     reached neither the residual arm nor the miss count, which is the opposite of
