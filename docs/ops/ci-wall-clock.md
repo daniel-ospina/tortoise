@@ -180,7 +180,7 @@ this job. The first response was to raise the cap to 50 over a SUM that included
 that arm is now VOID, because #11063 removed the save from this job.** It runs
 `actions/cache/restore@v4` with no post step, so nothing is charged against its cap but its own
 steps: **12 m in-step watchdog + ~1 m setup/provision ≈ 13 m; × 1.5 = 19.5 → 20**. Its own
-`.[test,postgres]` downloads (`python-ci.yml:4847` — the `Install package + the postgres extra` step
+`.[test,postgres]` downloads (`python-ci.yml:4820` — the `Install package + the postgres extra` step
 in `test-record-postgres`; `[embeddings]`/torch deliberately absent) are a rounding error beside the
 shared archive it now only restores. The cap is
 **20** — what `main` carried before #10962 raised it, re-derived here rather than inherited — keeping the raised
@@ -196,7 +196,7 @@ stated there once, not restated here, which is how this pair drifted apart in th
 `test-d14-hosted-api` incident (#10182). The 15.9 m above was measured on this job *before* #11063
 stood its save down, on a different runner and day, and shows a 3.6 GB save can cost TWICE that.
 The rows derived from `~9 m` (`test-slow`'s 60 m, the `test-d14-hosted-api` headroom statements
-below, and `test-track-b`'s save arm — `python-ci.yml:3251`, `cache: pip`) are optimistic by ~7 m
+below, and `test-track-b`'s save arm — `python-ci.yml:3224`, `cache: pip`) are optimistic by ~7 m
 against the censored 15.9 m and by ~11 m against the completed ~20 m. ⛔ **`test` is NOT one of
 them:** #11063 re-derived its SUM on a MEASURED ~7.3 m startup plus an 8 m cache-write term and
 split its payload, so it no longer writes the 3.6 GB archive at all (its row below is the
@@ -236,7 +236,7 @@ names:
   job at 10 m 15 s against a 10 m cap. **This row was missed by the audit above for a structural
   reason worth keeping: its save surface is created by a third-party action**, not by an
   `actions/cache` step of its own (`actions/setup-python` with `cache: pip`,
-  `python-ci.yml:3251`) — so a scan for `actions/cache` steps cannot see it, and a 1.18 m max looked
+  `python-ci.yml:3224`) — so a scan for `actions/cache` steps cannot see it, and a 1.18 m max looked
   like a comfortable 10 m. It is the only `cache: pip` site left in the workflow. Save arm:
   5 m in-step + ~1 + ~9 = 15 m × 1.5 = 22.5 → **30**.
 
@@ -247,16 +247,22 @@ SUM. `test` cleared it with room to spare until the 2026-11-09 refresh — the r
 map took it over, and #11602 bought the room back by raising `fast_shards` 9 → 10; #11576 then
 raised it 10 → 11 for the same reason one merge later (the history is at the end of this
 parenthetical). At **`fast_shards: 12`** — the shipped shape — the row reads: 5 m
-last-failed pre-phase + the emitted **32 m** per-shard
+last-failed pre-phase + the emitted **31 m** per-shard
 watchdog + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
 (`Set up job` 182 s = 3 m 02 s, 10:21:30 → 10:24:32, plus 4 m 14 s of uncapped setup steps to the
 suite's first line — the 10:24:32 → 10:28:58 window of 266 s MINUS the embedder's own measured 12 s,
 whose 6 m cap is already a term above; run 42000057137, job `test (d)`, `actions/jobs/127165076497`)
-plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed save = **58.6 m against
-90, x 1.5 = 88.0** — 2.0 m of headroom, where the refreshed map at 9 shards stood at
+plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed save = **57.6 m against
+90, x 1.5 = 86.5** — **3.5 m** of headroom (the x 1.5 is taken on the 2-dp total, 57.64 m = the 58.64 m this section records less the 1 m the watchdog gave back → 86.46, headroom 90 − 86.46 = 3.54; ⛔ the 1-dp `57.6 × 1.5 = 86.4 / 3.6` overstates the headroom by 0.06 m, the same ROUNDED-SUM path the `59.6` re-cut below forbids), where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
-`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **32 m** at
-the 2026-12-07 head (`--emit-push-matrix` reads 32 m on all twelve shards — the sweep re-packed the
+`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** at
+this merge head, worst shard **905.3 s** against the 930.0 s boundary. BOTH parents moved this term
+and the union lands a minute BELOW either side's own re-cut: `origin/main`'s `#14948` wave 2
+(`#15805`) deleted 256.3 s of census/documentation-pin suites and added ~18 s of survivors, which
+packed the worst shard at **930.4 s → 32 m on that side alone** — one BOUNDARY decision, not a
+trend, and it read 31 m for the intermediate tree before the surviving bypass arms landed — while
+this branch's `#15731` deletes nine more pin suites; the merged manifest re-packs to 905.3 s → **31 m**.
+It read **32 m** at the 2026-12-07 head too (the sweep re-packed the
 worst shard from 27 m, and the pre-phase watchdog 10 m → 5 m is what keeps the SUM where it was); the last re-cut recorded
 further down read 25 m, and the pack moves with every registration, so the CURRENT figure is the
 emission and the history below is history. The term that moved is
@@ -267,8 +273,8 @@ pool, and **32 m** at 9 shards on that refreshed map — re-packing into 10 shar
 shard across a whole minute, and this paragraph restates that emission rather than owning it:
 `tools/ci_selection.py --emit-push-matrix` is the authority, and `tests/test_ci_selection.py`
 reds the moment **the emitted term** and the emission disagree again — that pin compares the
-per-shard minute and nothing else (measured: reverting this SUM to `57.6 m` leaves the suite
-fully green, `510 passed`). ⛔ **So the SUM, the x 1.5 and the headroom above are re-added by
+per-shard minute and nothing else (measured at the `58.6 m` revision: reverting that SUM to
+`57.6 m` left the suite fully green, `510 passed`). ⛔ **So the SUM, the x 1.5 and the headroom above are re-added by
 hand on every re-cut and are NOT pinned**: the arm-2 assertion recomputes its own total from file
 facts, so a stale SUM here cannot produce a false PASS on the cap — it can only mislead the
 next reader, which is exactly how this one was found. ⛔ **#11576 then re-broke it the same way, one merge
@@ -421,13 +427,13 @@ false-killed on 2026-11-05 — which is why the job is restore-only, NOT why its
 save out of its SUM (13 m × 1.5 → 20), so it clears 20 and leaves the three. `test-slow` sits exactly AT its cap
 (10 m embedder + 40 m run + ~1 m + ~9 m = 60 m against 60 — no headroom at all; its own ungated `~/.cache/huggingface` POST is unmeasured) and
 `test-carve-out` sits at ~31.6 m against 30: 10 m embedder + 19 m shard watchdog + ~1 m, plus the 1 m 38 s
-`~/.cache/huggingface` POST (`python-ci.yml:3572-3574`) — its `~/.cache/pip` save is NOT in that SUM (restore-only since #10182). The last has the least headroom of all:
+`~/.cache/huggingface` POST (`python-ci.yml:3545-3547`) — its `~/.cache/pip` save is NOT in that SUM (restore-only since #10182). The last has the least headroom of all:
 **`test-concurrency-falkor` keeps 15 m against an in-step `timeout … 10m` for the run plus a
 `timeout-minutes: 10` embedder provision** — ≈ 21 m of IN-STEP caps (10 + 10 + ~1 m), and it installs
-`install-cpu-torch` + `.[test,embeddings]` (`python-ci.yml:2966-2973`). The ~30 m this row used to
-carry also counted a `~/.cache/pip` save #11063 stood down (`python-ci.yml:2959-2963` is
+`install-cpu-torch` + `.[test,embeddings]` (`python-ci.yml:2939-2946`). The ~30 m this row used to
+carry also counted a `~/.cache/pip` save #11063 stood down (`python-ci.yml:2932-2936` is
 `actions/cache/restore@`), and it still carries an ungated `actions/cache@v4` POST on `~/.cache/huggingface`
-(`python-ci.yml:3004-3006`) that uploads on a MISS, so its SUM needs a measurement: `15 → 50` is VOID.
+(`python-ci.yml:2977-2979`) that uploads on a MISS, so its SUM needs a measurement: `15 → 50` is VOID.
 ⛔ The command this § invites names a **durable** commit, and that is deliberate: the follow-up, and
 the pre-merge merge tree this paragraph's split was emitted at, are commits on this PR's own branch,
 and this repo squash-merges with `delete_branch_on_merge`, so a cite naming their shas stops resolving
@@ -479,7 +485,7 @@ produces no runs — and because a warn-only step added to that workflow never e
   context (`docs` 20.5 → 20; `legal-e2e` 18.5 → 20; the rest floor at 15). ⚠ That predicate is
   deliberately narrower than "no cache step": a job that mounts `~/.cache/pip` on a WRITABLE
   shared key is not an arm-1 row, because on a key change its save IS the archive.
-  `test-record-postgres` mounts that path (`python-ci.yml:4837-4839` — its `Restore pip dependency
+  `test-record-postgres` mounts that path (`python-ci.yml:4810-4812` — its `Restore pip dependency
   caches (#7612, RESTORE-ONLY — #11063)` step's `with:` block) but is **restore-only since #11063**,
   so it pays no save: 20 is the ARM-2 SUM minus that term (13 m × 1.5 → 20), not an arm-1 reading,
   and its retained `max` 15.43 m is save-era (§1 predates #11063), so arm 1 would say 30 — re-measure.

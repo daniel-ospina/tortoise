@@ -29,54 +29,22 @@ import {
 // connector leaves via wizardWorkflowsText. It must never be re-typed inline.
 export const ONBOARDING_INSTRUCTIONS = `Onboarding is instructions, not a skill — read and follow them at ${ONBOARDING_INSTRUCTIONS_URL}.`
 
-// #2827: the verify/file step every CONFIG-WRITING harness shares — step 2 for
-// pi/cursor/claude/codex, the only body for the two filesystem-less Claude
-// leaves, and appended to the workflows prompt. Without it a connector user
-// never calls tortoise_health / tortoise_create_point, so onboarding never
-// auto-completes.
-export const WIZARD_STEP2_TEXT = `Call tortoise_health to verify the connection, then tortoise_create_point to file my first memory.\nDocs: https://premiselabs.co/tortoise/docs`
-
-// #9660 review: ChatGPT is the ONE harness whose tools arrive as a GRANT built
-// from `tools/list`, so it cannot call `tortoise_health` at all — that name is
-// RETIRED and `_RetiredToolTransform` strips retired names from `list_tools`
-// while still serving them on `get_tool` (tortoise/mcp_server.py;
-// tortoise/tool_registry.py retires it in favour of
-// `tortoise_graph_overview(section="health")`, the #4282 container). Shipping the
-// shared body to a
-// grant-based client asks it for a call it can never make, so the verify half of
-// its first job fails or reports a missing tool.
-//
-// POLARITY: the ADVERTISED call is the DEFAULT and the legacy name is the
-// EXCEPTION, listed by name. That direction is what keeps the next harness safe
-// — a new leaf whose branch calls verifyFileStepText() without being registered
-// below gets the call every client can actually make, and the JS guard reds
-// until someone classifies it. The other polarity (default = legacy) would hand
-// a future grant-based harness a retired name silently, which is this very bug.
-// ⛔ THE FILE HALF IS A GRANT-BASED CALL TOO (#11609 lane P1). `tortoise_health` was
-// this constant's reported half and `tortoise_create_point` was the other one: the
-// point door is now RETIRED as well — it retires FORWARD into `create_entity`'s
-// `type="point"` arm — so a grant-based client cannot call it either. Both halves
-// therefore have to name an ADVERTISED tool, which is the property the whole
-// constant exists for; the legacy body stays the exception for `get_tool` clients.
+// #5439 / #15764: EVERY harness (grant-based and local-config alike) verifies
+// and files its first memory through the ADVERTISED tools in `tools/list`:
+// `tortoise_graph_overview(section="health")` and
+// `tortoise_create_entity(type="point", name="my first memory")`. Retired aliases
+// (`tortoise_health`, `tortoise_create_point`) are stripped from `tools/list` by
+// `_RetiredToolTransform` and no longer appear in served onboarding prompts.
 export const ADVERTISED_VERIFY_FILE_STEP_TEXT = `Call tortoise_graph_overview(section="health") to verify the connection, then tortoise_create_entity(type="point", name="my first memory") to file my first memory.\nDocs: https://premiselabs.co/tortoise/docs`
 
-//: The leaves that write a config file (or run the installer) and therefore see
-//: the RETIRED name answered on `get_tool`. #2827's shared body is correct for
-//: them, and only for them.
-//: #15545 stage 3: Hermes joins them — its install is a config write (the
-//: `mcp_servers` entry plus a plugin directory) done by a local agent, so it is
-//: a `get_tool` client exactly like Codex, and the shared legacy body is what
-//: its step 2 must carry.
-export const LEGACY_VERIFY_HARNESSES = Object.freeze([
-  'pi', 'cursor', 'claude', 'codex', 'claude-desktop', 'claude-web', 'hermes',
-  // #15607: Antigravity is a get_tool client on its DEFAULT (lazy) MCP path —
-  // `call_mcp_tool` reaches the server by tool NAME, so the retired alias is
-  // answered there exactly as it is for the leaves above. It keeps the shared
-  // body; the prompt's own note says to reach the tools through
-  // `call_mcp_tool`, and the installer writes no `eager` entries (an eager
-  // tool would be declared from `tools/list`, where the alias is absent).
-  'antigravity',
-])
+// #2827 / #5439 / #15764: shared verify/file step-2 body for all harnesses.
+// Points at ADVERTISED_VERIFY_FILE_STEP_TEXT so no harness is told to call
+// retired tool names (`tortoise_health`, `tortoise_create_point`).
+export const WIZARD_STEP2_TEXT = ADVERTISED_VERIFY_FILE_STEP_TEXT
+
+// #5439 / #15764: all harnesses now use the advertised verify/file prompt;
+// no leaf relies on retired `get_tool` shims in Step 3.
+export const LEGACY_VERIFY_HARNESSES = Object.freeze([])
 
 export const verifyFileStepText = (harness) => (
   LEGACY_VERIFY_HARNESSES.includes(harness) ? WIZARD_STEP2_TEXT : ADVERTISED_VERIFY_FILE_STEP_TEXT

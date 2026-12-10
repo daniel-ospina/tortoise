@@ -5711,7 +5711,7 @@ class _EntityHandlers:
         # attribute an encode to the writer that PERFORMS it, so a shared `_encode_document_mirror`
         # helper made this fold read as a writer that embeds OUTSIDE the gate — the `#13826` CI
         # reds in `test (b)`, `(c)` and `(e)` (`test_11641_runtime_vector_label`,
-        # `test_dod_5090_probe`, `test_embed_writer_register`).
+        # `test_dod_5090_probe`).
         # `#5008` (an identifier-only text earns no vector) and `#13224`'s `bounded=True` live inside
         # `derived_embedding.encode` / its `encode_for_row` primitive, so each arm gets the same
         # refusals by construction rather than by a second copy here.

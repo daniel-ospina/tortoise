@@ -1136,3 +1136,27 @@ def test_mcp_config_is_never_touched(cli, root):
     assert run("record", "on", "--harness", "claude").returncode == 0
     assert run("record", "off", "--harness", "claude").returncode == 0
     assert mcp.read_bytes() == before
+
+
+def test_record_verb_syncs_install_probe_active_flag(monkeypatch, tmp_path):
+    """#14958 / #15764: `record on` posts active=True and `record off` posts
+    active=False to /v1/sessions/install-probe; dry runs post nothing."""
+    from types import SimpleNamespace
+
+    import tortoise.__main__ as m
+
+    calls = []
+    monkeypatch.setattr(m, "_post_install_probe",
+                        lambda harness, *, active: calls.append((harness, active)) or True)
+    # dry-run posts nothing
+    rc = m._cmd_record(SimpleNamespace(state="on", harness="claude", dir=str(tmp_path), dry_run=True))
+    assert rc == 0
+    assert calls == []
+    # record on posts active=True
+    rc = m._cmd_record(SimpleNamespace(state="on", harness="claude", dir=str(tmp_path), dry_run=False))
+    assert rc == 0
+    assert calls == [("claude", True)]
+    # record off removes what was installed and posts active=False
+    rc = m._cmd_record(SimpleNamespace(state="off", harness="claude", dir=str(tmp_path), dry_run=False))
+    assert rc == 0
+    assert calls == [("claude", True), ("claude", False)]

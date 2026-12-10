@@ -46,7 +46,7 @@ aboutObjects: "#5087, EXTRACTOR-V4-ARCHITECTURE.md, STORAGE-ARCHITECTURE.md"
 | A non-referential phrase can be separated from a referent well enough to act on | **medium** | converged practice (NIL / `NEW_ENTITY` / stoplist / named-entity prompt); **no measurement of our arbiter** | score the arbiter on the 25 owner-labelled rows (`tests/eval/write_path/salience_labels.jsonl`), then E1's row at n≥2 arms |
 | `#1026` permits an arbiter-judged mention record | **medium** | the ruling's subject is manifest filters that discard artefacts | `OVERRIDES:` recorded on `#1026`; owner read requested (scope doc, Risks) |
 | The existing 5,314-Object population cannot be improved without an owner ruling | **high** | `#5333` (a pass may add; no committed row is removed) | out of scope; `#5333` owns it |
-| VET alone cannot fix the class | **high** | `apply_vet` Rule 2 (a referenced entity is never removed) + every Object is named by its own claim ⇒ share moves by exactly 0.0 | pinned by `tests/test_e1_e2_measurement.py` |
+| VET alone cannot fix the class | **high** | `apply_vet` Rule 2 (a referenced entity is never removed) + every Object is named by its own claim ⇒ share moves by exactly 0.0 | pinned by `tests/test_e1_e2_measurement.py` — ⚠️ STATUS (#15731): that suite was DELETED under the `#14948` ruling, so nothing pins this now; the argument above is the record |
 | The narrative adds value over raw text | **low** — *provisional, twice measured, neither run decisive* | `#7947` run 1 branch 3; run 2 branch 2 not certifiable; n=25 | not needed by this epic; the shipped shape (narrative as focus, raw as source) is what runs |
 
 ## Raw Notes

@@ -5215,12 +5215,12 @@ def test_a_LANDED_update_still_runs_the_ep_side_effects(tmp_path):
 # says so in comments; so do the promote notes beside it and the `sourceVersion`
 # anchor in `_write_relation`. Every one of those references used to be a
 # `file:line` cite — and NOTHING resolves a `projection/` or `record_projection.py`
-# line cite written in CODE: the bundle's `_BUNDLE_CITE` sweep matches
-# `sdk|edges|extractor_v2` only and reads DOCUMENTS (not `sdk.py`); its sibling
-# pattern resolves `projection/__init__.py`/`entities.py` cites in those same
-# DOCUMENTS, not a cite in this file; and `_PREREG_STEP_CITE_DOCS` reads the
-# extractor's own cites. So those numbers re-staled in silence, and all five had
-# drifted by PR #10543's head (measured, each target read back):
+# line cite written in CODE: the bundle's `_BUNDLE_CITE` sweep matched
+# `sdk|edges|extractor_v2` only and read DOCUMENTS (not `sdk.py`); its sibling
+# pattern resolved `projection/__init__.py`/`entities.py` cites in those same
+# DOCUMENTS, not a cite in this file; and `_PREREG_STEP_CITE_DOCS` read the
+# extractor's own cites — the sibling went in `#15471`, those two in `#15510`;
+# `#15731` then deleted the file. All five re-staled in silence and drifted by PR #10543's head (measured).
 #
 #   `projection/__init__.py:8060`   — the `PointsMerged` presence scan. The line
 #                                     sat mid-docstring in
@@ -5273,9 +5273,9 @@ def test_the_presence_fold_cites_the_projection_by_symbol_not_by_line():
     assert not found, (
         f"`tortoise/sdk.py` cites an unswept module by LINE again: {sorted(found)} "
         "— no sweep resolves a `projection/` or `record_projection.py` line cite "
-        "(the bundle's `_BUNDLE_CITE` matches `sdk|edges|extractor_v2` in the "
-        "bundle DOCUMENTS only), so the number rots silently on the next insertion "
-        "above it; cite the symbol")
+        "(the bundle's `_BUNDLE_CITE`, which matched `sdk|edges|extractor_v2` in its "
+        "DOCUMENTS, went in `#15510` and the file in `#15731`), so the number rots "
+        "silently on the next insertion above it; cite the symbol")
 
     # The scanner itself is not vacuous: it DOES see both spellings, including the
     # wrapped one, on text where they are live. (The range's END is not matched —

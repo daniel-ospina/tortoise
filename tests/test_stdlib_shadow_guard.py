@@ -307,8 +307,10 @@ def test_the_guard_is_selected_on_every_surface_that_can_shadow():
     fallback, so an `eval`-only, `api`-only, `sdk`-only … diff ran the guard only
     if that surface's list named it).
 
-    Scope, stated exactly: this pins the six `SOURCE_PATTERNS` surfaces plus the
-    `core` fallback. It does NOT — and cannot — pin `classify`, because `classify`
+    Scope, stated exactly: this pins every `SOURCE_PATTERNS` surface plus the
+    `core` fallback. ("Six" until #15007 added the seventh, `ci_tooling` — the
+    count is `len(SOURCE_PATTERNS)` and is deliberately not restated as a literal.)
+    It does NOT — and cannot — pin `classify`, because `classify`
     has no `SOURCE_PATTERNS` entry: a classify-owned diff resolves
     `surfaces=['classify','core']` (measured: `--changed-files tests/test_kind_index.py`),
     so the `core` registration above already co-selects this guard and removing the

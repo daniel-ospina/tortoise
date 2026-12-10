@@ -104,6 +104,15 @@ HALF_DURATION_IMBALANCE_RATIO = 1.25
 # be as good as its weights, hence the coverage guard (#3400).
 DEFAULT_FAST_WEIGHT = 2.0
 
+# #15007: the surfaces `--register --surface` accepts. It is a LITERAL because
+# argparse is built before `config/ci-surfaces.yml` is parsed — and that ordering
+# is exactly the trap: `--register` defaults to `core`, so a surface missing here
+# puts a new CI/tooling suite back on the product path, which is the cost
+# `ci_tooling` exists to remove. Kept in sync by
+# `tests/test_ci_selection.py::test_every_surface_is_registerable`.
+REGISTERABLE_SURFACES = ("api", "battery", "classify", "ci_tooling", "core",
+                         "ep", "eval", "onboarding", "sdk")
+
 # #3400: `durations` rotted to 15 entries for 500 fast files (97% packed at
 # the flat default), which silently degenerated the duration-aware pack into
 # a count-based one. Floor the coverage so it cannot rot back. The check is
@@ -375,6 +384,39 @@ SHARED_MODULES = (
 # Source-path patterns that trigger each surface (surface -> test files come
 # from the manifest).
 SOURCE_PATTERNS = {
+    # #15007 / #14948: the CI + LOCAL-TOOLING surface — the suites that grade the
+    # SELECTOR, the timing census, the manifest and the pre-dispatch gate. They
+    # live on `ci_tooling` in config/ci-surfaces.yml instead of `core`/`sdk` for
+    # the reason the owner directive on #15007 names: a product PR must not pay a
+    # suite whose subjects it cannot touch. The five weights are 678.2 s of the
+    # `core`/`sdk` pools, and a `tortoise/`-only diff broke none of them.
+    #
+    # ⚠️ ONE pattern, deliberately — the manifest itself, plus `.ci-checks/`. The
+    # `.ci-checks/` row is what gives this surface an ISOLATING subject: it is a
+    # `NON_PYTHON_PREFIXES` directory that no other surface claims and that the
+    # `config/`-style `core` fallback does not reach, so a diff there resolves
+    # `['ci_tooling']` ALONE — which
+    # `tests/test_stdlib_shadow_guard.py::test_the_guard_is_selected_on_every_surface_that_can_shadow`
+    # requires of every `SOURCE_PATTERNS` surface (measured: `config/ci-surfaces.yml`
+    # alone co-resolves `core` through the `CORE_ALSO` row, so it cannot be the
+    # isolating one). It is also a genuine CI subject — the directory holds the
+    # CI's own check scripts — and a WIDENING: today a `.ci-checks/`-only diff is
+    # dropped to tier-1 smoke, so the change adds coverage rather than moving it.
+    # ⛔ Every OTHER subject these suites grade (`tools/ci_selection.py`,
+    # `tools/ci_timing.py`, `tools/collision_preflight.py`, `.github/**`,
+    # `scripts/**`) is ALREADY a fail-closed FULL-matrix path (a `TOOL_CARVEOUTS` /
+    # `SHARED_MODULES` member or an unknown path), and FULL is a strict SUPERSET of
+    # a named-surface match — so those edits select this surface without a row here.
+    # ⛔ A blanket `"tools/"` row would be WORSE than nothing in both directions:
+    # it PRE-EMPTS the unknown-path fail-closed branch, DOWNGRADING every
+    # `TOOL_CARVEOUTS` member (including `tools/ci_selection.py`, whose full-matrix
+    # gate is a recorded decision at `tools/ci_selection.py:TOOL_CARVEOUTS`) from
+    # the whole matrix to these five files; and because a named-surface match
+    # ADDS rather than replaces, it would also drag 678 s of tooling suites onto
+    # every `tools/longmem_eval/`-style `eval` diff. It would NOT close the
+    # #1349/#3332 silent-drop class for other tools either — their own suites are
+    # registered on `core`, not here.
+    "ci_tooling": ("config/ci-surfaces.yml", ".ci-checks/"),
     "battery": ("battery/",),
     "onboarding": ("tortoise/onboarding/",
                    # #4054: the auth surface moved to the app project — the BFF's
@@ -415,7 +457,12 @@ SOURCE_PATTERNS = {
                    # (`signup.html`, `main.jsx`) are already listed in this
                    # surface.
                    # #3332: the public pages that own a guard test in this surface.
-                   # docs.html + faq.html -> test_website_docs_consistency.py;
+                   # ⛔ `docs.html` + `faq.html` lost their reader: #14948 (wave 2) deleted
+                   # `test_website_docs_consistency.py` (page-COPY pins). They are still
+                   # listed, so a copy-only diff selects `onboarding` (~150 files) that
+                   # grades none of it — re-cutting the entry is #15007's cost work, not a
+                   # correctness fix, and dropping it here would also move
+                   # `test_public_site_surface_change_selects_onboarding_and_skips_slow`.
                    # product.html + welcome.html -> test_website_static.py;
                    # index.html + privacy.html -> test_waitlist_form.py;
                    # signup.html + signin.html -> test_signup_form_safety.py;
@@ -506,7 +553,9 @@ SOURCE_PATTERNS = {
                    # `website/` is in NON_PYTHON_PREFIXES, so `_keep_changed` drops every
                    # non-Python path no pattern names; measured before these entries:
                    # `select(["website/sitemap.xml"])` -> `surfaces: []` and
-                   # `test_website_docs_consistency.py` NOT selected, so a diff that
+                   # the sitemap contract (`test_website_docs_consistency.py` then,
+                   # `test_website_sitemap_contract.py` since #14948 wave 2) NOT selected,
+                   # so a diff that
                    # deleted the conventional `/sitemap.xml` (the 404 that opened #11615),
                    # dropped a `Sitemap:` line from robots.txt, or added a `<loc>` for a
                    # page that no longer exists merged with the guard ABSENT — and then
@@ -537,11 +586,12 @@ SOURCE_PATTERNS = {
                    # merges with the guard ABSENT and then REDs the next `robots.txt` diff.
                    "website/apps/dashboard/public/sitemap.xml",
                    # ⛔ THE ADVERTISEMENT IS A GUARD INPUT TOO — the same silent-drop class,
-                   # one row further out. Both tree-side guards now read this file for the
-                   # app sitemap's ONLY remaining `Sitemap:` line
-                   # (`test_every_advertised_sitemap_is_servable_from_this_tree`,
-                   # `test_every_sitemap_in_the_tree_is_advertised`), so deleting that line
-                   # is exactly the mutation those guards exist to red. Unnamed, the file
+                   # one row further out. The tree-side guard reads this file for the app
+                   # sitemap's ONLY remaining `Sitemap:` line
+                   # (`test_every_served_sitemap_is_advertised_and_every_advertised_one_exists`
+                   # in `tests/test_website_sitemap_contract.py`; it was two arms of the
+                   # deleted `test_website_docs_consistency.py`, `#14948` wave 2), so deleting
+                   # that line is exactly the mutation that guard exists to red. Unnamed, the file
                    # selected NO surface and the diff that deleted it merged with the guard
                    # ABSENT — measured before this row:
                    # `select(['website/apps/dashboard/public/robots.txt'])` -> surfaces=[],
@@ -651,8 +701,9 @@ SOURCE_PATTERNS = {
                    "website/apps/dashboard/scripts/gen-wizard-prompts-snapshot.mjs",
                    "website/apps/dashboard/scripts/gen-wizard-rendered-copy-snapshot.mjs",
                    # File granularity, NOT `website/blog/` or `website/functions/`:
-                   # test_website_docs_consistency pins that `website/blog/index.html`
-                   # is NOT guard-reachable, so the directory would over-select.
+                   # the (since-deleted, #14948 wave 2) docs guard pinned that
+                   # `website/blog/index.html` is NOT guard-reachable, so the directory
+                   # would over-select; keep file granularity until that is re-derived.
                    "website/blog/blog.js",
                    "website/consent.js",
                    "website/functions/_middleware.ts",
@@ -794,8 +845,8 @@ SOURCE_PATTERNS = {
                    # path and derives the console's mount path from its directory,
                    # `test_pages_bindings.py` rglob-scans the ENTIRE tree for env
                    # reads (`_env_names_read_by_the_bff`), and
-                   # `test_website_docs_consistency.py` resolves routes from both
-                   # function roots. The directory is therefore the correct
+                   # the (since-deleted, #14948 wave 2) docs guard resolved routes from
+                   # both function roots. The directory is therefore the correct
                    # granularity — not the two files that happened to break.
                    #
                    # #4171: this block previously named
@@ -865,8 +916,11 @@ SOURCE_PATTERNS = {
                    # green: the same silent-drop class this entry exists to close.
                    "tortoise/hosted_api.py",
                    # #3950: the blog-discoverability guard
-                   # (test_website_docs_consistency.py
-                   # ::test_every_in_scope_page_links_to_the_blog) covers EVERY
+                   # (the `test_every_in_scope_page_links_to_the_blog` arm of
+                   # `test_website_docs_consistency.py` — DELETED by #14948 wave 2, so these
+                   # page entries now select `onboarding` for a copy-only diff with no
+                   # page-level reader; the entry stays until #15007 re-cuts the
+                   # population) covered EVERY
                    # public+indexable+served page, not just docs/faq — the count
                    # is deliberately not stated, because each add or retirement
                    # would re-stale the number. An unlisted
@@ -879,18 +933,21 @@ SOURCE_PATTERNS = {
                    # The ratchet is now two-directional, so adding a guarded page
                    # without listing it here FAILS a test instead of silently
                    # shrinking coverage: `test_every_source_pattern_is_selectable`
-                   # (tests/test_ci_selection.py) checks entry -> runs, and
-                   # `test_every_in_scope_page_is_selectable_by_ci`
-                   # (tests/test_website_docs_consistency.py) checks the reverse —
-                   # that every page in the blog guard's derived set reaches a
-                   # surface through this tuple.
+                   # (tests/test_ci_selection.py) checks entry -> runs. ⛔ The REVERSE
+                   # direction (`test_every_in_scope_page_is_selectable_by_ci`, "every page
+                   # in the blog guard's derived set reaches a surface") went with
+                   # `tests/test_website_docs_consistency.py` in `#14948` wave 2, so nothing
+                   # now checks that a newly added page is reachable from this tuple.
                    "website/security.html", "website/tos.html",
                    "website/license.html", "website/dpa.html",
                    # #3436: the remaining top-level page, listed for the
                    # same reason as every other page entry in this tuple — they
                    # are covered by the site-wide element-id uniqueness guard
-                   # (tests/test_website_docs_consistency.py), whose scope is
-                   # DERIVED as `website/*.html`. Their absence was verified
+                   # (`test_no_page_declares_the_same_id_on_two_elements` in
+                   # `tests/test_own_site_fragment_targets.py`, which `#14948` wave 2 moved
+                   # there from the deleted `test_website_docs_consistency.py`), whose scope
+                   # is DERIVED as `website/*.html` + the dashboard's `public/*.html`.
+                   # Their absence was verified
                    # before listing: `select(["website/invite-accept.html"])`
                    # returned surfaces=[] with the guard absent from
                    # test_files, so a duplicate id could land on the invite
@@ -917,19 +974,22 @@ SOURCE_PATTERNS = {
                    # The investor one-pager (#8568). Same reasoning as the
                    # design-partner entry directly above: `noindex`, so it is out
                    # of the #3950 blog guard's scope — but NOT out of the
-                   # element-id uniqueness guard, whose scope is every served
+                   # element-id uniqueness guard in
+                   # `tests/test_own_site_fragment_targets.py`, whose scope is every served
                    # document. Without this entry a PR touching only this page
                    # selects no surface and the id guard never executes on it.
                    "website/investors.html",
-                   # The shared href extractor both blog-guard layers call
-                   # (tests/test_website_docs_consistency.py here, and
-                   # tests/e2e/test_legal_pages.py in the separate `legal-e2e`
-                   # job, which CI runs on every PR regardless of selection).
+                   # The shared href extractor the site guards call
+                   # (`tests/test_own_site_fragment_targets.py` and
+                   # `tests/e2e/test_legal_pages.py`; the third consumer,
+                   # `tests/test_website_docs_consistency.py`, was deleted by `#14948` wave 2,
+                   # and the e2e job runs on every PR regardless of selection).
                    # Without this entry, editing ONLY the extractor selects core
                    # and does NOT run the static guard — so the file implementing
-                   # the guard's rule could be changed without running
-                   # `test_rendered_hrefs_ignores_non_rendered_markup`, the test
-                   # that pins that rule. Same #1349/#3332/#3616 class as the
+                   # the guard's rule could be changed without running the test that
+                   # pinned it — `test_rendered_hrefs_ignores_non_rendered_markup`, since
+                   # deleted with `tests/test_website_docs_consistency.py` (`#14948` wave 2).
+                   # The entry stays for the e2e consumer. Same #1349/#3332/#3616 class as the
                    # pages above, one level up: the helper needs the same
                    # reachability guarantee as the pages it serves.
                    # Deliberately NARROW rather than promoted to SHARED_MODULES:
@@ -1098,17 +1158,21 @@ SOURCE_PATTERNS = {
                    # `test_files`. Same #1349/#3332/#3616 silent-drop class as the
                    # derivation inputs directly above (`website/_redirects`,
                    # `tests/_html_links.py`), and the reverse ratchet in
-                   # `tests/test_website_docs_consistency.py::
-                   # test_every_guard_input_is_selectable_by_ci` pins it so the
-                   # entry cannot be dropped again.
+                   # the `test_every_guard_input_is_selectable_by_ci` arm of the
+                   # (now-deleted) `tests/test_website_docs_consistency.py` pinned it
+                   # so the entry could not be dropped again. That pin went with the
+                   # suite (#14948 wave 2), so the entry is now unguarded.
                    "tortoise/quadrature.py",
                    # #9607 review P2 (round 5): the SIBLING instance of the entry
-                   # above, one file over. `test_website_docs_consistency.py`
-                   # imports `Point` / `point_content_id` from this module and its
-                   # `test_commit_schema_requires_a_source_on_every_extracted_claim`
-                   # is the evidence under the FAQ's PUBLISHED traceability
-                   # sentence — so relaxing `Point.source_ref` is the one change
-                   # that can falsify what `website/faq.html` ships. Measured
+                   # above, one file over. The guard imported `Point` /
+                   # `point_content_id` from this module and derived an asserted
+                   # expectation — so relaxing `Point.source_ref` was the one change
+                   # that could falsify what `website/faq.html` shipped. ⛔ THAT GUARD IS
+                   # GONE (`tests/test_website_docs_consistency.py`, deleted by `#14948`
+                   # wave 2): the entry now selects `onboarding` for a diff no test in it
+                   # reads, and `Point.source_ref` itself is held by
+                   # `tests/test_commit_schema.py` + `tests/test_extraction_source_link.py`.
+                   # Measured
                    # before this entry: `select(["tortoise/commit_schema.py"])`
                    # returned `full=False`, `surfaces=['core']`, this file ABSENT
                    # from `test_files` — the same `core` fallback as quadrature,
@@ -1117,7 +1181,7 @@ SOURCE_PATTERNS = {
                    # entry below (a named-surface match REPLACES the `core`
                    # fallback, #2938) and pinned by
                    # tests/test_ci_selection.py::
-                   # test_commit_schema_change_keeps_the_core_pool_and_runs_the_docs_guard.
+                   # test_commit_schema_change_selects_the_onboarding_surface_and_keeps_the_core_pool.
                    "tortoise/commit_schema.py"),
     # NOTE: .github/workflows/deploy-pages.yml is deliberately NOT listed above.
     # A review pointed out that adding it would be a coverage DOWNGRADE: an
@@ -1742,8 +1806,10 @@ FUNCTION_SITEMAP_DIR = "website/functions/"
 def is_function_sitemap_path(path: str) -> bool:
     """True for a Pages Function that SERVES a sitemap (`website/functions/**/sitemap.xml.ts`).
 
-    #11766 review P1. `tests/test_website_docs_consistency.py::_function_sitemap_paths`
-    derives this population FROM THE TREE, so a NEW Function sitemap is policed the moment it
+    #11766 review P1. The `_function_sitemap_paths` helper (in the now-deleted
+    # `tests/test_website_docs_consistency.py`; `tests/test_website_sitemap_contract.py`
+    # holds the same derivation today) enumerates this population FROM THE TREE, so a NEW
+    # Function sitemap is policed the moment it
     lands — but `select()` matches `SOURCE_PATTERNS` with `startswith` and has NO glob support,
     and `website/functions/` is deliberately NOT registrable as a prefix (the module pins that
     the directory over-selects: `website/blog/index.html` must stay unguarded). Only the one
@@ -1810,6 +1876,24 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # is selected. Pinned by
              # tests/test_scratch_tenant.py::test_a_tool_only_diff_selects_this_pin.
              "tools/scratch_tenant.py",
+             # #15007 / #14948: the SELECTION MANIFEST is itself the subject of the
+             # `ci_tooling` surface — `tests/test_ci_manifest.py` validates it and
+             # `tests/test_ci_selection.py` re-derives every rule in it. Two rows
+             # are needed and neither is redundant: the `SOURCE_PATTERNS["ci_tooling"]`
+             # row is what MATCHES the surface (a named-surface match is the only
+             # way to reach it, and `integrity()` cannot see a selector that never
+             # runs), while THIS row is what keeps `core` — a named-surface match
+             # REPLACES the `config/` `core` fallback, so without it a
+             # manifest-only edit would lose the `core` selection it has always
+             # taken (MEASURED at this head: `core`'s own product selection is
+             # 1023 files; the pair selects 1027 = 1023 + this surface's four
+             # fast members). That is a NARROWING, and this row is why it does not
+             # happen: the pair makes a manifest edit a UNION (measured:
+             # `select(['config/ci-surfaces.yml'])` -> `['ci_tooling', 'core']`;
+             # without this row, `['ci_tooling']` and 101 files).
+             # Pinned by
+             # tests/test_ci_selection.py::test_a_manifest_only_diff_runs_the_tooling_suites_and_keeps_core.
+             "config/ci-surfaces.yml",
              # #4211 / #13919 review (round 7): the instrument's COMMITTED RECEIPT.
              # Registering the tool and its suite left the ARTIFACT ungated, and MEASURED
              # before this entry: `select(["docs/scoping/receipts/2026-11-19-4211-
@@ -1932,7 +2016,7 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # `onboarding` set alone), i.e. the fix for one silent drop would
              # create another. Pinned by
              # tests/test_ci_selection.py::
-             # test_commit_schema_change_keeps_the_core_pool_and_runs_the_docs_guard.
+             # test_commit_schema_change_selects_the_onboarding_surface_and_keeps_the_core_pool.
              "tortoise/commit_schema.py",
              # #10549 review cycle 9 (F1): `tortoise/temporal_leg.py` is now
              # registered in `sdk` (its two behavioural pins) and `eval` (the
@@ -2059,33 +2143,35 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # returns `core` AND this suite (the same #1349/#3332/#3616 silent-drop
              # class as queue_resweep/batch_open/next_work/reap_empty_test_graphs).
              "tools/fly_secret_declaration_report.py",
-             # #13098: the same silent-drop class, one artefact over, and the reason EACH
-             # `.md` artefact in this group earns its own entry: the Cypher census's pins
-             # (`tests/test_13098_cypher_inventory.py`, registered `core`) compare the tool's
-             # own count against the numbers PINNED IN THAT DOCUMENT'S SOURCE, so a
-             # source-only edit is exactly how a count drifts. ⛔ AND BOTH PATHS ARE
-             # ENTRIES: the TRACKED SOURCE for the ordinary edit, and the RENDERED
-             # DOCUMENT for the one diff that CAN carry it — the modify/delete conflict
-             # resolved by "keep our version", which re-stages the gitignored file
-             # (`#13098` review round 11, measured: with the document's entry removed,
-             # `select(["docs/architecture/CYPHER-INVENTORY.md"])` → `surfaces: []` and the
-             # suite ABSENT, so the arm that exists to catch exactly that re-add was
-             # unscheduled for it). The document entry is inert on every other diff,
-             # because `.gitignore` keeps the path out of them. ⛔ The earlier reading of
-             # this comment — "a diff can never carry it" — was falsified by that arm's
-             # own premise. Measured before these entries:
-             # `select(["tools/cypher_inventory.py"])`, `select(["tools/cypher_diff_harness.py"])`
-             # and `select(["docs/architecture/CYPHER-INVENTORY.src.md"])` each → `surfaces: []`
-             # with the suite ABSENT — `tools/` is in `NON_PYTHON_PREFIXES`, so the path is
-             # filtered out BEFORE the "not matched -> core" fallback and takes the docs-only
-             # early return. With them: `surfaces: ['core']` and the suite selected. Pinned by
-             # tests/test_ci_selection.py::test_the_cypher_census_tool_and_doc_select_the_census_suite.
+             # #14948 (wave 2): `tools/cypher_inventory.py` is the subject of the ONE
+             # surviving behaviour test, `tests/test_cypher_inventory_write_safety.py`
+             # (`core`-registered): its `--render` verb refuses to write over its own
+             # SOURCE, over GIT METADATA and over any TRACKED path. `tools/` is in
+             # `NON_PYTHON_PREFIXES`, so without this entry a tool-only diff is filtered
+             # out BEFORE the "not matched -> core" fallback and takes the docs-only early
+             # return — the destructive-write guard would be unrun on the one diff that
+             # changes it. Pinned by
+             # tests/test_ci_selection.py::test_the_cypher_inventory_tool_selects_its_write_safety_guard.
              "tools/cypher_inventory.py",
+             # ⛔ THE HARNESS ENTRY STAYS, and the sentence that removed it was FALSE: a
+             # survivor created by the same PR (`tests/test_cypher_diff_harness_safety.py`,
+             # `core`) imports this module and grades its four safety guards. Without the
+             # entry a harness-only diff takes the docs-only early return — tier-1 smoke, 99
+             # files, the survivor ABSENT — so a PR restoring the ambient store default,
+             # dropping `_refuse_a_foreign_graph`'s call site, splitting `_redact` at the
+             # first `@` or removing the exit-code boundary would merge with NO test evidence,
+             # and `cypher-diff.yml` (which this PR left without a pytest step) cannot see any
+             # of them: it always seeds its own graph, always passes both targets explicitly,
+             # uses an `@`-free password, and its mismatch step accepts a crash's exit 1.
+             # Pinned by
+             # tests/test_ci_selection.py::test_the_cypher_inventory_tool_selects_its_write_safety_guard.
              "tools/cypher_diff_harness.py",
-             "docs/architecture/CYPHER-INVENTORY.src.md",
-             # The RENDERED document: inert on every normal diff (gitignored), selected only
-             # when a conflict resolution re-stages it — see the note above.
-             "docs/architecture/CYPHER-INVENTORY.md",
+             # ⛔ THE TWO DOC ENTRIES ARE GONE WITH THE CENSUS SUITE, and that part holds: they
+             # existed so `tests/test_13098_cypher_inventory.py` (deleted by #14948 wave 2)
+             # would run on an edit to `docs/architecture/CYPHER-INVENTORY.src.md` or the
+             # rendered document, and no surviving test reads either. Keeping them would pull
+             # all of `core` (~1000 files) for a diff nothing grades. The document is graded
+             # where it belongs: `cypher-diff.yml` runs `tools/cypher_inventory.py --check`.
              # #13436 P7 (PR #13445) review P1: the write-path-cost instrument and its
              # evidence directory are subjects of `tests/test_measure_13436_write_costs.py`
              # (`core`-registered), and every one of its pins reads one of them — the
@@ -3036,8 +3122,11 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # #9076: the E1+E2 evidence bundle
              # (`docs/evidence/7949-capstone/` — the probe, the corpus JSON and its
              # builder, the evidence log) and its structural checker
-             # (`tools/e1_e2_census_check.py`) own
-             # `tests/test_e1_e2_measurement.py`, registered `core`.
+             # (`tools/e1_e2_census_check.py`) keep the `core` surface selected, where
+             # the capstone evidence pins live. ⚠️ The pin named here until #15731
+             # (`tests/test_e1_e2_measurement.py`) was DELETED with the rest of the
+             # `#7949`/`#9075` document-pin suite; the bundle still has live `core`
+             # readers (`tests/test_9889_capstone_probes.py`), so the entry is not dead.
              #
              # MEASURED before these entries (2026-10-18, `select()` in-process):
              # a diff touching ANY of them returned `surfaces=[]`, `full=False`,
@@ -3114,42 +3203,35 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # test_the_step1_eval_evidence_doc_selects_core_not_tier1.
              "docs/ax/how-to-use-tortoise-step1-eval.md",
              # `tools/` is a flat NON_PYTHON_PREFIXES entry too, so the checker was
-             # swallowed by the same early return; its pins are `core`-registered
+             # swallowed by the same early return; its pins were `core`-registered
              # and hermetic, so `core` is the right lane (the shape
              # `tools/lane_stash.py` above takes).
+             # ⚠️ STATUS (#15731, 2026-12): its ONLY direct pin
+             # (`tests/test_e1_e2_measurement.py`) was DELETED with the rest of the
+             # `#7949`/`#9075` document-pin suite, so this row no longer buys coverage OF
+             # the checker — no test in the tree imports or executes it. Nor does the
+             # reader it is kept for read the artifact it grades: the checker opens only
+             # `args.log`, while `tests/test_9889_capstone_probes.py` reads the bundle's
+             # `probes/` and `preregistration.json`. The row is kept so that a
+             # checker-only diff still reaches the `core` capstone evidence pool rather
+             # than the docs-only early return (measured:
+             # `select(['tools/e1_e2_census_check.py'])` -> surfaces=['core'], the
+             # evidence pins present). That is a weaker justification than its neighbours
+             # make, and it is stated plainly: a check on THIS TOOL is unowned.
              "tools/e1_e2_census_check.py",
              # #9080 (#9089 review): the capstone gate itself
              # (`tools/capstone_verdict_check.py`) — the closing rule for epic
-             # #7949 — owns `tests/test_7949_capstone_verdict_check.py`, which is
-             # registered `core`. Without this row a GATE-ONLY diff came back
-             # `surfaces=[], full=False`: the pin ran only because it also sits in
-             # the `tier1` curated list, so `core` — the surface the comment in
-             # `config/ci-surfaces.yml` names as its home — was nominal, and one
-             # `tier1` edit would have dropped the pin silently (measured before
-             # this entry: `select(['tools/capstone_verdict_check.py'])` →
-             # surfaces=[], pin present only via tier1). Same shape and remedy as
-             # `tools/e1_e2_census_check.py` above, and the same polarity note:
-             # this is a cost/home fix, not a hole fix. Pinned by
-             # tests/test_ci_selection.py::test_the_capstone_gate_change_selects_core_not_tier1.
+             # #7949 — is a MANUAL gate (`uv run python tools/capstone_verdict_check.py
+             # docs/evidence/7949-capstone/…`), and its pin suite
+             # (`tests/test_7949_capstone_verdict_check.py`) was DELETED with the rest
+             # of the `#7949`/`#9075` document-pin suite (#15731). `core` is still its
+             # home rather than a dead row being kept: the surviving capstone evidence
+             # pins (`tests/test_9889_capstone_probes.py`, the ledger/record arms) are
+             # `core`-registered, so a diff that edits this gate still selects the
+             # surface whose pins read the artifacts it grades. Without the row a
+             # GATE-ONLY diff comes back `surfaces=[]` — `tools/` is a flat
+             # NON_PYTHON_PREFIXES entry — and takes the docs-only early return.
              "tools/capstone_verdict_check.py",
-             # #10982 review F2: the OTHER capstone gate — the pre-registration
-             # checker (`tools/capstone_preregistration_check.py`), which owns the
-             # completeness arms, the closed `REGISTERED_NON_BAR_ROWS` register and
-             # the floor-clause comparators. `tools/` is a flat
-             # NON_PYTHON_PREFIXES entry, so a diff touching ONLY this file came
-             # back `changed == []`, took `select()`'s docs-only early return and
-             # selected NO surface — while the arms that pin its new behaviour live
-             # in `tests/test_capstone_a_rows_10982.py`, which is `core`-registered
-             # and NOT in the `tier1` curated list (measured before this row:
-             # `select(['tools/capstone_preregistration_check.py'])` ->
-             # surfaces=[], full=False, `test_capstone_a_rows_10982.py` ABSENT).
-             # That is the reachable class, not a hypothetical one: §7 item 1 of the
-             # record says registering a further bar-less row IS A TOOL CHANGE, and
-             # the tool change is exactly this diff. Same #1349/#3332/#3616
-             # silent-drop class and same remedy as
-             # `tools/capstone_verdict_check.py` above, so `core` is the right lane
-             # (its pins are hermetic: markdown/JSON/YAML parses, no DB).
-             "tools/capstone_preregistration_check.py",
              # #4030: `supabase/config.toml` is the committed LOCAL-stack config,
              # and every env var it resolves by `env(NAME)` substitution must be
              # declared in `.env.example` — the guard for that pair
@@ -3299,8 +3381,8 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # a narrower prefix inside it can never admit a path the broader
              # one does not. Measured (2026-10-20, `select()` in-process): with
              # the narrow row deleted, a probe-only diff still returns
-             # `surfaces=['core']` and carries
-             # tests/test_7949_capstone_verdict_check.py — the broad row is what
+             # `surfaces=['core']` and carried that bundle's pin (since deleted with
+             # the rest of the #7949 suite, #15731) — the broad row is what
              # makes the probe select `core`, and it landed with #9076. A dead
              # row is not harmless: it reads as the reason a path is covered, so
              # the next lane re-adds it and the real reason (the broad row) goes
@@ -5242,6 +5324,15 @@ def select(changed_files: list[str], event: str, manifest: dict,
         # means the enumeration above cannot fall behind a new migration.
         if is_record_migration_path(c):
             matched.add("core")
+            # #15007: and `ci_tooling`, because the family's COMPLETENESS pin lives
+            # in `tests/test_ci_selection.py` — that file derives the family from
+            # the tree (`_RECORD_MIGRATION_RE` vs an independent `iterdir` walk) and
+            # reds when a new member selects no surface (#10080/#11728). Moving it
+            # to its own surface would otherwise put the pin to sleep on the one
+            # diff class that can break it: a `*_record_*.sql`-only edit. Pinned by
+            # tests/test_ci_selection.py::test_every_record_migration_selects_core_and_its_readers,
+            # whose `slow_selected` arm is what caught the omission.
+            matched.add("ci_tooling")
             found = True
         # #11766 review P1: the SAME shape for the Function-sitemap family. Without it a
         # new `website/functions/<x>/sitemap.xml.ts` matched no SOURCE_PATTERNS row (the
@@ -5330,6 +5421,50 @@ def select(changed_files: list[str], event: str, manifest: dict,
             s = classify_test_file(c[len("tests/"):], manifest)
             if s:
                 matched.add(s)
+            # #15007: and the CI/tooling surface, because TWO of its suites grade
+            # the `tests/` TREE rather than a file in it —
+            # `test_uri_requiring_selection.py` re-derives the `uri_requiring`
+            # declaration from a real `--collect-only` over every
+            # `tests/**/test_*.py` (#6884), and `test_ci_selection.py` reads test
+            # files by name for its durations/case-count pins. ADDING or REMOVING
+            # a test module is therefore the diff class that can invalidate them,
+            # and it cannot be told apart statically from an edit that cannot.
+            # Scoped to `test_*` because that is the population the census
+            # OBSERVES (`TESTS.rglob("test_*.py")`): an edit to
+            # `tests/eval/write_path/score_qualifiers.py` leaves the observed set
+            # identical, and an unscoped arm made that path select this surface
+            # (measured — it red
+            # `test_write_path_measurement_source_edit_selects_eval`).
+            # ⛔ Without this the surface would have taken that pre-merge gate away
+            # with it: at the merge base a `core`-classified test edit ran both
+            # (measured — `select(['tests/test_extractor_v2.py'])` had
+            # `test_uri_requiring_selection.py` in `test_files` and
+            # `test_ci_selection.py` in `slow_selected`), and neither would have
+            # run at all. A surface match ADDS here, so `tests/` -> `core` (the
+            # fallback below `if not found`) is untouched — this is deliberately
+            # NOT a `SOURCE_PATTERNS["tests/"]` row, which would match a `tests/`
+            # path BEFORE that fallback and leave a NON-shared helper under
+            # `tests/` selecting five files instead of the whole `core` pool
+            # (measured with that row injected: `tests/foo_helper.py` ->
+            # `['ci_tooling']`, 101 files, vs `['core']`, 1023 today. A
+            # `tests/conftest.py`-style `SHARED_MODULES` member would NOT be hurt —
+            # it returns the FULL matrix before the loop's answer is used — so the
+            # harm is real but it is the unshared helper that shows it).
+            # ⚠️ STATED COST of this arm, because it is not uniform:
+            #   * a `core`-classified test edit goes from 1025 files / 42 slow to
+            #     1027 / 42 — i.e. it gains `test_ci_timing.py` + `test_ci_manifest.py`
+            #     (142.1 s) that the merge base did NOT run, because those two were
+            #     `sdk`-registered only. So it is NOT "restored to the base exactly":
+            #     it is the base's cost PLUS those two.
+            #   * a test edit on ANY OTHER surface now also arms the slow leg —
+            #     measured `select(['tests/eval/ask/test_x.py'])`: merge base
+            #     `['eval']`, 168 files, `slow_run=False`; here
+            #     `['ci_tooling', 'eval']`, 172 files, `slow_run=True` (155.5 s).
+            # Both are the price of the census's whole-tree observation, stated
+            # rather than hidden because a test-only PR now pays a slow leg (and two
+            # suites) it did not.
+            if c[len("tests/"):].rsplit("/", 1)[-1].startswith("test_"):
+                matched.add("ci_tooling")
 
     if not matched:
         matched.add("core")
@@ -5350,8 +5485,8 @@ def select(changed_files: list[str], event: str, manifest: dict,
     # cannot run in a URI-SET leg; these cannot run in a URI-EMPTY one, and the
     # tier-2 PR legs ARE URI-empty BY DESIGN — both the URI and EXPECT_URI are
     # emptied, which is what keeps the E2E-6 tripwire INERT on the tier-2 shape
-    # (it arms only when full==true, where both are set; python-ci.yml:1254-1255
-    # and 2529-2530; epic #1647 Task 9, cycle-6 P2-8), so 'provision the URI' is
+    # (it arms only when full==true, where both are set; python-ci.yml:1227-1228
+    # and 2502-2503; epic #1647 Task 9, cycle-6 P2-8), so 'provision the URI' is
     # a reversal of a recorded
     # decision, not an available fix. Handed to such a leg each of these
     # module-skips at import, so it collects ZERO tests and `pytest
@@ -5360,7 +5495,7 @@ def select(changed_files: list[str], event: str, manifest: dict,
     # no `FAILED <nodeid>` for the merge rail to attribute — it refuses for want
     # of a failure identity (the #6798 shape; #6390 was clean-reviewed AT HEAD,
     # `mergeable=true`, `behind=0`, and still unlandable). A shard left with no
-    # files hits the empty-shard branch at python-ci.yml:1298 ('no selected files
+    # files hits the empty-shard branch at python-ci.yml:1271 ('no selected files
     # for this shard — no manifest (guard skips)') and greys out green having run
     # nothing — honest only because a tier-2 selection cannot get that small
     # (`tier1` is FAR larger than `fast_shards:` 10 — 73 rows at the commit that
@@ -8509,8 +8644,7 @@ def main() -> int:
     ap.add_argument("--register", action="store_true",
                     help="auto-register unlisted test files in the manifest (#1429)")
     ap.add_argument("--surface", default="core",
-                    choices=["api", "battery", "classify", "core", "ep",
-                             "eval", "onboarding", "sdk"],
+                    choices=list(REGISTERABLE_SURFACES),
                     help="surface for --register (default: core — the selection fallback)")
     ap.add_argument("--dry-run", action="store_true", help="preview --register without writing")
     ap.add_argument("--emit-push-matrix", action="store_true",

@@ -37,8 +37,8 @@ fold, which is why it is green):
 
 So, while a pin existed, a drift stayed RED (the doc's number was still checked: the
 assertion was NOT weakened to "the file exists") and the repair became mechanical:
-copy the line the message names. That is the behaviour the surviving address pins in the
-two capstone test files would get from this module if anyone wired it back to them.
+copy the line the message names. That is the behaviour the address pins those two
+capstone test files carried would get from this module if anyone wired it back to them.
 
 ⚠️ THE LIMIT, stated so no reader over-reads this. A doc that stores a number can
 still go stale; making it structurally impossible is the SYMBOL form, which the repo

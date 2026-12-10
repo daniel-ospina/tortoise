@@ -42,6 +42,20 @@ Usage::
 
     uv run python docs/evidence/7949-capstone/probes/e5_population_reconcile.py
     uv run python docs/evidence/7949-capstone/probes/e5_population_reconcile.py --json
+
+⚠️ **STATUS (#15731, 2026-12): both commands need `tools/capstone_preregistration_check.py`,
+which that change DELETED** under the `#14948` ruling ("measuring the artifact is not measuring
+the product — delete it"), so `reconcile()` now stops with the restore recipe rather than a
+traceback — the deletion raises `ImportError` (`cannot import name 'capstone_preregistration_check'
+from 'tools'`; `tools` is a package, so it is NOT the `ModuleNotFoundError` an earlier cut of this
+note named), and `reconcile()` catches it and prints the command below. The probe and its
+output are kept as ARCHIVAL EVIDENCE — the reconciliation it produced is the record — and it is
+re-runnable against the tree it describes by restoring the checker first::
+
+    git show <pre-#15731 sha>:tools/capstone_preregistration_check.py > tools/capstone_preregistration_check.py
+
+⛔ Do NOT re-pin this file or its output: what it measured is carried by the record, and a suite
+over historical artifacts is the treadmill `#14948` retired.
 """
 from __future__ import annotations
 
@@ -62,7 +76,16 @@ CORPUS_DIR = REPO_ROOT / "tests" / "eval" / "write_path"
 def reconcile() -> dict:
     """The per-session table plus the two-vocabulary evidence. Pure; no network, no DB."""
     from tests.eval.write_path import corpus, score_qualifiers
-    from tools import capstone_preregistration_check as cpc
+    try:
+        from tools import capstone_preregistration_check as cpc
+    except ImportError:  # #15731 DELETED it — see this module's STATUS block
+        raise SystemExit(
+            "tools/capstone_preregistration_check.py was deleted by #15731 (the #14948 ruling), "
+            "so this reconciliation cannot run as-is. It is kept as ARCHIVAL EVIDENCE; to re-run "
+            "it against the tree it describes, restore the checker first:\n"
+            "    git show <pre-#15731 sha>:tools/capstone_preregistration_check.py "
+            "> tools/capstone_preregistration_check.py"
+        ) from None
 
     pins = cpc.parse_pins(PREREG_MD.read_text())
     derived = cpc.derive_corpus_facts(pins)

@@ -14,13 +14,16 @@ directory, so nothing under `withdrawn/` is read.
 
 ## Why this is the shape, not a delete
 
-The rule is `tools/capstone_preregistration_check.py` check 2. Its defect was that it compared two
+The rule WAS `tools/capstone_preregistration_check.py` check 2 — ⚠️ **HISTORICAL (`#15731`): that
+tool was DELETED** with the `#7949`/`#9075` document-pin suite under the `#14948` ruling, so no
+gate enforces this rule now. Its defect was that it compared two
 sibling commits **inside one contribution**, which a squash merge collapses — so the same tree
 passed its PR checks and failed on `main` minutes later. That defect is **not fixed by this
 withdrawal**: the guard repair ruled on #10463 (part 4 — the ordering claim becomes base ancestry,
 not PR-internal order) is a SEPARATE change; whether it is in force therefore depends on the tree
 you are reading, so check the gate's own `ordering measured against:` line rather than trusting this
-note. On a tree that carries it, the refusal described here cannot fire for **this log** at all,
+note — ⚠️ **while that gate existed; it was DELETED by `#15731`, so this note is now the only
+record.** On a tree that carries it, the refusal described here cannot fire for **this log** at all,
 because the directory no longer holds *this* log to order — the re-measurement's
 `s3-ablation-a83c23a8.log` sits at the top level of the same directory and IS ordered, from its own
 add-commit. Withdrawing this
