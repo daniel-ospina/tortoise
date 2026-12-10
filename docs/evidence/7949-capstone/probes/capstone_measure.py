@@ -1838,42 +1838,42 @@ _WITNESS_STATS = ("s2", "union")
 _WITNESS_KEYS = ("vet", "classify_later")
 
 #: The flag-on/no-activity cause's CODE CITES, PER SURFACE — never one pass's
-#: lines templated over both. The two passes are different code: a cause keyed on
-#: the surface NAME while hard-wired to the VET lines (`vet_enabled`, the
-#: `if vet_enabled and …` gates, `_run_vet_pass`) told a reader of the classify
-#: block where the VET pass is gated, which is not where the classify pass is. The
-#: classify pass has its own flag (`classify_later`), its own gates
-#: (`if classify_later and …`, then `if items:` — an EMPTY ITEM SET idles it too)
-#: and its own fail-open `except`; none of the vet cites describe it (#9823 r4).
-#: A surface added to :func:`_witness_block` must add its cites here: a plain
-#: ``_IDLE_CITES[key]`` lookup fails LOUDLY rather than borrowing another pass's
-#: code.
+#: lines templated over both (#9823 r4): each entry names its own flag
+#: (`vet_enabled` / `classify_later`), its own `if … and <list>:` gate, its own
+#: fail-open `except`, and (classify) the `if items:` gate — an EMPTY ITEM SET
+#: idles it too. A surface added to :func:`_witness_block` must add its cites
+#: here: a plain ``_IDLE_CITES[key]`` lookup fails LOUDLY, never borrows.
+#: ⛔ SYMBOL-ONLY on purpose: at `3e049b9979657` these two carried numbers stale
+#: by +30 (12 cites) / +47 (`_run_vet_pass`) — right when `5c361841c8` wrote
+#: them, moved by this branch's own commits; re-deriving is #15330's treadmill.
 _IDLE_CITES: dict[str, str] = {
     "vet": (
         "The extractor emits exactly this shape when the flag is ON and the list "
         "the VET pass would have worked on is empty: `vet_enabled` is computed "
         "BEFORE the `if not edus:` early return that emits {'enabled': "
-        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:16844, the "
-        "flag; :16848, the early return; :16879, its vet surface), and each VET "
-        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:20847), "
-        "`if vet_enabled and complete_list:` (:17428) — so "
+        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py: the "
+        "`vet_enabled` assignment; the `if not edus:` early return; its vet "
+        "surface), and each VET "
+        "pass is gated on the LIST — `if vet_enabled and embed_list:`, "
+        "`if vet_enabled and complete_list:` — so "
         "a block that says enabled=true proves the FLAG, never that the pass "
         "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass` "
-        "returns {} on its fail-open path, :16487 and :16488)."
+        "returns {} on its fail-open path, both arms of its `except`)."
     ),
     "classify_later": (
         "The extractor emits exactly this shape when the flag is ON and the "
         "CLASSIFY pass had nothing to work on: `classify_later` is computed at "
-        "tortoise/extractor_v2.py:16813 (and set False when its classifier cannot "
-        "be constructed, :16838), the `if not edus:` early return emits "
+        "tortoise/extractor_v2.py: `classify_later`'s assignment, and when its "
+        "classifier cannot be constructed the `classify_later = False` arm; the "
+        "`if not edus:` early return emits "
         "{'enabled': classify_later, 's2': {}, 'union': {}, "
-        "'restamp_overrides': 0, 'slot_rekeys': 0} (:16875-16878), and each "
+        "'restamp_overrides': 0, 'slot_rekeys': 0}, and each "
         "classify pass is gated on the LIST and then on a NON-EMPTY item set — "
-        "`if classify_later and embed_list:` (:17297) around `if items:` "
-        "(:17300), `if classify_later and complete_list:` (:17443) around "
-        "`if items:` (:17453) — so a block that says enabled=true proves the "
+        "`if classify_later and embed_list:` around `if items:`, "
+        "`if classify_later and complete_list:` around "
+        "`if items:` — so a block that says enabled=true proves the "
         "FLAG, never that the pass ran. A FAILED classify pass leaves the same "
-        "empty stats (its fail-open `except` at :17313 / :17464)."
+        "empty stats (its fail-open `except` on both list arms)."
     ),
 }
 
