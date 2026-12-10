@@ -5,7 +5,8 @@
   "family": "hasPart | opposes | supports. The scorer resolves the edge label through the profile's accepted set; a bare `related` edge satisfies NONE of them.",
   "names": "the surface forms an entity may legally appear as. This is the ONLY place a relaxation is allowed; the scorer itself does exact-after-normalisation matching (PREREGISTRATION §2.1).",
   "must_stay_distinct": "the over-merge guard. Resolved by (name, parent) so two features both called `login` are addressable.",
-  "non_entities": "strings the admission test must keep OUT of the node layer (PREREGISTRATION row 18)."
+  "non_entities": "strings the admission test must keep OUT of the node layer (PREREGISTRATION row 18).",
+  "claims": "#15710: a legitimate IMPLICIT synthesis (assembled across sentences or documents) that a capture must be able to keep. `text` is the claim, `quote` the span a well-behaved extractor cites from the tier's own documents, `why` what makes it a synthesis. The grounding gate must ADMIT every one — this is the mechanism arm for the \"0% loss of legitimate implicit knowledge\" target, NOT a claim-preservation census of the recorded run."
  },
  "tiers": [
   {
@@ -154,6 +155,13 @@
       "subject": "Tortoise",
       "object": "salience decay",
       "family": "hasPart"
+     }
+    ],
+    "claims": [
+     {
+      "text": "The newest capability inside Tortoise is salience decay, a mechanism that lowers a claim's weight when nothing references it for a full quarter.",
+      "quote": "The newest capability inside it is salience decay, which lowers a claim's weight when nothing references it for a full quarter.",
+      "why": "the claim is assembled ACROSS SENTENCES (`inside IT` must resolve back to Tortoise) while the quote stays a verbatim span of the same turn — the implicit synthesis #15710's second target says must survive grounding"
      }
     ],
     "nand_ground_truth": {
@@ -585,6 +593,18 @@
       "subject": "Tortoise",
       "object": "hot-region compaction",
       "family": "hasPart"
+     }
+    ],
+    "claims": [
+     {
+      "text": "Hot-region compaction exists inside Tortoise to keep the read path under 50 milliseconds.",
+      "quote": "The capability is called hot-region compaction and it exists to keep the read path under 50 milliseconds.",
+      "why": "the SUBJECT comes from doc A and the CAPABILITY + bound from doc B, so the claim is only expressible across documents, while the quote is a verbatim span of doc B"
+     },
+     {
+      "text": "Tortoise is bought by platform teams who already run agents in production, and its value is memory that survives a redeploy.",
+      "quote": "It is bought by platform teams who already run agents in production and need the memory to survive a redeploy.",
+      "why": "`IT` is resolved to Tortoise from the prior sentence of doc A — cross-sentence assembly whose quote is a real span"
      }
     ],
     "reuse": [

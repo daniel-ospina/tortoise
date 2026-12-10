@@ -9,6 +9,17 @@ much, what is repeated, and what the model is actually being asked to do in one 
 This writes two files next to each other:
   <out>.md      — the prompt itself, with region markers inserted so it can be read
   <out>.audit.md — the byte/token share per region, plus duplicates found
+
+WHY THE TRANSCRIPT IS FENCED (#15722)
+-------------------------------------
+The prompt is a VERBATIM transcript, not a document. Dumped bare, its own markdown
+became the document's markdown, so the repo's linter read the prompt's `*` bullets as
+this file's list style (MD004), its blank lines as double blanks (MD012), and its
+lists as lists missing surrounding blanks (MD032) — 26 findings (MD004 x8, MD012 x6,
+MD032 x12, measured on 7b1d2983c5 with markdownlint-cli2@0.23.3), none of them about
+anything a human wrote. (The issue's per-rule split undercounts this file; the 38 total
+is right. Re-measure rather than quoting a summary.) Fencing the transcript is also the honest representation:
+the reader is looking AT the prompt, not at prose that happens to be shaped like it.
 """
 from __future__ import annotations
 
@@ -20,6 +31,19 @@ from pathlib import Path
 
 _REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO))
+
+
+def fence_for(body: str) -> str:
+    """A fence that `body` cannot terminate early.
+
+    A prompt transcript may itself contain backtick runs (it talks about markdown,
+    JSON and code). A 3-backtick fence around a body holding a ``` `` ``` region
+    would close at that line and spill the rest of the prompt back into the
+    document as prose — the very defect this fence exists to prevent. So the fence
+    is always one backtick longer than the longest run in the body.
+    """
+    longest = max((len(run) for run in re.findall(r"`+", body)), default=0)
+    return "`" * max(3, longest + 1)
 
 
 def main(argv=None) -> int:
@@ -59,17 +83,25 @@ def main(argv=None) -> int:
     total = len(prompt)
 
     # ---- write the prompt with region markers, so it can be read in context
+    # The transcript AND its region markers go inside ONE fenced block: the
+    # markers annotate regions of the prompt, so they belong beside the text they
+    # describe, and inside a fence they are literal text rather than HTML comments
+    # a reader has to hunt for. See the module docstring (WHY THE TRANSCRIPT IS
+    # FENCED) for why nothing here is emitted as document structure.
     marked: list[str] = [
         f"<!-- S2 prompt as rendered on this host · {total:,} chars · "
         f"{len(prompt.split()):,} words · core_only={bool(args.core_only)} -->",
         "",
     ]
+    body: list[str] = []
     for name, a, b in regions:
         pct = 100 * size_of(a, b) / total if total else 0
-        marked.append(f"<!-- ─── REGION: {name} — {size_of(a, b):,} chars ({pct:.0f}%) ─── -->")
-        marked.append("")
-        marked.extend(lines[a:b])
-        marked.append("")
+        body.append(f"<!-- ─── REGION: {name} — {size_of(a, b):,} chars ({pct:.0f}%) ─── -->")
+        body.append("")
+        body.extend(lines[a:b])
+        body.append("")
+    fence = fence_for(prompt)
+    marked += [f"{fence}text", *body, fence]
     out.with_suffix(".md").write_text("\n".join(marked) + "\n")
 
     # ---- the audit

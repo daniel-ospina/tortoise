@@ -57,12 +57,25 @@ def _fake_model(embed):
     return _Model
 
 
-def _capture_with(sdk, monkeypatch, embed):
+#: ``#14911``'s ``T-minutiae`` build log, verbatim from the corpus, with the
+#: one real entity the document also names. The quote below must GROUND in this
+#: text (`#15710`): a synthetic quote that is absent from the raw source is an
+#: ungrounded quote, which is a different finding from the one this arm tests.
+BUILD_LOG = (
+    "build #812 started 14:32:07. TICKET-4471 queued. lint ok. typecheck ok. "
+    "214 tests passed, 0 failed, 3 skipped. p99 latency 210 ms. deployed to "
+    "staging at 14:41:55. Build #812 is green. Tortoise ships memory "
+    "re-injection.")
+
+
+def _capture_with(sdk, monkeypatch, embed,
+                  conversation: list[dict] | None = None):
     import tortoise.sdk as sdk_mod
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     monkeypatch.setattr(sdk_mod, "_V2SessionMock", _fake_model(embed))
     return sdk._capture_session(
-        [{"role": "user", "content": "Tortoise ships memory re-injection."}])
+        conversation
+        or [{"role": "user", "content": "Tortoise ships memory re-injection."}])
 
 
 def test_the_parent_edge_is_written_when_the_story_states_it(sdk, monkeypatch):
@@ -123,7 +136,8 @@ def test_a_build_log_mention_does_not_become_a_node(sdk, monkeypatch):
         "operators": [], "chain_notes": [], "link_before_create": [],
         "relations": [],
     }
-    res = _capture_with(sdk, monkeypatch, embed)
+    res = _capture_with(sdk, monkeypatch, embed,
+                        [{"role": "user", "content": BUILD_LOG}])
     assert res.get("errors") == [], res.get("errors")
     proj = sdk._get_proj()
     names = {r[0] for r in proj.g.ro_query(
@@ -133,12 +147,26 @@ def test_a_build_log_mention_does_not_become_a_node(sdk, monkeypatch):
     assert "TICKET-4471" not in names, names
     admission = res["admission"]
     assert admission["applied"] is True
-    demoted = {e["name"] for e in admission["evidence"]}
-    assert demoted == {"build #812", "TICKET-4471"}, admission["evidence"]
-    evidence = next(e for e in admission["evidence"] if e["name"] == "build #812")
+    # Only the ENTITY layer's demotions are named here; the claim layer's are
+    # asserted below.
+    demoted = {e["name"] for e in admission["demoted"]
+               if e["section"] == "entities"}
+    assert demoted == {"build #812", "TICKET-4471"}, admission["demoted"]
+    evidence = next(e for e in admission["demoted"] if e["name"] == "build #812")
     assert evidence["quote"].startswith("build #812 started 14:32:07")
-    assert evidence["source"], "an evidence record carries its source"
-    assert evidence["supports"], "an evidence record says what it supports"
+    assert evidence["source"], "a demoted record carries its source"
+    assert evidence["supports"], "a demoted record says what it supports"
+    # ⛔ #15710: the build-log status line is standalone telemetry, so it does
+    # not mint a `Point` either — the raw text remains in Source.
+    assert admission["stats"]["standalone_minutiae_points"] == 1, admission
+    assert res["stats"]["admission_points_demoted"] == 1, res["stats"]
+    # Nothing from the claim layer reaches the payload: the demoted point is not
+    # minted. (`MATCH (p:Point)` would also find the capture's own Source turn,
+    # which is the raw text the owner ruling says the telemetry belongs in.)
+    assert admission["admitted_points"] == [], admission["admitted_points"]
+    assert any(e.get("section") == "points" and
+               e.get("verdict") == "standalone_minutiae"
+               for e in admission["demoted"]), admission["demoted"]
 
 
 def test_the_capture_records_what_the_two_stages_decided(sdk, monkeypatch):
@@ -155,12 +183,18 @@ def test_the_capture_records_what_the_two_stages_decided(sdk, monkeypatch):
         "operators": [], "chain_notes": [], "link_before_create": [],
         "relations": [],
     }
-    res = _capture_with(sdk, monkeypatch, embed)
+    res = _capture_with(sdk, monkeypatch, embed,
+                        [{"role": "user", "content": "Tortoise p99 was 210 ms."}])
     assert res.get("errors") == [], res.get("errors")
     for key in ("admission", "connection_dispatch"):
         assert key in res, key
     assert res["stats"]["admission_admitted"] == 1
-    assert res["stats"]["admission_demoted"] == 1
+    # ⛔ The receipt holds TWO rows — the `other`-typed entity and the point the
+    # telemetry boundary dropped — so `admission_demoted` is 2. It published the
+    # ENTITY count under that name until #15747's review: a capture that dropped a
+    # claim reported 1, i.e. the number excluded the claim it had just dropped.
+    assert res["stats"]["admission_demoted"] == 2
+    assert res["stats"]["admission_entities_demoted"] == 1
     assert res["stats"]["admission_applied"] is True
     # Every decision type is reported, even the ones that found nothing.
     assert set(res["connection_dispatch"]["stats"]["bands"]) == {
@@ -168,11 +202,18 @@ def test_the_capture_records_what_the_two_stages_decided(sdk, monkeypatch):
 
 
 def test_the_jev_rung_is_unarmed_by_default_and_armable(sdk, monkeypatch):
-    """⛔ The capture path passes NO decider unless `TORTOISE_S3_DISPATCH_JEV` is
-    set, so the dispatch is BAND-ONLY by default and an ambiguous decision is
-    `held`. That is disclosed rather than implied: the rung that answered is on
-    every decision record, and arming the flag constructs the seam's decider
-    without changing the capture's outcome when no credential resolves."""
+    """⛔ The capture path passes NO DECIDER unless `TORTOISE_S3_DISPATCH_JEV` is
+    set, so the closed-choice rung is unarmed by default and an ambiguous decision
+    the mechanical band cannot settle goes to the ESCALATE rung instead (`#15629`,
+    ON by default) — or stays `held` on a box with no chat model. That is disclosed
+    rather than implied: the rung that answered is on every decision record, and
+    arming the Jev flag constructs the seam's decider without changing the
+    capture's outcome when no credential resolves.
+
+    ⛔ The suite disarms the escalate rung for every test
+    (`tests/conftest.py::_no_ambient_dispatch_escalate`), so "no decider AND no
+    escalate" is the state observed here; the ARMED default has its own arms in
+    `test_15629_eval_mechanism_param.py`."""
     import tortoise.extractor_v2 as ev2
 
     assert ev2._s3_dispatch_jev_enabled() is False
@@ -198,3 +239,74 @@ def test_the_jev_rung_is_unarmed_by_default_and_armable(sdk, monkeypatch):
     part_of = [d for d in res["connection_dispatch"]["decisions"]
                if d["family"] == "part_of"]
     assert part_of and part_of[0]["rung"] == "band"
+
+
+def test_a_restored_entity_does_not_delete_the_claim_demotions(sdk, monkeypatch):
+    """⛔ Two independent decisions share one receipt, and one must not erase the
+    other. A `not_declared` entity that a surviving item references is RESTORED
+    (Layer-1: `about_entities ⊆ entities`), while a claim demoted by grounding or
+    the telemetry boundary stays in `demoted`. Rebuilding the whole list from the
+    ENTITY rows would delete every point/event demotion on the way past — the
+    receipt would then say the claim layer was clean on a capture that dropped a
+    claim."""
+    raw = ("Tortoise ships memory re-injection. The deploy artefact is built "
+           "nightly. build #812 passed 214 tests.")
+    embed = {
+        "entities": [
+            {"name": "Tortoise", "kind": "product-strategy:product"},
+            {"name": "memory re-injection",
+             "kind": "product-strategy:feature"},
+            # a NAMED kind no active pack declares → demoted, then RESTORED
+            # because the surviving point below references it
+            {"name": "deploy artefact", "kind": "deployAgent"},
+        ],
+        "events": [],
+        "points": [
+            {"content": "Tortoise ships memory re-injection.",
+             "pointKind": "statement",
+             "about_entities": ["Tortoise", "memory re-injection",
+                                "deploy artefact"],
+             "quote": "Tortoise ships memory re-injection."},
+            # standalone telemetry → demoted by the #15710 boundary
+            {"content": "build #812 passed 214 tests.",
+             "pointKind": "statement",
+             "about_entities": ["Tortoise"],
+             "quote": "build #812 passed 214 tests."},
+        ],
+        # ⛔ The restored entity is a NODE this capture WRITES, so the hold must
+        # not prune what names it. A demoted ENTITY row carries its own NAME as
+        # `_full_content`, so building the claim-side block from every row put
+        # `deploy artefact` in the held set and silently dropped the edges below —
+        # the entity half of the hold is `_strip_names`, which excludes it.
+        "operators": [{"src": "deploy artefact", "dst": "Tortoise",
+                       "op_type": "IMPL"}],
+        "chain_notes": [], "link_before_create": [],
+        "relations": [{"src": "deploy artefact", "dst": "Tortoise",
+                       "predicate": "hasPart"}],
+    }
+    res = _capture_with(sdk, monkeypatch, embed,
+                        [{"role": "user", "content": raw}])
+    assert res.get("errors") == [], res.get("errors")
+    admission = res["admission"]
+    assert admission["applied"] is True
+    assert admission["stats"]["operators_dropped"] == 0, admission["stats"]
+    assert admission["stats"]["relations_dropped"] == 0, admission["stats"]
+    # ⛔ `admission_demoted` is the size of the RECEIPT (entity, point and event
+    # rows); the entity count has its own name. Publishing the entity count under
+    # the total's name reported a capture that dropped a claim as if it had not.
+    assert res["stats"]["admission_demoted"] == 1, res["stats"]
+    assert res["stats"]["admission_entities_demoted"] == 0, res["stats"]
+    # the referenced named-kind entity is a NODE, not a demotion
+    proj = sdk._get_proj()
+    names = {r[0] for r in proj.g.ro_query(
+        "MATCH (n:Object) RETURN n.name").result_set}
+    assert "deploy artefact" in names, names
+    assert (admission["stats"] or {}).get("restored_referenced") == 1, admission
+    assert not any(e["name"] == "deploy artefact"
+                   for e in admission["demoted"]), admission["demoted"]
+    # …and the CLAIM demotion survived the entity restore
+    claim_rows = [e for e in admission["demoted"]
+                  if e.get("section") == "points"]
+    assert len(claim_rows) == 1, admission["demoted"]
+    assert claim_rows[0]["verdict"] == "standalone_minutiae", claim_rows[0]
+    assert res["stats"]["admission_points_demoted"] == 1, res["stats"]

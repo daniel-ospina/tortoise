@@ -864,8 +864,9 @@ class TestRelationWriteVerdict:
         # `product-strategy:realises` (feature -> capability), the edge that keeps
         # a capability distinct from the feature implementing it.
         # 43 -> 45 IS ALSO NAMED (#15643): TWO new product-strategy declarations,
-        # `component —realises→ feature` (the ruled semantics: the concrete thing
-        # realises the capability it embodies) and `component —hasPart→ interface`
+        # `component —realises→ capability` (the ruled semantics: the concrete thing
+        # realises the capability it embodies — it named `feature` until this change
+        # re-pointed it; #15684 had made `capability` its own kind) and `component —hasPart→ interface`
         # (the ruling's own words: an interface is "a part of a component", never
         # a peer). They exist so the two kinds that replace `architecture` are
         # connectable rather than island objects.
@@ -881,7 +882,7 @@ class TestRelationWriteVerdict:
             "merged `competesWith`+`options` into `mutuallyExclusive`, 43 "
             "since #15684 added `product-strategy:realises` (feature -> "
             "capability), and 45 since #15643 added `component —realises→ "
-            "feature` and `component —hasPart→ interface`"
+            "capability` and `component —hasPart→ interface`"
         )
         reported = {
             (r["pack"], r["predicate"])

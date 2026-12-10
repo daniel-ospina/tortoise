@@ -488,7 +488,7 @@ class TestTheVetVerdictReachesTheFusion:
         # ⛔ The kinds must be DECLARED ones. `Office` used to be `core:location`,
         # which `admission.declared_kind_universe()` does not declare (`location`
         # is in neither `CORE_ALIASED_KINDS` nor any pack's `objectKinds`), so the
-        # admission stage demoted it to EVIDENCE and stripped it from
+        # admission stage demoted it and stripped it from
         # `about_entities` — measured at 9cd802216507: `1 of 2 mention(s) typed
         # into no declared kind …: Office`. The candidate's about-set then became
         # `["Team"]`, identical to the prior's, so the `#9424` guard correctly

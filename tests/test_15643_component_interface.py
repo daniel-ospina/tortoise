@@ -176,8 +176,13 @@ class TestTheNewKindsAreConnectable:
         ps = registry.get_pack("product-strategy")
         by_pair = {(r.get("fromKind"), r.get("toKind")): r for r in ps.relations}
 
+        # The ruling's process requirement (b) names the CAPABILITY/component/
+        # interface links, and `realises` is "concrete thing → the capability it
+        # embodies" — so the component realises the capability, not a feature.
+        # (`#15684` made `capability` its own kind on `main`; while it was only a
+        # synonym of `feature` this edge could not name it.)
         realises = by_pair[("product-strategy:component",
-                            "product-strategy:feature")]
+                            "product-strategy:capability")]
         assert realises["semantics"] == "realises"
         assert realises["mechanism"] == "IMPL"
 

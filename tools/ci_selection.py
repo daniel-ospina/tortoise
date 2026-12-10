@@ -4012,7 +4012,32 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # is empty, so the diff most worth guarding is an edit to the deciding code.
              # With the entry: `surfaces: ['core']` and the pin selected. Pinned by
              # tests/test_15170_record_tenant_count.py::test_a_tool_only_diff_selects_this_pin.
-             "tools/record_tenant_count.py")
+             "tools/record_tenant_count.py",
+             # #15629: the armed-capture probe's own BUNDLE, for the same reason as the
+             # #14691 entry above. `tests/test_15629_armed_capture_probe.py` (registered
+             # `core` in `config/ci-surfaces.yml`) pins `replay.py` and the committed
+             # `replay-result.json` — so the diffs that can re-stale every number it pins
+             # are BUNDLE edits, and `docs/` is a flat `NON_PYTHON_PREFIXES` entry.
+             # ⛔ NOT the README's tables: the README QUOTES the figures those two
+             # artifacts produce, and NO ARM READS ITS PROSE. The bundle prefix still
+             # selects this suite on a README-only diff — that is deliberate, the
+             # falsifiers should be awake — but the coverage this row buys is over the
+             # two artifacts, and saying the prose is pinned too is the "claim of
+             # coverage the pin does not have" class. MEASURED before this entry, on this head:
+             # `--changed-files docs/evidence/15629-armed-capture/replay.py` ->
+             # `surfaces: []` with the probe ABSENT from `test_files` (the same for
+             # `replay-result.json` and `README.md`), so all three arms ran when someone
+             # edited the TEST and never when someone edited their SUBJECT — a PR that
+             # rewrote the probe's split or hand-edited the artifact shipped with the
+             # falsifiers absent. Same #1349/#3332/#3616 silent-drop class, and the
+             # fail-OPEN direction here is the worse one: the probe's job is to decide
+             # whether the escalate rung ships armed.
+             # ⛔ A PREFIX, not three concrete files, and NOT a `SOURCE_PATTERNS['core']`
+             # row — those are SKIPPED twice (see the #14691 entry above), so a core
+             # pattern is dead on arrival. `CORE_ALSO` is the one mechanism both loops
+             # consult. Pinned by
+             # tests/test_15629_armed_capture_probe.py::test_a_bundle_only_diff_selects_this_suite.
+             "docs/evidence/15629-armed-capture/")
 NON_PYTHON_PREFIXES = (
     "docs/", "website/", "product/", "legal/", "growth/", "engineering/",
     "finance-accounting/", "menu-bar/", "ux/", "data/", "operations/",
