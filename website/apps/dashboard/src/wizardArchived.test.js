@@ -1705,7 +1705,10 @@ const COPY_READ_CENSUS = Object.freeze({
   // #14907 wave 3 (code-review P2): 3 → 2 — the key-less rule was a second,
   // narrower derivation inside the connect arm (the primary pick) and is now ONE
   // hoisted derivation read by both the lede and the advance label.
-  HARNESS_OAUTH: [2, 1],
+  // #15764 (#14907 wave 3 residual): 2 → 3 — `keyBlockLeaf` filters out OAuth
+  // leaves so `wizardKeyAffordance` (#wizard-paste-row) renders in at most one
+  // keyed harness group under multi-select.
+  HARNESS_OAUTH: [3, 1],
   // #14907 stage 4: 1 → 2 live reads. The rows list still maps `HARNESS_ORDER`
   // to render them, and the legend under the list now asks
   // `HARNESS_ORDER.some(...)` whether ANY row offered an action before rendering
@@ -1772,8 +1775,9 @@ const COPY_READ_CENSUS = Object.freeze({
   analyticsHarnessOf: [1, 0],
   // #14907 wave 3: 1 → 2 → 3 — the advance warning names the pending harness(es)
   // in its heading, and the multi-select group map names each group when more than
-  // one harness is ticked.
-  harnessDisplayName: [3, 0],
+  // one harness is ticked. #15764: 3 → 5 — secondary keyed groups point back to
+  // `harnessDisplayName(keyBlockLeaf)` instead of rendering duplicate key forms.
+  harnessDisplayName: [5, 0],
   harnessFamilyOf: [1, 0],
   // ⛔ #14907 wave 3 DROPPED `knownHarnessName` from this module's imports, and the
   // code-review P2 DELETED the export itself: its only two readers were the done

@@ -13598,8 +13598,22 @@ DEFAULT_ONBOARDING_STATE = {
     "session_capture_last_error_hermes": None,
     "session_capture_last_error_antigravity": None,
     "install_probe_claude": None,
+    "install_probe_codex": None,
+    "install_probe_cursor": None,
     "install_probe_pi": None,
+    "install_probe_openclaw": None,
+    "install_probe_hermes": None,
     "install_probe_antigravity": None,
+    # #14958 / #15764: server-visible timestamp written when `tortoise record off`
+    # removes a local recorder so Settings → Memory sources stops offering STOP
+    # permanently while preserving historical session_capture_receipt_<h>.
+    "record_off_claude": None,
+    "record_off_codex": None,
+    "record_off_cursor": None,
+    "record_off_pi": None,
+    "record_off_openclaw": None,
+    "record_off_hermes": None,
+    "record_off_antigravity": None,
     # #1893: persisted GitHub source-scope keys (written by the dashboard's
     # scope selectors via PATCH — [] = all repos; registered here so the
     # allowlist filter never drops them).
@@ -27367,6 +27381,10 @@ class InstallProbeRequest(BaseModel):
     # regardless — the STORED value is server-time (client clocks are not
     # trusted).
     client_ts: str | None = None
+    # #14958 / #15764: True (default) stamps `install_probe_<h>` and clears
+    # `record_off_<h>`; False (sent by `tortoise record off --harness <h>`)
+    # stamps `record_off_<h>` so Settings stops offering STOP permanently.
+    active: bool = True
 
     @field_validator("harness")
     @classmethod
@@ -27404,18 +27422,24 @@ async def session_install_probe(body: InstallProbeRequest,
     # C5 #2114 (review P2): the probe writes onboarding state (registry/org
     # node) — org-level surface; graph-bound keys rejected.
     _reject_graph_bound_org_surface(org, "install probe")
-    key = f"install_probe_{body.harness}"
+    if body.active:
+        updates = {
+            f"install_probe_{body.harness}": now,
+            f"record_off_{body.harness}": None,
+        }
+    else:
+        updates = {f"record_off_{body.harness}": now}
     try:
         # #4625: write-only — the return is discarded, and #4625 names this
         # endpoint alongside the capture path.
-        _update_onboarding_state(org["org_id"], _echo=False, **{key: now})
+        _update_onboarding_state(org["org_id"], _echo=False, **updates)
     except Exception:
         _logger.exception(
-            "install-probe state write failed (team=%s harness=%s)",
-            org["org_id"], body.harness)
+            "install-probe state write failed (team=%s harness=%s active=%s)",
+            org["org_id"], body.harness, body.active)
         raise HTTPException(status_code=500,
                             detail="install-probe recording failed") from None
-    return {"harness": body.harness, "probe_at": now,
+    return {"harness": body.harness, "probe_at": now, "active": body.active,
             "org_id": org["org_id"]}
 
 
@@ -44535,8 +44559,19 @@ _ONBOARDING_DEFAULT_STATE = {
     "session_capture_last_error_hermes": None,
     "session_capture_last_error_antigravity": None,
     "install_probe_claude": None,          # Task 14: harness + timestamp, no content
+    "install_probe_codex": None,
+    "install_probe_cursor": None,
     "install_probe_pi": None,
+    "install_probe_openclaw": None,
+    "install_probe_hermes": None,
     "install_probe_antigravity": None,
+    "record_off_claude": None,             # #14958 / #15764: local record-off timestamp
+    "record_off_codex": None,
+    "record_off_cursor": None,
+    "record_off_pi": None,
+    "record_off_openclaw": None,
+    "record_off_hermes": None,
+    "record_off_antigravity": None,
     # #1893: persisted GitHub source-scope keys (dashboard scope selectors
     # PATCH these; [] = all repos). Registered in BOTH default dicts + the
     # PATCH model — the state-key registration test pins all four surfaces.
@@ -46325,7 +46360,11 @@ class OnboardingStatePatchRequest(BaseModel):
     session_capture_last_error_openclaw: str | None = None
     session_capture_last_error_hermes: str | None = None
     install_probe_claude: str | None = None
+    install_probe_codex: str | None = None
+    install_probe_cursor: str | None = None
     install_probe_pi: str | None = None
+    install_probe_openclaw: str | None = None
+    install_probe_hermes: str | None = None
     # #15607: the Antigravity seam's server-owned capture-verification pair and
     # its install probe — the same requirement as the openclaw/hermes fields
     # above: a `_SESSION_HARNESS_VALUES` member derives
@@ -46336,6 +46375,13 @@ class OnboardingStatePatchRequest(BaseModel):
     session_capture_receipt_antigravity: str | None = None
     session_capture_last_error_antigravity: str | None = None
     install_probe_antigravity: str | None = None
+    record_off_claude: str | None = None
+    record_off_codex: str | None = None
+    record_off_cursor: str | None = None
+    record_off_pi: str | None = None
+    record_off_openclaw: str | None = None
+    record_off_hermes: str | None = None
+    record_off_antigravity: str | None = None
     # #1726 (Slice 1): docs staged + ingested — server-written; registered so
     # the key round-trips through the PATCH surface.
     github_docs_indexed: bool | None = None
@@ -46447,6 +46493,7 @@ def _capture_server_owned_keys() -> set[str]:
         *{k for h in _SESSION_HARNESS_VALUES
           if (k := _capture_last_error_key(h)) is not None},
         *{k for k in _ALLOWED_STATE_KEYS if k.startswith("install_probe_")},
+        *{k for k in _ALLOWED_STATE_KEYS if k.startswith("record_off_")},
     }
 
 
