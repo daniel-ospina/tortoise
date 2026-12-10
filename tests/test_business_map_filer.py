@@ -1149,9 +1149,10 @@ def test_direction_of_is_the_DOOR_s_resolver_not_a_transcription(monkeypatch):
     """`direction_of` must CALL the shipped resolver, not merely agree with it.
 
     With the import made to fail, `_fallback_direction` takes over and every row
-    still passes — because the comparison test compares the fallback's own
+    still passes — because the comparison test compared the fallback's own
     expectations, so the two became the same object (measured: injecting
-    `raise ImportError` before the import left the suite green). A sentinel on
+    `raise ImportError` before the import left the suite green; that comparison
+    test was deleted by `#14948` (#15732) as a transcription pin). A sentinel on
     the real resolver is the only thing that proves the import is the source
     (#13913 review round 17).
 

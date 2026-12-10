@@ -105,13 +105,13 @@ OBJECT_KINDS = {
     "workflow", "agreement", "standard", "other", "strategy", "plan", "goal", "target",
     # product-strategy pack — #15643: `architecture` → `component` + `interface`.
     # ⚠️ This hand-copied fallback is PARTIAL, and only reached on a box that
-    # cannot import the registry. Unlike the `SEMANTICS`/`OP_TYPES`/`DIRECTIONS`
-    # fallbacks further down this file, it has NO pin, and it is narrower than the
-    # shipped object
-    # axis by 32 kinds (65 shipped vs 33 here, measured at `f14830826a`) with
-    # every entry here still shipped — drift recorded, not fixed. The #15643
-    # change is applied so the retired spelling is not itself a reason an
-    # offline box refuses a correct write.
+    # cannot import the registry. Like the `SEMANTICS`/`OP_TYPES`/`DIRECTIONS`
+    # fallbacks further down this file it has NO pin — none of them has had one
+    # since `#14948` (#15732) deleted their parity tests — and it is narrower than
+    # the shipped object axis by 32 kinds (65 shipped vs 33 here, measured at
+    # `f14830826a`) with every entry here still shipped — drift recorded, not
+    # fixed. The #15643 change is applied so the retired spelling is not itself a
+    # reason an offline box refuses a correct write.
     "product-strategy:product", "product-strategy:feature", "product-strategy:customer",
     "product-strategy:competitor", "product-strategy:customerSegment",
     "product-strategy:market", "product-strategy:requirement",
