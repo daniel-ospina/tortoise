@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-purge-15732-docpins-1796916999-p3844696-25bbb268",
+  "_sha": "8982924a2aed7e3cab513b50eda9fda7016acfed",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/purge-15732-docpins.log"
+    },
+    {
+      "kind": "branch",
+      "value": "chore/14948-delete-7948-14691-docpins"
+    },
+    {
+      "kind": "sha",
+      "value": "c3432391dd272984b7924a570277097a4afa0f2c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/purge-15732-docpins"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 11400,
+  "duration_s": 10816,
+  "ended_at": 1796927815,
+  "exit_code": 143,
+  "heartbeat_at": 1796927815,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-purge-15732-docpins-1796916999-p3844696-25bbb268",
+  "lease_until": 1796939215,
+  "pid": 3844696,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796916999,
+  "state": "FAILED",
+  "tag": "purge-15732-docpins",
+  "worktree": "/home/cmux/tortoise/.worktrees/purge-15732-docpins"
+}
