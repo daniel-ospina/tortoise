@@ -293,8 +293,8 @@ version: 1
 # paragraph above, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
 # landing named is on both sides now, so none of THEM re-packs a bin here — what re-packs it is this
-# delta's OWN added registration together with the default weight it takes (it adds no `durations`
-# row at all), and
+# delta's own RETIREMENT of the two suite files' pool members together with the two `durations` rows
+# that went with them (the forward set difference is `[]`; this head adds no registration), and
 # `--emit-push-matrix` on both trees is where that is settled — not
 # restated here. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
@@ -440,9 +440,10 @@ version: 1
 # `durations` row
 # of its own, added later by `#15163` (`4926b9f369f51`) — no weight is quoted for it, because the
 # 2026-12-07 sweep has since re-measured it — the row is on
-# BOTH sides, so it is not this delta's — and NOTHING moves in `durations` here (measured: the
-# keys-only-head, keys-only-main and VALUE-diff sets are all `[]`), nothing is
-# retired, no existing weight is re-cut and no `main` row's note is rewritten.
+# BOTH sides, so it is not this delta's — and in `durations` nothing is ADDED here (measured: the
+# keys-only-head set is `[]`, keys-only-main is the two retired suites, VALUE-diff `[]`), while the
+# two rows that went with those two retired suites are gone; no existing weight is re-cut and no
+# `main` row's note is rewritten.
 # ⛔ THE CASE COUNT THAT ROW USED TO STALE (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'`
 # -> 52) was repaired on `main` by the landings named below before this head was cut, which is why
 # nothing here needs to touch it.
@@ -559,9 +560,8 @@ version: 1
 # (stated once, above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
 # `durations` rows — the pair the paragraph above names, both re-cut by the 2026-12-07 sweep, so no
 # figure is quoted here — and those are
-# `main`'s rows as well, so neither is this delta's — and NO `durations` key moves here at all (the
-# keys-only-head, keys-only-main and VALUE-diff sets are all `[]`; this delta's addition is a
-# registration only, so it takes the flat `DEFAULT_FAST_WEIGHT`). The
+# `main`'s rows as well, so neither is this delta's — and no `durations` key ARRIVES here (the
+# keys-only-head set is `[]`; the two keys that move are the retired suites' rows, VALUE-diff `[]`). The
 # `durations` delta itself lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
@@ -671,9 +671,11 @@ version: 1
 # (#14623 review round 18, P3).
 # ⛔ NO PER-FILE WEIGHT IS QUOTED FOR THE FILES IN THE DERIVATION ABOVE, on purpose: a weight
 # beside a file re-stales against the run it came from and `--refresh-durations` rewrites it with no
-# human decision. The emission arm below DOES red on a weight move — even 0.1 s regroups the bins —
-# but its remedy is "re-run the verb and paste its figures", which leaves a quoted weight in place
-# and green, so the figure is not written rather than graded by an arm that would not look for it.
+# human decision. The emission arm that used to sit below DID red on a weight move — even 0.1 s
+# regroups the bins — but its remedy was "re-run the verb and paste its figures", which left a
+# quoted weight in place and green; that arm was RETIRED as an artifact pin by `#15448`, so a quoted
+# per-file weight is now graded by NOTHING, which is why no such figure is written here rather than
+# left to an arm that no longer exists.
 # ⛔ That rule binds ANY weight beside a file that nothing grades; the derivation above is just
 # where it bites first. The `2.0` rows named further down are the contrast that proves it is a rule
 # and not an oversight: those ARE quoted with their value, and
