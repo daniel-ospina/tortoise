@@ -1914,20 +1914,33 @@ export interface FlushSummary {
    *
    *  ⛔ It does NOT stop the pass and it does NOT charge nothing: a conflict is
    *  about ONE session (two producers racing it, or an org policy refusing this
-   *  write), so the entries behind it may file perfectly well. The entry keeps
-   *  its backoff and the bytes stay in the spool — #14704 recorded that the retry
-   *  policy is unchanged; what this field buys is the LABEL. */
+   *  write, so the entries behind it may file perfectly well. The entry keeps its
+   *  backoff and the bytes stay in the spool: KEEP-AND-RETRY is `captureOutcome`'s
+   *  decision (#5051) under the never-destroy rule (#7708) — #14704 recorded the
+   *  server-side typed code, and THIS change adds the class, the label and the
+   *  durable record for the one class no wait clears. */
   conflict?: ConflictRefusal;
   /** #14700: how many conflict refusals this pass saw (a count beside the
    *  identity, for the same reason `quotaRefusals`/`capacity` are apart). */
   conflictRefusals?: number;
-  /** #14700: whether a conflict was still the END state of an entry when the pass
-   *  finished — the entry is on its backoff clock and nothing filed it. The
-   *  CONFLICT twin of `stopped === "capacity"`/the Python leg's
-   *  `conflict_pending`, and gated for the same reason: `conflict` above remembers
-   *  that a refusal HAPPENED, and a conflict whose content a concurrent flush
-   *  filed inside the pass resolved (`summary.skipped`). */
-  conflictPending?: boolean;
+  /** #14700: the conflict that is RECORDABLE as the box's last refusal — a `409`
+   *  whose class no client-side wait is known to clear, seen on an entry the pass
+   *  left PENDING (on its backoff clock). Mirrors `capture_spool`'s
+   *  `conflict_record`, including WHY it is a separate slot and not a flag beside
+   *  `conflict`: that field is last-WINS, so pairing it with a boolean made the
+   *  durable record depend on queue order (a pass that saw a policy `409` and then
+   *  an in-flight one recorded the in-flight code and wrote nothing).
+   *
+   *  The class test lives in `recordableConflict` — ONE predicate, the twin of
+   *  `capture_spool._is_recordable_conflict`. */
+  conflictRecord?: ConflictRefusal;
+  /** #14700: conflict-scoped deferral count. `deferred` is the PASS total (it also
+   *  counts 5xx/quota deferrals), so deriving this from it mis-reported the drain
+   *  line in both legs. */
+  conflictDeferred?: number;
+  /** #14700: conflict refusals a concurrent writer resolved inside the pass
+   *  (`entryFiled` fired) — conflict-scoped for the same reason. */
+  conflictSkipped?: number;
   discarded: DiscardRecord[];
 }
 
@@ -5404,15 +5417,16 @@ async function flushSpoolPass(
         summary.deferred += 1;
         continue;
       }
-      // #14700: A CONFLICT IS NAMED — AND IT DOES NOT STOP THE PASS. The `409`
-      // shares one thing with the capacity `429` (both clear by waiting) and
-      // nothing else: a conflict is about THIS session (two producers filing the
-      // same id, or an org policy refusing this write), so the entries behind it
-      // are unaffected and stopping would turn one racy session into a stalled
-      // backlog. The normal per-entry deferral below is exactly right — attempts
-      // incremented, backoff armed, bytes kept (the retry is unchanged; #14704
-      // recorded that) — and `code` is always present, so the identity reaches
-      // every line and the durable record instead of a bare `deferred` count.
+      // #14700: A CONFLICT IS NAMED — AND IT DOES NOT STOP THE PASS. WHICH 409 is
+      // which matters: the IN-FLIGHT duplicate is about THIS entry (two producers
+      // filing the same session id; the winner clears it in ~30 s), so it says
+      // nothing about the box; the UNTYPED 409 may be the org's recording-disabled
+      // policy, which IS box-wide but is still no reason to stop — a later pass
+      // files the queue once the policy is lifted. Either way the normal per-entry
+      // deferral below is right (attempts incremented, backoff armed, bytes kept).
+      // KEEP-AND-RETRY is `captureOutcome`'s decision (#5051) under the
+      // never-destroy rule (#7708); what THIS change adds is the class, the label
+      // on every line, and the durable record for the one class no wait clears.
       const conflict = conflictRefusal(res);
       if (conflict) {
         summary.conflict = conflict;
@@ -5455,14 +5469,23 @@ async function flushSpoolPass(
         // window, the next turn's NEW content would inherit it and wait up to
         // RETRY_MAX_MS with no attempt behind it (#4714 cycle-7 review).
         summary.skipped += 1;
+        // #14700: a conflict whose content a peer filed RESOLVED inside this pass.
+        if (conflict) summary.conflictSkipped = (summary.conflictSkipped ?? 0) + 1;
         continue;
       }
-      // #14700: set HERE, not where the refusal was seen — the `entryFiled(pending)`
+      // #14700: decided HERE, not where the refusal was seen. The `entryFiled`
       // branch above returns through `summary.skipped` for a conflict whose content
-      // a concurrent flush already filed, which is a condition that RESOLVED inside
-      // the pass and must not become the box's durable state (the same rule the
-      // capacity arm's `stopped` gate states).
-      if (conflict) summary.conflictPending = true;
+      // a concurrent flush already filed — a condition that RESOLVED inside the
+      // pass, and the same rule the capacity arm's `stopped` gate states. And the
+      // CLASS test is `recordableConflict`, never the code alone (see its doc): an
+      // untyped 409 is named `capture_state_conflict`, so a code-only gate promoted
+      // a pre-#14704 in-flight race into `capture: BLOCKED`.
+      if (conflict) {
+        summary.conflictDeferred = (summary.conflictDeferred ?? 0) + 1;
+        if (!summary.conflictRecord && recordableConflict(conflict)) {
+          summary.conflictRecord = conflict;
+        }
+      }
       pending.attempts = clampAttempts(meta.attempts) + 1;
       pending.next_attempt_at_ms = nowMs + backoffDelay(pending.attempts);
       // The marker rides the SAME write as the backoff, so a stamped entry can
@@ -5695,6 +5718,43 @@ export function conflictRefusal(res: {
   };
 }
 
+/**
+ * Is this `409` the BOX's standing state, or the entry's own race? (#14700)
+ *
+ * ONE predicate (the twin of `capture_spool._is_recordable_conflict`), so the
+ * box-vs-entry rule is stated once. On this route the two members are decidable
+ * WITHOUT prose-matching the body (#4614 forbids that):
+ *
+ *   - `capture_session_in_flight` — the server typed it: two producers raced one
+ *     session and the winner finishes in ~30 s. NOT the box's state.
+ *   - a `409` carrying an advertised wait (`retry_after`) — the same race on a
+ *     pre-#14704 server, which sends `Retry-After` with no `code`. NOT recorded.
+ *   - a `409` with NO wait — the org-policy refusal ("session recording is
+ *     disabled"). `blocked`.
+ *
+ * Keying on the code alone was the review finding that made this a function: an
+ * untyped 409 is named `capture_state_conflict`, so a code-only gate promoted a
+ * pre-#14704 in-flight race — the normal, ~35%-of-sessions case — into
+ * `capture: BLOCKED`.
+ *
+ * ⚠️ TWO RESIDUALS, both stated because this leg also reads the BODY only
+ * (`post()` keeps no headers):
+ *
+ *   - a proxy that STRIPS `retry_after` from an in-flight 409 is recorded;
+ *   - a PRE-#14704 server advertises the wait in the `Retry-After` HEADER with a
+ *     bare prose body, so its in-flight race is indistinguishable from the policy
+ *     one and IS recorded.
+ *
+ * Both are false warnings in the fail-closed direction — each supersedes itself on
+ * the next pass that files anything — and the opposite error, hiding a real policy
+ * block, is the one that matters. Prose-matching the legacy body to close them is
+ * exactly what #4614 forbids.
+ */
+export function recordableConflict(refusal: ConflictRefusal): boolean {
+  if (refusal.code === CAPTURE_IN_FLIGHT_CODE) return false;
+  return refusal.retry_after === undefined;
+}
+
 /** Every refusal status this leg can see, mapped to a CLIENT code (#14700).
  *
  * The server's own `detail.code` always wins; this is the FALLBACK, and it
@@ -5734,6 +5794,10 @@ export function refusalCode(status?: number | null, detail = ""): string {
   if (sent) return sent;
   if (typeof status !== "number" || !Number.isFinite(status)) return "capture_no_response";
   const code = Math.trunc(status);
+  // The Python leg's bound, mirrored: an out-of-range value is not a status any
+  // server sends, and both legs must render one input the same way (review
+  // finding — the bound was added to one leg only).
+  if (Math.abs(code) > 1e9) return "capture_no_response";
   if (code >= 200 && code < 300) return "capture_landed";
   if (code >= 300 && code < 400) return "capture_redirect";
   // The conflict the issue is about: `conflictRefusal` already names it, and the
@@ -5754,7 +5818,7 @@ export function refusalCode(status?: number | null, detail = ""): string {
 export function refusalCodeLine(status?: number | null, detail = ""): string {
   const code = refusalCode(status, detail);
   const head =
-    typeof status === "number" && Number.isFinite(status)
+    typeof status === "number" && Number.isFinite(status) && Math.abs(Math.trunc(status)) <= 1e9
       ? `HTTP ${Math.trunc(status)}`
       : "no response";
   const wait = retryAfterSeconds(detail);
@@ -7382,10 +7446,11 @@ function refusalLabel(reason: string | undefined): string {
   if (reason === CAPTURE_CAPACITY_CODE) return "capture capacity";
   // #14700: the two conflict codes get their own words, byte-identical to the
   // PYTHON leg's (`capture_spool._refusal_label`) — the two legs share one
-  // `status.json`, so a word that differs here renders one box two ways. That
-  // sameness is pinned for these reasons by the cross-leg rows in
-  // `tests/test_capture_spool.py` (the #14350 capacity pattern); it is not
-  // assumed.
+  // `status.json`, so a word that differs here renders one box two ways. The
+  // sameness is pinned by RUNTIME cross-leg rows — `tests/test_capture_spool.py`'s
+  // `test_the_health_line_is_the_SAME_STRING_on_both_legs` family, which asks the
+  // REAL function below about a `status.json` the Python leg wrote (the #14350
+  // capacity pattern, extended with both conflict reasons under #14700).
   //
   // ⛔ The words name the CLASS, never a cause. `capture_session_in_flight` is a
   // race with another writer (clears in ~30 s); `capture_state_conflict` is a 409
@@ -7874,15 +7939,17 @@ function reportFlush(
     // own, so this line can never lose its `code=` (`HTTP 409
     // code=capture_session_in_flight retry_after=30s`).
     const n = summary.conflictRefusals ?? 1;
-    const skipped = Math.max(0, n - summary.deferred);
+    // ⛔ CONFLICT-SCOPED counts, never derived from the pass totals: `deferred`
+    // also counts 5xx/quota deferrals, so subtracting it here attributed another
+    // entry's deferral to the conflict and suppressed the skipped clause.
     log(
       `spool flush (${where}): capture conflict (${refusalCodeLine(
         summary.conflict.status,
         summary.conflict.detail,
       )}) — ${n} refusal${n === 1 ? "" : "s"}, ` +
-        `${summary.deferred} deferred on their own backoff clock` +
-        (skipped > 0
-          ? `, ${skipped} already filed by a concurrent writer (skipped)`
+        `${summary.conflictDeferred ?? 0} deferred on their own backoff clock` +
+        ((summary.conflictSkipped ?? 0) > 0
+          ? `, ${summary.conflictSkipped} already filed by a concurrent writer (skipped)`
           : "") +
         "; NOT a capacity refusal, nothing was dropped",
     );
@@ -8013,18 +8080,13 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // therefore deleted the fact. A single write point is what makes the claim
       // policy ONE rule instead of a property of four call sites.
       let next: CaptureStatus | null = null;
-      // #14700: the conflict that is RECORDABLE — the pass's END state AND a class
-      // no wait clears. The two gates are the Python twin's (`capture_spool.
-      // _record_capture_status`), stated there at length: `conflictPending` (not
-      // `summary.conflict`) because a conflict a concurrent flush resolved inside
-      // the pass is not the box's state, and the in-flight code excluded because a
-      // 409 is an ENTRY verdict — promoting the normal race into a box state would
-      // make a healthy box report `capture: BLOCKED`.
-      const conflictToRecord =
-        summary.conflict && summary.conflictPending &&
-        summary.conflict.code !== CAPTURE_IN_FLIGHT_CODE
-          ? summary.conflict
-          : undefined;
+      // #14700: the conflict that is RECORDABLE — set by `flushSpool` only when an
+      // entry was left PENDING and `recordableConflict` says the class has no wait
+      // that clears it. Both decisions are the Python twin's
+      // (`capture_spool.conflict_record` / `_is_recordable_conflict`), and they are
+      // deliberately NOT re-derived here from `summary.conflict`: that field is
+      // last-wins, so re-deriving made the record depend on queue order.
+      const conflictToRecord = summary.conflictRecord;
       // ⛔ ORDER IS QUOTA > CAPACITY > CONFLICT > OK, and it is a single
       // `if/else if` CHAIN on purpose: the capacity and conflict arms used to be
       // two INDEPENDENT `if`s after the chain, which silently inverted the
@@ -8060,25 +8122,23 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         // conflicting was a `deferred: 1` in a console line the firing hook throws
         // away.
         //
-        // ⛔ TWO GATES, both from review findings on this change. (1)
-        // `conflictToRecord` requires the conflict to be the pass's END state
-        // (`conflictPending`) — a conflict whose content a concurrent flush filed
-        // inside the pass RESOLVED, and recording `blocked` for it repeats the
-        // defect `#14350`'s `capacity_stopped` gate exists to prevent. (2) The
-        // IN-FLIGHT class is excluded: a 409 is a verdict about THIS ENTRY (which
-        // is why `flushSpool` charges it to `attempts`), and promoting the normal
-        // race — measured on ~35% of captured sessions — into a box state would
-        // make a healthy box report `capture: BLOCKED`. What survives is the
-        // untyped `capture_state_conflict`, which refuses every pass until a human
-        // acts. `code` is ALWAYS set by `conflictRefusal`, so `reason` can never be
-        // a bare `"undefined"` — the shape #14700 is about.
+        // ⛔ WHICH conflicts are recorded is `recordableConflict`'s call (the
+        // class: no wait is known to clear it — NOT the code alone, because an
+        // untyped 409 is named `capture_state_conflict` and a pre-#14704 in-flight
+        // race lands there too); WHEN is `flushSpool`'s (only on an entry the pass
+        // left pending, or a conflict a peer resolved would be recorded — the
+        // defect `#14350`'s `capacity_stopped` gate exists to prevent). And it
+        // reads `conflictRecord`, a separate slot rather than last-wins
+        // `summary.conflict`, so the record cannot depend on queue order. `code` is
+        // ALWAYS set by `conflictRefusal`, so `reason` can never be a bare
+        // `"undefined"` — the shape #14700 is about.
         next = {
           version: 1,
           state: "blocked",
-          reason: summary.conflict!.code,
-          status: summary.conflict!.status,
-          ...(summary.conflict!.detail
-            ? { detail: summary.conflict!.detail.slice(0, 500) }
+          reason: conflictToRecord.code,
+          status: conflictToRecord.status,
+          ...(conflictToRecord.detail
+            ? { detail: conflictToRecord.detail.slice(0, 500) }
             : {}),
           updated_at: new Date().toISOString(),
         };

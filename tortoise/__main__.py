@@ -10868,21 +10868,23 @@ def _cmd_session_drain(api_key: str, api_url: str,
         # and the sentence says out loud what a 409 is NOT, because the operator's
         # next action differs: wait for the racing writer to finish (in flight) or
         # reverse the recording policy (state conflict), never "buy a plan".
-        # ⛔ THREE DIFFERENT COUNTS, and the line must not conflate them (review
-        # finding): a refusal was SEEN (`conflict_refusals`), the entry went onto
-        # its backoff clock (`deferred`), or a concurrent writer filed the same
-        # content first (`skipped`) — in which case promising a retry would be
-        # false. `refusal_label` is the ONE code-bearing formatter, so the label
-        # cannot be lost here either.
+        # ⛔ THREE DIFFERENT COUNTS, and they must not be derived from one another
+        # (review finding): a refusal was SEEN (`conflict_refusals`), the entry
+        # went onto its backoff clock (`conflict_deferred`), or a concurrent writer
+        # filed the same content first (`conflict_skipped`) — in which case
+        # promising a retry would be false. They are CONFLICT-SCOPED: subtracting
+        # the pass-wide `deferred` (which also counts 5xx and quota deferrals)
+        # attributed another entry's deferral to the conflict and suppressed the
+        # skipped clause, in both legs. `refusal_label` is the ONE code-bearing
+        # formatter, so the label cannot be lost here either.
         seen = summary.conflict_refusals
-        skipped = max(0, seen - summary.deferred)
         print(f"spool drain: capture conflict "
               f"({refusal_label(summary.conflict.get('status'),
                                 str(summary.conflict.get('detail') or ''))}"
               f") — {seen} refusal{'s' if seen != 1 else ''}, "
-              f"{summary.deferred} deferred on their own backoff clock"
-              + (f", {skipped} already filed by a concurrent writer (skipped)"
-                 if skipped > 0 else "")
+              f"{summary.conflict_deferred} deferred on their own backoff clock"
+              + (f", {summary.conflict_skipped} already filed by a concurrent "
+                 f"writer (skipped)" if summary.conflict_skipped else "")
               + "; NOT a capacity refusal, nothing was dropped",
               file=_sys.stderr)
     # #4197: a store-only 2xx delivered by THIS drain is the same silent loss

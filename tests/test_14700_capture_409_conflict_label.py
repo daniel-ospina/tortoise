@@ -29,10 +29,12 @@ WHAT IS PINNED (each row a MUTATION TARGET)
    `may_keep_entry(409)` true): the bytes stay in the spool on their backoff
    clock, because a 409 clears itself when the racing writer finishes (#3713,
    #3129, and #14704's recorded conclusion);
-4. the refusal is DURABLE and LABELLED — `status.json` carries the status, the
-   code and the server's bytes, and the health line reads
-   `capture: BLOCKED (1 queued, 409 capture in flight)` rather than inheriting
-   the capacity word;
+4. the refusal that NO WAIT CLEARS is DURABLE and labelled — `status.json` carries
+   the status, the code and the server's bytes, and the health line reads
+   `capture: BLOCKED (1 queued, 409 capture state conflict)`. The in-flight race
+   is labelled on every line and on the entry's `attempts`, and is deliberately
+   NOT a box state (it clears itself; promoting it would make `tortoise doctor`
+   exit 1 on a healthy box, on the ~35% of sessions that race);
 5. every refusal STATUS has a code and every retry/refusal line renders through
    one `code=`-bearing formatter, so "unlabelled" is unreachable by construction.
 """
@@ -251,7 +253,8 @@ def test_the_in_flight_conflict_is_NOT_promoted_to_a_box_state(tmp_path):
     # The refusal IS named on the summary and IS the pass's end state...
     assert summary.conflict is not None
     assert summary.conflict["code"] == CAPTURE_IN_FLIGHT_CODE
-    assert summary.conflict_pending is True
+    assert summary.conflict_deferred == 1
+    assert summary.conflict_record is None, "an in-flight race is not a box state"
     # ...and it is NOT the box's durable verdict: the entry's own `attempts` and
     # backoff clock carry it (both durable, both already there).
     record = read_capture_status(root)
@@ -298,8 +301,9 @@ def test_a_conflict_a_concurrent_writer_RESOLVED_is_not_recorded_blocked(tmp_pat
     box's end state. `summary.skipped` records that — and `conflict_pending` must
     stay False, or the durable record describes a box that is fine.
 
-    MUTATION THAT REDS THIS: drop the `conflict_pending` gate from
-    `_record_capture_status` (key it on `summary.conflict is not None`).
+    MUTATION THAT REDS THIS: set `conflict_record` where the refusal is SEEN
+    instead of in the deferral write-back (i.e. key the record on
+    `summary.conflict is not None`).
     """
     from tortoise.capture_spool import capture_key
 
@@ -317,7 +321,9 @@ def test_a_conflict_a_concurrent_writer_RESOLVED_is_not_recorded_blocked(tmp_pat
 
     summary = flush_spool(root, post, now=1000.0)
     assert summary.conflict is not None and summary.skipped == 1
-    assert summary.conflict_pending is False, "a resolved conflict is not the pass's end state"
+    assert summary.conflict_record is None, "a resolved conflict is not the pass's end state"
+    assert summary.conflict_skipped == 1, "and the line must be able to SAY it was skipped"
+    assert summary.conflict_deferred == 0
     assert summary.deferred == 0
     record = read_capture_status(root)
     assert record is None or record.get("state") != "blocked"
@@ -339,7 +345,11 @@ def test_a_mixed_pass_records_the_BOX_cause_not_the_entry_one(tmp_path):
     def post(payload):
         sid = payload["session_id"]
         if sid == "conflicted":
-            return PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY)
+            # ⛔ the UNTYPED body on purpose: only a RECORDABLE conflict competes
+            # with the quota arm, so the typed in-flight body would leave this row
+            # green under a broken precedence (review finding — the row tested the
+            # exclusion, not the chain).
+            return PostOutcome(ok=False, status=409, detail=POLICY_BODY)
         return PostOutcome(ok=False, status=402, detail='{"detail": {"code": "quota_exceeded"}}')
 
     summary = flush_spool(root, post, now=1000.0)
@@ -403,3 +413,137 @@ def test_refusal_naming_is_total_on_every_status(status):
     assert code == "capture_no_response" and code
     line = refusal_label(status, "")
     assert line == "no response code=capture_no_response"
+
+
+# ── (5) The record is about the BOX, not the last entry the loop happened to see ──
+
+
+def test_an_untyped_409_that_advertises_a_WAIT_is_NOT_a_box_state(tmp_path):
+    """The class test must not key on the CODE alone. A `409` that carries an
+    advertised wait (`retry_after`) is the in-flight race — on a pre-#14704 server
+    it arrives with no `code`, so `conflict_refusal` names it
+    `capture_state_conflict`, the same name the org policy gets. Keying the record
+    on the code therefore promoted the race into `capture: BLOCKED` on any
+    deployment that does not type the body, and `tortoise doctor` maps `blocked` to
+    a non-zero exit.
+
+    MUTATION THAT REDS THIS: gate the record on the code alone
+    (`code != CAPTURE_IN_FLIGHT_CODE`) instead of `_is_recordable_conflict`.
+
+    ⚠️ THE RESIDUAL, pinned by the row below: this client reads the refusal BODY,
+    not the `Retry-After` header (`PostOutcome` carries no headers), so a
+    pre-#14704 server — whose wait is in the header and whose body is bare prose —
+    is indistinguishable from the policy conflict and IS recorded. That is the
+    fail-closed direction (a loud, self-healing warning rather than a hidden policy
+    block), and `_is_recordable_conflict`'s docstring states it.
+    """
+    body = '{"detail": {"retry_after": 30}}'
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("legacy"))
+
+    def post(payload):
+        return PostOutcome(ok=False, status=409, detail=body)
+
+    summary = flush_spool(root, post, now=1000.0)
+    assert summary.conflict is not None
+    assert summary.conflict["code"] == CAPTURE_STATE_CONFLICT_CODE
+    assert summary.conflict["retry_after"] == 30, "the advertised wait IS the discriminator"
+    assert summary.conflict_record is None
+    record = read_capture_status(root)
+    assert record is None or record.get("state") != "blocked"
+    assert "409" not in capture_health_line(root).line
+
+
+def test_the_pre_14704_residual_is_a_false_alarm_that_HEALS(tmp_path):
+    """The accepted residual, pinned so it is a decision and not a surprise: a
+    pre-#14704 in-flight `409` (bare prose, wait in the HEADER the client cannot
+    read) is recorded as `capture_state_conflict`, and the very next pass that files
+    anything supersedes it. Fail-closed: better a loud, self-healing warning than a
+    hidden policy block.
+
+    MUTATION THAT REDS THIS: drop the self-heal (`attempted > 0` → `ok`) → the false
+    alarm stands forever.
+    """
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("legacy"))
+    legacy = ('{"detail": "a capture for this session_id is already in flight — '
+              'retry shortly"}')
+    flush_spool(
+        root,
+        lambda payload: PostOutcome(ok=False, status=409, detail=legacy),
+        now=1000.0,
+    )
+    assert read_capture_status(root)["state"] == "blocked"
+    # Next pass: the entry files, and the record heals.
+    flush_spool(
+        root,
+        lambda payload: PostOutcome(ok=True, status=200,
+                                    body={"session_id": payload["session_id"]}),
+        now=1000.0 + 31_000,
+    )
+    assert read_capture_status(root)["state"] == "ok"
+    assert "409" not in capture_health_line(root).line
+
+
+def test_the_record_does_not_depend_on_queue_order(tmp_path):
+    """A standing policy 409 is followed by an in-flight race in the SAME pass
+    (reachable on a two-producer box: admission raises the typed in-flight 409
+    before the policy arm). `summary.conflict` is last-wins, so a record derived
+    from it would keep `capture_session_in_flight` and write NOTHING — losing the
+    standing block. `conflict_record` is a separate slot, so the order cannot
+    matter.
+
+    MUTATION THAT REDS THIS: derive the record from `summary.conflict` (with a
+    boolean beside it) instead of `conflict_record`.
+    """
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("policy"))
+    write_spool_entry(root, _snapshot("racing"))
+
+    def post(payload):
+        sid = payload["session_id"]
+        body = POLICY_BODY if sid == "policy" else IN_FLIGHT_BODY
+        return PostOutcome(ok=False, status=409, detail=body)
+
+    summary = flush_spool(root, post, now=1000.0)
+    # The LAST conflict the loop saw is the in-flight one...
+    assert summary.conflict["code"] == CAPTURE_IN_FLIGHT_CODE
+    assert summary.conflict_refusals == 2 and summary.conflict_deferred == 2
+    # ...and the RECORDED one is still the standing policy block.
+    assert summary.conflict_record is not None
+    assert summary.conflict_record["code"] == CAPTURE_STATE_CONFLICT_CODE
+    record = read_capture_status(root)
+    assert record["state"] == "blocked"
+    assert record["reason"] == CAPTURE_STATE_CONFLICT_CODE
+
+
+def test_the_conflict_counts_are_conflict_scoped_not_pass_wide(tmp_path):
+    """One conflict a peer filed inside the POST window, plus one unrelated 503
+    deferral. The pass-wide `deferred` is 1, so deriving `skipped` from it
+    (`refusals - deferred`) reported "1 deferred" for a conflict that was never
+    deferred and suppressed the skipped clause — in both legs.
+
+    MUTATION THAT REDS THIS: print `conflict_refusals - summary.deferred` (or
+    `summary.deferred`) instead of the conflict-scoped counters.
+    """
+    from tortoise.capture_spool import _write_meta, capture_key
+
+    root = tmp_path / "spool"
+    snap = _snapshot("raced")
+    write_spool_entry(root, snap)
+    write_spool_entry(root, _snapshot("flaky"))
+
+    def post(payload):
+        sid = payload["session_id"]
+        if sid == "raced":
+            meta = read_spool_meta(root, "raced")
+            meta["filed_key"] = capture_key("raced", snap.turns)
+            _write_meta(root, meta)
+            return PostOutcome(ok=False, status=409, detail=POLICY_BODY)
+        return PostOutcome(ok=False, status=503, detail="upstream is down")
+
+    summary = flush_spool(root, post, now=1000.0)
+    assert summary.conflict_refusals == 1
+    assert summary.conflict_skipped == 1
+    assert summary.conflict_deferred == 0
+    assert summary.deferred == 1, "the 503's deferral is the pass total, not the conflict's"

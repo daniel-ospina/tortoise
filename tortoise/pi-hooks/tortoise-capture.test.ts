@@ -100,6 +100,7 @@ import {
   acquireDrainClaim,
   capacityRefusal,
   conflictRefusal,
+  recordableConflict,
   refusalCode,
   refusalCodeLine,
   CAPTURE_IN_FLIGHT_CODE,
@@ -7814,6 +7815,10 @@ test("#14700: every refusal status renders a code, so no line can be unlabelled"
     [503, "HTTP 503", "capture_server_error"],
     [422, "bad payload", "capture_unprocessable"],
     [301, "", "capture_redirect"],
+    // The Python leg's out-of-range bound, mirrored: both legs must render one
+    // input the same way (the bound was added to one leg only in round 1).
+    [1e10, "", "capture_no_response"],
+    [10 ** 20, "", "capture_no_response"],
   ];
   for (const [status, detail, expected] of rows) {
     assert.equal(refusalCode(status, detail), expected, `code for ${status}`);
@@ -7853,6 +7858,22 @@ test("#14700: a 409 is NAMED and does NOT stop the pass the way capacity does", 
   const meta = readSpoolEntry(spool, "sess-racing");
   assert.equal(meta?.filed_key, undefined);
   assert.equal(meta?.attempts, 1);
+});
+
+test("#14700: an UNTYPED 409 that advertises a wait is NOT a box state", async () => {
+  // The class test must not key on the CODE alone: a `409` carrying an advertised
+  // wait is the in-flight race, and on a pre-#14704 server it arrives with NO code
+  // — so `conflictRefusal` names it `capture_state_conflict`, the same name the org
+  // policy gets. A code-only gate promoted the race into `capture: BLOCKED` on
+  // every deployment that does not type the body.
+  //
+  // MUTATION THAT REDS THIS: gate on `code !== CAPTURE_IN_FLIGHT_CODE` instead of
+  // `recordableConflict`.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-legacy"));
+  await sessionStartLines(spool, statusFetch(409, { retry_after: 30 }).fetchImpl);
+  const recorded = readCaptureStatus(spool);
+  assert.notEqual(recorded?.state, "blocked", "an advertised wait means the race, not the box");
 });
 
 test("#14700: a 429 still takes the capacity path and charges nothing", async () => {
