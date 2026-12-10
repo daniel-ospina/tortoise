@@ -1848,7 +1848,7 @@ export interface SpoolMeta {
    *  later snapshot REBUILDS the meta (genuinely new content → a fresh,
    *  backoff-gated attempt); a byte-identical re-snapshot returns before the
    *  meta is rebuilt, so the marker survives and the entry is not re-POSTed. */
-  terminal_failure?: { reason: string; detail?: string; at: string };
+  terminal_failure?: { reason: string; detail?: string; at: string; code?: string };
 }
 
 export interface DiscardRecord {
@@ -2987,6 +2987,14 @@ export function quarantineEntry(
     read: (dir: string, sessionId: string) => SpoolMeta | undefined;
     write: (dir: string, meta: SpoolMeta) => void;
   } = { record: recordDiscard, read: readSpoolEntry, write: writeMeta },
+  /** #14700: the SERVER's refusal class, stamped beside the marker so a later pass
+   *  can identify WHICH refusal parked the entry without parsing `detail` (prose
+   *  for an operator, #4614). Only the policy `409` passes one today — the one
+   *  class a later pass may re-arm (`rearmPolicyParkedEntries`) — and it must be
+   *  recoverable from the shared meta, because the arm that parks the entry and
+   *  the pass that re-arms it are different processes (and may be different LEGS).
+   *  Mirrored by `capture_spool._quarantine_entry(code=…)`. */
+  code?: string,
 ): DiscardRecord {
   const record = deps.record(dir, {
     session_id: meta.session_id,
@@ -2999,7 +3007,14 @@ export function quarantineEntry(
   // the marker over the stale in-memory meta would resurrect an ORPHAN terminal
   // entry with no turn log. The ledger line is already recorded either way.
   if (fresh) {
-    fresh.terminal_failure = { reason, detail, at: new Date(nowMs).toISOString() };
+    fresh.terminal_failure = {
+      reason,
+      detail,
+      at: new Date(nowMs).toISOString(),
+      // Omitted when absent, so a marker written for a content-shaped refusal
+      // keeps the shape it always had (and the two legs stay byte-comparable).
+      ...(code ? { code } : {}),
+    };
     // The marker is dropped when a later snapshot REBUILDS the meta, so advance
     // the window here too — otherwise the first flush after a content change
     // re-POSTs a still-refused payload at turn cadence rather than on the
@@ -4384,10 +4399,58 @@ function writeMeta(dir: string, meta: SpoolMeta): void {
  *  entry stays filable, and a genuine refusal re-marks it on the next attempt.
  *  `[]` is excluded explicitly — `typeof [] === "object"` and an empty array is
  *  truthy, so a bare object check would still strand it. */
-function terminalMarker(meta: SpoolMeta): { reason?: string; detail?: string } | undefined {
+type TerminalMarker = { reason?: string; detail?: string; code?: string };
+
+function terminalMarker(meta: SpoolMeta): TerminalMarker | undefined {
   const marker: unknown = meta.terminal_failure;
   if (!marker || typeof marker !== "object" || Array.isArray(marker)) return undefined;
-  return marker as { reason?: string; detail?: string };
+  return marker as TerminalMarker;
+}
+
+/**
+ * #14700 review (P2): RE-ARM the entries a POLICY `409` parked, once a capture has
+ * been FILED in the same pass.
+ *
+ * Terminalising the policy `409` took the RECOVERY half with it: before this the
+ * same refusal was charged to `attempts`, so a brief policy outage recovered BY
+ * ITSELF on the next pass once recording was back on. Every queued entry is now
+ * terminalised in one pass, and nothing re-armed them except a human running
+ * `tortoise session drain --retry-terminal` — and the line that says so vanished
+ * from `status.json` as soon as one capture filed, so the parked turns became
+ * invisible on every surface an operator reads.
+ *
+ * A pass that FILED a capture is the server saying it accepts captures again, so
+ * the policy has provably lifted and the entries its refusal parked are filable.
+ * ⛔ NARROW TO THE ONE REASON: every other `terminal_failure` is a property of the
+ * CONTENT (too large, a torn turn log, a permanent 4xx) and a 2xx for a DIFFERENT
+ * entry says nothing about it. MIRRORS `capture_spool.rearm_policy_parked_entries`
+ * / `clear_terminal_failure` (marker dropped, backoff reset), because the two legs
+ * share ONE spool: a leg that re-armed and a leg that did not would make the parked
+ * capture's fate depend on which harness happened to drain next.
+ */
+export function rearmPolicyParkedEntries(
+  dir: string,
+  sessionIds: readonly string[],
+): number {
+  let cleared = 0;
+  for (const sessionId of sessionIds) {
+    try {
+      const meta = readSpoolEntry(dir, sessionId);
+      if (meta === undefined) continue;
+      const marker = terminalMarker(meta);
+      if (marker === undefined || marker.code !== CAPTURE_RECORDING_DISABLED_CODE) continue;
+      delete meta.terminal_failure;
+      // The marker is only meaningful with "do not retry"; leaving the window in
+      // place would defer the very retry this exists to enable.
+      meta.attempts = 0;
+      meta.next_attempt_at_ms = 0;
+      writeMeta(dir, meta);
+      cleared += 1;
+    } catch {
+      // Best effort, one entry at a time: a concurrent prune clears nothing.
+    }
+  }
+  return cleared;
 }
 
 /**
@@ -5218,6 +5281,9 @@ async function flushSpoolPass(
   const { metas, discards } = listSpoolEntries(dir);
   summary.discarded.push(...discards);
   const ranked = metas.sort(compareAge);
+  // #14700 review (P2): the entries a POLICY `409` parked, collected in the same
+  // walk (no second scan) so a filing pass can re-arm them below.
+  const policyParked: string[] = [];
 
   for (const meta of ranked) {
     if (opts.onlySessionId && meta.session_id !== opts.onlySessionId) continue;
@@ -5232,6 +5298,13 @@ async function flushSpoolPass(
       // reaching the silent steady state `heldByBackoff` was added to close.
       // The read is TOTAL: a junk non-object marker is read as "not terminal"
       // so a corrupt value can never strand the entry (#8531 review).
+      if (
+        terminalMarker(meta)?.code === CAPTURE_RECORDING_DISABLED_CODE &&
+        typeof meta.session_id === "string" &&
+        meta.session_id
+      ) {
+        policyParked.push(meta.session_id);
+      }
       summary.terminal += 1;
       continue;
     }
@@ -5555,6 +5628,12 @@ async function flushSpoolPass(
               " — not retried; recording-off is an org policy no wait clears" +
               " (re-arm with 'tortoise session drain --retry-terminal')",
             nowMs,
+            undefined,
+            // The CLASS beside the marker, so a later pass can re-arm exactly
+            // these entries once a capture files — see
+            // `rearmPolicyParkedEntries`. `reason` cannot carry it: it stays the
+            // ledger's discard class (`http_rejected`).
+            conflict.code,
           ),
         );
         continue;
@@ -5642,6 +5721,16 @@ async function flushSpoolPass(
     } finally {
       busy?.delete(meta.session_id);
     }
+  }
+  // #14700 review (P2): A FILED CAPTURE RE-ARMS WHAT THE POLICY PARKED. `filed > 0`
+  // is the server accepting a capture, so the recording policy has provably lifted
+  // and these entries are filable — the self-healing the pre-#14700 arm had for free
+  // (the `409` was only charged to `attempts` then). Without this the parked entries
+  // waited on a human `--retry-terminal` AND the record flipped to `ok` on this very
+  // pass, so the flush line and the health line both read healthy with the turns
+  // still unfiled — the false PASS this whole arm exists to remove.
+  if (summary.filed > 0 && policyParked.length > 0) {
+    rearmPolicyParkedEntries(dir, policyParked);
   }
   return summary;
 }
@@ -8359,7 +8448,30 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // 409, entry B 402) wrote a different `reason` into the SHARED
       // `status.json` depending on which leg ran last (review finding). The Python
       // leg has always been a chain; this is that shape.
-      if (summary.quota) {
+      //
+      // ⛔ AND IT BEGINS WITH THE STANDING REFUSAL, never with a momentary one
+      // (#15773 review of this fix). The carry was applied INSIDE the `attempted`
+      // arm, which left the same false PASS reachable through the arms ABOVE it:
+      // the standing fact and a momentary one share the single-valued `reason`
+      // slot, so a pass whose only attempt was a 402 (or a 429, or a recordable
+      // untyped 409) — nothing filed — REPLACED `capture_recording_disabled` with
+      // its own cause, and the next pass that attempted anything and filed nothing
+      // then saw a non-standing `reason` and wrote `ok` while the capture the
+      // policy parked was still terminal and never retried. Three passes, no
+      // human, `capture: OK`. So the standing record is CARRIED VERBATIM until a
+      // pass PROVES it lifted.
+      // ⛔ AND THE PROOF IS A FILING (`filed > 0`) — the server accepting a capture
+      // — which is the same evidence `rearmPolicyParkedEntries` re-arms on, so the
+      // record and the queue cannot disagree. A quota/capacity refusal met in the
+      // same window is not lost: it is this PASS's observation, which is what the
+      // flush line (`deferred N (code=…)`) and `summary.quota`/`capacity` are for;
+      // the record is the box's END state and it is blocked either way. Mirrors
+      // `capture_spool._record_capture_status`, on ONE shared `status.json`.
+      const priorIsStanding =
+        previous !== undefined && STANDING_REFUSAL_REASONS.has(previous.reason ?? "");
+      if (priorIsStanding && summary.filed === 0) {
+        next = { ...previous, updated_at: new Date().toISOString() };
+      } else if (summary.quota) {
         next = {
           version: 1,
           state: "blocked",
@@ -8423,23 +8535,17 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         // is one pass wide: a still-exhausted quota refuses the NEXT attempt
         // and re-marks it in the same pass that attempted it.
         //
-        // ⛔ EXCEPT A STANDING (OR CONFLICT) BLOCK — the PYTHON twin's rule, and it
-        // was missing here (review finding, both legs): this arm is broader than
-        // "the next pass that files anything", so a pass that merely ATTEMPTED an
-        // unrelated entry and hit a 503 cleared `blocked`/`capture_recording_disabled`.
-        // The terminal policy entry can NEVER be retried and no later pass can
-        // produce evidence the policy lifted, so that clearance left the box
-        // reading `capture: OK (0 queued)` with the capture still unfiled. Mirrors
-        // `capture_spool._record_capture_status`: keep the prior record when its
-        // reason is a standing/conflict one and this pass filed nothing.
-        const priorReason = previous?.reason;
-        const priorIsStanding =
-          priorReason !== undefined &&
-          (STANDING_REFUSAL_REASONS.has(priorReason) ||
-            priorReason === CAPTURE_STATE_CONFLICT_CODE ||
-            priorReason === CAPTURE_IN_FLIGHT_CODE);
+        // ⛔ EXCEPT A CONFLICT BLOCK, which a pass that filed nothing cannot clear:
+        // this arm is broader than "the next pass that files anything", so a pass
+        // that merely ATTEMPTED an unrelated entry and hit a 503 cleared a
+        // recordable `409` (review finding). A STANDING refusal is handled ABOVE the
+        // chain — this arm only sees one when `filed > 0`, which is exactly the
+        // evidence that legitimately supersedes it.
+        const priorIsConflict =
+          previous?.reason === CAPTURE_STATE_CONFLICT_CODE ||
+          previous?.reason === CAPTURE_IN_FLIGHT_CODE;
         next =
-          priorIsStanding && summary.filed === 0 && previous
+          priorIsConflict && summary.filed === 0 && previous
             ? { ...previous, updated_at: new Date().toISOString() }
             : {
                 version: 1,
