@@ -9075,11 +9075,35 @@ class TestAReportIsNotAClaim:
         # CAUSE, because `None` is the rung hole this arm exists to close.
         # ⛔ AND THE GUARD IS PARTLY A WORD LIST, WHICH IS WHY THE RESIDUAL IS DECLARED
         # (#15652 reviews 23-24, measured): signal (a) is a membership test on a FINITE
-        # table. `by` without punctuation and `through` before a conjunction are the two
-        # spellings that pin it — delete either word from `_PREPOSITIONS` and the pair it
-        # carries WRITES a NAND between two witnesses instead of abstaining. The comma'd and
-        # semicolon'd spellings below are carried by the SEPARATOR, not by the table, so they
-        # are not evidence about it. A first token the table does not carry keeps the
+        # table. ⛔ `by` AND `through` ARE CARRIED BY BOTH TABLES, so NEITHER spelling is
+        # evidence about (a) alone — they are also in `_AGENT_PREPOSITIONS`, so losing their
+        # heading-table membership still leaves the pair ABSTAINING through signal (c)
+        # (measured: remove either from `_CLAUSE_HEADING_TOKENS` and this file stays GREEN,
+        # because `Reported by Alice the office is in Lisbon.` is still `neutral` /
+        # `source-unstated`). ⚠️ The mutation has to be on `_CLAUSE_HEADING_TOKENS` itself: it
+        # is a SNAPSHOT built from the two tables at import, so a runtime `-=` on
+        # `_PREPOSITIONS` alone is a no-op that leaves the file green without testing anything
+        # (measured, #15679 review). The rows that pin each table INDEPENDENTLY are the ones
+        # with no second signal to fall back on: `Recorded in March …` / `Recorded at dawn …`
+        # for (a) — no agent preposition, no separator — and `recorded today by Alice …` for
+        # (c), whose first token (`today`) is not a heading. ⛔ AND ON THIS SIDE A MISS IS NOT
+        # THE WORST OUTCOME (#15679 review, measured): deleting `by` alone takes that pair to
+        # `None` — the RUNG hole — and ALSO reinstates a WRITE on the adverb+conjunction
+        # spelling (`Recorded clearly by Alice but the lease says …` / `… Bob …` →
+        # `contradiction` over `the lease` on BOTH sides, `writes_nand=True`, a NAND between two
+        # witnesses), so that one word is load-bearing for both failure modes. Emptying the
+        # whole set is worse still: the `through`/`via`/`per` rows then answer `contradiction`
+        # over `recorded today through alice the lease` / `… bob …` — measured by a DIRECT probe,
+        # not from the test run, which aborts at the first interposed row and never reaches
+        # them.
+        # ⚠️ AND NONE OF THE ROWS BELOW IS EVIDENCE ABOUT THE SEPARATOR EITHER (measured,
+        # #15679 review): remove the separator term and every one of them still answers
+        # `neutral` — carried by (a) where the preposition IS the first token
+        # (`Reported by Alice …`, `Recorded through Alice …`), by (c) where it sits behind an
+        # adverb or `and filed` (`Recorded today by Alice …`, `Recorded and filed by Alice …`),
+        # and the cause is `source-unstated` in every case (measured) — so not one of them
+        # reports the separator. What pins (b) is the preposition-less `Recorded, …`
+        # spelling below. A first token in neither table keeps the
         # pre-existing identity-absorbing read, which is residual 2, not a property this arm
         # claims.
         for a, b in (
@@ -9120,7 +9144,6 @@ class TestAReportIsNotAClaim:
             passive = attribution_decision(a, b)
             assert passive is not None, (a, b)
             assert passive["verdict"] == NLI_NEUTRAL, (a, b, passive)
-            assert not writes_nand(passive), (a, b, passive)
         assert claim_type(
             "Reported by Alice, the office is in Lisbon.").anonymous_cause == _CAUSE_UNSTATED
         # …and the ATTRIBUTIVE spelling still types, which is why the guard reads only the
@@ -9199,10 +9222,11 @@ class TestAReportIsNotAClaim:
                 own_adjunct_text)
         # ⛔ AND A SEPARATOR ALONE ALSO SEALS THE PARTICIPLE'S CLAUSE (#15652 review 24,
         # measured): with no preposition after it the shape is a declared MISS (README
-        # residual 6) and must answer `neutral` rather than fall through to the rung. ⚠️ What
-        # this pin adds over the `Recorded today by Alice; …` pair above is the CAUSE and the
-        # preposition-less spelling — that pair already reds if the separator term is deleted,
-        # because its first token (`today`) is not a heading.
+        # residual 6) and must answer `neutral` rather than fall through to the rung. ⚠️ THIS is
+        # the pin that carries signal (b), and an earlier cut of this comment credited the
+        # `Recorded today by Alice; …` pair above instead — measured, that pair does NOT move
+        # when the separator term is removed (`neutral` either way, cause `source-unstated`),
+        # because (c) carries its `by`.
         separator_only = attribution_decision(
             "Recorded, the very detailed quarterly finance lease says the rent is 1000.",
             "Recorded, the very detailed quarterly finance lease says the rent is 1200.")
@@ -9211,6 +9235,69 @@ class TestAReportIsNotAClaim:
         assert claim_type(
             "Recorded, the very detailed quarterly finance lease says the rent is 1000."
         ).anonymous_cause == _CAUSE_UNSTATED
+        # ⛔ A DECLARED MISS, PINNED BECAUSE THE PROSE ABOUT IT WAS ALREADY FALSE ONCE (#15679
+        # review, measured): the agent is read as PROOF the participle heads its own clause, so
+        # ONE agent is indistinguishable from two — `Recorded by Alice the lease says the rent
+        # is 1000.` / `… 1200.` answers `neutral` here and `contradiction` with
+        # `writes_nand=True` on the PRE-ARM tree (`874a93da30`, a commit on `main` before the
+        # arm — ⛔ not today's `origin/main`, which merged an earlier version of this arm as
+        # `0916465ecf` and so abstains here too). The README's residual list declares it (second
+        # bullet of residual 6); an earlier cut of that list claimed the opposite ("one agent
+        # stating two rents still contradicts") and nothing caught it. A fix that restores the
+        # same-agent contradiction turns this row green and must replace the pin.
+        same_agent = attribution_decision(
+            "Recorded by Alice the lease says the rent is 1000.",
+            "Recorded by Alice the lease says the rent is 1200.")
+        assert same_agent is not None, same_agent
+        assert same_agent["verdict"] == NLI_NEUTRAL, same_agent
+        # …and the NON-participle frame is the control: one agent there still contradicts.
+        named_agent = attribution_decision(
+            "Alice said the rent is 1000.", "Alice said the rent is 1200.")
+        assert named_agent is not None, named_agent
+        assert named_agent["verdict"] == NLI_CONTRADICTION, named_agent
+        # ⛔ AND THE HEADING TABLE IS PINNED, WHICH IT WAS NOT (#15679 review, measured): with
+        # `headed = False` this whole file stayed GREEN while BOTH halves of
+        # `_CLAUSE_HEADING_TOKENS` stopped being read. The cost differs per half, and both are
+        # misses of a kind the leg is allowed to make but must not make SILENTLY: the
+        # PREPOSITION half turned its pair back into the `contradiction` the PRE-ARM tree records
+        # (a TRUE contradiction lost), and the AUXILIARY half handed its pair to the rung
+        # (`None`), which an armed decider can answer with a NAND. ⚠️ The mutation that reds
+        # each row is a deletion from `_CLAUSE_HEADING_TOKENS` itself (it is a SNAPSHOT built
+        # from the two tables at import, so a runtime `-=` on `_PREPOSITIONS` alone changes
+        # nothing and leaves the file green — measured), i.e. at source level, dropping the
+        # member from the `_PREPOSITIONS`/`_AUXILIARIES` literal it is built from.
+        # ⛔ THE PREPOSITION HALF IS PINNED ON FOUR MEMBERS, not one: `in` and `at` are both
+        # read only here (no agent preposition reaches them), so either one alone being lost
+        # is a regression — `Recorded in March the lease says …1000` / `… 1200` types
+        # `recorded in march the lease` twice and writes, and `Recorded at dawn …` does the
+        # same. `regarding`/`concerning` are pinned for a different reason: they are the ONE
+        # closure this PR makes in the first-token position (the interposed spelling
+        # `Recorded today regarding Alice …` is the declared residual). With them gone `main`'s
+        # read returns — it absorbs the participle into EACH side's identity
+        # (`recorded regarding alice the lease` / `recorded concerning bob the lease`) and
+        # writes a NAND between two witnesses. ⚠️ Each word is pinned by a pair that is
+        # SYMMETRIC on it, because a MIXED pair (`regarding` vs `concerning`) answers `neutral`
+        # under a single-word deletion — only one side then absorbs — and so would pin nothing.
+        for a, b, why in (
+                ("Recorded in March the lease says the rent is 1000.",
+                 "Recorded in March the lease says the rent is 1200.",
+                 "the PREPOSITION half"),
+                ("Recorded at dawn the lease says the rent is 1000.",
+                 "Recorded at dawn the lease says the rent is 1200.",
+                 "a second PREPOSITION half member (`at`)"),
+                ("Recorded regarding Alice the lease says the rent is 1000.",
+                 "Recorded regarding Bob the lease says the rent is 1200.",
+                 "`regarding` in the first-token table"),
+                ("Recorded concerning Alice the lease says the rent is 1000.",
+                 "Recorded concerning Bob the lease says the rent is 1200.",
+                 "`concerning` in the first-token table"),
+                ("Reported is the office in Lisbon.",
+                 "Reported is the office in Porto.",
+                 "the AUXILIARY half")):
+            heading_pair = attribution_decision(a, b)
+            assert heading_pair is not None, (why, a, b)
+            assert heading_pair["verdict"] == NLI_NEUTRAL, (why, a, b, heading_pair)
+            assert claim_type(a).anonymous_cause == _CAUSE_UNSTATED, (why, a)
         # ⛔ THE FIRST TOKEN IS NOT THE WHOLE RULE (#15652 review 23/24, measured): an AGENT
         # preposition must reach across an interposed word, or one adverb buys the rung hole
         # back. Every pair below is PUNCTUATION-LESS, so the separator arm cannot see it, and
@@ -9231,13 +9318,13 @@ class TestAReportIsNotAClaim:
             interposed = attribution_decision(a, b)
             assert interposed is not None, (a, b)
             assert interposed["verdict"] == NLI_NEUTRAL, (a, b, interposed)
-            assert not writes_nand(interposed), (a, b, interposed)
         assert claim_type(
             "recorded today by alice the office is in lisbon"
         ).anonymous_cause == _CAUSE_UNSTATED
         # ⛔ AND AN AUXILIARY IS NOT SCANNED ACROSS THE SPAN (#15652 review 24, measured): it
-        # opens a clause as the FIRST token (the `are attached` row above is carried by the
-        # separator), but further in it is the record's OWN predicate — *"Recorded minutes WILL
+        # opens a clause as the FIRST token — signal (a) carries it, and the
+        # `Reported is the office in Lisbon.` row above is its pin — but further in it is the
+        # record's OWN predicate — *"Recorded minutes WILL
         # say …"* is `recorded minutes`, one record giving one slot two values. Reading
         # auxiliaries across the span turned all three of these into neutrals.
         for a, b in (
@@ -9472,7 +9559,10 @@ class TestAReportIsNotAClaim:
         * with no conjunction the leg answers ``None``, which is the rung hole the arm
           exists to close (an armed decider writes through it).
 
-        Both reproduce on ``origin/main``. This pin carried ``xfail(strict=True)`` while they
+        Both reproduced on a pre-arm tree (measured on `874a93da30`, a commit on `main` before
+        this arm: ``contradiction`` with ``writes_nand=True`` over ``the lease`` on both sides,
+        and ``None`` respectively) — ⛔ NOT on today's ``origin/main``, which merged an earlier
+        version of this arm as `0916465ecf` and answers ``neutral`` for both (measured). This pin carried ``xfail(strict=True)`` while they
         were open; signal (c) — an AGENT preposition read across the span — closes both for
         the ``by``/``through``/``via``/``per`` spellings, so the marker is deleted as the
         xfail reason required and the assertions below are now REQUIRED. What is still open is
