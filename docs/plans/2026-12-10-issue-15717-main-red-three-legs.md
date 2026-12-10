@@ -95,7 +95,7 @@ each was independently reproduced at this head before any edit.
   Narrowing at the call would silently change nothing and the line would look fixed
   while testing the same unordered list.
 - (c) **chosen** — teach the eval's `_lookup` an ordinal-free `?key=value` selector
-  and name the row: `{"?sourceKind=web.url": "@source@"}`. Keeps the case exercising
+  and name the row by its IDENTITY: `{"?url=@source@.sourceKind": "web"}`. Keeps the case exercising
   the bare `kind: "source"` collection, keeps identity in the assertion, and makes
   "the row is absent" a FAILURE rather than a silent index-0 fallback.
 
@@ -144,7 +144,7 @@ fix exists to protect.
 3. **Leg 3** — `tests/test_mcp_surface_eval.py::_lookup` gains `?key=value`
    (first row whose `key` equals `value`; absent row raises `LookupError`; non-list
    raises `TypeError`), with a unit test; `evals/mcp-surface/cases.py`'s
-   `tortoise_list_knowledge` line uses `{"?sourceKind=web.url": "@source@"}`.
+   `tortoise_list_knowledge` line uses `{"?url=@source@.sourceKind": "web"}`.
    Prove: `tests/test_mcp_surface_eval.py` — all **29** `CASES` + `test_every_live_tool_has_a_line` + the new grammar test = **31 items**.
 4. **Full files** — `tests/test_security.py`, `tests/test_relationships_bounded.py`,
    `tests/test_mcp_surface_eval.py`, plus the module's own suite
@@ -153,7 +153,30 @@ fix exists to protect.
 
 ## 8. Rounds
 
-**Rounds:** 1 (verifiers: 1, class: code)
+**Rounds:** 1 (verifiers: 1, class: code) at PLAN-VERIFY; the code panel's round 1
+(the merge gate's review) amended the selector and is recorded in §10.
+
+## 10. Code panel, round 1 — what it changed
+
+RISK_CLASS `low-medium` (2 reviewers, cap 3): B (correctness & security) and C
+(architecture & data). Both raised, **independently, the same P2** — the selector
+was fail-closed on an ABSENT key but not on an AMBIGUOUS one (`picked[0]` on a
+shared key is the collection's order wearing a selector's clothes) — and C added a
+second: `_fill` ran before the path was split, so a selector VALUE could not
+contain dots, which forced a proxy key (`sourceKind`) whose uniqueness was the
+seed's accident rather than a guarantee.
+
+Both applied (they are on the declared `R3`/`R4` surface, so they are in scope):
+
+- `_lookup` now splits the path FIRST and `_fill`s each segment, so the key can be
+  the row's IDENTITY: the case reads `{"?url=@source@.sourceKind": "web"}`.
+- a key matching MORE THAN ONE row raises `LookupError` — no `picked[0]`.
+- `test_lookup_selector_names_a_row_not_a_position` gained both arms: a
+  dotted marker value resolves through `?url=@source@`, and a two-matching-rows
+  key raises rather than picking the first.
+
+Nothing else was raised: no P0/P1, no finding on the `WITH e` barrier, the
+docstring reword, or the CHANGELOG claim beyond the token C corrected.
 
 ### Review Scope Contract
 

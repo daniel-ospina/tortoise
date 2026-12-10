@@ -25,8 +25,8 @@ writer mints and `validate_rel_type` rejects — so the prose now names the
 `about*` predicate FAMILY instead; and `evals/mcp-surface/cases.py`'s
 `tortoise_list_knowledge` line pinned ordinal `0` in a `points DESC`-ordered
 collection whose ties are unordered, so it now selects the seeded source by
-identity (`?sourceKind=web`) — an ordinal-free form the eval's `_lookup` gained
-for the purpose.
+identity (`?url=@source@.sourceKind`) — an ordinal-free form the eval's `_lookup`
+gained for the purpose (it refuses an absent row AND an ambiguous one).
 
 ### The commit payload's three uncapped collections are now bounded (#4051)
 

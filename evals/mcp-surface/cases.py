@@ -115,7 +115,7 @@ CASES = [
     {
         "tool": "tortoise_list_knowledge",
         "args": {"kind": "source"},
-        "expect": {"?sourceKind=web.url": "@source@"},
+        "expect": {"?url=@source@.sourceKind": "web"},
         "why": (
             "the source collection returns the seeded source with its kind — the query kept "
             "its WHERE. ⛔ SELECTED BY IDENTITY, NEVER BY ORDINAL: #15147 S10 writes one "
@@ -123,9 +123,10 @@ CASES = [
             "this collection legitimately carries reading sources alongside the seeded one, "
             "and `_list_sources` orders by `points DESC` — two rows tied at 0 points come "
             "back in whatever order the engine chooses. This line used to pin `0.url`, which "
-            "graded that order and reded the moment a reading source existed (#15717); "
-            "`?sourceKind=web` names the row the assertion is actually about, and "
-            "`url == @source@` still proves it is the SEEDED one, not just some web source."
+            "graded that order and reded the moment a reading source existed (#15717). The "
+            "selector is keyed on the row's IDENTITY (`url`), and `_lookup` refuses BOTH an "
+            "absent match and an ambiguous one — so this line can never fall back to a "
+            "position, and `sourceKind == 'web'` is still asserted."
         ),
     },
     {
