@@ -150,8 +150,12 @@ _FALLBACK_OP_TYPES = {"IMPL", "NAND", "coherence"}
 #: three #15642 meanings, and a copy that lost them refused a map declaring one
 #: (`validate()`'s `label not in SEMANTICS` arm) on every bare box. ⛔ They are
 #: deliberately ABSENT from `SEMANTICS_MECHANISMS_FALLBACK` below, exactly as
-#: they are absent from the shipped `SEMANTICS_MECHANISMS`: none of the three
-#: makes the ends' confidence move, so none binds a mechanism.
+#: they are absent from the shipped `SEMANTICS_MECHANISMS`: all three are
+#: STRUCTURAL — they say what the connection IS — so they bind no IMPL/NAND
+#: mechanism, the same reason `related`/`transacts`/`ownedBy`/`managedBy` are
+#: absent there (shipped source: `pack_registry.SEMANTICS_MECHANISMS`). ⛔ Do NOT
+#: read that as "no confidence moves": all three run `->` in
+#: `SEMANTICS_DIRECTIONS`, so confidence DOES transfer along them.
 _FALLBACK_SEMANTICS = {"addresses", "supports", "refutes", "mutuallySupportive",
                        "mutuallyExclusive", "hasPart", "causes", "produces",
                        "dependsOn", "transacts", "related", "ownedBy", "managedBy",
