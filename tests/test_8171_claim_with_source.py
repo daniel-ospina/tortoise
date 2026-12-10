@@ -314,11 +314,17 @@ def test_no_source_is_advised_where_the_remedy_works(tmp_path):
 
     MUTATION THAT MUST RED (measured): restore the DELETED Subject refusal in
     `_wire_inline_source` (`if label == "Subject": return {…"gap": …}`), or the
-    deleted `references_chain` remedy swap in `_no_source_advisory`, or the
-    advisory suppression back to `{} if _source_spec or _source_gap` — the
-    subject arm then reports a remedy it cannot honour, wires nothing, or goes
-    silent, and the graph assertions below fail. (There is no Subject branch left
-    to revert: that is the change.) ⛔ The MESSAGE half is graded by what ONLY
+    deleted `references_chain` remedy swap in `_no_source_advisory` — the
+    subject arm then reports a remedy it cannot honour or wires nothing, and the
+    graph assertions below fail. (There is no Subject branch left to revert: that
+    is the change.) ⛔ NOT a mutation leg here: the pre-#15744 advisory
+    suppression (`{} if _source_spec or _source_gap`). Every advisory read below
+    is on a write with NO `source`, so both operands are `None`, the condition is
+    false and the advisory is emitted either way — that revert cannot red this
+    row, and the one write that DOES pass a source is never asked about its
+    advisories (#15744 review P3, measured). ⛔ This docstring names NO row for
+    that revert, because none in this file grades it — an ungraded leg is stated
+    as ungraded rather than claimed. ⛔ The MESSAGE half is graded by what ONLY
     the retired `_NO_SOURCE_SUBJECT_MESSAGE` said, asserted ABSENT below: a
     revert that restored that sentence while keeping the unified remedy would
     otherwise leave every row here green (#15744 review P3). ⚠️ The retired
