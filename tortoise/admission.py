@@ -785,8 +785,8 @@ def verify_entity_in_source(
 
 _SIGNAL_BUILD_RUN = re.compile(
     r"\b(?:ci\s+)?(?:build|pipeline|job|workflow|run)\s*#?\s*\d+\b")
-# An issue key USUALLY carries a multi-digit ordinal; a version designator in
-# this product's domain usually does not. `\d{1,7}` demoted `GPT-4`, `SOC-2`,
+# An issue key USUALLY carries a three-or-more-digit ordinal; a version designator
+# in this product's domain usually does not. `\d{1,7}` demoted `GPT-4`, `SOC-2`,
 # `Windows-11`, `iPhone-15`, `OAuth-2.0` — the `X-N` entity shape this product's
 # own domain is made of — as build telemetry. ⛔ Deliberate residual: a 3+ digit
 # version designator (`Windows-2000`, `Ubuntu-2404`, `GPT-100`) is still
@@ -933,10 +933,22 @@ def is_standalone_minutiae_point(
           surviving non-telemetry item;
        b. inline causal/decision framing (`because`/`decided to`/`shipped`…) wraps
           a non-telemetry clause;
-       c. a surviving ``decision``/``humanApproval`` Event shares a non-minute
-          entity with it. This is an OTHER-item escape: the item under judgement
-          is excluded from ``events`` by the caller, so an event can never be
-          its own escape (which would make the hatch a tautology for events).
+       c. a surviving ``decision``/``humanApproval``/``approval`` Event shares a
+          non-minutiae entity with it. This is an OTHER-item escape: the item
+          under judgement is excluded from ``events`` by the caller, so an event
+          can never be its own escape (which would make the hatch a tautology
+          for events).
+          ⛔ **Residual, deliberately not fixed here:** the escape set for an
+          EVENT is the GROUNDED survivors (``kept_events``); a POINT is judged
+          against ``final_events``, the events that survived this gate. Because
+          an event's escape set is the pre-gate one, TWO telemetry decision
+          events sharing a non-minutiae entity mutually rescue and neither is
+          demoted. Closing that is a design decision for its own issue
+          (``#15751``): either both events demote, or hatch (c) is redefined as
+          an escape onto a *substantive* decision event. It is not a change to
+          slip into a review-fix lane. (A naive order-independent fixed point
+          does NOT close it: the pair rescues itself at every iteration, which
+          #15751 measured.)
 
     A durable subject (`target`, `slo`, `price`, `deadline`, `incident`,
     `regression`, …) is a hard negative: it is business knowledge, never noise.
@@ -1139,6 +1151,8 @@ def _assess_points_events(
         # Hatch (c) is an OTHER-item escape. Judging an event against the set
         # that CONTAINS it makes the hatch a tautology: every decision/approval
         # event would satisfy its own escape and could never be demoted.
+        # ⛔ Residual (``#15751``): the escape set is the GROUNDED survivors, so
+        # two telemetry decision events sharing an entity mutually rescue.
         if is_standalone_minutiae_point(
                 event, operators=operators,
                 events=[e for e in kept_events if e is not event]):

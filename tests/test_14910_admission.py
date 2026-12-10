@@ -446,9 +446,9 @@ class TestStandaloneTelemetry:
         ``_SIGNAL_TICKET`` matched ``\\d{1,7}``, so a GROUNDED, declared-kind
         ``GPT-4`` / ``Windows-11`` was demoted as a "bare telemetry surface" —
         the exact shape this product's own domain is made of (model names,
-        standards, versions, SKUs). An issue key carries a MULTI-DIGIT ordinal
-        and a version designator does not, so the family is narrowed to
-        ``\\d{3,7}``.
+        standards, versions, SKUs). An issue key USUALLY carries a
+        three-or-more-digit ordinal and a version designator in this product's
+        domain usually does not, so the family is narrowed to ``\\d{3,7}``.
 
         The standard designators are structurally indistinguishable from an
         issue key (``ISO-27001`` IS ``letters-digits``), so they are kept by the
@@ -479,7 +479,7 @@ class TestStandaloneTelemetry:
         ]), edus=raw)
         # ⛔ The nodes are the product: a grounded, declared-kind name must not
         # be lost to a free-text heuristic. This is the arm that would have
-        # caught the defect — no existing am used an `X-N` entity.
+        # caught the defect — no existing arm used an `X-N` entity.
         assert {e["name"] for e in result["entities"]} == {
             "GPT-4", "ISO-27001", "Windows-11"}, result["demoted"]
         assert result["stats"]["minutiae_entity"] == 0, result["stats"]
