@@ -208,6 +208,34 @@ def test_a_legacy_call_reaches_storage_as_the_declared_pair(sdk_factory, monkeyp
     assert float(strength) == pytest.approx(0.10), stored
 
 
+def test_the_legacy_POSITIONAL_slot_is_the_alias(mitigate):
+    """The alias sits THIRD, its historical slot — a positional call still lands.
+
+    Keyword calls are what the MCP wire sends, but a Python caller written before
+    #14936 wrote `adjust_relationship(id, reason, strength)` positionally. Nothing
+    else in this file can see that property: an insert before `strength` would keep
+    every keyword row green and silently bend this call onto `magnitude`.
+    """
+    got = mcp_server.tortoise_adjust_relationship("op1", "why", 0.7)
+    assert got is SENTINEL, got
+    assert _declared(mitigate) == ("increase", "strong"), mitigate.calls
+    assert "strength" not in mitigate.calls[0][1], mitigate.calls
+
+
+def test_a_legacy_FOURTH_positional_argument_is_refused_not_recorded(mitigate):
+    """`(id, reason, strength, credibility)` — the old four-argument positional call.
+
+    It cannot be honoured: the fourth slot belongs to `magnitude` now, so the old
+    `credibility` string lands there and the two-spellings guard refuses the call.
+    That is the LOUDEST available outcome, and the one this row exists to keep
+    loud — the alternative (recording `"high"` as a magnitude, or the number as
+    one) would write a declaration nobody made.
+    """
+    got = mcp_server.tortoise_adjust_relationship("op1", "why", 0.5, "high")
+    assert isinstance(got, dict) and got.get("code") == mcp_server.ERR_INVALID, got
+    assert mitigate.calls == [], mitigate.calls
+
+
 # ── 3. (b) a NEGATIVE strength is a decrease ────────────────────────────────
 
 def test_negative_strength_maps_to_decrease(mitigate):

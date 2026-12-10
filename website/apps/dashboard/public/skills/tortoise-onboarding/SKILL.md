@@ -1296,7 +1296,9 @@ connection):
 5. **Mitigate, don't NAND, for fit.** When a finding is true but matters
    less — or matters MORE — express it on the OPERATOR with
    `tortoise_adjust_relationship(action='mitigate')` with `magnitude=` and
-   `charge=` (never a numeric strength), never NAND the option for a bad fit. When you can
+   `charge=` — the pre-#14936 numeric `strength=` still answers on that door, but ONLY
+   as a DEPRECATED alias whose POSITIVE values now BOOST where they used to dampen, so
+   do not copy it into new code — and never NAND the option for a bad fit. When you can
    grade how much the connection contributes, rate it with
    `tortoise_update_knowledge(annotation={...})` (bias, precision, consistency,
    directness — all four are required arguments).

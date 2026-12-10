@@ -7245,13 +7245,13 @@ def tortoise_operator_action(action: str, id: str, reason: str | None = None,
     a NEW Point). annotate: bias/precision/consistency/directness (all
     required, 0-1).
 
-    ⛔ `strength` SURVIVES HERE ON PURPOSE (#14936). This is the RETIRED
-    spelling, kept answering through the #3883 shim precisely so an old caller
-    keeps working; `tortoise_mitigate_operator` no longer offers a free numeric
-    magnitude, because that is the door that ELICITS. ⚠️ `tortoise_adjust_relationship`
-    carries one only as the #15750 DEPRECATED ALIAS, which resolves to the closed
-    pair before any write and never forwards the number here.
-    Keeping the compatibility arm here is the same asymmetry the
+    ⛔ `strength` SURVIVES ON THE RETIRED DOORS ON PURPOSE (#14936). This is the
+    RETIRED spelling, kept answering through the #3883 shim precisely so an old
+    caller keeps working; `tortoise_mitigate_operator` keeps its own `strength`
+    arm for the same reason. ⚠️ The door #14936 WITHDREW it from is the LIVE one,
+    `tortoise_adjust_relationship` — and #15750 returns it there as a DEPRECATED
+    alias that resolves to the closed pair before any write and never forwards the
+    number here. Keeping the compatibility arm here is the same asymmetry the
     `tortoise_delete` shim above already has.
 
     ⛔ `credibility` is CARRIED here, never dropped (#12915 review F4):
