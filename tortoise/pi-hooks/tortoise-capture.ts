@@ -7719,6 +7719,45 @@ function reportFlush(
           : ""),
     );
   }
+  // #14700 (review round 5): the in-flight DEFERRAL is reported by name, and
+  // WITH ITS COUNT — the count is the reason `inFlightRefusals` exists, and
+  // before this line NOTHING in production read it: the field was incremented at
+  // the parse site and its only reader was a test, so the Pi operator saw the
+  // cause on the health line with no "how often", while the Python leg printed
+  // `x{summary.in_flight_refusals}`. A counter that only a test can read measures
+  // nothing in production.
+  //
+  // ⛔ THE WORDING IS THE PYTHON DRAIN'S (`_cmd_session_drain`'s in-flight line —
+  // the one that prints `x{summary.in_flight_refusals}`; NOT
+  // `_record_drain_deferrals`, which only writes the ledger and is called after
+  // it), field for field: status, CODE (the status alone is ambiguous — the org
+  // policy 409 is the other one), the `retry_after` label (`none` when the body
+  // carried none, never `0s` for a delay the server did not give), the count, and
+  // the same sentence about what happens next. Both legs write ONE
+  // `<spool>/status.json` and an operator reads whichever leg ran; a divergence
+  // here is the #14350 class of defect, not a style choice.
+  //
+  // Guarded on the IDENTITY, like the Python leg's `if summary.in_flight is not
+  // None`: a refusal whose entry was already filed by the concurrent writer
+  // blocked nothing, so there is no deferral to report — even though the refusal
+  // was counted (`entryFiled(pending)` in `flushSpool`'s deferral chain, above, is
+  // that writer winning the race).
+  if (summary.inFlight) {
+    // The identity is only ever stamped in a pass that counted at least one
+    // refusal, so `?? 1` states the invariant rather than inventing a number; it
+    // is the count the operator would get from the Python leg for the same pass.
+    const refused = summary.inFlightRefusals ?? 1;
+    const retryAfter =
+      typeof summary.inFlight.retry_after === "number"
+        ? `${summary.inFlight.retry_after}s`
+        : "none";
+    log(
+      `spool flush (${where}): capture refused as in flight (HTTP ` +
+        `${summary.inFlight.status} ${summary.inFlight.code} ` +
+        `retry_after=${retryAfter}) x${refused} — a concurrent writer holds ` +
+        `this session; the entry stays queued and re-posts on its backoff clock`,
+    );
+  }
   // #14350: the two states that are NOT a failure of any entry, reported even
   // when nothing else happened — a pass that refused to run, and a pass that
   // could not take the exclusion, are exactly the cases where a silent drain

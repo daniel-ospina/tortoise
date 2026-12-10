@@ -8213,6 +8213,16 @@ test("#14700: the in-flight 409 is NAMED durably, and never as a capacity refusa
   // deferral tail, or the `summary.inFlight` arm in `recordOutcome` — the record
   // then falls to the `attempted > 0` arm and says `ok` for a pass that filed
   // nothing, which is the false PASS #14700 is about.
+  //
+  // ⛔ AND THE COUNT MUST REACH PRODUCTION (review round 5, the one finding this
+  // row did not cover): `inFlightRefusals` was written at the parse site and read
+  // ONLY by a test, so the Pi operator got the cause on the health line with no
+  // "how often" while the Python leg printed `x{n}`. The count is asserted off the
+  // PASS's own console line below, because that is the surface the operator has —
+  // a counter only a test can read measures nothing.
+  // MUTATION THAT REDS THE COUNT HALF: drop the `summary.inFlight` arm from
+  // `reportFlush` (or print the line without `x${refused}`) — the refusal is then
+  // audible with no count, exactly the divergence the finding named.
   const spool = tmpSpool();
   for (let i = 0; i < 2; i += 1) writeSpoolEntry(spool, snapshot(`sess-inflight${i}`));
   const refused = statusFetch(409, {
@@ -8220,7 +8230,7 @@ test("#14700: the in-flight 409 is NAMED durably, and never as a capacity refusa
     message: "a capture for this session_id is already in flight — retry shortly",
     retry_after: 30,
   });
-  await sessionStartLines(spool, refused.fetchImpl);
+  const { lines } = await sessionStartLines(spool, refused.fetchImpl);
 
   const record = readCaptureStatus(spool);
   assert.equal(record?.state, "blocked", `the refusal must be named durably: ${JSON.stringify(record)}`);
@@ -8233,6 +8243,22 @@ test("#14700: the in-flight 409 is NAMED durably, and never as a capacity refusa
     `the in-flight cause must render as "capture in flight": ${line}`,
   );
   assert.ok(!line.includes(CAPTURE_SESSION_IN_FLIGHT_CODE), `raw code leaked: ${line}`);
+
+  // The pass's own console line carries the count — the Python drain's line,
+  // field for field (`_cmd_session_drain`'s, not `_record_drain_deferrals`' —
+  // that one only writes the ledger) — so an operator who ran the other leg
+  // reads the same account of the same box. TWO entries were refused in this one
+  // pass, so the count is 2 and there is exactly one such line.
+  const refusalLines = lines.filter((l) => l.includes("capture refused as in flight"));
+  assert.equal(refusalLines.length, 1, `one pass, one line: ${JSON.stringify(lines)}`);
+  assert.ok(
+    refusalLines[0]?.includes(`HTTP 409 ${CAPTURE_SESSION_IN_FLIGHT_CODE} retry_after=30s`),
+    `the line must name the CODE and the delay, not the bare status: ${refusalLines[0]}`,
+  );
+  assert.ok(
+    refusalLines[0]?.includes("x2"),
+    `the count must be readable in production, not test-only: ${refusalLines[0]}`,
+  );
 });
 
 test("#14700: a BARE or POLICY 409 is NOT labelled in flight, and a 429 stays capacity", () => {
