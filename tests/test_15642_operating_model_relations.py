@@ -619,46 +619,6 @@ def test_dependson_still_writes_a_prerequisite_and_says_so():
     assert "serves" in gloss and "access" in gloss, gloss
 
 
-def test_the_narrowing_reaches_the_prompt_the_model_CHOOSES_from():
-    """Pin the channel that CHOOSES a relation: the S2/S4 output contract.
-
-    The gloss lives in `SEMANTICS_DESCRIPTIONS`; the channel where a meaning is
-    chosen is `OUTPUT_CONTRACT`, whose tail has been `_relation_narrowing_sentence()`
-    — a sentence built by READING that map — since #15666, and the core-only
-    variants are derived from it. The assertion is on the RENDERED prompt, all
-    four variants, and on the words coming FROM the registry map: one home, so
-    the gloss the model reads and the gloss the vocabulary declares cannot drift
-    apart.
-
-    ⚠️ CORRECTED (#15737 review P1-4, verified against the base tree): an earlier
-    cut of this docstring claimed the map "had exactly ONE consumer in the tree:
-    a test" and that the narrowing "reached nothing that selects a relation".
-    That was FALSE of this PR's base — the contract already ended with the
-    sentence, so every assertion below was already true, and this test is a
-    REGRESSION PIN, not a fix. What makes it worth keeping is exactly that: the
-    sentence is the only carrier, so dropping it (or editing the map without the
-    render) reds here instead of silently reverting the ruling.
-
-    ⚠️WHAT THIS TEST DOES NOT CLAIM: that the prompt now WORKS. Prompt wording
-    is not the lever (#14936 §2 measured 0.08-0.24 across six runs on an
-    unchanged prompt); this makes the ruling REACH the chooser, and leaves the
-    measured effect to whatever is measured next.
-    """
-    gloss = SEMANTICS_DESCRIPTIONS["dependsOn"]
-    for core_only in (False, True):
-        for prompt in (v2.render_s2_prompt(core_only=core_only),
-                       v2.render_s4_prompt("S", {}, {}, core_only=core_only)):
-            assert "PREREQUISITE" in prompt, (
-                "the relations contract still offers `dependsOn` with no gloss "
-                "— the model has no reason to prefer `serves`/`access`")
-            assert gloss in prompt, (
-                "the prompt's dependsOn gloss is not the registry's — two "
-                "copies have already started to disagree")
-            assert "`serves`" in prompt and "`access`" in prompt, (
-                "the probe names dependsOn but not the two meanings the "
-                "ruling separates it FROM")
-
-
 # ── 5. `outcome` is a core Object kind ────────────────────────────────────
 
 def test_outcome_is_a_declared_object_kind():

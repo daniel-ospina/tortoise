@@ -438,8 +438,9 @@ but the honest record is the pair, not a choice between them.
   relation". Measured against this PR's base (`main @ c4e5371a8e`), that is FALSE: `OUTPUT_CONTRACT`
   has ended with `_relation_narrowing_sentence()` since #15666, and the core-only variants derive from
   it, so every render already carried the gloss. The narrowing was wired into the choosing channel
-  already; what was missing was the RECORD of it here, which is what this section now states. Whether
-  the wording moves the measure is NOT claimed (prompt wording is not the lever — §2).
+  already — pinned on base by `test_the_narrowing_rides_the_prompt_on_every_variant` — so this PR
+  changes nothing about it; what was missing was the RECORD of it here, which is all this section now
+  adds. Whether the wording moves the measure is NOT claimed (prompt wording is not the lever — §2).
 - **A bare `access` is REFUSED by every generic door.** `link_entities` / `tortoise_create_edge` carry
   no qualifier parameter and the structural mint has no property slot (§9.6), so they refuse `access`
   outright (`pack_registry.bare_edge_refusal`); the qualified write is the relation RECORD, whose
