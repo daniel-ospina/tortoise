@@ -36,7 +36,7 @@ The contract these tests pin:
   recorded decision, so a REFUSAL here would be a reopen for the owner.
   ⛔ The re-route's authority is the CLASSIFIER's partition plus the §5 Subject
   vocabulary — NOT the write-gate vocabularies. ``objectKind``'s bucket accepts
-  the bare form of 56 legacy names, so routing from it re-labelled an
+  the bare form of its legacy names, so routing from it re-labelled an
   explicitly Subject-typed ``create_subject('pi-agent', 'agent')`` write (a bare
   name with no classifier section) into an ``:Object`` and redded two shipped
   tests. A kind only that vocabulary knows is REPORTED and left on the layer
