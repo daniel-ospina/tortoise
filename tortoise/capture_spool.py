@@ -5029,6 +5029,13 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
       (it clears itself, and it is the ENTRY's business — ``attempts``).
     * ``409`` untyped with no wait — charged: YES; recorded: YES (a policy no
       retry clears).
+    * ``409`` typed ``capture_recording_disabled`` — the POLICY arm — charged: NO;
+      recorded: YES, and TERMINAL: ``_flush_one`` QUARANTINES it
+      (``_quarantine_entry``: a ledger record FIRST, then ``terminal_failure`` on
+      the entry, kept and re-armable by ``--retry-terminal``). Charged nothing
+      because no wait clears it — the four 30 s backoffs the pre-#14700 code spent
+      on it were the defect. This row is the one the diff added, so it is named
+      here rather than left to be inferred from the two ``409`` rows above.
     * ``5xx`` / transport / ``408`` / ``3xx`` — charged: YES; recorded: NO.
     * a PERMANENT refusal (``422``/``400``/…) — charged: NO and not deferred at
       all: ``_flush_one`` QUARANTINES it before any of the arms above
@@ -5039,9 +5046,13 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     not imply "box-level charging" — the two questions are answered separately,
     by ``_flush_one`` and by ``_is_recordable_conflict`` respectively.
 
-    A pass that attempted nothing writes nothing: an entry inside its backoff
-    window was not retried, so the earlier refusal is still the last thing known
-    about it. ``draining``/``inactive``/``unreadable`` are DERIVED from the
+    A pass that attempted nothing earns no state of its OWN: it may still COPY A
+    STANDING REFUSAL FORWARD (the carry — when the parked evidence is still there,
+    or when the scan could not read it and therefore proves nothing), and it may
+    CLEAR one whose parked entries are positively gone, but it never names a fresh
+    cause. An entry inside its backoff window was not retried, so the earlier
+    refusal is still the last thing known about it.
+    ``draining``/``inactive``/``unreadable`` are DERIVED from the
     spool and the credential on each line, never stored.
     """
     quota = summary.quota
@@ -5568,10 +5579,10 @@ def _flush_claimed(
     # entries waited on a human `--retry-terminal` AND the record flipped to `ok` on
     # this very pass, so the drain line and the health line both read healthy with the
     # turns still unfiled — the false PASS this PR exists to remove.
-    # ⛔ AND THE COUNT IS PUBLISHED EVEN WHEN NOTHING FILED, because the status
-    # writer's standing carry is gated on this evidence still being on disk (review
-    # finding): with the carry unconditional, a human re-arm followed by a genuine
-    # 402 left the box reading `409 recording disabled` forever.
+    # ⛔ AND THE COUNT IS PUBLISHED EVEN WHEN NOTHING FILED, because the RE-ARM is
+    # gated on it. ⛔ NOT the standing carry: `_record_capture_status` asks its own
+    # question at RECORD time (`policy_parked_ids(root)`), because the record is
+    # written at pass END and a peer may park inside our window.
     summary.policy_parked = len(policy_parked)
     if summary.filed > 0 and policy_parked:
         rearm_policy_parked_entries(root, policy_parked)
