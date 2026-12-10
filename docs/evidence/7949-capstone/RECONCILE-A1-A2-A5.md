@@ -181,7 +181,8 @@ gap is **closed**, and `#10984`'s blocker `#11001` is **CLOSED** (2026-11-06T19:
    `return create_operator(payload)`, while a `[^[:alnum:]_.]` class (which EXCLUDES the dot) exits 1
    on the receiver-qualified `sdk.create_edge(payload)` — each is blind to one half (both measured), and
    a wrap across two lines drops the pathspec and greps the whole tree. The tokenized pin in
-   `tests/test_7949_capstone_measure.py` is the complete check; this command is its
+   `tests/test_7949_capstone_measure.py` WAS the complete check (DELETED with that suite by
+   `#15731`); this command is now the only check — its
    hand-reproducible form.
    ⛔ **Do not use the bare token count.** `grep -c -E 'create_edge|create_about_edge|create_operator'`
    printed **0** at this record's base and prints **4** on `origin/main`, because `#11205`'s explanation
@@ -200,8 +201,8 @@ gap is **closed**, and `#10984`'s blocker `#11001` is **CLOSED** (2026-11-06T19:
    `origin/main` carried a figure correct for `main`, and this branch's head had ALREADY moved
    the writer a further +25 lines past it while its three cites still said `21336` — 54 SHORT of
    where the writer actually sat, i.e. stale at its own head, which is the drift this note
-   exists to catch (`tests/test_7949_capstone_measure.py`'s reconcile-cite arm is what reds on
-   it). FIVE statements move together and never one alone: the prose cite above, the bare
+   exists to catch (`tests/test_7949_capstone_measure.py`'s reconcile-cite arm WAS what redded on
+   it; DELETED by `#15731`). FIVE statements move together and never one alone: the prose cite above, the bare
    parenthetical here, the `sed` below, `probes/capstone_measure.py:281`'s docstring, which
    carried that same short number, and `README.md`'s "reached from the capture path at
    `sdk.py:<n>`" sentence, which names the same call and was the statement an earlier cut of this
@@ -734,15 +735,36 @@ git grep -n 'create_operator' -- tortoise/extractor_v2.py                 # :104
 # call, which is why it is not a second consumer). §0 above records the change; do not argue A1
 # from the retired premise (that is the "second producer the epic forbids" argument).
 .venv/bin/python3 -m tortoise pack validate packs/dev      # 6 declared hierarchies, exit 0
-git grep -n apply_hierarchy_edges -- tortoise/ tests/   # 12 lines on this merge: 9 in
-                                                          # tests/test_pack_hierarchy_11001.py, 1 in
-                                                          # tests/test_7949_capstone_measure.py, plus
-                                                          # `__all__` and `def` in pack_hierarchy.py
-                                                          # (§1 above counts 11 because it says "all in"
-                                                          # the one test file and misses the 7949 hit.)
+git grep -n apply_hierarchy_edges -- tortoise/ tests/   # THE READING at this head — and the SAME at 15d3659489aef^:
+                                                          # 11 lines over TWO files (`test_pack_hierarchy_11001.py`
+                                                          # 9, `pack_hierarchy.py` 2).
+                                                          # ⛔ THE "12 lines" THIS ROW CARRIED WAS **CORRECT WHEN IT
+                                                          # WAS TYPED** — 9 + 1 + 2 = 12 over THREE files, the 1 being
+                                                          # `tests/test_7949_capstone_measure.py`. MEASURED TRUE at
+                                                          # `e23cf75b^`: that file DID carry one
+                                                          # `apply_hierarchy_edges`, an
+                                                          # `assert pack_hierarchy[431 - 1].strip() == "def
+                                                          # apply_hierarchy_edges("` line-number pin. THREE later
+                                                          # commits moved the reading off 12, and then off 11:
+                                                          # `e23cf75b` (2026-11-20) added a 1-line hit in
+                                                          # `tests/test_docs_citation_refs.py` (→ 13 over four);
+                                                          # `8c373f59` (2026-11-23, `#14439`'s cut B) REMOVED the
+                                                          # 7949 pin (→ 12 over three again, but a DIFFERENT 12);
+                                                          # `7d9e7b99` (2026-11-24) removed the docs-cites hit
+                                                          # (→ 11 over two). `#15731` then DELETED the 7949 file and
+                                                          # changed NEITHER figure: 11 over two files was already the
+                                                          # reading at `15d3659489aef^`.
                                                           # ⚠️ THE SCOPE IS THE CLAIM: unscoped this
-                                                          # command returns 22 across 8 files, including
-                                                          # this record's own citations,
+                                                          # command returns 7 files — at this head and at
+                                                          # `ef7f6e0062c1e`, its parent, unchanged — and a LINE
+                                                          # total that this row moves itself. That total was 21
+                                                          # lines before this row was rewritten (MEASURED at
+                                                          # `ef7f6e0062c1e`); rewriting it to say what actually
+                                                          # happened added citations, so it is not typed here —
+                                                          # exactly the self-counting drift the
+                                                          # `plan_hierarchy_edges` row below refuses a total for.
+                                                          # The 7 files are the stable half — including this record's
+                                                          # own citations,
                                                           # its index row and tools/pack_relation_census.py
 git grep -n plan_hierarchy_edges -- tortoise/ tests/      # the ENUMERATION is the claim, not a total:
                                                           # 9 + 2 + 3 across the other three test
@@ -814,16 +836,31 @@ git grep -c 'result\["relations"\]' -- tests/          # tree-wide MATCHES — �
                                                           # tests/test_10999_batch_story_relations.py —
                                                           # 56 — assertions on the channel; tests/eval/
                                                           # write_path/test_write_path_relation_lane.py
-                                                          # — 3 — and tests/test_7949_capstone_measure.py
-                                                          # — 4 — SOURCE-TEXT scans and one prose comment, not
-                                                          # consumers: one is the `extractor_v2.py` scan
-                                                          # (`:16716`) that derives the doc's cite, two are the
+                                                          # — 3 — and NOTHING ELSE. Both figures are the same
+                                                          # at this head AND at `15d3659489aef^`, the last state
+                                                          # before the 7949 suite was deleted: `git grep -c
+                                                          # 'result\["relations"\]' -- tests/` returns TWO files
+                                                          # at each end (`test_10999_batch_story_relations.py` 56,
+                                                          # `test_write_path_relation_lane.py` 3).
+                                                          # ⛔ THE THIRD ENTRY THIS TALLY CARRIED —
+                                                          # `tests/test_7949_capstone_measure.py` — 4 — WAS THERE
+                                                          # WHEN IT WAS TYPED: MEASURED at `8bc2c3d0`, that file
+                                                          # carried four hits — `:16647` and `:16736` prose
+                                                          # comments, `:16716` the `extractor_v2.py` source scan
+                                                          # that derives the doc's cite, and `:16739` its matcher
+                                                          # assertion — i.e. SOURCE-TEXT scans and prose, NOT
+                                                          # consumers, exactly as the entry said. `8c373f59`
+                                                          # (2026-11-23, `#14439`'s cut B) removed all four, so the
+                                                          # entry went stale seventeen days before the deletion.
+                                                          # `#15731` DELETED the file and changed NEITHER figure
+                                                          # (56 + 3 over two files was already the reading at
+                                                          # `15d3659489aef^`).
                                                           # ⛔ NEITHER side of this merge's conflict printed this
                                                           # number: HEAD said `:15100`, `origin/main` said
                                                           # `:15096`, and BOTH were stale on the merged tree
                                                           # because this branch's own added rows move the scan
-                                                          # line — so it is RE-DERIVED by the TEST (`_self_scan_line` in
-                                                          # `tests/test_7949_capstone_measure.py`) rather than side-picked, at
+                                                          # line — so it WAS RE-DERIVED by the TEST (`_self_scan_line` in
+                                                          # `tests/test_7949_capstone_measure.py`, DELETED by `#15731`) rather than side-picked, at
                                                           # whatever the head you merge derives. ⛔ **The two figures this
                                                           # note once typed (`:15228`, then `:15391`) are both refuted by
                                                           # later commits on this branch (#13802 review, P2)**: the value the guard reads at THIS
@@ -848,10 +885,11 @@ git grep -c 'result\["relations"\]' -- tests/          # tree-wide MATCHES — �
 #     the file's last line).
 #     A literal `result\["relations"\]` grep is blind to a REBIND — that is this block's own
 #     lesson (see the `-- tortoise/` scope note above), applied to itself.
-#   • `test_7949_capstone_measure.py`: the hit is a scan of `extractor_v2.py`'s source lines used to
-#     DERIVE the cite — a citation pin, not a consumer.
-# So: 1 file reads the channel through the literal name (`test_10999`), 1 reads it through a rebind
-# (`write_path_relation_lane`), and 1 does not read it at all (the pin). `"relations"` is a
+#   • `test_7949_capstone_measure.py`: the hit WAS a scan of `extractor_v2.py`'s source lines used to
+#     DERIVE the cite — a citation pin, not a consumer. (#15731 DELETED that file, so this arm has no
+#     subject at this head.)
+# So, at this merge: 1 file reads the channel through the literal name (`test_10999`), 1 reads it through a rebind
+# (`write_path_relation_lane`), and 1 did not read it at all (the pin, now deleted). `"relations"` is a
 # RESULT-level key (`extractor_v2.py:12749`, `"relations": payload_relations`), which is why both
 # readers can see it at all.
 # ⚠️ The third file was added after this record was written, so the earlier "TWO files … 59"
@@ -947,9 +985,10 @@ Suites run at `80c912244`, through `tools/test_lane.py run` (private lane contai
   same reason the child says: writing a second producer is the failure the epic forbids.
 - **It adds no test and no CI gate on purpose.** The facts it relies on are of **three** kinds, and
   each is pinned where it belongs — or is explicitly **not** a pin:
-  1. **Pinned numbers** — the E1 shares by `tests/test_e1_e2_measurement.py`
-     (`MEASURED_BEFORE_SHARE = 0.60`, `MEASURED_SHIPPED_REDUCTION = 0.0`) and the 0-of-25 corpus arm by
-     `tests/test_referentiality_11021.py`.
+  1. **Pinned numbers** — the E1 shares WERE pinned by `tests/test_e1_e2_measurement.py`
+     (`MEASURED_BEFORE_SHARE = 0.60`, `MEASURED_SHIPPED_REDUCTION = 0.0`; DELETED by `#15731`) and the
+     0-of-25 corpus arm by
+     `tests/test_referentiality_11021.py` (live).
   2. **A tracker fact** — the merge states, with the re-derivation command written out in §5.
   3. **⛔ A MEASUREMENT RECORD, not a pin** — the §3 census figures (`Subject: 19`, `aboutSubject: 21`,
      the 9 relationship types with no `hasPart`) are read out of a committed scored log

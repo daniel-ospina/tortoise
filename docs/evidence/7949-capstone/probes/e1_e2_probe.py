@@ -1,5 +1,12 @@
 """E1 + E2 on ONE run, one corpus (#9076 — epic #7949).
 
+⛔ **STATUS (#15731, 2026-12).** Every `tests/test_7949_*` and `tests/test_e1_e2_measurement.py`
+reference BELOW this header names a file that change DELETED, with the rest of the `#7949`/`#9075`
+document-pin suite, under the `#14948` ruling ("measuring the artifact is not measuring the product —
+delete it"). Read the present-tense "pinned by …" / "exec'd from …" sentences as a RECORD of what was
+pinned when these numbers were taken, not as a live claim: nothing in the tree asserts them now. This
+file is kept as ARCHIVAL EVIDENCE, along with the outputs it produced.
+
 **What this probe is for.** The epic's central statement is that *E1 and E2 pull
 against each other*: a selection filter tuned to drop `^the <X>` Objects can hit
 its E1 bar while quietly dropping the state values E2 exists to preserve. Two

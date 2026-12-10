@@ -21033,10 +21033,10 @@ __all__ = [  # noqa: RUF022
 # ── #5087: the S2.2/S2.3 typed-decision seam's two call sites ───────────────
 #
 # Appended at the END of this module on purpose: the capstone evidence bundle
-# (`docs/evidence/7949-capstone/`) cites ~115 LINE NUMBERS in this file, checked
-# by `tests/test_7949_capstone_measure.py`, and an insertion anywhere above them
-# re-stales all of them. A function defined after its caller is fine (calls
-# resolve at run time), so the seam's wiring costs the bundle nothing.
+# (`docs/evidence/7949-capstone/`) cites LINE NUMBERS in this file, and an insertion
+# above them re-stales them. The sweep that graded those cites went in two cuts:
+# the bundle's own on 2026-12-06/07 (#15471/#15510), the file itself by #15731. A
+# function after its caller is fine (calls resolve at run time), so the seam costs the bundle nothing.
 
 def _s2_seam_armed() -> bool:
     """Whether `TORTOISE_S2_DECISION_SEAM` is truthy — the seam's ONE arming read.
@@ -21107,11 +21107,11 @@ def _s2_seam_tail_decider():
 # ── #9775: the compact render's GUARANTEE tail ──────────────────────────────
 #
 # Appended at the END of this module for the same reason the #5087 block above
-# is: `docs/evidence/7949-capstone/` cites ~115 LINE NUMBERS in this file
-# (checked by `tests/test_7949_capstone_measure.py`), and an insertion anywhere
-# above them re-stales every one. `_render_master_compact` therefore keeps its
-# exact line shape and calls this on its existing final line — a function
-# defined after its caller is fine, calls resolve at run time.
+# is: `docs/evidence/7949-capstone/` cites LINE NUMBERS in this file. That sweep
+# went in two cuts — the bundle's own on 2026-12-06/07 (#15471/#15510), the file by
+# #15731 — so an insertion above them re-stales every one.
+# `_render_master_compact` therefore keeps its exact line shape and calls this on
+# its existing final line — a function after its caller is fine, calls resolve at run time.
 
 
 def _compact_guarantee_tail(master: dict, lines: list[str]) -> str:
@@ -22264,13 +22264,13 @@ def _mitigation_target_warning(t_src, t_dst, target_mech,
         f"declared mechanism ({target_mech!r}) exists to attach to")
 
 # ── #14343: S4's embed-list serialization ─────────────────────────────────────
-# ⛔ APPENDED AT EOF ON PURPOSE. This module carries ~50 pinned `:NNNN` citations
-# in the #7949 capstone bundle (`README.md`, `PRE-REGISTRATION.md`, the change
-# control log) and in its own message strings, and `tests/test_7949_capstone_measure.py`
-# resolves every one of them against this file. An absolute line number is derived
-# data stored as a literal, so an insertion ABOVE the highest cite (17,917 here)
-# re-points all of them. Placing the helper below every cited line costs nothing
-# at call time (the name resolves at CALL, not at definition) and moves no cite.
+# ⛔ APPENDED AT EOF ON PURPOSE. This module carries `:NNNN` citations in
+# the #7949 capstone bundle (`README.md`, `PRE-REGISTRATION.md`, the change
+# control log) and in its own message strings; `tests/test_7949_capstone_measure.py`
+# resolved the SEAM cites until #15731 deleted it (the bundle's own sweep went in
+# #15471/#15510). An absolute line number is derived data stored as a literal, so
+# an insertion ABOVE the highest cite re-points all of them.
+# Placing the helper below every cited line costs nothing at call time (the name resolves at CALL, not at definition) and moves no cite.
 
 
 def _embed_json_kwargs() -> dict:
