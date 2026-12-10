@@ -110,12 +110,12 @@ version: 1
 # registrations `#15179` (`5f5b7ab`) landed (`tests/test_15147_decision_state_table.py` and
 # `tests/test_15147_event_lifecycle.py`, both `core`, neither of which held a `durations` row when
 # this clause was written; the sweeps since have given each a reading). ⛔ This change's own delta is stated by the
-# SET DIFFERENCE below, not by a possessive — and at THIS head it is ONE member ADDED and nothing
-# retired: `set(fast_pool(head)) - set(fast_pool(main))` returns exactly
-# `test_15429_search_wire_shape.py`, this PR's own (ONE `core` registration and NO `durations`
-# row), while the reverse returns `[]`; NO `durations` key moves with it — the added member packs
-# at the flat `DEFAULT_FAST_WEIGHT` — and no existing key changes — stated once, in the head-delta
-# paragraph below. ⛔ THE
+# SET DIFFERENCE below, not by a possessive. ⛔ DO NOT READ A DIRECTION OUT OF THIS PARAGRAPH: it is
+# the FORM that is durable. The forward set names what THIS head added and the REVERSE names what
+# it retired — so a branch that deletes suite files shows them in the REVERSE, and a branch that has
+# not yet absorbed main shows main's own newer members there too. Both are re-derived at the head
+# you are reading (the parse below), never carried: `#14948`/ #15732 retires two suite files here,
+# and that is visible in one place only — the reverse set difference. ⛔ THE
 # "ADDS ONE row `tests/test_11609_p12_query_destination.py` … RETIRES FOUR suite files" READING THAT
 # ONCE STOOD HERE IS A RECORD OF THE `#14916`-ERA LANE, NOT OF THIS TREE: those four retirements and
 # that one added row came with `main` (`#14916`), and they do NOT all land the same way — the ONE
@@ -872,8 +872,8 @@ version: 1
 # `durations` ON THAT BASE differed only by this delta's own row (measured at the base it was cut
 # against: the
 # forward set was that one file, the reverse `[]`, and the `durations` value-diff then held no entry
-# with those two keys-only sets differing; at THIS head the forward pool direction is that one
-# member, the reverse is `[]`, and the value-diff set is `[]`);
+# with those two keys-only sets differing; ⚠️ at a head that RETIRES a registered file the reverse is
+# non-empty instead, which is the ONLY place this branch's own retirements show);
 # while `durations_floors`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
 # `durations_held_equal` and `on_demand` compare EQUAL key for key and value for value, and so does
 # `durations_captured_at` (`2026-12-07T04:38:02Z` on BOTH sides — that sweep is `main`'s OWN
@@ -886,8 +886,10 @@ version: 1
 # `test_evidence_8503_claims`, `test_extractor_v4_citation_rot`) — measured `tier1` 99 here
 # against `main`'s 107 with an EMPTY head-only set. That was the most consequential CI effect OF
 # THAT LANDING, because `tier1` is the ONLY lane a docs-only diff runs: a docs-only edit ran
-# eight fewer guards than it had. ⛔ NONE OF IT IS THIS HEAD'S DELTA — this change retires nothing
-# and `tier1` counts 99 on both sides here. ⛔ RE-MEASURE, DO NOT CARRY: the per-key parse is the durable FORM (it settles
+# eight fewer guards than it had. ⛔ NONE OF IT IS THIS HEAD'S DELTA — and ⛔ RE-MEASURE, DO NOT
+# CARRY: this branch DOES retire a `tier1` member (the `#7948` census, `#14948`/ #15732), so a
+# `tier1` count read here would be a number that was true on the fold that wrote the clause and is
+# not true on this one. Parse both sides at the head in question. ⛔ RE-MEASURE, DO NOT CARRY: the per-key parse is the durable FORM (it settles
 # which head a reading describes), and this reading is bound to the tip this fold takes — but NO sha
 # is typed in that seat, because a sha there documents the tree it was measured at only until the
 # next landing, which is the rot this block exists to remove.
@@ -14037,7 +14039,9 @@ tier1:
 # that diff's `test_files` did not contain this module in any leg. The file is
 # DB-free on the doc legs (the `TEST_RECORD_DB_URI` arms SKIP unarmed, 3.4 s on
 # the committed `durations` map), the same no-DB docs-only shape as the guards
-# above — #7948/#9397/#10191 all sit in this arm for this identical reason.
+# above — #9397 sits in this arm for this identical reason (`#7948` was here and its
+# file is deleted by `#14948`/ #15732; `#10191` was retired by `#15355` — see the
+# header block's own record).
 - test_9555_narrative_carrier.py
 # #13099: the evidence record's own pins (`core` + `eval` above). This module
 # recomputes every §5 table cell from `docs/evidence/13099-text-gate/artifact.json`

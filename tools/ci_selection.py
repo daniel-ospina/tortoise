@@ -4019,7 +4019,22 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # pattern is dead on arrival. `CORE_ALSO` is the one mechanism both loops
              # consult. Pinned by
              # tests/test_15629_armed_capture_probe.py::test_a_bundle_only_diff_selects_this_suite.
-             "docs/evidence/15629-armed-capture/")
+             "docs/evidence/15629-armed-capture/",
+             # #14948 / #15732: `tests/test_14691_noise_evidence.py` is the SURVIVOR of the two
+             # `#14691` bundle guards (the T6 sibling was deleted), and it is KEPT by the owner
+             # ruling as the customer-facing noise proof — so it needs the protection the T6
+             # guard had and it never had itself. Its subject is
+             # `docs/evidence/14691-noise-validation/`'s committed receipts and corpus, and
+             # `docs/` is a flat `NON_PYTHON_PREFIXES` entry: MEASURED before this entry,
+             # `--changed-files docs/evidence/14691-noise-validation/out/t1-t5-score.json` ->
+             # `surfaces: []` with this suite ABSENT from `test_files` (the same for
+             # `REPORT.md`). So the falsifiers for the five verdicts ran when someone edited the
+             # TEST and never when someone rewrote the artifact they grade — the fail-OPEN
+             # direction, on the one file the ruling says to keep. Same #1349/#3332/#3616
+             # silent-drop class, same PREFIX-not-a-file list reasoning as the entry above.
+             # Pinned by
+             # tests/test_14691_noise_evidence.py::test_a_bundle_only_diff_selects_this_suite.
+             "docs/evidence/14691-noise-validation/")
 NON_PYTHON_PREFIXES = (
     "docs/", "website/", "product/", "legal/", "growth/", "engineering/",
     "finance-accounting/", "menu-bar/", "ux/", "data/", "operations/",
