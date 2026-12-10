@@ -476,7 +476,8 @@ class TestSessionsQuota:
         tenant = TortoiseSDK(db, namespace=tid)
         try:
             tenant._capture_session(
-                [{"role": "user", "content": "okay"}], session_id="only_s1")
+                [{"role": "user", "content": "we discussed the strategy"}],
+                session_id="only_s1")
             # ~10 non-Session nodes: turn Point + Event + extracted points
             tenant._create_point("statement", "plain non-episodic point")
             for i in range(8):
@@ -1238,7 +1239,8 @@ class TestObjectSubjectQuota:
         tenant = self._tenant(reg_sdk, tmp_path)
         try:
             tenant._capture_session(
-                [{"role": "user", "content": "okay"}], session_id="cap_s1")
+                [{"role": "user", "content": "we discussed the strategy"}],
+                session_id="cap_s1")
             # 1 value point + 1 minted Object = 2 (the Session/turn Point/
             # Event/Source nodes stay episodic and are excluded)
             assert count_org_usage(tid, "points", sdk=tenant) == 2
@@ -1350,7 +1352,8 @@ class TestEventQuota:
         tenant = self._tenant(reg_sdk, tmp_path)
         try:
             tenant._capture_session(
-                [{"role": "user", "content": "okay"}], session_id="ev_s1")
+                [{"role": "user", "content": "we discussed the strategy"}],
+                session_id="ev_s1")
             assert count_org_usage(tid, "points", sdk=tenant) == 2
         finally:
             tenant.close()
@@ -1441,7 +1444,8 @@ class TestIsEpisodicBackfill:
         try:
             proj = tenant._get_proj()
             tenant._capture_session(
-                [{"role": "user", "content": "okay"}], session_id="new_s1")
+                [{"role": "user", "content": "we discussed the strategy"}],
+                session_id="new_s1")
             # Nothing to backfill — new capture nodes already carry the flag
             # (turn Point, Event, and the session-provenance Source all stamp
             # is_episodic at creation; _link_source stamps session refs, #1486).
