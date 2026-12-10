@@ -1219,7 +1219,7 @@ def _verdict(metrics: dict[str, Any]) -> dict[str, Any]:
                 # `zero` — any move off 0 is the failure.
                 ("exact_same_url_duplicate",
                  metrics["exact_same_url_point_delta"]),
-                ("exact_same_url_source_link_lost",
+                ("exact_same_url_source_link_duplicated",
                  metrics["exact_same_url_source_link_delta"]),
                 ("exact_different_url_duplicate",
                  metrics["exact_different_url_point_delta"]),
@@ -1672,6 +1672,23 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     # closed on absence (a dropped metric is a regression); so does this.
     if not rows:
         problems.append("no metric in either receipt — nothing was compared")
+    # ⛔ ABSENT FROM BOTH SIDES IS NOT "NOT APPLICABLE". `rows` is built from
+    # `set(b) | set(a)`, so a graded metric that NEITHER receipt carries lands
+    # in no row, no warning and no refusal — measured in review, a pair carrying
+    # the full v3 key set MINUS `never_across_rivals_closed` printed
+    # `safe=True comparable=True` and exited 0, with that precision guard in no
+    # row and no refusal. The comment above says "everywhere else this tool
+    # fails closed on absence"; this is the one place it did not. `compare()`
+    # knows the graded surface exactly (`METRIC_DIRECTIONS`), so it requires the
+    # AFTER receipt to carry all of it: an AFTER that did not measure a metric
+    # cannot be evidence that the metric is fine. (Tool-produced receipts are
+    # complete — the schema is compared above, so this arm is for a trimmed or
+    # caller-built receipt.)
+    missing_after = sorted(set(METRIC_DIRECTIONS) - set(a))
+    if missing_after:
+        problems.append(
+            "the AFTER receipt does not carry the graded metric surface — "
+            "NOTHING was measured for: " + ", ".join(missing_after))
     if before.get("tool") != after.get("tool"):
         problems.append("different tool")
     if before.get("schema_version") != after.get("schema_version"):
@@ -1705,6 +1722,18 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
         warnings.append(
             "the BEFORE receipt was measured on a DIRTY tree — its numbers "
             "describe uncommitted content")
+    # ⛔ The AFTER half is the one carrying the CLAIMED improvement, so a dirty
+    # AFTER is the more dangerous of the two: the comparison then certifies an
+    # improvement that may not exist at the commit it names, and the render used
+    # to print `abc123 -> abc123` with nothing saying the second measurement was
+    # uncommitted. Warned (not refused), like its BEFORE sibling — the numbers
+    # are still a real measurement, of a tree that is not the commit.
+    dirty_after = (after.get("head") or {}).get("dirty")
+    if dirty_after:
+        warnings.append(
+            "the AFTER receipt was measured on a DIRTY tree — the numbers this "
+            "comparison grades describe uncommitted content, so an improvement "
+            "may not exist at the commit it names")
     # ⛔ The instrument's own blind spots must reach the surface the next lane
     # reads. A transcribed seam is the sharpest case: deleting the gate it
     # transcribes leaves this tool reporting the OLD gate's behaviour, so a
@@ -1806,11 +1835,23 @@ def render_summary(receipt: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _side_label(side: dict[str, Any]) -> str:
+    """``<commit12> (dirty tree)`` — the marker a comparison header must carry.
+
+    ⛔ A comparison between two measurements of DIFFERENT trees is not the
+    before/after it appears to be, and the header is where a reader sees it: an
+    AFTER measured on a dirty worktree used to render as
+    ``abc123 -> abc123`` with nothing saying the second number is uncommitted.
+    """
+    commit = (side.get("commit") or "?")[:12]
+    return f"{commit} (dirty tree)" if side.get("dirty") else commit
+
+
 def render_comparison(result: dict[str, Any]) -> str:
     lines = [
         f"#15700 WU0 — before → after "
-        f"({(result['before']['commit'] or '?')[:12]} → "
-        f"{(result['after']['commit'] or '?')[:12]})",
+        f"({_side_label(result['before'])} → "
+        f"{_side_label(result['after'])})",
         "",
         "| metric | before | after | direction | status |",
         "|---|---|---|---|---|",

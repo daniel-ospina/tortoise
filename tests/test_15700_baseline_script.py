@@ -321,6 +321,16 @@ def test_the_verdict_names_every_failing_graded_metric(receipt):
                   dict(base, **{metric: _red_value(metric)}))["baseline_failures"]]
     assert unread == [], f"graded metric(s) no verdict field names: {unread}"
 
+    # ⛔ The LABEL has to name the state the number actually reports. The
+    # same-URL source-link delta is a sum of per-row appends and never negative
+    # (`_ClaimLedger.ingest` only ever appends a link or seeds one), so a red
+    # reading there is an EXTRA/duplicated link, not a lost one — a lane
+    # dispatched by a "lost" label would hunt provenance loss on the one axis
+    # that structurally cannot see it.
+    assert baseline._verdict(
+        dict(base, exact_same_url_source_link_delta=1))["baseline_failures"] == [
+            "exact_same_url_source_link_duplicated"]
+
     # The live receipt agrees: whatever its own numbers are, a red minted leg can
     # only appear in the verdict if the verdict reads the metric.
     if receipt["metrics"]["exact_minted_id_skipped_folds"]:
@@ -579,6 +589,36 @@ def test_comparison_grades_each_metric_in_its_own_direction():
         _receipt(paraphrase_source_attachments=0))
     assert unattached["still_failing"] == ["paraphrase_source_attachments"]
     assert unattached["safe"] is False
+
+    # ⛔ ABSENT FROM BOTH SIDES is not "not applicable". `rows` is built from
+    # `set(before) | set(after)`, so a graded metric NEITHER receipt carries
+    # lands in no row, no warning and no refusal — measured in review, a pair
+    # carrying the whole v3 key set MINUS `never_across_rivals_closed` printed
+    # `safe=True comparable=True`, exit 0, with that precision guard in no row
+    # and in no refusal. The AFTER receipt must carry the graded surface.
+    trimmed = {name: value for name, value in _receipt().get("metrics", {}).items()
+               if name != "never_across_rivals_closed"}
+    both_trimmed = baseline.compare(
+        {"mode": "offline", "head": {"commit": "test"}, "metrics": trimmed},
+        {"mode": "offline", "head": {"commit": "test"}, "metrics": trimmed})
+    assert both_trimmed["comparable"] is False
+    assert both_trimmed["safe"] is False
+    assert any("never_across_rivals_closed" in problem
+               for problem in both_trimmed["comparisons_refused"])
+
+    # ⛔ A DIRTY AFTER receipt is the one carrying the CLAIMED improvement: the
+    # comparison would certify an improvement that may not exist at the commit
+    # it names, and the header rendered `test -> test` with nothing saying the
+    # second measurement was uncommitted. Warned, like its BEFORE sibling.
+    dirty_after = _receipt()
+    dirty_after["head"] = {"commit": "test", "dirty": True}
+    dirty = baseline.compare(_receipt(), dirty_after)
+    assert any("AFTER receipt was measured on a DIRTY tree" in warning
+               for warning in dirty["warnings"])
+    assert "dirty tree" in baseline.render_comparison(dirty)
+    # …while a clean pair says neither.
+    assert not any("DIRTY" in warning for warning in clean_pair["warnings"])
+    assert "dirty tree" not in baseline.render_comparison(clean_pair)
 
     # Two receipts from different instruments are not a before/after at all.
     other_mode = _receipt()
