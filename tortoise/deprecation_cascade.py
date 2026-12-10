@@ -78,6 +78,7 @@ from .choice_sets import (
     SetState,
     _currency,
     _current_member_ids,
+    _member_buckets,
     _mitigations_of,
     _plural,
     _resolve_reference,
@@ -174,10 +175,17 @@ class SetImpact:
     word: str
     charge: str
     arm: str                      # "source" | "member"
-    members: tuple[str, ...]      # the memberships this arm CLOSES: the set's live
-                                  # members for a source arm (they stay live —
-                                  # §6.1: a non-current source does not bucket
-                                  # them), the ending members for a member arm
+    members: tuple[str, ...]      # the membership set the line DISCLOSES as the
+                                  # one that STILL RENDERS once this call is done:
+                                  # the RENDER set (fold-live and current, so a
+                                  # draft counts — it renders but prices no pairs)
+                                  # minus the members this call itself ends; the
+                                  # ending members for a member arm
+    #: Memberships that render NOW and that THIS call ends — the source arm
+    #: retires no membership edge (§6.1), but a member that ends as a part stops
+    #: rendering as a member, so the line must not count it as staying. For a
+    #: member arm these ARE the disclosed endings, so the field equals `members`.
+    ending_members: tuple[str, ...]
     operators: tuple[str, ...]    # the pair operators the projection will delete
 
 
@@ -280,6 +288,82 @@ def _set_parts(states: list[SetState], whole: str) -> list[str]:
 
 def _set_parents(states: list[SetState], part: str) -> list[str]:
     return [state.source for state in states if part in state.live]
+
+
+def _live_below(proj, states: list[SetState], nodes: dict, load, start: str) -> list[str]:
+    """The LIVE structure nodes at the bottom of ``start``'s ended subtree.
+
+    ⛔ THIS IS THE WHOLE QUESTION — “does it have parts” is not the same as “could a
+    deeper walk end something below it”, and the descent answers the second one for
+    free. A subtree of ended nodes ending in parts that a LIVE whole holds up is one
+    no deeper bound can do anything about — the same question the `live_wholes`
+    branch asks one level up, asked through the ended spine instead of assumed.
+    Descends only through NON-current structure (that is the only way an ended part
+    can hide a live orphan), so the cost is bounded by the ended subtree under ONE
+    boundary candidate, not by the graph.
+
+    ⛔ IT IS ALSO WHY THERE IS NO CHEAPER GUARD IN FRONT OF IT: an earlier revision
+    called a `_has_parts` check before this one, on the theory that a leaf is the
+    common case and the check saves queries. For a leaf this descent IS a single
+    `_bare_children` call — the same one `_has_parts` made — so the guard saved
+    nothing and cost one query per boundary candidate. It was deleted, and nothing
+    depends on its absence: the row and `bounded` are both gated on this returning a
+    non-empty list.
+    """
+    seen = {start}
+    found: list[str] = []
+    stack = [start]
+    while stack:
+        current = stack.pop()
+        kids = [p for _w, p in _bare_children(proj, [current])]
+        kids.extend(_set_parts(states, current))
+        load(kids)
+        for kid in dict.fromkeys(kids):
+            if not kid or kid in seen:
+                continue
+            seen.add(kid)
+            node = nodes.get(kid)
+            if node is None or not _is_structure(node):
+                continue
+            if _currency(node)[0]:
+                found.append(kid)
+            else:
+                stack.append(kid)
+    return found
+
+
+def _bounds_live_whole(proj, states: list[SetState], nodes: dict, load, planned: dict,
+                       part: str, cut: frozenset[str] | set[str] = frozenset()
+                       ) -> tuple[bool, str | None]:
+    """``(a deeper walk would end it, the live whole holding it)`` for one part.
+
+    The `live_wholes` predicate of the bound branch, factored out so the ended
+    spine can be judged by the SAME rule rather than a second one: a part nothing
+    live holds up (or held only by wholes that are themselves ending) is one a
+    deeper walk WOULD end; a part a live, unplanned whole holds is one it cannot.
+
+    ⛔ `load(wholes)` IS LOAD-BEARING: `nodes` holds only what THIS round
+    candidated and its wholes, so a descendant's holding whole is usually absent
+    and would be filtered out as “not live” — which reads as “nothing holds it”
+    and restores the very over-claim this exists to remove (measured: without it,
+    `mid`/`leaf`/live `gamma` still reported `bounded=True`).
+
+    ⛔ `cut` IS THE ROUND'S BOUND-CUT SET, and it is not decoration: a whole that
+    THIS round spares as bound-cut is one a deeper walk ENDS, so a part held by it
+    is a part a deeper walk reaches — judging it against `planned` alone reported
+    the bound withheld and that whole named as “(live)” while the receipt one row
+    above disclosed that same whole as cut (measured: `mid` held by a
+    bound-cut `wholesaler` read “still used by feature:wholesaler (live)” at
+    `max_depth=1`, when `max_depth=3` ends `wholesaler` AND the part).
+    """
+    wholes = [w for _p, w in _bare_parents(proj, [part])]
+    wholes.extend(_set_parents(states, part))
+    wholes = list(dict.fromkeys(w for w in wholes if w))
+    load(wholes)
+    live = [w for w in wholes if w in nodes and _currency(nodes[w])[0]]
+    if not live or all(w in planned or w in cut for w in live):
+        return True, None
+    return False, next(w for w in live if w not in planned and w not in cut)
 
 
 # ── the walk ───────────────────────────────────────────────────────────────
@@ -425,17 +509,37 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
     spared: dict[str, tuple[str, str]] = {}
     bounded = False
 
+    # ⛔ THE FRONTIER IS CARRIED, NOT DERIVED FROM `planned`. An already-ended
+    # node that the walk reaches is TRAVERSED (its parts are examined) rather
+    # than skipped: the repair this feature promises — "re-run the preview, the
+    # cascade is idempotent" — must finish a run interrupted at ANY depth, not
+    # only at the root. `expanded` keeps a cycle from re-expanding a node.
+    expanded: set[str] = set()
+    frontier: list[str] = [root_id]
     for depth in range(1, bound + 2):
-        frontier = sorted(n for n, row in planned.items() if row.depth == depth - 1)
-        if depth == 1 and root_id not in planned:
-            frontier = [root_id]              # heal an already-ended root's parts
+        frontier = sorted({n for n in frontier if n and n not in expanded})
         if not frontier:
             break
+        expanded |= set(frontier)
         children = [(whole, part) for whole, part in
                     _bare_children(proj, frontier)]
         for whole in frontier:
             children.extend((whole, part) for part in _set_parts(has_part, whole))
-        candidates = sorted({part for _whole, part in children if part})
+        beyond_bound = depth > bound
+        # ⛔ A PART SPARED IN AN EARLIER ROUND IS RE-JUDGED IN THE BOUNDARY ROUND.
+        # `cut_here` is round-local; the receipt is not. A part spared at depth d
+        # with “still used by W (live)” is only re-candidated when W gets PLANNED —
+        # and a W the boundary round CUTS never is, so the stale reason survived into
+        # a receipt that reports W as “deeper than the cascade bound”. Measured
+        # (`R → P`, `R → A`, `A → W`, `W → P`, all live, `max_depth=1`): `W` was cut by
+        # the bound and `P` still said “still used by feature:W (live)” in the same
+        # receipt — the contradiction `_no_live_reason_names_a_bound_cut` says cannot
+        # happen. Reconsidering them here is what lets the boundary round's own
+        # predicate decide, rather than a picker that never saw `cut_here`.
+        reconsider = ({p for p in spared if p not in planned}
+                      if beyond_bound else set())
+        candidates = sorted({part for _whole, part in children if part}
+                            | reconsider)
         parents: dict[str, list[str]] = {c: [] for c in candidates}
         for whole, part in children:
             parents.setdefault(part, []).append(whole)
@@ -446,8 +550,36 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
         load(candidates)
         load([w for ws in parents.values() for w in ws])
 
-        beyond_bound = depth > bound
-        progressed = False
+        next_frontier: list[str] = []
+        # ⛔ WHICH CANDIDATES THIS ROUND CUTS BY THE BOUND IS DECIDED BEFORE ANY
+        # REASON IS WRITTEN, because one row's reason reads another row's fate.
+        # `P` held up by `W2` — where `W2` is itself spared as bound-cut in this
+        # same round — used to be told "still used by W2 (live)", naming as live
+        # the very whole the receipt one line above reports as cut. Raising the
+        # bound DOES end something new there (`W2`, and then `P`), so the bound is
+        # the true reason. The predicate is transitive (a whole that is itself
+        # cut by the bound is one a deeper walk ends), so it is closed to a
+        # fixpoint rather than evaluated once in candidate order — an
+        # order-dependent answer would make the same graph report differently by id.
+        cut_here: set[str] = set()
+        if beyond_bound:
+            grew = True
+            while grew:
+                grew = False
+                for candidate in candidates:
+                    if candidate in planned or candidate in cut_here:
+                        continue
+                    node = nodes.get(candidate)
+                    if node is None or not _is_structure(node):
+                        continue
+                    if not _currency(node)[0]:
+                        continue      # the ended-part arm owns that disclosure
+                    wholes = [w for w in dict.fromkeys(parents.get(candidate) or ())
+                              if w in nodes and _currency(nodes[w])[0]]
+                    if not wholes or all(w in planned or w in cut_here
+                                         for w in wholes):
+                        cut_here.add(candidate)
+                        grew = True
         for part in candidates:
             if part in planned:
                 continue
@@ -460,8 +592,106 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                     "an argument — arguments never cascade" if _is_point(node)
                     else "not structure — it ends through its own door")
                 continue
+            # ⛔ The currency check is ABOVE the bound branch on purpose: an
+            # already-ended part can never be “ended by this call” at ANY bound,
+            # so the bound is not what spared the PART — calling it “deeper than
+            # the bound” would name a cut that never happened to it. It is
+            # TRAVERSED (not planned, not spared) while the walk may still
+            # descend, so a deeper interrupted run heals.
+            #
+            # ⛔ BUT a bound that stops the walk AT an ended part still truncates
+            # it: the part's own parts are below, and a live orphan down there is
+            # exactly what the heal walk exists to find. So beyond the bound the
+            # truncation is DISCLOSED (and `bounded` set, because raising
+            # `max_depth` genuinely can end something new) with a reason that
+            # speaks about its PARTS, never about the ended part itself.
+            #
+            # ⛔ AND THE DISCLOSURE IS ONLY TRUE WHERE THE WALK ACTUALLY STOPPED
+            # SHORT. Three guards, all measured:
+            #   * `part not in expanded` — the node's parts were NOT examined.
+            #     An ended node is often a candidate in the SAME round its own
+            #     parts are being candidated (it is both a frontier member and a
+            #     part of something planned at the boundary: `acme → beta`,
+            #     `acme → feat`, `beta → feat` with `feat` ended, at
+            #     `max_depth=1`). Its parts own that round's disclosure, so
+            #     claiming “stopped … before its parts” claims a truncation of
+            #     parts the walk is enumerating RIGHT NOW, and the `bounded` it
+            #     sets invites a retry that ends exactly the same entities. The
+            #     cycle spelling is the same rule: `root <-> bee` at `max_depth=1`
+            #     sends the ROOT back past the bound, and the root is always in
+            #     `expanded` (it opens the walk), so no cut is claimed about a
+            #     node whose parts were walked or about itself.
+            #   * `_live_below` FINDS a live node below that a deeper walk would
+            #     end. An ended LEAF yields nothing, so the sentence would name a cut
+            #     that did not happen and `bounded` would promise a retry that can end
+            #     nothing new — the very over-claim the `live_wholes` branch below
+            #     exists to refuse.
+            #   * …and that live node is NOT one this call already ends (`planned`).
+            #     A planned row is ended whatever the bound is, so it is no evidence
+            #     of a deeper walk's reach: `root` live, `n1` ended, `root <-> n1`, at
+            #     `max_depth=0` the only live row below `n1` is the ROOT itself, and
+            #     `max_depth=1` ends the identical set (measured). Counting it set
+            #     `bounded=True` and printed “stopped at the depth bound” over a retry
+            #     that ends nothing new.
+            # Pinned by, per guard (measured, one mutant at a time):
+            #   * first   — ::test_an_ended_part_is_not_disclosed_as_bound_cut_when
+            #               _nothing_was_cut reddens on its own. The CYCLE spelling
+            #               (::test_a_node_already_walked_that_returns_through_a
+            #               _cycle_is_not_reported_as_cut) is refused by this guard
+            #               where it applies and by the THIRD otherwise — it reddens
+            #               only with BOTH removed.
+            #   * second  — ::test_an_ended_part_whose_parts_are_held_up_is_not
+            #               _reported_as_bound_cut, and ::test_an_ended_part_whose
+            #               _only_child_is_an_argument_claims_no_cut for the
+            #               `_is_structure` half of `_live_below`.
+            #   * third   — ::test_a_live_part_below_an_ended_part_is_not_a_bound
+            #               _claim_when_this_call_ends_it.
             if not _currency(node)[0]:
-                continue                      # already ended: nothing to do
+                if beyond_bound:
+                    if part not in expanded:
+                        # ⛔ …AND only where a deeper walk could actually END something
+                        # below. An ended subtree whose bottom rows are held up
+                        # by a LIVE, unplanned whole is one no deeper bound can do
+                        # anything about — exactly the shape the `live_wholes` branch
+                        # below refuses for a live part, and refusing it only one level
+                        # up was this branch's remaining over-claim: `mid` ended with
+                        # `leaf` below it held by a live `gamma` reported
+                        # “stopped … before its parts” AND `bounded=True`, while every
+                        # deeper bound ended the same entities. So the ended spine is
+                        # descended and judged by the SAME predicate:
+                        #   * something below is endable  -> the truncation is real
+                        #   * nothing is                   -> name the live whole that
+                        #                                    holds a PART BELOW IT (never
+                        #                                    "still used by X": the spared
+                        #                                    node is itself already ended
+                        #                                    and X does not hold it — X holds
+                        #                                    something under it, so the row
+                        #                                    would state a relation that
+                        #                                    does not exist), and do not bound
+                        below = [b for b in
+                                 _live_below(proj, has_part, nodes, load, part)
+                                 if b not in planned]
+                        verdicts = [_bounds_live_whole(proj, has_part, nodes, load,
+                                                       planned, b, cut_here)
+                                    for b in below]
+                        if any(endable for endable, _ in verdicts):
+                            spared[part] = (
+                                _rendered(node, part),
+                                "already ended — the walk stopped at the depth bound "
+                                f"(max_depth={max_depth}) before its parts")
+                            bounded = True
+                        elif below:
+                            holding = next(h for _e, h in verdicts if h)
+                            spared[part] = (
+                                _rendered(node, part),
+                                "already ended; a part below it is still used by "
+                                f"{_rendered(nodes.get(holding), holding)} (live)")
+                else:
+                    next_frontier.append(part)
+                continue
+            # Computed AFTER the currency check and BEFORE the bound branch, which
+            # needs it to name the reason correctly (a live whole that nothing is
+            # ending is not the bound's fault), and reused by the rules below.
             live_wholes = [w for w in dict.fromkeys(parents.get(part) or ())
                            if w in nodes and _currency(nodes[w])[0]]
             if beyond_bound:
@@ -475,13 +705,19 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                 # wrong one of the issue's three reasons AND sets `bounded`, which
                 # invites a retry that cannot help (and, one level up, a second
                 # walk of the whole graph).
-                if not live_wholes or all(w in planned for w in live_wholes):
+                if part in cut_here:
                     spared[part] = (
                         _rendered(node, part),
                         f"deeper than the cascade bound (max_depth={max_depth})")
                     bounded = True
                 else:
-                    holding = next(w for w in live_wholes if w not in planned)
+                    # ⛔ The bookkeeping that keeps this row's reason TRUE: a whole
+                    # this round CUTS BY THE BOUND is not “(live)” in the sense
+                    # this sentence means — a deeper walk ends it, and the part
+                    # with it. `part not in cut_here` is what guarantees a
+                    # non-empty `planned`-free, `cut`-free whole exists here.
+                    holding = next(w for w in live_wholes
+                                   if w not in planned and w not in cut_here)
                     spared[part] = (
                         _rendered(node, part),
                         f"still used by {_rendered(nodes.get(holding), holding)} "
@@ -498,7 +734,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                     id=part, kind=_label_kind(node), display=node.display,
                     word=part_word, reason="no live whole is left",
                     depth=depth, successor=part_successor)
-                progressed = True
+                next_frontier.append(part)
             elif all(w in planned and planned[w].depth < depth
                      for w in live_wholes):
                 # ⛔ `planned[w].depth < depth` is load-bearing: a whole that was
@@ -518,7 +754,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                     word=part_word,
                     reason=f"all {len(live_wholes)} of its wholes are being {spoken}",
                     depth=depth, successor=part_successor)
-                progressed = True
+                next_frontier.append(part)
             else:
                 # ⛔ Nothing lands in `spared` for good here: every blocking whole
                 # is planned at THIS depth, so the part is re-candidated on the
@@ -535,14 +771,9 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                 else:
                     reason = f"still used by {blocking_rendered} (live)"
                 spared[part] = (_rendered(node, part), reason)
-        # A part spared at one depth can become plannable at the next (its LAST
-        # unplanned whole gets planned), and the loop's frontier is the nodes
-        # planned this round — so stop only when a round plans nothing.
-        if not progressed and not beyond_bound and not any(
-                row.depth == depth for row in planned.values()):
-            break
         if beyond_bound:
             break
+        frontier = next_frontier
 
     rows = tuple(sorted(planned.values(), key=lambda r: (r.depth, r.id)))
     planned_ids = {row.id for row in rows}
@@ -623,8 +854,33 @@ def _impacts(sdk, planned_ids: set[str]
         if source_ending:
             after: list[str] = []            # §6.1: a non-current source prices nothing
         else:
-            current = _current_member_ids(proj, state)
-            after = [m for m in current if m not in planned_ids]
+            # ⛔ The PRICING set, `_current_member_ids()`: it is the only correct
+            # input to `desired_pairs` (a draft renders but prices no pairs,
+            # §6.3). It is NOT the set the source arm discloses — it drops drafts
+            # and would under-report what still renders.
+            after = [m for m in _current_member_ids(proj, state)
+                     if m not in planned_ids]
+        if source_ending:
+            # ⛔ The disclosed count is the POST-CASCADE render set, taken from the
+            # read's OWN browse split (`_member_buckets`, §6.1/§9: fold-live AND
+            # current, so a DRAFT counts — it renders, it just prices no pairs —
+            # while an ended member does not). Two things this must get right:
+            #
+            # * a membership edge is NOT retired by a source ending (§6.1 — no
+            #   `memberRetired` row, the members stay live), and
+            # * a member that this SAME call ends as a part below (`hasPart` over
+            #   the product's own features — the canonical cascade), or the root
+            #   itself because the caller asked for it, stops rendering as a
+            #   member, so it must not be counted as staying.
+            #
+            # ⛔ The split is TAKEN from `_member_buckets`, never re-implemented:
+            # a second copy of the browse arithmetic drifts the moment the read
+            # gains a bucket, and an under-reported count is exactly that drift.
+            rendered, _hidden = _member_buckets(proj, state)
+            disclosed = tuple(m for m in rendered if m not in planned_ids)
+            ending = tuple(m for m in rendered if m in planned_ids)
+        else:
+            disclosed, ending = tuple(members_ending), tuple(members_ending)
         stale = stale_operators(desired_pairs(state, after),
                                 owned_pair_index(proj, state))
         if stale:
@@ -635,8 +891,7 @@ def _impacts(sdk, planned_ids: set[str]
             set_id=state.set_id, source=state.source, word=state.word,
             charge=state.charge,
             arm="source" if source_ending else "member",
-            members=tuple(sorted(state.live)) if source_ending
-            else tuple(members_ending),
+            members=disclosed, ending_members=ending,
             operators=tuple(stale)))
     return (tuple(impacts), tuple(sorted(operators)),
             tuple(sorted(mitigations)), tuple(sorted(per_operator.items())))
@@ -732,9 +987,9 @@ def _render(plan: CascadePlan, token: str | None) -> list[str]:
                    if plan.bounded else "")
             lines.append(
                 f"{len(plan.spared)} "
-                f"{_plural(len(plan.spared), 'live entity', 'live entities')} "
-                f"below it {_plural(len(plan.spared), 'is', 'are')} NOT ended"
-                f"{cut} — see below")
+                f"{_plural(len(plan.spared), 'entity', 'entities')} "
+                f"below it {_plural(len(plan.spared), 'is', 'are')} NOT ended "
+                f"by this call{cut} — see below")
     else:
         label = "superseding" if plan.root_word == "superseded" else "deprecating"
         if any(row.id == plan.root for row in plan.rows):
@@ -777,16 +1032,54 @@ def _render(plan: CascadePlan, token: str | None) -> list[str]:
         for impact in plan.impacts:
             clauses = [f"{impact.set_id} · {impact.word} ({impact.charge})"]
             if impact.arm == "source":
-                # ⛔ The set's MEMBERSHIPS close; the MEMBERS do not end here. On
-                # a non-`hasPart` set (competitors, options, participants) they
-                # are the surviving alternatives, and CHOICE-SETS §6.1 says they
-                # stay live because they themselves are current — so claiming
-                # they "read as ended" over-states the blast radius on the one
-                # line a human reads before confirming.
-                clauses.append(
-                    "source ending — the whole set stops pricing "
-                    f"({len(impact.members)} "
-                    f"{_plural(len(impact.members), 'membership')} close)")
+                # ⛔ §6.1's own distinction, in TWO numbers when they differ. A
+                # source ending retires NO membership edge: no `memberRetired` row
+                # is written, the members stay live, and the set still renders —
+                # so neither "close" nor "read as ended" is true. BUT a member
+                # that THIS call ends (a part of a `hasPart` set — the canonical
+                # cascade — or the root itself, which ends because the caller
+                # asked) stops rendering as a member, so the surviving count is the
+                # render set MINUS the membership this cascade ends, and the line
+                # says both numbers. This is the one line a human reads before
+                # confirming: counting an ended member as "still renders"
+                # over-states what survives exactly as badly as calling a
+                # surviving membership "closed".
+                #
+                # ⛔ "with this call", NOT "as a part below this call": the ending
+                # member can be the ROOT (`_choice_set_write(word=…, source=<root's
+                # own part>, members=[root, …])` — measured), whose own row says
+                # `you asked`, not "part below". The count is the same; the relation
+                # would be invented, and an invented relation in the confirming line
+                # is the same defect as the count this block exists to fix.
+                n = len(impact.members)
+                ending = len(impact.ending_members)
+                _prefix = ("source ending — the whole set stops pricing; it "
+                           "retires no membership (§6.1)")
+                if ending and n:
+                    clauses.append(
+                        f"{_prefix}; {n} {_plural(n, 'membership')} still "
+                        f"{_plural(n, 'renders', 'render')}, and {ending} more "
+                        f"{_plural(ending, 'ends', 'end')} with this call")
+                elif ending:
+                    clauses.append(
+                        f"{_prefix}; its {ending} {_plural(ending, 'membership')} "
+                        f"{_plural(ending, 'ends', 'end')} with this call, "
+                        "so none still renders")
+                elif n:
+                    clauses.append(
+                        "source ending — the whole set stops pricing "
+                        f"(its {n} {_plural(n, 'membership')} "
+                        f"{_plural(n, 'is', 'are')} not retired — §6.1: a "
+                        "non-current source still renders them)")
+                else:
+                    # ⛔ NOTHING renders — every member is already ended, or the
+                    # memberships were retired before this call. Claiming they
+                    # "are not retired / still render" would be vacuous in the
+                    # first state and false in the second, so the sentence claims
+                    # only what THIS call does: it retires no membership edge.
+                    clauses.append(
+                        f"{_prefix}; no membership renders (every member is "
+                        "already non-current or retired)")
             else:
                 clauses.append(f"member ending — {', '.join(impact.members)}")
             clauses.append(
@@ -853,6 +1146,7 @@ def preview_cascade(sdk, entity: str, *, word: str | None = None,
         "sets": [{"set_id": impact.set_id, "source": impact.source,
                   "word": impact.word, "charge": impact.charge,
                   "arm": impact.arm, "members": list(impact.members),
+                  "ending_members": list(impact.ending_members),
                   "couplings": len(impact.operators),
                   "operators": list(impact.operators)}
                  for impact in plan.impacts],

@@ -993,3 +993,125 @@ class TestRealModelSmoke:
         result = evaluate_bits(gold, arm="compact")
         assert result["bits"] == len(gold)
         assert "precision" in result and "top5_hit_rate" in result
+
+
+# ── #14936 `widen_tail`: the widened menu stays inside the item's SECTION ────
+
+class TestWidenTailKeepsTheSectionBoundary:
+    """⛔ #15666 review P1-B — `widen_tail` discarded the per-type restriction.
+
+    `_restrict(item["type"])` narrows the kNN candidates to the item's own spec
+    SECTION (entities → objects+subjects, events → events, points → points). The
+    widen step then REPLACED the shortlist with every declared description, so a
+    POINT item was offered object and event kinds and could be assigned one: the
+    section boundary was re-opened on the one path that bypasses the index.
+    """
+
+    def _clf(self, decider, *, top1_in, descriptions=None):
+        spec = dict(FIXTURE_SPEC)
+        # MUTUAL nearMisses: the rerank cannot break the tie, so the item reaches
+        # the adjudication tail — the only place the OFFERED menu is visible.
+        spec["dev:code"] = dict(spec["dev:code"], nearMisses=["dev:issue"])
+        if descriptions is None:
+            descriptions = {k: v["description"] for k, v in FIXTURE_SPEC.items()}
+        return KindClassifier(
+            encoder=KeywordEncoder(),
+            index=KindIndex.build(spec, encoder=KeywordEncoder(), persist=False),
+            model=None,
+            llm_tail=True,  # the tail must RUN; the seam answers it, not an LLM
+            descriptions=descriptions,
+            widen_tail=True,
+            adjudicate_when_top1_in=frozenset(top1_in),
+            tail_decider=decider,
+        )
+
+    def test_widening_does_not_DROP_a_knn_candidate_the_map_lacks(self):
+        """⛔ #15666 review (B, pass-2): `descriptions` is `pack_kinds` + `points`
+        in production — the CORE object kinds are not in it, so replacing `top`
+        with the description map silently dropped every core kind the retrieval
+        had proposed (measured on the real spec: an entity's top-5 lost
+        `core:Project`/`core:Problem`). The widen step may only ADD.
+        """
+        offered: list[list[str]] = []
+
+        def decider(batch):
+            for _iid, _text, kinds in batch:
+                offered.append(list(kinds))
+            return {}, {"items": len(batch)}
+
+        clf = self._clf(
+            decider, top1_in={"dev:code", "dev:issue"},
+            # Deliberately excludes the kinds the kNN WILL propose, which is the
+            # production shape (the map carries no core object kinds at all).
+            descriptions={"core:plan": "A plan state",
+                          "core:workflow": "A reusable sequence"})
+        clf.classify_items(_items(("entity", "the ticket code")))
+        assert offered, "the entity item never reached the adjudication tail"
+        kinds = set(offered[0])
+        assert kinds & {"dev:issue", "dev:code"}, (
+            "every kNN candidate was dropped by the widen step — the menu must "
+            f"be a UNION of the description map and the retrieval's own top "
+            f"({sorted(kinds)})")
+        assert kinds & {"core:plan", "core:workflow"}, (
+            f"the widen added nothing: {sorted(kinds)}")
+
+    def test_an_entity_menu_stays_inside_the_object_sections(self):
+        offered: list[list[str]] = []
+
+        def decider(batch):
+            for _iid, _text, kinds in batch:
+                offered.append(list(kinds))
+            return {}, {"items": len(batch)}
+
+        out = self._clf(decider, top1_in={"dev:code", "dev:issue"}).classify_items(
+            _items(("entity", "the ticket code")))
+        assert offered, (
+            "the entity item never reached the adjudication tail, so this test "
+            "measured nothing")
+        kinds = set(offered[0])
+        # The widen still WIDENS: an object-section kind the kNN may not have
+        # proposed is choosable.
+        assert "core:plan" in kinds, (
+            f"the widened menu dropped an object-section kind: {sorted(kinds)}")
+        # …and it does not cross the section: points and events are not offered.
+        assert "statement" not in kinds, (
+            f"a POINTS-section kind was offered to an entity: {sorted(kinds)}")
+        assert "core:occurrence" not in kinds, (
+            f"an EVENTS-section kind was offered to an entity: {sorted(kinds)}")
+        assert out["assignments"]["i0"]["kind"]
+
+    def test_a_kind_outside_the_section_is_REJECTED(self):
+        def decider(batch):
+            # The sharpest probe: ask for a POINTS kind on an ENTITY item. With
+            # the boundary intact the decision was never offered, so it is
+            # refused and the kNN's own answer stands.
+            return ({iid: "statement" for iid, _t, _k in batch},
+                    {"items": len(batch)})
+
+        out = self._clf(decider, top1_in={"dev:code", "dev:issue"}).classify_items(
+            _items(("entity", "the ticket code")))
+        assert out["assignments"]["i0"]["kind"] in {"dev:issue", "dev:code"}, (
+            "the tail accepted a kind that was never offered — the widened menu "
+            f"dropped the section restriction ({out['assignments']['i0']})")
+        assert out["stats"]["closed_vocab_rejects"] == 1
+
+    def test_a_one_kind_menu_never_bills_the_tail(self):
+        """⛔ #15666 review (B, pass 2) — one candidate is not a decision.
+
+        A POINT's menu is `statement` alone (the `points` section the index
+        builds), so a tail call over it cannot change the answer: it would bill
+        an adjudication call per batch to be told the only kind already chosen.
+        """
+        offered: list[list[str]] = []
+
+        def decider(batch):
+            offered.extend(list(k) for _i, _t, k in batch)
+            return {}, {"items": len(batch)}
+
+        out = self._clf(decider, top1_in={"statement"}).classify_items(
+            _items(("point", "the ticket code claim")))
+        assert offered == [], (
+            "a one-item menu was sent to the adjudication tail; that call cannot "
+            "change the answer and it costs money")
+        assert out["stats"]["adjudication_tail"] == 0
+        assert out["assignments"]["i0"]["kind"] == "statement"

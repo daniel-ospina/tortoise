@@ -468,11 +468,14 @@ would refuse it; the grammar exists so the refusal is never reached, and the eng
 | 3 | the **reply** | every shape in §6.3 (set writes · merge · rename · the expansion skip · a currency write's removal · a hard delete) and §7.4's read receipts. ⛔ In §7.3, the `mapped:` and claim-pair cells are **caller guidance** (no `set` operation produces them); that table's two **refusal** cells name §7.6's states and their third parts are **§7.6's text**, not a second spelling. The draft label (`… · draft · not yet published, no couplings`) and the `(<word> <count>, …)` bucket form are read receipts and live in §7.4/§7.5 |
 | 4 | a **refusal** | fifteen states, §7.6 |
 | 5 | the **extraction brief** | unchanged (§7.2) |
-| 6 | **served skill docs** | the replacement text, both copies verbatim — Appendix A |
+| 6 | **served skill docs** | the replacement text, in **every** locus that serves this skill — the four it ships from, plus the copy an installer writes onto a box — verbatim — Appendix A |
 
 The read selector is an enumerated parameter — `read: ["browse", "competitors", "participants", "decision"]` — not a
 set of optional arguments, because two of the reads are otherwise selected by the same `source` and would be
-indistinguishable. Argument tuples: `browse` (none) · `competitors` (`read`, **optional** `source`) · `participants`
+indistinguishable. **Omitting `read` is not an error: it defaults to `browse`** (pinned by
+`test_the_choices_read_defaults_to_browse`) — browse is the only selector that takes no argument at all
+(`competitors` also reads with `source` omitted, by resolving the anchor, so "no argument" is not what
+singles browse out; taking none is). Argument tuples: `browse` (none) · `competitors` (`read`, **optional** `source`) · `participants`
 (`read`, `source` = the market — **required unless `set` is given**) · `decision` (`read`, `decision` — **required unless `set` is given**). ⛔ **`competitors`, `participants` and `decision` each
 accept the optional `set`; `browse` takes none** (it lists every set, so a set filter would return one line). **`competitors`
 with `source` omitted resolves the seeded **organisation** anchor**; an **absent** or **ambiguous** anchor fires §7.6's first two states.
@@ -516,7 +519,7 @@ resolvable. The empty receipt follows from the record's existence, never from th
 either of §6.1's arms still answers `set=<id>` from the journal while `browse` omits it. An
 **id with no record at all** fires `unknown set or word`.
 
-Argument tuples: `browse` (none) · `competitors` (`read`, **optional** `source`, optional `set`) · `participants` (`read`, `source` = the market — **required unless `set` is given**, optional `set`) · `decision` (`read`, `decision`, optional `set`). ⛔ **`source` is required only when `set` is ABSENT — and for `participants` it is required whenever `set` is absent,
+**`read` is optional and defaults to `browse` when omitted** (pinned by `test_the_choices_read_defaults_to_browse`) — §7.1 states the default and this section holds the same rule, because the tuples below read as enumerated-only; an omitted selector is the case a caller actually hits, and it is not a usage error. Argument tuples: `browse` (none) · `competitors` (`read`, **optional** `source`, optional `set`) · `participants` (`read`, `source` = the market — **required unless `set` is given**, optional `set`) · `decision` (`read`, `decision`, optional `set`). ⛔ **`source` is required only when `set` is ABSENT — and for `participants` it is required whenever `set` is absent,
 anchor or not.** The anchor-resolving selectors and writes (`competitors`, `add`, `merge`, `retire`) default to the seeded
 organisation anchor; `participants` has **no** anchor default, because it is written only at a market. So
 `participants(set=<id>)` needs no `source`, and the schema must not reject it for that omission. `participants` has **no anchor default**: with neither `set` nor `source` the call fails schema validation, because
@@ -744,7 +747,7 @@ pair operators** (§6.1). The cascade's preview must therefore count the pair de
 | entity rename | integration | emits `sets unchanged` and touches no set |
 | read filtering | integration | each bucket counted and named: five ending words, the legacy flag, `isClosed`, terminal slot, journal `memberRetired`; the `N ended (<word> <count>, …)` clause carries **all eight rendered forms, the stage id included** (so no hidden member is silent); a `draft` shown and labelled |
 | read-line templates | unit | an option line renders `<member> · in <word> (<setId>)`; a `participants` line renders `<member> · in participants (<source>)`; a `competitors` line renders `<member> · shares N set(s) with us: <word> (<source>)` and **never** uses the `in <word>` template — so the two `in <word> (…)` forms are NOT unified |
-| reads | integration | **a `competitors` / `participants` / `decision` read against a source with no set returns `0 competitors` / `0 candidates · not competitors` / `options: 0 (nand) · chosen: none` (the candidate form keeps its discriminator, so a test cannot be written against a bare `0 candidates`) — never `unknown set or word`, whose only causes are a `set` id naming no set of the kind asked for (no record, or a word ≠ the selector's) — a caller-supplied `word` cannot reach it, the list being closed**; browse returns one line per set **carrying its `setId`** plus a summary line (`3 sets · 14 members across them`); the `read` selector is **required** (omitting it is a schema usage error, never a silent `browse`); competitors / participants / decision each selected by its argument; **each competitor line carries its shared-set count and the zero form `shares 0 sets with us`**; candidates never called competitors; **browse returns one line per set and, on an empty graph, emits `no sets recorded · start one with set(operation="add", source=<your product>, members=[…], word="competesWith")` — silence is a failure, and the receipt names a complete legal call** |
+| reads | integration | **a `competitors` / `participants` / `decision` read against a source with no set returns `0 competitors` / `0 candidates · not competitors` / `options: 0 (nand) · chosen: none` (the candidate form keeps its discriminator, so a test cannot be written against a bare `0 candidates`) — never `unknown set or word`, whose only causes are a `set` id naming no set of the kind asked for (no record, or a word ≠ the selector's) — a caller-supplied `word` cannot reach it, the list being closed**; browse returns one line per set **carrying its `setId`** plus a summary line (`3 sets · 14 members across them`); the `read` selector **defaults to `browse`** when omitted (pinned by `test_the_choices_read_defaults_to_browse`; browse is the only selector that takes no argument at all — `competitors` reads with `source` omitted only by resolving the anchor — so omission is not a silent choice between reads); competitors / participants / decision each selected by its argument; **each competitor line carries its shared-set count and the zero form `shares 0 sets with us`**; candidates never called competitors; **browse returns one line per set and, on an empty graph, emits `no sets recorded · start one with set(operation="add", source=<your product>, members=[…], word="competesWith")` — silence is a failure, and the receipt names a complete legal call** |
 | source rules | unit | a **charged word at a market** → `market source charged`; feature-vs-feature on a product → `word not permitted for this source` (refused **before any write**); two ratified options → `two ratified options`. Each a named state, not a generic failure |
 | onboarding seed | integration | both anchors link or neither does (a failed second prompt leaves no partial link), and the seeded **organisation** is what a **source-omitted** `competitors` read (and write) resolves as the source; an anchor-less graph fires `anchor absent` |
 | feature set at a decision event | integration | two features sourced at a decision event are **accepted** and priced (`NAND`, `n + C(n,2)`) — the call `word not permitted for this source` tells the caller to make |
@@ -761,36 +764,97 @@ pair operators** (§6.1). The cascade's preview must therefore count the pair de
 | **mechanism removed** | unit | `declared_mechanisms(label='competesWith')` returns **no** `NAND` binding, and a `relation: "competesWith"` write no longer produces a two-way exclusion |
 | words stay declared | unit | `competesWith` and `options` are in `declared_relation_predicates()`; **`declared_mechanisms(label='options') == []` as well as `declared_mechanisms(label='competesWith') == []`** (either row keeping `fromKind` fails here, which is the §8 trap); and a **`NAND` `options` set write** as well as a `competesWith` one carries neither `undeclared_relation` nor `mechanism_mismatch` in `warnings` |
 | tolerated note | unit | a **product→feature** `hasPart` set writes `label="hasPart"` and therefore carries an expected `UNDECLARED_PAIR` note naming `contains` (the pack's declared word for that pair). It is **tolerated, not a defect** — do not "fix" it by switching the word, which would leave the closed six and diverge from §3 |
-| docs | grep | no row presents **two entities** as a NAND pair without the set shape, **and** both copies carry Appendix A. — ⛔ claim-pair rows (`finding opposes option`, `issue blocks issue`) are **out of scope and must stay**: §7.2/§7.3 keep the pair form for claims |
+| docs | grep | no row presents **two entities** as a NAND pair without the set shape, **and** every locus carries Appendix A's text — the MIT author repo, its dashboard mirror, the plugin bundle (re-synced line-for-line, fence-tag sites re-pinned), agent-infra's fleet copy, **and** the copy an installer writes onto a box (harness roots differ by installer, so grep the right one: fleet `.claude`/`.codex`/`.cursor`/`~/.pi/agent/skills`; product `.claude`/`.agents`/`.cursor`/`~/.pi/agent/skills`/`~/.hermes/skills`), which has TWO producers: the fleet installer (`agent-infra/scripts/install-tortoise-skills.sh`, cloning agent-infra `main`, so that path mirrors the FLEET copy) and the product installer (`website/apps/dashboard/public/install-tortoise-skills.sh` — served as `app.premiselabs.co/install-tortoise-skills.sh` and named in the onboarding doc, which curls that script; the script itself curls `$SKILLS_BASE/<name>/SKILL.md` — the SERVED MIRROR). This is the **target state, and it is reached in order**: `tortoise-skills-and-integrations#16` merges the author copy first, the `--sync` that follows re-derives the mirror and the pin, the plugin bundle is then re-synced from that mirror, and agent-infra's fleet copy is edited in its own worktree (agent-infra#4379). **All five paths fail this row while #16 is open; after #16 merges, four still fail until their own step lands** — the mirror and the plugin bundle until the `--sync` and the re-sync, the fleet copy until #4379, and the installed copy until its producer's step: on a fleet-installed box it is the fleet fork, so it clears only after #4379 has merged AND the box's `~/.pi/agent/skills` has been refreshed (the fleet installer, or the agent-infra sync `sync.sh` → `pi-bootstrap/setup.sh` — or `cell-install.sh` on a cell; both copy the checkout's `skills/` tree into the pi root and touch no other harness root, and `setup.sh` keeps a symlink farm that already points into the checkout, where a `git pull` is the update, while `cell-install.sh` has no such arm and fails its `cp` on one), while on a box installed by the PRODUCT installer it is the mirror, so it clears with the `--sync`, the dashboard deploy **and a re-run of that installer on the box** (a real copy is a snapshot: nothing refreshes it afterwards — a symlink farm is the exception, since the checkout is what is read) — and it does **not** need #4379. Which copy a box holds is answerable on the box: the product installer writes a `$DEST/.tortoise-skills-version` sidecar with `source=<its base url>` and a `sha256.<skill>=` line per skill, and the fleet installer writes no stamp — but presence alone only proves a product install ran there at some point (a later fleet install or sync leaves the sidecar in place), so identity is the **digest**: `sha256sum` the installed `SKILL.md` and compare it to the recorded line. None of the five loci may be hand-edited from this repo (the pin gate reds on the mirror, `--sync` reverts the edit, and the installed copy is overwritten by every re-run), so a grep run today reds on all five as a schedule, not as a defect — and the installed path is the one to grep for the box's own answer. — ⛔ claim-pair rows (`finding opposes option`, `issue blocks issue`) are **out of scope and must stay**: §7.2/§7.3 keep the pair form for claims |
 
 ---
 
-## Appendix A — the replacement text for both served skill copies
+## Appendix A — the replacement text for every skill locus
 
-Same text in both, so they cannot diverge again.
+Same text in every locus, so they cannot diverge again.
 
-**Removed — BOTH rows, because the two copies teach different things.** Neither survives; both files get the same inserted text.
+**Removed — BOTH rows, because the loci teach different things.** Neither survives; all four shipped loci get the same inserted text, and the installed copy inherits whichever copy its installer read (the fleet fork or the served mirror).
 
-In `website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md`:
+In the **author** repo (`daniel-ospina/tortoise-skills-and-integrations`), and byte-for-byte in the dashboard mirror derived from it and the plugin bundle re-synced from that mirror:
 
-> `| mutuallyExclusive | NAND | bidirectional (A↔B) | "A and B can't both be true" — "Feature competesWith Competitor" |`
+> `| **mutuallyExclusive** | NAND | bidirectional (A↔B) | "A and B can't both be true" — "Feature competesWith Competitor" |`
 
-In `skills/how-to-use-tortoise/SKILL.md` (the **unidirectional** form — the divergence §2 D3 measured):
+In the **fleet** install of `skills/how-to-use-tortoise/SKILL.md` (agent-infra's hand-maintained copy, which is the **unidirectional** form — the divergence §2 D3 measured; the author repo's copy is the bidirectional form above):
 
 > `| **opposes** | NAND | unidirectional (A→B) | "Feature competesWith Competitor", "Issue blocks Issue" |`
 
 Any other row presenting **two entities** as a NAND pair (`competesWith`, `opposes`, `mutuallyExclusive`) is removed too —
-the grep in §9 is the check, and it must run against both paths. ⛔ **Claim-pair rows stay**: `finding opposes option` and
+the grep in §9 is the check, and it must run against all five paths. ⛔ **Claim-pair rows stay**: `finding opposes option` and
 `issue blocks issue` are claims, not market facts, and §7.2/§7.3 keep that form.
 
-**Inserted** (a valid table — header, delimiter, one row per line):
+**Inserted** (a valid table — header, delimiter, one row per line). ⚠️ **This is the text `tortoise-skills-and-integrations#16` carries** — the AUTHOR copy. It is *not* yet in the served mirror: that mirror is derived (see the mirror note below), so it changes only when `--sync` runs after #16 merges, and the plugin bundle changes only when it is re-synced from that mirror. Until then both of those loci still carry the retired row, and this Appendix is the proposal, not a description of the tree.
 
-> `| a choice set | charge | how it reads |`
+> `### Choice sets — when several things stand in the SAME relationship`
+>
+> `**A single thing** gets a predicate (\`hasPart\`, \`addresses\`). **Several things standing in the same relationship** get a SET — one source entity plus its members — and the word you pass derives the set's charge:`
+>
+> `| a choice set | charge | what it says |`
 > `|---|---|---|`
-> `| competitors | NAND | "these are alternatives for the same choice." Record the SET, not a pair: one source entity (your product, the market, the decision) plus its members. |`
-> `| collaborators | none | "these are used together." A partner set carries no charge — collaboration is not evidence, and a charged partner set would collide with a competitor set over the same pair. |`
-> `| mutuallyExclusive between two entities | no | A pair is a claim, not a market fact. To say two companies compete, put them in a set. |`
-> `| mutuallyExclusive — claims only | NAND | "A and B can't both hold"; "Issue blocks Issue", "finding opposes option" stay CLAIM pairs, which keep the pair form. Never two entities. The retired spelling opposes resolves here and warns. |`
+> `| competitors | \`NAND\` | These are alternatives for the same choice. Record the set, not a pair. |`
+> `| collaborators | \`none\` | These are used together. A partner set carries no charge — collaboration is not evidence, and a charged partner set would collide with a competitor set over the same pair. |`
+> `| \`mutuallyExclusive\` between two entities | — not a set | A pair is a claim, not a market fact, and takes no charge. To say two companies compete, put them in a set — that set IS charged \`NAND\`. |`
+> `| \`mutuallyExclusive\` — claims only | \`NAND\` | "A and B can't both hold": "Issue blocks Issue" and "finding opposes option" stay CLAIM pairs and keep the pair form. Never two entities. The retired spelling \`opposes\` resolves here and warns. |`
+>
+> `**Three words, one per belief:** \`mutuallyExclusive\` (\`NAND\`) · \`hasPart\` (\`IMPL\`) · \`hasMember\` (\`none\`).`
+>
+> `- **Write with \`tortoise_choices\`** — \`operation: "add" | "retire" | "merge"\`. On the SDK the same write is the underscore-private \`_choice_set_write\` (not a public door yet), so use the MCP tool rather than a private method. ⛔ A bare \`hasMember\` EDGE is refused: a membership needs its set record, so the fold that computes membership would never see a bare edge.`
+> `- **Read with \`tortoise_graph_overview(section="choices", read=…)\`** — \`browse\` (the default: every set, with the id you pass as \`set\`), \`competitors\`, \`participants\` (candidates in an arena — NOT competitors), \`decision\` (a decision's options and what it settled).`
+> `- **Older spellings are synonyms, not errors** — \`competesWith\` / \`options\` → \`mutuallyExclusive\`, \`participants\` / \`partner\` → \`hasMember\`. The reply echoes both (\`word_echo: {asked, stored}\`) so you can confirm what was actually stored.`
+> `- **\`chosen\` is not a word, it is a redirect** — recording a choice is an \`selectedIn\` edge from the option to the decision.`
+> `- **Belief cost is per set, and grows quadratically** — a \`NAND\` set of n live members has \`n + C(n,2)\` couplings; \`IMPL\` has \`n\`; \`hasMember\` has \`0\`. A \`draft\` member counts in \`N members\` but prices no pairs until promoted.`
+
+**What changed between this Appendix's draft and the artifact — and why.** Two review rounds read the
+artifact against the engine and against the tree; every item below is one of their findings, recorded so a
+later reader does not "restore" a defect. ⚠️ **The draft quoted above was not itself wrong about most of
+this**: it specified a four-row table and nothing else. The defects were made in the ARTIFACT — the door text
+and bullets this Appendix did not specify, which the first implementation filled in.
+
+1. **The pair row's charge cell was wrong twice over.** The signed-off draft said `no`; the first repair said
+   `none`. Neither is right, and `none` is the worse of the two because it **names a real charge belonging to a
+   different word**: `WORD_CHARGES` is `{mutuallyExclusive: NAND, hasPart: IMPL, hasMember: none}`, so `none`
+   is `hasMember`'s charge. The row is about the **pair** form, which is not a set and takes no charge at all;
+   `PERMITTED[ENTITY]` permits `mutuallyExclusive` at charge `NAND`, so the company-vs-company SET is the thing
+   that is priced. The cell now reads **"— not a set"** and the sentence names the charged set instead.
+2. **The first artifact's intro duplicated the `competitors` row** two lines above a table that already
+   carried it. The intro now states the rule (one thing → predicate, several things → set) and lets the
+   table carry the rows. This was the artifact's defect, not the draft's — the draft had no intro.
+3. **The first artifact pointed at the SDK for the write** (`sdk._choice_set_write`, `_choice_set_read`).
+   Both are underscore-private, so a skill telling a customer to call them advertises a method that is not a
+   public door. The text now points at the MCP tool and says why. Again the artifact's, not the draft's.
+4. **Nothing, anywhere, said what `read` does when omitted.** The surface defaults to `browse` (pinned by
+   `test_the_choices_read_defaults_to_browse`); "the selector is enumerated" said nothing about omission,
+   which is the case a caller actually hits. §7.1, §7.4 and §9 now all say it.
+5. **The draft treated the two copies it named as if both were authored, and the two loci it never named as
+   nothing to do** — see the next note. Its instruction was wrong for the mirror (an in-place edit reds a per-PR
+   gate and the derivation reverts it) and right for the fleet copy, which is hand-maintained and does take the
+   text directly; and it named neither the author repo, where the text is actually written, nor the plugin
+   bundle, which is re-synced from the mirror and would have kept shipping the retired row. This one IS the
+   draft's, and it is the expensive one.
+6. **The locus table counted four, and named one producer where there are two.** The copy an agent actually reads
+   (`~/.pi/agent/skills/how-to-use-tortoise/SKILL.md`, and the other harnesses' roots) was the missing fifth path, so
+   §9 could read green while the box still taught the retired row; and that copy is written by EITHER installer —
+   `agent-infra/scripts/install-tortoise-skills.sh` (the fleet fork) or the product installer
+   `website/apps/dashboard/public/install-tortoise-skills.sh`, which the onboarding doc tells users to run and which
+   curls the SERVED MIRROR — so whether it needs agent-infra#4379 or the `--sync` depends on which one wrote it.
+   Item 4 above also had to be corrected in the other direction: §7.4 **does** state the omitted-`read` default.
+
+⚠️ **This skill reaches an agent from FIVE paths: four it ships from, and the copy an installer writes onto a box. Only one of the five is authored at all — the MIT repo's copy — and the others follow it or fork it: the mirror and the plugin bundle descend from it, while agent-infra's copy is a hand-maintained fork that predates it (its file's first commit is older than the MIT repo's creation) and disagrees with it — the divergence §2 D3 measured, and why that copy needs its own edit (#4379) instead of a merge here. The installed copy descends from whichever installer wrote it: the fleet fork, or the mirror.**
+
+| locus | who owns it | how it changes |
+|---|---|---|
+| `daniel-ospina/tortoise-skills-and-integrations` → `skills/how-to-use-tortoise/SKILL.md` | **the author** (MIT repo) | edit there, merge |
+| `website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md` (served at `app.premiselabs.co/skills/…`) | a **byte-derived mirror**, pinned in `config/served-skills-upstream.yml` (#4643) | `uv run python tools/served_skills_parity.py --sync` **after** the author merges — it re-derives the mirror, the pin and the `website/skills/*.skill` archives in one commit. ⛔ Never hand-edit: `tests/test_served_skills_parity.py` reds on the pin mismatch and `--sync` reverts the edit |
+| `skills/how-to-use-tortoise/SKILL.md` in **agent-infra** | hand-maintained there | edit in an agent-infra worktree (a hub write is frozen by the target-repo guard) |
+| `plugins/tortoise/skills/how-to-use-tortoise/SKILL.md` (the Claude-plugin bundle, published via `.claude-plugin/marketplace.json`) | hand **re-synced** from the served document | re-copy from the mirror and re-pin `SKILL_FENCE_TAG_SITES` in `tests/test_claude_plugin_bundle.py` — that test requires the bundled copy to be the served document line-for-line, with differences ONLY at the pinned fence-tag sites. That test asserts against the constant `SKILL_FENCE_TAG_SITES` and its failure message prints `found (…)`, so take the new sites from that line — the constant is re-pinned by hand, never derived. A mirror that changes the line count moves every pinned site below the insertion point, and the `len(shipped) == len(served)` assertion fails until it is re-synced |
+| `~/.pi/agent/skills/how-to-use-tortoise/SKILL.md` — the copy on a box (harness roots differ by installer: fleet `.claude`, `.codex`, `.cursor`, `~/.pi/agent/skills`; product `.claude`, `.agents`, `.cursor`, `~/.pi/agent/skills`, `~/.hermes/skills`) | **derived at install time** from the agent-infra row above (fleet installer, `agent-infra/scripts/install-tortoise-skills.sh`, cloning agent-infra `main`) **or from the served mirror** (the product installer `website/apps/dashboard/public/install-tortoise-skills.sh`, which curls `app.premiselabs.co/skills/<name>/SKILL.md`) | re-run the installer that wrote it. On a fleet box, `~/.pi/agent/skills` alone is also refreshed by the agent-infra sync (`sync.sh` → `pi-bootstrap/setup.sh`) or by `cell-install.sh` on a cell; the project-scoped roots (`.claude`, `.codex`, `.cursor`) are written by the installer only, so they refresh only when it is re-run. ⛔ Merging a PR changes nothing for a running box: a real copy is a snapshot, so a stale copy keeps teaching the old rows while every gate is green (a symlink farm is the exception — the checkout is what is read). Which copy a box holds is answerable on the box — the product installer writes `$DEST/.tortoise-skills-version` with a `sha256.<skill>=` line per skill, the fleet installer writes no stamp — but presence alone only proves a product install ran there at some point, so identity is the **digest**, not the file's existence |
+
+⛔ **No tool writes `plugins/`.** `--sync` covers the mirror, the pin and the archives only, so the plugin
+re-sync is a manual step in the follow-up PR or the bundle ships the retired row to plugin customers while
+every other gate is green.
 
 ## Appendix B — the served description (surface 1), verbatim
 

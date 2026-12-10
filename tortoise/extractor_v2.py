@@ -494,9 +494,16 @@ VALUE_FIDELITY_RULE = (
 #
 # What is DECIDED, and must not be re-litigated (these are the adopted
 # product semantics, recorded in ``docs/ONTOLOGY.md`` §3.9 / §3.1 and the
-# #2315 product decision of 2026-09-07): a mitigation attacks the OPERATOR
-# (the connection) as a graded dampener (w_eff = w * (1 - strength)), never a
-# refutation; a same-session decision reversal is state/validity semantics;
+# #2315 product decision of 2026-09-07, AMENDED by the #14936 owner ruling of
+# 2026-12-09): a mitigation attacks the OPERATOR (the connection) as a signed
+# graded modulator — neutral exactly ×1.00, and the legacy numeric ``strength``
+# is GRADED onto the ``decrease`` arm of the closed ladder (0.10 ⇒ ×0.80,
+# 0.30 ⇒ ×0.625, 0.50 ⇒ ×0.50 at full premise confidence), never a
+# refutation. ⛔ The old ``w_eff = w * (1 - strength)`` arithmetic is NOT the
+# engine's any more: it is exact only at 0.20 / 0.375 / 0.50 of the legacy
+# scale, so a stated 0.30 prices ×0.625 and not the 0.70 that formula predicts
+# (#15666 review P2-3). It is a graded dampener; a same-session decision
+# reversal is state/validity semantics;
 # a CROSS-SESSION point correction is a CORRECTS supersession — point-level
 # "supersedes" refs resolve against the S3 search results, so they are
 # cross-session by construction.
@@ -537,7 +544,10 @@ OPERATOR_SEMANTICS_RULE = (
     "  its OWN point and emit MITIGATES with src = the action point's exact\n"
     "  content, dst = the risk point's exact content, target_edge = the\n"
     "  operator edge whose relevance the action dampens, strength 0.10-0.50\n"
-    "  (w_eff = w * (1 - strength) — a graded dampener, NEVER a refutation.\n"
+    "  — the engine GRADES that number to the `decrease` ladder's nearest step,\n"
+    "  which prices 0.10 = ×0.80, 0.30 = ×0.625, 0.50 = ×0.50 at full premise\n"
+    "  confidence (a graded dampener, NEVER a refutation, and no boost is\n"
+    "  expressible through this number).\n"
     "  A direct point-to-point refutation is NAND territory (a separate\n"
     "  operator), not a stronger MITIGATES).\n"
     "- ONE MITIGATES PER PAIR (#8503): the graph holds each claim as its OWN\n"
@@ -712,6 +722,13 @@ CORE_OBJECT_KEYS = (
     # name; its description lives in ``value_extractor`` (a kind in the master
     # with an EMPTY description is a prompt instruction with no instruction).
     "core:indicator",
+    # #15642 (owner ruling 2026-12-09): `outcome` is a core Object kind — the
+    # REALISED end state (what actually changed, and why), distinct from the
+    # `goal` it was intended to reach and the `indicator` that measures it. It is
+    # in the master for the same reason `indicator` is: an outcome is an entity
+    # the extractor can name, and ONTOLOGY §5, this tuple and
+    # ``CANONICAL_OBJECT_KINDS`` are held to a three-way diff.
+    "core:outcome",
 )
 
 
@@ -759,7 +776,16 @@ def _build_master_from_brief(brief: dict,
     prompt's "core kinds are in-context".
 
     Loop semantics preserved: the ``memory_granularity`` skip comes first,
-    and pack_kinds keeps the brief's insertion order (prompt-visible)."""
+    and pack_kinds keeps the brief's insertion order (prompt-visible).
+
+    #14936: the brief's reserved ``pack_document_kinds`` section names the
+    kinds an installed pack declares on the ``documentKinds`` axis. Those are
+    MOVED out of ``pack_kinds`` into ``document_kinds`` — they label whole
+    documents (:Source), not a single remembered item, so offering them in the
+    claim/entity chooser is a category error the model cannot resolve (measured:
+    5 of 45 gold CLAIMS labelled ``dev:architectureDoc``). They remain kinds:
+    ``master_kind_forms`` reads the new section, so the minted-kind gate is
+    unchanged in width."""
     objects = {k: _desc(brief, k) for k in CORE_OBJECT_KEYS}
     pack_kinds = {}
     # #2818: the per-kind value-field declarations, kept in a SEPARATE section
@@ -786,12 +812,41 @@ def _build_master_from_brief(brief: dict,
                 and isinstance(entry.get("values"), list)
                 and entry["values"]):
             pack_values[k] = list(entry["values"])
+    # #14936: the pack-declared DOCUMENT kinds leave the chooser. Popped after the
+    # loop (not skipped inside it) so a document kind still reaches
+    # ``pack_values`` above if it declares value fields — the declaration stays
+    # true, it is only the CLAIM MENU it must not appear in.
+    document_kinds: dict[str, str] = {}
+    for k in (brief.get("pack_document_kinds") or ()):
+        desc = pack_kinds.pop(k, None)
+        if desc is not None:
+            document_kinds[k] = desc
     master = {
         "objects": objects,
         "subjects": dict(SUBJECTS),
         "points": dict(POINTS),
         "events": dict(EVENTS),
         "pack_kinds": pack_kinds,
+        # #14936: the pack's DOCUMENT kinds, in their own section and OUT of
+        # ``pack_kinds``.
+        #
+        # The owner ruling this implements: a document kind labels a WHOLE
+        # document (a ``:Source``); the item kinds label a single remembered
+        # thing. Offering both in ONE list is a category error the model cannot
+        # resolve — measured on a 45-row gold, it labelled 5 CLAIMS with
+        # ``dev:architectureDoc``, a document kind. ``pack_registry.KIND_FIELDS``
+        # already separates the axes and ``compile_value_brief`` now carries that
+        # separation (``pack_document_kinds``), so nothing is re-derived here.
+        #
+        # Both renders of the master (verbose + compact) and the classifier's
+        # widened tail menu read ``pack_kinds``, so they all lose the document
+        # kinds from the chooser at once, and NO section is rendered for them:
+        # the extraction pipeline has no document/Source output leg — a document
+        # kind is written by ``create_source(documentKind=…)``, which validates
+        # against the registry and the write gates, not against this prompt.
+        # They stay REGISTERED: ``master_kind_forms`` includes the section, so the
+        # S5 minted-kind gate is exactly as wide as before.
+        "document_kinds": document_kinds,
         # #2818: per-kind value-field declarations (only kinds that declare
         # one appear). A SEPARATE section so ``pack_kinds``' description
         # strings keep their meaning for every existing reader. Since #9663 the
@@ -892,9 +947,16 @@ def build_master_list(sdk=None) -> dict:
 
 def master_kind_forms(master: dict) -> set[str]:
     """Namespaced + bare + case-folded forms of every kind in the master list
-    (the closed-vocab check set — S5's minted-kind gate)."""
+    (the closed-vocab check set — S5's minted-kind gate).
+
+    ``document_kinds`` is INCLUDED (#14936): a pack's document kinds left
+    ``pack_kinds`` — the claim/entity chooser — but they are still kinds, still
+    declared by an installed pack, and still written (``create_source(
+    documentKind=…)``). Excluding the section here would silently narrow the
+    minted-kind gate and refuse a document kind the registry validates."""
     kinds: set[str] = set()
-    for section in ("objects", "subjects", "points", "events", "pack_kinds"):
+    for section in ("objects", "subjects", "points", "events", "pack_kinds",
+                    "document_kinds"):
         for key in master.get(section, {}):
             ns, _, kind = key.rpartition(":")
             kinds.add(key)
@@ -1305,8 +1367,16 @@ def _default_kind_classifier(model, installed_namespaces=None):
     ``installed_namespaces`` (#5163) is the graph's installed-pack gate
     threaded into the kind index — ``None`` = no gate (the catalog union)."""
     from tortoise.kind_classifier import KindClassifier
+    # #14936: give the tail the pack's own definitions and the full declared menu,
+    # and route a confident GENERIC answer to it -- measured, that is the case the
+    # kNN shortlist could not escape.
+    _master = build_master_list()
+    _desc = {k: v for k, v in (_master.get("pack_kinds") or {}).items() if isinstance(v, str)}
+    _desc.update({k: v for k, v in (_master.get("points") or {}).items() if isinstance(v, str)})
     return KindClassifier(model=model, installed_namespaces=installed_namespaces,
-                          tail_decider=_s2_seam_tail_decider())
+                          tail_decider=_s2_seam_tail_decider(),
+                          descriptions=_desc, widen_tail=True,
+                          adjudicate_when_top1_in=frozenset({"statement"}))
 
 
 def _render_master(master: dict, story: str | None = None, *,
@@ -1845,6 +1915,67 @@ def compile_stories(stories: list[str]) -> str:
 
 # ── S2: MAP TO EMBED — the draft prompt (owner-in-the-loop v1) ─────────────
 
+# ── #15642: the NARROWED relations, at the door that CHOOSES one ──────
+#
+# ⛔ WHY THIS EXISTS. ``pack_registry.SEMANTICS_DESCRIPTIONS`` holds the owner's
+# narrowing — ``dependsOn`` is a PREREQUISITE, not a generic "needs" — and a map
+# with no product consumer is a comment: a reviewer measured that nothing the
+# model reads carried the distinction, so the vocabulary change could not move
+# a single emission (#15666 review P1-D). This sentence is BUILT FROM that map,
+# so the prompt and the vocabulary cannot drift, and it rides BOTH contract
+# variants because ``OUTPUT_CONTRACT_CORE_ONLY`` is derived from this constant by
+# ``.replace``. It sits AFTER the JSON block on purpose: it is guidance for
+# choosing ``semantics``, not a field.
+#
+# Fail-OPEN on an unreadable registry (the same direction the qualifier import
+# below documents): an import failure leaves the prompt as it was rather than
+# aborting extractor import over a sentence.
+try:
+    from tortoise import pack_registry as _pack_registry
+except Exception:
+    _pack_registry = None
+
+
+#: The meanings the sentence names, and therefore the ones it must be able to
+#: read. A missing one degrades the whole sentence rather than raising: this runs
+#: at IMPORT (it builds ``OUTPUT_CONTRACT``), so a ``KeyError`` here would take
+#: out every importer of this module over a prompt sentence.
+_NARROWED_MEANINGS = ("dependsOn", "serves", "access")
+
+
+def _relation_narrowing_sentence() -> str:
+    """The three #15642 meanings a chooser actually confuses, in their own words.
+
+    Built from ``pack_registry.SEMANTICS_DESCRIPTIONS`` *and*
+    ``RELATION_QUALIFIER_VALUES`` / ``RELATION_QUALIFIER_REQUIRED`` rather than
+    retyped: a gloss or a qualifier list duplicated here would drift from the one
+    the writer validates against, which is the failure this sentence exists to
+    close (#15666 review C).
+    """
+    if _pack_registry is None:
+        return ""
+    gloss = getattr(_pack_registry, "SEMANTICS_DESCRIPTIONS", None) or {}
+    if not gloss or any(not gloss.get(k) for k in _NARROWED_MEANINGS):
+        return ""
+    values = "|".join(sorted(getattr(_pack_registry, "RELATION_QUALIFIER_VALUES", ()) or ()))
+    required = sorted(getattr(_pack_registry, "RELATION_QUALIFIER_REQUIRED", ()) or ())
+    qualifier_note = ""
+    if values and required:
+        qualifier_note = (
+            f" — and {', '.join(required)} REQUIRES a qualifier ({values}): an "
+            "unqualified one is a different fact, not a weaker one.\n"
+        )
+    else:
+        qualifier_note = "\n"
+    return (
+        "\nRELATION CHOICE — pick the meaning by its own definition, not by "
+        "what sounds closest (#15642):\n"
+        f"  dependsOn = {gloss['dependsOn']}\n"
+        f"  serves = {gloss['serves']}\n"
+        f"  access = {gloss['access']}{qualifier_note}"
+    )
+
+
 OUTPUT_CONTRACT = """{
   "entities": [{"name": str, "kind": str, "lifecycle": "created|changed|unchanged|superseded", "supersedes": "existing-id|null", "note": str|null}],
   "events": [{"content": str, "eventKind": str, "about_entities": [str], "startedAt": "YYYY-MM-DD|YYYY-MM-DDThh:mm:ss|null", "slots": {"subject": [{"name": str, "kind": str, "confidence": float}], "object": [{"name": str, "kind": str, "confidence": float}], "event": [{"name": str, "kind": str, "confidence": float}]}}],
@@ -1866,11 +1997,11 @@ OUTPUT_CONTRACT = """{
     {"src": str, "dst": str, "op_type": "IMPL|NAND|coherence"},
     {"src": str, "dst": str, "op_type": "MITIGATES", "target_edge": {"src": str, "dst": str, "op_type": "IMPL"}, "strength": 0.1|0.3|0.5}
   ],
-  "relations": [{"src": str, "dst": str, "predicate": "IMPL|NAND|addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy", "semantics": "addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|null"}],  # S5 Job 1 (#10999): an ENTITY↔ENTITY relation the NARRATIVE itself states (e.g. "the retry storm causes the deadline slip"). src/dst are entity NAMES that must ALSO appear in entities[] above — spell one exactly as emitted (a case/whitespace/Unicode-fold-only variant resolves to the emitted spelling); an endpoint is never invented here, and one this emission does not produce is DROPPED. `predicate` is an ALLOWLIST spelled out in full above: those verbs are accepted verbatim, plus any verb a loaded pack declares as a relation. An invented verb is DROPPED. `semantics` is the optional Layer-2 meaning (ONTOLOGY §8) — same vocabulary; a token outside it is dropped from the RECORD (the relation survives). Emit only what the story asserts: a per-item aggregate of coincidences is not a relation.
+  "relations": [{"src": str, "dst": str, "predicate": "IMPL|NAND|addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|realises|serves|access", "semantics": "addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|realises|serves|access|null", "qualifier": "read|write|read-write|null"}],  # S5 Job 1 (#10999): an ENTITY↔ENTITY relation the NARRATIVE itself states (e.g. "the retry storm causes the deadline slip"). src/dst are entity NAMES that must ALSO appear in entities[] above — spell one exactly as emitted (a case/whitespace/Unicode-fold-only variant resolves to the emitted spelling); an endpoint is never invented here, and one this emission does not produce is DROPPED. `predicate` is an ALLOWLIST spelled out in full above: those verbs are accepted verbatim, plus any verb a loaded pack declares as a relation. An invented verb is DROPPED. `semantics` is the optional Layer-2 meaning (ONTOLOGY §8) — same vocabulary; a token outside it is dropped from the RECORD (the relation survives). `qualifier` is REQUIRED for `access` (say HOW the doer uses the thing) and takes no other value; an `access` without one is DROPPED (#15642). Emit only what the story asserts: a per-item aggregate of coincidences is not a relation.
   "chain_notes": [{"chain": str, "finding": str, "action": "repaired|warned", "note": str}],
   "link_before_create": [{"searched_for": str, "found": bool, "note": str}],
   "retractions": [{"content": str}|"id": str]  # E7: explicit withdrawals — emit when the conversation RETRACTS a previously-stated fact (additive; omit when nothing is withdrawn)
-}"""
+}""" + _relation_narrowing_sentence()
 
 
 # #1695 Task 5: the flag-on OUTPUT_CONTRACT — the base contract plus the
@@ -12087,9 +12218,27 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
     # EMPTY set must never be read as "nothing is valid" — that would drop
     # every meaning on an import failure, which is the destructive direction.
     try:
-        from tortoise.pack_registry import SEMANTICS_TRANSITION, SEMANTICS_VALUES
+        from tortoise.pack_registry import (
+            RELATION_QUALIFIER_REQUIRED,
+            SEMANTICS_TRANSITION,
+            SEMANTICS_VALUES,
+            validate_relation_qualifier,
+        )
     except Exception:
         SEMANTICS_TRANSITION, SEMANTICS_VALUES = {}, frozenset()
+        # #15642 — an IMPORT FAILURE must not silently REFUSE every `access`
+        # relation. The qualifier set unreadable means "nothing was checked",
+        # which is the fail-OPEN direction the `semantics` arm below documents:
+        # the required-set is empty (so the require arm cannot fire), and the
+        # validator returns the value bounded rather than judged.
+        RELATION_QUALIFIER_REQUIRED = frozenset()
+
+        def validate_relation_qualifier(predicate, qualifier):
+            if qualifier is None:
+                return None, None
+            if not isinstance(qualifier, str):
+                return None, None
+            return (qualifier.strip() or None), None
     # Both Layer-2 maps are consulted folded, for the same reason as the
     # predicate gate: a case variant is the same word to every other stage.
     folded_transition: dict[str, str] = {}
@@ -12209,7 +12358,30 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         # returns the emitted name), so folding them adds nothing for a true
         # duplicate and silently merges two DISTINCT entities whose names
         # differ only in case — a collapse reported as `dropped == 0`.
-        key = (r_src, r_dst, predicate.casefold())
+        # ── #15642 — the QUALIFIER axis, validated BEFORE the dedup key ──────
+        # It is part of the relation's IDENTITY, not decoration beside it: an
+        # `access` that reads a thing and an `access` that writes it are TWO
+        # facts about one pair, so a key without the qualifier would collapse
+        # them and report `dropped == 0` while losing one.
+        # ⛔ REQUIRED for a meaning that declares it, and its absence REFUSES the
+        # relation rather than keeping it unqualified: an unqualified `access`
+        # stores no more than `dependsOn` did, which is the collapse #15642
+        # exists to undo. A qualifier on a meaning that takes none is dropped
+        # from the RECORD and the relation is kept — the same accounting rule the
+        # `semantics` arm below uses (that verb is still the story's assertion).
+        qualifier = item.get("qualifier")
+        _qual_value, _qual_refusal = validate_relation_qualifier(
+            predicate, qualifier)
+        if _qual_refusal is not None:
+            if predicate in RELATION_QUALIFIER_REQUIRED:
+                warnings.append(
+                    f"relations[{i}] {_qual_refusal} — dropped (#15642)")
+                dropped += 1
+                continue
+            warnings.append(
+                f"relations[{i}] {_qual_refusal} — ignored, the relation is "
+                "kept")
+        key = (r_src, r_dst, predicate.casefold(), _qual_value or "")
         if key in seen:
             continue
         seen.add(key)
@@ -12225,6 +12397,8 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                     "endpoint is ambiguous until the write leg carries kind"
                 )
         rel = {"src": r_src, "dst": r_dst, "predicate": predicate}
+        if _qual_value is not None:
+            rel["qualifier"] = _qual_value
         semantics = item.get("semantics")
         if semantics is not None and not isinstance(semantics, str):
             # The optional field's wrong TYPE failed silently, while its

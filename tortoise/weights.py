@@ -3,24 +3,86 @@
 Derives w from graph structure: mitigation status, edge density,
 context tags, and optionally post-convergence message strengths.
 
-MITIGATION STRENGTH CONVENTION — single source of truth (#2315, product
-decision 2026-09-07: mitigation is a GRADED DAMPENER, not a refutation):
+MITIGATION CONVENTION — single source of truth (#2315 as AMENDED by the
+#14936 owner ruling of 2026-12-09: a mitigation is a signed MODULATOR of the
+link's relevance, neutral exactly 1.0 — it is not a one-way dampener):
 
 * A mitigation is a Point attached to an OPERATOR via
   ``(op:Point {is_operator:true})-[:mitigated_by]->(m:Point)`` (ONTOLOGY
   §3.9/§8). The operator mediates an IMPL/NAND edge between two claims.
-* ``mitigation_strength`` lives in the band [0.10, 0.50]:
-  - 0.10 = minor caveat (claim is mostly true) — weakest dampening,
-  - 0.30 = significant limitation — moderate dampening,
-  - 0.50 = major counter-evidence (claim substantially weakened) —
-    STRONGEST sanctioned mitigation. Never <0.10 (negligible) or >0.50
-    (would invert the claim — use NAND instead).
-* DAMPENING FORMULA (exact): the operator's effective weight becomes
-  ``w_eff = w * (1 - strength)``.
-  A 0.10 mitigation keeps 90% of the weight; 0.30 keeps 70%; the strong
-  0.50 keeps 50%. Because the band caps at 0.50 the operator always keeps
-  at least half its effective weight — mitigation dampens but NEVER
-  refutes (a NAND stays a contradiction; it is only a weaker one).
+* ⛔ THE RULING THAT SUPERSEDES THE OLD BAND. #2315 (2026-09-07) declared a
+  GRADED DAMPENER, strength ∈ [0.10, 0.50], ``w_eff = w * (1 - strength)``: it
+  could say "somewhat less relevant" and nothing else — not "irrelevant"
+  (≈0), not "especially relevant" (>1). The owner's 2026-12-09 ruling replaces
+  that band with a MODULATOR whose baseline is **exactly 1.0 = neutral**, going
+  DOWN (less relevant) or UP (more relevant). A mitigation is still never a
+  refutation and never a NAND: it moves how much the connection BEARS on the
+  matter, which is a different axis from whether the connection is true (two
+  claims can both be true and irrelevant to each other).
+* A mitigation declares a CHARGE — ``increase`` (raise relevance) or
+  ``decrease`` (lower it) — and a MAGNITUDE. The ladder is GEOMETRIC, so up
+  and down are equal and opposite in log space:
+
+  | magnitude  | ``decrease`` | ``increase`` |
+  |------------|--------------|--------------|
+  | ``slight`` | ×0.80        | ×1.25        |
+  | ``moderate`` | ×0.625      | ×1.60        |
+  | ``strong`` | ×0.50        | ×2.00        |
+  | ``decisive`` | ×0.10      | **no cell — REFUSED at the write door** |
+
+  ``ln`` steps are ±0.223 / ±0.470 / ±0.693. ASYMMETRIC AT THE EXTREMES ON
+  PURPOSE: relevance has a floor (zero bearing) and no ceiling above "fully
+  bearing", so ``decisive`` reaches nearly-neutral-down while up stops at ×2.
+  ``increase × decisive`` has NO VALID CELL — the ladder simply has no such
+  entry, and :func:`mitigation_multiplier` raises rather than answering: a
+  formula that "helpfully" rescaled it would hand the strongest possible
+  DOWN-shift to a caller who asked for UP. The write door refuses it too.
+* ⛔ ``m = M ^ ε``, NEVER ``σ·M·ε``. The exponent is what makes ε = 0 mean
+  EXACTLY NEUTRAL (any M^0 = 1); a product would make ε = 0 mean "totally
+  irrelevant", which is the opposite end. ε is the attenuation scale from the
+  mitigating PREMISE's own EP confidence:
+
+      ε = clamp(2 × confidence, 0, 1)
+
+  EP's neutral confidence is **0.5**, not 1.0 (an un-attacked point sits at its
+  prior), so reading raw confidence as ε would silently HALVE every un-argued
+  mitigation. 0.5 → 1.0 (the full declared effect); 0.4 (doubted) → 0.8
+  (shrinks toward neutral); 0.0 (refuted) → 0.0 (**exactly neutral**); ≥0.5 is
+  CAPPED at 1.0 — evidence can RESTORE a declared effect, it can never amplify
+  beyond it. Doubt about the reason therefore pulls the effect toward neutral
+  from whichever side it was on, which is the ruling: neutral IS "no
+  mitigation", so a weaker reason means less reason to modulate.
+* ⛔ THE MITIGATION SENDS NO EP MESSAGE, AND ITS OWN CONFIDENCE IS NOT ITS OWN
+  BELIEF EVIDENCE (ONTOLOGY §2: "it contributes no confidence of its own").
+  Nothing in this module emits or routes a message from the mitigation Point;
+  ``m.confidence`` is read as an ATTENUATION SCALE on the operator's weight
+  (ε above), never fused into the operator's potential and never replaced by
+  it. The mitigation Point keeps its own Beta prior like any other claim; the
+  two numbers answer different questions and are not interchangeable.
+* WHERE IT APPLIES — the modulator is applied AFTER the structural
+  derivation and its clamp, then re-clamped to the band-expanded ceiling
+  (see ``compute_operator_weight``). Applied inside the structural product it
+  was a SILENT NO-OP at the top of the range: ``NAND_BASE_WEIGHT × 2.0 = 16.0``
+  already exceeds ``OPERATOR_WEIGHT_MAX`` (10.0), so every boost became
+  ``16 × 2.0 = 32 → 10`` and every dampener down to ×0.625 (``slight``:
+  ``16 × 0.80 = 12.8``; ``moderate``: ``16 × 0.625 = 10.0``) landed on 10.0
+  too — only ``strong`` (``16 × 0.50 = 8.0``) moved at all. That
+  is the defect the placement exists to close, pinned by
+  ``tests/test_14936_mitigation_modulator.py`` for EVERY ``op_type``.
+* STACKING (v1): ``max |ln m|`` — the strongest DISPLACEMENT governs and
+  modulators never multiply together, which preserves the #2315 no-stacking
+  ruling in a world where "strongest" is no longer a scalar order. On a tie —
+  meaning within :data:`MITIGATION_TIE_TOLERANCE` in log space, NOT an exact
+  ``==``, which resolved a symmetric ``slight``/``moderate`` pair UP — the DOWN
+  side governs (doubt beats enthusiasm), so the choice cannot depend on the
+  graph's row order. See ``_strongest_modulator``.
+* LEGACY ROWS. ``mitigation_strength`` (the #2315 number) is still read and
+  still written: :func:`legacy_strength_grade` maps it onto the ``decrease``
+  ladder (``s ≤ 0.293 ⇒ slight``, ``≤ 0.441 ⇒ moderate``, else ``strong`` — and
+  NEVER ``decisive``), and a write that declares a charge+pair also stores the
+  number as a DERIVED down-only projection so a strength-only reader can
+  never see a boost as a dampening. :func:`mitigation_modulator_for_row` is
+  that whole resolution.
 * A mitigation prices the operator from its **live** state only: a
   mitigation Point that is terminal (`retracted` / `superseded` /
   `outdated` / `archived`, or carrying the legacy `outdated` flag) — or
@@ -29,17 +91,22 @@ decision 2026-09-07: mitigation is a GRADED DAMPENER, not a refutation):
   stop the dampening (#9962: `retract_point` and `delete_point` differ in
   what they REMOVE, never in whether the EP contribution stops). A legacy /
   imported mitigation with no stored `status` reads as live.
-* A mitigation's strength is NOT how true the reason is and is NOT fused
-  into the mitigation point's own Beta prior (#2199 knock-on decision 3:
-  the number modulates the OPERATOR's weight, not the reason's belief).
-* Strength values outside the band are clamped to the band edges on read
-  (defensive — legacy/experimental writers predate the convention); the
-  decide layer clamps to the band before writing. ``strength`` means
-  "fraction of the operator's effective weight this mitigation removes".
+* The declaration is NOT how true the reason is and is NOT fused into the
+  mitigation point's own Beta prior (#2199 knock-on decision 3: the number
+  modulates the OPERATOR's weight, not the reason's belief).
+* Out-of-range values clamp rather than raise on READ (defensive —
+  legacy/experimental writers predate every convention): an out-of-band
+  ``mitigation_strength`` clamps to the legacy band edges; a stored
+  ``increase × decisive`` pair — which only a raw graph write can create —
+  clamps to the strongest valid up-step (``increase × strong``) rather than
+  silently inverting the charge; an unreadable declaration falls back to the
+  documented default (``decrease × moderate``). The write doors validate and
+  REFUSE instead.
 
-Every other doc site (sdk.mitigate_operator, MCP tortoise_mitigate_operator,
+Every other doc site (sdk._mitigate_operator, MCP tortoise_mitigate_operator,
 skills/how-to-use-tortoise, tortoise/onboarding, graph-scripts/decide.py,
-commit_ops, audit) references THIS docstring for the band + formula.
+commit_ops, audit, docs/ONTOLOGY.md §3.9) references THIS docstring for the
+ladder + formula.
 """
 
 import math
@@ -51,34 +118,334 @@ import math
 from .live import MITIGATION_STRENGTH_DEFAULT, _live_only
 
 # ── Mitigation strength band (#2315) ──────────────────────────────────
-MITIGATION_STRENGTH_MIN = 0.10  # 0.10: minor caveat — weakest dampening
-MITIGATION_STRENGTH_MAX = 0.50  # 0.50: major counter-evidence — strongest
+MITIGATION_STRENGTH_MIN = 0.10  # legacy band: weakest sanctioned dampening
+MITIGATION_STRENGTH_MAX = 0.50  # legacy band: strongest sanctioned dampening
 # Mid-band fallback for a legacy/imported mitigation Point whose
 # ``mitigation_strength`` property is missing (mitigate_operator always
 # writes it; pre-convention imports may not). Matches graph-scripts/
 # decide.py's default strength. Conservative, never silent-max.
 # ⛔ #9962: the ONE declaration lives in ``live.py`` (imported above) —
 # ``live.same_mitigation_assertion`` has to agree with this read rule, and a
-# second copy here is how the identity check and the dampener would drift.
+# second copy here is how the identity check and the modulator would drift.
+
+# ── The mitigation modulator (#14936 owner ruling 2026-12-09) ─────────
+# Baseline is EXACTLY 1.0. `m < 1` lowers the link's relevance, `m > 1` raises
+# it. The ladder below is the declared band; the docstring is its rationale.
+MITIGATION_MODULATOR_NEUTRAL = 1.0
+
+MITIGATION_CHARGE_DECREASE = "decrease"
+MITIGATION_CHARGE_INCREASE = "increase"
+MITIGATION_CHARGES = (MITIGATION_CHARGE_DECREASE, MITIGATION_CHARGE_INCREASE)
+MITIGATION_MAGNITUDES = ("slight", "moderate", "strong", "decisive")
+# The MCP door's defaults ("the tool's default is DOWNWARD, moderate"): an
+# absent declaration and a caller who expressed no magnitude both land here.
+MITIGATION_CHARGE_DEFAULT = MITIGATION_CHARGE_DECREASE
+MITIGATION_MAGNITUDE_DEFAULT = "moderate"
+
+# magnitude → charge → multiplier. ``decisive`` has NO ``increase`` key on
+# purpose: the absence IS the ruling (see the module docstring). Do not "fix"
+# the KeyError it produces by inventing a value — a formula that answered here
+# would return the strongest DOWN-shift to a caller who asked for UP.
+MITIGATION_MODULATOR_LADDER: dict[str, dict[str, float]] = {
+    "slight":   {"decrease": 0.80, "increase": 1.25},
+    "moderate": {"decrease": 0.625, "increase": 1.60},
+    "strong":   {"decrease": 0.50, "increase": 2.00},
+    "decisive": {"decrease": 0.10},
+}
+# The declared extremes of the modulator band, DERIVED from the ladder rather
+# than typed again: the final weight clamp is widened by exactly these, so a
+# renamed cell cannot leave the clamp and the ladder disagreeing.
+MITIGATION_MODULATOR_MIN = MITIGATION_MODULATOR_LADDER["decisive"]["decrease"]
+MITIGATION_MODULATOR_MAX = MITIGATION_MODULATOR_LADDER["strong"]["increase"]
+
+#: ε's two declared numbers: EP's neutral confidence (an un-attacked point sits
+#: at its prior) and the scale that maps it onto the full declared effect.
+MITIGATION_CONFIDENCE_NEUTRAL = 0.5
+MITIGATION_CONFIDENCE_SCALE = 2.0
+
+#: How close two ``|ln m|`` magnitudes must be to count as a TIE in the
+#: stacking rule (``_strongest_modulator``). Adjacent grades differ by ≥0.22 in
+#: log space (``ln 1.25 = 0.223``), so this tolerance cannot absorb a real
+#: ordering — and it is what the documented "doubt beats enthusiasm" tie-break
+#: needs, because a symmetric pair is only an EXACT reciprocal for ``strong``:
+#: ``ln 0.80`` and ``ln 1.25`` differ in the last digit (measured 5.6e-17), so
+#: an exact comparison silently resolved ``slight``/``moderate`` ties UP.
+MITIGATION_TIE_TOLERANCE = 1e-9
+
+#: Legacy-strength → ladder grade. The thresholds are the GEOMETRIC MIDPOINTS
+#: of the adjacent ``decrease`` multipliers, expressed on the #2315 strength
+#: scale ``s = 1 - factor``: sqrt(0.80 × 0.625) = 0.70711 → s = 0.29289, and
+#: sqrt(0.625 × 0.50) = 0.55902 → s = 0.44098. A legacy row therefore keeps the
+#: effect CLOSEST to the one it declared, and can never reach ``decisive``
+#: (the largest in-band strength is 0.50 → factor 0.50 → ``strong``).
+MITIGATION_LEGACY_SLIGHT_MAX = 0.293
+MITIGATION_LEGACY_MODERATE_MAX = 0.441
 
 
-def mitigation_dampening_factor(strength: float | None) -> float:
-    """Map a mitigation strength onto the operator-weight dampening factor.
+def legacy_strength_grade(strength: float | None) -> str:
+    """Map a pre-#14936 ``mitigation_strength`` onto a ``decrease`` magnitude.
 
-    Exact formula (single source of truth, #2315):
-        dampening_factor = 1 - strength,  strength ∈ [0.10, 0.50]
-    so the operator's effective weight becomes ``w_eff = w * factor``.
-    Out-of-band strengths clamp to the band edges (a legacy 0.0/0.99
-    therefore dampens by 10%/50% — the convention's weakest/strongest).
-    Missing strength falls back to MITIGATION_STRENGTH_DEFAULT (0.30).
+    THE MIGRATION RULE, in one place: ``s ≤ 0.293 ⇒ slight``, ``s ≤ 0.441 ⇒
+    moderate``, else ``strong``. The thresholds are the geometric midpoints of
+    the adjacent ladder steps on the legacy strength scale (module constants
+    above), so a migrated row lands on the step whose effect is nearest the one
+    it declared.
 
-    Monotone decreasing in strength: 0.10 → 0.90, 0.30 → 0.70, 0.50 → 0.50.
-    The factor is always >= 0.5 — mitigation dampens, never refutes.
+    Three properties are load-bearing:
+
+    * **Never ``decisive``.** The legacy band caps at 0.50 (factor 0.50 =
+      exactly ``strong``), so no migrated row may jump to ×0.10 — that would
+      strengthen a dampening the author never declared.
+    * **Never a boost.** A legacy number can only have meant "less relevant",
+      so the charge is always ``decrease``; a boost requires a new declaration.
+    * **Out-of-band clamps, absent defaults.** A legacy 0.0/0.99 clamps to the
+      band edges (0.10 → ``slight``, 0.99 → ``strong``) exactly as the old
+      reader did, and a missing strength reads as
+      ``MITIGATION_STRENGTH_DEFAULT`` (0.30 → ``moderate``), which is the
+      mid-band fallback the old convention documented.
     """
     if strength is None:
         strength = MITIGATION_STRENGTH_DEFAULT
     s = min(max(float(strength), MITIGATION_STRENGTH_MIN), MITIGATION_STRENGTH_MAX)
-    return 1.0 - s
+    if s <= MITIGATION_LEGACY_SLIGHT_MAX:
+        return "slight"
+    if s <= MITIGATION_LEGACY_MODERATE_MAX:
+        return "moderate"
+    return "strong"
+
+
+def mitigation_multiplier(charge: str, magnitude: str) -> float:
+    """The ladder cell for a declared (charge, magnitude) — REFUSES a hole.
+
+    Returns the multiplier in [``MITIGATION_MODULATOR_MIN``,
+    ``MITIGATION_MODULATOR_MAX``] for a valid declaration. A pair with no valid
+    cell (``increase × decisive``) or an unknown name raises ``ValueError``
+    :func:`mitigation_modulator_for_row` is the READ-side wrapper that degrades
+    a stored value instead, because a graph read must never raise.
+
+    The refusal is the point, not an oversight: ``increase × decisive`` has no
+    representable meaning ("as relevant as possible" is already ``strong``), so
+    an answer here would be the strongest possible DOWN-shift handed to a
+    caller who asked for UP.
+    """
+    try:
+        row = MITIGATION_MODULATOR_LADDER[magnitude]
+    except (KeyError, TypeError):
+        raise ValueError(
+            f"mitigation magnitude {magnitude!r} is not a declared grade "
+            f"(the ladder has {', '.join(MITIGATION_MAGNITUDES)})") from None
+    try:
+        return row[charge]
+    except (KeyError, TypeError):
+        # TWO different faults funnel through the same missing cell, and naming
+        # the wrong one sends the caller to change the field that is correct
+        # (#15666 review P2-5: `charge='up' × 'slight'` answered "change your
+        # MAGNITUDE" when the fault was the charge spelling).
+        if charge not in MITIGATION_CHARGES:
+            raise ValueError(
+                f"mitigation charge {charge!r} is not a declared charge — the "
+                f"vocabulary is {', '.join(MITIGATION_CHARGES)}. Magnitude "
+                f"'{magnitude}' is a valid grade; resubmit with one of those "
+                "two charges.") from None
+        # The genuine hole (a DECLARED charge with no cell). Named explicitly so
+        # the message states the RULING rather than "key error".
+        raise ValueError(
+            f"mitigation charge {charge!r} × magnitude {magnitude!r} has no "
+            "valid cell: 'increase' stops at 'strong' (×2.00) because "
+            "relevance has no ceiling above 'fully bearing'. Use magnitude "
+            "'strong', or charge 'decrease'.") from None
+
+
+def mitigation_confidence_scale(confidence) -> float:
+    """ε — how much of its declared effect a mitigation actually gets.
+
+        ε = clamp(2 × confidence, 0, 1)
+
+    EP's neutral confidence is **0.5**, so an un-attacked premise maps to 1.0
+    and gets the full declared effect; a doubted one (0.4) shrinks toward
+    neutral; a refuted one (0.0) is EXACTLY neutral; and everything at or above
+    0.5 is CAPPED — evidence restores a declared effect, it never amplifies
+    beyond it. A raw-confidence reading (no ×2) would silently halve every
+    un-argued mitigation, which is the one trap this mapping exists for.
+
+    An unreadable value (absent, non-numeric, NaN) reads as NEUTRAL confidence:
+    the same degradation contract ``_annotation_term`` follows, and the same
+    answer an absent property gets from the query's coalesce. It is deliberately
+    NOT 0 — "we could not read the premise's confidence" must not silently
+    erase a declared effect.
+    """
+    try:
+        c = float(confidence)
+    # Same contract as `_annotation_term`: a bare `except Exception`, because
+    # `ep.py` calls this on the hot path and one malformed row must not abort
+    # the whole propagation run.
+    except Exception:
+        return MITIGATION_MODULATOR_NEUTRAL
+    if c != c:  # NaN compares unequal to itself
+        return MITIGATION_MODULATOR_NEUTRAL
+    return min(max(MITIGATION_CONFIDENCE_SCALE * c, 0.0), 1.0)
+
+
+def mitigation_modulator_factor(charge: str, magnitude: str,
+                                confidence=MITIGATION_CONFIDENCE_NEUTRAL) -> float:
+    """The modulator factor ``m = M ^ ε`` for a declared charge + magnitude.
+
+    The EXPONENT is what makes ε = 0 mean exactly neutral (``M ** 0 == 1.0``,
+    for every cell) rather than "totally irrelevant" (which is what
+    ``σ·M·ε`` would produce) — see the module docstring.
+
+    At full effect (``confidence ≥ 0.5``) the result IS the ladder cell, and
+    ``m(0.625, ε)`` / ``m(1.60, ε)`` are equal and opposite in log space, so
+    doubt pulls toward 1.0 symmetrically from whichever side it was on.
+
+    Raises ``ValueError`` for a declaration with no valid cell — for the WRITE
+    door to surface. Read paths use :func:`mitigation_modulator_for_row`.
+    """
+    return mitigation_multiplier(charge, magnitude) ** mitigation_confidence_scale(confidence)
+
+
+def mitigation_modulator_for_row(strength=None, charge=None, magnitude=None,
+                                 confidence=MITIGATION_CONFIDENCE_NEUTRAL) -> float:
+    """Read-path resolution of a mitigation row → its modulator factor.
+
+    This is the whole documented resolution, and it NEVER raises: it is called
+    from ``compute_operator_weight`` for every ``mitigated_by`` neighbour on the
+    EP hot path, where one malformed row must not abort the run.
+
+    1. **Both charge and magnitude declared** → the ladder cell, attenuated by
+       ε from ``confidence``. An unknown NAME or the ``increase × decisive``
+       hole degrades rather than raising, because only a raw graph write can
+       produce one:
+         * the hole clamps to ``increase × strong`` — the strongest VALID
+           up-step, i.e. the declared intent ("up, as hard as it goes") read
+           at the edge of the declared band. It must never resolve to a
+           down-shift;
+         * an unknown name falls back to the documented DEFAULT
+           (``decrease × moderate``), the same answer an unreadable
+           ``mitigation_strength`` has always got.
+    2. **Neither declared** (every pre-#14936 row) → ``decrease`` at
+       :func:`legacy_strength_grade` of the stored strength, attenuated by
+       the same ε. Never ``decisive``, never a boost. ⛔ The attenuation is
+       NOT skipped here: ε is the scale of the mitigating PREMISE's own
+       confidence (module docstring), and exempting legacy rows made the two
+       spellings of ONE declaration price differently (``strength=0.30``
+       ×0.625 against ``decrease × moderate`` ×0.687 at confidence 0.4, and
+       ×0.625 against exactly 1.0 at a REFUTED premise) — so the migration
+       tool silently moved every non-neutral row's EP output while calling
+       itself bookkeeping (#15666 review P1-1).
+    3. **Exactly one declared** → the missing half is filled from the default,
+       so a partial declaration is a declaration and not an exception.
+
+    CALLERS MUST STILL DECIDE WHEN TO STOP: a mitigation that declares nothing
+    at all (no pair, no strength) resolves through (2) to the documented
+    default — that is the pre-existing "legacy mitigation with no strength"
+    rule, not a neutral reading. Neutral is expressed by a mitigation being
+    ABSENT (or terminal), not by a mitigation with no declaration.
+    """
+    if charge is None and magnitude is None:
+        # ⛔ ε applies to the legacy branch too — see (2) above. Skipping it made
+        # `strength=0.30` and `decrease × moderate` disagree at every
+        # confidence but neutral, and made a REFUTED premise's legacy
+        # mitigation keep dampening when the declared spelling went neutral.
+        return mitigation_modulator_factor(MITIGATION_CHARGE_DECREASE,
+                                           legacy_strength_grade(strength),
+                                           confidence)
+    charge = MITIGATION_CHARGE_DEFAULT if charge is None else charge
+    magnitude = MITIGATION_MAGNITUDE_DEFAULT if magnitude is None else magnitude
+    if magnitude not in MITIGATION_MAGNITUDES or charge not in MITIGATION_CHARGES:
+        # Only a raw graph write can name something that is not a grade. Degrade
+        # to the documented default — the same reading an unreadable
+        # `mitigation_strength` has always got — rather than aborting a
+        # propagation run over one malformed row.
+        charge, magnitude = MITIGATION_CHARGE_DEFAULT, MITIGATION_MAGNITUDE_DEFAULT
+    elif magnitude == "decisive" and charge == MITIGATION_CHARGE_INCREASE:
+        # The one absent cell (see the ladder): read the declared intent — "up,
+        # as hard as it goes" — at the top of the VALID band. It must never
+        # resolve to a down-shift, which is what rescaling the hole would do.
+        magnitude = "strong"
+    return mitigation_modulator_factor(charge, magnitude, confidence)
+
+
+def mitigation_factor_for_strength(strength: float | None) -> float:
+    """The ladder cell a LEGACY ``mitigation_strength`` grades to — the
+    FULL-effect (ε = 1) price, NOT the read path's resolution.
+
+    ⛔ The read path is :func:`mitigation_modulator_for_row`, which applies the
+    mitigating premise's ε to this cell (`M ** ε`); this helper is that same
+    cell with ε = 1, i.e. the price at neutral confidence. Never hand a DOUBTED
+    row to it: a legacy `strength=0.30` at confidence 0.4 prices ×0.687 through
+    the read path, not the ×0.625 this returns (#15666 review P1-1).
+
+    ``mitigation_factor_for_strength(0.50) == 0.50`` (``strong``, exactly the
+    old ``1 - 0.50``), ``0.30 → 0.625`` (``moderate``) and ``0.10 → 0.80``
+    (``slight``): the ladder cannot reproduce a strength BETWEEN steps, so a
+    migrated row keeps the NEAREST declared step rather than its old exact
+    value. That is the intended consequence of grading the effect — the old
+    continuum let a caller express a magnitude nobody could interpret, and the
+    ladder trades that resolution for a declared, shared vocabulary.
+    """
+    return mitigation_modulator_for_row(strength=strength)
+
+
+def legacy_mitigation_props(strength) -> dict:
+    """The properties a pre-#14936 mitigation row MIGRATES to (#14936).
+
+    THE MIGRATION WRITE, in one place: the row keeps the grade
+    :func:`legacy_strength_grade` derives, and the raw number it declared is
+    preserved VERBATIM as ``legacy_strength`` — so the migration is auditable
+    after the fact ("this ×0.625 came from a declared 0.30") instead of being an
+    indistinguishable guess, and a reader that disagrees with the mapping can
+    re-derive it from the record.
+
+    Three deliberate properties:
+
+    * ``mitigation_strength`` is LEFT IN PLACE. It is what the journaled
+      `PointAdded` payload carries, so a rebuild re-derives the pair from it and
+      the migration is idempotent across a rebuild (``legacy_strength`` is a
+      graph-side provenance record with no journal carrier of its own, and is
+      simply re-stamped by the next run).
+    * the grade is NEVER ``decisive`` and the charge is ALWAYS ``decrease``
+      (see :func:`legacy_strength_grade`): a legacy number can only ever have
+      meant "less relevant", and nothing in the old band could reach ×0.10.
+    * an absent strength still migrates — to the documented mid-band default —
+      because a mitigation with no strength is priced by the read path anyway
+      (that was always the pre-existing rule), and leaving such a row
+      undeclared would keep it on the legacy arm forever.
+    """
+    raw = None if strength is None else float(strength)
+    return {
+        "mitigation_charge": MITIGATION_CHARGE_DECREASE,
+        "mitigation_magnitude": legacy_strength_grade(raw),
+        "legacy_strength": raw,
+    }
+
+
+def derived_legacy_strength(charge: str, magnitude: str) -> float:
+    """The down-only PROJECTION of a modulation, for strength-only readers.
+
+    ``mitigation_strength`` predates this convention and is still read by
+    ``live.same_mitigation_assertion``, the ingest redelivery comparison and the
+    replay gate that decides whether to rebuild a ``mitigated_by`` edge. A write
+    that declares a charge+pair therefore ALSO stores this number, so those
+    readers keep getting a truthful answer instead of a stale or absent one.
+
+    It is DERIVED, never authoritative: ``compute_operator_weight`` prefers the
+    declared pair whenever it is present. Its rule is ``1 - m`` clamped into the
+    legacy band ``[MITIGATION_STRENGTH_MIN, MITIGATION_STRENGTH_MAX]``:
+
+    * the DOWN side is EXACT (0.80 → 0.20, 0.625 → 0.375, 0.50 → 0.50) and each
+      of those is a FIXED POINT of :func:`legacy_strength_grade`, so a
+      strength-only reader reproduces the declared effect and a reader that
+      regrades it lands back on the same grade;
+    * a boost projects onto ``MITIGATION_STRENGTH_MIN`` (0.10, the weakest
+      dampening) because a strength-only reader has no way to express "more
+      relevant" and must NEVER be handed a spurious strong dampening;
+    * ``decisive`` (×0.10 → s = 0.90) clamps to the legacy band's 0.50, i.e. a
+      strength-only reader reads it as ``strong``. That is a truthful bound
+      rather than an exact value: 0.90 was never a sanctioned declaration.
+    """
+    m = mitigation_multiplier(charge, magnitude)
+    return min(max(1.0 - m, MITIGATION_STRENGTH_MIN), MITIGATION_STRENGTH_MAX)
 
 
 # NAND operators carry a dedicated base weight (#855). The generic base of
@@ -134,17 +501,29 @@ NAND_BASE_WEIGHT = 8.0  # applied BEFORE the dynamic post-convergence multiplier
 #   reading available) and the archived formula still took 30.7% of its weight.
 # * BOUNDED AND SYMMETRIC: worst 0.5, middling 1.0, best 2.0 — for every decision
 #   to halve an operator there is a mirror decision to double one.
-# * Applied BEFORE the final [0.1, 10.0] clamp, so on a NAND (`NAND_BASE_WEIGHT`
-#   = 8.0) the TOP of the band is partly absorbed — `8.0 * 2.0 = 16.0` clamps to
-#   10.0. Strengthening is fully effective on IMPL (base 1.0) and only partly on
-#   NAND. Note the operator-targeting doubling (an operator whose target is
-#   itself an operator has its base doubled, so 16.0 for NAND and 2.0 for IMPL)
-#   means a NAND that CONTRADICTS AN OPERATOR has no headroom left at all:
-#   neutral is already clamped to 10.0, so a best rating gains nothing there. The
-#   band is exact near the bottom of the range and compresses as the base
-#   approaches the ceiling. That is the clamp's existing rule (a contradiction is
-#   at most so forceful) and is deliberately NOT changed here: raising it is a
-#   separate question about `NAND_BASE_WEIGHT`, measured on its own.
+# * Applied INSIDE the structural derivation, before the STRUCTURAL
+#   [OPERATOR_WEIGHT_MIN, OPERATOR_WEIGHT_MAX] clamp, so on a NAND
+#   (`NAND_BASE_WEIGHT` = 8.0) the TOP of the band is partly absorbed —
+#   `8.0 * 2.0 = 16.0` clamps to 10.0. Strengthening is fully effective on IMPL
+#   (base 1.0) and only partly on NAND. Note the operator-targeting doubling (an
+#   operator whose target is itself an operator has its base doubled, so 16.0 for
+#   NAND and 2.0 for IMPL) means a NAND that CONTRADICTS AN OPERATOR has no
+#   headroom left at all: neutral is already clamped to 10.0, so a best rating
+#   gains nothing there. The band is exact near the bottom of the range and
+#   compresses as the base approaches the ceiling. That is the clamp's existing
+#   rule (a contradiction is at most so forceful) and is deliberately NOT changed
+#   here: raising it is a separate question about `NAND_BASE_WEIGHT`, measured on
+#   its own.
+#   ⚠️ #14936 CHANGED ONE THING ABOUT THIS INTERACTION, and the consequences are
+#   stated here so the prose above is not read as covering it: the MITIGATION
+#   modulator moved OUT of the structural derivation (it is applied after the
+#   structural clamp — see ``compute_operator_weight``), so a mitigation no
+#   longer competes with a rating for the same headroom. What that used to mean —
+#   "a mitigation below the annotation RESTORES headroom" — is now simply false,
+#   and the two are independent axes: the rating says how SOUND the connection
+#   is (one of its two bounds is the structural ceiling), the modulator says how
+#   much of that soundness BEARS on the matter (its own band). A rating's own
+#   absorption story above is unchanged.
 ANNOTATION_TERM_NEUTRAL = 0.5  # neutral value of EACH of the four terms
 ANNOTATION_FACTOR_MAX = 2.0  # best rating doubles the weight
 ANNOTATION_FACTOR_MIN = 0.5  # worst rating halves it (== 1 / ANNOTATION_FACTOR_MAX)
@@ -229,8 +608,28 @@ def _annotation_term(value, *, inverted: bool) -> float:
     return (1.0 - v) if inverted else v
 
 
+# ── The operator weight's declared bounds (#14936) ────────────────────
+# OPERATOR_WEIGHT_MIN/MAX are the STRUCTURAL bounds: how forceful an operator's
+# own derivation may be (base × operator-target × annotation × dynamic). They are
+# the historical `[0.1, 10.0]` clamp, lifted out of the return statement because
+# the modulator now needs them by NAME — the final weight is bounded by the
+# PRODUCT of this band and the modulator's declared band, so a literal `10.0` at
+# the end would silently re-swallow every boost (the #14936 blocking defect).
+OPERATOR_WEIGHT_MIN = 0.1
+OPERATOR_WEIGHT_MAX = 10.0
+
+
 def compute_operator_weight(proj, op_id: str, use_dynamic: bool = False) -> float:
-    """Compute EP factor weight w in [0.1, 10.0] from graph structure."""
+    """Compute the EP factor weight ``w`` from graph structure.
+
+    Returns a value in ``[OPERATOR_WEIGHT_MIN × MITIGATION_MODULATOR_MIN,
+    OPERATOR_WEIGHT_MAX × MITIGATION_MODULATOR_MAX]`` — ``[0.01, 20.0]`` with the
+    bands as declared. The range was ``[0.1, 10.0]`` before #14936: the ceiling
+    is unchanged for the STRUCTURAL derivation and is widened only by the
+    mitigation modulator's own declared band, because a boost measured against a
+    structural weight already ON the ceiling can otherwise only be clamped away.
+    An operator with no live mitigation never exceeds ``OPERATOR_WEIGHT_MAX``.
+    """
     g = proj.g
     # The coalesce default is BOUND, not interpolated, and derived FROM the
     # constant rather than typed twice. Both halves matter: a literal here is a
@@ -313,77 +712,136 @@ def compute_operator_weight(proj, op_id: str, use_dynamic: bool = False) -> floa
                 dyn = max(min(mean_strength / 10.0, 3.0), 0.5)
                 w *= dyn
 
-    # Mitigation dampening (#2315): a mitigation Point attached to this
-    # operator via (op)-[:mitigated_by]->(m) reduces the operator's
-    # effective weight by w_eff = w * (1 - strength) (see module docstring
-    # — the single-source convention). Applied AFTER the base/NAND/dynamic
-    # derivation and BEFORE the final clamp so it composes with every
-    # multiplier. The mitigation point's own (m)-[:IMPL]->(op) edge is NOT
-    # an EP factor (its target is an operator), so this multiply is the
-    # mitigation's sole belief effect. Multiple mitigation points on one
-    # operator (an import artifact — mitigate_operator is idempotent): the
-    # strongest (max strength) governs; dampening never stacks past 0.50.
+    # ── STRUCTURAL CEILING, THEN THE MODULATOR ───────────────────────
+    # ⛔ #14936: THE ORDER HERE IS THE FIX, NOT A STYLE CHOICE. Everything above
+    # is the STRUCTURAL derivation — op_type, whether the target is an operator,
+    # the annotation band, the dynamic message strength — and it is clamped to
+    # the declared [OPERATOR_WEIGHT_MIN, OPERATOR_WEIGHT_MAX] FIRST. Only then is
+    # the mitigation modulator applied, and the result re-clamped to the
+    # BAND-EXPANDED ceiling (`MAX × MITIGATION_MODULATOR_MAX`).
     #
-    # ⛔ #9962 — THE READ IS PRICED FROM THE MITIGATION'S *LIVE* STATE. Until
-    # this predicate existed, the query below matched any `mitigated_by`
-    # neighbour regardless of status, so `retract_point(<mit>)` wrote
-    # `status='retracted'` and the dampener kept firing: the graph reported
-    # `w_eff = w * (1 - strength)` for a mitigation it had itself recorded as
-    # withdrawn, and the only working remedy was `delete_point` — the very
-    # tool the terminal-state contract (#2422, §17.1) says not to use.
-    # `retract_point` and `delete_point` must differ ONLY in what they remove,
-    # never in whether the EP contribution stops.
+    # Inside the structural product (where #2315 put it) every modulator was a
+    # SILENT NO-OP at the top of the range: `NAND_BASE_WEIGHT × 2.0 = 16.0`
+    # already exceeds the 10.0 ceiling, so `increase × strong` evaluated
+    # `16 × 2.0 = 32 → 10` (no change at all) and even `decrease × moderate`
+    # evaluated `16 × 0.625 = 10.0 → 10` (also no change). The parameter was
+    # accepted and changed nothing. Pinned for EVERY op_type by
+    # `tests/test_14936_mitigation_modulator.py`.
     #
-    # The predicate is the canonical one from `tortoise/live.py`, NOT a
-    # hand-rolled `status <> 'retracted'` (that omission — one terminal status
-    # hand-picked, the rest forgotten — is the defect class `live.py` exists to
-    # stop, #2901/#4058). It gives all three arms the dampener needs:
-    #   * terminal statuses (`retracted`/`superseded`/`outdated`/`archived`)
-    #     and the legacy `outdated=true` flag → excluded (#2422's terminal
-    #     rule for factor inputs, which this dampener must obey — it prices an
-    #     EP factor);
-    #   * `draft` → excluded (#780: a draft never contributes to live belief,
-    #     and a mitigation is a contribution);
-    #   * ABSENT status → LIVE, the same rule every other status reader uses
-    #     (legacy/imported mitigation Points written before `mitigate_operator`
-    #     stamped one keep dampening, and remain retractable).
-    # This is the ONLY read of an operator's dampening: `ep.py` consumes this
-    # function, and nothing else derives a weight, so every EP consumer honours
-    # a retraction through this one predicate.
-    mit_rows = g.query(
+    # Two ceilings rather than one is deliberate and is what "observable"
+    # requires: the structural ceiling says "a contradiction is at most so
+    # forceful" (unchanged since #855/#6151), and the modulator's own declared
+    # band then says "and this much of that force bears on the matter". The
+    # bounds multiply, which is the honest composition of two declared bands —
+    # the alternative (one ceiling) can only express one of them.
+    w = max(min(w, OPERATOR_WEIGHT_MAX), OPERATOR_WEIGHT_MIN)
+
+    modulator = _strongest_modulator(_mitigation_modulators(g, op_id))
+    if modulator is not None:
+        w = min(max(w * modulator, OPERATOR_WEIGHT_MIN * MITIGATION_MODULATOR_MIN),
+                OPERATOR_WEIGHT_MAX * MITIGATION_MODULATOR_MAX)
+    return w
+
+
+def _mitigation_modulators(g, op_id: str) -> list[float]:
+    """The modulator factor of every LIVE mitigation attached to ``op_id``.
+
+    ``(op:Point)-[:mitigated_by]->(m:Point)`` (ONTOLOGY §3.9); the mitigation's
+    own ``(m)-[:IMPL]->(op)`` edge is NOT an EP factor (its target is an
+    operator), so the factor this returns is the mitigation's SOLE belief
+    effect.
+
+    ⛔ #9962 — THE READ IS PRICED FROM THE MITIGATION'S *LIVE* STATE. Until
+    this predicate existed, the query matched any `mitigated_by` neighbour
+    regardless of status, so `retract_point(<mit>)` wrote `status='retracted'`
+    and the dampener kept firing: the graph reported an effect for a mitigation
+    it had itself recorded as withdrawn, and the only working remedy was
+    `delete_point` — the very tool the terminal-state contract (#2422, §17.1)
+    says not to use. `retract_point` and `delete_point` must differ ONLY in what
+    they remove, never in whether the EP contribution stops.
+
+    The predicate is the canonical one from `tortoise/live.py`, NOT a
+    hand-rolled `status <> 'retracted'` (that omission — one terminal status
+    hand-picked, the rest forgotten — is the defect class `live.py` exists to
+    stop, #2901/#4058). It gives all three arms the modulator needs:
+      * terminal statuses (`retracted`/`superseded`/`outdated`/`archived`) and
+        the legacy `outdated=true` flag → excluded (#2422's terminal rule for
+        factor inputs, which this read must obey — it prices an EP factor);
+      * `draft` → excluded (#780: a draft never contributes to live belief, and
+        a mitigation is a contribution);
+      * ABSENT status → LIVE, the same rule every other status reader uses
+        (legacy/imported mitigation Points written before `mitigate_operator`
+        stamped one keep modulating, and remain retractable).
+    This is the ONLY read of an operator's modulation: `ep.py` consumes
+    `compute_operator_weight`, and nothing else derives a weight, so every EP
+    consumer honours a retraction through this one predicate.
+    """
+    rows = g.query(
         "MATCH (o:Point {id:$id})-[:mitigated_by]->(m:Point) "
         f"WHERE {_live_only('m.status')} "
-        "RETURN m.mitigation_strength",
+        "RETURN m.mitigation_strength, m.mitigation_charge, "
+        "m.mitigation_magnitude, m.confidence",
         params={"id": op_id},
     ).result_set
-    if mit_rows:
-        # A stored strength is not trusted either: the generic entity surface
-        # writes it unvalidated, and `float()` on a malformed value would raise
-        # HERE — the same hot-path hazard _annotation_term exists to close, and the
-        # one `projection/entities.py:82` already documents in-tree. An unreadable
-        # strength is indistinguishable from an UNSPECIFIED one, so it degrades to
-        # the documented mid-band default rather than dropping the mitigation.
-        present = []
-        for r in mit_rows:
-            try:
-                v = float(r[0])
-            # Same contract as `_annotation_term`: a bare `except Exception`,
-            # because the conversion can raise anything and the run must survive.
-            except Exception:
-                continue
-            # Filter NaN ONLY — not every non-finite value. NaN is the one that
-            # cannot be reasoned about: `max([nan, 0.25])` is `nan`, so a single
-            # NaN row would return NaN as the weight of the whole operator.
-            # `+/-inf` is finite-ly comparable and `mitigation_dampening_factor`
-            # CLAMPS it to the band edge, which is the module's documented
-            # contract for an out-of-band strength; dropping it here would
-            # silently downgrade a maximum-damping `inf` to the mid-band default
-            # (0.50 -> 0.70) instead. That is also what `_annotation_term` does
-            # with an infinite DIMENSION, so the two mechanisms agree.
-            if not math.isnan(v):
-                present.append(v)
-        # Legacy mitigation with NO strength property → the documented
-        # mid-band default (see module docstring).
-        w *= mitigation_dampening_factor(max(present) if present else None)
+    factors = []
+    for row in rows:
+        strength, charge, magnitude, confidence = row
+        # An unreadable strength is indistinguishable from an UNSPECIFIED one,
+        # so it is handed to the resolver as absent and reads as the documented
+        # default — never as a dropped mitigation. (The conversion can raise
+        # anything the value's own `__float__` chooses; this is the EP hot path,
+        # so the bare `except Exception` is the contract, not laziness.)
+        try:
+            strength = None if strength is None else float(strength)
+        except Exception:
+            strength = None
+        # NaN is the one value that cannot be reasoned about — it would
+        # propagate to the whole operator's weight. `+/-inf` is finitely
+        # comparable and the legacy band CLAMPS it to an edge, which is this
+        # module's documented rule for an out-of-band strength; dropping it
+        # would silently downgrade a maximum-dampening `inf` to the default.
+        if strength is not None and math.isnan(strength):
+            strength = None
+        factors.append(mitigation_modulator_for_row(
+            strength, charge, magnitude, confidence))
+    return factors
 
-    return max(min(w, 10.0), 0.1)
+
+def _strongest_modulator(factors: list[float]) -> float | None:
+    """The one factor that governs when an operator carries several (#14936).
+
+    STACKING RULE v1 — ``max |ln m|``: the strongest DISPLACEMENT wins and
+    modulators NEVER multiply together, which is the #2315 no-stacking ruling
+    ("the strongest mitigation governs; dampening never stacks past 0.50")
+    carried into a world where the factors are signed and "strongest" is no
+    longer a scalar order. It is stated here, in one named function, so the
+    choice cannot happen by accident inside a ``max()`` call: two mitigations
+    of ×0.5 and ×2.0 tie in magnitude, and picking either one because it came
+    first out of the graph would make the operator's weight depend on row
+    order.
+
+    THE TIE-BREAK: on an ``|ln m|`` tie the DOWN side governs. Doubt beats
+    enthusiasm — the conservative reading, and the one consistent with this
+    module's asymmetry at the extremes (relevance has a floor and no ceiling).
+    "Tie" means within :data:`MITIGATION_TIE_TOLERANCE` in log space, NOT
+    ``==``: a symmetric pair is an exact reciprocal only for ``strong``, so an
+    exact comparison made a ``slight``/``moderate`` tie resolve UP (measured:
+    ``|ln 0.80|`` and ``|ln 1.25|`` differ by 5.6e-17, and the boost won), which
+    is the opposite of the ruling. Adjacent grades are ≥0.22 apart in log
+    space, so the tolerance cannot absorb a real ordering.
+
+    Returns ``None`` when the operator carries no live mitigation at all, so
+    the caller applies no multiplier — a mitigation that is absent is the ONLY
+    way to express neutral; a mitigation declaring nothing resolves to the
+    documented default instead.
+
+    v1 EXPLICITLY DOES NOT: multiply modulators (a ×2.0 and a ×0.5 would
+    cancel to 1.0, letting a second mitigation silently erase the first), nor
+    average them (which would invent a magnitude nobody declared).
+    """
+    if not factors:
+        return None
+    strongest = max(abs(math.log(m)) for m in factors)
+    tied = [m for m in factors
+            if abs(abs(math.log(m)) - strongest) <= MITIGATION_TIE_TOLERANCE]
+    return min(tied)
