@@ -493,8 +493,9 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # Every site is a function-scoped `monkeypatch`, auto-undone by pytest at teardown,
     # so no lane flip leaks into a later module. DELIBERATE_URI — and the value is
     # PINNED, because this module holds exactly ONE site. The table's precedent for a
-    # PINNED value: `test_7949_capstone_measure.py` (one site, like this one) and
-    # `test_11070_source_prose_repair.py` (THREE sites, all the same literal);
+    # PINNED value: `test_11070_source_prose_repair.py` (THREE sites, all the same literal),
+    # and — historically — the since-deleted `test_7949_capstone_measure.py` (one site, like
+    # this one);
     # `test_rerank_calibration_12297.py` pins its URI setenv and rides that row's
     # KEY-ONLY `delenv` arm for its two `delenv` calls. A bare
     # `setenv\(\s*"TORTOISE_DB_URI"` arm would auto-authorize a FUTURE,
@@ -1387,8 +1388,8 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # landed without this row. Three sites, each the TEST'S INPUT rather than a
     # claimed docker-half measurement:
     #   :317  the `drive` fixture's shared `_go()` pins a DELIBERATELY
-    #         UNREACHABLE docker DSN (`127.0.0.1:1` — the identical class as
-    #         `test_7949_capstone_measure.py` above), so the run path's store
+    #         UNREACHABLE docker DSN (`127.0.0.1:1` — the identical class as the
+    #         since-deleted `test_7949_capstone_measure.py` above), so the run path's store
     #         presence check is satisfied while `sdk_mod.TortoiseSDK` is replaced
     #         by `_FakeSDK`. NOTHING dials the value, and a run whose refusal
     #         failed to fire still cannot fall back to an embedded graph on the

@@ -232,9 +232,9 @@ jobs:
     # emitters and can hook the `python3` that COMPUTES them (`BASH_ENV`, a
     # `PYTHONPATH` `sitecustomize.py`, `LD_PRELOAD`, `PATH`), dropping a leg. So
     # `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
-    # refuses a job-scope `env:` outright; the pin that then read this rule
-    # reported 44 failures at head `3eaf43fda`. Step scope on BOTH emitters is the
-    # shape that keeps the gate clean AND the lever live;
+    # refuses a job-scope `env:` outright. Step scope on BOTH emitters is the
+    # shape that keeps the job clean AND the lever live — the rule was first
+    # measured on the job-scope form at head `3eaf43fda`.
     # `tests/test_ci_selection.py::test_the_fold_lever_reaches_every_matrix_emitter_in_the_changes_job`
     # discovers the emitters from their `run:` commands, so a third one added
     # later cannot silently miss it (the opt-in arm, `test_the_opt_in_reaches_every_matrix_emitter_in_the_changes_job`, was cut by #14439 and restored by #14481).

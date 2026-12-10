@@ -252,8 +252,8 @@ _MEASUREMENT_RUN_KEYS = (
     # (`docs/evidence/7949-capstone/probes/capstone_measure.py`, in `render_log`'s
     # run block), beside `e3_census`/`e4_receipt`. ⚠️ STATUS (#15731, 2026-12): the
     # cross-file arm that used to read THIS pair out of THIS file
-    # (`tests/test_7949_capstone_measure.py::_CROSS_FILE_PROBE_CITES`) was DELETED with the
-    # `#7949`/`#9075` document-pin suite, so nothing re-derives the emitter cite for you —
+    # (`tests/test_7949_capstone_measure.py::_CROSS_FILE_PROBE_CITES`) was DELETED in #15510,
+    # BEFORE this change, so nothing re-derives the emitter cite for you —
     # cite the SYMBOL, never a line: `grep -n '"a_row_census": a_census,'` on the probe.
     # Omitting the key
     # here reopened the exact construction #10601 review round 2 closed: a

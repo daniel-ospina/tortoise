@@ -57,7 +57,7 @@ FLOORS = _PINS["denominator_floors"]
 #: Where the measured log lives, RELATIVE to the bundle (`probe.EVIDENCE_DIR`) — one constant, so the
 #: next move is one edit rather than four.
 #: ⛔ It is under `withdrawn/` on purpose (#10463): the pre-registration guard
-#: (`tools/capstone_preregistration_check.py`) globs `*.log` NON-recursively in the registration's own
+#: (`tools/capstone_preregistration_check.py`, DELETED in #15731) globbed `*.log` NON-recursively in the registration's own
 #: directory, and the squash merge #10468 collapsed the registration and this log into ONE commit, so
 #: its strict-ordering claim could not be shown from the merged history. The move is a WITHDRAWAL of
 #: the ordering provenance, NOT of the measurement: the bytes are identical (sha256
@@ -302,7 +302,8 @@ def test_the_measured_log_agrees_with_the_thresholds_it_names(probe):
     Moving a bar in the pins block — the docs-only change that flips the published verdict —
     now disagrees with the committed measured log, which recorded what the run actually compared
     against. An edit that also rewrites the log has to keep it a log (the one-measured-log rule,
-    `capstone_preregistration_check`'s ordering rule and the RATIO/VERDICT lines all move with it).
+    the deleted `capstone_preregistration_check`'s ordering rule, and the RATIO/VERDICT lines — the
+    first two died with #15731, so only the RATIO/VERDICT lines still move with the log).
     """
     log_text = (probe.EVIDENCE_DIR / MEASURED_LOG_REL).read_text()
     seen = _log_thresholds(log_text)
