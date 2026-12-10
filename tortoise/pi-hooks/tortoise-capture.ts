@@ -5811,10 +5811,10 @@ async function flushSpoolPass(
   // waited on a human `--retry-terminal` AND the record flipped to `ok` on this very
   // pass, so the flush line and the health line both read healthy with the turns
   // still unfiled — the false PASS this whole arm exists to remove.
-  // ⛔ AND THE COUNT IS PUBLISHED even when nothing filed, because the status
-  // writer's standing carry must be gated on this evidence still being ON DISK
-  // (review finding): with the carry unconditional, a human re-arm followed by a
-  // genuine 402 left the box reading `409 recording disabled` forever.
+  // ⛔ AND THE COUNT IS PUBLISHED even when nothing filed, because the RE-ARM is
+  // gated on it. ⛔ NOT the standing carry: `recordOutcome` asks its own question at
+  // RECORD time (`countPolicyParked`), because the record is written at pass end
+  // and a peer may park inside our window.
   summary.policyParked = policyParked.length;
   if (summary.filed > 0 && policyParked.length > 0) {
     rearmPolicyParkedEntries(dir, policyParked);

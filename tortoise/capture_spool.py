@@ -5073,9 +5073,10 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # window is not lost: it is this PASS's observation, which is what the drain's
     # own line (`deferred N (code=…)`) and `FlushSummary.quota`/`capacity` are for;
     # the record is the box's END state and it is blocked either way.
-    # ⛔ AND THE CARRY IS GATED ON THE PARKED SET STILL BEING ON DISK
-    # (`summary.policy_parked`, counted before any filter — review finding):
-    # unconditional, a standing record could never be released by anything but a
+    # ⛔ AND THE CARRY IS GATED ON THE PARKED SET STILL BEING ON DISK — via the
+    # RECORD-TIME scan (`policy_parked_ids(root)`, below), never this pass-start
+    # `summary.policy_parked` (that is the RE-ARM's view; see its field doc).
+    # Unconditional, a standing record could never be released by anything but a
     # filing, so a human `--retry-terminal` followed by a genuine 402 left the box
     # reading `409 recording disabled` indefinitely and printed the wrong remedy.
     # With the evidence gone, this pass's own cause may speak.

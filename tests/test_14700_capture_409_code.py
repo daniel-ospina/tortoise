@@ -852,8 +852,9 @@ def test_a_FILED_capture_RE_ARMS_the_entries_the_policy_parked(tmp_path: Path) -
 def test_a_pass_that_BREAKS_EARLY_still_sees_the_parked_set(tmp_path: Path) -> None:
     """The parked count is a WHOLE-SPOOL scan, not a prefix of the pass loop.
 
-    `policy_parked` gates the standing carry, and a pass that stops early — a
-    capacity refusal is the routine one — `break`s out of the loop. Collected
+    The pass-start `policy_parked` feeds the RE-ARM (and the record-time carry
+    re-asks), and a pass that stops early — a capacity refusal is the routine one —
+    `break`s out of the loop. Collected
     per-iteration, the count was then whatever the pass had walked so far: zero as
     soon as the break came before the parked entry, which disabled the carry and
     let the next pass write `ok` with the capture still terminal. This is also the
@@ -1090,16 +1091,18 @@ def test_the_standing_carry_is_RELEASED_when_the_parked_evidence_is_GONE(
         tmp_path: Path) -> None:
     """A standing record must not outlive the parked set it describes.
 
-    The carry is gated on `summary.policy_parked` — entries still carrying a
-    `terminal_failure.code == capture_recording_disabled` marker, counted before
-    any filter. Without that gate the record could ONLY be released by a filing,
+    The carry is gated on the RECORD-TIME scan (`policy_parked_ids(root)`): entries
+    still carrying a `terminal_failure.code == capture_recording_disabled` marker,
+    where `None` (the scan could not run) HOLDS it and only a positive zero releases
+    it. Without that gate the record could ONLY be released by a filing,
     so the runbook's own remedy (a human `--retry-terminal` re-arm) followed by a
     genuine `402` left the box printing `BLOCKED (n queued, 409 recording disabled)`
     — enable recording SERVER-side first — for a quota refusal, indefinitely.
 
-    MUTATION THAT REDS THIS: drop `and summary.policy_parked > 0` from the carry
-    guard in `_record_capture_status` — `reason` stays `capture_recording_disabled`
-    after the re-arm.
+    MUTATION THAT REDS THIS: drop the parked-evidence clause from the carry guard in
+    `_record_capture_status` (the `parked_now` gate, NOT the pass-start
+    `summary.policy_parked` the re-arm reads) — `reason` stays
+    `capture_recording_disabled` after the re-arm.
     """
     from tortoise.capture_spool import reset_terminal_entries
 
