@@ -295,7 +295,7 @@ def test_the_schema_makes_a_null_join_key_UNREACHABLE(schema):
     ⛔ Measured, not assumed: this asserts the three constraints on the REAL
     schema, which is the guarantee the Python filter can only approximate.
     """
-    expected = {"point": "id", "source": "url", "event": "event_id"}
+    expected = {"point": "id", "source": "url", "event": "id"}
     with schema.cursor() as cur:
         for table, column in expected.items():
             cur.execute(

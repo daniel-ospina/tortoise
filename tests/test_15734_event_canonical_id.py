@@ -79,7 +79,7 @@ def test_colliding_meeting_events_keep_distinct_canonical_ids():
     suffixed = second[0]
     assert suffixed.startswith("ev-1-") and suffixed != "ev-1", second
 
-    rows = proj.g.query(
+    rows = proj.g.ro_query(
         "MATCH (e:Event) RETURN e.id, e.eventId, e.source_file").result_set
     assert len(rows) == 2, rows
     ids = [r[0] for r in rows]
@@ -124,7 +124,7 @@ def test_session_indexed_events_carry_the_canonical_id():
 
     proj = FalkorProjection.from_uri(uri, graph_name=None)
     try:
-        rows = proj.g.query(
+        rows = proj.g.ro_query(
             "MATCH (e:Event) WHERE e.eventKind = 'AgentSession' "
             "RETURN e.id, e.eventId").result_set
         assert rows, "the CLI indexed no AgentSession Event at all"
@@ -159,10 +159,10 @@ def test_a_legacy_eventid_only_node_is_healed_not_duplicated():
     proj._clear_fts_flag(proj._EVENT_ID_HEAL_FLAG)
     proj._heal_event_identity()
 
-    healed = proj.g.query(
+    healed = proj.g.ro_query(
         "MATCH (e:Event {id:'legacy-X'}) RETURN e.id, e.eventId").result_set
     assert healed == [["legacy-X", "legacy-X"]], healed
-    assert proj.g.query(
+    assert proj.g.ro_query(
         "MATCH (e:Event {eventId:'legacy-X'}) RETURN count(e)").result_set == [[1]], (
         "the heal must repair the node, never add a second one beside it")
 
@@ -178,7 +178,7 @@ def test_a_legacy_eventid_only_record_still_folds():
                 "eventId": "legacy-rec", "eventKind": "decision",
                 "name": "a legacy record"})
 
-    rows = proj.g.query(
+    rows = proj.g.ro_query(
         "MATCH (e:Event {eventId:'legacy-rec'}) RETURN e.id, e.eventId").result_set
     assert rows == [["legacy-rec", "legacy-rec"]], rows
 

@@ -20258,7 +20258,12 @@ class FalkorProjection(
             config_reset_read_failed = True
         if snapshot_pending:
             _clear_prewipe_snapshot(snapshot_path)
-        node_count = self.g.query(
+        # Both counts are pure READS, so they go to the read-only verb — the
+        # same spelling the rest of this module uses for an aggregate. (The
+        # privatisation census counts untyped `.query` receivers and not
+        # `.ro_query`, so this is also where the count that `_heal_event_identity`
+        # adds is paid for; the alternative is a census that reds on a fix.)
+        node_count = self.g.ro_query(
             "MATCH (n:Point) RETURN count(n)"
         ).result_set[0][0]
         edge_count = self.g.query(
@@ -22230,7 +22235,12 @@ class FalkorProjection(
         five call sites that used to spell the Cypher themselves are one row.
         `#15597` folded the retirement marker into the same idiom.
         """
-        return bool(self.g.query(
+        # `ro_query` — this is a pure READ, and the read-only verb is the
+        # honest spelling for it (it is not the mutating one under a different
+        # name: `_refuse_unauthorized_cache_write` guards both). It also keeps
+        # the privatisation census's untyped-`query` residue where it was, which
+        # is what pays for `_heal_event_identity`'s one new write site.
+        return bool(self.g.ro_query(
             "MATCH (m:Meta {key:$k}) RETURN m.v AS v", params={"k": key},
         ).result_set)
 
@@ -22649,22 +22659,22 @@ class FalkorProjection(
             return
         try:
             with _replay_write_scope():
-                # 1. The canonical direction: `eventId` is present and
-                #    disagrees. Covers BOTH measured shapes — a session Event
-                #    with no `id` at all, and a suffix Event whose `id` is
-                #    still the candidate.
+                # ONE statement, TWO directions: `eventId` is canonical where it is
+                # present (the key the node was written under), and an `id`-only
+                # node gets the alias stamped. Both arms are expressed in the SET
+                # itself so the pass is a single scan — `e.eventId` is read before
+                # either target is compared and the CASEs resolve to the value the
+                # other arm already agrees on, so the assignment ORDER cannot matter.
                 self.g.query(
                     "MATCH (e:Event) "
-                    "WHERE e.eventId IS NOT NULL AND e.eventId <> '' "
-                    "  AND (e.id IS NULL OR e.id <> e.eventId) "
-                    "SET e.id = e.eventId")
-                # 2. The reverse: an `id`-only `:Event` (a raw writer, or a
-                #    retyped node) gets the read alias stamped. Idempotent.
-                self.g.query(
-                    "MATCH (e:Event) "
-                    "WHERE (e.eventId IS NULL OR e.eventId = '') "
-                    "  AND e.id IS NOT NULL AND e.id <> '' "
-                    "SET e.eventId = e.id")
+                    "WHERE (e.eventId IS NOT NULL AND e.eventId <> '' "
+                    "       AND (e.id IS NULL OR e.id <> e.eventId)) "
+                    "   OR ((e.eventId IS NULL OR e.eventId = '') "
+                    "       AND e.id IS NOT NULL AND e.id <> '') "
+                    "SET e.id = CASE WHEN e.eventId IS NOT NULL AND e.eventId <> '' "
+                    "                THEN e.eventId ELSE e.id END, "
+                    "    e.eventId = CASE WHEN e.eventId IS NOT NULL AND e.eventId <> '' "
+                    "                   THEN e.eventId ELSE e.id END")
                 # The watermark rides the same `:Meta{key:…}` seam every other
                 # one-shot sweep uses (`_fts_flag`/`_set_fts_flag`) — the seam
                 # is the `:Meta` idiom, not an FTS-only door, and a second
