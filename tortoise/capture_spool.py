@@ -2488,7 +2488,7 @@ def policy_parked_ids(root: Path,
                       metas: Iterable[dict] | None = None) -> list[str] | None:
     """The session ids still PARKED by the policy `409`, in spool order.
 
-    ONE predicate, three callers — and that is the point (#14700 review, P1): the
+    ONE predicate, TWO callers — and that is the point (#14700 review, P1): the
     pass collects them BEFORE its loop for the RE-ARM (it must not re-arm the
     entries this very pass parked), while the status writer asks AGAIN at record
     time for the standing CARRY's evidence. Those are different questions asked at

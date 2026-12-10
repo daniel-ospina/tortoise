@@ -1636,3 +1636,56 @@ def test_an_UNREADABLE_spool_does_not_release_the_standing_block(
             f"is now stranded behind capture: OK ({recorded})")
     finally:
         os.chmod(entries, stat.S_IMODE(mode))
+
+
+def test_the_Pi_leg_treats_an_UNREADABLE_scan_as_UNKNOWN_not_zero(
+        tmp_path: Path) -> None:
+    """`countPolicyParked` must answer `undefined` when it cannot read the spool.
+
+    The Pi leg reads the carry's evidence through `countPolicyParked`, and an
+    unreadable `entries/` comes back from its scan as an EMPTY meta list plus a
+    `spool_unreadable` discard. Returning `0` there is the same fail-open the
+    Python twin had (review finding, P1): the standing record is released and the
+    parked capture — terminal, re-observable by nothing — is stranded behind
+    `capture: OK`. Both legs share ONE `status.json`, so an untested leg is a real
+    hole: before this row, reverting the TS tri-state left 321/321 green.
+
+    MUTATION THAT REDS THIS: return `0` (or omit the discards check) for an
+    unreadable scan in `countPolicyParked`.
+    """
+    import os
+
+    if os.geteuid() == 0:
+        pytest.skip("root ignores mode bits, so an unreadable spool cannot be staged")
+
+    node = _node_that_can_strip_ts()
+    ext = (REPO / "tortoise" / "pi-hooks" / "tortoise-capture.ts").as_uri()
+    driver = tmp_path / "capture-409-unreadable.mjs"
+    driver.write_text(
+        f'import {{ countPolicyParked, writeSpoolEntry }} from "{ext}";\n'
+        "import { mkdtempSync, chmodSync } from 'node:fs';\n"
+        "import { tmpdir } from 'node:os';\n"
+        "import { join } from 'node:path';\n"
+        "const dir = mkdtempSync(join(tmpdir(), 'cap409-unread-'));\n"
+        "writeSpoolEntry(dir, { sessionId: 'sess-1',\n"
+        "  turns: [{ role: 'user', content: 'hi' }], source: 't.jsonl',\n"
+        "  machineId: 'm'.repeat(64) });\n"
+        "const present = countPolicyParked(dir);\n"
+        "chmodSync(join(dir, 'entries'), 0o000);\n"
+        "let unreadable;\n"
+        "try { unreadable = countPolicyParked(dir); }\n"
+        "finally { chmodSync(join(dir, 'entries'), 0o755); }\n"
+        "console.log(JSON.stringify({ present, unreadable: unreadable === undefined ? 'undefined' : unreadable }));\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [node, "--experimental-strip-types", str(driver)],
+        capture_output=True, text=True, timeout=120, cwd=str(REPO),
+    )
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert out["present"] == 0, out
+    assert out["unreadable"] == "undefined", (
+        "an unreadable scan answered a NUMBER, so the Pi leg will release the "
+        f"standing block on a read refusal: {out}")

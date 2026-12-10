@@ -4478,19 +4478,6 @@ export function countPolicyParked(dir: string): number | undefined {
  * re-arm must not, or a policy that is still off re-POSTs the parked entry on
  * every filing pass.
  */
-/**
- * The session ids still PARKED by the policy `409`, from a fresh scan.
- *
- * ONE predicate, two callers — and that is the point (#14700 review, P1): the pass
- * collects them BEFORE its loop for the RE-ARM (it must not re-arm the entries this
- * very pass parked, and it must not pay a second scan), while `recordOutcome` asks
- * AGAIN at record time for the standing CARRY's evidence. Those are different
- * questions at different moments, and answering the second with the first's answer
- * made the carry decide "the evidence is gone" about a spool a PEER had parked into
- * inside our pass window (a targeted pass takes no claim, so this needs no
- * contention to reproduce) — the record was erased and the parked capture,
- * terminal and therefore re-observable by nothing, was never retried.
- */
 export function rearmPolicyParkedEntries(
   dir: string,
   sessionIds: readonly string[],
@@ -8704,9 +8691,12 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
               };
       }
       // ⛔ A STANDING REFUSAL WITH NO EVIDENCE LEFT IS CLEARED, not carried (review
-      // finding). The carry above is refused when `policyParked == 0` — the
-      // policy-parked entries are gone (evicted by the spool ceiling, or re-armed
-      // and since refused for a DIFFERENT, content-shaped reason). If this pass then
+      // finding). The carry above is refused when the RECORD-TIME scan
+      // (`countPolicyParked(spoolDir)`) positively found ZERO policy-parked entries
+      // — they are gone (evicted by the spool ceiling, or re-armed and since refused
+      // for a DIFFERENT, content-shaped reason). ⛔ Not `summary.policyParked` (the
+      // pass-start RE-ARM view) and not an UNREADABLE scan (`undefined`, which HOLDS
+      // the carry). If this pass then
       // earned NO record of its own (`attempted == 0`: nothing was pending), nothing
       // was written and the stale cause simply stayed, so
       // `capture: BLOCKED (0 queued, 409 recording disabled)` outlived the entries it
