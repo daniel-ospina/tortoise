@@ -8272,6 +8272,106 @@ test("#14700: a BARE or POLICY 409 is NOT labelled in flight, and a 429 stays ca
   );
 });
 
+test("#14700: the BOX keeps the record when one pass sees BOTH refusals", async () => {
+  // Both fields can be set in ONE pass: entry A refused `409 capture in flight`
+  // (a concurrent writer holds that session) and entry B refused the box-level
+  // `429 capture_capacity_saturated` (eight captures already in flight). The two
+  // legs must agree on which cause the shared `status.json` carries, and it is the
+  // BOX one: telling an operator "nothing is wrong with the box, retry shortly"
+  // about a saturated box is #14700's own misdiagnosis in mirror image.
+  //
+  // MUTATION THAT REDS THIS: drop the `&& !summary.capacity` guard on the
+  // `summary.inFlight` arm in `recordOutcome` — the in-flight cause then overwrites
+  // the capacity one (and the Python leg's `elif` chain disagrees).
+  const spool = tmpSpool();
+  // ORDER IS LOAD-BEARING: the pass walks entries oldest-first, and the capacity
+  // refusal STOPS it — so the in-flight entry must be the OLDER one, or the second
+  // refusal is never reached and the precedence this row exists for is not
+  // exercised. mtime on the meta is the age key (the same lever the prune rows use).
+  const entriesPath = join(spool, "entries");
+  writeSpoolEntry(spool, snapshot("sess-mixed-inflight"));
+  const past = (Date.now() - 60_000) / 1000;
+  for (const name of readdirSync(entriesPath)) {
+    utimesSync(join(entriesPath, name), past, past);
+  }
+  writeSpoolEntry(spool, snapshot("sess-mixed-capacity"));
+  // The refusal is keyed on WHICH session is being posted, not on a call counter:
+  // the shutdown flush makes a probe POST first, and the refusal path also makes a
+  // confirmation GET, so a counter would answer the wrong request and the pass
+  // would stop before the second refusal ever happened.
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    const posted = String(init?.body ?? "");
+    if (String(init?.method ?? "GET").toUpperCase() !== "POST") {
+      return { ok: true, status: 200, json: async () => ({ detail: {} }) };
+    }
+    if (posted.includes("sess-mixed-inflight")) {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: { code: CAPTURE_SESSION_IN_FLIGHT_CODE, retry_after: 30 } }),
+      };
+    }
+    return {
+      ok: false,
+      status: 429,
+      json: async () => ({ detail: { code: CAPTURE_CAPACITY_CODE, retry_after: 30 } }),
+    };
+  };
+  await sessionStartLines(spool, fetchImpl as never);
+
+  const record = readCaptureStatus(spool);
+  assert.equal(record?.state, "blocked");
+  assert.equal(record?.reason, CAPTURE_CAPACITY_CODE, "the box-level cause wins");
+  assert.equal(record?.status, 429);
+});
+
+test("#14700: an in-flight 409 that LOSES the race does not mark the box BLOCKED", async () => {
+  // The identity is stamped at the DEFERRAL, not where the refusal is parsed.
+  // This 409's ordinary cause is a concurrent writer filing the SAME session, and
+  // the `entryFiled` guard right after it is that writer winning: nothing was
+  // deferred, so nothing is blocked — while the COUNT still records the refusal.
+  // The Python twin pins the same pair
+  // (`test_an_in_flight_409_that_LOSES_the_race_does_not_mark_the_box_BLOCKED`).
+  //
+  // MUTATION THAT REDS THIS: stamp `summary.inFlight` beside
+  // `summary.inFlightRefusals += 1` at the parse site instead of at the deferral
+  // tail — the record then says BLOCKED for up to `RETRY_MAX_MS`.
+  const spool = tmpSpool();
+  const sid = "sess-inflight-lostrace";
+  writeSpoolEntry(spool, snapshot(sid));
+
+  // The same deterministic race `#12603` uses above: the POST handler's peer (a
+  // TARGETED flush, the only racer a whole-spool claim still admits) files the
+  // entry before answering the refusal.
+  const healthy = async () => ({ ok: true, status: 200, json: async () => ({ extracted: 2 }) });
+  let filedDuringPost = false;
+  const racing = async (url: string, init?: Record<string, unknown>) => {
+    const method = String(init?.method ?? "GET").toUpperCase();
+    if (method === "POST") {
+      if (!filedDuringPost) {
+        filedDuringPost = true;
+        await flushSpool(TEST_CFG, {
+          dir: spool, fetchImpl: healthy as never, now: 5, onlySessionId: sid,
+        });
+      }
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: { code: CAPTURE_SESSION_IN_FLIGHT_CODE, retry_after: 30 } }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ detail: {} }) };
+  };
+
+  const summary = await flushSpool(TEST_CFG, {
+    dir: spool, now: 1000, fetchImpl: racing as never,
+  });
+  assert.equal(summary.deferred, 0, "the peer's filing must win: nothing left to defer");
+  assert.equal(summary.skipped, 1, "our attempt reads as 'a concurrent flush filed it'");
+  assert.equal(summary.inFlightRefusals, 1, "the refusal is COUNTED where it is parsed");
+  assert.equal(summary.inFlight, undefined, "nothing was deferred, so nothing is in flight");
+});
+
 test("#14350: the INSTALL PRIMITIVE is create-if-absent (what renew's CAS rests on)", async () => {
   // `renew` installs its refreshed record with `linkSync` after moving the old one
   // aside (`takedownClaim`), which makes the refresh a compare-and-swap: a peer

@@ -5380,6 +5380,23 @@ async function flushSpoolPass(
         summary.deferred += 1;
         continue;
       }
+      // #14700: read (and COUNT) the IN-FLIGHT refusal here, where the refusal is
+      // PARSED, and stamp the IDENTITY only at the deferral tail below — the
+      // Python twin's split (`capture_spool._flush_one`), and it exists for two
+      // different reasons:
+      //
+      // ⛔ The COUNT is about the REFUSAL: the server answered 409 to an attempt,
+      // so it counts here even if the entry then turns out to be filed already
+      // (`entryFiled` below is the concurrent writer winning the race). Counting
+      // it at the tail instead made the two legs disagree about one shared record
+      // (`in_flight_refusals` / `inFlightRefusals`), on a field both document as
+      // "how many attempts the server refused as IN FLIGHT" — found in review.
+      //
+      // ⛔ The IDENTITY is about the PASS: a refusal whose entry was already filed
+      // blocked NOTHING, and naming the record `blocked` for it leaves a false
+      // alarm standing for up to `RETRY_MAX_MS`.
+      const inFlight = inFlightRefusal(res);
+      if (inFlight) summary.inFlightRefusals = (summary.inFlightRefusals ?? 0) + 1;
       // #12603: THE MARKER DIRECTION, on the refusal path. A retryable refusal is
       // not proof that nothing committed (#4675) — the transport bound ABANDONS
       // its handler rather than cancelling it — so this asks the ONE question the
@@ -5442,16 +5459,12 @@ async function flushSpoolPass(
       // unchanged, so the capture is still retried on its backoff clock).
       const quota = quotaRefusal(res);
       if (quota) summary.quota = quota;
-      const inFlight = inFlightRefusal(res);
-      if (inFlight) {
-        summary.inFlightRefusals = (summary.inFlightRefusals ?? 0) + 1;
-        summary.inFlight = inFlight;
-      }
-      // #14700: and name the IN-FLIGHT refusal, stamped HERE — at the deferral it
-      // actually caused — not beside the quota read above. The `entryFiled`
-      // branch between the two means "a concurrent flush already filed this", the
-      // one case where this 409 blocked NOTHING; naming the pass `blocked` there
-      // would leave a false BLOCKED standing for up to `RETRY_MAX_MS`.
+      // #14700: and the IDENTITY of the in-flight refusal — stamped here (below
+      // the `entryFiled` guard and the `writeMeta` above), NOT where the refusal
+      // was parsed. The branch in between is "a concurrent flush already filed
+      // this", the one case where the 409 blocked nothing; this is the same rule
+      // (and the same words) as `capture_spool._flush_one`'s stamp.
+      if (inFlight) summary.inFlight = inFlight;
     } finally {
       busy?.delete(meta.session_id);
     }
@@ -7903,7 +7916,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           updated_at: new Date().toISOString(),
         };
       }
-      if (summary.inFlight) {
+      if (summary.inFlight && !summary.capacity) {
         // #14700: the same durable half the quota and capacity arms get, for the
         // same reason — the hook that fired this drain throws its stderr away, so
         // a console line alone leaves the next process to re-POST to find out why
@@ -7913,6 +7926,14 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         // of `status.json`. Self-healing like the other arms: a later pass that
         // attempts a POST supersedes it, and the health line clears it when the
         // queue empties.
+        //
+        // ⛔ `&& !summary.capacity` IS THE PRECEDENCE, and it matches the Python
+        // twin's `elif` chain: BOTH fields can be set in one pass (entry A refused
+        // 409 in flight, entry B refused 429 at the box ceiling), and the box-level
+        // cause must win — telling an operator "nothing is wrong with the box,
+        // retry shortly" about a saturated box is #14700's misdiagnosis in mirror
+        // image. Without the guard the two legs also FLAP over the one shared
+        // `status.json`, each pass overwriting the other's cause (found in review).
         next = {
           version: 1,
           state: "blocked",

@@ -479,10 +479,12 @@ def run_sweep(
 #: different things and the worker cannot tell them apart AT THIS DECISION POINT:
 #: `postCapture` keeps no headers, its own rule forbids matching prose, and although
 #: the in-flight 409's body carries a machine-readable `code` (#14700), nothing in
-#: this module CONSULTS one — `capture_spool.capacity_refusal` is
-#: `_parsed_refusal_code`'s only caller, and only for a CAPACITY refusal (the
-#: `429`, or a body naming `capture_capacity_saturated` — its trigger is the
-#: status, and the code only names it). So the benign
+#: this module CONSULTS one — `capture_spool.capacity_refusal` and (since #14700)
+#: `capture_spool.in_flight_refusal` are `_parsed_refusal_code`'s only callers, and
+#: each reads it for its OWN class only (capacity: the `429`, or a body naming
+#: `capture_capacity_saturated` — its trigger is the status, and the code only
+#: names it; in-flight: the code, because a status cannot tell the two 409s apart).
+#: So the benign
 #: in-flight duplicate (`_CAPTURE_SESSION_IN_FLIGHT_DETAIL`, now the `message` of a
 #: typed body, carrying `Retry-After`) AND "Session recording is disabled for this
 #: team" — an org policy the user CAN reverse and which never clears by retrying —

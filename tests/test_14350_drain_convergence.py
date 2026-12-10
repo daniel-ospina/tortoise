@@ -3235,8 +3235,15 @@ def test_a_capacity_429_still_takes_the_CAPACITY_path_unchanged(tmp_path):
     not have moved the capacity refusal's behaviour (box-level, charges nothing,
     stops the pass, renders "capture capacity").
 
-    MUTATION THAT REDS THIS: any edit that routes a typed 429 through the
-    in-flight arm (e.g. matching on `detail` containing any `code=`).
+    MUTATION THAT REDS THIS: **swap the two arms in `_flush_one`** — read
+    `in_flight_refusal(outcome)` ABOVE `capacity_refusal(outcome)`. The capacity
+    arm `return`s before the in-flight read, so a typed 429 is capacity on the
+    code path today whatever the in-flight predicate accepts; the row's real claim
+    is this ORDER (a capacity stop must never be labelled in flight, and the
+    record must say `capture_capacity_saturated`). ⛔ Broadening the in-flight
+    predicate alone does NOT red this row — measured — which is why the mutation is
+    stated as the ordering, not as "matching on any `code=`" (review finding,
+    cycle 2).
     """
     root = _spool(tmp_path, sessions=3)
     post, _ = _capacity()
@@ -3288,3 +3295,38 @@ def test_an_in_flight_409_that_LOSES_the_race_does_not_mark_the_box_BLOCKED(tmp_
     # …and the count still records that a refusal happened.
     assert summary.in_flight_refusals == 1
     assert read_capture_status(root)["state"] == "ok"
+
+
+def test_a_pass_that_sees_BOTH_refusals_records_the_BOX_cause(tmp_path):
+    """Both typed refusals in ONE pass: entry A `409 capture in flight`, entry B
+    the box-level `429 capture capacity_saturated`. The durable record must carry
+    the BOX cause, and this is the arm-ORDER rule the capacity row above states.
+
+    Why it matters beyond tidiness: the two legs write the SAME `status.json`, so a
+    leg that let the in-flight cause overwrite the capacity one would FLAP the
+    record against the other leg pass by pass — and would tell an operator "nothing
+    is wrong with the box, retry shortly" about a saturated box, which is #14700's
+    own misdiagnosis in mirror image (review finding, cycle 2).
+
+    MUTATION THAT REDS THIS: move `summary.in_flight = in_flight` (or the whole
+    `in_flight_refusal` read) ABOVE the `capacity_refusal` arm in `_flush_one`, or
+    turn `_record_capture_status`'s in-flight `elif` into an `if`.
+    """
+    root = _spool(tmp_path, sessions=2)
+    calls = {"n": 0}
+
+    def post(_payload):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY)
+        return PostOutcome(ok=False, status=429, detail=CAPACITY_BODY)
+
+    summary = flush_spool(root, post, now=1000.0, sleep=lambda _s: None)
+
+    assert summary.in_flight is not None and summary.capacity is not None, (
+        "both refusals must be observed for this row to mean anything")
+    status = read_capture_status(root)
+    assert status["state"] == "blocked"
+    assert status["reason"] == CAPTURE_CAPACITY_CODE, (
+        "the box-level cause must win the shared record")
+    assert status["status"] == 429
