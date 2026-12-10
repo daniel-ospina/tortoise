@@ -1543,7 +1543,7 @@ def test_the_crawler_surface_selects_the_guard_that_reads_it():
     # top-level `website/sitemap-*.xml`, so the glob above cannot reach it, and leaving it
     # out is how "every sitemap the tree serves" would quietly mean "the ones we listed".
     # It is advertised by the app project's OWN `apps/dashboard/public/robots.txt`, and
-    # `test_every_advertised_sitemap_is_servable_from_this_tree` resolves it — that is what
+    # `test_every_served_sitemap_is_advertised_and_every_advertised_one_exists` resolves it — that is what
     # makes it a subject of the same contract. ⛔ NOT the marketing `website/robots.txt`:
     # since #11766 that file names only the index on its own host, so a reader expecting the
     # cross-submission there would be reading a claim about a shape this repo no longer ships.
@@ -1599,8 +1599,9 @@ def test_public_site_surface_change_selects_onboarding_and_skips_slow():
     added; no slow leg, no carve-out leg. That is a property of the SURFACE, not
     of these nine paths: `onboarding` owns none of the slow-leg files
     (`slow_leg_by_surface()` returns no `onboarding` key), which is why the
-    docs/drafts deferral in `test_every_guard_input_is_selectable_by_ci` cannot
-    cite the slow leg as the cost of pinning them (PR #9623 review P3). The
+    docs/drafts deferral that `test_every_guard_input_is_selectable_by_ci` used to
+    record (that arm was deleted with `test_website_docs_consistency.py` in `#14948`
+    wave 2) cannot cite the slow leg as the cost of pinning them (PR #9623 review P3). The
     assertion below keeps that docstring claim honest: if a slow file ever lands
     in `onboarding`, this REDS and the paragraph must be re-measured.
     """
@@ -4946,8 +4947,9 @@ def test_temporal_leg_change_runs_its_pins_and_keeps_the_core_pool():
     # `test_files` is the STRING "ALL" under the FULL matrix, so the coverage
     # asserts go through `runs()` rather than a bare `in` — promoting the module
     # to `SHARED_MODULES` is a strictly WIDER selection and must not red this pin
-    # (the treatment `test_quadrature_change_keeps_the_core_pool_and_runs_the_
-    # formula_guard` established).
+    # (the treatment
+    # `test_quadrature_change_selects_the_onboarding_surface_and_keeps_the_core_pool`
+    # established).
     r = _sel(["tortoise/temporal_leg.py"])
 
     def runs(name: str) -> bool:

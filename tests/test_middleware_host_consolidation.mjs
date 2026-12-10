@@ -549,7 +549,8 @@ async function assertOneHop(src, { expectStatus = 301, expectLocation = null, ex
   // ⛔ The COMPANY host's `/index` is the surviving twin and is a RECORDED RESIDUAL, not a fix
   // here: redirecting it makes `_in_scope_pages()` drop `website/index.html` from the blog
   // guard's pinned page set (measured — `test_blog_guard_covers_every_served_indexable_page`
-  // reds `missing=['index.html']`), because that derivation reads served-ness off the `/index`
+  // red on `missing=['index.html']` before `#14948` wave 2 deleted that suite, which leaves
+  // this a RECORDED residual with no witness), because that derivation reads served-ness off the `/index`
   // route while `index.html` is really served at `/`. Fixing it means teaching that derivation
   // first; see `website/website_architecture.md` §6.5. Asserting it here without the rule would
   // be a red no author could clear.

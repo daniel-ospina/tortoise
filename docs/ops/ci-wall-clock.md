@@ -258,7 +258,7 @@ plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed s
 `test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **32 m**,
 re-measured after `#14948` (wave 2) deleted 256.3 s of census/documentation-pin suites and added
 ~18 s of survivors (`--emit-push-matrix` reads 32 m on all twelve shards; the worst shard sits at
-930.3 s against the 930.0 s boundary, so the figure is one BOUNDARY decision and not a trend — it
+930.4 s against the 930.0 s boundary, so the figure is one BOUNDARY decision and not a trend — it
 read 31 m for the intermediate tree before the surviving bypass arms landed). It read **32 m** at
 the 2026-12-07 head too (the sweep re-packed the
 worst shard from 27 m, and the pre-phase watchdog 10 m → 5 m is what keeps the SUM where it was); the last re-cut recorded

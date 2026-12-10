@@ -544,11 +544,12 @@ SOURCE_PATTERNS = {
                    # merges with the guard ABSENT and then REDs the next `robots.txt` diff.
                    "website/apps/dashboard/public/sitemap.xml",
                    # ⛔ THE ADVERTISEMENT IS A GUARD INPUT TOO — the same silent-drop class,
-                   # one row further out. Both tree-side guards now read this file for the
-                   # app sitemap's ONLY remaining `Sitemap:` line
-                   # (`test_every_advertised_sitemap_is_servable_from_this_tree`,
-                   # `test_every_sitemap_in_the_tree_is_advertised`), so deleting that line
-                   # is exactly the mutation those guards exist to red. Unnamed, the file
+                   # one row further out. The tree-side guard reads this file for the app
+                   # sitemap's ONLY remaining `Sitemap:` line
+                   # (`test_every_served_sitemap_is_advertised_and_every_advertised_one_exists`
+                   # in `tests/test_website_sitemap_contract.py`; it was two arms of the
+                   # deleted `test_website_docs_consistency.py`, `#14948` wave 2), so deleting
+                   # that line is exactly the mutation that guard exists to red. Unnamed, the file
                    # selected NO surface and the diff that deleted it merged with the guard
                    # ABSENT — measured before this row:
                    # `select(['website/apps/dashboard/public/robots.txt'])` -> surfaces=[],
@@ -890,11 +891,11 @@ SOURCE_PATTERNS = {
                    # The ratchet is now two-directional, so adding a guarded page
                    # without listing it here FAILS a test instead of silently
                    # shrinking coverage: `test_every_source_pattern_is_selectable`
-                   # (tests/test_ci_selection.py) checks entry -> runs, and
-                   # `test_every_in_scope_page_is_selectable_by_ci`
-                   # (tests/test_website_docs_consistency.py) checks the reverse —
-                   # that every page in the blog guard's derived set reaches a
-                   # surface through this tuple.
+                   # (tests/test_ci_selection.py) checks entry -> runs. ⛔ The REVERSE
+                   # direction (`test_every_in_scope_page_is_selectable_by_ci`, "every page
+                   # in the blog guard's derived set reaches a surface") went with
+                   # `tests/test_website_docs_consistency.py` in `#14948` wave 2, so nothing
+                   # now checks that a newly added page is reachable from this tuple.
                    "website/security.html", "website/tos.html",
                    "website/license.html", "website/dpa.html",
                    # #3436: the remaining top-level page, listed for the
@@ -938,9 +939,10 @@ SOURCE_PATTERNS = {
                    # job, which CI runs on every PR regardless of selection).
                    # Without this entry, editing ONLY the extractor selects core
                    # and does NOT run the static guard — so the file implementing
-                   # the guard's rule could be changed without running
-                   # `test_rendered_hrefs_ignores_non_rendered_markup`, the test
-                   # that pins that rule. Same #1349/#3332/#3616 class as the
+                   # the guard's rule could be changed without running the test that
+                   # pinned it — `test_rendered_hrefs_ignores_non_rendered_markup`, since
+                   # deleted with `tests/test_website_docs_consistency.py` (`#14948` wave 2).
+                   # The entry stays for the e2e consumer. Same #1349/#3332/#3616 class as the
                    # pages above, one level up: the helper needs the same
                    # reachability guarantee as the pages it serves.
                    # Deliberately NARROW rather than promoted to SHARED_MODULES:
@@ -1115,12 +1117,15 @@ SOURCE_PATTERNS = {
                    # suite (#14948 wave 2), so the entry is now unguarded.
                    "tortoise/quadrature.py",
                    # #9607 review P2 (round 5): the SIBLING instance of the entry
-                   # above, one file over. `test_website_docs_consistency.py`
-                   # imports `Point` / `point_content_id` from this module and its
-                   # `test_commit_schema_requires_a_source_on_every_extracted_claim`
-                   # is the evidence under the FAQ's PUBLISHED traceability
-                   # sentence — so relaxing `Point.source_ref` is the one change
-                   # that can falsify what `website/faq.html` ships. Measured
+                   # above, one file over. The guard imported `Point` /
+                   # `point_content_id` from this module and derived an asserted
+                   # expectation — so relaxing `Point.source_ref` was the one change
+                   # that could falsify what `website/faq.html` shipped. ⛔ THAT GUARD IS
+                   # GONE (`tests/test_website_docs_consistency.py`, deleted by `#14948`
+                   # wave 2): the entry now selects `onboarding` for a diff no test in it
+                   # reads, and `Point.source_ref` itself is held by
+                   # `tests/test_commit_schema.py` + `tests/test_extraction_source_link.py`.
+                   # Measured
                    # before this entry: `select(["tortoise/commit_schema.py"])`
                    # returned `full=False`, `surfaces=['core']`, this file ABSENT
                    # from `test_files` — the same `core` fallback as quadrature,

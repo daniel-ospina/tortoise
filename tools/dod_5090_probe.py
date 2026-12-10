@@ -6632,9 +6632,11 @@ def declared_writers() -> dict[str, dict]:
     coerced it would turn a malformed declaration into a plausible one. Keys are normalised by
     :func:`_normalise_declared_keys`, one layer up.
 
-    Imported LAZILY and read-only: the register is a leaf module (standard library only, pinned
-    by its own `test_the_register_imports_without_entering_the_projection_cycle`), so this read
-    cannot enter the `projection → pack_state → sdk → projection` import cycle.
+    Imported LAZILY and read-only: the register is a leaf module (standard library only), so this
+    read cannot enter the `projection → pack_state → sdk → projection` import cycle. ⛔ The pin for
+    that leaf property (`test_the_register_imports_without_entering_the_projection_cycle`) was
+    deleted with `tests/test_embed_writer_register.py` by `#14948` (wave 2): the claim is now
+    asserted by nothing, so it rides on review.
 
     ⛔ This function READS a declaration; it never derives one. A writer's class is a product
     decision with an owning issue — an instrument that guessed it would be the second rule set
@@ -7257,10 +7259,11 @@ def score_rule_bullet() -> Row:
 #: accepted BY NAME once it is shaped as one (`_store_reading`). The instrument cannot re-derive
 #: "this writer stores no live vector" — that is `UNDECIDABLE_WRITE_SHAPES`, data flow — so a false
 #: `NO_LIVE_VECTOR` for a writer that DOES store is indistinguishable here from a correct one.
-#: That is row 1's `exempt` residual one row over, and its mitigation is the same one: the register
-#: is product code under review, and the register's own suite re-derives BOTH halves at HEAD —
-#: `::test_every_declared_label_re_derives_at_this_head` for every declared label, and
-#: `::test_a_no_live_vector_declaration_executes_no_store_clause` for every `NO_LIVE_VECTOR` entry.
+#: That is row 1's `exempt` residual one row over, and its mitigation WAS both halves re-derived at
+#: HEAD by the register's own suite (`test_every_declared_label_re_derives_at_this_head` for every
+#: declared label, `test_a_no_live_vector_declaration_executes_no_store_clause` for every
+#: `NO_LIVE_VECTOR` entry). ⛔ `#14948` (wave 2) deleted that suite: NEITHER half is re-derived now,
+#: so the only mitigation left is "the register is product code under review" (tracked as #15806).
 #: ⛔ State the residual at its true size (round-1 review): the `NO_LIVE_VECTOR` scan proves the
 #: writer's own body executes no store clause, which is NOT the same as proving it stores nothing —
 #: a door that EXECUTES A CALLER-SUPPLIED statement (`sdk::_event_raw_write_door`) cannot be pinned

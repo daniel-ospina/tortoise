@@ -288,3 +288,149 @@ def test_the_retargeting_scrub_list_is_the_one_lane_stash_also_uses():
         "the metadata/tracked-path guards and lane_stash must scrub the same GIT_* "
         f"retargeting set; census={sorted(census._GIT_RETARGETING_ENV)} "
         f"lane_stash={sorted(lane_stash._RETARGETING_ENV)}")
+
+
+# --------------------------------------------------------------------------- #
+# BOUNDARY-WALK ARMS (#14625 rounds 10-12) — the guard asks EVERY boundary, not
+# just ROOT and the destination. Each was a MEASURED fail-open: `--render` at
+# exit 0 over content a repository's index AND HEAD both hold.
+# --------------------------------------------------------------------------- #
+
+
+def _commit(repo: Path, *extra: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=a",
+         "commit", "-qm", "msg", *extra],
+        check=True,
+    )
+
+
+def test_a_repository_BETWEEN_ROOT_and_the_destination_cannot_permit_what_it_tracks(
+    scratch, monkeypatch, capsys
+):
+    """Asking only ROOT and the destination misses every boundary BETWEEN them.
+
+    Round 7 fixed the destination's own repository, round 8 added ROOT. The shape both
+    miss: `ROOT/inner` tracks `deeper/docs/DOC.md`, `ROOT/inner/deeper` is a second
+    repository whose commit does NOT name it, and ROOT does not track it either — so
+    both named halves answer "untracked" and `--render` replaced 11 bytes that
+    `inner`'s index AND HEAD both hold, at rc 0 with no stderr.
+    """
+    repo = scratch
+    inner = repo / "inner"
+    keeper = inner / "deeper" / "docs" / "DOC.md"
+    keeper.parent.mkdir(parents=True)
+    keeper.write_text("keep me\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(inner), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(inner), "add", "--", "deeper/docs/DOC.md"], check=True)
+    _commit(inner)
+
+    deeper = inner / "deeper"
+    # ⛔ The DEEPER repository gets a commit that does NOT name the keeper — and NOT via
+    # `git add -A`, which would put the keeper in THIS index and make the destination
+    # half refuse for the wrong reason (the vacuous-fixture trap).
+    subprocess.run(["git", "-C", str(deeper), "init", "-q"], check=True)
+    (deeper / "placeholder.txt").write_text("unrelated\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(deeper), "add", "--", "placeholder.txt"], check=True)
+    _commit(deeper)
+
+    # ALL THREE HALVES OF THE PREMISE MEASURED: only the INTERMEDIATE repository knows it.
+    def tracked(cwd: Path, path: str) -> int:
+        return subprocess.run(
+            ["git", "ls-files", "--error-unmatch", "--", path],
+            cwd=cwd, capture_output=True, text=True, env=census._git_env(),
+        ).returncode
+
+    assert tracked(repo, "inner/deeper/docs/DOC.md") == 1, "premise: ROOT does not track it"
+    assert tracked(inner, "deeper/docs/DOC.md") == 0, (
+        "premise: the INTERMEDIATE repository must track it, or there is nothing to refuse")
+    assert tracked(deeper, "docs/DOC.md") == 1, (
+        "premise: the destination's OWN repository must not name it")
+
+    before = keeper.read_bytes()
+    rc = census.main(["--render", keeper.relative_to(repo).as_posix()])
+    assert rc == 2, (
+        f"an INTERMEDIATE repository must not permit what it tracks; got {rc} — asking "
+        "only ROOT and the destination misses every boundary between them")
+    assert "TRACKED path" in capsys.readouterr().err
+    assert keeper.read_bytes() == before, (
+        "tracked content was overwritten: the guard asked two providers and the "
+        "repository that tracks the path was neither of them")
+
+
+def test_a_repository_ABOVE_an_OUT_of_ROOT_destination_cannot_permit_what_it_tracks(
+    tmp_path, monkeypatch, capsys
+):
+    """The walk must not be skipped for a destination OUTSIDE `ROOT`.
+
+    The walk was built INSIDE `if rel is not None:` — so this shape took the other
+    branch, produced exactly ONE provider, and one `git -C` answers from the INNERMOST
+    repository git discovers (`--error-unmatch` is a membership test on the CURRENT
+    repository's index; it does not search ancestors). `--render` exited **0** and
+    replaced content the OUTER repository's index AND HEAD both hold.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    peer = tmp_path / "peer"  # the OUTER repository: NOT ROOT, which is the whole point
+    keeper = peer / "inner" / "deeper" / "docs" / "DOC.md"
+    keeper.parent.mkdir(parents=True)
+    keeper.write_text("keep me\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(peer), "init", "-q"], check=True)
+    subprocess.run(
+        ["git", "-C", str(peer), "add", "--", "inner/deeper/docs/DOC.md"], check=True)
+    _commit(peer)
+
+    deeper = peer / "inner" / "deeper"
+    subprocess.run(["git", "-C", str(deeper), "init", "-q"], check=True)
+    (deeper / "placeholder.txt").write_text("unrelated\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(deeper), "add", "--", "placeholder.txt"], check=True)
+    _commit(deeper)
+
+    monkeypatch.setattr(census, "ROOT", repo)
+    src = repo / "CYPHER-INVENTORY.src.md"
+    src.write_text("# the source\n", encoding="utf-8")
+    monkeypatch.setattr(census, "DOC_SRC", src)
+    monkeypatch.setattr(census, "DOC_OUT", repo / "CYPHER-INVENTORY.md")
+    monkeypatch.setattr(census, "census", lambda *_a, **_k: _stub_census())
+
+    # THE PREMISE THAT MAKES THIS ARM GRADES THE `rel is None` BRANCH AT ALL.
+    with pytest.raises(ValueError):
+        keeper.relative_to(repo)
+
+    def tracked(cwd: Path, path: str) -> int:
+        return subprocess.run(
+            ["git", "ls-files", "--error-unmatch", "--", path],
+            cwd=cwd, capture_output=True, text=True, env=census._git_env(),
+        ).returncode
+
+    assert tracked(peer, "inner/deeper/docs/DOC.md") == 0, (
+        "premise: the OUTER repository must track the destination")
+    assert tracked(deeper, "docs/DOC.md") == 1, (
+        "premise: the destination's own repository must not name it")
+
+    before = keeper.read_bytes()
+    rc = census.main(["--render", str(keeper)])
+    assert rc == 2, (
+        f"a repository ABOVE the destination must not permit what it tracks; got {rc} — "
+        "the walk ran only when the destination sat under ROOT, so an OUTSIDE-ROOT "
+        "destination asked ONE provider and that provider is the INNERMOST repository")
+    assert "TRACKED path" in capsys.readouterr().err
+    assert keeper.read_bytes() == before, (
+        "tracked content was overwritten: the guard asked only the destination's own "
+        "repository, and the repository that tracks the path was above it")
+
+
+def test_the_boundary_walk_reaches_and_PASSES_root() -> None:
+    """ROOT must stay IN the walk — a ROOT stop is what created the exemption.
+
+    `#14625` round 12: with the walk stopping AT ROOT, a `.git` entry ON ROOT that the
+    probe could not read was skipped and the answer became the repository ABOVE it
+    (rc 1, a permit), so `--render` replaced ROOT's committed bytes at rc 0 with empty
+    stderr. The pin is the source: a `while` that stops at ROOT is the regression, and
+    the source is where it is cheap to see.
+    """
+    source = (ROOT / "tools" / "cypher_inventory.py").read_text(encoding="utf-8")
+    assert "and cursor != ROOT" not in source and "while cursor != ROOT" not in source, (
+        "the boundary walk stops at ROOT again — that stop is what made a dangling "
+        "`.git` entry on ROOT read as a PERMIT (#14625 round 12). Keep ROOT in the walk")
