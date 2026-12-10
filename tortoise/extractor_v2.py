@@ -182,7 +182,7 @@ import weakref
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import entity_verdict as _entity_verdict  # #12296: the verdict step's bands
 from . import failure_policy as _failure_policy  # #5095: S3's failure policy (§4.4 G3)
@@ -9874,47 +9874,58 @@ def _possessives(content: str) -> frozenset[str]:
     return frozenset(out)
 
 
-def _scope_walk(content: str) -> tuple[tuple[str, bool], ...]:
-    """The ordered marker-and-content sequence, each entry tagged a NEGATOR.
+def _scope_walk_with_positions(content: str) -> tuple[tuple[str, bool, int], ...]:
+    """`_scope_walk`, each entry also carrying its index in the TOKEN sequence.
 
-    One walk, two readers: `_marker_scope` (the sequence, which is what the
-    `scope` identity dimension compares) and `_polarity_body` (#14198 — the
-    same sequence with the negators taken out, which is what tells a POLARITY
-    FLIP from a claim whose negator moved).  They are one walk so they cannot
-    drift into disagreeing about which token is a negator, which would make
-    `_polarity_flip` compare two differently-filtered sequences and silently
-    answer "no" forever.
+    The index is what lets a reader ask a POSITIONAL question of the same walk —
+    is this negator's neighbour a contrastive coordinator, does it sit after a
+    condition marker — without a second negator reader. `_scope_walk` projects
+    the two fields it always returned, so no existing caller changes.
     """
-    out: list[tuple[str, bool]] = []
-    for t in _guard_token_seq(_canonicalise_clocks(content)):
+    out: list[tuple[str, bool, int]] = []
+    for i, t in enumerate(_guard_token_seq(_canonicalise_clocks(content))):
         if t in _NEGATION_MARKERS or _CLITIC_RE.search(t):
-            out.append((_canon_token(t), True))
+            out.append((_canon_token(t), True, i))
             continue
         if t in _CONDITION_MARKERS:
-            out.append((_canon_token(t), False))
+            out.append((_canon_token(t), False, i))
             continue
         if t in _DATE_WORDS:
-            # Kept in position, and checked BEFORE the frame stop set: several
-            # relative days are frame words, so a marker on one of two dates
-            # would otherwise vanish ("we ship today, not tomorrow" vs its
-            # mirror) — the difference a date-word set cannot see.
-            out.append((t, False))
+            out.append((t, False, i))
             continue
         if t in _CONTENT_STOPWORDS:
             continue
         if t in _CLOCK_UNITS:
-            # Kept, as the value it is: a meridiem no clock form absorbed.
-            out.append(("#meridiem-" + t, False))
+            out.append(("#meridiem-" + t, False, i))
             continue
         if any(c.isdigit() for c in t) or _num_word_value(t) is not None:
-            # A placeholder, so a marker attached to a different value is
-            # visible ("we ship at 6pm, not at 5pm" vs its mirror).  The token
-            # itself, not its word characters: `_canon_token` would collapse
-            # "1.2", "50%" and "$50" onto "12" and "50".
-            out.append(("#" + t, False))
+            out.append(("#" + t, False, i))
             continue
-        out.append((t, False))
+        out.append((t, False, i))
     return tuple(out)
+
+
+def _scope_walk(content: str) -> tuple[tuple[str, bool], ...]:
+    """The ordered marker-and-content sequence, each entry tagged a NEGATOR.
+
+    One walk, two readers: `_marker_scope` (the sequence, which is what the
+    `scope` identity dimension compares) and `_polarity_halves` (#14198 — the
+    same sequence as its two halves, the negator SET and the body with them
+    taken out, which is what tells a POLARITY FLIP from a claim whose negator
+    moved).  They are one walk so they cannot drift into disagreeing about
+    which token is a negator, which would make
+    `_polarity_flip` compare two differently-filtered sequences and silently
+    answer "no" forever.
+
+    Date words are kept in position and checked BEFORE the frame stop set
+    (several relative days ARE frame words, so a marker on one of two dates
+    would otherwise vanish); clock units and numerals are kept as typed
+    placeholders, because `_canon_token` would collapse "1.2", "50%" and "$50"
+    onto "12" and "50". The walk itself is
+    `_scope_walk_with_positions`, which is this one plus each entry's index.
+    """
+    return tuple((entry, is_negator)
+                 for entry, is_negator, _pos in _scope_walk_with_positions(content))
 
 
 def _marker_scope(content: str) -> tuple[str, ...]:
@@ -9934,22 +9945,195 @@ def _marker_scope(content: str) -> tuple[str, ...]:
     different one of them is a different claim, and dropping them hid that.
 
     The walk itself is `_scope_walk`, which also tags the negators; this is
-    that walk read as the plain sequence.
+    that walk read as the plain sequence.  `_polarity_halves` (#14198) is the
+    same walk read as its two halves — negator count AND body — so the marker
+    readers here cannot disagree with the one `_polarity_flip` compares.
     """
     return tuple(entry for entry, _is_negator in _scope_walk(content))
 
 
-def _polarity_body(content: str) -> tuple[str, ...]:
-    """The claim's ordered sequence with its NEGATORS removed (#14198).
+#: Reporting and citation predicates. A claim whose subject is a DOCUMENT is a
+#: claim about what that document says, and one document can say both halves of a
+#: pair — "the report says the flag is on" / "… says the flag is off" are both
+#: true of a report with two sections (measured, `#15678` review cycle 6). Same
+#: class as "the report covers revenue / churn", arriving from the other side.
+#: ⚠️ A DECLARED SET, and the residual is stated: a reporting verb outside it
+#: reaches no rule, so a claim whose subject is a document CAN still close (see
+#: `REPORT.md` §6). Round 6 shipped six verbs and round 7 measured three more
+#: that closed on the first try (`reads`, `explains`, `lists`), which is the
+#: treadmill in miniature — the set is widened for what has been MEASURED, not
+#: claimed to cover the class.
+_REPORTING_VERBS = frozenset({
+    "say", "says", "said", "saying", "state", "states", "stated", "stating",
+    "claim", "claims", "claimed", "report", "reports", "reported", "write",
+    "writes", "wrote", "written", "writing", "per", "according", "quote",
+    "quotes", "quoted", "read", "reads", "explain", "explains", "explained",
+    "list", "lists", "listed", "show", "shows", "showed", "shown", "mention",
+    "mentions", "mentioned", "describe", "describes", "described", "note",
+    "notes", "noted", "indicate", "indicates", "indicated", "record",
+    "records", "recorded", "confirm", "confirms", "confirmed", "assert",
+    "asserts", "asserted", "declare", "declares", "declared", "announce",
+    "announces", "announced", "suggest", "suggests", "suggested", "depict",
+    "depicts", "cite", "cites", "cited", "predict", "predicts", "estimate",
+    "estimates", "document", "documents", "documented",
+})
+#: QUOTATION as a PAIR of delimiters, never "one of these characters is
+#: present". The one-character version failed both ways (measured, `#15678`
+#: review cycle 7): it let `'the api is offline'` and `«…»` through (neither
+#: character was in the set) and it refused EVERY claim carrying U+2019, so a
+#: genuine change in `the team’s deploy is enabled` could not close.
+_QUOTE_PAIRS = (
+    ('"', '"'), ("\u201c", "\u201d"), ("\u00ab", "\u00bb"), ("\u2039", "\u203a"),
+    ("\u201e", "\u201c"), ("'", "'"),
+)
 
-    Two claims whose bodies are equal and exactly one of which carries a
+
+def _has_quotation(content: str) -> bool:
+    """True when the claim carries a QUOTED span.
+
+    Straight quotes are paired — a single `'` in `the team's` is an apostrophe,
+    not an opener — and the typographic APOSTROPHE (U+2019) is never an opener:
+    it closes a `‘` or it is a possessive marker.
+    """
+    for opener, closer in _QUOTE_PAIRS:
+        if opener == closer == "'":
+            hits = [i for i, ch in enumerate(content) if ch == "'"]
+            external = [i for i in hits
+                        if not (0 < i < len(content) - 1
+                                and content[i - 1].isalnum()
+                                and content[i + 1].isalnum())]
+            if len(external) >= 2:
+                return True
+            continue
+        if opener in content and closer in content \
+                and content.index(opener) < content.rindex(closer):
+            return True
+    return False
+
+
+def _is_reported(seq: tuple[str, ...], pos: int, content: str) -> bool:
+    """True when ``pos`` sits inside reported speech or a quotation.
+
+    ``seq`` is the token sequence the CALLER indexed its position in — the two
+    callers build it differently (`_frame_and_content` uses the raw guard
+    sequence, `_polarity_flip` the canonicalised one), and slicing with an index
+    from the other sequence is how a guard reads the wrong tokens.
+    """
+    if _has_quotation(content):
+        return True
+    return any(t in _REPORTING_VERBS for t in seq[:pos])
+
+
+#: Contrastive coordinators. A negator beside one is REDUNDANT — "we ship to
+#: all regions but antarctica" and "... but not antarctica" are the same claim —
+#: so a polarity flip across it would close a live claim on its own paraphrase
+#: (measured, `#15678` review cycle 4).
+_CONTRASTIVE_MARKERS = frozenset({"but", "except", "save", "besides"})
+#: `_CONDITION_MARKERS` in the spelling `_scope_walk` keeps for them.
+_CONDITION_MARKER_CANON = frozenset(_canon_token(m) for m in _CONDITION_MARKERS)
+#: The SUBORDINATING connectives, in the spelling `_scope_walk` keeps. Taken from
+#: the module's own clause-relation slot minus its coordinating members, so a
+#: connective added there reaches this rule instead of needing a second list.
+#: ⚠️ The slot does NOT carry the TEMPORAL members, and a negator under one is
+#: just as subordinate: "the alert fires since / after the disk is not full"
+#: closed on the first try (measured, `#15678` review cycle 7). So this is the
+#: slot's members PLUS the temporal ones it lacks — an additive union, not a
+#: parallel list, and the residual is stated: a subordinator in neither is not
+#: seen, so the negator reads as main-clause (fail-closed is NOT guaranteed
+#: there; `REPORT.md` §6 says so).
+_TEMPORAL_SUBORDINATORS = frozenset({
+    "since", "after", "before", "until", "till", "once", "whenever", "whilst",
+})
+_SUBORDINATOR_MARKERS = frozenset(
+    _canon_token(m)
+    for m in ((_CONNECTIVE_SLOTS[0] - _COORDINATION_MEMBERS)
+              | _TEMPORAL_SUBORDINATORS))
+
+
+def _negator_scope_ok(content: str) -> bool:
+    """True when every negator sits in the claim's MAIN clause, not inside one.
+
+    Two measured shapes are refused here, both of which the condition-marker
+    comparison alone cannot see (`#15678` review cycle 4):
+
+    * **Inside a CONDITIONAL.** "the alert fires when the disk is full" against
+      "... when the disk is **not** full" carry the SAME condition marker, so
+      the dimensions agree — but the negator is nested under `when`, and the two
+      claims assert the alert fires under two DIFFERENT conditions. They are
+      co-satisfiable. The negator must therefore precede the first condition
+      marker.
+    * **Beside a CONTRASTIVE coordinator.** A polarity flip across `but` /
+      `except` reads differently: "we ship everywhere but antarctica" and
+      "we ship everywhere but not antarctica" assert the same thing, and closing
+      one as the other's correction would terminalise a live claim on a
+      paraphrase.
+
+    Fail-closed in the direction that matters: an unreadable position refuses
+    the flip, which leaves the pair as two rivals (a missed `UPDATE`).
+    """
+    seq = _guard_token_seq(_canonicalise_clocks(content))
+    walk = _scope_walk_with_positions(content)
+    # ⛔ THE BOUNDARY IS READ FROM THE RAW SEQUENCE, not from `walk`: the walk
+    # drops frame stopwords, and `as`/`for`/`so` are in the subordinator slot AND
+    # in the frame set — three declared members that could never match (measured,
+    # `#15678` review cycle 7). A multi-word condition (`as long as`,
+    # `in case`, `conditional on`) is matched as a PHRASE off the declared
+    # `_CONDITION_PHRASES`, so the two readers cannot drift.
+    first_subordinator = len(seq)
+    for i, t in enumerate(seq):
+        if t in _CONDITION_MARKERS or t in _SUBORDINATOR_MARKERS:
+            first_subordinator = i
+            break
+        phrase = next((p for p in _CONDITION_PHRASES
+                       if p.split()[0] == t
+                       and " ".join(seq[i:i + len(p.split())]) == p), None)
+        if phrase is not None:
+            first_subordinator = i
+            break
+    del walk
+    for _entry, is_negator, pos in _scope_walk_with_positions(content):
+        if not is_negator:
+            continue
+        if pos > first_subordinator:
+            return False
+        # The neighbour is read from the RAW sequence: `_scope_walk` drops frame
+        # tokens, and every contrastive coordinator is one — comparing walk
+        # entries would never see it (measured: the first cut of this guard did
+        # exactly that and still closed the `but`/`but not` paraphrase).
+        if pos and seq[pos - 1] in _CONTRASTIVE_MARKERS:
+            return False
+    return True
+
+
+def _polarity_halves(
+        content: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(negator OCCURRENCES the walk tagged, the sequence with them removed)``.
+
+    Occurrences, not a set: "the cache is not not required" collapses to
+    `{'not'}` as a set and would read as ONE negator against the plain claim,
+    closing two paraphrases as a correction (measured, `#15678` review cycle 4).
+
+    Two claims whose BODIES are equal and exactly one of which carries a
     negator are the SAME claim asserting opposite poles: "the reserve is 30
     days" and "the reserve is not 30 days".  Removing the negator (rather
     than comparing around it) is what keeps the answer independent of where
     in the clause the negator sits, which is what a re-write may move.
+
+    ⛔ Both halves come from ONE `_scope_walk`, and that is load-bearing: a
+    separate negator reader (the first cut of this arm counted them with
+    `_negation_markers`, which reads each token whole AND by its word-parts)
+    disagreed with the walk on a token a separator had fused to a following
+    word — measured, "the reserve is not!the 30 days" carried `{'not'}` for
+    that reader and NO tagged negator for the walk, so the count said "a
+    polarity flip" while the body comparison saw two different bodies.
+    Every consumer OF THIS ARM now reads the same walk, so no two readers here
+    can disagree about which token is a negator (#14198 review P2). It is NOT
+    a claim about the module: `_identity_differences` still reads
+    `_negation_markers`, and it is the BOUNDARY's reader, not this arm's.
     """
-    return tuple(entry for entry, is_negator in _scope_walk(content)
-                 if not is_negator)
+    walk = _scope_walk(content)
+    return (tuple(entry for entry, is_negator in walk if is_negator),
+            tuple(entry for entry, is_negator in walk if not is_negator))
 
 
 def _scripts(content: str) -> frozenset[str]:
@@ -10212,31 +10396,355 @@ def supersede_allowed(a: str, b: str) -> bool:
 #   * a one-sided difference is a BROADENING, not a value change ("The deploy
 #     failed for Alice" / "The deploy failed" — #5080's pinned case);
 #   * a NAMED entity in the slot (#5139/#14691);
-#   * a CONDITION, a LANGUAGE, or a marker whose SCOPE moved.
+#   * a CONDITION, a LANGUAGE, or a marker whose SCOPE moved;
+#   * a DIFFERENT ATTRIBUTE inside one unchanged frame — "the outage affected
+#     payments" / "the outage affected search" (both can be true at once).
+#     This is the class that made the first cut of the substitution arm unsafe:
+#     `ta != tb` accepted every noun swap, and a false `CORRECTS` terminalises a
+#     live belief with no un-supersede API to repair it.  The arm now reads a
+#     substitution ONLY between two tokens of the same DECLARED value vocabulary
+#     (`_VALUE_POLES` / `_DEPLOY_TARGETS` / `_UNIT_WORDS` below), so an attribute
+#     outside those vocabularies is not
+#     a value — it stays two rivals, which is the safe direction.
 # Each of those keeps its identity difference, so `identity - slot_explains`
 # stays non-empty and the rung still refuses.
-_VALUE_SLOT_MAX_TOKENS = 3
-
-#: Modal operators.  A modal change is a change of MODALITY — permission
-#: ("may") against ability ("can") — which is an operator over the claim, not a
-#: value in one of its slots, exactly as a load-bearing connective is
-#: (`_CONNECTIVE_SLOTS`).  This module already records the same ruling for
-#: "may" from the DATE side: making it a date word everywhere would turn
-#: "we may ship" against "we can ship" into a value dimension, "so a hedge
-#: would terminalize the claim" (see `_MONTH_AMBIGUOUS`).  A declared small set,
-#: like `_POLARITY_MEMBERS` and `_COORDINATION_MEMBERS`, not an enumeration of
-#: the language: a modal outside it reaches no rule and falls back to the
-#: boundary's own `substituted_content` refusal, which is the safe direction.
-_MODAL_OPERATORS = frozenset({
-    "may", "might", "can", "could", "shall", "should", "will", "would",
-    "must", "ought", "need", "needs", "dare",
-})
+#: ⛔ A SLOT IS ONE CONTENT TOKEN, and that is a CONSEQUENCE of the position
+#: rules rather than a bound of its own: every vocabulary admits only the claim's
+#: LAST content token (a pole that ends its clause, a deploy target in the third
+#: of three, a unit with no content after it), so two differing tokens can never
+#: both be values. The old `_VALUE_SLOT_MAX_TOKENS = 3` and its contiguity scan
+#: were therefore UNREACHABLE (measured, `#15678` review cycle 7) and are gone;
+#: the invariant they encoded is asserted directly below. The P1 of the original
+#: review — "one CONTIGUOUS slot" documented but not implemented — now holds by
+#: construction, and `len(offsets) != 1` is the cheap statement of it.
 
 #: The identity dimensions each value slot EXPLAINS. A slot read may subtract
 #: only these from the pair's identity set — anything else the boundary found
 #: still blocks, so a pair that differs in a slot AND in a language is refused.
 _NEGATION_SLOT = frozenset({"negation", "scope"})
 _SUBSTITUTION_SLOT = frozenset({"substituted_content"})
+
+#: ⛔ THE DECLARED VALUE VOCABULARIES (#14198 review P0). A substitution is a
+#: new value for ONE attribute only when the two differing tokens are
+#: ALTERNATIVES WITHIN ONE closed set below — and, for the sets that are not
+#: complement pairs, only in the POSITION that makes them a value.
+#:
+#: ⛔ THE FIRST CUT OF THIS GUARD WAS WRONG AND THE REVIEW MEASURED IT. It used
+#: one FLAT set of state words, so membership said "a state" and not "a state's
+#: two poles": `the door is open` / `the door is unlocked` and `the flag is
+#: enabled` / `the flag is available` both closed, and both are pairs of
+#: independent facts. A vocabulary is only evidence of ONE ATTRIBUTE when its
+#: alternatives are declared as PAIRS, which is why the state and outcome
+#: vocabularies below are tuples of two-member sets rather than member sets:
+#: `{enabled, disabled}` are alternatives for one attribute; `enabled` and
+#: `available` are not, even though both are states.
+#:
+#: `_POLARITY_MEMBERS` stays the authority for WHICH words are state words (the
+#: fusion guard owns that list); `_STATE_POLES` adds the pairing it cannot carry
+#: as a flat set, and a test asserts the two agree member for member so neither
+#: can drift into a second vocabulary.
+#:
+#: The two OPEN vocabularies are position-scoped for the same reason: `staging`
+#: is an environment in "deploys to staging" and an ordinary noun in "the
+#: staging area", and `days` is a unit in "30 days" and a word in "the early
+#: days". So the environment class requires the token to be a PREPOSITIONAL
+#: OBJECT ("to", "in", "on", "into", "onto", "from") and the unit class
+#: requires an adjacent NUMERAL — the shapes that carry a value, not a memory of
+#: what the word can mean (`the first stage is green` / `the first test is green`
+#: was a measured false close under the unscoped version).
+#:
+#: ⚠️ Fail-closed for the CLOSURE, which is the direction that matters here: a
+#: value outside these sets — or in one of them but in the wrong POSITION —
+#: reports no slot, the rung keeps its identity difference and the pair stays
+#: `ADD` (two rivals, nothing terminalised). The residual is the documented
+#: cost: a genuine substitution whose words are not declared here is a missed
+#: UPDATE, never a false CORRECTS. State it in `REPORT.md` §6 beside the
+#: lowercase-name residual rather than widening these sets on a hunch.
+_STATE_POLES: tuple[frozenset[str], ...] = (
+    frozenset({"on", "off"}),
+    frozenset({"enabled", "disabled"}),
+    frozenset({"open", "closed"}),
+    frozenset({"active", "inactive"}),
+    frozenset({"available", "unavailable"}),
+    frozenset({"locked", "unlocked"}),
+    frozenset({"muted", "unmuted"}),
+    frozenset({"online", "offline"}),
+    frozenset({"valid", "invalid"}),
+    frozenset({"present", "absent"}),
+)
+
+#: A process OUTCOME's two poles, declared as pairs for the same reason. A word
+#: with no complement (`flaky`, `aborted`, `skipped`, `timed_out`) is NOT here:
+#: "the test is flaky" and "the test is passing" are both true at once, which is
+#: the coexisting-attribute class the whole guard exists to refuse.
+_OUTCOME_POLES: tuple[frozenset[str], ...] = (
+    frozenset({"succeeded", "failed"}),
+    frozenset({"success", "failure"}),
+    frozenset({"passed", "failed"}),
+    frozenset({"passing", "failing"}),
+)
+
+_VALUE_POLES: tuple[frozenset[str], ...] = _STATE_POLES + _OUTCOME_POLES
+
+#: The PREPOSITIONS a value's frame tail may carry. Post-nominal modification is
+#: read off this set: "the students present **at** the lecture" puts a pole in
+#: attributive position AFTER its noun, which the pre-nominal rule cannot see
+#: (measured false close, `#15678` review cycle 5).
+_PREPOSITIONS = frozenset({
+    "at", "for", "of", "with", "by", "in", "on", "to", "into", "onto", "from",
+    "under", "over", "during", "across", "through", "about", "against",
+    "without", "within", "per",
+})
+
+#: The DIMENSIONS the declared unit vocabulary measures (canonical identities from
+#: `_UNIT_EQUIV`). One open set mixing them let `the commute is 10 min` /
+#: `… is 10 km` close — a commute is both, so the pair is not a correction
+#: (measured, `#15678` review cycle 5). A pair must land in ONE family.
+_UNIT_FAMILIES: tuple[tuple[str, frozenset[str]], ...] = (
+    ("time", frozenset({"ms", "s", "min", "h", "d", "wk", "mo", "y"})),
+    ("length", frozenset({"mi", "km", "m"})),
+    ("mass", frozenset({"kg", "lb"})),
+    # `k` (the `20k` multiplier) has NO partner in this table, so it needs no
+    # family: `_is_unit_change` requires two DISTINCT canonical identities in
+    # the same family, and a singleton can never satisfy that.
+)
+
+
+def _unit_family(token: str) -> str | None:
+    """The dimension ``token`` measures, from `_UNIT_EQUIV`'s canonical identity."""
+    unit = _UNIT_EQUIV.get(_canon_token(token))
+    for name, members in _UNIT_FAMILIES:
+        if unit in members:
+            return name
+    return None
+
+
+def _is_unit_change(a: str, b: str) -> bool:
+    """True when two units are the SAME dimension and a DIFFERENT magnitude.
+
+    Two refusals, each measured (`#15678` review cycle 5):
+
+    * **A conversion across dimensions.** "the commute is 10 min" against
+      "… is 10 km" are both true, so closing one terminalises a live belief.
+    * **One unit in two spellings.** "30 min" against "30 minutes" is not a
+      change at all; `_UNIT_EQUIV` already declares them the same identity, and
+      a `CORRECTS` there is a false close with nothing contradicted.
+    """
+    ca = _UNIT_EQUIV.get(_canon_token(a))
+    cb = _UNIT_EQUIV.get(_canon_token(b))
+    if not ca or not cb or ca == cb:
+        return False
+    fa, fb = _unit_family(a), _unit_family(b)
+    return fa is not None and fa == fb
+
+
+class _SlotContext(NamedTuple):
+    """One differing token's POSITION, read off its own claim.
+
+    Every field is a fact about where the token sits, and each exists because a
+    guard needs it — each is a measured false close without it:
+
+    * ``before`` / ``before_that`` — the predecessor chain, read by the deploy
+      predication (`<verb> <prep> <target>`) and by the copula test that makes a
+      pole PREDICATIVE ("we graded the students present" has `students` there).
+    * ``content_index`` / ``content_count`` — the token's place in its claim's
+      content sequence. The deploy template is `content_count == 3 and
+      content_index == 2`, which is what separates a predication from a NOUN
+      phrase: `deploys to staging are green` and `the team's deploys to
+      staging` are arity 3-4 with the deploy word first, not second.
+    * ``followed_by_content`` — a content token IMMEDIATELY follows (the unit's
+      compound test: "the city's 10 km race").
+    * ``content_after`` — ANY content token follows, which is what makes a pole
+      attributive ("the open issues", "who were present at the lecture").
+    * ``tail_names_a_time`` — the frame run after the token carries a time word
+      or numeral ("the store is open at 6"), which makes the pole a qualifier.
+    * ``content_before`` with ``tail_has_preposition`` — a POST-NOMINAL
+      modifier ("the students present at the lecture").
+    """
+    before: str | None
+    before_that: str | None
+    content_index: int
+    content_count: int
+    followed_by_content: bool
+    content_after: bool
+    tail_names_a_time: bool
+    content_before: bool
+    tail_has_preposition: bool
+
+    @property
+    def deploy_predication(self) -> bool:
+        """True when this token is the TARGET of `<subject> <deploy verb> <target>`.
+
+        A template, not a token list: the claim's content is exactly three
+        tokens, the middle one is a deploy verb, and this one is the last. The
+        noun phrases the earlier rounds closed one at a time (`all deploys to
+        staging were green`, `the team's deploys to staging`, `shipping to
+        staging is slow`, `we ran a deploy to staging`) are all arity 4+ or have
+        the deploy word at index 0, so no determiner/quantifier list is needed —
+        and a list was the defect, because a list has to be extended for every
+        noun English has (measured, `#15678` review cycle 6).
+        """
+        return (self.content_count == 3 and self.content_index == 2
+                and (self.before or "") in _DEPLOY_PREPOSITIONS
+                and (self.before_that or "") in _DEPLOY_VERBS)
+
+#: Deployment environments. Open (a deploy has exactly ONE target), so ANY two
+#: members are alternatives — which is why membership alone is not enough and
+#: `_DEPLOY_PREPOSITIONS` scopes it to the position a value fills.
+_DEPLOY_TARGETS = frozenset({
+    "local", "dev", "development", "test", "testing", "ci", "qa", "uat",
+    "stage", "staging", "preprod", "preproduction", "canary", "prod",
+    "production", "sandbox",
+})
+_DEPLOY_PREPOSITIONS = frozenset({"to", "in", "on", "into", "onto", "from"})
+
+#: The predicates that make a prepositional object a DEPLOY TARGET. A bare
+#: preposition is not enough: "the bug appears **in staging**" and "the bug
+#: appears **in production**" are both true at once, and the first cut of this
+#: guard closed them (measured, `#15678` review cycle 2 P0). "Kestrel deploys
+#: **to staging**" is a deploy predication; "the bug appears in staging" is not,
+#: and `appears` is in no set here. Declared small set, the same shape as
+#: `_MODAL_OPERATORS` was: a verb outside it reaches no rule and the pair stays
+#: two rivals.
+#: ⛔ VERB FORMS ONLY, and only the deploy family. The NOUN forms (`deployment`,
+#: `rollout`) and the `run`/`host` family were in the first version of this set
+#: and closed pairs that are both true at once — "the deployment to staging is
+#: green" / "… to production is green" (two deployments, both green), "the job
+#: runs in staging" / "… in production" (measured, `#15678` review cycle 3 P0).
+#: A noun's `to <env>` phrase names WHICH INSTANCE, not a value of one attribute.
+_DEPLOY_VERBS = frozenset({
+    "deploy", "deploys", "deployed", "deploying",
+    "ship", "ships", "shipped", "shipping",
+    "release", "releases", "released", "releasing",
+    "promote", "promotes", "promoted", "promoting",
+    "migrate", "migrates", "migrated", "migrating",
+})
+
+
+def _is_numeral(token: str | None) -> bool:
+    """True for a token that binds a magnitude — a digit-bearing one or a number
+    WORD.  The same test `_scope_walk` uses for its value placeholders, so a
+    unit is recognised where the module already recognises a quantity."""
+    if not token:
+        return False
+    return any(c.isdigit() for c in token) or _num_word_value(token) is not None
+
+
+def _value_classes_in(
+        token: str,
+        context: _SlotContext,
+        ) -> frozenset[frozenset[str]]:
+    """The declared vocabularies ``token`` belongs to IN THIS POSITION.
+
+    ``context`` is a `_SlotContext`: the token's predecessor chain
+    (``before``/``before_that``/``before_three``), its place in the claim's
+    content sequence (``content_index``/``content_count``), what follows it
+    (``followed_by_content`` = a content token immediately after;
+    ``content_after`` = any content token after; ``tail_names_a_time`` = a time
+    word or numeral in the frame run after it), and what surrounds it on the
+    other side (``content_before``, ``tail_has_preposition``).
+
+    Every vocabulary here is only evidence of ONE ATTRIBUTE where it is USED as
+    a value, so each branch is scoped, and each rule below closed a MEASURED
+    false close — the rounds are in `docs/evidence/14198-value-slot/REPORT.md`
+    §6, and each rule's carrier is pinned in `tests/test_14198_value_slot.py`:
+
+    * **Poles** (`_VALUE_POLES`, read at ``not content_after and not
+      tail_names_a_time and not post_nominal``) need PREDICATE position. Any
+      content token after the pole makes it an attributive modifier — a class
+      selector — whether it is adjacent ("the open issues") or separated by a
+      relative clause ("the students who were PRESENT at the lecture"). A time
+      word or numeral in the tail makes the pole a time-scoped qualifier ("the
+      store is open at 6" / "… closed at 6" are both true of one store), and a
+      prepositional tail on a pole that FOLLOWS a content token makes it a
+      post-nominal modifier ("the students present at the lecture").
+    * **Deploy targets** (`_DEPLOY_TARGETS`, read at `context.deploy_predication`)
+      need a PREDICATION, not a token list: `content_count == 3` with the verb
+      at index 1 and the target last. A noun phrase — "the deployment to
+      staging", "all deploys to staging", "the team's deploys to staging",
+      "deploys to staging are green", "shipping to staging is slow", "we ran a
+      deploy to staging" — is not one, and no determiner list is needed because
+      a list had to grow for every noun English has.
+    * **Magnitude units** (`_UNIT_WORDS`) need an adjacent NUMERAL and no
+      content token immediately after: "30 days" is a value, "the early days"
+      and "the city's 10 km race" are not. `_one_declared_value` then requires
+      the two units to be the SAME DIMENSION and a DIFFERENT magnitude
+      (`_is_unit_change`), because a commute is both 10 minutes and 10 km.
+
+    No MODAL, pronoun or NAMED token is a member of any vocabulary here, and
+    that is deliberate rather than incidental: a modal is an operator over the
+    claim, not a value in a slot (`_MONTH_AMBIGUOUS` — "a hedge would
+    terminalize the claim"), and a named entity is not a value either
+    (`#5139`/`#14691`). Membership carries both rulings, which is why the
+    enumerative checks that used to refuse them were deleted as unreachable.
+    """
+    canon = _canon_token(token)
+    before = context.before
+    out: set[frozenset[str]] = set()
+    # A pole is a value only as the predicate of its clause: nothing content
+    # after it (that is attributive, however many frame words intervene), no
+    # time in its tail (ambiguous scope), and — when a content token precedes it
+    # — no prepositional tail either, which is how a POST-NOMINAL modifier reads
+    # ("the students present at the lecture").
+    post_nominal = context.content_before and context.tail_has_preposition
+    # ⛔ PREDICATIVE, not merely final: a copula (or a negator) immediately
+    # before the pole, or the pole as the claim's SECOND content token
+    # ("the deploy succeeded"). Without this a BARE post-nominal pole closed —
+    # "we graded the students present" / "… absent" are both true, and the
+    # prepositional variant being refused did not help (measured, `#15678`
+    # review cycle 7).
+    predicative = (context.content_index == 1
+                   or (context.before or "") in _COPULAS
+                   or (context.before or "") in _NEGATION_MARKERS)
+    if predicative and not context.content_after \
+            and not context.tail_names_a_time and not post_nominal:
+        out |= {poles for poles in _VALUE_POLES if canon in poles}
+    # The time-tail rule is NOT pole-only: "we deploy to staging at 3pm" /
+    # "… to production at 3pm" is the verbal form of the two-deployments pair
+    # (measured, `#15678` review cycle 7).
+    if canon in _DEPLOY_TARGETS and context.deploy_predication \
+            and not context.followed_by_content and not context.tail_names_a_time:
+        out.add(_DEPLOY_TARGETS)
+    if canon in _UNIT_WORDS and _is_numeral(before) \
+            and not context.followed_by_content and not context.tail_names_a_time:
+        out.add(_UNIT_WORDS)
+    return frozenset(out)
+
+
+def _one_declared_value(
+        pairs: tuple[tuple[str, _SlotContext, str, _SlotContext], ...],
+        ) -> bool:
+    """True when every differing token pair is an alternative in ONE declared set.
+
+    ``pairs`` is ``(token_in_a, context_a, token_in_b, context_b)`` for each
+    differing slot token, where a context is what `_value_classes_in` needs.
+    Every pair must share a vocabulary that BOTH of its tokens belong to IN
+    THEIR OWN POSITION, and the SAME vocabulary must survive across every pair —
+    a multi-token slot has to stay inside one attribute (`3 crates to staging` /
+    `3 crates to production` is one; `staging` against `3` is not).
+
+    Comparison is on `_canon_token` so a trailing separator does not hide a
+    member, and NOT case-folded: a capitalised token is not a member here, and
+    folding case would widen the arm with no measurement behind it.
+
+    An EMPTY ``pairs`` is REFUSED: no differing token means no read, and the
+    total-function answer for "nothing was compared" is the safe one.
+    """
+    if not pairs:
+        return False
+    common: set[frozenset[str]] | None = None
+    for ta, ctx_a, tb, ctx_b in pairs:
+        shared = _value_classes_in(ta, ctx_a) & _value_classes_in(tb, ctx_b)
+        if not shared:
+            return False
+        if _UNIT_WORDS in shared and not _is_unit_change(ta, tb):
+            # One dimension, one new magnitude: a cross-family swap or one unit
+            # in two spellings is not a correction (#15678 review cycle 5).
+            return False
+        common = shared if common is None else (common & shared)
+        if not common:
+            return False
+    return True
 
 
 def _polarity_flip(a: str, b: str) -> bool:
@@ -10249,21 +10757,40 @@ def _polarity_flip(a: str, b: str) -> bool:
       is" against its mirror), not about polarity, and it is refused by the
       `scope` dimension exactly as before. A side carrying two distinct
       negators is a double negation the read cannot resolve, and is refused.
-    * **The same body.** `_polarity_body` — the claim with its negators
-      removed — must be EQUAL. A negator plus any other content change
+    * **The same body.** `_polarity_halves`' body half — the claim with its
+      negators removed — must be EQUAL. A negator plus any other content change
       ("we ship at 6pm, not at 5pm" against "we ship at 6pm") is not a
-      polarity flip.
+      polarity flip. The negator SET above and this body come from the SAME
+      walk, so a token one reader calls a negator cannot sit in the other
+      reader's body (`#15678` review P2 — the first cut counted with
+      `_negation_markers`, which splits fused tokens, and compared bodies from
+      `_scope_walk`, which does not).
     * **The same condition.** A negator moving across a conditional is a
       scope change, not a value.
     """
-    neg_a, neg_b = _negation_markers(a), _negation_markers(b)
+    neg_a, body_a = _polarity_halves(a)
+    neg_b, body_b = _polarity_halves(b)
     if bool(neg_a) == bool(neg_b):
         return False
-    if len(neg_a | neg_b) != 1:
+    if len(neg_a) + len(neg_b) != 1:
         return False
     if _condition_markers(a) != _condition_markers(b):
         return False
-    return _polarity_body(a) == _polarity_body(b)
+    if not (_negator_scope_ok(a) and _negator_scope_ok(b)):
+        return False
+    neg_pos_a = [pos for _e, is_neg, pos in _scope_walk_with_positions(a)
+                 if is_neg]
+    neg_pos_b = [pos for _e, is_neg, pos in _scope_walk_with_positions(b)
+                 if is_neg]
+    seq_reported_a = _guard_token_seq(_canonicalise_clocks(a))
+    seq_reported_b = _guard_token_seq(_canonicalise_clocks(b))
+    for pos in neg_pos_a:
+        if _is_reported(seq_reported_a, pos, a):
+            return False  # the negator is inside reported speech
+    for pos in neg_pos_b:
+        if _is_reported(seq_reported_b, pos, b):
+            return False
+    return body_a == body_b
 
 
 def _same_slot_substitution(a: str, b: str) -> bool:
@@ -10271,31 +10798,62 @@ def _same_slot_substitution(a: str, b: str) -> bool:
 
     The syntactic template must be IDENTICAL — same frame tokens at the same
     offsets, the same number of content tokens at the same offsets — and the
-    tokens that differ must all sit in one slot of at most
-    `_VALUE_SLOT_MAX_TOKENS` tokens. That is what separates a value swap
-    ("deploys to staging" / "deploys to production", "owned by the platform
-    team" / "owned by the billing team") from two different claims that merely
-    share vocabulary ("the gym is open at 6" against "the yoga studio opens at
-    7": different frames AND different arity).
+    tokens that differ must all sit in one CONTIGUOUS slot of at most
+    `_VALUE_SLOT_MAX_TOKENS` tokens, and must be two values of ONE DECLARED
+    vocabulary (`_VALUE_POLES`, or the two position-scoped open sets). That is
+    what separates a value swap
+    ("deploys to staging" / "deploys to production", "is enabled" / "is
+    disabled") from two different claims that merely share vocabulary ("the
+    gym is open at 6" against "the yoga studio opens at 7": different frames AND
+    different arity).
 
-    ⛔ The SUBJECT slot is excluded: `tokens_a[0]` is what the claim is ABOUT,
-    and a changed subject is a different claim, not a new value — that is the
-    doc-01/doc-05 reversal pair, which the issue keeps out of the lexical
-    path. A NAMED token (`_proper_nouns`), a pronoun or a MODAL in the
-    differing slot is refused for the same reason (#5139/#14691; `_MODAL_OPERATORS`
-    is an operator, not a value).
+    ⛔ The first content token is held fixed — the SUBJECT slot when the claim
+    starts with one, which is the shape that matters here: a changed subject is
+    a different claim, not a new value (the doc-01/doc-05 reversal pair, which
+    the issue keeps out of the lexical path). It is a PROXY, not a parse: for a
+    claim that opens with an attributive modifier or a verb it is not the
+    subject, and it is listed here as a positional guard rather than as a claim
+    about grammar. The attributive-pole class it partly masks is refused by
+    `_value_classes_in`'s predicate-position rule, which is where it belongs.
 
-    Three more refusals, each closing a measured false positive:
+    Four more refusals, each closing a measured false positive:
 
+    * **The differing tokens are not TWO VALUES of one declared vocabulary.**
+      This is the one that carries the class the recorded ruling refuses: "the
+      outage affected payments" / "the outage affected search" share a frame,
+      a slot and a subject, and both can be true at once — a changed attribute,
+      not a new value. `_one_declared_value` is the whole guard; widening it is
+      how a false `CORRECTS` terminalises a live belief. It also refuses a
+      NAMED token, a pronoun and a MODAL without a check for any of them: no
+      such word is a member of a declared vocabulary, so `#5139`/`#14691`'s
+      ruling and the modal one (`_MONTH_AMBIGUOUS`: "a hedge would terminalize
+      the claim") are carried by the vocabulary itself. The three enumerative
+      checks this docstring used to list were DELETED once the vocabulary made
+      them unreachable — dead code in the one arm that must be provably right
+      is worse than no code (`#15678` review cycle 2).
+    * **The differing offsets are not CONTIGUOUS.** Two changes in two slots is
+      at least two value changes, not one: "we ship red parcels on fridays" /
+      "we ship blue parcels on mondays" differs at two offsets with an unchanged
+      token between them, and is refused here rather than read as a single slot
+      merely because the COUNT of differences is small. Its ISOLATING case — the
+      one that reddens when only this check is deleted — is a pair whose two
+      differing tokens are the SAME declared pair ("the cache is enabled and
+      the queue is enabled" / "... disabled and ... disabled"); the red/blue row
+      above is now refused by the vocabulary guard first.
     * **A token the OTHER side also carries is an EXCHANGE, not a
       substitution.** "we shipped 3 crates to 2 stores" against "we shipped 3
       stores to 2 crates" fills the same two slots with the same two tokens in
       the other order — that is `_role_inversion`, and closing it would
-      terminalise a claim whose arguments moved (`#5131`).
+      terminalise a claim whose arguments moved (`#5131`). Isolating case:
+      "we ship in 30 days to 30 weeks" / "we ship in 30 weeks to 30 days" —
+      the tokens are declared values in both positions, so only this guard
+      refuses it.
     * **A spelling difference is not a value.** "we re-sign the contract"
       against "we resign the contract" and "a co-op" against "a coop" differ
       by a hyphen and mean opposite things; `_canon_token` collapses the two
       spellings, so a pair whose differing tokens agree under it is refused.
+      Isolating case: "we deploy to pre-prod" / "we deploy to preprod" — one
+      deploy target in two spellings.
     """
     frame_a, tokens_a = _frame_and_content(a)
     frame_b, tokens_b = _frame_and_content(b)
@@ -10303,30 +10861,72 @@ def _same_slot_substitution(a: str, b: str) -> bool:
         return False
     if frame_a != frame_b:
         return False
-    if any(pa != pb for (pa, _), (pb, _) in zip(tokens_a, tokens_b)):
+    if any(pa != pb
+           for (pa, _), (pb, _) in zip(tokens_a, tokens_b, strict=False)):
         # The slot must sit at the same token offsets; a shifted one is a
         # re-flow the comparison cannot read as a value swap.
         return False
-    swapped = [(ta, tb) for (_, ta), (_, tb) in zip(tokens_a, tokens_b)
-               if ta != tb]
-    if not swapped or len(swapped) > _VALUE_SLOT_MAX_TOKENS:
-        return False
+    offsets = [i for i, ((_, ta), (_, tb))
+               in enumerate(zip(tokens_a, tokens_b, strict=False)) if ta != tb]
+    if len(offsets) != 1:
+        return False  # one value in one slot — see the note on the constant`
     if tokens_a[0][1] != tokens_b[0][1]:
         return False  # the SUBJECT changed — a different claim, not a value
+    # Each side's position -> token map, so a value can be read IN ITS POSITION
+    # (`_value_classes_in`): what precedes it, and whether it is followed by
+    # another content token (an attributive pole is a class selector, not a
+    # value).
+    seq_a = {pos: tok for pos, tok in frame_a}
+    seq_a.update(dict(tokens_a))
+    seq_b = {pos: tok for pos, tok in frame_b}
+    seq_b.update(dict(tokens_b))
+
+    def _context(seq: dict[int, str], content_seq: tuple[tuple[int, str], ...],
+                 pos: int, last: int) -> _SlotContext:
+        """The position of one differing token, read off its own claim."""
+        content_pos = {p for p, _t in content_seq}
+        tail_names_a_time = False
+        tail_has_preposition = False
+        j = pos + 1
+        while j <= last and j not in content_pos:
+            tok = seq.get(j) or ""
+            if _is_numeral(tok) or _canon_token(tok) in _DATE_WORDS:
+                tail_names_a_time = True
+            if tok in _PREPOSITIONS:
+                tail_has_preposition = True
+            j += 1
+        return _SlotContext(
+            before=seq.get(pos - 1),
+            before_that=seq.get(pos - 2),
+            content_index=next(i for i, (p, _t) in enumerate(content_seq)
+                               if p == pos),
+            content_count=len(content_seq),
+            followed_by_content=(pos + 1) in content_pos,
+            content_after=any(p > pos for p in content_pos),
+            tail_names_a_time=tail_names_a_time,
+            content_before=any(p < pos for p in content_pos),
+            tail_has_preposition=tail_has_preposition)
+
+    last_a = max(seq_a) if seq_a else 0
+    last_b = max(seq_b) if seq_b else 0
+    swapped = tuple(
+        (tokens_a[i][1], _context(seq_a, tokens_a, tokens_a[i][0], last_a),
+         tokens_b[i][1], _context(seq_b, tokens_b, tokens_b[i][0], last_b))
+        for i in offsets)
+    raw_a = _guard_token_seq(a)
+    raw_b = _guard_token_seq(b)
+    if any(_is_reported(raw_a, tokens_a[i][0], a)
+           or _is_reported(raw_b, tokens_b[i][0], b) for i in offsets):
+        return False  # reported speech / a quotation is not this claim's value
+    if not _one_declared_value(swapped):
+        return False  # a changed ATTRIBUTE, not a value in a declared set
     only_a = {t for _, t in tokens_a} - {t for _, t in tokens_b}
     only_b = {t for _, t in tokens_b} - {t for _, t in tokens_a}
-    named = _proper_nouns(a) | _proper_nouns(b)
-    for ta, tb in swapped:
+    for ta, _ctx_a, tb, _ctx_b in swapped:
         if _canon_token(ta) == _canon_token(tb):
             return False  # one word, two spellings — not two values
         if ta not in only_a or tb not in only_b:
             return False  # a token both sides hold is an EXCHANGE
-        if ta in _ENTITY_PRONOUNS or tb in _ENTITY_PRONOUNS:
-            return False
-        if ta in named or tb in named:
-            return False
-        if ta in _MODAL_OPERATORS or tb in _MODAL_OPERATORS:
-            return False
     return True
 
 

@@ -156,6 +156,50 @@ settle this are in §5 — a pure-lexical rule cannot separate
 attributes). Guessing there is how a false `CORRECTS` terminalises a live
 belief, and there is no un-supersede API to repair it.
 
+⚠️ **AMENDED 2026-12-09 — a NARROW read of this section now exists, and this
+section is why it had to be argued for rather than assumed.** `#15678` adds
+`_value_slot`, which lets the UPDATE rung close the older claim's interval for
+two shapes only: a polarity flip (one side, one negator, equal bodies) and a
+substitution between two tokens of ONE DECLARED vocabulary IN THE POSITION that
+makes it a value: state and process-outcome complement **pairs** (`_VALUE_POLES`)
+in predicate position, deploy targets (`_DEPLOY_TARGETS`) only as the object of a
+deploy predication, magnitude units (`_UNIT_WORDS`) only beside a numeral. It does **not**
+reopen the question this section settles, and the sentence above stays true of
+the detector it rules out — an open-vocabulary lexical rule.
+
+**What it does NOT cover, stated here rather than left to be rediscovered:**
+
+* a difference in one frame's slot that is a DIFFERENT ATTRIBUTE, not a new
+  value — `the outage affected payments` / `the outage affected search` share a
+  frame, a slot and a subject and are both true at once. The first cut of
+  `#15678` closed seven such pairs (measured; `#15678` review P0) because it
+  accepted any differing non-nominal token, and its first vocabulary guard
+  closed six more (`the door is open` / `the door is unlocked`,
+  `the first stage is green` / `the first test is green`) because a FLAT set of
+  state words does not carry the complement PAIRS that make a word a value. Its
+  second guard closed eight more for the mirror-image reason — scoped where the
+  vocabulary was OPEN, unscoped where it was CLOSED — so an attributive pole
+  (`jira tracks the open issues` / `… the closed …`) and a bare preposition
+  (`the bug appears in staging` / `… production`) were read as values, and its
+  third closed nine more (a deploy cue whose verb list carried the nouns
+  `deployment`/`rollout`, a `via` no predication backed, an attributive target,
+  and a pole scoped by an ambiguous TIME). Every
+  vocabulary is now paired AND scoped to its value position, and every measured
+  pair is pinned as a negative in `tests/test_14198_value_slot.py`;
+* a genuine substitution whose words are in no declared vocabulary (an owner, a
+  product name, a free-text attribute) — the pair stays two rivals. That is the
+  FAIL-CLOSED direction for closure: a missed UPDATE, never a false `CORRECTS`;
+* the `gym → yoga` pair this section names, unchanged (different frames reach no
+  arm), and `staging → production`, which the declared deploy-target vocabulary
+  is what makes readable at all.
+
+The trade this section's ruling protects is preserved: closure is UNAVAILABLE
+wherever the read cannot prove "one attribute, new value", and `_boundary`,
+`fold_allowed`, `supersede_allowed` and `_near_dup_merge` are untouched, so no
+pair this read explains may be FUSED — only closed, with both claims retained.
+The full evidence is `docs/evidence/14198-value-slot/REPORT.md`; the departure
+this paragraph records is marked `OVERRIDES:` on `#14198`.
+
 ## 3. Before / after — the artifact, not a claim
 
 ```text
