@@ -18278,7 +18278,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             + int(_adm_stats.get("ungrounded_event_quote") or 0))
         result["stats"]["admission_minutiae_blocked"] = (
             int(_adm_stats.get("minutiae_entity") or 0)
-            + int(_adm_stats.get("standalone_minutiae_points") or 0))
+            + int(_adm_stats.get("standalone_minutiae_points") or 0)
+            + int(_adm_stats.get("standalone_minutiae_events") or 0))
         result["stats"]["admission_points_demoted"] = _adm_stats.get(
             "points_demoted", 0)
         result["stats"]["admission_events_demoted"] = _adm_stats.get(

@@ -785,7 +785,16 @@ def verify_entity_in_source(
 
 _SIGNAL_BUILD_RUN = re.compile(
     r"\b(?:ci\s+)?(?:build|pipeline|job|workflow|run)\s*#?\s*\d+\b")
-_SIGNAL_TICKET = re.compile(r"\b[a-z]{2,10}-\d{1,7}\b")
+# An issue key USUALLY carries a multi-digit ordinal; a version designator in
+# this product's domain usually does not. `\d{1,7}` demoted `GPT-4`, `SOC-2`,
+# `Windows-11`, `iPhone-15`, `OAuth-2.0` — the `X-N` entity shape this product's
+# own domain is made of — as build telemetry. ⛔ Deliberate residual: a 3+ digit
+# version designator (`Windows-2000`, `Ubuntu-2404`, `GPT-100`) is still
+# indistinguishable from an issue key and is still demoted, and a 1-2 digit issue
+# key (`PR-42`, `ENG-12`) is now kept. No digit shape can separate the two; the
+# residual is taken because losing `GPT-4`-shaped ENTITIES is the destructive
+# direction and a leaked ticket line is not.
+_SIGNAL_TICKET = re.compile(r"\b[a-z]{2,10}-\d{3,7}\b")
 _SIGNAL_CLOCK = re.compile(r"\b\d{1,2}:\d{2}:\d{2}\b")
 _SIGNAL_TEST_COUNTS = re.compile(
     r"\b\d+\s+(?:tests?|specs?|cases?|checks?)\b"
@@ -813,7 +822,17 @@ _SIGNAL_FAMILIES: tuple[tuple[str, re.Pattern], ...] = (
 #: cause (`5K time is 27:12`, `p95 SLO is 250 ms`).
 _DURABLE_SUBJECT_RE = re.compile(
     r"\b(?:target|slo|sla|price|budget|deadline|freeze|policy|incident|"
-    r"outage|regression|spiked|degraded|causes?|personal\s+best|record|cost)\b")
+    r"outage|regression|spiked|degraded|causes?|personal\s+best|record|cost)\b"
+    # Standard/version designators are `letters-digits`, structurally identical
+    # to an issue key, so the ticket regex cannot separate them (`ISO-27001`,
+    # `RFC-7231`, `GDPR-2016`, `EN-62304`). The STRUCTURAL discriminator is the
+    # ordinal that follows the designator: `ISO-27001` is durable, `TICKET-4471`
+    # is not, and a bare designator word is never an escape on its own.
+    # `en` is JOINED-only (never `\ben\b` plus a space): Spanish "en 2016" and
+    # "compilado en 250 ms" are not standard designators, and a bare-word list
+    # here would silently stop demoting telemetry in any Spanish sentence.
+    r"|\b(?:iso|iec|rfc|soc|gdpr|nist|hipaa|pci|ieee)[-_/ ]?\d"
+    r"|\ben[-_/]\d")
 
 #: Inline causal/decision framing. Telemetry wrapped in one of these is the
 #: REASON for a decision, which the owner ruling explicitly keeps.
@@ -915,7 +934,9 @@ def is_standalone_minutiae_point(
        b. inline causal/decision framing (`because`/`decided to`/`shipped`…) wraps
           a non-telemetry clause;
        c. a surviving ``decision``/``humanApproval`` Event shares a non-minute
-          entity with it.
+          entity with it. This is an OTHER-item escape: the item under judgement
+          is excluded from ``events`` by the caller, so an event can never be
+          its own escape (which would make the hatch a tautology for events).
 
     A durable subject (`target`, `slo`, `price`, `deadline`, `incident`,
     `regression`, …) is a hard negative: it is business knowledge, never noise.
@@ -988,6 +1009,7 @@ def _stats_skeleton(rows: int, points: int, events: int) -> dict:
         "ungrounded_entity": 0, "minutiae_entity": 0,
         "points": points, "points_admitted": 0, "points_demoted": 0,
         "ungrounded_quote": 0, "standalone_minutiae_points": 0,
+        "standalone_minutiae_events": 0,
         "points_missing_quote": 0, "events_missing_quote": 0,
         "events": events, "events_admitted": 0, "events_demoted": 0,
         "ungrounded_event_quote": 0,
@@ -1107,28 +1129,35 @@ def _assess_points_events(
             demoted.append(
                 _demoted_item("events", event, reason, reason, source))
 
-    # Telemetry gate — needs the surviving decision Events (hatch c).
+    # Telemetry gate. The EVENTS are gated FIRST: hatch (c) is an escape onto a
+    # SURVIVING decision/approval Event, so a point may not be rescued by an
+    # event this same pass demotes — that would report one telemetry demotion
+    # while admitting the same telemetry as a Point.
     operators = embed_list.get("operators")
+    final_events: list[Mapping] = []
+    for event in kept_events:
+        # Hatch (c) is an OTHER-item escape. Judging an event against the set
+        # that CONTAINS it makes the hatch a tautology: every decision/approval
+        # event would satisfy its own escape and could never be demoted.
+        if is_standalone_minutiae_point(
+                event, operators=operators,
+                events=[e for e in kept_events if e is not event]):
+            stats["standalone_minutiae_events"] += 1
+            demoted.append(_demoted_item(
+                "events", event, STANDALONE_MINUTIAE,
+                "telemetry-dominated with no epistemic bearing", source))
+        else:
+            final_events.append(event)
     final_points: list[Mapping] = []
     for point in kept_points:
         if is_standalone_minutiae_point(
-                point, operators=operators, events=kept_events):
+                point, operators=operators, events=final_events):
             stats["standalone_minutiae_points"] += 1
             demoted.append(_demoted_item(
                 "points", point, STANDALONE_MINUTIAE,
                 "telemetry-dominated with no epistemic bearing", source))
         else:
             final_points.append(point)
-    final_events: list[Mapping] = []
-    for event in kept_events:
-        if is_standalone_minutiae_point(
-                event, operators=operators, events=kept_events):
-            stats["standalone_minutiae_points"] += 1
-            demoted.append(_demoted_item(
-                "events", event, STANDALONE_MINUTIAE,
-                "telemetry-dominated with no epistemic bearing", source))
-        else:
-            final_events.append(event)
     stats["points"] = len(points)
     stats["points_admitted"] = len(final_points)
     stats["points_demoted"] = len(points) - len(final_points)
@@ -1177,6 +1206,7 @@ def admission_test(
                               not_declared, ungrounded_entity, minutiae_entity,
                               points, points_admitted, points_demoted,
                               ungrounded_quote, standalone_minutiae_points,
+                              standalone_minutiae_events,
                               events, events_admitted, events_demoted,
                               ungrounded_event_quote, transcript_in_prompt,
                               abstained},
@@ -1322,7 +1352,7 @@ def admission_test(
         warnings.append(
             f"admission test: {stats['events_demoted']} event(s) demoted — "
             f"{stats['ungrounded_event_quote']} ungrounded quote(s), "
-            f"{stats['standalone_minutiae_points']} standalone telemetry; the "
+            f"{stats['standalone_minutiae_events']} standalone telemetry; the "
             "raw text remains in Source")
 
     return {

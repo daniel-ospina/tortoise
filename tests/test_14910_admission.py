@@ -439,3 +439,123 @@ class TestStandaloneTelemetry:
                         "lint ok", "210 ms"):
             assert is_minutiae_entity(surface), surface
         assert not is_minutiae_entity("Acme Corp")
+
+    def test_a_version_designator_is_an_entity_not_telemetry(self) -> None:
+        """⛔ The telemetry heuristic must not eat the ``X-N`` ENTITY shape.
+
+        ``_SIGNAL_TICKET`` matched ``\\d{1,7}``, so a GROUNDED, declared-kind
+        ``GPT-4`` / ``Windows-11`` was demoted as a "bare telemetry surface" —
+        the exact shape this product's own domain is made of (model names,
+        standards, versions, SKUs). An issue key carries a MULTI-DIGIT ordinal
+        and a version designator does not, so the family is narrowed to
+        ``\\d{3,7}``.
+
+        The standard designators are structurally indistinguishable from an
+        issue key (``ISO-27001`` IS ``letters-digits``), so they are kept by the
+        STRUCTURAL durable-subject arm instead — a designator followed by an
+        ordinal — and not by making ``ticket_ref`` supporting-only, which would
+        flip ``TICKET-4471`` to an entity and break the owner ruling.
+
+        ⛔ DELIBERATE RESIDUAL, named so nobody re-derives it as a bug: a 3+ digit
+        version designator (``Windows-2000``, ``Ubuntu-2404``, ``GPT-100``) is
+        still indistinguishable from an issue key and is still demoted, while a
+        1-2 digit issue key (``PR-42``, ``ENG-12``) is now kept. No digit shape
+        separates the two; the residual is taken because losing a `GPT-4`-shaped
+        ENTITY is the destructive direction and a leaked ticket line is not.
+        """
+        from tortoise.admission import is_minutiae_entity
+
+        for surface in ("GPT-4", "SOC-2", "Windows-11", "iPhone-15",
+                        "OAuth-2.0", "ISO-27001", "ISO-9001", "RFC-7231",
+                        "GDPR-2016", "EN-62304"):
+            assert not is_minutiae_entity(surface), surface
+
+        raw = _raw("We evaluated GPT-4 and ISO-27001 compliance, and rolled "
+                   "Windows-11 out to the fleet.")
+        result = admit_entities(_batch([
+            ("GPT-4", "product-strategy:product"),
+            ("ISO-27001", "core:Project"),
+            ("Windows-11", "product-strategy:product"),
+        ]), edus=raw)
+        # ⛔ The nodes are the product: a grounded, declared-kind name must not
+        # be lost to a free-text heuristic. This is the arm that would have
+        # caught the defect — no existing am used an `X-N` entity.
+        assert {e["name"] for e in result["entities"]} == {
+            "GPT-4", "ISO-27001", "Windows-11"}, result["demoted"]
+        assert result["stats"]["minutiae_entity"] == 0, result["stats"]
+
+    def test_an_issue_key_is_still_bare_telemetry(self) -> None:
+        """The other half, which keeps the narrowing honest instead of a blanket
+        exemption: an issue key IS telemetry, and a grounded declared-kind
+        ``TICKET-4471`` is still demoted."""
+        from tortoise.admission import is_minutiae_entity
+
+        for surface in ("TICKET-4471", "ABC-1234", "build #812", "14:32:07",
+                        "214 tests", "lint ok", "210 ms"):
+            assert is_minutiae_entity(surface), surface
+
+        raw = _raw("Tortoise queued TICKET-4471 behind ABC-1234.")
+        result = admit_entities(_batch([
+            ("TICKET-4471", "core:Project"),
+            ("ABC-1234", "core:Project"),
+            ("Tortoise", "product-strategy:product"),
+        ]), edus=raw)
+        assert [e["name"] for e in result["entities"]] == ["Tortoise"], (
+            result["demoted"])
+        assert result["stats"]["minutiae_entity"] == 2, result["stats"]
+
+    def test_spanish_en_is_not_a_standard_designator(self) -> None:
+        """⛔ The over-block the structural arm must not create. Adding the
+        designator words to a bare-word alternation makes ``\\ben\\b`` a
+        keep-signal — and El Dato is a Spanish-language product, so every
+        telemetry sentence containing "en" would stop being demoted. The arm
+        therefore requires the designator to be JOINED to an ordinal
+        (``EN-62304``), never bare plus a space."""
+        from tortoise.admission import is_minutiae_entity
+
+        for content in ("deploy en Chile 14:32:07",
+                        "lanzamiento en Peru 214 tests",
+                        "en staging build #812",
+                        "lanzamiento en 2016, build #812",
+                        "deploy en 250 ms"):
+            assert is_minutiae_entity(content), content
+
+    def test_a_telemetry_event_is_judged_without_its_own_escape(self) -> None:
+        """⛔ Hatch (c) is an OTHER-item escape. Judging each event against the
+        list that CONTAINS it made the hatch a tautology for events: every
+        ``decision``/``approval`` event satisfied its own escape, so the event
+        arm of the telemetry boundary could never fire. And a demoted event must
+        land in its own bucket, not in the points-labelled counter."""
+        raw = _raw("build #812 passed 214 tests at 14:32:07.")
+        result = admit_entities(_batch(
+            [("Tortoise", "product-strategy:product")],
+            events=[{"content": "build #812 passed 214 tests at 14:32:07.",
+                     "quote": "build #812 passed 214 tests at 14:32:07.",
+                     "eventKind": "decision",
+                     "about_entities": ["Tortoise"]}],
+        ), edus=raw)
+        assert result["admitted_events"] == [], result["admitted_events"]
+        assert result["stats"]["standalone_minutiae_events"] == 1, result["stats"]
+        assert result["stats"]["standalone_minutiae_points"] == 0, result["stats"]
+        assert any(d["section"] == "events"
+                   and d["verdict"] == "standalone_minutiae"
+                   for d in result["demoted"]), result["demoted"]
+
+        # ⛔ …and a POINT may not be rescued by an event this same pass demotes:
+        # hatch (c) is an escape onto a SURVIVING decision Event. Excluding the
+        # event's own escape while still handing points `kept_events` would
+        # report one telemetry demotion and admit the identical telemetry as a
+        # Point — the receipt contradicting itself.
+        result = admit_entities(_batch(
+            [("Tortoise", "product-strategy:product")],
+            points=[{"content": "build #812 passed 214 tests at 14:32:07.",
+                     "quote": "build #812 passed 214 tests at 14:32:07.",
+                     "about_entities": ["Tortoise"]}],
+            events=[{"content": "build #812 passed 214 tests at 14:32:07.",
+                     "quote": "build #812 passed 214 tests at 14:32:07.",
+                     "eventKind": "decision",
+                     "about_entities": ["Tortoise"]}],
+        ), edus=raw)
+        assert result["admitted_points"] == [], result["admitted_points"]
+        assert result["stats"]["standalone_minutiae_points"] == 1, result["stats"]
+        assert result["stats"]["standalone_minutiae_events"] == 1, result["stats"]

@@ -28,6 +28,23 @@ survives. ``minutiae_leak`` names the corpus's own ``non_entities`` strings that
 did land as nodes, and ``standalone_minutiae_points`` counts recorded points the
 telemetry boundary would now demote.
 
+The claim layer is where the measured effect is largest (144→53 quotes), and the
+``T-cross-*`` tiers — the tiers the issue's second target ("0% loss of legitimate
+implicit knowledge") says must be preserved — are almost fully decimated there
+(32 of their 44 recorded quotes die; ``T-cross-sentence`` loses all 12). So this
+tool reports that layer TWO ways rather than implying the target is met:
+
+* ``claim_false_rejections`` grades the corpus's ``expect.claims`` fixture — a
+  legitimate synthesis (assembled across sentences/documents) whose ``quote`` IS
+  a real span. The gate must ADMIT it; that is the mechanism property.
+* ``quote_ungrounded_texts`` prints the rejected quote verbatim per tier, so
+  paraphrase-vs-synthesis is separable by inspection instead of argued.
+
+The target itself is **unmeasured on this corpus**: the recorded run's points
+carry no claim-level gold truth, so no number here says "0% of real claims were
+lost". Read ``quote_admitted_after`` as a quote-fidelity rate, not as that
+target.
+
 Usage::
 
     uv run python tools/measure_grounding_15710.py            # human table
@@ -80,6 +97,16 @@ def _load_corpus() -> dict[str, dict]:
                 for entity in (expect.get("entities") or ())
                 for name in (entity.get("names") or ())
             ],
+            # #15710: a legitimate IMPLICIT synthesis (cross-sentence /
+            # cross-document) whose quote is a real span. The grounding gate
+            # must admit it — that is the mechanism property the issue's
+            # "0% loss of legitimate implicit knowledge" target names.
+            "gold_claims": [
+                {"text": str(claim.get("text") or ""),
+                 "quote": str(claim.get("quote") or "")}
+                for claim in (expect.get("claims") or ())
+                if isinstance(claim, dict)
+            ],
             "non_entities": [str(s) for s in (expect.get("non_entities") or ())],
         }
     return out
@@ -118,6 +145,7 @@ def _measure_tier(path: Path, corpus: dict[str, dict]) -> dict:
     corpus_tier = corpus.get(tier) or {}
     docs = corpus_tier.get("docs") or {}
     gold = corpus_tier.get("gold_entities") or []
+    gold_claims = corpus_tier.get("gold_claims") or []
     non_entities = corpus_tier.get("non_entities") or []
 
     index = _raw_index_for(docs, doc_ids)
@@ -132,6 +160,10 @@ def _measure_tier(path: Path, corpus: dict[str, dict]) -> dict:
     gold_rejected = [n for n in gold if not verify_entity_in_source(n, index)[0]]
     minutiae_entities = [n for n in entity_names
                          if n.casefold() in {m.casefold() for m in non_entities}]
+    # ── claims (gold implicit synthesis) ──────────────────────────────────
+    claim_rejected = [c["text"] for c in gold_claims
+                      if not verify_quote_in_source(
+                          c.get("quote"), c.get("text"), index)[0]]
 
     # ── points ─────────────────────────────────────────────────────────────
     points: list[dict] = []
@@ -142,6 +174,7 @@ def _measure_tier(path: Path, corpus: dict[str, dict]) -> dict:
                 points.append(point)
     quote_admitted = 0
     quote_rejected: list[str] = []
+    quote_rejected_pairs: list[dict] = []
     standalone_minutiae_points = 0
     for point in points:
         props = point.get("props") or {}
@@ -152,6 +185,11 @@ def _measure_tier(path: Path, corpus: dict[str, dict]) -> dict:
             quote_admitted += 1
         else:
             quote_rejected.append(str(content or "")[:80])
+            # The quote ITSELF, verbatim, so paraphrase-vs-synthesis is decided
+            # by inspection and not by an aggregate.
+            quote_rejected_pairs.append({
+                "text": str(content or "")[:160],
+                "quote": str(quote or "")[:240]})
         if is_standalone_minutiae_point(point):
             standalone_minutiae_points += 1
 
@@ -174,12 +212,18 @@ def _measure_tier(path: Path, corpus: dict[str, dict]) -> dict:
         "entity_false_rejection_names": gold_rejected[:20],
         "minutiae_entities_leaked": len(minutiae_entities),
         "minutiae_entity_names": minutiae_entities[:20],
+        "gold_claims": len(gold_claims),
+        "claim_false_rejections": len(claim_rejected),
+        "claim_false_rejection_rate": (
+            len(claim_rejected) / len(gold_claims) if gold_claims else 0.0),
+        "claim_false_rejection_names": claim_rejected[:20],
         "points": n_points,
         "quote_admitted_before": n_points,   # the old gate never checked a quote
         "quote_admitted_after": quote_admitted,
         "quote_ungrounded": len(quote_rejected),
         "quote_ungrounded_rate_after": (
             len(quote_rejected) / n_points if n_points else 0.0),
+        "quote_ungrounded_texts": quote_rejected_pairs,
         "standalone_minutiae_points": standalone_minutiae_points,
         "minutiae_point_leak_rate_before": (
             standalone_minutiae_points / n_points if n_points else 0.0),
@@ -196,13 +240,14 @@ def _render(rows: list[dict]) -> str:
         "",
         "| tier | profile | entities | ungrounded BEFORE | after | gold | "
         "false-reject | minutiae leaked | points | quotes admitted "
-        "BEFORE→AFTER | minutiae Points |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "BEFORE→AFTER | minutiae Points | gold claims | claim false-reject |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     totals = {
         "entities": 0, "ungrounded": 0, "gold": 0, "false_reject": 0,
         "minutiae_entities": 0, "points": 0, "quote_before": 0,
-        "quote_after": 0, "minutiae_points": 0,
+        "quote_after": 0, "minutiae_points": 0, "claims": 0,
+        "claim_false_reject": 0,
     }
     def _pct(n: int, d: int) -> str:
         """A 0/0 denominator is UNMEASURED, never `0.000`.
@@ -223,6 +268,8 @@ def _render(rows: list[dict]) -> str:
         totals["quote_before"] += row["quote_admitted_before"]
         totals["quote_after"] += row["quote_admitted_after"]
         totals["minutiae_points"] += row["standalone_minutiae_points"]
+        totals["claims"] += row["gold_claims"]
+        totals["claim_false_reject"] += row["claim_false_rejections"]
         lines.append(
             f"| {row['tier']} | {row['profile'] or '—'} | {row['entities']} | "
             f"{row['ungrounded_entities_before']} "
@@ -232,14 +279,41 @@ def _render(rows: list[dict]) -> str:
             f"({_pct(row['entity_false_rejections'], row['gold_entities'])}) | "
             f"{row['minutiae_entities_leaked']} | {row['points']} | "
             f"{row['quote_admitted_before']}→{row['quote_admitted_after']} | "
-            f"{row['standalone_minutiae_points']} |")
-    if totals["entities"] or totals["points"]:
+            f"{row['standalone_minutiae_points']} | "
+            f"{row['gold_claims']} | {row['claim_false_rejections']} "
+            f"({_pct(row['claim_false_rejections'], row['gold_claims'])}) |")
+    if totals["entities"] or totals["points"] or totals["claims"]:
         lines.append(
             f"| **TOTAL** | | {totals['entities']} | {totals['ungrounded']} | "
             f"0 | {totals['gold']} | {totals['false_reject']} | "
             f"{totals['minutiae_entities']} | {totals['points']} | "
             f"{totals['quote_before']}→{totals['quote_after']} | "
-            f"{totals['minutiae_points']} |")
+            f"{totals['minutiae_points']} | {totals['claims']} | "
+            f"{totals['claim_false_reject']} "
+            f"({_pct(totals['claim_false_reject'], totals['claims'])}) |")
+    rejected_pairs = [
+        (row["tier"], pair)
+        for row in rows
+        for pair in (row.get("quote_ungrounded_texts") or ())
+    ]
+    if rejected_pairs:
+        lines += [
+            "",
+            "## Every rejected quote, verbatim (paraphrase vs synthesis)",
+            "",
+            "A quote here is REJECTED because it is not a span of the tier's own",
+            "documents. Read them: a light rewrite / narrative preamble (\"We",
+            "believed X; the session clarified Y\") is a PARAPHRASE — the claim",
+            "may be perfectly legitimate, the recorded quote simply is not a",
+            "span. That is a prompt-fidelity defect in the RECORDED run, not the",
+            "gate rejecting a synthesis: the `claim false-reject` column above is",
+            "the arm that proves a real-span synthesis is admitted.",
+            "",
+        ]
+        for tier, pair in rejected_pairs:
+            lines.append(f"* **{tier}**")
+            lines.append(f"  - claim: {pair['text']}")
+            lines.append(f"  - quote: {pair['quote']}")
     lines += [
         "",
         "`n/a` means the population is EMPTY, so the rate has no denominator — it is",
@@ -261,6 +335,19 @@ def _render(rows: list[dict]) -> str:
         "grounding against the raw text.",
         "* **minutiae Points** are recorded claims the telemetry boundary would "
         "now demote. They were minted as nodes by the old gate.",
+        "* **claim false-reject** is the MECHANISM arm: a corpus-planted implicit "
+        "synthesis (cross-sentence / cross-document) whose quote IS a real span. "
+        "It must stay at 0 — a legitimate claim assembled across sentences must "
+        "survive grounding.",
+        "",
+        "⛔ **The issue's second target — \"0% loss of legitimate implicit "
+        "knowledge\" — is UNMEASURED on this corpus, not satisfied.** The recorded "
+        "run carries no claim-level gold truth: the corpus plants `entities`, "
+        "`relations` and `nand_ground_truth`, and `claims` was added by #15710 as "
+        "a mechanism fixture, not as a claim-preservation census. `quotes "
+        "BEFORE→AFTER` is a QUOTE-FIDELITY rate over recorded quotes; it cannot "
+        "report how many real claims were lost, only how many recorded quotes are "
+        "spans. Measuring the target needs a claim-level gold set for the run.",
     ]
     return "\n".join(lines)
 
