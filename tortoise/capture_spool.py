@@ -1588,18 +1588,13 @@ def _is_recordable_conflict(refusal: dict) -> bool:
     conflict-derived record).
 
     (A typed body that merely loses its ``retry_after`` is still excluded — the code
-    gate runs first, which is why that is not a residual.)
+    gate runs first, which is why that is not the residual.)
 
-    One residual is left (a server that sends NEITHER a wait nor a code, or a proxy
-    that strips both), and it is a false warning in the fail-closed direction: the
-    record supersedes itself as soon as a pass FILES something. The opposite error,
-    hiding a real policy block, is the one that matters. ⛔ The header path is
-    CLOSED, not "would have to be built" (this paragraph said otherwise, and had
-    been false since #14700's review round added it): :class:`PostOutcome` DOES
-    carry ``retry_after_s`` through both legs' transport, and reading it is what
-    keeps the normal pre-#14704 race out of the record at all. Prose-matching the
-    legacy body stays forbidden (#4614) — the header is machine-readable, the body
-    is not.
+    ⛔ THE HEADER PATH IS CLOSED, and it is worth saying because it was once an open
+    "the client cannot know": :class:`PostOutcome` DOES carry ``retry_after_s``
+    through both legs' transport, and reading it is what keeps the normal
+    pre-#14704 race out of the record at all. Prose-matching the legacy body stays
+    forbidden (#4614) — the header is machine-readable, the body is not.
     """
     if refusal.get("code") == CAPTURE_IN_FLIGHT_CODE:
         return False
@@ -2489,7 +2484,8 @@ def reset_terminal_entries(root: Path) -> int:
     return cleared
 
 
-def policy_parked_ids(root: Path, metas: Iterable[dict] | None = None) -> list[str]:
+def policy_parked_ids(root: Path,
+                      metas: Iterable[dict] | None = None) -> list[str] | None:
     """The session ids still PARKED by the policy `409`, in spool order.
 
     ONE predicate, three callers — and that is the point (#14700 review, P1): the
@@ -2505,11 +2501,26 @@ def policy_parked_ids(root: Path, metas: Iterable[dict] | None = None) -> list[s
     ``metas`` lets the pass pass the list it already scanned (one scan per pass);
     passing ``None`` re-lists, which is what the record-time check does.
 
+    ⛔ ``None`` MEANS "COULD NOT TELL", and it is not the same answer as ``[]``
+    (review finding, P1). An ``entries/`` this process cannot read comes back from
+    ``_scan_spool`` as an EMPTY meta list plus a recorded ``spool_unreadable`` —
+    so a caller reading that emptiness as "nothing is parked" concluded the
+    standing block's evidence was gone, skipped the carry, and wrote ``ok``. The
+    parked capture is terminal, so no later pass re-observes a ``409``, nothing
+    files (0 queued), and the capture is stranded behind `capture: OK` for ever —
+    reached through a READ REFUSAL, which proves nothing (#11802). A per-entry
+    ``meta_unreadable`` is the same ambiguity one level down: the meta that could
+    not be read may be a parked one. Both answer ``None``, and the callers treat
+    that as "evidence may still be there" — the fail-closed direction.
+
     The class is the marker's ``code``, stamped by the arm that parked the entry
     (:func:`_quarantine_entry`) — never parsed out of its prose ``detail``.
     """
     if metas is None:
-        metas, _discards = list_spool_metas(root)
+        metas, discards = list_spool_metas(root)
+        unreadable = {DISCARD_SPOOL_UNREADABLE, DISCARD_META_UNREADABLE}
+        if any(d.get("reason") in unreadable for d in discards):
+            return None
     parked: list[str] = []
     for meta in metas:
         session_id = meta.get("session_id")
@@ -5087,8 +5098,12 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # contention) left our pass publishing 0, the carry was skipped, and the record
     # was overwritten with `ok`. The parked entry is terminal and re-observable by
     # nothing: the capture is stranded behind `capture: OK`, permanently.
+    # `parked_now is None` is UNKNOWN (a scan that could not run), and unknown must
+    # hold the carry — see `policy_parked_ids`. Only a POSITIVE zero releases it,
+    # which is also what the tail clear below requires.
+    parked_now = policy_parked_ids(root) if prior_is_standing else []
     if (prior_is_standing and summary.filed == 0
-            and policy_parked_ids(root)):
+            and (parked_now is None or parked_now)):
         record = dict(prior)
         record["updated_at"] = _now_iso()
     elif quota is not None:
@@ -5180,14 +5195,17 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
             record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
 
     # ⛔ A STANDING REFUSAL WITH NO EVIDENCE LEFT IS CLEARED, not carried (review
-    # finding). The carry above is refused when `summary.policy_parked == 0` — the
-    # policy-parked entries are gone (evicted by the count/byte ceiling, or re-armed
-    # and since refused for a DIFFERENT, content-shaped reason). If this pass then
+    # finding). The carry above is refused when the RECORD-TIME scan
+    # (`policy_parked_ids(root)`) found ZERO policy-parked entries — they are gone
+    # (evicted by the count/byte ceiling, or re-armed and since refused for a
+    # DIFFERENT, content-shaped reason). ⛔ Not the pass-start `summary.policy_parked`
+    # (that is the re-arm's view) and not an UNREADABLE scan (`None`, which holds the
+    # carry). If this pass then
     # earned NO record of its own (`attempted == 0`: nothing was pending), nothing
     # was written and the stale cause simply STAYED, so `capture: BLOCKED (0 queued,
     # 409 recording disabled)` outlived the entries it described for ever — measured
-    # on the post-eviction shape: pass 2 attempts nothing, `policy_parked == 0`, and
-    # the record is byte-identical to before. Same argument as the claim-axis
+    # on the post-eviction shape: pass 2 attempts nothing, the scan positively finds
+    # nothing parked, and the record is byte-identical to before. Same argument as the claim-axis
     # self-heal below: never keep a verdict on disk that no evidence supports.
     #
     # ⛔ AND IT SITS **BEFORE** THE CLAIM POLICY, not after it (review finding): the
@@ -5198,7 +5216,7 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # preserve, and diverging from the Pi leg, which clears before
     # `applyClaimPolicy`. Measured: `BLOCKED (…) + NO drain exclusion` became
     # `capture: OK (0 queued)`.
-    if record is None and prior_is_standing:
+    if record is None and prior_is_standing and parked_now == []:
         record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
 
     # ⛔ ONLY A PASS THAT **HELD** THE CLAIM MAY CLEAR THE FACT — every other write

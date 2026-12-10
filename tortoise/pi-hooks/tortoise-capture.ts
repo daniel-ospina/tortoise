@@ -4418,6 +4418,42 @@ function terminalMarker(meta: SpoolMeta): TerminalMarker | undefined {
 }
 
 /**
+ * How many POLICY-parked entries are on disk NOW — or `undefined` when that cannot
+ * be determined (#14700).
+ *
+ * ⛔ `undefined` IS NOT `0` (review finding, P1). An entries directory this process
+ * cannot read comes back from `listSpoolEntries` as an EMPTY `metas` plus a
+ * recorded `spool_unreadable` discard, so a caller reading that emptiness as
+ * "nothing is parked" concluded the standing block's evidence was gone, skipped
+ * the carry, and wrote `ok`. The parked capture is terminal, so no later pass
+ * re-observes a `409`, nothing files (0 queued), and the capture is stranded
+ * behind `capture: OK` for ever — reached through a READ REFUSAL, which proves
+ * nothing (#11802). A per-entry `meta_unreadable` is the same ambiguity one level
+ * down: the meta that could not be read may be a parked one. Both answer
+ * `undefined`, and the caller treats that as "evidence may still be there" — the
+ * fail-closed direction. Mirrors `capture_spool.policy_parked_ids`.
+ *
+ * ⚠️ ONE caller, not two (the earlier doc claimed a shared predicate with the
+ * pass's re-arm list — the pass keeps its own pass-start copy on purpose, because
+ * a pass must not re-arm the entries it JUST parked, and this asks at RECORD
+ * time). The two answers differ by design; the CLASS filter is what must match,
+ * and both read `terminalMarker(meta)?.code`.
+ */
+export function countPolicyParked(dir: string): number | undefined {
+  const { metas, discards } = listSpoolEntries(dir);
+  for (const d of discards) {
+    if (d.reason === DISCARD_SPOOL_UNREADABLE || d.reason === DISCARD_META_UNREADABLE) {
+      return undefined;
+    }
+  }
+  let parked = 0;
+  for (const meta of metas) {
+    if (terminalMarker(meta)?.code === CAPTURE_RECORDING_DISABLED_CODE) parked += 1;
+  }
+  return parked;
+}
+
+/**
  * #14700 review (P2): RE-ARM the entries a POLICY `409` parked, once a capture has
  * been FILED in the same pass.
  *
@@ -4455,15 +4491,6 @@ function terminalMarker(meta: SpoolMeta): TerminalMarker | undefined {
  * contention to reproduce) — the record was erased and the parked capture,
  * terminal and therefore re-observable by nothing, was never retried.
  */
-export function countPolicyParked(dir: string): number {
-  const { metas } = listSpoolEntries(dir);
-  let parked = 0;
-  for (const meta of metas) {
-    if (terminalMarker(meta)?.code === CAPTURE_RECORDING_DISABLED_CODE) parked += 1;
-  }
-  return parked;
-}
-
 export function rearmPolicyParkedEntries(
   dir: string,
   sessionIds: readonly string[],
@@ -5322,9 +5349,10 @@ async function flushSpoolPass(
   summary.discarded.push(...discards);
   const ranked = metas.sort(compareAge);
   // #14700 review (P2): the entries a POLICY `409` parked, collected BEFORE any
-  // filter, in the same walk (no second scan) so a filing pass can re-arm them and
-  // the status writer can tell whether the standing record's evidence is STILL on
-  // disk. ⛔ ABOVE `onlySessionId`/`excludeSessionId` ON PURPOSE (review finding):
+  // filter, in the same walk (no second scan) so a filing pass can re-arm them.
+  // ⛔ The STATUS WRITER asks its own question at RECORD time
+  // (`countPolicyParked`), not this list: a pass must not re-arm what it just
+  // parked, while the carry must know what is parked at the moment it is written. ⛔ ABOVE `onlySessionId`/`excludeSessionId` ON PURPOSE (review finding):
   // the collection sat inside the terminal branch BELOW those filters, so a
   // TARGETED pass — `session_shutdown` files the live session first, then runs the
   // general pass — filed a capture, re-armed nothing, and its `filed > 0` cleared
@@ -8573,10 +8601,13 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // the parked capture for good. Unconditional, the carry could also never be
       // released by anything but a filing: a human `--retry-terminal` followed by a
       // genuine `402` left the box reading `409 recording disabled` forever.
+      // ⛔ `parkedNow === undefined` is UNKNOWN (a scan that could not run) and
+      // must HOLD the carry, exactly like `> 0`. Only a POSITIVE zero releases it.
+      const parkedNow = priorIsStanding ? countPolicyParked(spoolDir) : 0;
       if (
         priorIsStanding &&
         summary.filed === 0 &&
-        countPolicyParked(spoolDir) > 0
+        (parkedNow === undefined || parkedNow > 0)
       ) {
         next = { ...previous, updated_at: new Date().toISOString() };
       } else if (summary.quota) {
@@ -8680,7 +8711,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // was written and the stale cause simply stayed, so
       // `capture: BLOCKED (0 queued, 409 recording disabled)` outlived the entries it
       // described for ever. Mirrors `capture_spool._record_capture_status`.
-      if (next === null && priorIsStanding) {
+      if (next === null && priorIsStanding && parkedNow === 0) {
         next = { version: 1, state: "ok", updated_at: new Date().toISOString() };
       }
       // ⛔ THE CLAIM POLICY IS ONE EXPORTED FUNCTION, not four call sites: see

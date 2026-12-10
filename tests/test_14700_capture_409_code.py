@@ -1589,3 +1589,50 @@ def test_clearing_a_STANDING_record_does_NOT_delete_the_CLAIM_fact(
         "clearing the standing block deleted the drain-exclusion fact — the pass "
         f"had no standing to clear it: {recorded}")
     assert recorded.get("claim_unavailable_reason")
+
+
+def test_an_UNREADABLE_spool_does_not_release_the_standing_block(
+        tmp_path: Path) -> None:
+    """A scan that could not RUN is not evidence the parked entries are gone.
+
+    MEASURED DEFECT THIS PINS (review finding, P1): the carry's evidence is asked
+    for at record time through `policy_parked_ids(root)`, which re-lists the spool —
+    and `_scan_spool` reports an unreadable `entries/` as an EMPTY meta list plus a
+    recorded `spool_unreadable`. Reading that emptiness as "nothing is parked"
+    skipped the carry and the tail clear wrote `ok`: the parked entry is
+    `terminal_failure`, so no later pass re-observes a `409`, nothing files (0
+    queued) and the capture is stranded behind `capture: OK` for ever — reached
+    through a READ REFUSAL, which proves nothing (#11802). `policy_parked_ids`
+    therefore answers `None` for "unknown", and unknown HOLDS the carry.
+
+    MUTATION THAT REDS THIS: make `policy_parked_ids` return `[]` when the scan
+    reports an unreadable reason (its pre-review shape) — the record is cleared.
+    """
+    import os
+    import stat
+
+    if os.geteuid() == 0:
+        pytest.skip("root ignores mode bits, so an unreadable spool cannot be staged")
+
+    write_spool_entry(tmp_path, _snapshot("sess-1"))
+    flush_spool(tmp_path, _refusing(409, POLICY_409_BODY, []), now=1000.0)
+    assert read_capture_status(tmp_path).get("reason") == CAPTURE_RECORDING_DISABLED_CODE
+    # Precondition: the marker really is on disk and the pass really does see it.
+    from tortoise.capture_spool import policy_parked_ids
+    assert policy_parked_ids(tmp_path) == ["sess-1"]
+
+    entries = tmp_path / "entries"
+    mode = entries.stat().st_mode
+    os.chmod(entries, 0o000)
+    try:
+        # A pass that can neither list nor attempt anything.
+        summary = flush_spool(tmp_path, _refusing(500, "unused", []), now=2000.0)
+        assert summary.attempted == 0, summary
+        assert policy_parked_ids(tmp_path) is None, (
+            "an unreadable scan must answer UNKNOWN, not an empty list")
+        recorded = read_capture_status(tmp_path) or {}
+        assert recorded.get("reason") == CAPTURE_RECORDING_DISABLED_CODE, (
+            "a read refusal was read as 'the evidence is gone'; the parked capture "
+            f"is now stranded behind capture: OK ({recorded})")
+    finally:
+        os.chmod(entries, stat.S_IMODE(mode))
