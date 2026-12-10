@@ -39,10 +39,11 @@ def cell(text: str) -> str:
     is reachable but unobserved, and is handled here so it cannot become the next
     finding:
 
-    * MEASURED (#15722): a newline in the text ends the row and orphans the rest.
-      All 9 findings on the committed artifact were this shape, in the hard-wrapped
-      section 6 rows — MD055 `Missing leading pipe` plus MD056 `Expected: 4;
-      Actual: 1` ("Too few cells"), on the continuation lines.
+    * MEASURED (#15722): a newline ends the table row and orphans the rest. All 9
+      findings on the committed artifact were this shape, in the hard-wrapped
+      section 6 rows: MD055 x6 — `Missing trailing pipe` on the two rows' opening
+      lines, and `Missing leading pipe` on their continuation lines — plus MD056 x3,
+      `Expected: 4; Actual: 1` ("Too few cells"), on the continuation lines.
     * REACHABLE, NOT OBSERVED: an unescaped `|` in the text splits the cell, which
       is MD056 with TOO MANY cells (the mirror signature — never `Actual: 1`).
       `pack_registry` refuses whitespace and `:` in a kind name but not `|`, and no
