@@ -6849,16 +6849,26 @@ def test_a_manifest_only_diff_runs_the_tooling_suites_and_keeps_core():
     ⛔ The `core` half is NOT decoration. `config/ci-surfaces.yml` is matched by
     `SOURCE_PATTERNS["ci_tooling"]`, and a named-surface match REPLACES the
     `config/` -> `core` fallback, so without the `CORE_ALSO` row beside it the
-    manifest edit would lose the ~1,025-file `core` selection it has always taken
-    — a narrowing of exactly the diff that re-writes every rule.
+    manifest edit would lose the `core` selection it has always taken — a
+    narrowing of exactly the diff that re-writes every rule.
+
+    ⛔ The member set is taken WHOLE, slow members included. An earlier cut
+    filtered `slow_files` out of it — and a slow member can NEVER appear in
+    `test_files` (`select()` does `files -= slow`), so that cut left
+    `test_ci_selection.py`, the largest single saving here, asserted by NOTHING.
+    The ownership arm below is what actually pins it: `classify_test_file`
+    returns the FIRST surface that names a file, so a re-registration on an
+    earlier-ordered surface would silently re-add the suite to that surface's
+    diffs, and `--integrity` stays green (the file is still classified).
     """
-    to = set(_sel(["config/ci-surfaces.yml"])["test_files"])
     manifest = load_manifest()
-    members = {
-        name for name in cs._surface_members(manifest["surfaces"]["ci_tooling"])
-        if name not in set(manifest.get("slow_files", []))
-    }
+    members = set(cs._surface_members(manifest["surfaces"]["ci_tooling"]))
     assert members, "`ci_tooling` selects nothing — the surface would be decorative"
+    for name in sorted(members):
+        owners = [surface for surface, value in manifest["surfaces"].items()
+                  if name in cs._surface_members(value)]
+        assert owners == ["ci_tooling"], (name, owners)
+        assert classify_test_file(name, manifest) == "ci_tooling", name
 
     product = _sel(["tortoise/extractor_v2.py"])
     assert product["surfaces"] == ["core"], product["surfaces"]
@@ -6869,12 +6879,16 @@ def test_a_manifest_only_diff_runs_the_tooling_suites_and_keeps_core():
 
     manifest_only = _sel(["config/ci-surfaces.yml"])
     assert manifest_only["surfaces"] == ["ci_tooling", "core"], manifest_only["surfaces"]
-    assert members <= to, sorted(members - to)
-    # …and `core` still carries the pool it always did: compare against the same
-    # selection with the surface rows narrowed to `core` alone would be a second
-    # copy of the mechanism, so this asserts the SIZE is the pre-#15007 shape
-    # rather than a symbol. Rename the guard if the core pool legitimately moves.
-    assert len(to) > 1000, len(to)
+    selected = set(manifest_only["test_files"]) | set(manifest_only["slow_selected"])
+    assert members <= selected, sorted(members - selected)
+    # …and `core` still carries the pool it always did. DERIVED, not a size
+    # literal: a product diff's `core` selection plus this surface's members must
+    # equal what the manifest edit selects — i.e. the pair is exactly a UNION, with
+    # no member lost on either side.
+    assert set(product["test_files"]) | members <= selected, sorted(
+        (set(product["test_files"]) | members) - selected)
+    assert set(product["slow_selected"]) <= set(manifest_only["slow_selected"]), sorted(
+        set(product["slow_selected"]) - set(manifest_only["slow_selected"]))
 
     # The owning paths, each of which must still run its suite. Three are
     # fail-closed FULL-matrix paths (a `TOOL_CARVEOUTS` member or an unknown path),
@@ -6893,6 +6907,15 @@ def test_a_manifest_only_diff_runs_the_tooling_suites_and_keeps_core():
     mig = _sel(["supabase/migrations/20261109000001_record_embedding_vector.sql"])
     assert mig["surfaces"] == ["ci_tooling", "core"], mig["surfaces"]
     assert "test_ci_selection.py" in mig["slow_selected"], mig["slow_selected"]
+
+    # …and a `tests/`-tree edit, because two members grade the TREE: adding a test
+    # module is what can invalidate the `uri_requiring` declaration and a
+    # `durations` row's case count. Measured at the merge base: a `core`-classified
+    # test edit ran both of them; without this arm it ran neither.
+    tree = _sel(["tests/test_extractor_v2.py"])
+    assert "ci_tooling" in tree["surfaces"], tree["surfaces"]
+    assert members <= set(tree["test_files"]) | set(tree["slow_selected"]), sorted(
+        members - (set(tree["test_files"]) | set(tree["slow_selected"])))
 
 
 def test_ci_check_repair_tool_change_fails_closed_to_full():

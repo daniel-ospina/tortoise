@@ -5378,6 +5378,32 @@ def select(changed_files: list[str], event: str, manifest: dict,
             s = classify_test_file(c[len("tests/"):], manifest)
             if s:
                 matched.add(s)
+            # #15007: and the CI/tooling surface, because TWO of its suites grade
+            # the `tests/` TREE rather than a file in it —
+            # `test_uri_requiring_selection.py` re-derives the `uri_requiring`
+            # declaration from a real `--collect-only` over every
+            # `tests/**/test_*.py` (#6884), and `test_ci_selection.py` reads test
+            # files by name for its durations/case-count pins. ADDING or REMOVING
+            # a test module is therefore the diff class that can invalidate them,
+            # and it cannot be told apart statically from an edit that cannot.
+            # Scoped to `test_*` because that is the population the census
+            # OBSERVES (`TESTS.rglob("test_*.py")`): an edit to
+            # `tests/eval/write_path/score_qualifiers.py` leaves the observed set
+            # identical, and an unscoped arm made that path select this surface
+            # (measured — it red
+            # `test_write_path_measurement_source_edit_selects_eval`).
+            # ⛔ Without this the surface would have taken that pre-merge gate away
+            # with it: at the merge base a `core`-classified test edit ran both
+            # (measured — `select(['tests/test_extractor_v2.py'])` had
+            # `test_uri_requiring_selection.py` in `test_files` and
+            # `test_ci_selection.py` in `slow_selected`), and neither would have
+            # run at all. A surface match ADDS here, so `tests/` -> `core` (the
+            # fallback below `if not found`) is untouched — this is deliberately
+            # NOT a `SOURCE_PATTERNS["tests/"]` row, which would match a
+            # `tests/` path BEFORE that fallback and leave `tests/conftest.py`
+            # selecting five files instead of the whole `core` pool.
+            if c[len("tests/"):].rsplit("/", 1)[-1].startswith("test_"):
+                matched.add("ci_tooling")
 
     if not matched:
         matched.add("core")

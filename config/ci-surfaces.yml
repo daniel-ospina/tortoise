@@ -4068,35 +4068,51 @@ surfaces:
   # SELECTOR, the timing census, the manifest and the pre-dispatch gate. Their
   # subjects are `tools/*` and `config/ci-surfaces.yml`, NOT the product.
   #
-  # WHY IT EXISTS: registered on `core` / `sdk` (where four of them sat) they
+  # WHY IT EXISTS: registered on `core` / `sdk` (three on `core`, two on `sdk`) they
   # were paid by EVERY product PR. The committed `durations` weights are
-  # 195.0 + 185.6 + 155.5 + 128.1 + 14.0 = 678.2 s, split across the two surfaces
-  # they were registered on — MEASURED on a `tortoise/extractor_v2.py`-only diff
-  # (a `core` selection): the fast gate paid 380.6 s and the slow leg 155.5 s
-  # (536.1 s), and the remaining 142.1 s of `test_ci_timing.py` + `test_ci_manifest.py`
-  # was paid by an `sdk` diff. A `tortoise/` diff can break none of them. That is
-  # the direction the owner directive on #15007 names: run a suite when the files
-  # IT GRADES move, not when anything does.
+  # 195.0 + 185.6 + 155.5 + 128.1 + 14.0 = 678.2 s, and MEASURED per diff shape: a
+  # `core` selection paid 380.6 s of it in the fast gate plus 155.5 s in the slow
+  # leg (536.1 s), and an `sdk` diff paid the remaining 142.1 s. A `tortoise/` diff
+  # can break none of them. That is the direction the owner directive on #15007
+  # names: run a suite when the files IT GRADES move, not when anything does.
   #
-  # WHAT SELECTS THIS SURFACE (each measured with the shipped selector):
-  #   * `tools/` — the blanket `SOURCE_PATTERNS["ci_tooling"]` row. It also ends
-  #     a pre-existing SILENT DROP: before it, a generic `tools/x.py` diff matched
-  #     no surface, was dropped by `_keep_changed` (`tools/` is in
-  #     `NON_PYTHON_PREFIXES`) and took the docs-only early return, so a
-  #     TOOL-ONLY PR ran no tooling test at all. `TOOL_CARVEOUTS` members keep
-  #     their FULL matrix — `select()` records that as a fail-closed cause of its
-  #     own — so nothing that failed closed before this row narrows.
-  #   * `config/ci-surfaces.yml` — the manifest itself. `CORE_ALSO` keeps `core`
-  #     SELECTED as well, so the pair is a UNION, not a replacement: the 1025-file
-  #     `core` selection a manifest edit has always taken still runs. Without the
-  #     pair the manifest's own validator would sleep through the one edit that
-  #     can re-stale it (measured before this change:
-  #     `select(['config/ci-surfaces.yml'])` did NOT select `test_ci_manifest.py`
-  #     or `test_ci_timing.py`).
-  #   * `.github/**` and `scripts/**` — deliberately NO pattern row. Both already
-  #     fail closed to the FULL matrix (unknown-path), a SUPERSET of this surface;
-  #     a row here would DOWNGRADE them to it and drop every product guard those
-  #     edits run today.
+  # WHAT SELECTS THIS SURFACE — the complete set, each measured with the shipped
+  # selector. There is NO `tools/` and NO `tests/` row in `SOURCE_PATTERNS`;
+  # everything below except the manifest is reached WITHOUT a pattern row, and the
+  # reasons are load-bearing:
+  #   * `config/ci-surfaces.yml` — the ONE `SOURCE_PATTERNS` row. It is the input
+  #     `test_ci_manifest.py` validates and `test_ci_selection.py` re-derives every
+  #     rule of. The `CORE_ALSO` row beside it keeps `core` SELECTED as well, so the
+  #     pair is a UNION, not a replacement — a named-surface match replaces the
+  #     `config/` -> `core` fallback, so without it the manifest edit would LOSE
+  #     the ~1,023-file `core` selection it has always taken. Measured with the row:
+  #     `select(['config/ci-surfaces.yml'])` -> `['ci_tooling', 'core']`; without it
+  #     -> `['ci_tooling']` and 100 files.
+  #   * any `tests/**/test_*.py` change — `select()`'s test-file loop adds this
+  #     surface, because TWO members grade the TREE rather than a file in it:
+  #     `test_uri_requiring_selection.py` re-derives the `uri_requiring` declaration
+  #     from a real `--collect-only` over every test module (#6884), and
+  #     `test_ci_selection.py` reads test files by name for its durations and
+  #     case-count pins. Adding or removing a test module is the diff class that can
+  #     invalidate them, and it cannot be told apart statically from one that
+  #     cannot. ⛔ Deliberately NOT a `SOURCE_PATTERNS["tests/"]` row: that matches
+  #     BEFORE the `tests/` -> `core` fallback, so a `tests/conftest.py` edit would
+  #     select five files instead of the whole `core` pool.
+  #   * `.github/**`, `scripts/**`, and every `tools/` path that owns one of these
+  #     suites (`tools/ci_selection.py`, `tools/collision_preflight.py`,
+  #     `tools/ci_timing.py`) — no row, because all of them ALREADY fail closed to
+  #     the FULL matrix (a `TOOL_CARVEOUTS` member, a `SHARED_MODULES` member, or an
+  #     unknown path), which is a strict SUPERSET of this surface. ⛔ A blanket
+  #     `"tools/"` row would be WORSE in both directions: it PRE-EMPTS the
+  #     unknown-path branch and DOWNGRADES `tools/ci_selection.py` — whose
+  #     full-matrix gate is a recorded decision in `TOOL_CARVEOUTS` — from the whole
+  #     matrix to these five files, and a surface match ADDS, so it would also drag
+  #     678 s of tooling suites onto every `tools/longmem_eval/`-style `eval` diff.
+  #     It would not close the #1349/#3332 silent-drop class for other tools either:
+  #     their own suites are registered on `core`, not here.
+  #   * the record-migration family (`*_record_*.sql`) — `select()`'s family rule
+  #     claims `core` AND this surface, because the family's COMPLETENESS pin is
+  #     `tests/test_ci_selection.py`.
   #   * a change to any member below, via `classify_test_file`.
   #
   # ⛔ NOT members, and the reason is load-bearing: `tests/test_reaper.py`
