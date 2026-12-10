@@ -10274,6 +10274,33 @@ _SUBORDINATOR_MARKERS = frozenset(
               | _TEMPORAL_SUBORDINATORS))
 
 
+def _first_subordinator_index(seq: list[str]) -> int:
+    """The index of the first condition/subordinator marker, or ``len(seq)``.
+
+    ⛔ ONE reader, two arms (#15678 review cycle 8). ``_negator_scope_ok`` reads
+    this boundary to keep a NEGATOR in the main clause; ``_same_slot_substitution``
+    reads the same boundary to keep a substituted VALUE there. Both questions are
+    "does this token sit under a subordinate clause?", so a second copy of the loop
+    would be the drift the module already forbids ("one walk, two readers").
+
+    ⛔ THE BOUNDARY IS READ FROM THE RAW SEQUENCE, not from a scope walk: the walk
+    drops frame stopwords, and `as`/`for`/`so` are in the subordinator slot AND in
+    the frame set — three declared members that could never match (measured,
+    `#15678` review cycle 7). A multi-word condition (`as long as`, `in case`,
+    `conditional on`) is matched as a PHRASE off the declared `_CONDITION_PHRASES`,
+    so the two readers cannot drift.
+    """
+    for i, t in enumerate(seq):
+        if t in _CONDITION_MARKERS or t in _SUBORDINATOR_MARKERS:
+            return i
+        phrase = next((p for p in _CONDITION_PHRASES
+                       if p.split()[0] == t
+                       and " ".join(seq[i:i + len(p.split())]) == p), None)
+        if phrase is not None:
+            return i
+    return len(seq)
+
+
 def _negator_scope_ok(content: str) -> bool:
     """True when every negator sits in the claim's MAIN clause, not inside one.
 
@@ -10300,23 +10327,9 @@ def _negator_scope_ok(content: str) -> bool:
     # deleted unread and then re-walked below, so every claim paid for the scope
     # walk TWICE inside a function `classify_consolidation` calls per prior
     # (#15678 review, P2 — a dead assignment is the same class as a dead guard).
-    # ⛔ THE BOUNDARY IS READ FROM THE RAW SEQUENCE, not from `walk`: the walk
-    # drops frame stopwords, and `as`/`for`/`so` are in the subordinator slot AND
-    # in the frame set — three declared members that could never match (measured,
-    # `#15678` review cycle 7). A multi-word condition (`as long as`,
-    # `in case`, `conditional on`) is matched as a PHRASE off the declared
-    # `_CONDITION_PHRASES`, so the two readers cannot drift.
-    first_subordinator = len(seq)
-    for i, t in enumerate(seq):
-        if t in _CONDITION_MARKERS or t in _SUBORDINATOR_MARKERS:
-            first_subordinator = i
-            break
-        phrase = next((p for p in _CONDITION_PHRASES
-                       if p.split()[0] == t
-                       and " ".join(seq[i:i + len(p.split())]) == p), None)
-        if phrase is not None:
-            first_subordinator = i
-            break
+    # The boundary itself is shared with `_same_slot_substitution`, which asks the
+    # same question about a substituted VALUE (`_first_subordinator_index`).
+    first_subordinator = _first_subordinator_index(seq)
     for _entry, is_negator, pos in _scope_walk_with_positions(content):
         if not is_negator:
             continue
@@ -12020,6 +12033,20 @@ def _same_slot_substitution(a: str, b: str) -> bool:
     raw_seq_b = dict(enumerate(raw_b))
     case_a = dict(enumerate(_case_token_seq(a)))
     case_b = dict(enumerate(_case_token_seq(b)))
+    # ⛔ THE SLOT MUST SIT IN THE MAIN CLAUSE (#15678 review cycle 8). A value
+    # swapped INSIDE a subordinate clause does not correct the main claim; both
+    # halves stay true of one system at once, because a gate opens and closes, and
+    # a pipeline promotes after each. Without this guard the pair closed as
+    # `UPDATE` and stamped an un-supersedeable `CORRECTS` — the FALSE-CLOSE
+    # direction this module otherwise refuses. `when`/`while` escaped it only by
+    # accident (`_boundary` also reports `scope` for a condition marker), while
+    # `after`/`because`/`since`/`although` are subordinators and NOT condition
+    # markers, so nothing blocked them. Same boundary as `_negator_scope_ok`.
+    boundary_a = _first_subordinator_index(raw_a)
+    boundary_b = _first_subordinator_index(raw_b)
+    if any(tokens_a[i][0] > boundary_a or tokens_b[i][0] > boundary_b
+           for i in offsets):
+        return False  # a value inside a subordinate clause is not this claim's value
     last_a = max(seq_a) if seq_a else 0
     last_b = max(seq_b) if seq_b else 0
     swapped = tuple(

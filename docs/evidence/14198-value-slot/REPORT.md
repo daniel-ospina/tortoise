@@ -1109,3 +1109,25 @@ is the BOUNDARY's reader and is deliberately not part of this arm.)
     question — *what* the predicate attaches to, which a lexical read does not
     recover. The pair stays a POSITIVE in `SHAPES`, so any future narrowing has to
     red it and argue with this item rather than ship quietly.
+26. **A value swapped INSIDE a subordinate clause no longer closes the main claim —
+    the arm REFUSES it, and this is the fix rather than a residual.** Measured at
+    `3100b540595d` before the guard: `_value_slot("the alert fires because the cache
+    is enabled", "… because the cache is disabled")` returned
+    `('substitution', {'substituted_content'})` and the pair closed as `UPDATE`,
+    stamping an un-supersedeable `CORRECTS` — item 25's direction, one mechanism
+    wider. Both halves are true of one system at once: an alert fires *because* the
+    cache is enabled and also because it is disabled (it is raised on both
+    transitions), so the second claim does not correct the first. `when`/`while`
+    escaped it only by accident (`_boundary` also reports `scope` for a condition
+    marker); `after`/`because`/`since`/`although` are `_SUBORDINATOR_MARKERS` and NOT
+    `_CONDITION_MARKERS`, so nothing blocked them.
+
+    The guard is the boundary `_negator_scope_ok` already reads, factored out as
+    `_first_subordinator_index` and applied to the slot's own position — one walk,
+    two readers, so the negation arm and the substitution arm cannot drift. Measured
+    after: the four carriers above return `None` while `the flag is enabled` /
+    `… disabled`, `we ship in 30 days` / `… 30 weeks` and the issue's own
+    `"staging"` → `"production"` still read `substitution`. Nothing in the suite
+    depended on the subordinate-clause closure, so it was a FALSE CLOSE that would
+    have shipped unopposed — which is why it is fixed here and not recorded as an
+    accepted cost.

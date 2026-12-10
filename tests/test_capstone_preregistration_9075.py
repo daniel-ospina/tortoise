@@ -2146,7 +2146,8 @@ def test_the_real_machine_record_agrees_with_the_pins():
     _extractor = (REPO_ROOT / "tortoise" / "extractor_v2.py").read_text(
         encoding="utf-8").splitlines()
     _reads = [(n, line.strip()) for n, line in enumerate(_extractor, 1)
-              if "_state_value_verbatim_enforced()" in line]
+              if "_state_value_verbatim_enforced()" in line
+              and not line.strip().startswith("#")]
     # ⛔ NO COUNT OF APPEARANCES AND NO SOURCE-ORDER CLAIM. This arm asserts CONTENT —
     # that a per-point read binding `_value_fidelity_judged` still exists — and nothing
     # about how many appearances there are or where they sit. Three earlier cuts
@@ -2159,7 +2160,12 @@ def test_the_real_machine_record_agrees_with_the_pins():
     # The record is FROZEN, so neither is repairable by re-cutting it: the only repair
     # is editing this test, which is the defect. The name above and the content below
     # are the claim; a count and an ordering are not.
-    assert _reads, "the switch must still be read in extractor_v2.py"
+    # ⛔ COMMENT LINES ARE EXCLUDED from `_reads` above, because a comment is
+    # never a read: measured, replacing the live per-point read with
+    # `# _value_fidelity_judged = _state_value_verbatim_enforced()` plus a literal
+    # `_value_fidelity_judged = True` left this arm GREEN while the read was gone
+    # (#15678 review cycle 8).
+    assert _reads, "the switch must still be READ in extractor_v2.py (not merely named)"
     assert [line for _, line in _reads if "_value_fidelity_judged" in line], (
         "no read hands the rule `_value_fidelity_judged` — the per-point read the "
         f"record names is gone; the other call site is assigned to `armed =`. Got {_reads}")
