@@ -53,8 +53,9 @@ one (`CALL db.idx.fulltext.createNodeIndex(…)`), so the DDL arm has to claim i
 before the `fulltext`/`vector` arms see the name — while a `queryNodes`/`query`
 QUERY matches no DDL arm and falls through to `fulltext`/`vector`. The earlier
 telling of this list put `fulltext` and `vector` ahead of `ddl`, which was the
-reverse of what `classify()` does and of what `test_shape_precedence` pins
-(`#13098` review F4).
+reverse of what `classify()` does. ⛔ That ORDER was pinned by `test_shape_precedence`
+in the now-deleted `tests/test_13098_cypher_inventory.py` (`#14948` wave 2), so the
+list below is commentary again (`#13098` review F4).
 
 * `ddl` — index/constraint creation and index listing.
 * `fulltext` — `db.idx.fulltext.*`.
@@ -163,9 +164,11 @@ DOC_OUT = ROOT / "docs" / "architecture" / "CYPHER-INVENTORY.md"
 #: `--json --markdown` each exited **0** having run one verb and discarded the other
 #: (#14625 review, P2), and the guard that was meant to stop it tested one pair
 #: (`--check` + `--render`) while its own comment stated the invariant about the set.
-#: `tests/test_13098_cypher_inventory.py` therefore asserts that the parser's flags
-#: are EXACTLY this tuple plus `MODIFIERS`, and that EVERY pair in it is refused —
-#: so a new verb reds a test instead of silently dropping output.
+#: ⛔ `tests/test_13098_cypher_inventory.py` USED TO assert that the parser's flags are
+#: EXACTLY this tuple plus `MODIFIERS`, and that EVERY pair in it is refused; `#14948`
+#: (wave 2) deleted that suite, so a NEW verb now silently escapes the pair table and
+#: can drop output with nothing red. The tuple below is still the enumeration the code
+#: enforces — it is the WITNESS that is gone.
 OUTPUT_VERBS = ("--check", "--markdown", "--json", "--render")
 
 #: Flags that MODIFY a run instead of producing output of their own, so they may
@@ -193,10 +196,11 @@ MODIFIERS = ("--all-surface",)
 #: of its appendix rows matched, and no prose row did. ⛔ No row count is typed
 #: here: the appendix's own length is the number.
 #:
-#: ⚠️ A CHANGE TO `markdown_table`'s COLUMNS MUST RE-CUT THIS PATTERN: the arm
-#: `test_a_hand_authored_prose_row_is_not_read_as_a_census_row` grades the pattern
-#: against `markdown_table`'s own output, so a generator change reds there instead
-#: of leaving the guard silently blind.
+#: ⚠️ A CHANGE TO `markdown_table`'s COLUMNS MUST RE-CUT THIS PATTERN BY HAND. The arm
+#: that graded it against `markdown_table`'s own output
+#: (`test_a_hand_authored_prose_row_is_not_read_as_a_census_row`) was deleted with
+#: `tests/test_13098_cypher_inventory.py` by `#14948` (wave 2), so a generator change
+#: now leaves this guard silently blind with nothing red.
 CENSUS_ROW = re.compile(
     r"^\| `[^`]+:\d+` \| `[^`]*` \| [a-z_]+ \| [a-z_]+ \|", re.MULTILINE)
 
@@ -411,8 +415,10 @@ class Site:
 #: so the caller's retargeting is never the intent — the same list
 #: `tools/lane_stash.py` scrubs for the same reason (`_RETARGETING_ENV`: inherited
 #: from a hook they "would silently make this tool write lane refs ... against a peer
-#: worktree"); `tests/test_13098_cypher_inventory.py` pins the two lists equal so
-#: neither can drift. NOT included: `GIT_CEILING_DIRECTORIES`, measured not to bypass
+#: worktree"). ⛔ The drift pin between the two lists went with
+#: `tests/test_13098_cypher_inventory.py` (`#14948` wave 2); the surviving
+#: `tests/test_cypher_inventory_write_safety.py` re-pins the pair.
+#: NOT included: `GIT_CEILING_DIRECTORIES`, measured not to bypass
 #: the metadata guard (refused, 2, bytes unchanged).
 _GIT_RETARGETING_ENV = (
     "GIT_DIR",
@@ -1532,9 +1538,11 @@ def _destination_probes(
         # ABOVE it (rc 1, a permit), `probe_dir` WAS ROOT and the `seen` key deduped it,
         # and `--render` replaced ROOT's committed bytes at rc 0, empty stderr. The walk
         # now reaches and passes ROOT, so `_boundary_is_unaskable(ROOT)` records
-        # `(ROOT, None)` and refuses — MEASURED, and pinned by
-        # `test_a_DANGLING_git_entry_ON_ROOT_is_asked_about_SOMEBODY_ELSE`, which reds
-        # alone when ROOT is exempted from the loop. Keep this line unconditional (it is
+        # `(ROOT, None)` and refuses — MEASURED. ⛔ The arm that graded it
+        # (`test_a_DANGLING_git_entry_ON_ROOT_is_asked_about_SOMEBODY_ELSE`) went with
+        # `tests/test_13098_cypher_inventory.py` (`#14948` wave 2); the property is
+        # re-pinned by `tests/test_cypher_inventory_write_safety.py::test_the_boundary_
+        # walk_reaches_and_PASSES_root` (a source pin — a ROOT stop is the regression). Keep this line unconditional (it is
         # the `rel is not None` provider on every healthy tree) and keep ROOT IN the
         # walk; do not reintroduce a ROOT stop to "simplify" it — that stop is what
         # created the exemption, and it protects nothing (round 12's measurement).

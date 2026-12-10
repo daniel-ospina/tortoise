@@ -1628,6 +1628,105 @@ def test_clearing_a_STANDING_record_does_NOT_delete_the_CLAIM_fact(
     assert recorded.get("claim_unavailable_reason")
 
 
+def test_a_NON_STRING_reason_does_not_RAISE_the_health_line(
+        tmp_path: Path) -> None:
+    """A shared `status.json` we can READ but not UNDERSTAND still answers a line.
+
+    MEASURED DEFECT THIS PINS (review finding, P2): `_STANDING_REFUSAL_REASONS` is a
+    `frozenset`, so membership HASHES its operand — and `reason` comes from the
+    SHARED `status.json`, which a foreign producer or an operator can write. A
+    `reason` that is a dict or a list raised `TypeError: unhashable type` out of
+    `capture_health_line`, taking the one surface #14700 exists to make truthful
+    from a line to "check unavailable"; on the write path the same raise sat inside
+    `contextlib.suppress(Exception)`, so a flush silently skipped the WHOLE record
+    write, standing carry included.
+
+    A non-string reason is NOT standing, and that is parity: the Pi leg asks
+    `STANDING_REFUSAL_REASONS.has(recorded.reason ?? "")`, where a non-string is
+    simply `false` and never throws, on the SAME file.
+
+    MUTATION THAT REDS THIS: drop the `isinstance` from `_is_standing_refusal`
+    (restore `reason in _STANDING_REFUSAL_REASONS`) — the first `capture_health_line`
+    call raises `TypeError`. Restoring the unguarded membership in
+    `_record_capture_status` instead makes (3) fail: the write is swallowed and the
+    record stays `blocked`.
+
+    ⚠️ PART (2b) PINS A KNOWN DEFECT AS-IS, on purpose (#15815). In Python `[]`,
+    `{}`, `0` and `false` all read as "no reason" and answer `quota`, so a `409`
+    renders `capture: BLOCKED (n queued, 409 quota)` — the "buy a plan" reading —
+    and the `[]` that produced it never appears in the line. The Pi leg shares only
+    the `0` / `false` / `0.0` half (they are falsy in JS too); `[]` and `{}` are
+    TRUTHY in JS, so they fall through `!reason` to `return reason` and render a
+    blank / `[object Object]` label — i.e. the two legs already disagree on those
+    two inputs. **When #15815 lands this arm MUST change** (both legs plus a runtime
+    cross-leg row): that issue is why the render is pinned rather than left
+    unasserted — a lane fixing it needs a red to flip, not a comment to find.
+    """
+    from tortoise.capture_spool import (
+        capture_health_line,
+        read_capture_status,
+        write_capture_status,
+    )
+
+    # (1) No backlog: an unknown reason is not a STANDING one, so an empty queue is
+    # the ordinary self-heal — and above all nothing raises.
+    write_capture_status(tmp_path, {
+        "version": 1,
+        "state": "blocked",
+        "reason": {"code": "x"},
+        "status": 409,
+        "queued": 0,
+    })
+    health = capture_health_line(tmp_path, api_key="tt_test")
+    assert health.state == "ok", health
+
+    # (2) With a backlog the recorded refusal still renders — and it is the label's
+    # OWN `str(reason)` fallback that renders it, so assert ITS OUTPUT: "409" alone
+    # is interpolated into every blocked line and can never fail on its own.
+    write_spool_entry(tmp_path, _snapshot("sess-nonstr-reason"))
+    write_capture_status(tmp_path, {
+        "version": 1,
+        "state": "blocked",
+        "reason": ["x"],
+        "status": 409,
+        "queued": 1,
+    })
+    health = capture_health_line(tmp_path, api_key="tt_test")
+    assert health.state == "blocked", health
+    assert "['x']" in health.line, health.line
+
+    # (2b) The falsy non-string: `[]` is swallowed by `not reason`, so the line says
+    # `quota` and the shape that caused it is INVISIBLE to the operator. This pins
+    # the CURRENT render as-is — ⛔ #15815 changes it on BOTH legs, and this arm
+    # must then change with it.
+    write_capture_status(tmp_path, {
+        "version": 1,
+        "state": "blocked",
+        "reason": [],
+        "status": 409,
+        "queued": 1,
+    })
+    health = capture_health_line(tmp_path, api_key="tt_test")
+    assert health.state == "blocked", health
+    assert "409 quota" in health.line, (
+        "the falsy-reason render moved — if #15815 landed, flip this arm to the new "
+        f"word instead of re-pinning: {health.line}")
+    assert "[]" not in health.line, (
+        "the line now names the shape; #15815 is the change that does that — "
+        f"update this arm deliberately: {health.line}")
+
+    # (3) The WRITE path: a flush over that same unreadable record must still write
+    # this pass's END state. Before the guard the raise was swallowed by
+    # `contextlib.suppress(Exception)`, leaving the old record silently in place.
+    summary = flush_spool(tmp_path, _refusing(503, "upstream failed", []),
+                          now=10**6)
+    assert summary.filed == 0 and summary.attempted == 1, summary
+    recorded = read_capture_status(tmp_path) or {}
+    assert recorded.get("state") == "ok", (
+        "the flush's record write was skipped — the non-string reason raised inside "
+        f"the suppress: {recorded}")
+
+
 def test_an_UNREADABLE_spool_does_not_release_the_standing_block(
         tmp_path: Path) -> None:
     """A scan that could not RUN is not evidence the parked entries are gone.

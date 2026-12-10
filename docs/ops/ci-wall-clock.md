@@ -255,8 +255,12 @@ whose 6 m cap is already a term above; run 42000057137, job `test (d)`, `actions
 plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed save = **58.6 m against
 90, x 1.5 = 88.0** — 2.0 m of headroom, where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
-`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **32 m** at
-the 2026-12-07 head (`--emit-push-matrix` reads 32 m on all twelve shards — the sweep re-packed the
+`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **32 m**,
+re-measured after `#14948` (wave 2) deleted 256.3 s of census/documentation-pin suites and added
+~18 s of survivors (`--emit-push-matrix` reads 32 m on all twelve shards; the worst shard sits at
+930.4 s against the 930.0 s boundary, so the figure is one BOUNDARY decision and not a trend — it
+read 31 m for the intermediate tree before the surviving bypass arms landed). It read **32 m** at
+the 2026-12-07 head too (the sweep re-packed the
 worst shard from 27 m, and the pre-phase watchdog 10 m → 5 m is what keeps the SUM where it was); the last re-cut recorded
 further down read 25 m, and the pack moves with every registration, so the CURRENT figure is the
 emission and the history below is history. The term that moved is

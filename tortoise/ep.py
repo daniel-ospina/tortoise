@@ -3048,22 +3048,38 @@ class TortoiseEP:
     # epoch DOES advance on every write that dirties EP (`TortoiseSDK._mark_dirty`
     # / `_advance_ep_version`). ⛔ THAT IS NECESSARY BUT NOT SUFFICIENT, measured:
     # a scenario depends on the model's SHAPE as well as on EP's dirty flags, and
-    # a shape write need not touch the epoch at all. `sdk.update_knowledge(op_id,
-    # direction=...)` moved the interior answer 0.5850049641475082 ->
-    # 0.5836537861055779 with the epoch UNCHANGED and every field of the
-    # documented key byte-identical. ⛔ Treat the INVARIANT — the answer moves,
-    # the epoch does not — as the claim; the digits are a reading of ONE graph,
+    # the epoch does not move on every write that changes that shape.
+    # ⛔ #15691 RE-MEASURED WHICH WRITES THOSE ARE, and it narrowed the family
+    # sharply: `_update_entity` now marks the claims a written record supports, so
+    # `update_knowledge(op_id, direction=...)` — a MODEL-SHAPE write on a record a
+    # factor READS — DOES advance the epoch (measured: +1). What is still outside
+    # it: a write to a NON-`:Point` record with no dependent claim (measured: an
+    # :Event no Point is about, `update_knowledge(<eid>, subject=…)` → epoch
+    # unchanged); a `status` flip, which takes the door's own LIFECYCLE arm — a
+    # pre-loop `SET` whose key is then stripped from the props bag, so it is not a
+    # landing and marks nothing (measured: `update_knowledge(<a claim a factor
+    # reads>, status='deprecated')` left the epoch put while the answer moved; a
+    # filed gap (#15792) — see below for why landing it is not a free
+    # fix); the pre-existing `:Point`-anchored gap (#7927), so a direction revise
+    # on an operator whose inputs are ALL non-`:Point` still marks nothing; and —
+    # the far more common case — (b) below, the ORDINARY RECOMPUTE, which
+    # persists the posteriors the clamp READS and leaves `ep_version` alone.
+    # ⛔ Treat the (b) INVARIANT — a persisted recompute moves the answer and
+    # leaves the epoch — as the claim, not a digit; the readings are of ONE graph,
     # taken before this file's fixture created `:EpMeta` at `_FIXTURE_EPOCH`, and
     # they also move with the engine's `tol` / `n_quad`. A three-digit reading
     # that no longer reproduces is the class of false record this field was
     # rewritten to remove, so the propagated string quotes none.
     # Status, direction, weight, labels and `claimClass` are all inputs this arm
-    # reads and none of them is reliably tracked by `ep_dirty` / `ep_version` —
-    # see the door-by-door note on the propagated string below, because the
-    # promote path is the exception that DOES advance it.
+    # reads, and the epoch tracks only SOME of the writes that change them — the
+    # promote path and (since #15691) the props door's dependent claims do
+    # advance it, while a write with no dependent claim and an operator whose
+    # whole factor is non-:Point do not. See the door-by-door note on the
+    # propagated string below.
     #
     # So a caller building the S9 reuse cache must key on MORE than this basis
-    # supplies: the epoch catches EP-dirtying writes, never model edits, and a key
+    # supplies: the epoch catches EP-dirtying writes and the model edits that
+    # land on a record something depends on, but NOT every model edit, and a key
     # of `(scope_key, ep_version, seed, max_iter, tol)` alone will serve a stale
     # what-if as current belief. The basis therefore reports its own limits
     # (`invalidates_on` / `does_not_invalidate_on`) instead of claiming
@@ -3106,16 +3122,69 @@ class TortoiseEP:
         "\"any change to the model\""
     )
     SCENARIO_DOES_NOT_INVALIDATE_ON = (
-        "(a) MODEL-SHAPE writes that change what this calculation reads without "
-        "dirtying EP — measured: an operator direction revise, and a PROPS-door "
-        "status update (`update_knowledge(status=...)`, which goes through "
-        "`_update_entity` and never calls `_mark_dirty`), both move the result at "
-        "an unchanged ep_version. ⛔ NOT the PROMOTE door: `_promote_point` calls "
-        "`_mark_dirty` (sdk.py:28263) and DOES advance the epoch, so the epoch "
-        "catches a promotion but not a props-door flip — the two doors disagree "
-        "and only one is tracked. A reuse cache keyed on the epoch alone will "
-        "serve a stale scenario as current belief; it must also cover the scope's "
-        "model shape (status, direction, weight, labels, claimClass); "
+        "(a) MODEL-SHAPE WRITES THE EPOCH DOES NOT TRACK. Three shapes, and the "
+        "epoch misses each for its own reason. (i) A write to a NON-`:Point` "
+        "record that PARTICIPATES IN NO FACTOR: nothing is computed from it, "
+        "so there is nothing to re-mark — measured, `update_knowledge(<an "
+        ":Event no Point is about and that carries no `IMPL|NAND` edge>, …)` "
+        "leaves `ep_version` unchanged. ⛔ THE BOUNDARY IS PARTICIPATION, NOT "
+        "LABEL: all four epistemic labels are factor participants (#7853), so "
+        "a non-`:Point` node EP DOES read (`:Subject`/`:Object`/`:Event` joined "
+        "to a claim by `IMPL|NAND`) is a change this calculation READS and the "
+        "epoch does NOT see it — the same #7927 `:Point`-anchored gap as (ii) "
+        "below. Measured: an `:Event` with an `IMPL` edge to a live claim "
+        "carried a computed `confidence` (0.593360124033987) and a "
+        "`lastDreamedAt`, a props write to it left `ep_version` unchanged with "
+        "no root dirty, and the next `run()` moved the claim's posterior "
+        "(0.732902212346022 → 0.732997536418575). The `status` arm is no "
+        "exception: a flip on a non-`:Point` factor input (EP reads it via "
+        "`_live_only`) LANDS through the props arm and is untracked exactly "
+        "like (iii). (ii) A `:Point` write "
+        "whose marking resolves to an "
+        "operator with no `:Point` target (the #7927 `:Point`-anchored gap "
+        "below) — the write IS a change this calculation reads, and the epoch "
+        "does NOT see it. (iii) A `status` flip, which takes the door's own "
+        "lifecycle arm (see below). ⛔ The SCOPE is therefore NOT 'no-ops': (ii) "
+        "and (iii) are real model-shape changes the epoch misses. "
+        "⛔ THE PROPS DOOR IS NO LONGER A BLANKET EXAMPLE (#15691): "
+        "`_update_entity` now calls `_mark_dirty` for a written record's "
+        "dependent claims — the claim itself for a :Point write, plus the "
+        "about*-linked claims — so a direction revise "
+        "on a record a factor READS does advance the epoch (measured: +1) WHEN "
+        "that factor reaches at least one :Point claim — the "
+        "pre-existing `:Point`-anchored root gap is unchanged (#7927), so a "
+        "direction revise on an operator whose inputs are ALL non-`:Point` "
+        "(`:Subject`/`:Object`) still marks nothing, and that case is untracked "
+        "exactly as before. It advances the epoch the same way the PROMOTE door "
+        "does (`_promote_point` calls `_mark_dirty`). ⛔ A `status`-ONLY CALL "
+        "DOES NOT: it takes the door's own LIFECYCLE arm (a pre-loop "
+        "`SET n += $s` whose key is then stripped from the props bag), so it "
+        "records no landing at all — measured: `update_knowledge(<a claim a "
+        "factor reads>, status='deprecated')` moved the answer and left "
+        "`ep_version` put. A call that carries the flip BESIDE other props "
+        "reaches the same outcome by a SECOND route, and that one is not "
+        "obvious: the other props DO land (measured: `status='deprecated', "
+        "content=…` stored the new content and left `ep_version` at 5), the "
+        "claim resolves as its own root, and `sdk._claims_only` then DROPS it "
+        "because the same call terminalized it — so the belief network is "
+        "left unmarked BY DESIGN, not because nothing landed. That is a KNOWN "
+        "GAP (#15792), not an exemption: landing it is not a free "
+        "fix. The flip TERMINALIZES the claim, whose own flag `_mark_dirty` "
+        "correctly CLEARS (terminal points are never persisted) — but the "
+        "reverse-BFS also flags its LIVE factor-mates, and their factor goes "
+        "degenerate once the terminal input is stripped (a factor needs two "
+        "participating live inputs), so THOSE roots survive a converged local "
+        "AND a full pass (measured) — the permanent-root class this repo treats "
+        "as #2422. Filed as #15792 rather than absorbed. (The same degenerate-"
+        "factor retention exists on the sweep side alone, before any marking: "
+        "#15799.) "
+        "What a cache must not assume "
+        "is that the epoch is "
+        "SUFFICIENT: a write with no dependent claim is still untracked, and (b) "
+        "below is the far more common one. A reuse cache keyed on the epoch "
+        "alone will serve a stale scenario as current belief; it must also "
+        "cover the scope's model shape (status, direction, weight, labels, "
+        "claimClass); "
         "(b) AN ORDINARY RECOMPUTE — `run()` / `_compute_confidence` persisting "
         "posteriors and edge messages does NOT advance the epoch, and the clamp "
         "READS those posteriors — so a cache keyed on the epoch is stale after "
@@ -3185,8 +3254,9 @@ class TortoiseEP:
             ``basis`` (kind, boundary mode, the
             approximation, ``ep_version`` before/after and whether it stayed
             stable, ``scope_key``, seed, factor count, the ``max_iter``/``tol``
-            it ran under, and — because the epoch does NOT move on model-shape
-            writes — the explicit ``invalidates_on`` / ``does_not_invalidate_on``
+            it ran under, and — because the epoch does not track every write
+            that changes the model's shape — the explicit ``invalidates_on`` /
+            ``does_not_invalidate_on``
             limits of that epoch. A reuse cache must cover the model's shape too;
             see the section comment above for the measurement).
 

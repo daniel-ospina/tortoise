@@ -378,13 +378,15 @@ _EMBED_CONTAINER_KEY = "embedding"
 #: writer out of the population entirely (the fail-OPEN direction `#11274` exists to close). The cost
 #: is a declared RESIDUAL — a writer whose only vector-related call is the clear guard is reported as
 #: `unresolved_write` and therefore owes a declaration it cannot honestly write, since the truthful
-#: disposition (`no-live-vector`) is refused by the guard's own `STORE_CLAUSE_MARKERS` (⚠️ that
-#: constant lives in `tests/test_embed_writer_register.py`, NOT in the register — `tests/` is not
+#: disposition (`no-live-vector`) is refused by the guard's own store-marker scan (⚠️ that
+#: constant lived in `tests/test_embed_writer_register.py` (DELETED by `#14948` wave 2 as a census
+#: pin) and is now `_STORE_MARKERS` in `tests/test_embed_writer_register_contract.py` — NOT in the
+#: register, because `tests/` is not
 #: shipped in the wheel, so a lane sent to `tortoise/embed_writer_register.py` will not find it; the
 #: register states the rule it enforces, the suite holds the table). No such
 #: writer exists on this tree (population 32; every caller of the helper carries another signal),
 #: so the residual is recorded rather than repaired. Repairing it means dropping the name from this
-#: tuple AND from `STORE_CLAUSE_MARKERS` together, and re-measuring the population.
+#: tuple AND from `_STORE_MARKERS` together, and re-measuring the population.
 #: ⛔ WHY AN ALIAS NEEDS THIS AT ALL (`#11274`): discovery decides a write from the writer's own
 #: SOURCE TEXT and its CALL NAMES. An aliased import renames BOTH, so the writer below was invisible
 #: to BOTH passes — not discovered, not reported, silently absent from the population the register
@@ -496,7 +498,8 @@ def _accepted_homes(alias_name: str, level: int) -> frozenset[str]:
 
 #: Write shapes discovery CANNOT decide, with the reason — named so the
 #: register's claim can be scoped to the mechanism rather than wider than it
-#: (`tests/test_embed_writer_register.py::test_the_register_names_the_shapes_its_discovery_cannot_see`).
+#: ⛔ That pin (`tests/test_embed_writer_register.py`)
+#: was deleted by `#14948` (wave 2): the scope statement is now unbacked by any test.
 UNDECIDABLE_WRITE_SHAPES: dict[str, str] = {
     "map-merge (`SET n += $p`)": (
         "whether the merged map carries an `embedding` is DATA FLOW, not syntax: "
@@ -512,9 +515,11 @@ UNDECIDABLE_WRITE_SHAPES: dict[str, str] = {
     # ⛔ `#12020` round 6. The alias bullet above closes `from … import X as Y`. These four are
     # the same decision expressed other ways, they are BLIND today, and each is MEASURED (`{}` =
     # absent from the population, `gated` = owes nothing) rather than inferred — the register's
-    # claim must not be read as "every aliasing spelling is resolved". Pinned by
-    # `tests/test_embed_writer_register.py::test_the_alias_forms_discovery_still_cannot_see_are_named`,
-    # which reds BOTH when the naming is deleted and when one of them stops being blind.
+    # claim must not be read as "every aliasing spelling is resolved". ⛔ The pin
+    # (`test_the_alias_forms_discovery_still_cannot_see_are_named` in
+    # `tests/test_embed_writer_register.py`) was DELETED by `#14948` (wave 2), so the naming
+    # below is no longer held to the measurement: a shape that stops being blind, or a name
+    # that is dropped, now reds nothing.
     "assignment alias (`_set = set_embedding_clause`) ": (
         "a bare `Name` bound from an imported name is the same DECLARED symbol as the `as` form, "
         "but `_import_aliases` reads only `ast.ImportFrom`, so the writer below is ABSENT from the "
@@ -554,8 +559,10 @@ UNDECIDABLE_WRITE_SHAPES: dict[str, str] = {
         "`{'tortoise.m::factory': 'gated'}`). A writer that stores nothing therefore stands in the "
         "population in place of the one that does. Naming the form is the honest statement: "
         "closing it means threading the ENCLOSING chain through both the alias map and the "
-        "discovery walk — a widening of the model, not a spelling. Pinned by "
-        "`tests/test_embed_writer_register.py::test_the_alias_forms_discovery_still_cannot_see_are_named`."
+        "discovery walk — a widening of the model, not a spelling. ⛔ Was pinned by "
+        "`test_the_alias_forms_discovery_still_cannot_see_are_named`, DELETED with "
+        "`tests/test_embed_writer_register.py` by `#14948` (wave 2): the naming below is "
+        "no longer held to a measurement."
     ),
     # ⛔ `#12020` — the REACHABILITY axis, which NONE of the entries above covers (they are scope,
     # spelling and data-flow residuals between them, so naming this one "the" other axis would
@@ -6626,9 +6633,11 @@ def declared_writers() -> dict[str, dict]:
     coerced it would turn a malformed declaration into a plausible one. Keys are normalised by
     :func:`_normalise_declared_keys`, one layer up.
 
-    Imported LAZILY and read-only: the register is a leaf module (standard library only, pinned
-    by its own `test_the_register_imports_without_entering_the_projection_cycle`), so this read
-    cannot enter the `projection → pack_state → sdk → projection` import cycle.
+    Imported LAZILY and read-only: the register is a leaf module (standard library only), so this
+    read cannot enter the `projection → pack_state → sdk → projection` import cycle. ⛔ The pin for
+    that leaf property (`test_the_register_imports_without_entering_the_projection_cycle`) was
+    deleted with `tests/test_embed_writer_register.py` by `#14948` (wave 2): the claim is now
+    asserted by nothing, so it rides on review.
 
     ⛔ This function READS a declaration; it never derives one. A writer's class is a product
     decision with an owning issue — an instrument that guessed it would be the second rule set
@@ -6828,9 +6837,10 @@ def score_rule_bullet() -> Row:
     # defect in its other direction.
     on_by_default = deployment["on"]
     # ⛔ The population a DECLARATION is owed for: every writer the rule never sees,
-    # `unresolved_write` AND `ungated` — the same tuple
-    # `tests/test_embed_writer_register.py::NEEDS_A_DECLARATION` spells, and the
-    # population the register's own two-direction test measures.
+    # `unresolved_write` AND `ungated`. `#14948` (wave 2) deleted the suite that spelled
+    # this same tuple (`NEEDS_A_DECLARATION` in `tests/test_embed_writer_register.py`) and
+    # measured it in both directions, so the two spellings are now unpinned against each
+    # other.
     outside_gate = {**unresolved_writes, **ungated}
     # ⛔ UNMEASURED is not "nothing is declared": an unreadable or malformed register must
     # HOLD the row. Reading it as an empty mapping would render every writer `undeclared` and
@@ -7250,10 +7260,15 @@ def score_rule_bullet() -> Row:
 #: accepted BY NAME once it is shaped as one (`_store_reading`). The instrument cannot re-derive
 #: "this writer stores no live vector" — that is `UNDECIDABLE_WRITE_SHAPES`, data flow — so a false
 #: `NO_LIVE_VECTOR` for a writer that DOES store is indistinguishable here from a correct one.
-#: That is row 1's `exempt` residual one row over, and its mitigation is the same one: the register
-#: is product code under review, and the register's own suite re-derives BOTH halves at HEAD —
-#: `::test_every_declared_label_re_derives_at_this_head` for every declared label, and
-#: `::test_a_no_live_vector_declaration_executes_no_store_clause` for every `NO_LIVE_VECTOR` entry.
+#: That is row 1's `exempt` residual one row over, and its mitigation is both halves re-derived at
+#: HEAD by `tests/test_embed_writer_register_contract.py` —
+#: `::test_every_declared_label_names_a_store_and_no_stored_label_is_undeclared` for every declared
+#: label (both directions) and `::test_a_no_live_vector_declaration_executes_no_store_clause` for
+#: every `NO_LIVE_VECTOR` entry. ⛔ `#14948` (wave 2) deleted the census suite that held these, so
+#: for one wave NEITHER half was re-derived; the `#15805` review restored them at one grain, with
+#: the blind spots enumerated in those tests' own docstrings — read there, not here, because a
+#: list restated here re-stales the moment one of them is closed. Beyond those the mitigation is
+#: still "the register is product code under review" — which is what #15806 tracks.
 #: ⛔ State the residual at its true size (round-1 review): the `NO_LIVE_VECTOR` scan proves the
 #: writer's own body executes no store clause, which is NOT the same as proving it stores nothing —
 #: a door that EXECUTES A CALLER-SUPPLIED statement (`sdk::_event_raw_write_door`) cannot be pinned
@@ -7264,8 +7279,12 @@ def score_rule_bullet() -> Row:
 #: in CLAUSE position by `tortoise.vector_write::statement_uses_unmodelled_scope`), REFUSES a
 #: statement naming any label outside that set (or one it renders by INTERPOLATION, which no bound can
 #: read off the text), and — since the write-target reader landed — REFUSES a statement whose WRITE
-#: TARGET alias is unbound, unlabelled, outside the set, or whose labels it mutates. And
-#: `tests/test_embed_writer_register.py::LABEL_EVIDENCE` now carries a needle for it. ⚠️ The bound
+#: TARGET alias is unbound, unlabelled, outside the set, or whose labels it mutates. ⛔ That
+#: claim used to be held by a `LABEL_EVIDENCE` needle in `tests/test_embed_writer_register.py`,
+#: deleted with that census suite by `#14948` (wave 2); it is re-derived again at one grain by
+#: `tests/test_embed_writer_register_contract.py::test_every_declared_label_names_a_store_and_
+#: no_stored_label_is_undeclared` (restored by the `#15805` review), which reads the declaration
+#: against the writer's own body rather than against a hand-written needle. ⚠️ The bound
 #: narrows that half; it does not close it: review still catches WHICH label the door's own
 #: declaration names, and the bound only catches what the writer's statement TEXT proves. ⛔ THE
 #: RESIDUAL, VERBATIM, because an earlier revision of this paragraph claimed totality and was
