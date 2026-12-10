@@ -29,7 +29,7 @@ are only mildly ambiguous and used similarly, leaving them is acceptable.
 | 0.644 | `venture:actionItemCompleted` — The dated completion of an action item. An Event: it records <br> `venture:conditionMet` — The dated satisfaction of a gating condition. An Event: a fa |
 | 0.605 | `dev:bug` — A technical defect — code deviates from expected behavior (p <br> `dev:incident` — A production problem — service deviates from its SLO/standar |
 | 0.599 | `venture:actionItemCompleted` — The dated completion of an action item. An Event: it records <br> `venture:disbursement` — The dated movement of money against a tranche — a release of |
-| 0.582 | `marketing:campaign` — A coordinated marketing effort that produces content for an  <br> `marketing:channel` — The distribution surface through which content reaches an au |
+| 0.582 | `marketing:campaign` — A coordinated marketing effort that produces content for an <br> `marketing:channel` — The distribution surface through which content reaches an au |
 | 0.578 | `product-strategy:useCase` — A concrete scenario in which a user achieves a goal using th <br> `product-strategy:userJourney` — The ordered steps a user takes to complete a goal with the p |
 
 ## 4. Kinds whose description names another kind (declared overlap in prose)
@@ -40,10 +40,9 @@ are only mildly ambiguous and used similarly, leaving them is acceptable.
 | `dev:theme` | `venture:investment` | A strategic investment area that groups epics (e.g. scalability, reliability, developer friction) |
 | `dev:pullRequest` | `dev:code` | A proposed code change with a review lifecycle (GitHub PR / merge request) |
 | `dev:bug` | `dev:code` | A technical defect — code deviates from expected behavior (problem family) |
-| `dev:technicalDebt` | `dev:incident` | A known shortcut that costs future velocity (register item with cost-of-delay framing: velocity tax, incident  |
-| `dev:technicalDebt` | `dev:risk` | A known shortcut that costs future velocity (register item with cost-of-delay framing: velocity tax, incident  |
-| `dev:architectureDoc` | `product-strategy:product` | Documentation of architecture decisions (link: the architecture artifact kind is product-strategy:architecture |
-| `dev:architectureDoc` | `product-strategy:architecture` | Documentation of architecture decisions (link: the architecture artifact kind is product-strategy:architecture |
+| `dev:risk` | `dev:incident` | An identified hazard, before it becomes an incident. |
+| `dev:technicalDebt` | `dev:incident` | A known shortcut that costs future velocity (register item with cost-of-delay framing: velocity tax, incident |
+| `dev:technicalDebt` | `dev:risk` | A known shortcut that costs future velocity (register item with cost-of-delay framing: velocity tax, incident |
 | `portfolio:allocationTarget` | `portfolio:mandate` | The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight |
 | `portfolio:allocationTarget` | `venture:investment` | The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight |
 | `portfolio:allocationTarget` | `venture:asset` | The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight |
@@ -54,8 +53,10 @@ are only mildly ambiguous and used similarly, leaving them is acceptable.
 | `marketing:channel` | `marketing:content` | The distribution surface through which content reaches an audience |
 | `marketing:channel` | `marketing:audience` | The distribution surface through which content reaches an audience |
 | `marketing:audience` | `marketing:campaign` | The group of people a campaign targets |
-| `product-strategy:feature` | `product-strategy:product` | A capability of the product that delivers value to a customer segment |
-| `product-strategy:feature` | `product-strategy:customer` | A capability of the product that delivers value to a customer segment |
+| `product-strategy:feature` | `product-strategy:product` | A delivered increment of product behaviour a customer segment experiences |
+| `product-strategy:feature` | `product-strategy:customer` | A delivered increment of product behaviour a customer segment experiences |
+| `product-strategy:capability` | `product-strategy:feature` | A standing ability the organisation needs to serve a customer segment, distinct from the features that realise |
+| `product-strategy:capability` | `product-strategy:customer` | A standing ability the organisation needs to serve a customer segment, distinct from the features that realise |
 | `product-strategy:customer` | `product-strategy:product` | An organization or person who buys or uses the product |
 | `product-strategy:customerSegment` | `product-strategy:product` | A group of customers with shared needs the product targets |
 | `product-strategy:market` | `product-strategy:product` | The competitive arena the product operates in |
@@ -69,11 +70,13 @@ are only mildly ambiguous and used similarly, leaving them is acceptable.
 | `product-strategy:valueProposition` | `product-strategy:product` | Why a customer segment should choose this product over alternatives |
 | `product-strategy:valueProposition` | `product-strategy:customer` | Why a customer segment should choose this product over alternatives |
 | `product-strategy:requirement` | `product-strategy:feature` | A stated need a feature must satisfy |
+| `product-strategy:component` | `product-strategy:interface` | A unit of functionality that encapsulates related behaviour behind a well-defined interface, and is replaceabl |
+| `product-strategy:interface` | `product-strategy:component` | A part of a component that exposes the component's services to consumers, carrying its own owner, type and spe |
 | `pm:card` | `pm:issue` | A generic work unit on a board (supertype of issue) |
-| `venture:program` | `product-strategy:product` | A multi-milestone initiative under an investment that produces deliverables — an R&D programme, product line,  |
-| `venture:program` | `venture:investment` | A multi-milestone initiative under an investment that produces deliverables — an R&D programme, product line,  |
+| `venture:program` | `product-strategy:product` | A multi-milestone initiative under an investment that produces deliverables — an R&D programme, product line, |
+| `venture:program` | `venture:investment` | A multi-milestone initiative under an investment that produces deliverables — an R&D programme, product line, |
 | `venture:asset` | `product-strategy:product` | A produced or protected thing a programme owns — a product, technology, dataset, patent family or other intell |
-| `venture:tranche` | `venture:disbursement` | A scheduled parcel of the funds committed by a funding agreement — the release of each parcel is conditional.  |
+| `venture:tranche` | `venture:disbursement` | A scheduled parcel of the funds committed by a funding agreement — the release of each parcel is conditional. |
 | `venture:condition` | `product-strategy:requirement` | A gating requirement attached to a tranche (or a funding agreement) that must be satisfied before it may advan |
 | `venture:condition` | `venture:tranche` | A gating requirement attached to a tranche (or a funding agreement) that must be satisfied before it may advan |
 | `venture:condition` | `venture:conditionMet` | A gating requirement attached to a tranche (or a funding agreement) that must be satisfied before it may advan |
@@ -97,11 +100,8 @@ Owner rulings, recorded here because they change the ceiling the eval measures a
 
 | row | gold said | model said | owner |
 |---|---|---|---|
-| 15 | `core:decision` | `architecture` | **model right** — *"Routing is rule-based rather than LLM-based, chosen
-  for determinism…"* is the **outcome** of a decision, and a decision is an **event of choosing between options**;
-  here there is no act of choosing, only the result. |
-| 1, 2 | `agent-ops:rule` | `architecture` | **model right** — *"The Coordinator never spawns an agent; it posts a
-  Slack message…"* is a structural description. |
+| 15 | `core:decision` | `architecture` | **model right** — *"Routing is rule-based rather than LLM-based, chosen for determinism…"* is the **outcome** of a decision, and a decision is an **event of choosing between options**; here there is no act of choosing, only the result. |
+| 1, 2 | `agent-ops:rule` | `architecture` | **model right** — *"The Coordinator never spawns an agent; it posts a Slack message…"* is a structural description. |
 
 **⇒ At least 3 of the 25 gated "misses" are gold errors**, so the measured ceiling (15/25) is an **undercount**
 of the model's real accuracy.

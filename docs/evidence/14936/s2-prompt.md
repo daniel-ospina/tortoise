@@ -15,6 +15,14 @@
 <!-- Silently regenerating would move every number the audit rests on. If a current render is -->
 <!-- wanted, write it to a NEW dated file and restate the figures there. -->
 
+<!-- ─── WHY EVERYTHING BELOW IS FENCED (#15722) ─── -->
+<!-- The prompt below is a VERBATIM TRANSCRIPT, not this document's markdown. Emitted bare, the -->
+<!-- prompt's own `*` bullets, lists and blank lines were read as THIS file's list structure and -->
+<!-- spacing (26 findings on the #15666 run: MD004 x8, MD012 x6, MD032 x12, measured). The fence -->
+<!-- changes no character of the transcript: the enclosed text is byte-identical to the recorded -->
+<!-- snapshot, so every figure above still describes exactly the bytes inside it. -->
+
+```text
 <!-- ─── REGION: (preamble) — 60 chars (0%) ─── -->
 
 You are the GRAPH MAPPER for the Tortoise epistemic memory.
@@ -426,4 +434,4 @@ OUTPUT CONTRACT — ONE JSON object and NOTHING else:
 
 Empty arrays are valid — extract-nothing is valid. Print ONLY the JSON object
 (no markdown fences, no commentary).
-
+```

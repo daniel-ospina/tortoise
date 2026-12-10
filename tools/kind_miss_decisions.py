@@ -132,6 +132,16 @@ def main(argv=None) -> int:
         ]
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    # ⛔ The block list ends with a `---` separator and the blank line that follows
+    # it, which used to leave TWO blank lines at EOF and was a real MD012 finding
+    # (#15722). The separator belongs BETWEEN blocks; a trailing one is structure
+    # that runs off the end of the document. Strip the tail instead of emitting it.
+    while out and not out[-1].strip():
+        out.pop()
+    if out and out[-1].strip() == "---":
+        out.pop()
+    while out and not out[-1].strip():
+        out.pop()
     args.out.write_text("\n".join(out) + "\n")
     print(f"wrote {args.out} — {len(misses)} blocks")
     return 0
