@@ -154,9 +154,10 @@ _FALLBACK_SEMANTICS = {"addresses", "supports", "refutes", "mutuallySupportive",
                        # box's `validate()` gates on, so a missing value REFUSES a
                        # surface-legal map ("label 'access' not in the Layer-2
                        # semantics vocabulary"). It lagged that set for three
-                       # values until #15767 was measured while deleting the pin
-                       # that used to catch it (`#14948`). #15767 tracks replacing
-                       # this hand-synced duplicate with a derivation.
+                       # values until it was measured while deleting the pin that
+                       # used to catch it (`#14948`, #15732). #15767 tracks
+                       # REMOVING this hand-synced duplicate; how (derive it, or
+                       # make an unknown label refuse loudly) is undecided there.
                        "access", "realises", "serves"}
 try:
     from tortoise.ep import MECHANISM_REL_TYPES as _SHIPPED_OP_TYPES
@@ -171,16 +172,20 @@ except Exception:  # standalone box: the literals, never a silent pass
 #: it. `validate()` refuses a direction this set does not hold, so a drifted
 #: transcription is a validator that refuses a surface-LEGAL edge — the same
 #: class as `STRUCTURAL_RELS` lagging `_VALID_EDGE_PREDICATES` (#13913 review).
-#: Measured before this pin: `live.ACCEPTED_DIRECTION_VALUES - DIRECTIONS` was
-#: `{'bidirectional', 'unidirectional'}`, so a door-legal
-#: `direction: unidirectional` was refused. The fallback is the transcription,
-#: taken only on a box with no checkout (`--dry-run`'s standalone promise).
+#: Measured before the import leg existed: `live.ACCEPTED_DIRECTION_VALUES -
+#: DIRECTIONS` was `{'bidirectional', 'unidirectional'}`, so a door-legal
+#: `direction: unidirectional` was refused. ⛔ THE FALLBACK BELOW CARRIED THAT
+#: `->`/`<-`/`<->`/`-` ONLY — the set minus the two legacy model tokens — so on a
+#: standalone box the refusal survived the fix; corrected with the same four
+#: literals PLUS the two model spellings the door accepts. It is taken only on a
+#: box with no checkout (`--dry-run`'s standalone promise), and like the two
+#: tables below it has no test: nothing covers the `except` leg.
 try:
     from tortoise.live import ACCEPTED_DIRECTION_VALUES as _SHIPPED_DIRECTIONS
 
     DIRECTIONS = set(_SHIPPED_DIRECTIONS) | {"->", "<-", "<->", "-"}
 except Exception:  # standalone box: the literal set, never a silent pass
-    DIRECTIONS = {"->", "<-", "<->", "-"}
+    DIRECTIONS = {"->", "<-", "<->", "-", "unidirectional", "bidirectional"}
 #: Fallback for `pack_registry.SEMANTICS_MECHANISMS` — used only on a bare box
 #: with no checkout. The shipped mapping governs when the repo is importable.
 SEMANTICS_MECHANISMS_FALLBACK = {

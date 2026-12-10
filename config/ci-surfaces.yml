@@ -8831,7 +8831,7 @@ surfaces:
   # just as a predicate) — plus the module docstring's
   # `G5 record — the live S4 stage (#8500)`, the record the S4 call site names
   # (before this change it named a record that did not exist). Same docs-only
-  # reason as the three guards above: a `docs/`-only diff takes `select()`'s early
+  # reason as the two guards above: a `docs/`-only diff takes `select()`'s early
   # return, so `tier1` is where it must live; `core` is its home for the code
   # diffs that can falsify a claim.
   - test_extractor_v4_s4_stage_claims.py
@@ -17509,10 +17509,10 @@ durations:
   test_14033_state_cue_gap.py: 0.7  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.4
   test_9559_blocked_release_conditions.py: 0.9  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 0.7
   test_capstone_state_value_13038.py: 0.6  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.2
-  # #14691 T1-T5 (new file, this PR): the ENTRY RULE applies — the value is the header's flat
-  # `DEFAULT_FAST_WEIGHT`, not a local reading (a hand-picked number is this host's wall clock,
-  # and `fast_pool()` feeds the shard balancer). `--integrity` cannot see a missing row, so this
-  # line is what records the weight.
+  # #14691 T1-T5: the noise bundle's row. ⚠️ THE VALUE IS NO LONGER THE FLAT DEFAULT:
+  # the 2026-12-07 sweep gave it a measured reading (see the tail below), so the
+  # ENTRY RULE's first cut ("the value is the header's flat `DEFAULT_FAST_WEIGHT`,
+  # not a local reading") describes how it was ADDED, not how it stands.
   test_14691_noise_evidence.py: 1.4  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 1.5
   test_embedding_boundary_8419_8430.py: 4.8  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 4.4
   test_extractor_cost_measure.py: 38.8  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 23.9
