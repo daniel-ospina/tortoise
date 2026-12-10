@@ -5117,12 +5117,16 @@ def _is_standing_refusal(reason: object) -> bool:
 
     ⛔ `status.json` is SHARED and unvalidated, so `reason` can be anything a
     hand-edit or a future writer puts there. A bare set membership on it raises
-    `TypeError: unhashable type: 'dict'` out of :func:`capture_health_line` —
-    measured: the pinned line printed nothing and `doctor` degraded to "check
-    unavailable" on one record. The Pi twin cannot raise on the same file
-    (`STANDING_REFUSAL_REASONS.has(recorded.reason ?? "")` — `Set.has` is total, it
+    `TypeError: unhashable type: 'dict'` — measured, and out of
+    :func:`capture_health_line` it printed nothing and degraded `doctor` to "check
+    unavailable" on one record, so the surface #14700 makes truthful went blind.
+    Under the `contextlib.suppress(Exception)` at the durable-write site the same
+    raise is worse than loud: it made the write a NO-OP that nothing reports.
+
+    The Pi twin cannot raise on the same file
+    (`STANDING_REFUSAL_REASONS.has(recorded.reason ?? "")` — `Set.has` is total and
     answers false for a non-string), so this leg was the ONLY one that could fail,
-    and the two must read ONE file the same way.
+    and the two legs must read ONE shared file the same way.
     """
     return isinstance(reason, str) and reason in _STANDING_REFUSAL_REASONS
 
