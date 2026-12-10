@@ -50,6 +50,9 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
+  DECIDE_PAYOFF_NOTE,
+  DECIDE_PROMPT,
+  DECIDE_PROMPT_OPTIONS,
   ONBOARDING_INSTRUCTIONS,
   WIZARD_CAPTIONS,
   wizardPromptText,
@@ -177,4 +180,19 @@ test('#4365: onboarding is delivered on every live surface, as instructions', ()
     'the shared sentence names the served instructions document')
   assert.ok(!SKILLS_LIST.includes('onboarding'),
     'onboarding must not be a member of the shipped set')
+})
+
+test('#15763: Step 5 starter prompts offer 3 role options, default to DECIDE_PROMPT, and use no em dashes', () => {
+  assert.deepEqual(
+    DECIDE_PROMPT_OPTIONS.map((opt) => opt.id),
+    ['product', 'engineering', 'founder'],
+  )
+  assert.equal(DECIDE_PROMPT_OPTIONS[0].text, DECIDE_PROMPT,
+    'the default Product option must preserve the owner DECIDE_PROMPT verbatim')
+  assert.ok(DECIDE_PAYOFF_NOTE.length > 0, 'the persistent-memory payoff note must be non-empty')
+  for (const opt of DECIDE_PROMPT_OPTIONS) {
+    assert.ok(!opt.label.includes('—'), `Step 5 option label must not contain an em dash: ${opt.label}`)
+    assert.ok(!opt.text.includes('—'), `Step 5 prompt (${opt.id}) must not contain an em dash`)
+  }
+  assert.ok(!DECIDE_PAYOFF_NOTE.includes('—'), 'Step 5 payoff note must not contain an em dash')
 })

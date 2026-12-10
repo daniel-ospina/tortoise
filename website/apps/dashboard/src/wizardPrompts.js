@@ -311,6 +311,33 @@ Then identify competing opportunities, research the evidence, evaluate the trade
 
 Store the relevant business context, evidence and decision rationale in Tortoise so we can build on them in future sessions.`
 
+// #15763 (owner ruling 2026-12-10, OVERRIDES #14907 DECISION 12 single-prompt lock):
+// Three starter prompts on Step 5 so code-only repos and different roles get a
+// relevant first decision. Owner copy rule: NO em dashes anywhere in Step 5 copy.
+export const DECIDE_PROMPT_ENGINEERING = `Let's use Tortoise Decide skill to determine whether we should build a capability in-house or adopt an existing tool.
+
+First, inspect our codebase, architecture, and any available context to identify a concrete build-vs-buy candidate (or ask me which capability to evaluate). Identify any important gaps in your understanding and ask me only the questions necessary to fill them.
+
+Then research viable alternatives, compare cost, implementation effort, flexibility, maintenance, and lock-in, and recommend an approach with calculated confidence.
+
+Store the relevant architectural context, evidence, and decision rationale in Tortoise so we can build on them in future sessions.`
+
+export const DECIDE_PROMPT_FOUNDER = `Let's use Tortoise Decide skill to determine which assumption about our product or market we should validate next.
+
+First, investigate our product, customers, stage, goals, and constraints using the information you already have access to. Identify any important gaps in your understanding and ask me only the questions necessary to fill them.
+
+Then identify the highest-risk competing assumptions, research relevant evidence, evaluate the trade-offs, and recommend which assumption to test first with calculated confidence.
+
+Store the relevant business context, evidence, and decision rationale in Tortoise so we can build on them in future sessions.`
+
+export const DECIDE_PROMPT_OPTIONS = Object.freeze([
+  { id: 'product', label: 'Product: Prioritize next 2 weeks', text: DECIDE_PROMPT },
+  { id: 'engineering', label: 'Engineering: Build vs. buy', text: DECIDE_PROMPT_ENGINEERING },
+  { id: 'founder', label: 'Founder: Validate next assumption', text: DECIDE_PROMPT_FOUNDER },
+])
+
+export const DECIDE_PAYOFF_NOTE = 'Your context, evidence, and decision are saved to Tortoise. When new evidence arrives, confidence updates automatically.'
+
 // DECISION 13 — the diagnosis prompt, handed to the agent when the harness has
 // not been seen calling Tortoise. It points at OUR served onboarding document,
 // which already carries the per-harness self-adjudication and the verify step,

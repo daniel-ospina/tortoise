@@ -20,7 +20,7 @@ import {
 // #4880/#4365: the wizard's agent-facing copy is a RENDERED value the guards
 // assert — main.jsx is JSX and cannot be imported by `node --test`, so parsing
 // it as source is the mechanism that produced five false greens.
-import { COPY_PROMPT_LABEL, DECIDE_PROMPT, HARNESS_DIAGNOSTIC_PROMPT, WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
+import { COPY_PROMPT_LABEL, DECIDE_PAYOFF_NOTE, DECIDE_PROMPT_OPTIONS, HARNESS_DIAGNOSTIC_PROMPT, WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
 // #1728 Slice 3 (Tasks 16-17): the SHARED 4-state capture-status derivation
 // (off → install-pending → waiting → active, probe-driven) — pure, node --test
 // unit-tested (captureStatus.test.js). #1927: the re-ask gate predicate was
@@ -1939,6 +1939,7 @@ function claimIntentInFlight() {
   // key reveal; for returning empty-graph users it re-opens at step 0
   // (harness); step-0 Back returns to the orientation card.
   const [wizardStep, setWizardStepRaw] = React.useState(0)
+  const [wizardDecideOption, setWizardDecideOption] = React.useState('product')
   const setWizardStep = React.useCallback((n) => { setWizardStepRaw(n); setWizardCopied((c) => (c === 'harness' ? '' : c)); setCopiedStep('') }, [])
   // #14907: NO harness is pre-selected. This used to start as 'claude' (and
   // the mount effect below re-seated any other value on 'pi'), so the whole
@@ -11500,10 +11501,40 @@ function claimIntentInFlight() {
                         // The header's <h1> and lede are this page's title and one
                         // line (wizardStageLabel / wizardStepSub) — rendering them
                         // again here would say one thing twice in one viewport.
-                        <WizardPromptCard
-                          text={DECIDE_PROMPT}
-                          label={COPY_PROMPT_LABEL}
-                        />
+                        // ── #15763 (owner ruling 2026-12-10, OVERRIDES #14907 DECISION 12):
+                        // Step 5 keeps the clean success screen and adds a lightweight
+                        // 3-chip starter prompt switcher (Product / Engineering / Founder)
+                        // plus a 1-line persistent-memory payoff note (no em dashes).
+                        (() => {
+                          const activeDecide = DECIDE_PROMPT_OPTIONS.find((opt) => opt.id === wizardDecideOption) || DECIDE_PROMPT_OPTIONS[0]
+                          return (
+                            <>
+                              <div className="decide-prompt-switcher" role="group" aria-label="Starter decision">
+                                {DECIDE_PROMPT_OPTIONS.map((opt) => {
+                                  const selected = opt.id === activeDecide.id
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      className={'decide-prompt-chip' + (selected ? ' active' : '')}
+                                      aria-pressed={selected}
+                                      onClick={() => setWizardDecideOption(opt.id)}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                              <WizardPromptCard
+                                text={activeDecide.text}
+                                label={COPY_PROMPT_LABEL}
+                              />
+                              <p className="dim small done-payoff">
+                                {DECIDE_PAYOFF_NOTE}
+                              </p>
+                            </>
+                          )
+                        })()
                       )}
                       {/* #3428/#2937 (lane B3, review cycle 3 P2-8): the poll
                           backs off after consecutive failures; past its threshold

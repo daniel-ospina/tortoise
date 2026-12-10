@@ -391,7 +391,7 @@ def test_the_verdict_names_every_failing_graded_metric(receipt):
         assert receipt["verdict"]["recall_clean"] is False
 
 
-def test_an_offline_run_gives_the_callers_environment_back():
+def test_an_offline_run_gives_the_callers_environment_back(monkeypatch):
     """The scrub is scoped — an in-process caller keeps its own backends.
 
     ⛔ This is the #2062 class, measured on this file's first review: the tool
@@ -399,6 +399,10 @@ def test_an_offline_run_gives_the_callers_environment_back():
     IN-PROCESS caller. Without a restore, every module collected later in the
     same pytest process loses the lane URI and the docker leg silently
     certifies embedded behaviour (and `embedded_only` tests stop skipping).
+    ⛔ `monkeypatch`, not raw `os.environ.update(...)`/`pop`: the guard's
+    mutation census cannot see the `update()` spelling, so a raw write here
+    was a leak shape neither arm could report — bounded only by conftest's
+    autouse fixture, which the guard explicitly does not credit.
     """
     import os
 
@@ -407,18 +411,15 @@ def test_an_offline_run_gives_the_callers_environment_back():
         "TORTOISE_RECORD_DSN": "postgresql://u:p@127.0.0.1:5432/probe",
         "TORTOISE_SESSION_LLM_MOCK": "",
     }
-    os.environ.update(keep)
-    try:
-        receipt = baseline.run_offline()
-        # The scrub really happened DURING the run, and is reported.
-        assert set(receipt["isolation"]["ambient_scrubbed"]) >= {
-            "TORTOISE_DB_URI", "TORTOISE_RECORD_DSN"}
-        # …and every value is back afterwards, exactly as it was.
-        for name, value in keep.items():
-            assert os.environ.get(name) == value, name
-    finally:
-        for name in keep:
-            os.environ.pop(name, None)
+    for name, value in keep.items():
+        monkeypatch.setenv(name, value)
+    receipt = baseline.run_offline()
+    # The scrub really happened DURING the run, and is reported.
+    assert set(receipt["isolation"]["ambient_scrubbed"]) >= {
+        "TORTOISE_DB_URI", "TORTOISE_RECORD_DSN"}
+    # …and every value is back afterwards, exactly as it was.
+    for name, value in keep.items():
+        assert os.environ.get(name) == value, name
 
 
 def test_the_claim_ledger_still_separates_same_from_different(monkeypatch):
@@ -622,6 +623,20 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     assert structured["safe"] is False
     assert any("not gradable" in problem
                for problem in structured["comparisons_refused"])
+
+    # ⛔ The THIRD status of the same rule: a `higher` metric that MOVED UP but
+    # is still red. `-1 -> 0` on a source-link delta is progress, and 0 is the
+    # "the good thing did not happen" value, so the AFTER receipt's own verdict
+    # still says `..._not_attached`. Measured in review: this arm returned
+    # `improved`/`safe=True`, exit 0, because it read `now > was` alone.
+    climbed = baseline.compare(_receipt(paraphrase_source_attachments=-1),
+                               _receipt(paraphrase_source_attachments=0))
+    assert [r["status"] for r in climbed["rows"]
+            if r["metric"] == "paraphrase_source_attachments"] == [
+                "improved-but-failing"]
+    assert climbed["still_failing"] == ["paraphrase_source_attachments"]
+    assert climbed["improvements"] == []
+    assert climbed["safe"] is False
 
     # ⛔ An UNCHANGED *failing* `higher` metric is the same false PASS on the
     # other half of the surface. Measured in review: an AFTER receipt whose own

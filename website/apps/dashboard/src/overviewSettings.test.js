@@ -378,8 +378,9 @@ test('DE2E-2 copy sweep: new Overview/Settings copy says Organization, never wor
   // inline in main.jsx.
   assert.ok(readFileSync(join(__dirname, 'wizardFlow.js'), 'utf8').includes('Try giving this prompt to your agent'),
     'wizard done copy (the success screen\'s one line)')
-  assert.ok(mountCode.includes('text={DECIDE_PROMPT}'), 'wizard done copy (the prompt block)')
-  assert.ok(mountCode.includes('label={COPY_PROMPT_LABEL}'), 'wizard done copy (the one control)')
+  assert.ok(mountCode.includes('DECIDE_PROMPT_OPTIONS'), 'wizard done copy (starter prompt switcher)')
+  assert.ok(mountCode.includes('DECIDE_PAYOFF_NOTE'), 'wizard done copy (persistent-memory payoff note)')
+  assert.ok(mountCode.includes('label={COPY_PROMPT_LABEL}'), 'wizard done copy (the copy control)')
   assert.ok(!mountCode.includes("We haven't seen {doneHarnessName} call Tortoise yet"),
     'the connection report is gone from this page — it lives on the harness step now')
   // #4637: this assertion is the DE2E-2 COPY sweep (vocabulary on the touched
