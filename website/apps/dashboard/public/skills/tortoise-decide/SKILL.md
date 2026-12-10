@@ -140,6 +140,14 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
    write that creates the Point.
 5. **Wire criteria & findings → options** —
    `tortoise_link_entities(relation="IMPL"|"NAND", from_id=<claim_id>, target_ids=[<option_id>], operator=True, semantics="supports"|"refutes")`.
+   ⛔ **These are NOT independent choices: the meaning FIXES the mechanism**
+   (`SEMANTICS_MECHANISMS`: `supports`→`IMPL`, `refutes`→`NAND`), and it also fixes
+   the DIRECTION. A cross-pairing such as `relation="NAND", semantics="supports"` is
+   ACCEPTED and stored verbatim — only a `mechanism_mismatch` warning is raised — so
+   the operator then propagates in the supports direction while carrying NAND as its
+   mechanism, and every later reader (ranking, `tortoise_rank_options`, the
+   structure audit) consumes a contradiction. Pass the pair that agrees; better,
+   name only the meaning and let it resolve both.
 6. **Modulate or rate operators** —
    - **Relevance modulation (#14936):**
      `tortoise_adjust_relationship(id=<operator_id>, reason=<reason_text>, magnitude="slight"|"moderate"|"strong"|"decisive", charge="decrease"|"increase", credibility="high|medium|low")`.
