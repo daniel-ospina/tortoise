@@ -708,3 +708,45 @@ def test_the_import_CLI_prints_the_retry_label_inside_the_backoff_window(
                  if "a retry is waiting on the backoff window (last:" in ln), None)
     assert line is not None, f"the retry line never printed:\n{err}"
     assert "HTTP 409 code=capture_session_in_flight retry_after=30s" in line, line
+
+
+def test_the_drain_CLI_names_the_RECORDABLE_conflict_on_a_mixed_pass(
+        tmp_path, monkeypatch, capsys):
+    """The rendered code must not depend on queue order either.
+
+    `summary.conflict` is LAST-WINS, so a pass that sees a standing policy `409`
+    and then an in-flight race prints whatever the loop saw last — here the
+    benign race — while the durable `status.json` correctly says the standing
+    block. The operator's next action differs between the two (wait for the
+    racing writer vs reverse the recording policy), so the line must name the
+    one the box is IN, not the one it happened to touch last. `conflict_record`
+    is that slot; `test_the_record_does_not_depend_on_queue_order` pins the
+    RECORD, and this row pins the LINE.
+
+    MUTATION THAT REDS THIS: render `summary.conflict` alone (the pre-review
+    shape) → the line says `capture_session_in_flight` on a pass whose
+    `status.json` says `capture_state_conflict`.
+    """
+    from tortoise import __main__ as main
+
+    root = _cli_spool(tmp_path, monkeypatch)
+    write_spool_entry(root, _snapshot("policy"))
+    write_spool_entry(root, _snapshot("racing"))
+
+    def post(payload):
+        body = POLICY_BODY if payload["session_id"] == "policy" else IN_FLIGHT_BODY
+        return PostOutcome(ok=False, status=409, detail=body)
+
+    monkeypatch.setattr(main, "_session_post", lambda api_key, api_url: post)
+
+    assert main._cmd_session_drain("tt_test_key", "https://api.example") == 0
+
+    err = capsys.readouterr().err
+    line = next((ln for ln in err.splitlines()
+                 if ln.startswith("spool drain: capture conflict")), None)
+    assert line is not None, f"the conflict line never printed:\n{err}"
+    assert "code=capture_state_conflict" in line, (
+        "the line named the last-observed conflict, not the recordable one: " + line)
+    assert CAPTURE_IN_FLIGHT_CODE not in line, line
+    # ...and the durable verdict it must agree with says the same thing.
+    assert (read_capture_status(root) or {}).get("reason") == CAPTURE_STATE_CONFLICT_CODE

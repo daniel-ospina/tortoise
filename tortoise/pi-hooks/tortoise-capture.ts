@@ -7942,10 +7942,18 @@ function reportFlush(
     // ⛔ CONFLICT-SCOPED counts, never derived from the pass totals: `deferred`
     // also counts 5xx/quota deferrals, so subtracting it here attributed another
     // entry's deferral to the conflict and suppressed the skipped clause.
+    // ⛔ The CODE rendered is the RECORDABLE one, not the last entry the loop saw
+    // (review finding, both legs). `summary.conflict` is last-wins, while
+    // `conflictRecord` is the class no client-side wait clears — the one the box
+    // is actually in. Rendering the last-observed conflict made a MIXED pass
+    // name the benign in-flight race while `status.json` correctly said the
+    // recording-disabled policy. This must stay byte-identical to
+    // `__main__._cmd_session_drain`'s line (the legs share one `status.json`).
+    const shown = summary.conflictRecord ?? summary.conflict;
     log(
       `spool flush (${where}): capture conflict (${refusalCodeLine(
-        summary.conflict.status,
-        summary.conflict.detail,
+        shown.status,
+        shown.detail,
       )}) — ${n} refusal${n === 1 ? "" : "s"}, ` +
         `${summary.conflictDeferred ?? 0} deferred on their own backoff clock` +
         ((summary.conflictSkipped ?? 0) > 0

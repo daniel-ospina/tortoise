@@ -10878,9 +10878,23 @@ def _cmd_session_drain(api_key: str, api_url: str,
         # skipped clause, in both legs. `refusal_label` is the ONE code-bearing
         # formatter, so the label cannot be lost here either.
         seen = summary.conflict_refusals
+        # ⛔ THE CODE PRINTED IS THE RECORDABLE ONE, not the last entry the loop
+        # happened to see (review finding). `summary.conflict` is LAST-WINS
+        # (`_flush_one` overwrites it per entry), while `conflict_record` is the
+        # class no client-side wait clears — the one the box is actually IN, and
+        # the one the operator must act on. Printing the last-observed conflict
+        # made a MIXED pass name the benign in-flight race on a box whose durable
+        # `status.json` correctly said the recording-disabled policy: the "one
+        # label for two causes" confusion #14700 exists to remove, in the
+        # direction where the advice ("it clears itself") is wrong. The recordable
+        # class already exists at print time (`capture_spool`'s `conflict_record`
+        # arm) — it simply was not the value rendered. When nothing is recordable
+        # every conflict self-clears, so the last-observed one is then the honest
+        # answer and there is nothing to choose between them.
+        conflict = summary.conflict_record or summary.conflict
         print(f"spool drain: capture conflict "
-              f"({refusal_label(summary.conflict.get('status'),
-                                str(summary.conflict.get('detail') or ''))}"
+              f"({refusal_label(conflict.get('status'),
+                                str(conflict.get('detail') or ''))}"
               f") — {seen} refusal{'s' if seen != 1 else ''}, "
               f"{summary.conflict_deferred} deferred on their own backoff clock"
               + (f", {summary.conflict_skipped} already filed by a concurrent "
