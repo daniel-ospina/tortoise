@@ -427,8 +427,17 @@ def test_the_boundary_walk_reaches_and_PASSES_root() -> None:
     `#14625` round 12: with the walk stopping AT ROOT, a `.git` entry ON ROOT that the
     probe could not read was skipped and the answer became the repository ABOVE it
     (rc 1, a permit), so `--render` replaced ROOT's committed bytes at rc 0 with empty
-    stderr. The pin is the source: a `while` that stops at ROOT is the regression, and
-    the source is where it is cheap to see.
+    stderr.
+
+    ⚠️ SCOPE, stated because it is a SOURCE pin and not the behavioural arm that was
+    deleted: it catches the two SPELLINGS the round-12 fix removed, not every way a
+    `ROOT` stop can be written (a `break` guarded by `cursor == ROOT` passes it). The
+    failure mode itself still has an independent BEHAVIOURAL witness —
+    `test_an_UNANSWERABLE_tracking_probe_is_REFUSED_not_read_as_untracked` refuses the
+    dangling-`.git`-on-ROOT shape for the same reason (measured: with a `break` mutant
+    the render is still refused at rc 2 and the bytes are preserved), so this is
+    defence-in-depth erosion rather than a live fail-open. Stated rather than left
+    implied covered.
     """
     source = (ROOT / "tools" / "cypher_inventory.py").read_text(encoding="utf-8")
     assert "and cursor != ROOT" not in source and "while cursor != ROOT" not in source, (
