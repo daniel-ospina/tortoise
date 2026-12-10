@@ -1934,9 +1934,22 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # resolution is per-request. `from_headers` returns None when the
         # request declares nothing, which binds nothing — so an MCP client that
         # sends neither an `X-Tortoise-*` header NOR a protocol
-        # `Mcp-Session-Id` keeps every journal line byte-identical to what
-        # shipped before this (the additivity contract); a `Mcp-Session-Id`
-        # alone is a declaration, and it records transport + session.
+        # `Mcp-Session-Id` binds no recorder for THIS request; a
+        # `Mcp-Session-Id` alone is a declaration, and it records transport +
+        # session.
+        #
+        # ⛔ That is the REQUEST side only, and it is half the additivity
+        # contract — this middleware is not what writes the journal line. The
+        # SDK resolves the recorder on its own, per write: `_emit_event` ->
+        # `_recorded_by_envelope()` -> `recording_context.resolve()`, whose
+        # last step falls back to `from_env()`. So a journal line stays
+        # byte-identical to what shipped before this ONLY when the MCP server
+        # PROCESS declares no recorder either: if it exports
+        # `TORTOISE_HARNESS` / `TORTOISE_CLIENT` / `TORTOISE_MODEL` /
+        # `TORTOISE_SESSION_ID` (any capture field other than transport),
+        # `resolve()` returns that context and every write of a request that
+        # declared neither header DOES carry `recorded_by`. The environment is
+        # a declaration too — just not this request's.
         from tortoise.recording_context import from_headers, use_recording_context
         recording_scope = use_recording_context(
             from_headers(request.headers, transport="mcp-http"))
