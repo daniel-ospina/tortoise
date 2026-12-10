@@ -35,18 +35,24 @@ NEAR = 0.55
 def cell(text: str) -> str:
     """Make `text` safe as ONE markdown table cell.
 
-    Two ways a description breaks a table, both of which produced real findings
-    (#15722) rather than rendering noise:
+    Two ways a description breaks a table. Only the FIRST is measured; the second
+    is reachable but unobserved, and is handled here so it cannot become the next
+    finding:
 
-    * an unescaped `|` in the text splits the cell, so the row silently loses
-      columns (MD056 `Expected: 4; Actual: 1`) or gains columns that are not
-      there — a definition containing `A | B` used to render as a row with a
-      truncated definition and a phantom cell;
-    * a newline in the text ends the row and turns the rest into a paragraph
-      (MD055 `Missing leading pipe` on the orphaned line).
+    * MEASURED (#15722): a newline in the text ends the row and orphans the rest.
+      All 9 findings on the committed artifact were this shape, in the hard-wrapped
+      section 6 rows — MD055 `Missing leading pipe` plus MD056 `Expected: 4;
+      Actual: 1` ("Too few cells"), on the continuation lines.
+    * REACHABLE, NOT OBSERVED: an unescaped `|` in the text splits the cell, which
+      is MD056 with TOO MANY cells (the mirror signature — never `Actual: 1`).
+      `pack_registry` refuses whitespace and `:` in a kind name but not `|`, and no
+      manifest description carries one or a newline today (measured: 48 kinds, 0
+      with `|` in the name, 0 with `|` in the description), so nothing exhibits it.
 
-    Every cell in this document goes through here, so the table the linter sees is
-    the table the reader sees.
+    Every cell BUILT FROM DATA goes through here. The section 6 rows and the three
+    `(none ...)` fallback rows are pipe-free literals and must stay that way —
+    section 6 is the one place a table has already broken, so a `|` added there
+    would reintroduce this by hand.
     """
     flat = " ".join((text or "").split())
     return flat.replace("|", "\\|")
