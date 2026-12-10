@@ -560,12 +560,19 @@ _UNRESOLVED = {
     # itself happens inside `_mark_dirty` under the calling door's lane.
     "_belief_point_ids",
     # #15691: `_claims_only` is the substitution half of that resolution — it
-    # drops the ids no pass can clear and substitutes their `IMPL|NAND` targets.
-    # Its only statement is `UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->
-    # (c:Point) WHERE o.is_operator = true AND <ep._non_operator(c)>
-    # RETURN DISTINCT c.id` — a read, with no
-    # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and no record appended
-    # (its other handle reach is through `_never_clearable_roots`, the row
+    # drops the ids no pass can clear, substitutes their `IMPL|NAND` targets, and
+    # drops the EP-INERT ids a pass can never AFFECT. It issues FOUR statements,
+    # all reads:
+    #  (1) the substitution `UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->
+    #      (c:Point) WHERE o.is_operator = true AND <ep._non_operator(c)>
+    #      RETURN DISTINCT c.id`;
+    #  (2) `UNWIND $ids AS pid MATCH (n:Point {id: pid})
+    #      WHERE NOT <_live_only(n.status)> RETURN DISTINCT n.id`;
+    #  (3) `… MATCH (o:Point)-[:IMPL|NAND]->(n) WHERE <operator-ish o>
+    #      AND NOT <live real operator>` — the inert-feeder half;
+    #  (4) the same with `NOT (…)`, the live-feeder half.
+    # None has a SET/CREATE/MERGE/DELETE/REMOVE, a write procedure, or a record
+    # appended (one more handle reach is through `_never_clearable_roots`, the row
     # below). Same posture as the row above: it exists to decide what `_mark_dirty`
     # should stamp, and the stamp happens in `_mark_dirty` under the calling
     # door's lane.

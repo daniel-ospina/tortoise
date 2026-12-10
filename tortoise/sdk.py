@@ -43641,9 +43641,14 @@ class TortoiseSDK:
         TARGETS, so ``_mark_dirty``'s reverse-BFS still re-reaches it and its
         factor still recomputes.
 
-        What stays a root is every id that some converged pass can actually
-        CLEAR — and, because a root no pass can clear is PERMANENT, the ones
-        that cannot are dropped HERE rather than left to strand:
+        What stays a root is every id a converged pass can clear by ``affected``
+        OR by classification — and, because a root no pass can clear is
+        PERMANENT, the EP-inert classes below are dropped HERE rather than
+        left to strand. ⚠️ ONE RESIDUAL is NOT filtered here: a claim whose
+        factor has fewer than two participating live inputs (a terminal or
+        draft factor-mate) is retained by the sweep and never cleared —
+        pre-existing, reproduced on an API-built graph BEFORE any correction,
+        filed as #15799. This door neither widens nor closes it.
         the claims (``ep._non_operator`` admits them), the #9269 OPERATOR-SHAPED
         nodes an operator FEEDS (the sweep clears those by classification), and
         the nodes a REAL operator (``is_operator = true``) feeds — EP seeds
@@ -59747,11 +59752,13 @@ class TortoiseSDK:
         # ⛔ NOT the lifecycle (`status`) arm: it writes in its own pre-loop
         # statement and then strips the key, so it is not a `props` landing at
         # all. Recording it here would mark a claim the write may be
-        # TERMINALIZING — measured: the flag then survives a converged local pass
-        # AND a full pass, because EP never selects a terminal claim's factor, so
-        # the root is permanent (the #2422 class this PR exists to remove). That
-        # gap is FILED, not absorbed — #15792 (#15768 review P1; see ep.py's
-        # `SCENARIO_DOES_NOT_INVALIDATE_ON`).
+        # TERMINALIZING, and the STRAND is one hop out — measured: the flipped
+        # claim's OWN flag is cleared by `_mark_dirty`'s terminal classification,
+        # but the reverse-BFS ALSO flags its LIVE factor-mates, whose factor goes
+        # degenerate once the terminal input is stripped, and THOSE roots survive
+        # a converged local pass AND a full pass (the #2422 class this PR exists
+        # to remove). That gap is FILED, not absorbed — #15792 (#15768 review;
+        # see ep.py's `SCENARIO_DOES_NOT_INVALIDATE_ON`).
         _lifecycle_rendered = lifecycle_props_by_rendering(
             props, _GUARDED_LIFECYCLE_PROPS)
         _lifecycle_fields = sorted(_lifecycle_rendered)

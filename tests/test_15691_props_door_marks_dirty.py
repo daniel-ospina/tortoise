@@ -444,7 +444,6 @@ def test_a_claim_fed_only_by_an_EP_inert_operator_is_not_marked(sdk, op_props):
     the operator-less direct-edge arm can affect it — which is why the rule is
     "every feeder is inert", not "any feeder is inert".
     """
-    g = sdk._get_proj().g.query  # noqa: F841  (kept for symmetry with the rows above)
     sdk._get_proj().g.query(
         f"CREATE (o:Point {op_props}), "
         "(c:Point {id:'inert-fed-15691', pointKind:'statement', status:'live', "
@@ -462,3 +461,40 @@ def test_a_claim_fed_only_by_an_EP_inert_operator_is_not_marked(sdk, op_props):
         "EP never selects that factor, so a root here could never clear")
     assert not sdk._dirty_roots
     assert sdk._ep_epoch() == epoch_before
+
+
+def test_one_LIVE_feeder_keeps_the_marking_even_beside_an_EP_inert_one(sdk):
+    """The rule is "EVERY feeder is EP-inert", not "any feeder is" — a mutant
+    that drops `- live_feeder` must red here, because it would under-mark a claim
+    a live feeder CAN affect, which is the pre-fix bug one shape over.
+
+    The claim is fed by BOTH a legacy `op_type`-only operator (inert, never
+    selected) and a PLAIN claim through an operator-less `IMPL` edge — the
+    direct-edge arm of `_affected_claims` admits the latter (#888 W5), so the
+    claim IS clearable and must be marked.
+    """
+    sdk._get_proj().g.query(
+        "CREATE (o:Point {id:'mixed-op-15691', op_type:'IMPL', "
+        "direction:'bidirectional', status:'live'}), "
+        "(c:Point {id:'mixed-fed-15691', pointKind:'statement', status:'live', "
+        "ep_alpha:3.0, ep_beta:1.0, baseline_set:true}), "
+        "(d:Point {id:'mixed-plain-15691', pointKind:'statement', status:'live', "
+        "ep_alpha:2.0, ep_beta:1.0, baseline_set:true}), "
+        "(e:Event {eventId:'summit-mixed-15691', eventKind:'meeting', status:'live', "
+        "subject:'the summit was held in April'}) "
+        "WITH o, c, d, e "
+        "MERGE (o)-[:IMPL {idx:0}]->(c) MERGE (d)-[:IMPL {idx:0}]->(c) "
+        "MERGE (c)-[:aboutEvent]->(e)")
+    assert not _dirty_ids(sdk) and not sdk._dirty_roots, "raw fixture starts clean"
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge("summit-mixed-15691", subject="the summit was held in March")
+
+    assert sdk._ep_epoch() > epoch_before, (
+        "a live (plain) feeder keeps the claim EP-affectable, so it must be marked")
+    assert "mixed-fed-15691" in _dirty_ids(sdk)
+    # … and the marking is CLEARABLE, which is the other half of the rule.
+    assert sdk._dream(mode="local")["converged"]
+    assert "mixed-fed-15691" not in _dirty_ids(sdk), (
+        "a direct-edge factor is affected, so the marking must drain")
+    assert "mixed-fed-15691" not in sdk._dirty_roots
