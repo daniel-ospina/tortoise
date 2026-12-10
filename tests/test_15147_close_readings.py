@@ -347,9 +347,9 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
     ``_about_linked`` asks whether the recorded reading carries *its* link, and a
     reply that read a sibling's edge as the reading's own would retire the gap
     report the probe exists to produce (#15725). The graph is made the way it can
-    really hold the gap: the reading's ``about*`` write no-opped (the ``#3586``
-    silent-miss arm) while a DIFFERENT event carries an ``about*`` edge to the
-    SAME option.
+    really hold the gap: this test REMOVES the recorded reading's ``about*`` edge,
+    leaving the state a no-oped write leaves (the ``#3586`` silent-miss arm),
+    while a DIFFERENT event carries an ``about*`` edge to the SAME option.
 
     ⛔ A CONTRACT ASSERTION, NOT THIS SHAPE'S FAIL-BEFORE — stated rather than
     implying a guard the lane does not hold:
@@ -357,10 +357,9 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
       * the RAW statement is engine-sensitive. On FalkorDB 6.0.1 (graph module
         60001) an unbarred re-binding DROPS the ``e.id`` predicate, so the count
         grows by one per sibling event carrying an ``about*`` edge to the same
-        option. On a MINIMAL two-reading repro that is ``1``, then ``21`` with
-        twenty more — the count is the FOREIGN edges. (This fixture's own numbers
-        differ, the way ``write_question`` + ``close_readings`` leave them; the
-        ``1``/``21`` figures belong to the minimal repro, not to this graph.)
+        option. Because the ``DELETE`` above strips the reading's OWN edge, this
+        fixture reproduces the minimal repro's numbers exactly: ``1`` for the
+        unlinked reading, ``21`` with twenty more sibling events, ``0`` barriered.
       * the DISPATCHED probe is not engine-sensitive at all. ``_about_linked``
         asks through ``sdk._get_proj().g.ro_query``, and ``_GuardedGraph``
         applies ``cypher_guard._predicate_drop_barrier`` on engines >= 6.0.0 —
@@ -372,6 +371,11 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
         when it is DISPATCHED through ``_GuardedGraph``, while the same
         statement sent RAW returns ``count=1``. The same holds for the docker
         pin (``tools/test_lane.py``'s ``LANE_IMAGE_PIN``, 4.20.6).
+        ⚠️ This fixture itself is EMBEDDED and cannot be moved: ``sdk`` passes an
+        explicit ``db_path``, and an explicit path wins over ``TORTOISE_DB_URI``
+        (``tortoise/sdk.py``). Pointing a lane at 6.0.1 changes nothing here
+        (measured: that container's ``GRAPH.LIST`` stays empty), so the figures
+        above are the STATEMENT's, measured outside this test.
       * the real fail-before for the WRITTEN shape is therefore the STATIC rail,
         ``tests/test_relationships_bounded.py::
         test_no_query_loses_its_id_predicate``, which inventories source Cypher
