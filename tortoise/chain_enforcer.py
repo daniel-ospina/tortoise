@@ -16,11 +16,11 @@ orthogonal to the classification direction.
 ## Semantics
 
 A chain (e.g. ``productDelivery``: jobToBeDone → useCase → feature →
-userJourney → workflow → requirement → architecture) is an ordered kind
+userJourney → workflow → requirement → component) is an ordered kind
 path. An item's ``about_entities`` list is its connection path: chain
 members must appear in ascending position order (a higher-position kind
 connecting directly to a lower-position kind = a direct-edge violation —
-e.g. a customer mapped straight to an architecture requirement).
+e.g. a customer mapped straight to a component).
 
 ``validate_and_rewire`` scans points/events' ``about_entities`` for
 violating pairs and, per item and per chain:
@@ -167,7 +167,7 @@ def _rewire_item(
         low_pos, high_pos = ordered[0][1][1], ordered[-1][1][1]
         # Distance rule: the repair target is the position IMMEDIATELY above
         # the LOW member — the nearest valid chain position to the value
-        # source ("a customer mapped straight to an architecture requirement
+        # source ("a customer mapped straight to a component
         # re-maps to the nearest chain position"). Empty (distance-unreachable)
         # or multi-occupied (ambiguous) → warn-and-keep: never skip to a
         # farther hop, never guess.

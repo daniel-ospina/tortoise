@@ -371,6 +371,29 @@ LEGACY_KIND_ALIASES: dict[str, tuple[str, ...]] = {
     "requirement": ("dev:requirement",),
     "product-strategy:requirement": ("dev:requirement",),
     "deployment": ("dev:deployment",),
+    # #15643 (owner ruling, #14936): `product-strategy:architecture` was replaced
+    # by `component` + `interface` — it supplied no identity criterion and took
+    # 31 % of assignments on a real document, supplying 11 of the 14 misses with
+    # a stated gold label. Rows already stored with the old label are NOT
+    # rewritten (this table is the READ path; `migrate_kinds` is an opt-in
+    # normaliser, never a read precondition — #6146). The successor is
+    # `component`: the ruling names it the chain's natural successor, and a
+    # stored row describes a part of the built solution, which is what
+    # `component` means.
+    #
+    # ⛔ BOTH stored spellings are listed under BOTH current keys, and that is
+    # load-bearing rather than tidy: a stored row carries either form, and the
+    # bare-name ↔ namespaced-name inheritance (`bare_inherits`) is built from
+    # the DECLARED kinds BEFORE this table is applied — so an alias spelling this
+    # table does not name in its own right never joins the equivalence class, and
+    # `expand_kind("architecture")` answers NARROWER than
+    # `expand_kind("product-strategy:architecture")` for one kind read two ways
+    # (measured: registering only the namespaced form reds
+    # `test_pack_registry_gaps.py::TestCoreHierarchy::
+    # test_the_two_spellings_of_one_kind_answer_a_read_the_same`).
+    "component": ("product-strategy:architecture", "architecture"),
+    "product-strategy:component": ("product-strategy:architecture",
+                                   "architecture"),
 }
 
 # kindDefs value keys (R6 §3.1/§3.5)
@@ -4749,8 +4772,9 @@ class PackRegistry:
                           CANONICAL_ACTION_KINDS):
             all_canonical.extend(kind_set)
         # R6 §6.2a (#949): core ENTITY types are subclass parents too —
-        # `architecture: Document` validated but did NOT expand because
-        # Document/Source/Subject/Point/Event were not expansion roots.
+        # `architecture: Document` (until #15643 removed that pair) validated but
+        # did NOT expand because Document/Source/Subject/Point/Event were not
+        # expansion roots.
         all_canonical.extend(CORE_ENTITY_TYPES)
         for parent in all_canonical:
             subs = self.get_subclasses(parent)
@@ -4871,11 +4895,14 @@ class PackRegistry:
         # `CANONICAL_OBJECT_KINDS` are themselves children of `Object` (the row's
         # members ARE that canonical set), so a declared pair is the chain
         # `pack kind ⊑ core child ⊑ Object`
-        # (`dev:bug ⊑ Problem ⊑ Object`) — but not EVERY pair: `Document` is a
-        # `CORE_ENTITY_TYPES` member and not an `Object` child (it has no
-        # `CORE_SUBCLASSES` row at all, by design), so
-        # `product-strategy:architecture ⊑ Document` has no `Object` in its
-        # chain. Measured at the one-hop head: 16 of the
+        # (`dev:bug ⊑ Problem ⊑ Object`) — but not EVERY pair, historically:
+        # `Document` is a `CORE_ENTITY_TYPES` member and not an `Object` child
+        # (it has no `CORE_SUBCLASSES` row at all, by design), and
+        # `product-strategy:architecture ⊑ Document` used to be the one declared
+        # pair with no `Object` in its chain (#15643 removed that row with the
+        # kind, so no shipped pack kind has a non-`Object` parent today — the
+        # measurement below is kept as the record of why the walk is written the
+        # way it is). Measured at the one-hop head: 16 of the
         # 17 declared pairs had a parent that is an `Object` child, and
         # `expand_kind("Object")` carried NONE of them — half-fixing the very
         # defect #11000 is. ⚠️ The instrument that reads `kind=` for OBJECTS is the

@@ -509,12 +509,17 @@ class TestChainRewireUnchanged:
         non-enforcement scenario are stable — the regression guard for the
         enforcement wiring (behavioral equivalence, never byte-identical
         serialization assertions). A genuine reverse-chain pair
-        (architecture → useCase in productDelivery order) is flagged and
+        (component → useCase in productDelivery order — the terminal step is
+        `component` since #15643 replaced `architecture`) is flagged and
         rewired through the nearest valid intermediate (feature)."""
         from tortoise.chain_enforcer import validate_and_rewire
         embed = {
             "entities": [
-                {"name": "arch", "kind": "product-strategy:architecture",
+                # #15643: `product-strategy:architecture` was retired with the
+                # kind it labelled. The terminal productDelivery step is
+                # `component`, and the fixture has to name a kind the chain
+                # actually carries or the reverse pair is not a violation at all.
+                {"name": "arch", "kind": "product-strategy:component",
                  "lifecycle": "created", "supersedes": None, "note": None},
                 {"name": "useCase", "kind": "product-strategy:useCase",
                  "lifecycle": "created", "supersedes": None, "note": None},
@@ -534,7 +539,7 @@ class TestChainRewireUnchanged:
         # as a violation and deterministically rewired through the nearest
         # valid intermediate (feature) — the outcome is behavioral, never
         # byte-identical internals.
-        assert notes, "reverse architecture→useCase must be flagged"
+        assert notes, "reverse component→useCase must be flagged"
         assert notes[0]["action"] == "rewired"
         assert stats["violations"] == 1
         assert stats["rewired"] == 1

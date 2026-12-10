@@ -11,6 +11,19 @@ ontology:
   - epic
   - issue
   - code
+  # `api` stays DECLARED, deliberately (#15643). The concept's KIND is
+  # `product-strategy:interface` (the access-point sense); `api` is a TYPE WORD
+  # for it, whose protocol styles (`openapi | asyncapi | graphql | grpc`,
+  # Backstage's pattern) are documented on that kind. It is NOT a
+  # second kind for the same concept, and the mechanism is that it declares NO
+  # `kindDef`: the S2 PACK KINDS section and the LLM tail menu are compiled from
+  # `kindDefs`, so it is not offered there as a competing label. ⚠️ Measured
+  # residual, not a guarantee: a declared kind WITHOUT a `kindDef` is still
+  # synthesized into the classify-later kNN index, so that leg can assign `api`
+  # while the write gate refuses the label — tracked as #15715. The declaration
+  # itself has to stay either way: a stored `dev:api` row, `code`'s `nearMisses`
+  # target and the `dev:api → dev:database` relation all name it, so removing it
+  # would break those three (and the legacy extractor's pinned kind vocabulary).
   - api
   - database
   - software
@@ -146,10 +159,18 @@ ontology:
       - deployRunbook
       - handoff
     architectureDoc:
-      description: 'Documentation of architecture decisions (link: the architecture
-        artifact kind is product-strategy:architecture)'
+      description: 'Documentation of architecture decisions (link: the artifact
+        such a document describes is product-strategy:component)'
       nearMisses:
-      - architecture
+      # #15643: this pointed at `product-strategy:architecture`, which no longer
+      # exists. `nearMisses` targets RESOLVE at registry load, and an unresolved
+      # bare target is a TYPO on the declaring pack (both of dev's declared
+      # dependencies are loaded) — so leaving it would isolate the WHOLE `dev`
+      # pack, not just this row. Re-pointed at the successor kind, which is what
+      # the ruling does for every other dangling reference. `architectureDoc`
+      # itself is untouched otherwise: the document-GENRE axis separation already
+      # shipped and is out of scope.
+      - component
   relations:
   - predicate: decomposesInto
     mechanism: IMPL
@@ -346,7 +367,7 @@ connectors: []
 tools: []
 # #2781: the cross-pack references this manifest actually makes are DECLARED.
 # `equivalentTo: issue -> pm:issue` makes `pm` a real dependency; the bare
-# `nearMisses` targets `feature` / `architecture` belong to `product-strategy`.
+# `nearMisses` targets `feature` / `component` belong to `product-strategy`.
 # A declared dependency is consumed at registry load: when the named pack is
 # absent the reference is reported against THIS pack and the pack still loads —
 # before #2781, dropping `pm` also dropped `dev` and `product-strategy`.

@@ -20,7 +20,15 @@ ontology:
   - customerSegment
   - market
   - requirement
-  - architecture
+  # #15643 (owner ruling, #14936): `architecture` is GONE as a kind — it supplied
+  # no identity criterion, took 31 % of assignments on a real document and
+  # produced 11 of the 14 misses with a stated gold label. These two replace it,
+  # each with a published identity criterion. Stored
+  # `product-strategy:architecture` rows stay READABLE through
+  # `LEGACY_KIND_ALIASES` (`tortoise/pack_registry.py`, the #7848 precedent) and
+  # are deliberately NOT rewritten.
+  - component
+  - interface
   - customerProblem
   # Promoted from pointKinds (#15147 S11; the pack-mapping item ONTOLOGY §5
   # queued). These are STATES, not claims: a use case, a journey, a job and a
@@ -36,7 +44,13 @@ ontology:
   subclassOf:
     feature: WorkItem
     requirement: WorkItem
-    architecture: Document
+    # `architecture: Document` was the third row here. It is deleted WITH the
+    # kind (#15643): it was the declaration the ruling cites as self-
+    # contradictory — `subclassOf: Document` names an artifact while the
+    # description named a *decision*. `component`/`interface` declare no
+    # subclass, like `product`/`market`/`useCase`: no core kind is their genus
+    # (`subclassOf` accepts only `CANONICAL_OBJECT_KINDS | CORE_ENTITY_TYPES`,
+    # so a pack kind can never be another pack kind's parent).
     customerProblem: Problem
     # #15684: `other` is the honest default — no core object kind is a standing
     # ability of the ORGANISATION (`skill` is usually a person's, `strategy` is
@@ -148,16 +162,60 @@ ontology:
       nearMisses:
       - useCase
       - feature
-    architecture:
-      description: The design and structural decisions for how a solution is built
+    # ── #15643: `component` + `interface` REPLACE `architecture` ────────────
+    # A kind offered for labelling an item has to answer "how many of these are
+    # there?" and "is this the same one as before?". `architecture` answered
+    # neither, which is why it became a dumping ground. Both replacements carry
+    # the published identity criterion, and both pin their senses — `component`
+    # is polysemous with Productboard's "grouping bucket", and "interface"
+    # means three different things (UML contract / ArchiMate access point /
+    # LeanIX reified connection) with three different identity criteria.
+    component:
+      description: >-
+        A unit of functionality that encapsulates related behaviour behind a
+        well-defined interface, and is replaceable within its environment.
+        Identity is its JOB and its INTERFACE — NEVER its packaging, size or
+        class count. We mean FUNCTIONALITY BEHIND AN INTERFACE, not a grouping
+        bucket that organises features — a grouping is a relation, not a kind
+        (ArchiMate keeps `Component` and `Grouping` apart).
       synonyms:
-      - architecture design
+      - building block
       nearMisses:
+      - interface
       - feature
+    interface:
+      description: >-
+        A part of a component that exposes its services to consumers, carrying
+        its own owner, type and specification. This is the ACCESS-POINT sense of
+        "interface" (ArchiMate) — NOT the UML contract/type sense and NOT the
+        reified-connection sense. It is a PART OF a component, never a peer of
+        one. Identity is (owning component, published specification): a changed
+        specification is a new interface/version, not the same one. It earns
+        being an item because facts attach to it (owner, type, spec); if we
+        would only ever write a name and two endpoints it would be a labelled
+        RELATIONSHIP instead — which is why C4 deliberately does not make it an
+        item. `api` is a TYPE word for this kind, never a second kind: the type
+        values are its protocol styles, and `dev:api` stays declared only so
+        stored rows and its relation endpoint resolve. It declares no `kindDef`,
+        so it is absent from the S2 PACK KINDS section and the LLM tail menu —
+        ⚠️ but a declared kind with no `kindDef` is still synthesized into the
+        classify-later kNN index, so that leg can still assign it (#15715).
+      synonyms:
+      - access point
+      # The protocol styles — openapi | asyncapi | graphql | grpc (Backstage's
+      # `kind: API` + `spec.type`) — are DOCUMENTED here, not declared as a pack
+      # key. A `kindDefs.<kind>.typeValues` key was drafted for this and then
+      # dropped (#15643): it had no reader, so nothing could refuse an
+      # `interface` stored with a style outside the list, and rendering it into
+      # the classify-later index text would rotate the npz cache key (#2818).
+      # What keeps `api` from competing as a label is that `dev:api` declares no
+      # `kindDef`, and that is unchanged.
+      nearMisses:
+      - component
   chains:
   - id: productDelivery
     name: Product Delivery Chain
-    description: How product strategy flows into shipped architecture
+    description: How product strategy flows into shipped components
     steps:
     - jobToBeDone
     - useCase
@@ -165,7 +223,13 @@ ontology:
     - userJourney
     - workflow
     - requirement
-    - architecture
+    # #15643 breakage 1: the chain's TERMINAL step. It pointed at `architecture`,
+    # which no longer exists, so it is re-pointed at its declared successor rather
+    # than left dangling. This chain is declared in TWO homes — here and the
+    # engine's canonical `CHAINS` table in `tortoise/extractor_v2.py` — and both
+    # carry `component`; a chain whose two homes disagree is a silent
+    # mis-enforcement, not a cosmetic drift.
+    - component
     enforcement: warn
   relations:
   - predicate: contains
@@ -193,6 +257,33 @@ ontology:
     fromKind: product-strategy:feature
     toKind: product-strategy:capability
     cardinality: many_to_many
+  # ── #15643: the two links the ruling asks for, expressed through #15642's
+  # vocabulary rather than by inventing one (process requirement (b): "express
+  # the capability/component/interface links through the new vocabulary"; the
+  # part-of wording is the ruling's item 2). `realises` is exactly "concrete
+  # thing → the capability/requirement it embodies", direction `->`; `hasPart`
+  # is the shipped whole→part row shape `product → feature` uses. The
+  # `feature → capability` row above keeps its own sense; both rows carry the
+  # token the engine's `SEMANTICS_DIRECTIONS` resolves to `->`.
+  #
+  # Without them BOTH new kinds are island objects: `interface` was recorded
+  # `dangling` by `tools/pack_relation_census.py` (declared, and named as an
+  # endpoint by no relation or hierarchy), and a `component` with no edge to the
+  # capability it embodies is the same dead end `architecture` was.
+  - predicate: realises
+    mechanism: IMPL
+    semantics: realises
+    fromKind: product-strategy:component
+    toKind: product-strategy:feature
+    cardinality: many_to_many
+  # The ruling's own words: an `interface` is "a part of a component", never a
+  # peer of one — so the whole→part row, not `related`.
+  - predicate: hasPart
+    mechanism: IMPL
+    semantics: hasPart
+    fromKind: product-strategy:component
+    toKind: product-strategy:interface
+    cardinality: one_to_many
   - predicate: addresses
     mechanism: IMPL
     semantics: addresses
@@ -236,11 +327,14 @@ ontology:
     fromKind: product-strategy:useCase
     toKind: product-strategy:feature
     extractable: true
+  # #15643 breakage 2: a declared relation row, re-pointed at the successor kind.
+  # A row whose `toKind` names a kind no pack declares does not merely warn —
+  # `_validate_cross_pack_refs` reports it and the declaring pack is ISOLATED.
   - predicate: addresses
     mechanism: IMPL
     semantics: addresses
     fromKind: product-strategy:requirement
-    toKind: product-strategy:architecture
+    toKind: product-strategy:component
     extractable: true
   - predicate: addresses
     mechanism: IMPL

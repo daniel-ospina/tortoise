@@ -37,7 +37,10 @@ from tortoise.sdk import TortoiseSDK
 
 EXPECTED_CHAIN = [
     "jobToBeDone", "useCase", "feature", "userJourney",
-    "workflow", "requirement", "architecture",
+    # #15643: the terminal step is `component` — `architecture` was retired with
+    # the kind it labelled, and the chain was re-pointed at its successor rather
+    # than left ending at a kind no pack declares.
+    "workflow", "requirement", "component",
 ]
 
 
