@@ -41,7 +41,7 @@ The write operations appear once in this skill (by operation name). Invoke them 
 | Rate / annotate operator (SUPPORT) | `tortoise_adjust_relationship(id=..., bias=..., precision=..., consistency=..., directness=...)` | `sdk.adjust_relationship(id, bias=..., precision=..., consistency=..., directness=...)` |
 | Supersede node | `tortoise_supersede_knowledge(old_id=..., new_id=...)` | `sdk.supersede_knowledge(old_id, new_id)` |
 | Invalidate / retract claim | `tortoise_supersede_knowledge(old_id=..., new_id=..., transfer_edges=False)` or `tortoise_update_knowledge(id=..., invalid_at=...)` | `sdk.supersede_knowledge(old_id, new_id, transfer_edges=False)` |
-| Delete node (2-step) | `tortoise_delete_knowledge(id=..., dry_run=True)` then `tortoise_delete_knowledge(id=..., confirmation=<token>)` | `sdk.delete_knowledge(id, ...)` |
+| Delete node (2-step — MCP only) | `tortoise_delete_knowledge(id=..., dry_run=True)` then `tortoise_delete_knowledge(id=..., confirmation=<token>)` | `sdk.delete_knowledge(id)` — ONE call, HARD removal, no preview: the two-step preview→token protocol exists only on the MCP door |
 | Update node | `tortoise_update_knowledge(id=..., props=...)` | `sdk.update_knowledge(id, props=...)` |
 | Check / compute confidence | `tortoise_check_confidence(claim_id=...)` / `tortoise_check_confidence(recompute=True, ...)` | `sdk.check_confidence(...)` |
 | Rank decision options (read-only) | `tortoise_rank_options(decision=<decision_event_id>)` | no PUBLIC SDK door — the MCP tool works self-hosted; `sdk._rank_options(decision_id)` exists but is INTERNAL, with no compatibility promise |
@@ -162,11 +162,11 @@ An agent auditing an ADR can walk the full chain: understand not just what was d
 
 ## Supersession
 
-When superseding a node:
+When superseding a node — ⛔ **the arm is LABEL-DRIVEN, and only a Point moves edges**:
 
 1. Create the replacement node via `tortoise_create_entity(...)`
-2. Call `tortoise_supersede_knowledge(old_id, new_id)` (self-hosted: `sdk.supersede_knowledge(old_id, new_id)`) — this cleans up and transfers edges
-3. Verify the old node's edges are properly transferred
+2. Call `tortoise_supersede_knowledge(old_id, new_id)` (self-hosted: `sdk.supersede_knowledge(old_id, new_id)`). A **Point** gets the full supersede: `status='superseded'`, `supersededBy`, and **every edge moved** from old to new. An **Object**/**Subject** gets the FAMILY supersede: `status='superseded'`, `supersededBy` (the successor's NAME), `supersededAt` — and **NO edge transfer**, deliberately (`transfer_edges` is POINT-ONLY and is REFUSED on an Object/Subject rather than silently dropped).
+3. Verify per the arm you took: for a Point, the edges moved; for an Object/Subject there is **nothing to verify** — re-point its edges yourself, or the live `IMPL`/`NAND` edges into it survive as orphaned belief (the audit report calls that **lost belief**, #11826).
 
 ## Annotation Rules
 
@@ -413,7 +413,7 @@ sdk.graph_overview(section="sources")
 # or via MCP: tortoise_graph_overview(section="sources")
 ```
 
-Returns sources grouped by `sourceKind` with point counts — where data came FROM.
+Returns ONE ROW PER SOURCE — `[{"url", "sourceKind", "points"}]`, ordered by `points` DESC (NOT grouped by `sourceKind`) — where data came FROM.
 
 ## Pack Registry
 

@@ -65,9 +65,14 @@ Onboarding progress is held in the graph (`tortoise/onboarding/state.py`,
 dashboard click:
 
 - `harness-connected` + `first-points-filed`: observed on a real agent write.
-- `decide-completed`: observed on a persisted decision Event (`eventKind:
-  decision` / `core:decision`), `tortoise_write_question`, or legacy
-  decision-shaped Point writes. (`tortoise_file_decision` still RESOLVES through
+- `decide-completed`: observed on a decision-shaped **Point** — a write whose
+  `pointKind` is `decision` or `option` (`DECISION_SHAPED_POINT_KINDS`,
+  `tortoise/mcp_server.py`) through `tortoise_create_entity(type="point", …)` — or
+  through `tortoise_write_question`.
+  ⛔ **NOT on a decision `Event`**: `_OBSERVING_ENTITY_TYPES` is `{"point"}`, so
+  `tortoise_create_entity(type="event", props={"eventKind": "decision"})` writes
+  the decision and observes NOTHING, and the onboarding gate never completes. That
+  gap is #15828. (`tortoise_file_decision` still RESOLVES through
   the `#3883` warning shim, whose message names `tortoise_write_question`; it is
   retired, not advertised.)
 - Returning users with incomplete setup resume through `Settings → Setup guide`
