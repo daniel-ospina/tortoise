@@ -310,6 +310,43 @@ def test_the_record_text_leg_indexes_a_captured_alias() -> None:
     good_keys = _prop_keys(good)
     assert {"aliases", "_aliasText"} <= good_keys, good_keys
 
+    # ⛔ AND THE RECORD MUST HOLD WHAT THE WRITER WOULD HOLD — not the raw array.
+    # The graph writer unions through `normalize_entity_aliases` (cap 16, fold
+    # dedupe, length/word bounds); `record_lexical` serves `props->>'_aliasText'`
+    # VERBATIM, so a raw 40-item or over-long array would be indexed in full by
+    # the leg that ANSWERS since `#15597` while the node holds 16 (or nothing) —
+    # the record offering addresses the graph never held.
+    from tortoise.alias_policy import normalize_entity_aliases
+
+    for payload in (
+        [f"Variant {i}" for i in range(40)],          # cap
+        ["Acme Corp Inc", "ACME CORP INC"],            # fold dedupe
+        ["x" * 200, "Acme Ltd"],                       # length bound
+    ):
+        plan = rp.replay_plan(
+            [{"type": "ObjectRegistered", "id": "o-parity", "name": "Acme",
+              "aliases": payload}],
+            org_id="o", graph_id="g")
+        row_keys = {}
+        for st in getattr(plan, "statements", plan):
+            if "INSERT INTO public.object" not in (getattr(st, "sql", "") or ""):
+                continue
+            for param in getattr(st, "params", ()):
+                if isinstance(param, str) and param.startswith("{"):
+                    try:
+                        decoded = json.loads(param)
+                    except ValueError:
+                        continue
+                    if isinstance(decoded, dict):
+                        row_keys |= decoded
+        expected = normalize_entity_aliases(
+            payload, canonical_name="Acme", filter_generic=False)
+        assert row_keys.get("aliases") == expected, (payload, row_keys)
+        if expected:
+            assert row_keys.get("_aliasText") == " ".join(expected), row_keys
+        else:
+            assert "aliases" not in row_keys, row_keys
+
 
 def test_a_demoted_mention_never_becomes_a_durable_alias():
     """Wave 1A's Stage-4 demotion prunes Stage-1's alias candidates.
@@ -403,15 +440,21 @@ def test_a_forced_entity_merge_keeps_the_merged_away_name(sdk_factory):
     # …and a node redacted by the SUPERSESSION carrier alone (no `status`) is
     # terminal too: the legacy fold still produces that shape, and no read
     # surface serves it (`live._terminal_excluded`).
-    carried = _node_id(sdk.create_entity("object", "Acme Carrier",
-                                         objectKind="core:project"))
-    sdk._get_proj().g.query(
-        "MATCH (n:Object {id:$id}) SET n.supersededBy = 'Acme Next'",
-        params={"id": carried})
-    third = _node_id(sdk.create_entity("object", "Acme Third",
-                                       objectKind="core:project"))
-    with pytest.raises(ValueError):
-        sdk.approve_merge(third, "merge", target_id=carried)
+    # ⛔ ALL FOUR carrier spellings, because the record fold this mirrors reads
+    # `superseded_by` AND `superseded_at` — and `#10192` records that the SNAKE
+    # write reached the node verbatim before its guard existed. Pinning only the
+    # camel spelling let the other half be deleted silently.
+    for i, carrier in enumerate(("supersededBy", "superseded_by",
+                                 "supersededAt", "superseded_at")):
+        carried = _node_id(sdk.create_entity(
+            "object", f"Acme Carrier {i}", objectKind="core:project"))
+        sdk._get_proj().g.query(
+            f"MATCH (n:Object {{id:$id}}) SET n.{carrier} = 'Acme Next'",
+            params={"id": carried})
+        third = _node_id(sdk.create_entity(
+            "object", f"Acme Third {i}", objectKind="core:project"))
+        with pytest.raises(ValueError):
+            sdk.approve_merge(third, "merge", target_id=carried)
     with pytest.raises(ValueError):
         sdk.approve_merge(subject, "merge", target_id=acme)
 
