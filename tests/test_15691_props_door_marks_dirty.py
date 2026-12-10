@@ -237,3 +237,42 @@ def test_an_operator_shaped_factor_INPUT_is_still_marked(sdk):
     assert sdk._dream(mode="full")["converged_all"]
     assert inner not in _dirty_ids(sdk)
     assert inner not in sdk._dirty_roots
+
+
+def test_a_hybrid_operator_shape_never_becomes_a_permanent_root(sdk):
+    """`create_point(op_type=…)` is an OPERATOR to the sweep even though
+    ``is_operator`` is false, so it must not be persisted as a root either.
+
+    `_unsweepable_dirty_roots` counts a participant by
+    ``is_operator = true OR op_type IS NOT NULL``, and the #9269 shaped-input
+    carve-out is keyed on the ``is_operator`` spelling — so a hybrid is a
+    participant that is never in ``shaped_inputs``, i.e. a root a sweep does not
+    clear, while EP keeps excluding it from ``affected``. Trap the wrong
+    predicate (the ``is_operator`` spelling alone) and this shape becomes a
+    permanent dirty root reachable from an ordinary `update_knowledge` call.
+    """
+    hybrid = "hybrid-15691"
+    plain = "plain-15691"
+    sdk._get_proj().g.query(
+        "CREATE (h:Point {id:$hid, pointKind:'statement', status:'live', "
+        "is_operator:false, op_type:'IMPL'}), "
+        "(p:Point {id:$pid, pointKind:'statement', status:'live', "
+        "is_operator:false}), "
+        "(p)-[:IMPL]->(h)",
+        params={"hid": hybrid, "pid": plain})
+    sdk._get_proj().g.query(
+        "CREATE (e:Event {eventId:'summit-hybrid', eventKind:'meeting', "
+        "status:'live', subject:'the summit was held in April'})"
+        " WITH e MATCH (h:Point {id:$hid}) MERGE (h)-[:aboutEvent]->(e)",
+        params={"hid": hybrid})
+    # The graph is built raw on purpose (no SDK door), so it starts CLEAN — the
+    # calibration gate would otherwise refuse a dream over these bare nodes.
+    assert not _dirty_ids(sdk) and not sdk._dirty_roots
+
+    sdk.update_knowledge("summit-hybrid", subject="the summit was held in March")
+
+    assert sdk._get_entity("summit-hybrid")["subject"] == "the summit was held in March"
+    assert hybrid not in _dirty_ids(sdk), (
+        "an op_type carrier is an operator to the sweep: never a root")
+    assert hybrid not in sdk._dirty_roots
+    assert not _dirty_ids(sdk) and not sdk._dirty_roots
