@@ -8025,14 +8025,16 @@ test("#14700: a standing conflict survives a pass that FILED nothing", async () 
   const offline = statusFetch(503);
   await sessionStartLines(spool, offline.fetchImpl);
 
-  const recorded = readCaptureStatus(spool);
+  // ⛔ The OPERATOR surface, not the record's fields: `BLOCKED` needs an integer
+  // `status`, so a carry that dropped it would leave a field-level assertion
+  // green while the box reported "a working drain" (review finding). This line
+  // pins `state` + `reason` + `status` together, and the wording the Python leg
+  // must match byte-for-byte (`test_14350_drain_convergence.py`).
   assert.equal(
-    recorded?.state,
-    "blocked",
+    captureHealthLine(spool, { apiKey: "k" }).line,
+    "capture: BLOCKED (1 queued, 409 capture state conflict)",
     "a standing conflict was erased by a pass that filed nothing",
   );
-  assert.equal(recorded?.reason, CAPTURE_STATE_CONFLICT_CODE);
-  assert.equal(recorded?.status, 409);
 
   // The OTHER half of the carry condition: `&& summary.filed === 0`. A pass that
   // FILES must clear the standing block — otherwise the carry becomes a permanent
