@@ -4743,12 +4743,17 @@ def _refusal_label(reason: object) -> str:
     categories and reading the org's SPEND CAP as "out of plan allowance" sends
     the owner to buy a plan that cannot lift it (``tortoise/cohort_cost.py``).
     """
-    # ⛔ `reason in (None, "", …)`, NEVER `not reason` (#14700 review, P2): `not`
-    # also swallows a FALSY non-string — `{}` / `[]` — and reads it as "quota", the
-    # very "buy a plan" misdiagnosis this docstring forbids. Those fall through to
-    # the `str(reason)` arm below and are named as themselves. Absent stays quota:
-    # an unlabelled 402 is the plain-plan-allowance reading by contract.
-    if reason in (None, "", QUOTA_EXCEEDED_CODE, "402"):
+    # ⛔ `not reason` is SHARED WITH THE PI LEG ON PURPOSE (`refusalLabel`,
+    # `tortoise/pi-hooks/tortoise-capture.ts`): the two legs grade the same
+    # `status.json`, so a word that differs renders one box two ways, and the
+    # sameness is pinned by RUNTIME cross-leg rows in
+    # `tests/test_capture_spool.py::test_the_health_line_is_the_SAME_STRING_on_both_legs`.
+    # ⚠️ It DOES swallow a falsy non-string: `"reason": []` on a 409 renders
+    # `409 quota`, the "buy a plan" reading that cannot lift the refusal — a DEFECT
+    # ON BOTH LEGS, filed as **#15815** rather than half-fixed here: changing this
+    # arm alone makes Python and Pi disagree on `0` / `false` / `[]` / `{}`, which
+    # is the worse of the two.
+    if not reason or reason in (QUOTA_EXCEEDED_CODE, "402"):
         return "quota"
     if reason == CAPTURE_CAPACITY_CODE:
         # #14350: the BOX is at its capture ceiling — a different sentence from
