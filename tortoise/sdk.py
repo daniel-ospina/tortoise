@@ -43641,17 +43641,22 @@ class TortoiseSDK:
         TARGETS, so ``_mark_dirty``'s reverse-BFS still re-reaches it and its
         factor still recomputes.
 
-        What stays a root is every id that SOME converged pass can actually
-        CLEAR (the conservative form: an id that only a pass which never runs
-        would reach is retained, not dropped — measured on a draft claim, a
-        claim whose only factor belongs to a `draft` operator, and a claim whose
-        only factor belongs to a legacy `op_type`-only operator):
+        What stays a root is every id that some converged pass can actually
+        CLEAR — and, because a root no pass can clear is PERMANENT, the ones
+        that cannot are dropped HERE rather than left to strand:
         the claims (``ep._non_operator`` admits them), the #9269 OPERATOR-SHAPED
         nodes an operator FEEDS (the sweep clears those by classification), and
         the nodes a REAL operator (``is_operator = true``) feeds — EP seeds
         factors only from those, so a pass affects them. The substitution also
         reads only real operators, for the same reason: marking a legacy
         operator's targets could never reach its factor.
+        ⛔ EP-INERT ROOTS ARE DROPPED (below): a claim EP never selects — a
+        ``draft`` claim, or one whose every ``IMPL|NAND`` feeder is an
+        operator-ish node EP never selects (a draft operator, #780, or a legacy
+        ``op_type``-only one) — is one no converged pass can AFFECT, so a flag on
+        it never clears. Measured (#15768 review P2): both shapes survived two
+        converged local passes AND a full pass, pinning ``_auto_dream_mode()`` to
+        'local'.
 
         ⚠️ RESIDUALS, stated rather than papered over:
 
@@ -43673,24 +43678,73 @@ class TortoiseSDK:
         if not ids:
             return ids
         trapped = self._never_clearable_roots(proj, ids)
-        if not trapped:
-            return ids
         out = [pid for pid in ids if pid not in trapped]
         seen = set(out)
         from .ep import _non_operator  # ONE spelling: EP decides what a CLAIM is
         # `o.is_operator = true` — a REAL operator. A legacy `op_type`-only feeder
         # never reaches EP's factor selection, so its targets would be roots no
         # pass clears (measured: three local passes AND one full pass left them).
-        for row in proj.g.query(
+        for row in (proj.g.query(
                 "UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->(c:Point) "
                 "WHERE o.is_operator = true "
                 f"AND {_non_operator('c')} "
                 "RETURN DISTINCT c.id",
-                params={"ops": sorted(trapped, key=str)}).result_set:
+                params={"ops": sorted(trapped, key=str)}).result_set
+                if trapped else ()):
             if row[0] and row[0] not in seen:
                 seen.add(row[0])
                 out.append(row[0])
-        return out
+        # ── EP-INERT ROOTS: dropped, because no converged pass can clear them ──
+        # `_mark_dirty`'s persist already excludes TERMINAL points (a flag on one
+        # could never clear — EP never re-includes terminal nodes, #2422). The
+        # same argument covers every id EP cannot AFFECT, and this door must not
+        # create such a root at all:
+        #
+        #   * a DRAFT claim — EP's selection is `_live_only`, which admits only a
+        #     live (or absent) status;
+        #   * a claim whose EVERY `IMPL|NAND` feeder is an operator-ish node EP
+        #     never selects — a draft operator (#780) or a legacy `op_type`-only
+        #     one (EP seeds factors only from `is_operator = true`). Measured
+        #     (#15768 review P2): both persisted a root that survived two
+        #     converged local passes AND a full pass, pinning
+        #     `_auto_dream_mode()` to 'local' — the #2422 class.
+        # ⛔ Dropping the marking is not losing it: `_promote_point` marks the
+        # promoted claim and its operator neighbourhood on the status→live
+        # transition, which is the first moment EP can compute it — and that is
+        # why a `run(include_draft=True)` escape-hatch pass reading a stale draft
+        # is the accepted cost of never stranding one.
+        batch = sorted(out, key=str)
+        inert = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            f"WHERE NOT {_live_only('n.status')} RETURN DISTINCT n.id",
+            params={"ids": batch},
+        ).result_set}
+        # ⛔ NULL-SAFE SPELLINGS. `o.is_operator` is ABSENT on a legacy
+        # `op_type`-only operator, and in Cypher `absent = true` is NULL — so
+        # `NOT (o.is_operator = true AND <live>)` is NULL for exactly the shape
+        # this filter exists to catch, the row is dropped from WHERE, and the
+        # legacy claim strands (measured: the first cut of this filter kept it).
+        # `coalesce(…, false)` on both conjuncts makes the predicate total.
+        op_ish = f"coalesce({self._OPERATOR_ISH.format(a='o')}, false)"
+        live_real_op = (
+            f"(coalesce(o.is_operator = true, false) "
+            f"AND {_live_only('o.status')})")
+        inert_feeder = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            "MATCH (o:Point)-[:IMPL|NAND]->(n) "
+            f"WHERE {op_ish} AND NOT {live_real_op} "
+            "RETURN DISTINCT n.id",
+            params={"ids": batch},
+        ).result_set}
+        live_feeder = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            "MATCH (o:Point)-[:IMPL|NAND]->(n) "
+            f"WHERE NOT ({op_ish} AND NOT {live_real_op}) "
+            "RETURN DISTINCT n.id",
+            params={"ids": batch},
+        ).result_set}
+        inert |= inert_feeder - live_feeder
+        return [pid for pid in out if pid not in inert]
 
     def _never_clearable_roots(self, proj, ids: list[str]) -> set[str]:
         """The subset of ``ids`` that no converged pass can clear (#15691).

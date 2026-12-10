@@ -393,3 +393,72 @@ def test_a_legacy_op_type_only_operator_marks_nothing_and_strands_nothing(sdk):
     assert sdk._ep_epoch() == epoch_before, (
         "nothing can recompute, so nothing is marked — the legacy-operator gap")
     assert not sdk._dirty_roots
+
+
+# ── EP-INERT roots: dropped rather than stranded ────────────────
+
+
+def test_a_draft_claim_about_the_record_is_not_marked(sdk):
+    """A `draft` claim is EP-INERT — `_live_only` admits only a live (or absent)
+    status — so no converged pass can AFFECT it and a flag on it never clears.
+
+    Marking it would therefore strand the root for the life of the graph (the
+    #2422 class), so the door drops it instead: `_promote_point` marks the claim
+    on the status→live transition, which is the first moment EP can compute it.
+    Measured (#15768 review P2) at the head before this rule: the flag survived
+    two converged local passes AND a full pass, `_auto_dream_mode()` 'local'.
+    """
+    sdk._get_proj().g.query(
+        "CREATE (d:Point {id:'draft-15691', pointKind:'statement', status:'draft', "
+        "ep_alpha:1.0, ep_beta:1.0, baseline_set:true}), "
+        "(e:Event {eventId:'summit-draft-15691', eventKind:'meeting', status:'live', "
+        "subject:'the summit was held in April'}) "
+        "WITH d, e MERGE (d)-[:aboutEvent]->(e)")
+    assert not _dirty_ids(sdk) and not sdk._dirty_roots, "raw fixture starts clean"
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge("summit-draft-15691", subject="the summit was held in March")
+
+    assert sdk._get_entity("summit-draft-15691")["subject"] == (
+        "the summit was held in March")
+    assert not _dirty_ids(sdk), (
+        "a draft claim is EP-inert: marking it would strand the root, not queue it")
+    assert not sdk._dirty_roots
+    assert sdk._ep_epoch() == epoch_before
+
+
+@pytest.mark.parametrize("op_props", [
+    "{id:$op, is_operator:true, op_type:'IMPL', direction:'bidirectional', "
+    "status:'draft'}",
+    "{id:$op, op_type:'IMPL', direction:'bidirectional', status:'live'}",
+], ids=["draft-operator", "legacy-op_type-only"])
+def test_a_claim_fed_only_by_an_EP_inert_operator_is_not_marked(sdk, op_props):
+    """The same rule one hop out: a claim whose ONLY feeder is an operator-ish
+    node EP never selects cannot be affected either.
+
+    EP seeds factors only from `is_operator = true` AND a `_live_only` status, so
+    a `draft` operator (#780) and a legacy `op_type`-only one both never run —
+    while the sweep still counts the claim as a participant and retains it.
+    Measured (#15768 review P2): the claim's root survived two converged local
+    passes and a full pass. A feeder that is NOT operator-ish keeps the marking —
+    the operator-less direct-edge arm can affect it — which is why the rule is
+    "every feeder is inert", not "any feeder is inert".
+    """
+    g = sdk._get_proj().g.query  # noqa: F841  (kept for symmetry with the rows above)
+    sdk._get_proj().g.query(
+        f"CREATE (o:Point {op_props}), "
+        "(c:Point {id:'inert-fed-15691', pointKind:'statement', status:'live', "
+        "ep_alpha:3.0, ep_beta:1.0, baseline_set:true}), "
+        "(e:Event {eventId:'summit-inert-15691', eventKind:'meeting', status:'live', "
+        "subject:'the summit was held in April'}) "
+        "WITH o, c, e MERGE (o)-[:IMPL {idx:0}]->(c) MERGE (c)-[:aboutEvent]->(e)",
+        params={"op": "inert-op-15691"})
+    assert not _dirty_ids(sdk) and not sdk._dirty_roots, "raw fixture starts clean"
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge("summit-inert-15691", subject="the summit was held in March")
+
+    assert not _dirty_ids(sdk), (
+        "EP never selects that factor, so a root here could never clear")
+    assert not sdk._dirty_roots
+    assert sdk._ep_epoch() == epoch_before
