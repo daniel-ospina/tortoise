@@ -419,8 +419,11 @@ def _about_linked(sdk, reading_id: str, option_id: str) -> bool:
     and ``0`` with the barrier. The static rail that keeps this barrier is
     ``tests/test_relationships_bounded.py::test_no_query_loses_its_id_predicate``;
     the embedded engine the unit lane runs this test on BINDS the unbarriered
-    shape (measured by removing the barrier), as does the pinned docker engine
-    4.20.6, so no lane can see the defect behaviourally —
+    shape (measured by removing the barrier), as does the docker pin the lane
+    and CI share (``tools/test_lane.py``'s ``LANE_IMAGE_PIN``,
+    ``falkordb/falkordb-server:v4.20.6`` — distinct from the ``v4.20.4`` the
+    self-host stack pins in ``docker-compose.yml``), so no lane can see the
+    defect behaviourally —
     ``tests/test_15147_close_readings.py::test_about_linked_reads_only_its_own_event``
     states the contract as a behaviour and says so in its own docstring.
     """

@@ -347,20 +347,29 @@ def test_about_linked_reads_only_its_own_event(sdk):
     ``_about_linked`` asks whether *this* reading carries its link, and a reply
     that reads it from a sibling's edge would retire the gap report the probe
     exists to produce (#15725). Two readings of the SAME option: one wired, one
-    whose ``about*`` write no-opped (the ``#3586`` silent-miss arm).
+    created without its ``about*`` edge — the state a no-oped write leaves (the
+    ``#3586`` silent-miss arm).
 
-    MEASURED ENGINE MATRIX — this test is a real red on the engine that has the
-    defect and is BLIND BY CONSTRUCTION on the one the unit lane pins, so state
-    that here rather than implying a guard the lane does not hold:
+    MEASURED ENGINE MATRIX — the ASSERTION is a red on the engine that has the
+    defect, but the fixture below builds an EMBEDDED graph, so no lane can
+    observe that red. State that here rather than implying the lane holds a
+    guard it does not:
 
       * **FalkorDB 6.0.1 (graph module 60001)** — the shipped query's ``e.id``
         predicate is DROPPED when no load-bearing ``WITH e`` separates it from
-        the following ``MATCH``, so ``e`` binds ANY ``:Event``: the unlinked
-        reading below answers ``True`` (``count=1``; ``count=21`` once twenty
-        more events each carry an ``about*`` edge to the same option — the count
-        is the FOREIGN edges, so it grows by one per extra linked event) and this
-        test FAILS. With the barrier it returns ``0`` and the test passes —
-        measured both ways on a throwaway 6.0.1 container.
+        the following ``MATCH``, so ``e`` binds ANY ``:Event``: an unlinked
+        reading answers ``True`` from a sibling's edge. On a MINIMAL two-reading
+        repro (one wired, one not) the unbarriered query returns ``count=1`` for
+        the unlinked reading (``count=21`` once twenty more events each carry an
+        ``about*`` edge to the same option — the count is the FOREIGN edges, so
+        it grows by one per extra linked event); with the barrier it returns
+        ``0``. Measured both ways on a throwaway 6.0.1 container.
+        ⚠️ THIS fixture yields ``2``/``22``, not ``1``/``21``: ``write_question``
+        already concludes the decision, and the selection door's
+        ``close_readings`` lands one linked close reading for the selected
+        option — so two readings are already wired before this test adds a
+        third. The ``1``/``21`` figures are the minimal repro's, not the
+        fixture's.
       * **The embedded engine this test actually runs on, plus FalkorDB 4.20.6
         (module 42006) and 6.0.4 (60004)** — the same unbarriered query BINDS
         (``count=0``; measured here by removing the barrier: this test still
