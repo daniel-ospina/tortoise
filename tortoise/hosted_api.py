@@ -16504,20 +16504,25 @@ def _label_set_publishable(labels: list[str]) -> bool:
 def _filter_delegation_payloads(provenance: dict | None) -> dict | None:
     """Apply #3998 to every non-publishable neighbour in the provenance chain.
 
-    ⛔ THE CALLEE DOES NOT FILTER, SO THE ROUTE MUST. ``TortoiseSDK._provenance``
-    builds its ``delegation`` arm with ``properties(n)`` — the whole node map —
-    for whatever the author is connected to (``sdk.py``: *"MATCH (s:Subject
-    {id:$sid})-[r]->(n) RETURN type(r), labels(n)[0], properties(n)"*). A
-    ``references`` edge from a Point/Subject to a ``:Source`` therefore carried
-    that Source's raw ``text`` back inside an ordinary ``graphs:read`` response —
-    the exact disclosure ``_layer_payload`` and ``_endpoint_preview`` refuse on
-    the same PR's other routes, arriving by a route that never asked for it.
+    ⛔ THIS IS NOW DEFENCE IN DEPTH, NOT THE FIX. #14630 closed the disclosure at
+    the CALLEE (``sdk._provenance`` routes every neighbour map through
+    ``publishable_payload(props, labels)``), because a per-door filter has to be
+    re-remembered by every door and this route was only one of them — the MCP
+    doors (``tortoise_provenance`` and
+    ``tortoise_check_confidence(include_provenance=True)``) served the same chain
+    unfiltered until that change. The wrapper stays because it is idempotent
+    (``publishable_payload`` returns a NEW dict in both arms and a filtered map
+    survives a second pass unchanged) and because it keeps this route's own
+    claim explicit.
 
-    The rule is applied HERE rather than at the callee because this route owns
-    the claim (the PR's own "a :Source's raw payload never rides the route"), and
-    because ``_provenance`` is reachable through the MCP door as well — fixing it
-    there is a wider behaviour change than this route needs, and is the better
-    home only if the surface owner takes it (filed as #14630).
+    ⛔ HISTORY, KEPT BECAUSE IT EXPLAINS THE SHAPE: the callee used to build the
+    ``delegation`` arm with ``properties(n)`` — the whole node map — sent with a
+    SINGLE label (``labels(n)[0]``), so a ``references`` edge to a ``:Source``
+    carried that Source's raw ``text`` back inside an ordinary ``graphs:read``
+    response, and a hybrid whose publishable label came FIRST answered an allowed
+    ``node_type`` and rode through any rule keyed on one label. Both are why the
+    filter grades the WHOLE label SET (``_delegation_entry_publishable``) and why
+    the callee now carries ``labels`` as an additive field.
 
     Only the properties of a neighbour that is not one of the four publishable
     labels are touched; every other node's map is returned as stored, so no other
