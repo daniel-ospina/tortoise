@@ -1402,7 +1402,8 @@ def refusal_code(status: int | float | None, detail: str = "") -> str:
     return _REFUSAL_CODE_BY_STATUS.get(code, "capture_client_error")
 
 
-def refusal_label(status: int | float | None, detail: str = "") -> str:
+def refusal_label(status: int | float | None, detail: str = "",
+                  retry_after: float | None = None) -> str:
     """The ONE rendering a retry/refusal LINE uses (#14700).
 
     ``HTTP <status> code=<code>[ retry_after=<n>s]``, or ``no response
@@ -1425,7 +1426,13 @@ def refusal_label(status: int | float | None, detail: str = "") -> str:
               and (isinstance(status, float) is False or math.isfinite(status))
               and abs(status) <= 1e9)
     head = f"HTTP {int(status)}" if usable else "no response"
+    # ⛔ THE WAIT MAY BE IN THE HEADER, so a caller that already parsed the refusal
+    # passes it in: a pre-#14704 in-flight 409 and the recording-disabled policy
+    # both carry no `code`, and only the WAIT tells a reader which is which
+    # (#14700 review). Body first, then the caller's parsed value.
     wait = _retry_after_seconds(detail if isinstance(detail, str) else "")
+    if wait is None:
+        wait = retry_after
     tail = "" if wait is None else f" retry_after={wait:g}s"
     return f"{head} code={code}{tail}"
 
@@ -1440,9 +1447,10 @@ def _is_recordable_conflict(refusal: dict) -> bool:
 
     * ``capture_session_in_flight`` — the server typed it: two producers raced one
       session and the winner finishes in ~30 s. NOT the box's state.
-    * a ``409`` whose BODY advertises a wait (``retry_after``) with no ``code`` — a
-      proxy that drops the code, a partially-typed build. NOT recorded: a wait in
-      the body is the race's signature.
+    * a ``409`` that advertises a wait ANYWHERE — the body's ``retry_after`` or the
+      ``Retry-After`` header — with no ``code``: the pre-#14704 in-flight race, a
+      proxy that drops the code, a partially-typed build. NOT recorded: a wait is
+      the race's signature.
     * a ``409`` with NO wait and no code — the org-policy refusal, "session
       recording is disabled for this team/graph". ``blocked``.
 
@@ -1470,12 +1478,14 @@ def _is_recordable_conflict(refusal: dict) -> bool:
     (A typed body that merely loses its ``retry_after`` is still excluded — the code
     gate runs first, which is why that is not a residual.)
 
-    Both are false warnings in the fail-closed direction — each supersedes itself
-    on the next pass that files anything (the ``attempted > 0`` arm) — and the
-    opposite error, hiding a real policy block, is the one that matters. Reading
-    the header to close them is not free: :class:`PostOutcome` would have to carry
-    it through both legs' transport, and prose-matching the legacy body is exactly
-    what #4614 forbids.
+    ⚠️ AND THE SYMMETRIC CASE, stated so this list is not read as a completeness
+    claim in one direction only: a ``409`` carrying a wait that is NOT the race (a
+    proxy that decorates every refusal with ``Retry-After``) is NOT recorded, and is
+    then indistinguishable from a policy block — the fail-OPEN direction, which the
+    paragraph above calls the error that matters. Today's server sends no
+    ``Retry-After`` on the policy arm (``hosted_api`` raises without headers), so the
+    shape is sound; a server that started advertising one would need this predicate
+    revisited rather than trusted.
     """
     if refusal.get("code") == CAPTURE_IN_FLIGHT_CODE:
         return False
@@ -1486,9 +1496,10 @@ def header_retry_after(raw: object) -> float | None:
     """Seconds from a ``Retry-After`` HEADER value, or ``None`` (#14700).
 
     TOTAL over every shape, like :func:`_retry_after_seconds`: absent, empty,
-    non-string, a delta-seconds value, an HTTP-date already past (0), a negative
-    or non-finite number each answer ``None`` or a sane non-negative float —
-    never a raise, because this runs inside the drain's per-entry path.
+    non-string, a numeric delta-seconds value (the only form accepted), an
+    HTTP-date, a negative or non-finite number each answer ``None`` or a sane
+    non-negative float — never a raise, because this runs inside the drain's
+    per-entry path.
 
     Only the form Tortoise (and every proxy in front of it) sends is needed:
     delta-seconds. An HTTP-date answers ``None`` — the client's own backoff then
@@ -4751,15 +4762,18 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
 
     * ``402 quota`` — charged to ``attempts``: YES; recorded: YES (the org's state).
     * ``429 capacity`` — charged: NO (box-level, #14350); recorded: YES.
-    * ``409`` in-flight, or a body advertising a wait — charged: YES; recorded: NO
-      (it clears itself, and it is the ENTRY's business — ``attempts``).
+    * ``409`` in-flight, or a wait advertised ANYWHERE (body ``retry_after`` or the
+      ``Retry-After`` header) — charged: YES; recorded: NO (it clears itself, and it
+      is the ENTRY's business — ``attempts``).
     * ``409`` untyped with no wait — charged: YES; recorded: YES (a policy no
       retry clears).
     * ``5xx`` / transport / ``408`` / ``3xx`` — charged: YES; recorded: NO.
-    * a PERMANENT refusal (``422``/``400``/…) — charged: NO and not deferred at
-      all: ``_flush_one`` QUARANTINES it before any of the arms above
-      (``_quarantine_entry``, terminal, kept — #7708). It therefore appears in
-      neither column, which is why the class is named here rather than omitted.
+    * a PERMANENT refusal (``422``/``400``/…) — charged: YES (``_quarantine_entry``
+      increments ``attempts`` and arms the window); recorded: NO — it is QUARANTINED
+      instead of deferred, terminal and kept (#7708). Named here because the arms
+      above never see it, not because it charges nothing.
+    * ``401``/``403``/``407`` policy — charged: YES; recorded: NO (kept and retried
+      once the credential or the org state is fixed — #4895).
 
     So "charged to attempts" does NOT imply "not recorded", and "recorded" does
     not imply "box-level charging" — the two questions are answered separately,

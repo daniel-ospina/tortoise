@@ -7816,9 +7816,13 @@ test("#14700: every refusal status renders a code, so no line can be unlabelled"
     [422, "bad payload", "capture_unprocessable"],
     [301, "", "capture_redirect"],
     // The Python leg's out-of-range bound, mirrored: both legs must render one
-    // input the same way (the bound was added to one leg only in round 1).
+    // input the same way. ⛔ The SLIVER matters — `1e9 + 0.5` truncated to
+    // `1000000000` passed a bound applied to the truncated value, which is how the
+    // two legs disagreed while every row here stayed green.
     [1e10, "", "capture_no_response"],
     [10 ** 20, "", "capture_no_response"],
+    [1e9 + 0.5, "", "capture_no_response"],
+    [-1e9 - 0.5, "", "capture_no_response"],
   ];
   for (const [status, detail, expected] of rows) {
     assert.equal(refusalCode(status, detail), expected, `code for ${status}`);
@@ -8077,6 +8081,45 @@ test("#14700: the conflict counts are CONFLICT-scoped, not the pass totals", asy
   // `flushSpool` does not write `status.json` (the extension's `recordOutcome`
   // does); the record itself is pinned by the durable-record rows above.
   assert.equal(summary.conflictRecord?.code, CAPTURE_STATE_CONFLICT_CODE);
+});
+
+test("#14700: the report LINE names the recordable class on a mixed pass", async () => {
+  // The line, not the summary: rendering `summary.conflict` (last-wins) named the
+  // benign in-flight race on a box whose `status.json` correctly said the
+  // recording-disabled policy, and printing the pass-wide `deferred` attributed
+  // another entry's deferral to the conflict (review findings, both legs).
+  //
+  // MUTATIONS THAT RED THIS: render `summary.conflict` instead of
+  // `summary.conflictRecord ?? summary.conflict`; or print `summary.deferred`.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-policy"));
+  writeSpoolEntry(spool, snapshot("sess-racing"));
+  writeSpoolEntry(spool, snapshot("sess-flaky"));
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+    if (body.session_id === "sess-policy") {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: "Session recording is disabled for this team/graph" }),
+      };
+    }
+    if (body.session_id === "sess-racing") {
+      return { ok: false, status: 409, json: async () => ({ detail: IN_FLIGHT_409 }) };
+    }
+    return { ok: false, status: 503, json: async () => ({ detail: "upstream is down" }) };
+  };
+  const lines: string[] = [];
+  const { lines: emitted } = await sessionStartLines(spool, fetchImpl);
+  lines.push(...emitted);
+  const line = lines.find((l) => l.includes("capture conflict")) ?? "";
+  assert.ok(line, `no conflict line: ${lines.join(" | ")}`);
+  assert.ok(line.includes("code=capture_state_conflict"), line);
+  assert.ok(!line.includes("code=capture_session_in_flight"), line);
+  assert.ok(line.includes("2 refusals"), line);
+  // Three refusals' worth of deferrals are in the pass total, but only the two
+  // conflicts belong to the conflict line.
+  assert.ok(/2 deferred on their own backoff clock/.test(line), line);
 });
 
 test("#14350: an EXPIRED lease is never RESURRECTED by its own holder", async () => {

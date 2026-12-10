@@ -1527,7 +1527,16 @@ async function post(
     // #14700: the advertised wait, from the header (the body may also carry one).
     // Total: an absent/short-circuited `headers` (every test double) answers
     // `undefined`, and an unparseable value is not a verdict.
-    const retryAfterS = headerRetryAfter(res.headers);
+    // ⛔ The ACCESS is guarded, not just the `get` (review finding): a response
+    // double whose `headers` GETTER throws would otherwise jump to the outer catch,
+    // which returns no `status` at all — turning a real `409` into an unlabelled
+    // "no response" and dropping it out of the conflict class.
+    let retryAfterS: number | undefined;
+    try {
+      retryAfterS = headerRetryAfter(res.headers);
+    } catch {
+      retryAfterS = undefined;
+    }
     return { ok: false, status: res.status, detail, ...(retryAfterS !== undefined ? { retry_after_s: retryAfterS } : {}) };
   } catch (err) {
     const reason = err instanceof Error && err.name === "AbortError"
@@ -5845,10 +5854,18 @@ export function refusalCode(status?: number | null, detail = ""): string {
  * reader who learned that line reads every other one the same way. Mirrors
  * `capture_spool.refusal_label`.
  */
-export function refusalCodeLine(status?: number | null, detail = ""): string {
+export function refusalCodeLine(
+  status?: number | null,
+  detail = "",
+  retryAfterS?: number,
+): string {
   const code = refusalCode(status, detail);
   const head = statusWithinBounds(status) ? `HTTP ${Math.trunc(status as number)}` : "no response";
-  const wait = retryAfterSeconds(detail);
+  // ⛔ THE WAIT MAY BE IN THE HEADER, so a caller that already parsed the refusal
+  // passes it in: a pre-#14704 in-flight 409 and the recording-disabled policy both
+  // carry no `code`, and only the wait tells a reader which is which (mirrors
+  // `capture_spool.refusal_label`).
+  const wait = retryAfterSeconds(detail) ?? (typeof retryAfterS === "number" ? retryAfterS : undefined);
   return `${head} code=${code}${wait === undefined ? "" : ` retry_after=${wait}s`}`;
 }
 
@@ -7502,9 +7519,11 @@ function refusalLabel(reason: string | undefined): string {
   // ⛔ The words name the CLASS, never a cause. `capture_session_in_flight` is a
   // race with another writer (clears in ~30 s); `capture_state_conflict` is a 409
   // the server did not type, which MAY be the recording-disabled policy and may be
-  // a proxy or a pre-#14704 server — this leg cannot tell them apart without
-  // prose-matching (#4614), so it must not send the operator to reverse a policy
-  // that was never involved. Neither is "wait for a slot" (capacity) or "buy a
+  // a proxy's. It is NOT true that this leg cannot tell them apart — the CLASS
+  // decision is made earlier, in `recordableConflict`, from the advertised wait —
+  // but `reason` stores the code ALONE and cannot carry that wait, so the WORD can
+  // only name the class (the wait reaches the operator on the lines rendered by
+  // `refusalCodeLine`). Neither word is "wait for a slot" (capacity) or "buy a
   // plan" (quota).
   if (reason === CAPTURE_IN_FLIGHT_CODE) return "capture in flight";
   if (reason === CAPTURE_STATE_CONFLICT_CODE) return "capture state conflict";
@@ -8005,6 +8024,7 @@ function reportFlush(
       `spool flush (${where}): capture conflict (${refusalCodeLine(
         shown.status,
         shown.detail,
+        shown.retry_after,
       )}) — ${n} refusal${n === 1 ? "" : "s"}, ` +
         `${summary.conflictDeferred ?? 0} deferred on their own backoff clock` +
         ((summary.conflictSkipped ?? 0) > 0
@@ -8216,11 +8236,22 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         // server accepted a capture, not proof the allowance lifted. The window
         // is one pass wide: a still-exhausted quota refuses the NEXT attempt
         // and re-marks it in the same pass that attempted it.
-        next = {
-          version: 1,
-          state: "ok",
-          updated_at: new Date().toISOString(),
-        };
+        // ⛔ A CONFLICT BLOCK IS NOT ERASED BY A PASS THAT FILED NOTHING — the
+        // Python twin's arm (`capture_spool._record_capture_status`), and it must
+        // stay the same because both legs write ONE `status.json`. This arm is
+        // broader than "the next pass that files anything": a pass that merely
+        // ATTEMPTED an unrelated entry and was refused (a 503, a transport error)
+        // also lands here, and clearing a standing policy block on that evidence
+        // made `tortoise doctor` report a healthy box while recording was still
+        // switched off (review finding — the Python half alone left the Pi leg
+        // erasing the record whenever it drained last).
+        const priorIsConflict =
+          previous?.state === "blocked" &&
+          (previous.reason === CAPTURE_STATE_CONFLICT_CODE ||
+            previous.reason === CAPTURE_IN_FLIGHT_CODE);
+        next = priorIsConflict && summary.filed === 0
+          ? { ...previous, updated_at: new Date().toISOString() }
+          : { version: 1, state: "ok", updated_at: new Date().toISOString() };
       }
       // ⛔ THE CLAIM POLICY IS ONE EXPORTED FUNCTION, not four call sites: see
       // `applyClaimPolicy` for the rule and for the review finding (F1) that made it

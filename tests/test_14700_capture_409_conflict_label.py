@@ -432,12 +432,11 @@ def test_an_untyped_409_that_advertises_a_WAIT_is_NOT_a_box_state(tmp_path):
     MUTATION THAT REDS THIS: gate the record on the code alone
     (`code != CAPTURE_IN_FLIGHT_CODE`) instead of `_is_recordable_conflict`.
 
-    ⚠️ THE RESIDUAL, pinned by the row below: this client reads the refusal BODY,
-    not the `Retry-After` header (`PostOutcome` carries no headers), so a
-    pre-#14704 server — whose wait is in the header and whose body is bare prose —
-    is indistinguishable from the policy conflict and IS recorded. That is the
-    fail-closed direction (a loud, self-healing warning rather than a hidden policy
-    block), and `_is_recordable_conflict`'s docstring states it.
+    ⛔ The client reads the wait from the BODY here and from the `Retry-After`
+    HEADER as well (`PostOutcome.retry_after_s`), so a pre-#14704 in-flight race is
+    recognised and NOT recorded either — see the transport row above. What remains
+    recorded is a `409` with neither a code nor a wait anywhere, which is
+    indistinguishable from the policy refusal (the fail-closed direction).
     """
     body = '{"detail": {"retry_after": 30}}'
     root = tmp_path / "spool"
@@ -454,6 +453,57 @@ def test_an_untyped_409_that_advertises_a_WAIT_is_NOT_a_box_state(tmp_path):
     record = read_capture_status(root)
     assert record is None or record.get("state") != "blocked"
     assert "409" not in capture_health_line(root).line
+
+
+def test_the_TRANSPORT_carries_the_Retry_After_header_into_the_outcome(monkeypatch):
+    """The real seam: `_session_post` must populate `PostOutcome.retry_after_s` from
+    the response HEADER, because a pre-#14704 server puts the wait nowhere else.
+
+    MUTATION THAT REDS THIS: drop the header read in `_session_post` (or the
+    `retry_after_s=` it passes) → the outcome loses the wait, the refusal is named
+    `capture_state_conflict` with no wait, and `_is_recordable_conflict` records the
+    normal in-flight race as a standing `capture: BLOCKED`.
+    """
+    import email.message
+    import io
+    from urllib.error import HTTPError
+
+    from tortoise import __main__ as cli
+    from tortoise.capture_spool import _is_recordable_conflict
+
+    headers = email.message.Message()
+    headers["Retry-After"] = "30"
+    err = HTTPError("https://api.example/v1/sessions", 409, "Conflict", headers,
+                    io.BytesIO(b'{"detail": "a capture for this session_id is '
+                               b'already in flight - retry shortly"}'))
+    # `urlopen` is imported INSIDE `_session_post`, so the patched attribute must be
+    # the one urllib.request resolves at call time.
+    import urllib.request
+
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda *a, **k: (_ for _ in ()).throw(err))
+
+    post = cli._session_post("tt_test_key", "https://api.example")
+    outcome = post({"session_id": "legacy", "turns": []})
+
+    assert outcome.ok is False and outcome.status == 409
+    assert outcome.retry_after_s == 30.0, "the header wait must reach the outcome"
+    refusal = conflict_refusal(outcome)
+    assert refusal["retry_after"] == 30
+    assert _is_recordable_conflict(refusal) is False
+
+
+@pytest.mark.parametrize("raw,expected", [
+    (None, None), ("", None), ("   ", None), ("30", 30.0), ("30 ", 30.0),
+    ("0", 0.0), ("-5", None), ("nan", None), ("inf", None), ("1e400", None),
+    ("Wed, 21 Oct 2015 07:28:00 GMT", None), (30, None), (["30"], None),
+])
+def test_the_header_parser_is_total(raw, expected):
+    """`header_retry_after` runs inside the drain's per-entry path, so no shape may
+    raise. MUTATION THAT REDS THIS: replace the `float` guard with a bare cast."""
+    from tortoise.capture_spool import header_retry_after
+
+    assert header_retry_after(raw) == expected
 
 
 def test_a_pre_14704_in_flight_409_is_recognised_by_its_HEADER_wait(tmp_path):
@@ -506,32 +556,41 @@ def test_a_typed_409_stripped_of_its_wait_is_still_excluded(tmp_path):
 
 def test_a_standing_conflict_survives_a_pass_that_FILED_nothing(tmp_path):
     """The `attempted > 0` supersede arm is broader than "the next pass that files
-    anything": it also fires for a pass that merely ATTEMPTED an unrelated entry and
-    was refused. Clearing a standing policy block on that evidence made `tortoise
+    anything": a pass that merely ATTEMPTED an unrelated entry and was refused also
+    lands there. Clearing a standing policy block on that evidence made `tortoise
     doctor` pass while recording was still switched off — newly reachable because a
     409 can now write `blocked` at all (round-3 review).
+
+    ⛔ The construction is the shape the carry exists for: the conflicted entry is
+    NOT re-attempted (it is not even in the spool any more), so no conflict reaches
+    `_flush_one` and the `ok` arm is the ONLY thing that could run.
 
     MUTATION THAT REDS THIS: drop the `prior_is_conflict and summary.filed == 0`
     carry in `_record_capture_status`'s `ok` arm.
     """
-    root = tmp_path / "spool"
-    write_spool_entry(root, _snapshot("policy"))
-    write_spool_entry(root, _snapshot("other"))
+    from tortoise.capture_spool import write_capture_status
 
-    def policy_then_nothing(payload):
-        if payload["session_id"] == "policy":
-            return PostOutcome(ok=False, status=409, detail=POLICY_BODY)
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("unrelated"))
+    # A prior pass recorded the standing policy block.
+    write_capture_status(root, {
+        "version": 1,
+        "state": "blocked",
+        "reason": CAPTURE_STATE_CONFLICT_CODE,
+        "status": 409,
+        "updated_at": "2026-12-10T00:00:00.000Z",
+    })
+
+    def post(payload):
         return PostOutcome(ok=False, status=503, detail="upstream is down")
 
-    flush_spool(root, policy_then_nothing, now=1000.0)
-    assert read_capture_status(root)["state"] == "blocked"
-
-    # Second pass: the conflicted entry is inside its backoff, so only the OTHER
-    # entry is attempted — and it 503s. Nothing is filed.
-    summary = flush_spool(root, policy_then_nothing, now=1000.0 + 31_000)
-    assert summary.filed == 0
-    assert read_capture_status(root)["state"] == "blocked", \
+    summary = flush_spool(root, post, now=1000.0)
+    assert summary.attempted == 1 and summary.filed == 0
+    assert summary.conflict_record is None, "no conflict reached this pass at all"
+    record = read_capture_status(root)
+    assert record["state"] == "blocked", \
         "a standing policy block was erased by a pass that filed nothing"
+    assert record["reason"] == CAPTURE_STATE_CONFLICT_CODE
 
 
 def test_the_record_does_not_depend_on_queue_order(tmp_path):

@@ -10308,7 +10308,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
         # reading like a rate.
         print(
             f"capture deferred: session {session_id} is spooled and will retry "
-            f"({refusal_label(outcome.status, outcome.detail)})",
+            f"({refusal_label(outcome.status, outcome.detail, outcome.retry_after_s)})",
             file=_sys.stderr,
         )
         print(f"Spooled session: {session_id}")
@@ -10906,7 +10906,8 @@ def _cmd_session_drain(api_key: str, api_url: str,
         conflict = summary.conflict_record or summary.conflict
         print(f"spool drain: capture conflict "
               f"({refusal_label(conflict.get('status'),
-                                str(conflict.get('detail') or ''))}"
+                                str(conflict.get('detail') or ''),
+                                conflict.get('retry_after'))}"
               f") — {seen} refusal{'s' if seen != 1 else ''}, "
               f"{summary.conflict_deferred} deferred on their own backoff clock"
               + (f", {summary.conflict_skipped} already filed by a concurrent "
@@ -12368,7 +12369,8 @@ def _cmd_sessions_import(args) -> int:
                               session_id=session_id)
         return 1
 
-    def _spool_if_retryable(status: int | None, detail: str) -> None:
+    def _spool_if_retryable(status: int | None, detail: str,
+                            retry_after_s: float | None = None) -> None:
         """Park the turns in the DURABLE SPOOL unless the refusal is TERMINAL.
 
         The server's capture guard REFUSES rather than enqueues (its capacity
@@ -12485,7 +12487,7 @@ def _cmd_sessions_import(args) -> int:
                     # points).
                     print(f"Spooled session: {session_id} — a retry is waiting "
                           "on the backoff window (last: "
-                          f"{refusal_label(status, detail)}); "
+                          f"{refusal_label(status, detail, retry_after_s)}); "
                           "a later drain will file it.",
                           file=_sys.stderr)
                 else:
@@ -12617,7 +12619,16 @@ def _cmd_sessions_import(args) -> int:
             return 0
         _record_capture_error(harness, f"import failed (HTTP {e.code}): {body}",
                               session_id=session_id)
-        _spool_if_retryable(e.code, body)
+        # #14700: the advertised wait can live ONLY in the header (a pre-#14704
+        # server), and it is what separates the in-flight race from a policy
+        # refusal on the line this path prints.
+        try:
+            from tortoise.capture_spool import header_retry_after as _hra
+            _advertised = _hra(e.headers.get("Retry-After")) \
+                if e.headers is not None else None
+        except Exception:
+            _advertised = None
+        _spool_if_retryable(e.code, body, _advertised)
         return 1
     except URLError as e:
         print(f"Cannot reach API at {api_url}: {e.reason}", file=_sys.stderr)
