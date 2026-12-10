@@ -481,7 +481,7 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
     ext = (REPO / "tortoise" / "pi-hooks" / "tortoise-capture.ts").as_uri()
     driver = tmp_path / "capture-409.mjs"
     driver.write_text(
-        f'import {{ flushSpool, writeSpoolEntry, readSpoolEntry, captureHealthLine }} from "{ext}";\n'
+        f'import {{ flushSpool, writeSpoolEntry, readSpoolEntry, captureHealthLine, conflictRefusal }} from "{ext}";\n'
         f'import tortoiseCapture from "{ext}";\n'
         "import { mkdtempSync } from 'node:fs';\n"
         "import { tmpdir } from 'node:os';\n"
@@ -552,6 +552,49 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
         "    message: 'already in flight', retry_after: 30 });\n"
         "  out.flushLine = inflight.lines.filter((l) => l.includes('spool flush ('));\n"
         "}\n"
+        "{\n"
+        "  // #14700 review: the ANCHOR, on this leg. An unanchored reader names a\n"
+        "  // depth-3 code, or one quoted inside a message, and `conflictRefusal`\n"
+        "  // then marks the turn terminal on prose.\n"
+        "  const depth3 = '{\"detail\": {\"error\": {\"code\": \"capture_capacity_saturated\"}, \"x\": 1';\n"
+        "  const quoted = '{\"detail\": {\"message\": \"the server said \\\"code\\\": \\\"capture_recording_disabled\\\"\", \"x\": 1';\n"
+        "  const cutMsg = '{\"detail\": {\"code\": \"capture_session_in_flight\", \"message\": \"a capture for this session_id is already in flight — retry shortly\", \"retry_after\": 30';\n"
+        "  out.anchor = {\n"
+        "    depth3: conflictRefusal({ status: 409, detail: 'HTTP 409 — ' + depth3 }),\n"
+        "    quoted: conflictRefusal({ status: 409, detail: 'HTTP 409 — ' + quoted }),\n"
+        "    cut: conflictRefusal({ status: 409, detail: 'HTTP 409 — ' + cutMsg })\n"
+        "  };\n"
+        "}\n"
+        "{\n"
+        "  const big = 'x'.repeat(200000);\n"
+        "  // ⛔ 422, not 502: a 5xx is RETRYABLE, so it is deferred and never writes a\n"
+        "  // discard record — an assertion on its length would be vacuous (measured:\n"
+        "  // it read 0 both before and after the fix). Both arms are therefore driven at\n"
+        "  // a status that actually discards, and the record COUNT is returned so the\n"
+        "  // assertion cannot pass on an empty ledger.\n"
+        "  const run = async (body, parseable) => {\n"
+        "    const dir = mkdtempSync(join(tmpdir(), 'cap409-cap-'));\n"
+        "    writeSpoolEntry(dir, snap('sess-cap'));\n"
+        "    const s = await flushSpool(cfg, { dir, now: 1000, fetchImpl: async () => ({\n"
+        "      ok: false, status: 422, text: async () => body,\n"
+        "      json: async () => { if (!parseable) throw new SyntaxError('x');\n"
+        "        return JSON.parse(body); } }) });\n"
+        "    return { discarded: s.discarded.length,\n"
+        "      len: ((s.discarded[0] || {}).detail || '').length };\n"
+        "  };\n"
+        "  const json422 = JSON.stringify({ detail: [{ loc: ['body'], input: big }] });\n"
+        "  const rawNoDetail = '{\"retry_after\": 30}';\n"
+        "  const dirNoDetail = mkdtempSync(join(tmpdir(), 'cap409-nd-'));\n"
+        "  writeSpoolEntry(dirNoDetail, snap('sess-nd'));\n"
+        "  const ndSummary = await flushSpool(cfg, { dir: dirNoDetail, now: 1000,\n"
+        "    fetchImpl: async () => ({ ok: false, status: 409,\n"
+        "      text: async () => rawNoDetail, json: async () => JSON.parse(rawNoDetail) }) });\n"
+        "  out.cap = { json422: await run(json422, true),\n"
+        "    html422: await run('<html>' + big, false) };\n"
+        "  out.noDetail = { deferred: ndSummary.deferred,\n"
+        "    conflict: ndSummary.conflict || null,\n"
+        "    conflictRecord: ndSummary.conflictRecord || null };\n"
+        "}\n"
         "console.log(JSON.stringify(out));\n",
         encoding="utf-8",
     )
@@ -593,6 +636,39 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
     assert capacity["attempts"] == 0, (
         "the Pi leg charged a box-level 429 to the entry (#14350)")
     assert capacity["refusalCodes"] == {"capture_capacity_saturated": 1}
+
+    # 4d. The ANCHOR, on this leg: a cut body is named, a body the JSON parser
+    #     REFUSES is not. MUTATION THAT REDS THIS: unanchor the reader (`.search`
+    #     instead of `.match`, or drop the envelope head).
+    anchor = out["anchor"]
+    assert anchor["depth3"] is None or (
+        anchor["depth3"]["code"] != "capture_capacity_saturated"), anchor["depth3"]
+    assert anchor["quoted"] is None or (
+        anchor["quoted"]["code"] != CAPTURE_RECORDING_DISABLED_CODE), anchor["quoted"]
+    assert anchor["cut"]["code"] == CAPTURE_IN_FLIGHT_CODE, anchor["cut"]
+    assert "already in flight" in (anchor["cut"]["detail"] or ""), anchor["cut"]
+
+    # 4e. BOTH arms of `post()` are capped: a well-formed oversized 422 (the
+    #     pydantic shape) and an unparseable 502 page. A cap on the non-JSON arm
+    #     alone left the parsed one writing a 200 KB discard line.
+    #     MUTATION THAT REDS THIS: cap only the `raw` branch.
+    cap = out["cap"]
+    for arm in ("json422", "html422"):
+        assert cap[arm]["discarded"] == 1, cap
+        assert 0 < cap[arm]["len"] <= 4200, cap
+
+    # 4f. An error body with NO `detail` now carries its raw JSON, which is what the
+    #     Python leg has always done — so a top-level `retry_after` is readable and
+    #     the refusal is not recorded as a box state.
+    #     MUTATION THAT REDS THIS: drop the `raw` fallback from `post()`.
+    no_detail = out["noDetail"]
+    assert no_detail["deferred"] == 1, no_detail
+    assert no_detail["conflict"]["terminal"] is False, no_detail
+    # The top-level `retry_after` is READABLE (that is what carrying the raw body
+    # buys) and the box is NOT recorded blocked on it — the two facts the row
+    # claims. MUTATION THAT REDS THIS: drop the `raw` fallback from `post()`.
+    assert no_detail["conflict"]["retry_after"] == 30, no_detail
+    assert no_detail["conflictRecord"] is None, no_detail
 
     # 5. The POLICY arm's health line SURVIVES an empty queue (the entry it refused
     #    is terminal and kept, so `queued == 0` is the refusal's own doing — not
@@ -638,51 +714,6 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
 # one is a different question: does the code survive the transport, does the record
 # survive a later pass, does the line tell the truth, and does a resolved race stay
 # out of the record.
-
-
-def test_a_LONG_typed_body_keeps_its_CODE_through_the_drain_transport() -> None:
-    """A machine-readable refusal body must survive the drain's size bound.
-
-    MEASURED DEFECT THIS PINS: `tortoise._session_post` handed the spool
-    `detail=body[:500]`. The TEAM sentence fits (256 bytes), but the GRAPH-layer
-    one is 512 bytes with a 36-char graph id — so the slice cut the JSON
-    mid-`message`, `_parsed_refusal_code` answered `None`, and the POLICY `409`
-    was classified `capture_state_conflict`: retried forever, labelled as an
-    untyped conflict, and given a DIFFERENT disposition from the Pi leg (which
-    parses the untruncated body) on ONE shared spool.
-
-    MUTATION THAT REDS THIS: revert `_bounded_error_body` to `body[:500]` (or drop
-    its JSON arm) — `conflict_refusal` then answers `state_conflict`, `terminal`
-    False.
-    """
-    from tortoise.__main__ import _ERROR_BODY_CHARS, _bounded_error_body
-    from tortoise.hosted_api import _capture_recording_disabled_body
-
-    gid = "0f8c1a2b-3d4e-4f50-8a9b-0c1d2e3f4a5b"   # a real-shaped graph id
-    message = (
-        "Session recording is disabled for this graph (override). "
-        "Enable it via PATCH /v1/graphs/" + gid + " with {recording: true} "
-        "(or {recording: null} to inherit the team default), or via the "
-        "tortoise_graph_set_recording MCP tool — both need management authority "
-        "(a team:manage scope, or the legacy full-access team key); otherwise "
-        "ask your team owner or admin, who can switch recording on for this "
-        "graph in the dashboard's Graphs tab."
-    )
-    body = json.dumps(_capture_recording_disabled_body(message))
-    assert len(body) > _ERROR_BODY_CHARS, (
-        "this fixture must be LONGER than the prose bound, or the row proves nothing")
-
-    conflict = conflict_refusal(
-        PostOutcome(ok=False, status=409, detail=_bounded_error_body(body)))
-    assert conflict is not None
-    assert conflict["code"] == CAPTURE_RECORDING_DISABLED_CODE
-    assert conflict["terminal"] is True
-    # …and the sentence is still readable, not just the code: an operator needs it.
-    kept = _bounded_error_body(body)
-    assert _parsed_refusal_message(kept) == message
-
-    # A PROSE body stays bounded — the relaxation is scoped to machine-readable ones.
-    assert len(_bounded_error_body("x" * 5000)) == _ERROR_BODY_CHARS
 
 
 def test_a_STANDING_policy_block_survives_a_later_UNRELATED_pass(tmp_path: Path) -> None:
@@ -1695,3 +1726,338 @@ def test_the_Pi_leg_treats_an_UNREADABLE_scan_as_UNKNOWN_not_zero(
     assert out["unreadable"] == "undefined", (
         "an unreadable scan answered a NUMBER, so the Pi leg will release the "
         f"standing block on a read refusal: {out}")
+
+
+def _graph_layer_policy_body() -> str:
+    """The GRAPH-layer `409` body, whole — the LONGEST refusal on this route.
+
+    It interpolates the graph id, which is what pushes it past the old transport cap.
+    On the wire (starlette's compact separators, the `{"detail": …}` envelope):
+    486 chars / 488 B for `default`, 497 / 499 for a `g_<16hex>` id (what
+    `sdk._graph_create` and `supabase_control` mint — that one FITS), and 507 / 509
+    for the `g_<26hex>` id `hosted_api._provision_graph` mints through `_short_id()`.
+
+    ⛔ THE 26-HEX SHAPE IS THE FIXTURE, and the arm is chosen from the tree rather
+    than invented: `graph_identity.GRAPH_ID_PATTERN` is `g_[0-9a-f]{8,32}` and its
+    comment names exactly these two mints ("the shape every mint produces"). A
+    UUID-shaped id is NOT a control-plane graph id — `is_graph_id_shaped` answers
+    False for one and no row carries it — so a fixture built on one would measure a
+    shape this product never produces.
+    """
+    import json as _json
+
+    from tortoise import hosted_api as ha
+
+    gid = "g_a1b2c3d4e5f60718293a4b5c6d"   # 26 hex — `_short_id()`, `_provision_graph`
+    sentence = (
+        "Session recording is disabled for this graph (override). "
+        "Enable it via PATCH /v1/graphs/" + gid + " with "
+        "{recording: true} (or {recording: null} to inherit the "
+        "team default), or via the tortoise_graph_set_recording "
+        "MCP tool — both need management authority (a team:manage "
+        "scope, or the legacy full-access team key); otherwise ask "
+        "your team owner or admin, who can switch recording on for "
+        "this graph in the dashboard's Graphs tab."
+    )
+    # ⛔ COMPACT SEPARATORS: starlette's `JSONResponse.render` is the serializer the
+    # client actually receives (`separators=(",", ":")`), and the default form
+    # overstates the length by 4 chars — enough to make a body that FITS look like
+    # one that was cut (measured in review: the `g_<16hex>` arm is 497 chars on the
+    # wire, not 501).
+    return _json.dumps(
+        {"detail": ha._capture_recording_disabled_body(sentence)},
+        ensure_ascii=False, separators=(",", ":"))
+
+
+
+def test_a_LONG_typed_body_keeps_its_CODE_through_the_drain_transport() -> None:
+    """A machine-readable refusal body must survive the drain's size bound.
+
+    MEASURED DEFECT THIS PINS: `tortoise._session_post` handed the spool
+    `detail=body[:500]`. The TEAM-layer typed body fits (`264` B on the wire), but
+    the GRAPH-layer one is `507` chars / `509` B with the `g_<26hex>` id
+    `_provision_graph` mints — so the slice cut the JSON mid-`message`, the POLICY
+    `409` lost the sentence an operator has to read, and BEFORE the client grew its
+    prefix reader the code was lost too (it was classified `capture_state_conflict`:
+    retried forever, labelled as an untyped conflict, and given a DIFFERENT
+    disposition from the Pi leg, which parses the untruncated body, on ONE shared
+    spool).
+
+    ⛔ WHICH HALF THIS ROW PINS, stated exactly because the two are no longer the
+    same: WITH the prefix reader, a `[:500]` cut still yields the CODE (that is
+    `test_a_TRUNCATED_typed_body_still_names_its_code`'s row) — what it loses is the
+    SENTENCE. So the mutation below reds on the message assertion, not on the code.
+
+    MUTATION THAT REDS THIS: revert `_bounded_error_body` to `body[:500]` — the
+    transport re-cuts the JSON and `_parsed_refusal_message` answers `None`, losing
+    the remedy sentence the record exists to carry.
+    """
+    from tortoise.__main__ import _ERROR_BODY_CHARS, _bounded_error_body
+
+    # ⛔ THE FIXTURE IS THE SHARED ONE, so the row measures the shape the docstring
+    # names: the graph-layer body on the wire (`{"detail": …}`, compact separators)
+    # carrying the `g_<26hex>` id `_provision_graph` mints — 507 chars / 509 B.
+    body = _graph_layer_policy_body()
+    assert len(body) > _ERROR_BODY_CHARS, (
+        "this fixture must be LONGER than the prose bound, or the row proves nothing")
+    message = json.loads(body)["detail"]["message"]
+
+    conflict = conflict_refusal(
+        PostOutcome(ok=False, status=409, detail=_bounded_error_body(body)))
+    assert conflict is not None
+    assert conflict["code"] == CAPTURE_RECORDING_DISABLED_CODE
+    assert conflict["terminal"] is True
+    # …and the sentence is still readable, not just the code: an operator needs it.
+    kept = _bounded_error_body(body)
+    assert _parsed_refusal_message(kept) == message
+
+    # A PROSE body stays bounded — the relaxation is scoped to machine-readable ones.
+    assert len(_bounded_error_body("x" * 5000)) == _ERROR_BODY_CHARS
+
+
+
+def test_a_LONG_message_is_read_like_the_Pi_leg_reads_it() -> None:
+    """No length bound on the value — the Pi twin has none, and parity is the point.
+
+    An earlier cut refused a value longer than 2000 chars, which the Pi leg never
+    did: on a body whose intact `message` exceeded it, Python answered `None` and the
+    ledger printed its generic fallback while the Pi leg carried the server's own
+    sentence. Measured as the ONE shape (of 23 driven) where the two readers diverged.
+
+    MUTATION THAT REDS THIS: reinstate `len(text) > 2000: return None`.
+    """
+    from tortoise.capture_spool import _parsed_refusal_message
+
+    long_message = "s" * 2500
+    body = ('{"detail": {"code": "c", "message": "' + long_message + '", "y": 1')
+    assert _parsed_refusal_message(body) == long_message
+
+
+def test_a_TRUNCATED_typed_body_still_names_its_code() -> None:
+    """The transport caps the response body; the refusal must survive the cap.
+
+    At the pre-#14700 cap of 500 the GRAPH-layer body (507 chars / 509 B on the wire
+    with the `g_<26hex>` id `_provision_graph` mints) was cut MID-JSON,
+    `json.loads` raised, and the
+    client fell back to `capture_state_conflict` — so the policy refusal was retried
+    on the capacity cadence and then dropped. That is #14700's defect, on the arm a
+    per-graph override actually produces.
+
+    MUTATION THAT REDS THIS: drop the `_refusal_field_prefix` fallback from
+    `_parsed_refusal_code`'s `except` arm.
+    """
+    from tortoise.capture_spool import conflict_refusal
+
+    body = _graph_layer_policy_body()
+    assert len(body) > 500, (
+        "this fixture must exceed the cap it is about, or the row proves nothing")
+    truncated = body[:500]
+    assert not truncated.rstrip().endswith("}")
+    named = conflict_refusal(PostOutcome(ok=False, status=409, detail=truncated))
+    assert named["code"] == CAPTURE_RECORDING_DISABLED_CODE, truncated
+    assert named["terminal"] is True
+    # …and the whole body is honoured too, so the fallback is not the only path.
+    whole = conflict_refusal(PostOutcome(ok=False, status=409, detail=body))
+    assert whole["code"] == CAPTURE_RECORDING_DISABLED_CODE
+
+
+def test_an_unhashable_recorded_reason_does_not_SKIP_the_durable_write(
+        tmp_path: Path) -> None:
+    """The THIRD membership site — the one whose raise nobody sees.
+
+    `_record_capture_status`'s standing carry reads the same shared, unvalidated
+    `status.json`, and its only caller (`_flush_claimed`) wraps it in
+    `contextlib.suppress(Exception)`. So the same `TypeError: unhashable type` that
+    went blind on the health line did not raise here — it SKIPPED the durable record
+    write, silently: the box kept whatever the previous pass had claimed and the
+    pass's own cause (`quota_exceeded` below) never reached disk. This site is
+    #15773's, which is why it is converted HERE, in the layer that lands second.
+
+    MUTATION THAT REDS THIS: `prior_reason in _STANDING_REFUSAL_REASONS` instead of
+    `_is_standing_refusal(prior_reason)` — the call raises and the record stays the
+    one seeded below.
+    """
+    from tortoise.capture_spool import (
+        FlushSummary,
+        _record_capture_status,
+        read_capture_status,
+        write_capture_status,
+    )
+
+    write_capture_status(tmp_path, {
+        "version": 1, "state": "ok",
+        "reason": {"code": CAPTURE_RECORDING_DISABLED_CODE},
+        "updated_at": "2026-11-25T00:00:00Z",
+    })
+    _record_capture_status(tmp_path, FlushSummary(
+        quota={"code": "quota_exceeded", "status": 402, "detail": "monthly cap"},
+        policy_parked=1,
+    ))
+    after = read_capture_status(tmp_path)
+    assert after is not None, "the pass wrote nothing at all"
+    assert after.get("state") == "blocked", after
+    assert after.get("reason") == "quota_exceeded", after
+
+
+def test_an_unhashable_recorded_reason_does_not_crash_the_health_line(
+        tmp_path: Path) -> None:
+    """`status.json` is SHARED and unvalidated: the reason may be any JSON value.
+
+    A bare set MEMBERSHIP on it raises `TypeError: unhashable type` out of
+    :func:`capture_health_line` — measured: the pinned line printed nothing and
+    `doctor` degraded to "check unavailable" on one hand-written record, i.e. the
+    health surface that #14700 exists to make truthful went blind instead. The Pi
+    twin cannot raise on the same file (`STANDING_REFUSAL_REASONS.has(recorded.reason
+    ?? "")` — `Set.has` is total and answers false for a non-string), so this leg was
+    the only one that could fail; the two must agree on the one file they share.
+
+    MUTATION THAT REDS THIS: call the set directly on the recorded value
+    (`recorded.get("reason") in _STANDING_REFUSAL_REASONS`) instead of going
+    through `_is_standing_refusal`.
+    """
+    from tortoise.capture_spool import capture_health_line, write_capture_status
+
+    for reason in ({"code": CAPTURE_RECORDING_DISABLED_CODE}, ["a", "b"], 409):
+        write_capture_status(tmp_path, {
+            "version": 1, "state": "blocked", "reason": reason,
+            "status": 409, "queued": 0, "updated_at": "2026-11-25T00:00:00Z",
+        })
+        health = capture_health_line(tmp_path, api_key="tt_test")
+        assert health.state != "unreadable", (reason, health)
+
+
+def test_both_fields_are_read_from_ONE_cut_body() -> None:
+    """`code` AND `message` off a truncated body — the two must not disagree.
+
+    A cut that leaves the message INTACT (after its closing quote) is the case a
+    drop record needs: the sentence names the remedy. Without the message fallback
+    the code was recovered and the sentence came back `None`, so the record printed
+    the generic fallback while the Pi leg — whose reader is one function for both
+    fields — recovered both.
+
+    MUTATION THAT REDS THIS: `return None` in `_parsed_refusal_message`'s `except`
+    arm.
+    """
+    from tortoise.capture_spool import _parsed_refusal_message
+
+    body = (
+        '{"detail": {"code": "capture_session_in_flight", '
+        '"message": "a capture for this session_id is already in flight — retry shortly", '
+        '"retry_after": 30'
+    )
+    assert _parsed_refusal_message(body) == (
+        "a capture for this session_id is already in flight — retry shortly")
+
+
+# ── The Pi leg: the same three branches, through the REAL client ──────────
+
+
+def test_the_durable_record_does_not_RE_CUT_what_the_transport_kept(
+        tmp_path: Path) -> None:
+    """`status.json` gets the transport's body, not a second, smaller slice.
+
+    ⛔ THE CUT ONE LAYER DOWN (review finding, P2-5): `_record_capture_status` sliced
+    `detail[:500]` into the SHARED record — the same mid-JSON cut the transport bound
+    was widened to remove, re-applied below it. The record then held a fragment while
+    the queue's own copy was intact, so the ONE reader that parses it had to recover
+    from a cut this layer made. Inert today only because the transport keeps the body
+    whole first; the ceiling here is the transport's widest arm, not a second policy.
+
+    MUTATION THAT REDS THIS: `record["detail"] = detail[:500]`.
+    """
+    from tortoise.capture_spool import (
+        FlushSummary,
+        _parsed_refusal_code,
+        _record_capture_status,
+        read_capture_status,
+    )
+
+    body = _graph_layer_policy_body()
+    assert len(body) > 500, "the fixture must exceed the slice it is about"
+    _record_capture_status(tmp_path, FlushSummary(conflict_record={
+        "code": CAPTURE_RECORDING_DISABLED_CODE, "status": 409, "detail": body,
+    }))
+    after = read_capture_status(tmp_path)
+    assert after is not None, "the pass wrote no record"
+    stored = after.get("detail")
+    assert stored == body, f"the durable record re-cut the body: {len(stored or '')}"
+    assert _parsed_refusal_code(stored) == CAPTURE_RECORDING_DISABLED_CODE, stored
+
+
+def test_the_transport_hands_the_truncated_body_ON_to_the_client(
+        monkeypatch, tmp_path: Path) -> None:
+    """The REAL `_session_post` HTTPError arm — behavioural, not a source pin.
+
+    ⛔ WHY THIS REPLACED A SOURCE PIN (review finding): `inspect.getsource` +
+    a substring check stayed GREEN under the mutation that actually reverts the
+    fix — `body = body[0:500]` inserted one line before the `PostOutcome`, where
+    `"detail=body[:4096]"` is still present and `"body[:500]"` is still absent. A
+    wiring pin that survives the behaviour changing is worse than none, and its
+    stated excuse ("driving it would need a stubbed response object whose shape has
+    nothing to do with the claim") was simply false: a real `urllib.error.HTTPError`
+    carrying the body is the exact shape the handler is written for.
+
+    The body is the GRAPH-layer refusal carrying the `g_<26hex>` id
+    `_provision_graph` mints, whole at 507 chars on the wire — the arm the old 500
+    cap actually truncated. The chain asserted end to
+    end: the transport keeps the bytes, `conflict_refusal` names the code, and the
+    refusal is TERMINAL rather than a capacity retry.
+
+    MUTATION THAT REDS THIS: `body[:500]` at the `PostOutcome` (the detail loses
+    the tail and the code reads as `capture_state_conflict`), or dropping
+    `_refusal_field_prefix` (the truncated body then has no nameable code).
+    """
+    import io
+    from urllib.error import HTTPError
+
+    import tortoise.__main__ as cli
+    from tortoise.capture_spool import conflict_refusal
+
+    body = _graph_layer_policy_body()
+
+    def _raise(*_args, **_kwargs):
+        raise HTTPError("https://h/v1/sessions", 409, "Conflict", {},
+                        io.BytesIO(body.encode()))
+
+    monkeypatch.setattr("urllib.request.urlopen", _raise)
+    outcome = cli._session_post("tt_test", "https://h")({"session_id": "s-transport"})
+
+    assert outcome.ok is False
+    assert outcome.status == 409
+    assert len(outcome.detail) > 500, (
+        "the transport cut the body again — a `g_<26hex>` id exceeds the old 500 cap "
+        f"and it must survive it: {len(outcome.detail)}")
+    named = conflict_refusal(outcome)
+    assert named["code"] == CAPTURE_RECORDING_DISABLED_CODE, outcome.detail
+    assert named["terminal"] is True
+
+
+def test_the_truncated_reader_is_ANCHORED_to_the_envelope() -> None:
+    """A cut body may be named; a body the parser REFUSES must not be.
+
+    ⛔ THE ANCHOR IS THE WHOLE FIX, and it was pinned by nothing (review finding):
+    an unanchored `"code"` search is a WIDER reader than the JSON parser it stands
+    in for — it matches at a depth that parser refuses, and INSIDE a `message` that
+    quotes JSON. Measured consequence: a body truncated at
+    `{"detail": {"error": {"code": "capture_capacity_saturated"…` came back
+    `capture_capacity_saturated` while the same body WHOLE came back `None`, and a
+    body whose message quoted `"code": "capture_recording_disabled"` was marked
+    `terminal: True` — a capture never retried, on a code read out of prose.
+
+    MUTATION THAT REDS THIS: make `_REFUSAL_FIELD_PREFIX` unanchored (drop the
+    `\\A` + literal-envelope head, or use `.search` instead of `.match`).
+    """
+    from tortoise.capture_spool import _parsed_refusal_code, _parsed_refusal_message
+
+    depth3 = '{"detail": {"error": {"code": "capture_capacity_saturated"}, "x": 1'
+    assert _parsed_refusal_code(depth3) is None, depth3
+    quoted = (
+        '{"detail": {"message": "the server said \\"code\\": '
+        '\\"capture_recording_disabled\\"", "x": 1'
+    )
+    assert _parsed_refusal_code(quoted) is None, quoted
+    # …and the anchored form still recovers a TRUNCATED envelope's own code.
+    cut = '{"detail": {"code": "capture_recording_disabled", "mess'
+    assert _parsed_refusal_code(cut) == CAPTURE_RECORDING_DISABLED_CODE
+    assert _parsed_refusal_message(cut) is None, (
+        "a value the cut left unterminated must not be handed back as the sentence")
