@@ -5614,7 +5614,14 @@ def _op_dispatch_statements(
     # journal; writing a derived key into it would change the record's own bytes.
     _state = dict(state)
     if "aliases" in _state and "_aliasText" not in _state:
-        from .alias_policy import derive_alias_text
+        # ⛔ ABSOLUTE, never a relative import: this module is loaded BY FILE PATH
+        # by `supabase/tests/pglite/validate.mjs` as a PACKAGE-LESS module, so a
+        # relative import anywhere on the plan path raises `ImportError` and kills
+        # the schema drill — the exact hazard the allocator note below records
+        # (measured again here: `#7969 record projection` died on it). The package
+        # is on `sys.path` (the drill runs at the repo root and the tree is
+        # installed), so the absolute form resolves under BOTH loads.
+        from tortoise.alias_policy import derive_alias_text
 
         _derived_text = derive_alias_text(_state.get("aliases"))
         if _derived_text is not None:
@@ -7054,7 +7061,7 @@ def _declared_mutations(
         # shape, leaving it with no mirror AND a string where the node holds an
         # array — the alias unsearchable on the record leg, and the two stores
         # disagreeing about the property's shape.
-        from .alias_policy import derive_alias_text
+        from tortoise.alias_policy import derive_alias_text
 
         if "aliases" in props:
             _raw_aliases = props["aliases"]
@@ -7075,7 +7082,7 @@ def _declared_mutations(
                     _alias_list = [a for a in _raw_aliases
                                    if isinstance(a, str) and a.strip()]
                 else:
-                    from .alias_policy import normalize_entity_aliases
+                    from tortoise.alias_policy import normalize_entity_aliases
 
                     _alias_list = normalize_entity_aliases(
                         _raw_aliases, canonical_name=props.get("name"),
