@@ -171,10 +171,11 @@ cites are deliberately NOT line numbers — #10215's own review rounds moved the
 inside this one PR, once in the commit that had just re-pointed them.)
 
 ⚠️ **The two numbers above are not read by the bundle sweep — and, since the B4 cut,
-not read by anything.** `tests/test_7949_capstone_measure.py`'s `_BUNDLE_CITE` matches
-only the three sources this bundle prints numbers for (`sdk.py`, `edges.py`,
-`extractor_v2.py`), so a `tools/*.py` cite and the bare `:N` continuations above are
-invisible to it. They USED to be pinned by phrase, in
+not read by anything.** The bundle sweep that used to guard them was
+`tests/test_7949_capstone_measure.py`'s `_BUNDLE_CITE`: it matched only the three sources this bundle
+prints numbers for (`sdk.py`, `edges.py`, `extractor_v2.py`), so a `tools/*.py` cite and the bare `:N`
+continuations above were invisible to it — and that sweep went in `#15510`, with the FILE going in
+`#15731`. **No cite in this bundle is swept now.** They USED to be pinned by phrase, in
 `test_the_bare_continuation_cites_name_what_they_say` — which required each number to sit
 on the sentence that names it AND required the line it points at to carry the symbol
 claimed there, so a renamed message could not leave the quote behind. ⛔ THAT PIN WAS CUT

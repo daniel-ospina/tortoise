@@ -843,10 +843,12 @@ authoring, **or for a half that runs elsewhere** (CI is the standing case: `--no
 they SKIP a half, and the report says so (`OK (halves NOT checked) — … ordering NOT checked (…)`),
 so neither can be mistaken for a verified run. Do not drop `--no-corpus` from the `changes` job to
 "tighten" it — that job does not install the package, and the corpus half already runs in `test`. The acceptance command above runs both
-halves; **CI runs the ordering half in the `changes` job** (the one job that checks out at
+halves; **CI used to run the ordering half in the `changes` job** (the one job that checks out at
 `fetch-depth: 0`) with `--no-corpus`, and the corpus half in the `test` job via
-`tests/test_capstone_preregistration_9075.py`, which owns the package dependencies that leg needs.
-Neither half is left to a human.
+`tests/test_capstone_preregistration_9075.py`, which owned the package dependencies that leg needed.
+⚠️ STATUS (#15731): that CI step AND `tests/test_capstone_preregistration_9075.py` were DELETED with
+the rest of the `#7949`/`#9075` document-pin suite under the `#14948` ruling, so **both halves are now
+left to a human** — the opposite of what this paragraph recorded when it was written.
 
 **The ordering half has a third outcome.** CI test jobs check out at `fetch-depth: 1`, and git grafts
 a depth-1 clone at its tip, so both sides of an epoch comparison collapse onto one number and
@@ -4044,11 +4046,13 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 
 - **What moved: nothing this record freezes.** No metric, denominator, threshold, class set, corpus
   pin, split or `steps` block is touched — the numbers this file exists to freeze are byte-identical.
-- **What changed:** annotations at §1.1, §1.6.1, §1.6.2, §3.6 and §7 record that
-  `tools/capstone_preregistration_check.py` and `tests/test_7949_c2_door.py` were DELETED with the rest
+- **What changed:** annotations at §1.1, §1.6.1, §1.6.2, §3.6, §7 and §9 record that
+  `tools/capstone_preregistration_check.py` and `tests/test_7949_c2_door.py` (and, at §7, the CI step
+  that ran the checker and `tests/test_capstone_preregistration_9075.py`) were DELETED with the rest
   of the `#7949`/`#9075` document-pin suite under the `#14948` ruling, so the checks those sections
   describe in the present tense are past tense now: nothing re-derives `fixtures_hash` or the token
-  denominator in CI, nothing reds a door-census name, and no gate refuses a stale `document_sha256`.
-  §1.1's note also points at §7, which carries the same note where its command is written.
+  denominator in CI, nothing reds a door-census name, no gate refuses a stale `document_sha256`, and
+  neither half of §7's ordering check runs anywhere. §1.1's note also points at §7, which carries the
+  same note where its command is written.
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file. The
   re-cut is the rule's own remedy, not a re-registration: the registration's numbers do not move.
