@@ -732,12 +732,17 @@ def test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones():
     unbound, so this raises `AttributeError` instead of passing.
 
     ⛔ THE `_FALLBACK_*` LITERAL PINS THAT USED TO CLOSE THIS ROW ARE DELETED
-    (`#14948`). They asserted that a DEAD transcription (unreachable while the
-    import resolves) equals the shipped vocabulary, so every ontology addition —
-    `#15666`'s `access`/`realises`/`serves` — reddened them and the only repair was
-    to retype the literal: the re-pin treadmill `AGENTS.md` deletes. What the row
-    is for is the LIVE gate (`SEMANTICS`/`OP_TYPES`, asserted below), and that is
-    still covered here by identity AND by value.
+    (`#14948`). They asserted that a transcription which is UNREACHABLE while the
+    import resolves equals the shipped vocabulary, so every ontology addition —
+    `#15666`/`#15642`'s `access`/`realises`/`serves` — reddened them and the only
+    repair was to retype the literal: the re-pin treadmill `AGENTS.md` deletes.
+    ⛔ THE DRIFT THEY HAD CAUGHT WAS FIXED IN THE PRODUCT, not waved away: both
+    fallback tables in `file_map.py` were three values short, which made a
+    standalone box's `validate()` REFUSE a surface-legal map and `_fallback_direction`
+    resolve those three as `bidirectional` instead of `->`. The surviving repair —
+    deleting the hand-synced duplicate rather than pinning it — is #15767.
+    What THIS row is for is the LIVE gate (`SEMANTICS`/`OP_TYPES`, asserted below),
+    and that is still covered here by identity AND by value.
     """
     from tortoise.ep import MECHANISM_REL_TYPES
     from tortoise.pack_registry import SEMANTICS_VALUES

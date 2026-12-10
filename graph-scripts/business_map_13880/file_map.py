@@ -148,7 +148,16 @@ STRUCTURAL_RELS = {"performs", "produces", "uses", "authoredBy", "ownedBy",
 _FALLBACK_OP_TYPES = {"IMPL", "NAND", "coherence"}
 _FALLBACK_SEMANTICS = {"addresses", "supports", "refutes", "mutuallySupportive",
                        "mutuallyExclusive", "hasPart", "causes", "produces",
-                       "dependsOn", "transacts", "related", "ownedBy", "managedBy"}
+                       "dependsOn", "transacts", "related", "ownedBy", "managedBy",
+                       # #15642's provisioning/use half. ⛔ THIS SET MUST EQUAL
+                       # `pack_registry.SEMANTICS_VALUES`: it is what a standalone
+                       # box's `validate()` gates on, so a missing value REFUSES a
+                       # surface-legal map ("label 'access' not in the Layer-2
+                       # semantics vocabulary"). It lagged that set for three
+                       # values until #15767 was measured while deleting the pin
+                       # that used to catch it (`#14948`). #15767 tracks replacing
+                       # this hand-synced duplicate with a derivation.
+                       "access", "realises", "serves"}
 try:
     from tortoise.ep import MECHANISM_REL_TYPES as _SHIPPED_OP_TYPES
     from tortoise.pack_registry import SEMANTICS_VALUES as _SHIPPED_SEMANTICS
@@ -1806,13 +1815,19 @@ SECTION_LABELS = {"subjects": "Subject", "objects": "Object", "sources": "Source
 DIRECTION_ALIASES = {"unidirectional": "->", "bidirectional": "<->"}
 
 #: `pack_registry.SEMANTICS_DIRECTIONS` — the direction each Layer-2 meaning
-#: records. A bare-box transcription, pinned equal to the shipped table by a
-#: test (a drifted transcription is how a read-back starts refusing legal maps).
+#: records. A bare-box transcription of the shipped table (a drifted transcription
+#: is how a read-back starts refusing legal maps). ⛔ NOTHING PINS IT ANY MORE:
+#: the parity test was deleted by `#14948` (#15732) because its only repair was to
+#: retype the literal, and it had silently drifted by three values (`access`,
+#: `realises`, `serves`, #15642) — fixed here, with the de-duplication of this
+#: table tracked on #15767.
 FALLBACK_SEMANTICS_DIRECTIONS = {
     "addresses": "->", "causes": "->", "dependsOn": "->", "managedBy": "->",
     "ownedBy": "->", "produces": "<-", "refutes": "->", "supports": "->",
     "hasPart": "<->", "mutuallyExclusive": "<->", "mutuallySupportive": "<->",
     "related": "-", "transacts": "-",
+    # #15642: all three run `->` (source→target) — the verb names its own order.
+    "access": "->", "realises": "->", "serves": "->",
 }
 
 
@@ -1934,8 +1949,11 @@ def direction_of(edge: dict) -> str:
     expectation (`<->`) refused it (#13913 review round 6).
 
     So the expectation is the writer's own resolver whenever the repo is
-    importable; `_fallback_direction` reproduces its outcome otherwise, and is
-    pinned equal to it by a test.
+    importable; `_fallback_direction` reproduces its outcome otherwise. ⛔ It is
+    NOT pinned equal to the door by a test any more — that parity pin was deleted
+    by `#14948` (#15732) as a re-pin treadmill — so its transcription must be read
+    as hand-maintained (see `FALLBACK_SEMANTICS_DIRECTIONS`, and #15767 for the
+    de-duplication).
     """
     try:
         from tortoise.sdk import TortoiseSDK
