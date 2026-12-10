@@ -7994,12 +7994,15 @@ function reportFlush(
     // `conflictRecord` is the class no client-side wait clears — the one the box
     // is actually in. Rendering the last-observed conflict made a MIXED pass
     // name the benign in-flight race while `status.json` correctly said the
-    // recording-disabled policy. ⛔ The `code=` and the three conflict-scoped
-    // counts must agree with `__main__._cmd_session_drain`'s line, because both
-    // legs read one `status.json`. The `spool flush (<where>):` prefix is THIS
-    // leg's own — the byte-identical cross-leg surface is `capture_health_line`,
-    // not this sentence (a ⛔ claim of byte-identity here would be unsatisfiable
-    // and would invite a future lane to rewrite one of the two prefixes).
+    // recording-disabled policy. ⛔ Both legs must NAME the same class — one
+    // code-bearing formatter (`refusalCodeLine` / `refusal_label`) over the
+    // RECORDABLE conflict (`summary.conflictRecord` /
+    // `summary.conflict_record`), and the same three CONFLICT-SCOPED counts — so
+    // this line can never contradict the shared `status.json` the health line
+    // renders. The counts are THIS leg's own pass (two legs running different
+    // passes may legitimately print different numbers), and so is the
+    // `spool flush (<where>):` prefix; the byte-identical cross-leg surface is
+    // `capture_health_line`, not this sentence.
     const shown = summary.conflictRecord ?? summary.conflict;
     log(
       `spool flush (${where}): capture conflict (${refusalCodeLine(
@@ -8210,17 +8213,34 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         // in mirror image (found in review cycle 2; `updated_at` was written
         // and never read).
         //
+        // ⛔ A CONFLICT BLOCK IS NOT ERASED BY A PASS THAT FILED NOTHING — the
+        // Python twin's arm verbatim (`capture_spool._record_capture_status`).
+        // This arm also fires for a pass that merely ATTEMPTED an unrelated
+        // entry and was refused (a 503, a transport error), so clearing a
+        // standing policy block on that evidence made `tortoise doctor` pass
+        // while recording was still switched off — newly reachable because a
+        // 409 can now write `blocked` at all. The Python leg was given this
+        // carry in #15765 and this leg was not, so the two disagreed on the
+        // SAME box (review finding). Any other stale cause IS superseded here,
+        // unchanged.
+        //
         // Note what this does NOT claim: a REPLAY 2xx is accepted without the
         // points gate (`hosted_api`: `if (not session_existed or
         // retry_failed_capture) and not store_only`), so a 2xx is evidence the
         // server accepted a capture, not proof the allowance lifted. The window
         // is one pass wide: a still-exhausted quota refuses the NEXT attempt
         // and re-marks it in the same pass that attempted it.
-        next = {
-          version: 1,
-          state: "ok",
-          updated_at: new Date().toISOString(),
-        };
+        const priorIsConflict =
+          previous?.reason === CAPTURE_STATE_CONFLICT_CODE ||
+          previous?.reason === CAPTURE_IN_FLIGHT_CODE;
+        next =
+          priorIsConflict && summary.filed === 0
+            ? { ...previous, updated_at: new Date().toISOString() }
+            : {
+                version: 1,
+                state: "ok",
+                updated_at: new Date().toISOString(),
+              };
       }
       // ⛔ THE CLAIM POLICY IS ONE EXPORTED FUNCTION, not four call sites: see
       // `applyClaimPolicy` for the rule and for the review finding (F1) that made it
