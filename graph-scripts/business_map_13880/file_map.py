@@ -188,7 +188,8 @@ except Exception:  # standalone box: the literals, never a silent pass
 #: standalone box the refusal survived the fix; corrected with the same four
 #: literals PLUS the two model spellings the door accepts. It is taken only on a
 #: box with no checkout (`--dry-run`'s standalone promise). ⚠️ NO TEST drives this
-#: `except` leg: the equivalence test below pins `_fallback_direction`, not this set,
+#: `except` leg: `tests/test_business_map_filer.py::test_the_FALLBACK_resolves_what_the_DOOR_resolves`
+#: pins `_fallback_direction` (the semantics→direction table), not this set,
 #: so a drift here still reds nothing. Stated rather than implied.
 try:
     from tortoise.live import ACCEPTED_DIRECTION_VALUES as _SHIPPED_DIRECTIONS
