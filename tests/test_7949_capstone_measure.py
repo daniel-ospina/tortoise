@@ -5163,10 +5163,14 @@ def test_no_document_quotes_the_superseded_runs_e1_aux_numbers_as_current():
 #     causes were held to, and five helpers existed only to build it —
 #     `_extractor_lineno`, `_extractor_block`, `_extractor_cite`, `_extractor_range`,
 #     `_extractor_items_gate`, plus the module constant `_EXTRACTOR`. The numbers it
-#     graded had ALREADY re-staled, which is the point rather than bad luck: the causes cited
-#     `extractor_v2.py:16752` for a flag that sits at `:16759`, and the record's
-#     `extractor_v2.py:12905` for a read that sits at `:12912` — every one of them
-#     +7, so the only "repair" was another hand-re-typed number. The BEHAVIOURAL
+#     graded had ALREADY re-staled, which is the point rather than bad luck: the causes
+#     cited an `extractor_v2.py` line that no longer held the flag they named, and the
+#     record cited one that no longer held the read it named — `extractor_v2.py` had moved
+#     under both, so the only "repair" was another hand-re-typed number. ⛔ NO NUMBERS ARE
+#     QUOTED HERE, DELIBERATELY: an earlier cut named the pairs to show the drift, and a
+#     later `main` commit moved them again, so the note was itself stale at the head it was
+#     reviewed on. The fact — the cite rots because the file moves — does not need the
+#     arithmetic to be current, and quoting it only re-creates the decay. The BEHAVIOURAL
 #     claim survives in TOKEN form in
 #     `test_the_flag_alone_is_not_a_witness_and_has_its_own_cause`, and
 #     `test_the_flag_on_cause_is_per_surface_so_a_swap_cannot_pass` asserts the full

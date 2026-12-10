@@ -2091,10 +2091,16 @@ def test_the_real_machine_record_agrees_with_the_pins():
     # than on what the product produces — so it reddened on any unrelated insert above
     # the cited line and its only repair was re-pinning (owner ruling in AGENTS.md:
     # *a test that reads a doc, a citation, a line number … delete it*).
-    # It had in fact re-staled: at this head the record cites `extractor_v2.py:12905`
-    # while the per-emitted-point read of `_state_value_verbatim_enforced()` is at
-    # `:12912`. That number is now navigational prose in the record, not a claim any
-    # check grades; the sweep that past-tenses such prose is #15511.
+    # It had in fact RE-STALED, which is the point rather than bad luck: the record's
+    # cite no longer lands on the read it names, because `extractor_v2.py` moved under it.
+    # ⛔ NO NUMBERS ARE QUOTED HERE, DELIBERATELY. An earlier cut of this note named the
+    # record's line and the read's line to show the drift; a later commit on `main` moved
+    # both again, so the note asserting "at this head it cites N, the read is at M" was
+    # itself false at the head it was reviewed on. The fact being recorded — the cite
+    # rots because the file moves — does not need the pair to be current, and quoting one
+    # only re-creates the very decay it documents. That number is now navigational prose
+    # in the record, not a claim any check grades; the sweep that past-tenses such prose
+    # is #15511.
 
     # ⛔ A SET OVER THE RANGES CITED, not a count and not a phrase. The first cut of this
     # arm asserted `count(":2726-2728") == 2`, which false-failed a CORRECT additive edit
