@@ -3587,6 +3587,52 @@ def test_the_FALLBACK_resolves_what_the_DOOR_resolves():
         f"correctly filed edge reads back as ABSENT: {mismatched[:5]}")
 
 
+def test_the_bare_box_vocabularies_gate_every_SHIPPED_value(monkeypatch):
+    """The `except` legs are the bare box's ONLY gate — grade them by BEHAVIOUR.
+
+    ⛔ WHY THIS ARM EXISTS. `set(SEMANTICS_VALUES) == filer._FALLBACK_SEMANTICS` and its
+    `_FALLBACK_OP_TYPES` twin were deleted by `#14948` (#15732) as transcription pins:
+    their only repair was to retype the literal. They were also RED on `main` because
+    the DATA was short — `access`/`realises`/`serves` (#15642/#15666) — and `AGENTS.md`
+    says an assertion that names genuinely-wrong output is a REAL product test, so the
+    fix was the code: this branch corrects the tables in `file_map.py`. But the tables
+    are still what the offline `validate()` gates on, so deleting the pins left that
+    path ungraded. This arm asserts the product fact without the retype: with the
+    fallback tables installed, `validate()` must accept every SHIPPED value.
+
+    The case set is DERIVED from the registry, so an ontology addition is graded the
+    moment it lands and no line here changes; what reds is a fallback short by a value
+    (`validate()` refuses a surface-legal map on a box with no checkout), which is a
+    product defect, never a numeral to retype.
+
+    Mutant: drop any member from `_FALLBACK_SEMANTICS` or `_FALLBACK_OP_TYPES` — this
+    reds on that value.
+    """
+    from tortoise.ep import MECHANISM_REL_TYPES
+    from tortoise.pack_registry import SEMANTICS_MECHANISMS, SEMANTICS_VALUES
+
+    doc = filer.load_map()
+    edge = next(e for e in doc["edges"] if "op" in e)
+    # Install the `except` leg's own tables where the imported ones would sit — the
+    # exact vocabulary state a box with no checkout boots with.
+    monkeypatch.setattr(filer, "SEMANTICS", set(filer._FALLBACK_SEMANTICS))
+    monkeypatch.setattr(filer, "OP_TYPES", set(filer._FALLBACK_OP_TYPES))
+
+    refused: list[str] = []
+    for label in sorted(SEMANTICS_VALUES):
+        edge["label"] = label
+        # keep the op consistent with the meaning where the shipped map declares one,
+        # so this arm can only fail on the vocabulary gate it is about
+        edge["op"] = SEMANTICS_MECHANISMS.get(label, "IMPL")
+        refused += [e for e in filer.validate(doc)
+                    if "Layer-2 semantics vocabulary" in e]
+    for op in sorted(MECHANISM_REL_TYPES):
+        edge["op"] = op
+        edge["label"] = sorted(SEMANTICS_VALUES)[0]
+        refused += [e for e in filer.validate(doc) if "not a mechanism" in e]
+    assert not refused, refused
+
+
 def test_the_direction_aliases_are_the_SHIPPED_ones():
     """`DIRECTION_ALIASES` is `live.py`'s table, not a fresh transcription."""
     from tortoise.live import DIRECTION_ALIASES

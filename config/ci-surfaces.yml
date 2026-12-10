@@ -216,14 +216,12 @@ version: 1
 # polices. ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))` on THIS tree, the forward difference is exactly
-# `test_15147_surface.py` — this lane's own suite, and the ONE member this delta adds to the pool —
-# and the reverse is `[]`, so NOTHING retires. ⚠️ `test_15456_structural_prior_leg.py`, which an
-# earlier cut of this clause named here, is in BOTH pools (it arrived with `main`) and was never a
-# delta member — measured, not inferred. On `durations` this delta adds ONE key
-# (`test_15147_surface.py`, at the flat `DEFAULT_FAST_WEIGHT`, because a file a PR ADDS has no
-# junit reading yet — a default is not a reading), so the keys-only-head and keys-only-main sets
-# are no longer both `[]`.
+# `set(fast_pool(head)) - set(fast_pool(main))` on THIS tree, the forward difference is `[]` and the
+# reverse holds the two suite files this branch retires — NOTHING is added. ⚠️ `test_15147_surface.py`,
+# which an earlier cut named here as "this lane's own suite, the ONE member this delta adds", is in
+# BOTH pools and BOTH `durations` maps (measured), so it is `main`'s and no key arrives.
+# `test_15456_structural_prior_leg.py`, which another cut named here, is in BOTH pools too (it
+# arrived with `main`) and was never a delta member — measured, not inferred.
 # `test_mcp_surface_eval.py` and the `#15147` pair (`test_15147_decision_state_table.py`,
 # `test_15147_event_lifecycle.py`) sit in BOTH pools — `main` registered them (`#15434`, `#15179`)
 # before this base — so none of them is this delta's, and none is quoted as a figure here.
@@ -376,11 +374,10 @@ version: 1
 # advances on every landing, so `==`
 # (and equally an "N commits off" count) is false from the next push while the emission and pool
 # claims it supports stay true — which is the rot class this block retires. Measured on this tree:
-# at THIS head the SET DIFFERENCE against `origin/main` is the one the head-delta clause states
-# (the reverse is empty), and NO `durations` key moves at all: the member this delta adds is the
-# `core` registration of `tests/test_15429_search_wire_shape.py`, which carries no row and so packs
-# at the flat `DEFAULT_FAST_WEIGHT` — and no row `main` carries moves either, and no row arrives by
-# registration at all, so the `durations` map the merge carried is the sweep's own reading rather
+# at THIS head the SET DIFFERENCE against the base this delta was cut against is an EMPTY forward
+# set and a reverse holding the two retired suites, and NO `durations` key arrives: the
+# `test_15429_search_wire_shape.py` registration an earlier cut named here is in BOTH pools now —
+# and no row `main` carries moves either, so the `durations` map the merge carried is the sweep's own reading rather
 # than this delta's: the `core`
 # registration of `tests/test_15170_record_tenant_count.py`
 # included, which is `main`'s since `#15198` (`ea5ba926f28a`). The three
@@ -420,8 +417,8 @@ version: 1
 # (`#14916`), so none of them is this change's. ⛔ THE ELEVEN RETIREMENTS ARE **NOT THIS
 # CHANGE'S EITHER**, and an earlier spelling of this sentence said they were: they are `main`'s
 # `#15355` landing (the document-shape pins `#14924` deletes), recorded in the base-bound reading
-# above as that landing's backward members, and this branch deletes NOTHING — its reverse set
-# difference against `origin/main` is `[]`.
+# above as that landing's backward members, and this branch retires the two `#14948`/ #15732 suites
+# and adds nothing — the head-delta clause above states that reading once.
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why the graded clause above states this tree's own
@@ -431,9 +428,9 @@ version: 1
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
-# `fast_shards:` IS `main`'S PLUS THIS DELTA'S ONE LINE: the ONE `core` registration
-# (`tests/test_15429_search_wire_shape.py`, which carries NO `durations` row, so its weight is the
-# flat `DEFAULT_FAST_WEIGHT`). ⛔ `tests/test_15170_record_tenant_count.py` is NOT this delta's
+# `fast_shards:` IS `main`'S MINUS THIS DELTA'S RETIRED ROWS: the `core` rows for
+# `tests/test_14691_structure_evidence.py` and `tests/test_7948_about_object_read_sites.py` (the
+# latter also on `tier1`) and their `durations` rows are gone; this delta ADDS no row. ⛔ `tests/test_15170_record_tenant_count.py` is NOT this delta's
 # registration and the clause that named it here was wrong: it arrived with `#15198` and it carries a
 # `durations` row
 # of its own, added later by `#15163` (`4926b9f369f51`) — no weight is quoted for it, because the
@@ -727,9 +724,9 @@ version: 1
 # comparison is exactly what a reader cannot check — and because it was FALSE on `#14855`'s branch,
 # where a lane that registered a row carried it. ⛔ On THIS head the note is not restated at all,
 # because it is not true here: `core` carries `test_15170_record_tenant_count.py` on BOTH sides now
-# (`#15198`), but the pool difference is NOT empty — this delta adds ONE member
-# (`test_15429_search_wire_shape.py`) beside NO `durations` key, stated once, in the
-# head-delta paragraph above, and deliberately not restated here — which is precisely why the word
+# (`#15198`), but the pool difference is NOT empty — this delta RETIRES two members and adds none
+# (stated once, in the head-delta clause above), and deliberately not restated here — which is
+# precisely why the word
 # is the defect, since the same sentence is true on one head and false on the next. It read "this PR adds no test file and leaves the selector untouched, so the pool
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,
 # every `durations_floors` entry and `tier1`, value by value, zero differing". That was TRUE of the
@@ -9174,7 +9171,7 @@ surfaces:
   # no SOURCE_PATTERNS entry (and is in `CORE_ALSO`, so a tool-only diff selects `core`
   # instead of taking the docs-only early return). ⛔ NOT a "silent drop": MEASURED, a
   # tool-only diff without the `CORE_ALSO` entry gives `surfaces: []` and the pin is
-  # STILL in `test_files` via the `tier1` row (99 files), so coverage never vanished —
+  # STILL in `test_files` via the `tier1` row, so coverage never vanished —
   # what was missing was the owning surface's own selection (with it: `surfaces:
   # ['core']`, 879 files). The entry is for intent, not rescue; the same distinction
   # `tools/ci_selection.py`'s entry for this file records.
