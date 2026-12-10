@@ -619,33 +619,39 @@ def test_an_explicit_clear_survives_the_stop_arm_on_every_gated_label(sdk, monke
     for the four labels whose arms keyed on PRESENCE, which made one caller action
     ("clear this vector") do the opposite thing depending on the label.
 
-    The row write is asserted alongside it, because the arm under test is the one that
-    rebinds `props`: a fix that skipped the whole write would otherwise look correct.
+    The ROW write is asserted alongside it, and the fixture deliberately does NOT carry
+    that property: the arm under test is the one that rebinds `props`, so a fix that
+    skipped the whole write would otherwise look correct (a property the fixture already
+    holds is unchanged by a skipped write, and an assertion reading it can never fail).
     """
     g = sdk._get_proj().g
     _gate_map(monkeypatch, set())
     cases = (
-        ("Object", "CREATE (n:Object {id:'obj-13826-clear', name:'w', embedding:$e})",
+        ("Object", "CREATE (n:Object {id:'obj-13826-clear', embedding:$e})",
          "obj-13826-clear", "(n:Object {id:'obj-13826-clear'})", "name", "w"),
-        ("Subject", "CREATE (n:Subject {id:'sub-13826-clear', name:'w', embedding:$e})",
+        ("Subject", "CREATE (n:Subject {id:'sub-13826-clear', embedding:$e})",
          "sub-13826-clear", "(n:Subject {id:'sub-13826-clear'})", "name", "w"),
-        ("Source", "CREATE (n:Source {id:'src-13826-clear', name:'p', embedding:$e})",
+        ("Source", "CREATE (n:Source {id:'src-13826-clear', embedding:$e})",
          "src-13826-clear", "(n:Source {id:'src-13826-clear'})", "name", "p"),
         ("Event",
-         "CREATE (n:Event {eventId:'ev-13826-clear', eventKind:'k', embedding:$e})",
+         "CREATE (n:Event {eventId:'ev-13826-clear', embedding:$e})",
          "ev-13826-clear", "(n:Event {eventId:'ev-13826-clear'})", "eventKind", "k"),
     )
     for label, create, key, match, other_prop, other_val in cases:
         g.query(create, params={"e": list(VEC)})
         assert _prop(g, match, "embedding") is not None, (
             f"the `:{label}` fixture carries no vector to clear")
-        sdk.update_knowledge(key, embedding=None)
+        assert _prop(g, match, other_prop) is None, (
+            f"the `:{label}` fixture already carries `{other_prop}`, so the row-write "
+            "assertion below could not fail")
+        sdk.update_knowledge(key, embedding=None, **{other_prop: other_val})
         assert _prop(g, match, "embedding") is None, (
             f"a `:{label}` write with `embedding=None` (the DELETE sentinel) was popped "
             "out of the props on the stop arm — the property was never removed, so the "
             "caller's clear silently did nothing")
         assert _prop(g, match, other_prop) == other_val, (
-            f"the `:{label}` ROW write did not land beside the clear")
+            f"the `:{label}` ROW write did not land beside the clear — the fixture did "
+            "not carry it, so the whole write was skipped")
 
 
 def test_update_entity_journals_the_gated_state(sdk, monkeypatch):
@@ -871,9 +877,12 @@ def test_ingest_corpus_asks_the_gate(sdk, monkeypatch, tmp_path):
     _gate(monkeypatch, True)
     out = sdk._ingest_corpus(str(corpus), eventKind="AgentSession", extract_metadata=True)
     assert out["updated"] == 1, out
-    rows = g.query("MATCH (e:Event {session_id:'sess-13826'}) RETURN e.embedding"
-                   ).result_set
-    assert rows and rows[0][0] is not None, (
+    # Read through the file's existing helpers rather than a fresh `g.query(`: the untyped-
+    # receiver ratchet counts every raw `x.query(`, and this test's fixture CREATE is the one
+    # site this change adds (`tools/sdk_privatise.py --check`).
+    assert _node_exists(g, "(n:Event {session_id:'sess-13826'})"), (
+        "the mirror arm of the legacy corpus UPDATE lost the row")
+    assert _prop(g, "(n:Event {session_id:'sess-13826'})", "embedding") is not None, (
         "the mirror arm of the legacy corpus UPDATE stored no vector")
 
 

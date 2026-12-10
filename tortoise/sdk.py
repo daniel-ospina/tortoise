@@ -61341,8 +61341,12 @@ class TortoiseSDK:
                 # them on the coverage COUNT alone — a graph-only id's caller vector can
                 # then be popped. ⛔ NO ROUTE REACHES THIS DOOR THAT WAY TODAY: the door's
                 # production entrants are the MCP tool (`_get_org_sdk`, which never calls
-                # `_bind_record_tenant`, so its tenant is AMBIENT and pre-dates this change)
-                # and `approve_merge`; `hosted_api`'s write surface does not relay here. So
+                # `_bind_record_tenant`, so its tenant is AMBIENT and pre-dates this change),
+                # `approve_merge` (via `entity_resolver.apply_entity_merge`), and the
+                # in-repo `update_knowledge` writers (`pipeline`, `capture_fold`,
+                # `derived_invalidation`, `goal_judgement`, `deprecation_cascade`,
+                # `entity_resolver`) — NONE of which supplies an `embedding`;
+                # `hosted_api`'s write surface does not relay here. So
                 # the four arms' production answer is UNCHANGED by this wrap — the exposure
                 # is `#13632` part 3 (the contract compares SIZES, it cannot prove
                 # membership), and closing it means making the contract identity-aware, not
