@@ -181,7 +181,8 @@ gap is **closed**, and `#10984`'s blocker `#11001` is **CLOSED** (2026-11-06T19:
    `return create_operator(payload)`, while a `[^[:alnum:]_.]` class (which EXCLUDES the dot) exits 1
    on the receiver-qualified `sdk.create_edge(payload)` — each is blind to one half (both measured), and
    a wrap across two lines drops the pathspec and greps the whole tree. The tokenized pin in
-   `tests/test_7949_capstone_measure.py` is the complete check; this command is its
+   `tests/test_7949_capstone_measure.py` WAS the complete check (DELETED with that suite by
+   `#15731`); this command is now the only check — its
    hand-reproducible form.
    ⛔ **Do not use the bare token count.** `grep -c -E 'create_edge|create_about_edge|create_operator'`
    printed **0** at this record's base and prints **4** on `origin/main`, because `#11205`'s explanation
@@ -200,8 +201,8 @@ gap is **closed**, and `#10984`'s blocker `#11001` is **CLOSED** (2026-11-06T19:
    `origin/main` carried a figure correct for `main`, and this branch's head had ALREADY moved
    the writer a further +25 lines past it while its three cites still said `21336` — 54 SHORT of
    where the writer actually sat, i.e. stale at its own head, which is the drift this note
-   exists to catch (`tests/test_7949_capstone_measure.py`'s reconcile-cite arm is what reds on
-   it). FIVE statements move together and never one alone: the prose cite above, the bare
+   exists to catch (`tests/test_7949_capstone_measure.py`'s reconcile-cite arm WAS what redded on
+   it; DELETED by `#15731`). FIVE statements move together and never one alone: the prose cite above, the bare
    parenthetical here, the `sed` below, `probes/capstone_measure.py:281`'s docstring, which
    carried that same short number, and `README.md`'s "reached from the capture path at
    `sdk.py:<n>`" sentence, which names the same call and was the statement an earlier cut of this
@@ -822,8 +823,8 @@ git grep -c 'result\["relations"\]' -- tests/          # tree-wide MATCHES — �
                                                           # number: HEAD said `:15100`, `origin/main` said
                                                           # `:15096`, and BOTH were stale on the merged tree
                                                           # because this branch's own added rows move the scan
-                                                          # line — so it is RE-DERIVED by the TEST (`_self_scan_line` in
-                                                          # `tests/test_7949_capstone_measure.py`) rather than side-picked, at
+                                                          # line — so it WAS RE-DERIVED by the TEST (`_self_scan_line` in
+                                                          # `tests/test_7949_capstone_measure.py`, DELETED by `#15731`) rather than side-picked, at
                                                           # whatever the head you merge derives. ⛔ **The two figures this
                                                           # note once typed (`:15228`, then `:15391`) are both refuted by
                                                           # later commits on this branch (#13802 review, P2)**: the value the guard reads at THIS
@@ -947,9 +948,10 @@ Suites run at `80c912244`, through `tools/test_lane.py run` (private lane contai
   same reason the child says: writing a second producer is the failure the epic forbids.
 - **It adds no test and no CI gate on purpose.** The facts it relies on are of **three** kinds, and
   each is pinned where it belongs — or is explicitly **not** a pin:
-  1. **Pinned numbers** — the E1 shares by `tests/test_e1_e2_measurement.py`
-     (`MEASURED_BEFORE_SHARE = 0.60`, `MEASURED_SHIPPED_REDUCTION = 0.0`) and the 0-of-25 corpus arm by
-     `tests/test_referentiality_11021.py`.
+  1. **Pinned numbers** — the E1 shares WERE pinned by `tests/test_e1_e2_measurement.py`
+     (`MEASURED_BEFORE_SHARE = 0.60`, `MEASURED_SHIPPED_REDUCTION = 0.0`; DELETED by `#15731`) and the
+     0-of-25 corpus arm by
+     `tests/test_referentiality_11021.py` (live).
   2. **A tracker fact** — the merge states, with the re-derivation command written out in §5.
   3. **⛔ A MEASUREMENT RECORD, not a pin** — the §3 census figures (`Subject: 19`, `aboutSubject: 21`,
      the 9 relationship types with no `hasPart`) are read out of a committed scored log

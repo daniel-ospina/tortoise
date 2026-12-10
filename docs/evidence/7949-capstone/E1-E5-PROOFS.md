@@ -153,9 +153,9 @@ a *pin that stops one step short*, which is exactly what this file exists to nam
   the README does not name this file — so "reachable through the bundle's rows" was
   false and a reader routing by the documented entry point could not reach it. (An
   earlier draft justified adding nothing by `_index_row`'s "exactly one" rule; that was
-  wrong — `_index_row` (`tests/test_e1_e2_measurement.py:3218`) selects rows
+  wrong — `_index_row` (`tests/test_e1_e2_measurement.py:3218`, DELETED by `#15731`) selected rows
   containing the literal cell `docs/evidence/7949-capstone/E1-E2.md`, so a second row
-  cannot collide. Both the premise and the conclusion were wrong, caught by the
+  could not collide. Both the premise and the conclusion were wrong, caught by the
   `#10108` review.)
 * **No E1/E2/E4 proof.** Their mechanisms are missing, not their pins (below).
 
@@ -276,10 +276,11 @@ and removing the file it replaces. This note is the correction that rule permits
 candidate scanned) rather than falling back to "the newest file", and an absent pin refuses. The
 row's `evidence` follows that selection instead of a filename constant, so the row can no longer
 cite an artifact it was not measured from — which is what let this note exist while the row
-published `2/15`. Pinned by `tests/test_7949_capstone_measure.py`
+published `2/15`. Was pinned by `tests/test_7949_capstone_measure.py`
 (`test_the_e4_row_reads_a_receipt_on_the_frozen_pin_and_not_the_old_constant`,
 `test_main_builds_the_e4_row_from_the_selector_and_never_from_the_constant`,
-`test_a_row_with_no_evidence_path_is_refused_not_defaulted_to_the_constant`).
+`test_a_row_with_no_evidence_path_is_refused_not_defaulted_to_the_constant`) — DELETED with that
+suite by `#15731`, so nothing reds on this now.
 
 ---
 
@@ -291,9 +292,14 @@ published `2/15`. Pinned by `tests/test_7949_capstone_measure.py`
 # default (epic #1647 P4), so the bare command errors before this test is even set
 # up. The pin itself is hermetic (no DB, no network, no model) — the carve-out is
 # the suite gate, not a dependency of this test.
+# ⚠️ HISTORICAL (#15731): BOTH commands below name files DELETED with the
+# `#7949`/`#9075` document-pin suite under the `#14948` ruling, so they now error
+# with "file or directory not found". Restore the named file(s) from a pre-`#15731`
+# commit to re-run a pin itself.
 TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_7949_e5_section10_writeback.py -q -p no:cacheprovider
 
-# the pre-existing proofs cited above
+# the pre-existing proofs cited above — the FIRST file is the same deletion; the four
+# after it are live:
 TORTOISE_TEST_CARVE_OUT=1 \
 uv run pytest tests/test_e1_e2_measurement.py::test_the_shipped_arm_moves_the_share_by_exactly_zero \
               tests/test_extractor_v2.py::TestMasterList::test_operational_value_carve_out_surfaces \
