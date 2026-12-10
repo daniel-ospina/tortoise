@@ -43613,7 +43613,7 @@ class TortoiseSDK:
                 params={"id": key_value},
             ).result_set
             for row in rows:
-                if row[0] and row[0] not in seen:
+                if row[0] is not None and row[0] not in seen:
                     seen.add(row[0])
                     ids.append(row[0])
         return self._claims_only(proj, ids)
@@ -43656,7 +43656,13 @@ class TortoiseSDK:
         OR by classification: the claims (``ep._non_operator`` admits them), the
         #9269 OPERATOR-SHAPED nodes an operator FEEDS (the sweep clears those by
         classification), and the nodes a REAL operator (``is_operator = true``)
-        feeds — EP seeds factors only from those, so a pass affects them. The
+        feeds — EP seeds factors only from those, so a pass affects them WHEN
+        the operator is one EP actually SELECTS. ⛔ NOT unconditionally:
+        selection also requires DERIVED liveness (``live_conn >= 2`` live PLAIN
+        neighbours), so a real, live operator whose neighbours are all
+        operator-ish is never seeded and its input is never ``affected`` — the
+        #15798 residual stated under RESIDUALS below, which this summary must
+        not claim away. The
         substitution also reads only real operators, for the same reason:
         marking a legacy operator's targets could never reach its factor.
         ⛔ Because a root no pass can clear is PERMANENT, the EP-inert classes
@@ -43720,7 +43726,7 @@ class TortoiseSDK:
                 "RETURN DISTINCT c.id",
                 params={"ops": sorted(trapped, key=str)}).result_set
                 if trapped else ()):
-            if row[0] and row[0] not in seen:
+            if row[0] is not None and row[0] not in seen:
                 seen.add(row[0])
                 out.append(row[0])
         # ── EP-INERT ROOTS: dropped, because no converged pass can clear them ──

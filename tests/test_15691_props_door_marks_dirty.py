@@ -608,3 +608,49 @@ def test_an_OUTGOING_direct_edge_also_keeps_the_marking(sdk):
     assert sdk._dream(mode="local")["converged"]
     assert "outgoing-15691" not in _dirty_ids(sdk)
     assert "outgoing-15691" not in sdk._dirty_roots
+
+
+def test_a_re_keyed_label_does_not_lend_its_address_to_a_sibling_label(sdk):
+    """The landing carries the address the LABEL's own statement matched on.
+
+    ONE call can re-key one label and match a DIFFERENT label at the same
+    address: a `:Source {url: 'shared-15691'}` re-keyed by `url=` beside an
+    `:Event {eventId: 'shared-15691'}`. `_CANONICAL_ENTITY_ID_PROPS` visits
+    `Source` BEFORE `Event`, so by the time the Event arm runs, the door's
+    call-wide `post_write_id` accumulator holds the Source's NEW url. A landing
+    recorded from it would resolve `MATCH (n:Event {eventId: 'new-url-…'})` —
+    an address that Event never carried — and mark NOTHING: the "landed on both
+    and marked neither" shape the door's own comment measures. Measured:
+    reverting the append to `post_write_id` leaves the claim below unmarked,
+    and no other test in this file reds — every other fixture writes one label
+    at one fixed address (`url`/`re-key` appears nowhere else in the file).
+
+    `title` is the prop both arms can apply (`:Source` is a CLOSED property
+    surface: an Event-only spelling like `subject` is refused on the Source arm
+    before the loop ever reaches the Event). The nodes are minted with Cypher so
+    the Event is addressable by the SAME string as the Source's url.
+    """
+    claim = _claim(sdk, "the summit was held in April")
+    sdk._get_proj().g.query(
+        "CREATE (e:Event {eventId:'shared-15691', eventKind:'meeting', "
+        "status:'live', subject:'the summit was held in April'}), "
+        "(s:Source {url:'shared-15691', status:'live'}) "
+        "WITH e MATCH (p:Point {id:$pid}) MERGE (p)-[:aboutEvent]->(e)",
+        params={"pid": claim})
+    _clean_slate(sdk)
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge("shared-15691", url="new-url-15691",
+                         title="the summit was held in March")
+
+    # both labels landed, each at its own address …
+    assert sdk._get_entity("new-url-15691") is not None, "the Source was re-keyed"
+    stored = sdk._get_proj().g.query(
+        "MATCH (e:Event {eventId:'shared-15691'}) RETURN e.title").result_set
+    assert stored and stored[0][0] == "the summit was held in March", (
+        f"the Event landed at its own eventId address (stored title: {stored!r})")
+    # … and the Event's landing still resolves the claim about it.
+    assert sdk._ep_epoch() > epoch_before
+    assert claim in _dirty_ids(sdk), (
+        "the Event landing must carry the eventId its own statement matched on, "
+        "not the Source's re-keyed url")
