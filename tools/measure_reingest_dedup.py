@@ -84,7 +84,10 @@ USAGE
 
 Exit codes: ``0`` a receipt was produced (a baseline FAILURE is still a
 measurement, never an error), ``2`` the target was refused / usage was wrong,
-``1`` the run itself broke (the receipt says where).
+``1`` the run itself broke (the receipt says where), ``3`` ``--compare`` found
+the comparison UNSAFE or NOT COMPARABLE — the grading path's verdict, distinct
+from all three measurement outcomes, so a caller can tell "the fix regressed
+precision" from "the tool broke".
 """
 
 from __future__ import annotations
@@ -831,10 +834,15 @@ def _axis_authored_parity(*, db_path: str) -> dict[str, Any]:
             "dedup_false_bypass": bypass,
         },
         "points_total": total,
-        "exact_folded": exact["identity_outcome"] == "merged",
-        "paraphrase_folded": paraphrase["identity_outcome"] == "merged",
-        "bypass_minted": bypass["identity_outcome"] == "minted",
-        "paraphrase_duplicate_points": 1 if paraphrase["minted"] else 0,
+        # ⛔ Graded on the GRAPH DELTA, not on the outcome WORD. #15144's
+        # `identity.outcome` vocabulary (`minted`/`merged`) is Work Unit 2's to
+        # rename, and a metric that flips false on a rename is a false
+        # regression on a designed change (measured: same deltas + renamed
+        # words flipped all three). The word stays on the rows for a reader.
+        "exact_folded": exact["point_delta"] == 0,
+        "paraphrase_folded": paraphrase["point_delta"] == 0,
+        "bypass_minted": bypass["point_delta"] == 1,
+        "paraphrase_duplicate_points": max(0, paraphrase["point_delta"]),
         "disclosures": [
             "embedded FalkorDBLite is SINGLE-WRITER / eval-only; this runs in a "
             "temp directory that is deleted with the run.",
@@ -1322,6 +1330,7 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     regressions = []
     improvements = []
     warnings: list[str] = []
+    ungraded_orderable: list[str] = []
     for name in sorted(set(b) | set(a)):
         was, now = b.get(name), a.get(name)
         direction = METRIC_DIRECTIONS.get(name, "ungraded")
@@ -1359,7 +1368,13 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             if direction == "zero":
                 status = "improved" if now == 0 else "regressed"
             elif direction == "higher":
-                status = "improved" if now > was else "regressed"
+                try:
+                    status = "improved" if now > was else "regressed"
+                except TypeError:
+                    # Same type, not orderable (a structured value): report it,
+                    # never traceback — the refusal path must stay reachable.
+                    status = "ungraded"
+                    warnings.append(f"{name}: value is not orderable")
             else:
                 status = "ungraded"
         elif type(was) is not type(now):
@@ -1370,7 +1385,16 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
         elif direction == "zero":
             status = "improved" if now == 0 else "regressed"
         elif direction == "higher":
-            status = "improved" if now > was else "regressed"
+            try:
+                status = "improved" if now > was else "regressed"
+            except TypeError:
+                # Same type, not orderable (a structured value): report it,
+                # never traceback — the refusal path must stay reachable, and a
+                # comparison that dies with exit 1 reads as "the tool broke"
+                # rather than "these receipts are not comparable".
+                status = "ungraded"
+                ungraded_orderable.append(name)
+                warnings.append(f"{name}: value is not orderable")
         else:
             status = "ungraded"
         row = {"metric": name, "before": was, "after": now,
@@ -1392,6 +1416,13 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             f"{after.get('schema_version')}")
     if before.get("mode") != after.get("mode"):
         problems.append(f"mode {before.get('mode')} -> {after.get('mode')}")
+    if ungraded_orderable:
+        # A metric BOTH receipts carry but neither can be graded on is not a
+        # clean comparison: refusing it is the fail-closed direction (the same
+        # one the instrument-mismatch check takes).
+        problems.append(
+            "metric(s) present in both receipts but not gradable: "
+            + ", ".join(sorted(ungraded_orderable)))
     dirty_before = (before.get("head") or {}).get("dirty")
     if dirty_before:
         warnings.append(
