@@ -177,11 +177,25 @@ different case sets with them:
 There is no flag that disables either guard, so each side's `connection_dispatch.py` was
 loaded as a module and driven through THIS file's harness (`verdict_for(case, "none")`) on the
 one merged 83-case set — a tree from BEFORE `#15646` merged (`#15645`'s own head) for the
-first row, the pre-merge attribution branch's file for the second, this tree for the third.
+first row, a tree that has the attribution leg and NO `continuity_is_evidence` arm (that
+branch's own HEAD from before main — by then carrying `#15645` — was merged into it, i.e. the
+merge's FIRST PARENT) for the second, this tree for the third. ⛔ Each outer row is named
+by the PROPERTY that makes its figures appear, not by a sha or a branch TIP, because the names
+that used to identify those two trees (`origin/main`, and the branch tip) have both moved.
 ⚠️ `origin/main` ITSELF no longer reproduces the first row: main now carries both legs, so
 driving main's file through the same harness yields the MERGED row, not the 6/17 one — the
-tree that reads `6/17` is `#15645`'s, which is what the row's label says. Same cases, same
-scopes, same scoring; only the dispatch module differs. The MERGED row reproduces
+tree that reads `6/17` is `#15645`'s, which is what the row's label says. ⚠️ The same has
+happened to the second row's branch: its tip now carries both legs because main — which by
+then carried `#15645` — was MERGED into it, so it also yields the MERGED row (measured).
+⛔ The second row reproduces from that branch's HEAD BEFORE the merge — the merge's first
+parent — and the absence of a `continuity_is_evidence` arm is necessary but NOT sufficient to
+pick a tree: every commit of the branch lacks the arm (measured: 0 references across the whole
+range), yet only some reproduce `4/56` — others give `7/56`, `6/56` or `10/56` on the same
+83-case set (measured), because the dispatch module is not byte-identical across that range.
+So read the figures as that pre-merge head's, identified by its position, not by the arm's
+absence and not by the branch name.
+
+Same cases, same scopes, same scoring; only the dispatch module differs. The MERGED row reproduces
 `run.py --mechanism none` exactly (12/17, 10/10, 0/56, 31 held, 78 correct).
 
 Each guard alone has a hole the other closes, and neither hole is hypothetical. Without
@@ -251,9 +265,11 @@ The columns, so they cannot be read as more than they are:
   the counts do not", which understated the wall clock by ~25× and contradicted the
   range published 30 lines above: the same half-fix this bullet records for the
   token count had not been applied to the clock).
-  Per ambiguous pair that is 1,324 Jev input tokens or ~431 in / ~5 out chat-model
-  tokens — measured **$0.000062/pair** for the chat model at the priced row
-  (`0.00148 / 24` = `$0.0000617`, rounded above to six places), and the basis is this
+  Per ambiguous pair that is 1,324 Jev input tokens (`31,779 / 24`) or 432 in / ~5 out
+  chat-model tokens (`10,359 / 24` = 431.6, rounded; ⛔ not the 431 the pre-merge 29-pair
+  run gave — `12,501 / 29` = 431.1 truncates to the same integer, which is why this figure
+  is written as the division) — measured **$0.000062/pair** for the chat model at the
+  priced row (`0.00148 / 24` = `$0.0000617`, rounded above to six places), and the basis is this
   corpus's own pair count, so the per-pair figure and the row cannot drift apart — and for
   Jev a token count rather than a price.
   - **The escalate rung is a third of that**, and it is the shape the capture flag
@@ -484,6 +500,26 @@ FLAG, not a missing capability.
      `recorded minutes`, pinned). A preposition INSIDE the subject noun phrase is NOT enough —
      `recorded minutes of the meeting say …` is attributive and still contradicts (pinned),
      which is why the scan does not read the whole table.
+
+     ⚠️ THIS COSTS THE SIBLING SPELLINGS TOO, where the adjunct belongs to the PARTICIPLE
+     rather than to a noun: `Recorded for the board, the minutes say the rent is 1000.` /
+     `… 1200.` and `Recorded as annex 4, the report says …` / `… 1200.` answer `neutral` here,
+     where the tree BEFORE #15679 contradicted — it typed `recorded for the board the minutes` on
+     both sides, and `annex the report` for the second (the `4` is dropped by the two-character
+     minimum). ⛔ AND (a) ALONE CARRIES THEM: drop the preposition half of the heading set and
+     the COMMA-FREE spelling — `Recorded for the board the minutes say the rent is 1000.` /
+     `… 1200.`, `neutral` here too — goes back to `contradiction` with a NAND between the two
+     `recorded for the board the minutes` identities, measured; the comma spellings are then left
+     to (b), whose own unique shape is `Recorded, the lease says …` (pinned, no preposition after
+     the participle at all). So neither signal can be dropped without opening one spelling, and
+     the agent-set narrowing touched only (c), which fires on none of them. A MISS, never a write:
+     every SEALING exit is the anonymous frame, and these spellings are pinned in that direction in
+     `tests/test_14924_nand_constraint.py`. ⚠️ The arm's OTHER exit — the ATTRIBUTIVE decline — is
+     no guarantee in the other direction: it can type and contradict (`recorded minutes for the
+     audit say …`) and it can also harvest nothing and leave the pair to the rung (`Recorded today
+     the office is in Lisbon.` / `… Porto.` → `None`, measured here and on main) — the same
+     pre-existing rung hole residual 2 declares. Separating an adjunct from a clause heading is
+     the structural read of the participle's own clause (#15667).
 
      ⛔ (c) IS NOT REDUNDANT WITH (a): with (a)+(b) alone, `recorded today by alice the office
      is in lisbon` / `… bob … porto` answers `None` — the RUNG hole an armed decider can answer

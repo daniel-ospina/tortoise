@@ -16,7 +16,10 @@ produced the same way: asserted from a partial reading instead of re-measured.
     not rebuild).
   * "a `create_edge`-only pin leaves 31 untested" — 3 declarations also bind the structural path
     (`hasPart`, `dependsOn`, and `ownedBy` since `#11001`), so 37
-    (this line read "31 → 30" before `main` added three). ⛔ The kind-bearing POPULATION is not restated
+    (this line read "31 → 30" before `main` added three). That was the population the review counted;
+    a FOURTH joining later — `realises`, once `#15666`'s relations ruling made it a predicate the
+    structural writer accepts and this repo's `product-strategy` pack declared it over two kinds —
+    is the change the routing guard below reds on. ⛔ The kind-bearing POPULATION is not restated
     here: it moves with every pack declaration (#15195 moved it again) and the census artifact is its
     graded home.
 
@@ -354,23 +357,28 @@ class TestTheInventoryTheScopeCites:
 
         ⚠️ **Not the same population as §1.1's direct-shape split.** That one excludes the ONE
         Point-involved row (`agent-ops:groundedIn`); this one is the **operator-path-only** population
-        (its complement is `hasPart`/`dependsOn`/`ownedBy`, which ALSO bind the structural path). The two
-        sets differ, so citing one where the other is meant sends a lane building pin 14's fixture to the
+        (its complement is `hasPart`/`dependsOn`/`ownedBy`/`realises`, which ALSO bind the structural
+        path). The two sets differ, so citing one where the other is meant sends a lane building pin 14's
+        fixture to the
         wrong set — and omits exactly the one Point-bearing row (`agent-ops:groundedIn`, `Object→Point`)
         §1.1's own paragraph requires that arm to cover.
 
         `relation_write_paths()` is the real routing predicate — the `mechanism` counts above are only a
         proxy for it. ⛔ NO COUNTS are restated here: they move with every pack declaration (#15195's
         charged-set decision removed one), and a remembered population is what reddened `main`. What is
-        graded is the ROUTING: every kind-bearing declaration binds the OPERATOR path, and exactly three
-        (`hasPart`, `dependsOn`, `ownedBy`) ALSO bind the structural path. A change to `CORE_PREDICATES` or
-        to `relation_write_paths` itself must red here rather than leave the scope silently wrong.
+        graded is the ROUTING: every kind-bearing declaration binds the OPERATOR path, and exactly four
+        (`hasPart`, `dependsOn`, `ownedBy`, `realises`) ALSO bind the structural path. ⛔ That identity set
+        is the SHAPE this guard exists to grade, not a remembered population: `realises` joined it when
+        `#15666` put the predicate in the structural writer's accepted set, so the row this repo declares
+        over `feature → capability` writes a real direct edge instead of an operator bridge. A change to
+        `CORE_PREDICATES` or to `relation_write_paths` itself must red here rather than leave the scope
+        silently wrong.
         """
         from tortoise.pack_registry import relation_write_paths
 
         bearing = _kind_bearing(_declared_relations())
         structural = [r["predicate"] for r in bearing if "structural" in relation_write_paths(r)]
-        assert sorted(structural) == ["dependsOn", "hasPart", "ownedBy"], sorted(structural)
+        assert sorted(structural) == ["dependsOn", "hasPart", "ownedBy", "realises"], sorted(structural)
         assert all("operator" in relation_write_paths(r) for r in bearing), "every one rides the operator path"
 
     def test_haspart_is_declared_exactly_once(self):
