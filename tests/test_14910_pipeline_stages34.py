@@ -227,3 +227,59 @@ def test_the_jev_rung_is_unarmed_by_default_and_armable(sdk, monkeypatch):
     part_of = [d for d in res["connection_dispatch"]["decisions"]
                if d["family"] == "part_of"]
     assert part_of and part_of[0]["rung"] == "band"
+
+
+def test_a_restored_entity_does_not_delete_the_claim_demotions(sdk, monkeypatch):
+    """⛔ Two independent decisions share one receipt, and one must not erase the
+    other. A `not_declared` entity that a surviving item references is RESTORED
+    (Layer-1: `about_entities ⊆ entities`), while a claim demoted by grounding or
+    the telemetry boundary stays in `demoted`. Rebuilding the whole list from the
+    ENTITY rows would delete every point/event demotion on the way past — the
+    receipt would then say the claim layer was clean on a capture that dropped a
+    claim."""
+    raw = ("Tortoise ships memory re-injection. The deploy artefact is built "
+           "nightly. build #812 passed 214 tests.")
+    embed = {
+        "entities": [
+            {"name": "Tortoise", "kind": "product-strategy:product"},
+            {"name": "memory re-injection",
+             "kind": "product-strategy:feature"},
+            # a NAMED kind no active pack declares → demoted, then RESTORED
+            # because the surviving point below references it
+            {"name": "deploy artefact", "kind": "deployAgent"},
+        ],
+        "events": [],
+        "points": [
+            {"content": "Tortoise ships memory re-injection.",
+             "pointKind": "statement",
+             "about_entities": ["Tortoise", "memory re-injection",
+                                "deploy artefact"],
+             "quote": "Tortoise ships memory re-injection."},
+            # standalone telemetry → demoted by the #15710 boundary
+            {"content": "build #812 passed 214 tests.",
+             "pointKind": "statement",
+             "about_entities": ["Tortoise"],
+             "quote": "build #812 passed 214 tests."},
+        ],
+        "operators": [], "chain_notes": [], "link_before_create": [],
+        "relations": [],
+    }
+    res = _capture_with(sdk, monkeypatch, embed,
+                        [{"role": "user", "content": raw}])
+    assert res.get("errors") == [], res.get("errors")
+    admission = res["admission"]
+    assert admission["applied"] is True
+    # the referenced named-kind entity is a NODE, not a demotion
+    proj = sdk._get_proj()
+    names = {r[0] for r in proj.g.ro_query(
+        "MATCH (n:Object) RETURN n.name").result_set}
+    assert "deploy artefact" in names, names
+    assert (admission["stats"] or {}).get("restored_referenced") == 1, admission
+    assert not any(e["name"] == "deploy artefact"
+                   for e in admission["demoted"]), admission["demoted"]
+    # …and the CLAIM demotion survived the entity restore
+    claim_rows = [e for e in admission["demoted"]
+                  if e.get("section") == "points"]
+    assert len(claim_rows) == 1, admission["demoted"]
+    assert claim_rows[0]["verdict"] == "standalone_minutiae", claim_rows[0]
+    assert res["stats"]["admission_points_demoted"] == 1, res["stats"]

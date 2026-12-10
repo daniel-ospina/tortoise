@@ -17673,8 +17673,17 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     # row of a different kind that WAS stripped keeps its evidence
                     # (and its quote), or the strip warning below would point at a
                     # record that no longer exists.
+                    # ⛔ Only the ENTITY rows are re-cut. `admission["demoted"]`
+                    # also carries the CLAIM/EVENT demotions from grounding and the
+                    # telemetry gate (#15710), and those are a different fact: an
+                    # entity restore neither unblocks a claim nor un-demotes one, so
+                    # rebuilding the list from `_demoted_rows` (entities only) would
+                    # silently delete every point/event demotion from the receipt.
                     admission["demoted"] = [
-                        e for e in _demoted_rows if _row_key(e) not in _restored_keys]
+                        e for e in (admission.get("demoted") or [])
+                        if not (isinstance(e, dict)
+                                and e.get("section") == "entities"
+                                and _row_key(e) in _restored_keys)]
                     _restored_names = sorted(k[0] for k in _restored_keys)
                     _adm_stats_r = admission.setdefault("stats", {})
                     _adm_stats_r["restored_referenced"] = len(_restored_keys)
@@ -17692,19 +17701,24 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         "(Layer-1: `about_entities ⊆ entities`; dropping them "
                         "would 422 the session or silently rewrite the S5 fusion "
                         "decision): " + ", ".join(_restored_names[:8]))
-                    # ⛔ AND ADMISSION'S OWN WARNING IS RE-CUT. It lists the mentions
-                    # "kept as EVIDENCE, not nodes", and the restore just removed
-                    # rows from `evidence` — left alone it asserts a demotion this
-                    # stage reversed and points at records that no longer exist
-                    # (measured: warnings named `Tortoise` as EVIDENCE while
-                    # `evidence` was empty and `Tortoise` was a written node).
+                    # ⛔ AND ADMISSION'S OWN ENTITY WARNING IS RE-CUT. It lists the
+                    # mentions "demoted and kept in `demoted`, not as nodes", and the
+                    # restore just removed rows from that list — left alone it asserts
+                    # a demotion this stage reversed and points at records that no
+                    # longer exist (measured: warnings named `Tortoise` as demoted
+                    # while `demoted` was empty and `Tortoise` was a written node).
+                    # ⛔ THE MATCH IS THE ENTITY WARNING'S OWN PHRASE: the
+                    # claim/event warnings say "point(s) demoted", and a looser
+                    # match would delete those still-true warnings with it.
                     _remaining = [str(e.get("name") or "").strip()
                                   for e in (admission.get("demoted") or [])
-                                  if str(e.get("name") or "").strip()]
+                                  if isinstance(e, dict)
+                                  and e.get("section") == "entities"
+                                  and str(e.get("name") or "").strip()]
                     admission["warnings"] = [
                         w for w in (admission.get("warnings") or [])
                         if not (isinstance(w, str)
-                                and "were demoted" in w)]
+                                and "mention(s) were demoted" in w)]
                     if _remaining:
                         admission["warnings"].append(
                             f"admission test: {len(_remaining)} of "
