@@ -788,12 +788,13 @@ verify: its MCP client was built before the export.
 
 ### Claude Desktop (teach-human)
 
-You cannot edit local files. Walk the human through the Connectors flow:
+You cannot edit local files. Walk the human through the key-less OAuth Connectors flow (#5304, matching the dashboard):
 
 1. Open Claude Desktop → **Settings → Connectors → Add custom connector**.
 2. Name: `Tortoise`
-3. Server URL: `https://api.premiselabs.co/mcp/`
-4. Request headers: `Authorization: Bearer <TORTOISE_API_KEY>`
+3. Server URL: `https://api.premiselabs.co/mcp`
+4. Leave Request headers empty (no API key is needed).
+5. Sign in to Tortoise when Claude opens the authorization page, pick the Organization you are onboarding, and click **Authorize**.
 
 Restart is not required — the connector's `tortoise_*` MCP tools appear in a
 new chat. The config file at
@@ -804,14 +805,17 @@ advanced/local stdio setups only.
 
 ### Claude Web (teach-human)
 
-Guide the human through:
+Guide the human through the key-less OAuth Connectors flow (#5304, matching the dashboard):
 
-1. claude.ai > Settings > Connectors > Add custom connector, name it
-   "Tortoise".
-2. Server URL: `https://api.premiselabs.co/mcp/`; Request headers:
-   `Authorization: Bearer <TORTOISE_API_KEY>` (stored by
-   Anthropic — your key, their cloud).
-3. The connector exposes the `tortoise_*` MCP tools to claude.ai workflows.
+1. `claude.ai` → **Settings → Connectors → Add custom connector**, name it
+   `Tortoise`.
+2. Server URL: `https://api.premiselabs.co/mcp` — leave Request headers empty
+   (no API key is needed).
+3. Sign in to Tortoise when Claude opens the authorization page, pick the
+   Organization you are onboarding, and click **Authorize** (Claude connects
+   from its own cloud — the OAuth authorization lives with Anthropic, not on
+   the user's machine).
+4. The connector exposes the `tortoise_*` MCP tools to `claude.ai` workflows.
 
 **Already installed — refreshing is the same command.** An install is not a
 one-time write. The installer owns two things inside your project: the skills
