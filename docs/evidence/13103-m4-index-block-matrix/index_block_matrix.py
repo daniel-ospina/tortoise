@@ -1,8 +1,11 @@
 """M4 (#13103) — does a KEPT index block a restore? A FOUR-ARM matrix on ONE payload.
 
 ``docs/architecture/SEARCH-ARCHITECTURE.md`` §7 removes the VECTOR index from the graph
-(`STORAGE-ARCHITECTURE.md` §12.1c moves it to Postgres) and **KEEPS** the fulltext index
-(`SEARCH-ARCHITECTURE.md` §6.2 decision item 2).
+(`STORAGE-ARCHITECTURE.md` §12.1c moves it to Postgres) and **KEEPS** the fulltext index — the one
+the graph still carries **only where no record text reader is armed** (`SEARCH-ARCHITECTURE.md`
+§6.2's STATUS: the pre-`#15597` "decision item 2" was REVERSED by the owner on 2026-12-07, so a
+graph with an armed reader builds no fulltext index at all by default;
+`tortoise/graph_text_index.py` is the switch).
 It then says, of itself, that the block was *"measured for the VECTOR index; whether a
 fulltext or range index blocks a restore the same way is not measured in that record"*,
 and hands that leg to M4.
@@ -37,7 +40,8 @@ The four arms, all KEPT across ``DUMP -> DEL -> RESTORE``:
     B  vector-kept      CREATE VECTOR INDEX (the index SEARCH-ARCHITECTURE §7 /
                         STORAGE-ARCHITECTURE §12.1c REMOVES)
     C  fulltext-kept    CREATE FULLTEXT INDEX (the index SEARCH-ARCHITECTURE
-                        §6.2 decision item 2 KEEPS)
+                        §7 KEEPS where no record text reader is armed —
+                        §6.2's STATUS, `#15597`; see the module docstring)
     D  both-kept        both — the arm nobody has measured
 
 ⛔ **The payload carries prose, search keys AND a 384-dim ``vecf32`` embedding in every
