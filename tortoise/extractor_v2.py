@@ -22083,7 +22083,8 @@ def _mitigation_target_warning(t_src, t_dst, target_mech,
 # ⛔ APPENDED AT EOF ON PURPOSE. This module carries ~50 pinned `:NNNN` citations
 # in the #7949 capstone bundle (`README.md`, `PRE-REGISTRATION.md`, the change
 # control log) and in its own message strings, and `tests/test_7949_capstone_measure.py`
-# resolves every one of them against this file. An absolute line number is derived
+# resolved every one of them against this file — #15731 deleted that pin with the
+# `#7949`/`#9075` suite, so nothing re-checks them now. An absolute line number is derived
 # data stored as a literal, so an insertion ABOVE the highest cite (17,917 here)
 # re-points all of them. Placing the helper below every cited line costs nothing
 # at call time (the name resolves at CALL, not at definition) and moves no cite.

@@ -361,7 +361,7 @@ def _collect_nothing_uri_less() -> frozenset[str]:
     This is not a model of the CI failure — it IS the failing command, run over
     the candidate set in one pytest invocation, with the leg's own environment
     shape: `TORTOISE_DB_URI` PRESENT AND EMPTY (`URI=""` is written into
-    `$GITHUB_ENV` and exported by the manifest step, `python-ci.yml:1244-1275`), not
+    `$GITHUB_ENV` and exported by the manifest step in `python-ci.yml`), not
     removed. The distinction is load-bearing — a module gating on
     `"TORTOISE_DB_URI" not in os.environ` collects under one shape and aborts
     under the other — so a maintainer must not "restore" this to `env -u`.
@@ -377,7 +377,8 @@ def _collect_nothing_uri_less() -> frozenset[str]:
         return frozenset()
     # MATCH THE LEG'S ENV SHAPE EXACTLY. The tier-2 legs do not leave these
     # variables UNSET: "Compute docker URI" writes URI="" into $GITHUB_ENV and
-    # the manifest/run steps export it (python-ci.yml:1244-1275), so the leg sees
+    # the manifest/run steps export it (the carve-out matrix block in
+    # python-ci.yml), so the leg sees
     # TORTOISE_DB_URI PRESENT AND EMPTY. The two shapes are not interchangeable —
     # a module gating on `"TORTOISE_DB_URI" not in os.environ`, on `== ""`, or
     # on `os.environ.setdefault(...)`, behaves differently under each — and the

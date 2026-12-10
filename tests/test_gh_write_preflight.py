@@ -1726,7 +1726,8 @@ def test_documented_standalone_command_actually_runs():
     vacuously on a lane that happens to export a live URI.
 
     TORTOISE_TEST_EXPECT_URI is stripped for the same reason and it is not optional: CI's docker
-    half exports `TORTOISE_TEST_EXPECT_URI=1` (`.github/workflows/python-ci.yml:1785`) and the
+    half exports `TORTOISE_TEST_EXPECT_URI=1` (its `test` job's `env:` in
+    `.github/workflows/python-ci.yml`) and the
     E2E-6 tripwire (`tests/conftest.py:1789`) FAILS any session that claims to be a docker session
     while `TORTOISE_DB_URI` is unset. Keeping the expectation while deleting the only URI is a
     self-contradictory child env — and it red `test (c)` at 07423b9f1 with

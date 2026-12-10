@@ -665,7 +665,8 @@ count-agnostic. Name a lane:
 
 (CI is unaffected: the `test` job runs `core`/`tier1` under the COMPUTED lane —
 `TORTOISE_DB_URI` only on the full/push arm, `TORTOISE_TEST_CARVE_OUT=1` with no URI
-on every PR run (`.github/workflows/python-ci.yml:1244-1275`, wired at `:1784-1789`) —
+on every PR run (the carve-out matrix block in `.github/workflows/python-ci.yml`, wired into
+that job's `env:`) —
 so this module must stay lane-agnostic: no DB, no URI, no graph. A docs-only PR is
 `full=false`, i.e. this file's own load-bearing `tier1` run is URI-less.)
 

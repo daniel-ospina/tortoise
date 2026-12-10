@@ -895,8 +895,9 @@ def _commit_epoch(repo_root: Path, commit: str) -> int | None:
     beside it only for a human reader. Same datum, same reason, as the recorded
     lesson in ``tools/lane_stash.py`` ("`epoch` (`%ct`) is carried beside the
     ISO date because `%cI` strings from different UTC offsets do not sort
-    chronologically as text") and as
-    ``tools/capstone_preregistration_check.py`` compares its commit ordering.
+    chronologically as text") and as the since-deleted
+    ``tools/capstone_preregistration_check.py`` compared its commit ordering (removed with
+    the ``#7949``/``#9075`` pin suite in ``#15731``).
     """
     raw = _git_out(repo_root, "show", "-s", "--format=%ct", commit)
     if not raw:

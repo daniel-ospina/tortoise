@@ -51,10 +51,11 @@ and the declared/measured pair for each owned floor), so the line must be comple
 and internally consistent — but `floors_owned=` is the probe's OWN statement. A log
 carries no copy of `denominator_floors`, so a hand-edited log that claims it owned
 fewer floors, blanks the two declared sides and keeps `objects=` yields NO V15
-finding. ⛔ Nothing in the tree closes that: `check_machine_record` (in
-``tools/capstone_preregistration_check.py``) compares the RECORD with its
-``pins.denominator_floors`` and never opens a log. It is an OPEN, stated residual —
-not one this module can delegate.
+finding. ⛔ Nothing in the tree closes that: `check_machine_record` (in the since-deleted
+``tools/capstone_preregistration_check.py``, removed with the ``#7949``/``#9075`` pin suite in
+``#15731``) compared the RECORD with its
+``pins.denominator_floors`` and never opened a log. It is an OPEN, stated residual —
+not one this module can delegate, and nothing re-checks it any more.
 
 Printing is not enough on its own: every finding below fails the run, because a
 log that omits its denominator is exactly the artifact this epic exists to refuse.
