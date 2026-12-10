@@ -7091,22 +7091,32 @@ def tortoise_create_entity(type: str, name: str, props: Any = None,
     # `tortoise_diary_write` — the door `type="diary"` absorbs — never did, so
     # observing for the diary arm would be a product behaviour change smuggled
     # into a retirement (a diary entry flipping the dashboard to Connected).
-    # `subject`/`object`/`event`/`document` never observed either and must not
-    # start. See `_OBSERVING_ENTITY_TYPES` for the recorded set.
+    # `subject`/`object`/`document`/`diary` never observed and must not start;
+    # `event` observes ONLY persisted decision events (#15763) — see below.
     #
     # #3926: gate on the typed failure result, never on key presence — a user
     # prop named "error" must not suppress the observation.
-    if (not isinstance(result, _SafeError)
-            and str(type or "").strip().lower() in _OBSERVING_ENTITY_TYPES):
-        # Read the PERSISTED kind (the arm returns the node it wrote), never the
-        # one that was asked for — the same rule `tortoise_create_point` applies
-        # two hundred lines up, because the kind guard can re-route it (#9287).
+    if not isinstance(result, _SafeError):
+        _entity_type = str(type or "").strip().lower()
         _node = result.get("node") if isinstance(result, dict) else None
-        _recorded_kind = (_node.get("pointKind")
-                          if isinstance(_node, dict) else None)
-        _maybe_onboarding_auto_complete(
-            decision_observed=(str(_recorded_kind or "").strip().lower()
-                               in DECISION_SHAPED_POINT_KINDS))
+        if _entity_type in _OBSERVING_ENTITY_TYPES:
+            # Read the PERSISTED kind (the arm returns the node it wrote), never the
+            # one that was asked for — the same rule `tortoise_create_point` applies
+            # two hundred lines up, because the kind guard can re-route it (#9287).
+            _recorded_kind = (_node.get("pointKind")
+                              if isinstance(_node, dict) else None)
+            _maybe_onboarding_auto_complete(
+                decision_observed=(str(_recorded_kind or "").strip().lower()
+                                   in DECISION_SHAPED_POINT_KINDS))
+        elif _entity_type == "event":
+            # #15763 (#15147): the live decision model records a decision as an
+            # :Event with eventKind 'decision' (or namespaced 'core:decision')
+            # rather than a Point. Observe ONLY persisted decision events so
+            # ordinary events (meeting, deployment, etc.) still observe nothing.
+            _recorded_event_kind = (_node.get("eventKind")
+                                    if isinstance(_node, dict) else None)
+            if _is_decision_event_kind(_recorded_event_kind):
+                _maybe_onboarding_auto_complete(decision_observed=True)
     return result
 
 
@@ -10104,6 +10114,18 @@ _ONBOARDING_STATE_TTL = 60.0
 # set: both protocols file them as REASONS, and a bare reason is no decision.
 DECISION_SHAPED_POINT_KINDS = frozenset({"decision", "option"})
 
+# #15763 (#15147): the live decision model records decisions as :Event nodes
+# with eventKind 'decision' (or namespaced 'core:decision'), matching
+# `tortoise/onboarding/state.py::DECISION_EVIDENCE_EVENT_KINDS`.
+DECISION_SHAPED_EVENT_KINDS = frozenset({"decision"})
+
+
+def _is_decision_event_kind(kind: Any) -> bool:
+    """True iff `kind` is a persisted decision Event kind (local name match)."""
+    if not isinstance(kind, str) or not kind.strip():
+        return False
+    return kind.strip().lower().rsplit(":", 1)[-1] in DECISION_SHAPED_EVENT_KINDS
+
 #: The `create_entity` discriminators that are POINT-SHAPED — i.e. the arms that
 #: relay to `create_point` (#11609 lane P1). They carry the point write's
 #: obligations — the #329 tag cap/value validation and the R1 point_create abuse
@@ -11009,15 +11031,14 @@ def _maybe_onboarding_auto_complete(*,
       first memory").
     - ``decide-completed`` (label: "Make your first decision"): filed ONLY
       when the caller observed a decision-shaped write —
-      ``tortoise_file_decision`` succeeded, or ``tortoise_create_point``
+      ``tortoise_file_decision`` / ``tortoise_write_question`` succeeded,
+      ``tortoise_create_point`` / ``tortoise_create_entity(type="point")``
       PERSISTED a pointKind in ``DECISION_SHAPED_POINT_KINDS`` (``decision``
-      or ``option``). BOTH documented decide protocols are observed: the
-      generic MCP-tool protocol (``tortoise/onboarding/SKILL.md`` §7) files
-      one ``decision`` point per option, and the ``tortoise-decide`` skill
-      files each option as ``option`` — the same node under two labels
-      (#3916). A plain point write (e.g. the setup prompt's ``statement``)
-      observes no decision and must not claim one; ``criterion``/``evidence``
-      alone observe none either (a reason is not a decision).
+      or ``option``), or ``tortoise_create_entity(type="event")`` PERSISTED an
+      eventKind matching ``DECISION_SHAPED_EVENT_KINDS`` (``decision`` or
+      ``core:decision``, #15763). Ordinary events (meeting, deployment, etc.),
+      plain ``statement`` points, and ``criterion``/``evidence`` alone observe
+      no decision (a reason is not a decision).
     - ``catalog-presented`` (label: "Review the catalog"): NEVER inferred
       from a write. Its presentation is observed by the agent catalog
       checkpoint (``hosted_api._CHECKPOINT_STEPS``), or asserted by an

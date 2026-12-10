@@ -749,12 +749,23 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "Store the relevant business context, evidence and decision rationale in Tortoise "
         "so we can build on them in future sessions.")
-    # exactly ONE control, and it is the copy
+    # #15763 (amending #14907 DECISION 12): 3 starter prompt chips + 1 Copy button
+    # plus the 1-line persistent-memory payoff note (no em dashes).
     expect(done.get_by_role("button", name="Copy the prompt")).to_be_visible(timeout=5_000)
-    assert done.get_by_role("button").count() == 1, \
-        "#14907: the last page carries exactly ONE control (the copy) — the owner rejected the rest"
-    # and none of the deleted reporting
+    expect(done.get_by_role("button", name="Product: Prioritize next 2 weeks")).to_have_attribute("aria-pressed", "true")
+    expect(done.get_by_role("button", name="Engineering: Build vs. buy")).to_be_visible(timeout=5_000)
+    expect(done.get_by_role("button", name="Founder: Validate next assumption")).to_be_visible(timeout=5_000)
+    assert done.get_by_role("button").count() == 4, \
+        "#15763: the last page carries the 3 starter-prompt chips + 1 copy control"
+    done.get_by_role("button", name="Engineering: Build vs. buy").click()
+    expect(done.locator(".wizard-prompt-text")).to_contain_text(
+        "build a capability in-house or adopt an existing tool", timeout=5_000)
+    done.get_by_role("button", name="Product: Prioritize next 2 weeks").click()
+    expect(done.locator(".done-payoff")).to_contain_text(
+        "Your context, evidence, and decision are saved to Tortoise.", timeout=5_000)
+    # and none of the deleted reporting (and no em dashes on Step 5)
     done_text = done.inner_text()
+    assert "—" not in done_text, "#15763: Step 5 copy must not contain em dashes"
     for gone in ("We haven't seen", "GitHub was not connected", "Back to sources",
                  "Finish connecting", "Open Setup guide", "Go to dashboard"):
         assert gone not in done_text, f"#14907 wave 3 deleted this from the last page: {gone!r}"
