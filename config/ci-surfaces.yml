@@ -75,8 +75,8 @@ version: 1
 # parent, and `-m` is the per-parent reading. So the
 # emission and pool claims below are re-measured here from the BYTES rather than inherited from a
 # fold, and the relation to the base is stated as the
-# OPERATION rather than as an equality a later landing falsifies — the tree ALREADY carries
-# `tests/test_14691_structure_evidence.py` (`core`) as #14723's row, not as this
+# OPERATION rather than as an equality a later landing falsifies — the tree at that fold ALREADY
+# carried `tests/test_14691_structure_evidence.py` (`core`) as #14723's row, not as this
 # lane's (#14587 review cycle 11, P2: the
 # possessive spelling here credited the fold's own row to this branch. ⛔ NOT because "the two
 # manifests are byte-identical" — that is FALSE, and what makes it false is a DURABLE fact rather than
@@ -99,7 +99,7 @@ version: 1
 # the one this sentence exists to retire. The reading is stated as the site it was taken at, not
 # as a re-runnable derivation), and
 # the row is present in `origin/main`'s
-# manifest and ABSENT from the PRE-FOLD BASE's, so the fold brought it in), and `main` now carries
+# manifest and ABSENT from the PRE-FOLD BASE's, so the fold brought it in), and `main` then carried
 # BOTH `tests/test_14691_structure_evidence.py` (#14723) and
 # `tests/test_relation_orientation_14304.py` (`core`, #14790 — no weight is quoted here: it
 # landed at the flat `DEFAULT_FAST_WEIGHT` and the 2026-11-30 sweep has since given it a
@@ -604,10 +604,11 @@ version: 1
 # `#14726`'s dual registration, `tests/test_own_site_fragment_targets.py` row in
 # `durations`, on `core` AND `onboarding`, and `#14304`'s
 # `tests/test_relation_orientation_14304.py` row in `durations` (`core`). ⛔ NO emission is restated
-# HERE: this tree's partition is the re-derivation above (#14723's
-# `tests/test_14691_structure_evidence.py` is in the pool as the fold's row, and the `#15170` row
-# `main` registered is in it too), and this list is the rows it carries — a second spelling of the bins is the splice
-# this block refuses.
+# HERE: this tree's partition is the re-derivation above (the `#15170` row `main` registered is
+# in it), and this list is the rows it carries — a second spelling of the bins is the splice
+# this block refuses. ⛔ `#14723`'s `tests/test_14691_structure_evidence.py` was a pool member
+# when this block was written and is GONE with the file (`#14948`, #15732); the #14691 references
+# above are the historical record of that fold, not current membership.
 # ⛔ THAT `origin/main` FOLD LABEL IS HAND-CHECKED, and it is stated here rather than left
 # implied: it has been wrong REPEATEDLY, each time caught by a reader rather than by a gate. ⛔ THE
 # COMMITS THAT SHOWED IT ARE NOT LISTED HERE, and that is a correction: an earlier spelling listed
