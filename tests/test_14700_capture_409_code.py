@@ -1649,7 +1649,9 @@ def test_a_NON_STRING_reason_does_not_RAISE_the_health_line(
     (restore `reason in _STANDING_REFUSAL_REASONS`) — the first `capture_health_line`
     call raises `TypeError`. Restoring the unguarded membership in
     `_record_capture_status` instead makes (3) fail: the write is swallowed and the
-    record stays `blocked`.
+    record stays `blocked`. And restoring `not reason` in `_refusal_label` makes (2b)
+    fail: a FALSY non-string (`[]`) is read as "unlabelled", so the line renders the
+    plan-allowance story `409 quota` for a reason the operator can see is `[]`.
     """
     from tortoise.capture_spool import (
         capture_health_line,
@@ -1669,8 +1671,9 @@ def test_a_NON_STRING_reason_does_not_RAISE_the_health_line(
     health = capture_health_line(tmp_path, api_key="tt_test")
     assert health.state == "ok", health
 
-    # (2) With a backlog the recorded refusal still renders. The label's own
-    # `str(reason)` fallback is unchanged; what must not happen is a hash raise.
+    # (2) With a backlog the recorded refusal still renders — and it is the label's
+    # OWN `str(reason)` fallback that renders it, so assert ITS OUTPUT: "409" alone
+    # is interpolated into every blocked line and can never fail on its own.
     write_spool_entry(tmp_path, _snapshot("sess-nonstr-reason"))
     write_capture_status(tmp_path, {
         "version": 1,
@@ -1681,7 +1684,22 @@ def test_a_NON_STRING_reason_does_not_RAISE_the_health_line(
     })
     health = capture_health_line(tmp_path, api_key="tt_test")
     assert health.state == "blocked", health
-    assert "409" in health.line, health.line
+    assert "['x']" in health.line, health.line
+
+    # (2b) A FALSY non-string must not be read as the plan-allowance story.
+    # `not reason` treated `[]` as "absent" and rendered `409 quota` — the "buy a
+    # plan" misdiagnosis that cannot lift this refusal (`_refusal_label` docstring).
+    write_capture_status(tmp_path, {
+        "version": 1,
+        "state": "blocked",
+        "reason": [],
+        "status": 409,
+        "queued": 1,
+    })
+    health = capture_health_line(tmp_path, api_key="tt_test")
+    assert health.state == "blocked", health
+    assert "409 quota" not in health.line, health.line
+    assert "[]" in health.line, health.line
 
     # (3) The WRITE path: a flush over that same unreadable record must still write
     # this pass's END state. Before the guard the raise was swallowed by

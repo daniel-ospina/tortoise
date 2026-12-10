@@ -4743,7 +4743,12 @@ def _refusal_label(reason: object) -> str:
     categories and reading the org's SPEND CAP as "out of plan allowance" sends
     the owner to buy a plan that cannot lift it (``tortoise/cohort_cost.py``).
     """
-    if not reason or reason in (QUOTA_EXCEEDED_CODE, "402"):
+    # ⛔ `reason in (None, "", …)`, NEVER `not reason` (#14700 review, P2): `not`
+    # also swallows a FALSY non-string — `{}` / `[]` — and reads it as "quota", the
+    # very "buy a plan" misdiagnosis this docstring forbids. Those fall through to
+    # the `str(reason)` arm below and are named as themselves. Absent stays quota:
+    # an unlabelled 402 is the plain-plan-allowance reading by contract.
+    if reason in (None, "", QUOTA_EXCEEDED_CODE, "402"):
         return "quota"
     if reason == CAPTURE_CAPACITY_CODE:
         # #14350: the BOX is at its capture ceiling — a different sentence from

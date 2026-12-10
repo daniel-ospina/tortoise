@@ -400,7 +400,7 @@ are five shapes and they are all recoverable:
 ### Reading "terminal" correctly
 
 `terminal T` counts entries that ALREADY carried a terminal marker when the pass
-started (`tortoise/capture_spool.py:5869`, `summary.terminal += 1`). ⛔ On the documented command it is
+started (the `summary.terminal += 1` arm of `_flush_one`, its terminal branch). ⛔ On the documented command it is
 structurally **0**: `--retry-terminal` clears every marker before the flush
 (`reset_terminal_entries`), and `clear_terminal_failure` returns `False` when the
 key is already absent. So `T > 0` is a bug signal about your invocation, not the
