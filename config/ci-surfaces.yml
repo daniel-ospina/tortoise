@@ -4101,10 +4101,12 @@ surfaces:
   #     member below. ⚠️ NOT a pure widening: a `.ci-checks/`-only diff used to take
   #     the tier-1 early return (99 files, no slow leg); it now resolves this
   #     surface (101 files, `slow_run=True`), and the two answers differ in BOTH
-  #     directions — the five members are added, and three `carve_out` members that
-  #     tier-1 carries (`test_config.py`, `test_guard.py`, `test_reaper_orphan.py`)
-  #     are subtracted by the tier-2 path. Benign (`carve_out_run` is False on both
-  #     sides), but stated rather than claimed away.
+  #     directions: FIVE files are added (the four fast members plus the
+  #     stdlib-shadow guard; the fifth heavy suite, `test_ci_selection.py`, goes to
+  #     the slow leg instead) and three `carve_out` members tier-1 carries
+  #     (`test_config.py`, `test_guard.py`, `test_reaper_orphan.py`) are subtracted
+  #     by the tier-2 path. Benign (`carve_out_run` is False on both sides), but
+  #     stated rather than claimed away.
   #   * any `tests/**/test_*.py` change — `select()`'s test-file loop adds this
   #     surface, because TWO members grade the TREE rather than a file in it:
   #     `test_uri_requiring_selection.py` re-derives the `uri_requiring` declaration
