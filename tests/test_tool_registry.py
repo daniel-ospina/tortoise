@@ -972,6 +972,15 @@ class TestDescriptionCap:
     #: 1723, so the row read as a GROWTH rather than as the incumbent it is (#15644).
     #: Re-measured at the merged tree: 2167. Shortening it is still #15195's copy to
     #: change, not this lane's — and the ceiling above still stops any further growth.
+    #:
+    #: `tortoise_adjust_relationship` moved for the same reason, and it is the same
+    #: reading: #14936/#15666 (`7b1d2983c5`) renamed the modulation vocabulary on the
+    #: served copy — `strength` → `magnitude`/`charge`, "this verb is the one for
+    #: RELEVANCE" — and left this ceiling stale at 630, so the row read as a GROWTH
+    #: rather than as the incumbent it is. Re-measured on the merged tree: 756.
+    #: Shortening it is #14936's served copy to change, not this lane's — and the
+    #: ceiling still stops any further growth. (The surface baseline was re-cut in the
+    #: same change: `config/surface-manifest.yml`, via `tools/surface_manifest.py cut`.)
     OVER_CAP: ClassVar[dict[str, int]] = {
         "tortoise_mine_knowledge_from_directory": 324,
         "tortoise_refresh_confidence": 363,
@@ -984,7 +993,7 @@ class TestDescriptionCap:
         "tortoise_graph_overview": 501,
         "tortoise_graph_set_recording": 522,
         "tortoise_update_knowledge": 541,
-        "tortoise_adjust_relationship": 630,
+        "tortoise_adjust_relationship": 756,
         "tortoise_list_knowledge": 633,
         "tortoise_link_entities": 637,
         "tortoise_get_entity": 737,
