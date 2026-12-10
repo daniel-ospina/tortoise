@@ -15570,7 +15570,7 @@ ROWED_BY_THIS_FOLD = (
     # #5058 (this PR) — the cost-attribution pins. Registered in `surfaces[core]`,
     # `surfaces[api]`, `surfaces[eval]` and `durations:` (so `manifest-integrity` is green
     # and a diff to any of the three surfaces reaches it), but a `durations:` row nobody
-    # lists here is graded by NOTHING: the coverage floor is a ratio with ~70 files of
+    # lists here is graded by NOTHING: the coverage floor is a ratio with large
     # headroom, and the ENTRY-RULE pin iterates this EXPLICIT tuple — which is the only
     # place a row's EXISTENCE is graded. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not
     # a local reading (a file a PR ADDS cannot have a junit figure yet, `#3400/#4348`).
