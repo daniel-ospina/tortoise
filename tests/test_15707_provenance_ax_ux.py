@@ -257,6 +257,8 @@ def test_the_legacy_object_lane_reports_a_kind_that_moved_to_subject(caplog):
     # the conversation prompt listed `agents` among the OBJECT entities the model
     # should extract, so the model named a kind this lane then had to repair.
     # The instruction must stop asking for it, or the repair keeps firing.
-    assert "agents," not in legacy._ENTITY_CONV_SYS, (
+    # Assert the WORD, not the `agents,` spelling: a reflow (`skills, agents and`)
+    # would slip past a comma-keyed pin while still soliciting the kind.
+    assert "agents" not in legacy._ENTITY_CONV_SYS, (
         "the conversation prompt still lists `agents` among the OBJECT entities "
         "to extract — the lane cannot carry that kind any more")
