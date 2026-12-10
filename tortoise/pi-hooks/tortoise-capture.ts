@@ -5600,44 +5600,6 @@ async function flushSpoolPass(
       //
       // Unreachable for the IN-FLIGHT code and for an UNTYPED 409 (both
       // `terminal: false`), so neither can be stranded by a guess.
-      if (conflict?.terminal) {
-        // ⛔ THE `entryFiled` RE-READ COMES FIRST (review finding): a conflict whose
-        // content a concurrent flush (or a hook racing the moment recording is
-        // switched back on) filed inside our POST window RESOLVED, so the box is
-        // not "blocked" — the same rule the deferred conflict states for
-        // `conflictRecord`. Deciding above the guard produced a spurious ledger
-        // record + `terminal_failure` marker for content already on the server.
-        const filedFirst = readSpoolEntry(dir, meta.session_id) ?? meta;
-        if (entryFiled(filedFirst)) {
-          summary.skipped += 1;
-          summary.conflictSkipped = (summary.conflictSkipped ?? 0) + 1;
-          continue;
-        }
-        summary.conflictRecord = conflict;
-        const message = serverRefusalMessage(conflict.detail ?? "");
-        summary.discarded.push(
-          quarantineEntry(
-            dir,
-            meta,
-            DISCARD_HTTP_REJECTED,
-            // status + code + the server's own sentence: the three things an
-            // operator needs, and the reason #14700 asks for a refusal that is
-            // not silent.
-            `HTTP 409 code=${conflict.code}: ` +
-              `${message ?? "session recording is disabled for this org"}` +
-              " — not retried; recording-off is an org policy no wait clears" +
-              " (re-arm with 'tortoise session drain --retry-terminal')",
-            nowMs,
-            undefined,
-            // The CLASS beside the marker, so a later pass can re-arm exactly
-            // these entries once a capture files — see
-            // `rearmPolicyParkedEntries`. `reason` cannot carry it: it stays the
-            // ledger's discard class (`http_rejected`).
-            conflict.code,
-          ),
-        );
-        continue;
-      }
       // #12603: THE MARKER DIRECTION, on the refusal path. A retryable refusal is
       // not proof that nothing committed (#4675) — the transport bound ABANDONS
       // its handler rather than cancelling it — so this asks the ONE question the
@@ -5663,6 +5625,61 @@ async function flushSpoolPass(
       // `CONFIRM_READ_TIMEOUT_MS`.
       const verdict = await refusalOutcomeVerdict(
         cfg, meta.session_id, turns, doFetch, res.status);
+      if (conflict?.terminal) {
+        // ⛔ THE CONFIRM READ HAS ALREADY RUN, and it gates this arm (review
+        // finding). `#4675` is why the read exists: a refusal is not proof that
+        // nothing committed. When it PROVES our turns are served (any verdict but
+        // `inconclusive`), the capture landed, so quarantining it would park
+        // content that is already on the server — and the Python leg, whose read
+        // runs inside `_session_post`, FILES that same refusal on the one shared
+        // spool. Falling through leaves the entry on its backoff clock, where the
+        // next replay takes the server's 200 and the marker is stamped or cleared
+        // from the same verdict.
+        //
+        // The placement is a CORRECTNESS point, not a cost one: an extra bounded
+        // GET per terminalled entry is cheaper than a permanent false "not
+        // retried" on a capture the server already holds.
+        // ⛔ THE `entryFiled` RE-READ COMES FIRST (review finding): a conflict whose
+        // content a concurrent flush (or a hook racing the moment recording is
+        // switched back on) filed inside our POST window RESOLVED, so the box is
+        // not "blocked" — the same rule the deferred conflict states for
+        // `conflictRecord`. Deciding above the guard produced a spurious ledger
+        // record + `terminal_failure` marker for content already on the server.
+        const filedFirst = readSpoolEntry(dir, meta.session_id) ?? meta;
+        if (entryFiled(filedFirst)) {
+          summary.skipped += 1;
+          summary.conflictSkipped = (summary.conflictSkipped ?? 0) + 1;
+          continue;
+        }
+        if (verdict === "inconclusive") {
+          summary.conflictRecord = conflict;
+          const message = serverRefusalMessage(conflict.detail ?? "");
+          summary.discarded.push(
+            quarantineEntry(
+              dir,
+              meta,
+              DISCARD_HTTP_REJECTED,
+              // status + code + the server's own sentence: the three things an
+              // operator needs, and the reason #14700 asks for a refusal that is
+              // not silent.
+              `HTTP 409 code=${conflict.code}: ` +
+                `${message ?? "session recording is disabled for this org"}` +
+                " — not retried; recording-off is an org policy no wait clears" +
+                " (re-arm with 'tortoise session drain --retry-terminal')",
+              nowMs,
+              undefined,
+              // The CLASS beside the marker, so a later pass can re-arm exactly
+              // these entries once a capture files — see
+              // `rearmPolicyParkedEntries`. `reason` cannot carry it: it stays the
+              // ledger's discard class (`http_rejected`).
+              conflict.code,
+            ),
+          );
+          continue;
+        }
+        // …otherwise the read says our turns ARE served: fall through to the
+        // ordinary deferral, where the next replay takes the server's 200.
+      }
       // Re-read before the backoff write-back for the same reason as the CAS
       // above: never clobber newer turns written while the POST was in flight.
       const pending = readSpoolEntry(dir, meta.session_id) ?? meta;

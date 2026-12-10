@@ -544,15 +544,7 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
         "    message: 'Session recording is disabled for this team.' });\n"
         "  const line = captureHealthLine(policy.dir, { apiKey: 'tt_test' });\n"
         "  const again = captureHealthLine(policy.dir, { apiKey: 'tt_test' });\n"
-        "  // A LATER pass meets an unrelated 503 on a DIFFERENT entry: the\n"
-        "  // standing policy block must survive it (cross-leg parity with\n"
-        "  // `_record_capture_status`'s `prior_is_standing` arm).\n"
-        "  writeSpoolEntry(policy.dir, snap('sess-unrelated'));\n"
-        "  await flushSpool(cfg, { dir: policy.dir, fetchImpl: post(503, { detail: 'boom' }),\n"
-        "    now: 2000 });\n"
-        "  const afterUnrelated = captureHealthLine(policy.dir, { apiKey: 'tt_test' });\n"
         "  out.health = { state: line.state, line: line.line, again: again.line,\n"
-        "    afterUnrelated: afterUnrelated.line,\n"
         "    flush: policy.lines.filter((l) => l.includes('spool flush (')) };\n"
         "}\n"
         "{\n"
@@ -614,15 +606,14 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
         "the second health read changed the record — the block is not self-healing "
         f"here, it is being ERASED: {health}"
     )
-    # ⛔ AND AN UNRELATED 503 PASS MUST NOT ERASE IT EITHER (review finding): the
-    # `attempted > 0` arm is broader than "the next pass that files anything", and
-    # the Pi leg used to write `ok` there unconditionally while Python preserved a
-    # conflict record — one shared `status.json`, two answers.
-    assert "BLOCKED" in health["afterUnrelated"], (
-        "an unrelated 503 erased the standing policy block on the Pi leg: "
-        f"{health['afterUnrelated']}"
-    )
-    assert "recording disabled" in health["afterUnrelated"], health["afterUnrelated"]
+    # ⛔ The "a later unrelated pass must not erase it" half lives in
+    # `test_the_pi_leg_CARRIES_the_standing_refusal_and_RE_ARMS_what_filed` — which
+    # drives THREE `session_shutdown` passes (409 -> 402 -> 503) through the REAL
+    # extension. It used to be asserted from here, via the module-level `flushSpool`,
+    # and that was VACUOUS (review finding): `recordOutcome` — the only writer of
+    # `status.json` — lives inside the factory and is reached only from `drain()` /
+    # the shutdown handler, so the direct call never touched the record and the
+    # assertion held no matter what the carry did. One behaviour, one row.
     # …and the POLICY pass's own line says the entry was discarded, not retried,
     # and does NOT deny that a refusal happened (`no deferrals`, never
     # `no refusals`, on the very line whose `discarded 1` records one).
