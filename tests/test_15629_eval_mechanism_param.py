@@ -16,8 +16,10 @@ capture never runs. These arms make that shape impossible to reintroduce quietly
   on no key (``classify_tail`` counts ``unavailable``, ``llm_choice.ask`` returns
   ``None``), so without this arm a keyless run would reprint the no-model baseline
   under a model's name;
-* **the capture side is one flag, default off** — and unarmed it passes neither
-  rung, exactly as before.
+* **the capture side is one flag, ARMED BY DEFAULT with an explicit `=0` escape
+  hatch** — armed, the escalate slot is supplied and an arming failure is audible;
+  `=0` supplies neither rung, exactly as before, and an armed box with no chat-model
+  key fails CLOSED (the pair stays `held`, nothing is written).
 """
 from __future__ import annotations
 
@@ -215,9 +217,10 @@ class TestTheMechanismParameterSelectsThePath:
         assert decider is not None and escalate is not None
 
     def test_the_capture_flags_own_shape_is_measurable(self, run, monkeypatch):
-        """⛔ `llm-escalate` is the shape `TORTOISE_S3_DISPATCH_ESCALATE=1` alone arms
-        — the escalate slot, asked ONCE — and it is NOT the `llm` row, which runs the
-        model 3 rounds deep in the decider slot (#15633 review)."""
+        """⛔ `llm-escalate` is the shape the capture's escalate flag arms — the
+        escalate slot, asked ONCE. It is the SHIPPED DEFAULT since `#15629` armed the
+        rung (`TORTOISE_S3_DISPATCH_ESCALATE` unset), and it is NOT the `llm` row,
+        which runs the model 3 rounds deep in the decider slot (#15633 review)."""
         from tortoise import llm_choice
 
         monkeypatch.setattr(llm_choice, "is_available", lambda: True)
@@ -324,20 +327,34 @@ class TestARungThatNeverAnswersIsNotAScore:
         assert "401" in str(excinfo.value)
 
 
-class TestTheCapturePathIsOneFlagOffByDefault:
-    def test_the_flag_defaults_off_and_is_armable(self, monkeypatch):
+class TestTheCapturePathIsArmedByDefaultWithAnEscapeHatch:
+    def test_the_flag_defaults_on_and_the_explicit_zero_disarms_it(self, monkeypatch):
+        """⛔ The default is ON (owner decision, `#14924` option B executed here).
+
+        The escape hatch is the EXPLICIT ``=0``, resolved through the declared
+        tristate contract (`env_flag`), so the three states are distinct: unset →
+        armed, ``0`` → the pre-`#15629` behaviour, garbage → the default (never
+        coerced).
+        """
         import tortoise.extractor_v2 as ev2
 
         monkeypatch.delenv("TORTOISE_S3_DISPATCH_ESCALATE", raising=False)
-        assert ev2._s3_dispatch_escalate_enabled() is False
-        monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
+        assert ev2._s3_dispatch_escalate_enabled() is True
+        for falsy in ("0", "false", "no", "off", "OFF"):
+            monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", falsy)
+            assert ev2._s3_dispatch_escalate_enabled() is False, falsy
+        for truthy in ("1", "true", "yes", "on"):
+            monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", truthy)
+            assert ev2._s3_dispatch_escalate_enabled() is True, truthy
+        # A typo reads as the DEFAULT, never as a silent disarm.
+        monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "2")
         assert ev2._s3_dispatch_escalate_enabled() is True
         # ⛔ The Jev flag's meaning is UNCHANGED — arming escalate must not arm the
         # decider, or every existing armed configuration changes behaviour.
         monkeypatch.delenv("TORTOISE_S3_DISPATCH_JEV", raising=False)
         assert ev2._s3_dispatch_jev_enabled() is False
 
-    def test_unarmed_configures_neither_rung(self, monkeypatch):
+    def test_the_escape_hatch_configures_neither_rung(self, monkeypatch):
         from tortoise import connection_dispatch
 
         captured: list[dict] = []
@@ -349,14 +366,15 @@ class TestTheCapturePathIsOneFlagOffByDefault:
 
         monkeypatch.setattr(connection_dispatch, "dispatch_connections", spy)
         monkeypatch.delenv("TORTOISE_S3_DISPATCH_JEV", raising=False)
-        monkeypatch.delenv("TORTOISE_S3_DISPATCH_ESCALATE", raising=False)
+        monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "0")
         self._capture(monkeypatch)
         assert captured, "the capture never reached the dispatch"
         assert captured[0].get("decider") is None
         assert captured[0].get("escalate") is None
 
-    def test_arming_the_escalate_slot_supplies_it_and_the_capture_still_succeeds(
+    def test_the_default_supplies_the_escalate_slot_and_the_capture_succeeds(
             self, monkeypatch):
+        """Unset is ARMED: the shipped configuration supplies the rung."""
         from tortoise import connection_dispatch
 
         captured: list[dict] = []
@@ -367,10 +385,78 @@ class TestTheCapturePathIsOneFlagOffByDefault:
             return real(embed_list, **kwargs)
 
         monkeypatch.setattr(connection_dispatch, "dispatch_connections", spy)
-        monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
+        monkeypatch.delenv("TORTOISE_S3_DISPATCH_ESCALATE", raising=False)
         res = self._capture(monkeypatch)
         assert res.get("errors") == [], res.get("errors")
         assert callable(captured[0].get("escalate"))
+        # …and arming it explicitly is the same configuration, not a second one.
+        monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
+        captured.clear()
+        self._capture(monkeypatch)
+        assert callable(captured[0].get("escalate"))
+
+    def test_a_supplied_escalate_rung_that_cannot_answer_writes_nothing(
+            self, monkeypatch):
+        """⛔ FAILS CLOSED, proven on the production path rather than assumed.
+
+        Both rungs fail closed on a missing key — ``llm_choice.ask`` returns ``None``
+        and ``connection_dispatch._ask`` reads that as "this rung did not answer" —
+        so a capture whose escalate rung cannot answer HOLDS the pair and writes
+        nothing. The alternative (a rung that cannot answer becoming a verdict) is the
+        one failure a default-ON model call must never have.
+
+        ⛔ WHAT THIS PROVES AND WHAT IT DOES NOT, stated because the first cut of this
+        docstring overclaimed it. It proves the RUNG's fail-closed contract on the
+        production decision path, with the rung supplied and no credential resolving;
+        it builds the rung itself rather than going through ``_capture``, so it does
+        not additionally prove the wiring. The wiring half — the shipped DEFAULT
+        supplies this rung, and an explicit ``=0`` supplies neither — is
+        ``test_the_default_supplies_the_escalate_slot_and_the_capture_succeeds`` and
+        ``test_the_escape_hatch_configures_neither_rung`` above. The flag is asserted
+        ON here so the pair of tests cannot drift apart.
+
+        The pair is one the mechanical band cannot settle (a taste against a taste), so
+        the verdict under test is the rung's, not the band's. ``attempted``/``failed``
+        are asserted so a silent "never asked" cannot pass as "answered nothing".
+        """
+        import tortoise.extractor_v2 as ev2
+        from tortoise import connection_dispatch, llm_choice
+        from tortoise.connection_dispatch import writes_nand
+        from tortoise.model_adapters import _PROVIDER_KEY_ENV
+
+        for env_name in _PROVIDER_KEY_ENV.values():
+            monkeypatch.delenv(env_name, raising=False)
+        monkeypatch.delenv(llm_choice.MODEL_ENV, raising=False)
+        monkeypatch.delenv("TORTOISE_ASK_MODEL", raising=False)
+        assert llm_choice.is_available() is False
+
+        # The shipped configuration: the var is UNSET, which is ARMED.
+        monkeypatch.delenv("TORTOISE_S3_DISPATCH_ESCALATE", raising=False)
+        assert ev2._s3_dispatch_escalate_enabled() is True
+        meter: dict = {}
+        escalate = llm_choice.as_escalate(stats=meter)
+        points = ["The dashboard palette is elegant.",
+                  "The dashboard palette is cluttered."]
+        batch = {
+            "points": [{"content": text, "about_entities": ["dashboard palette"],
+                        "source_ref": "capture"} for text in points],
+            "events": [], "entities": [{"name": "dashboard palette", "kind": ""}],
+            "operators": [], "relations": [],
+        }
+        scopes = connection_dispatch.nand_candidates(batch, batch["entities"],
+                                                   constraints=[])
+        verdicts, stats = connection_dispatch.triage_pairs(
+            scopes, escalate=escalate, constraints=[])
+        assert verdicts, "the production generators formed no pair — nothing is proven"
+        assert stats["escalated"] == 0, stats
+        assert stats["held"] == len(verdicts), (
+            "an armed rung with no credential answered something: "
+            f"{[(v['verdict'], v['rung']) for v in verdicts]}")
+        assert not any(writes_nand(v) for v in verdicts), (
+            "an armed capture on a keyless box WROTE: fail-open")
+        assert meter.get("attempted") == len(verdicts), meter
+        assert meter.get("failed") == len(verdicts), meter
+        assert meter.get("error"), "an asked-and-failed rung must say why"
 
     def test_an_arming_failure_reaches_the_captures_warnings(self, monkeypatch):
         """⛔ The arming warning used to be appended to a dict REBOUND a few lines
@@ -381,7 +467,7 @@ class TestTheCapturePathIsOneFlagOffByDefault:
             raise RuntimeError("no builder today")
 
         monkeypatch.setattr(llm_choice, "as_escalate", boom)
-        monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
+        monkeypatch.delenv("TORTOISE_S3_DISPATCH_ESCALATE", raising=False)
         res = self._capture(monkeypatch)
         warnings = res["connection_dispatch"]["warnings"]
         assert any("escalate rung could not be armed" in w for w in warnings), warnings
@@ -410,7 +496,7 @@ class TestTheCapturePathIsOneFlagOffByDefault:
             return lambda item_id, text, offered: None
 
         monkeypatch.setattr(llm_choice, "as_escalate", fake_as_escalate)
-        monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
+        monkeypatch.delenv("TORTOISE_S3_DISPATCH_ESCALATE", raising=False)
         res = self._capture(monkeypatch)
         assert seen, "the escalate rung was never armed"
         cd_stats = (res.get("connection_dispatch") or {}).get("stats") or {}

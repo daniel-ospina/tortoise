@@ -6,7 +6,7 @@
   "s4": 1.14,
   "total": 3.98
  },
- "composition_total": 42796.2,
+ "composition_total": 42508.9,
  "document_term": {
   "documents": 50,
   "documents_taking_two_s1_calls": 34,
@@ -23,16 +23,16 @@
  },
  "levers_offline": {
   "compact_master_render": {
-   "compact_tokens": 2366,
+   "compact_tokens": 2554,
    "quality_risk": "compact mode story-filters the pack kinds, so a document that misses every trigger word drops to the all-packs fallback and a document that hits one drops the others \u2014 not quality-neutral",
-   "saved_per_doc": 1959.6,
-   "verbose_tokens": 3218
+   "saved_per_doc": 1957.3,
+   "verbose_tokens": 3405
   },
   "s1_second_send": {
    "cause": "S1's narrative cap is 1500 tokens; a story that hits it escalates and re-sends the SAME prompt, so the document is paid for twice",
    "documents_taking_two_s1_calls": 34,
    "quality_risk": "a longer narrative is more content, not less \u2014 but it also enlarges the story both later stages re-read, so the net is a measurement, not arithmetic; the story's own growth is NOT sizeable offline",
-   "saved_per_doc_if_one_call": 4768.2,
+   "saved_per_doc_if_one_call": 4651.9,
    "share_pct": 68.0
   }
  },
@@ -72,17 +72,17 @@
   }
  },
  "regions": {
-  "**S1's story, re-sent to S2 and S4**": 4994.4,
+  "**S1's story, re-sent to S2 and S4**": 3984.7,
   "**S2's embed list, re-sent to S4**": 14149.1,
-  "chains": 547.4,
+  "chains": 545.1,
   "date anchor": 653.1,
   "graph search results (S4)": 128.8,
-  "kind vocabulary (`master_list`)": 7401.4,
-  "mapping rules (`anti_routine`)": 4466.6,
+  "kind vocabulary (`master_list`)": 7831.5,
+  "mapping rules (`anti_routine`)": 4597.7,
   "memory granularity (S1 only)": 1550.6,
-  "output schema (`output_contract`)": 2187.3,
+  "output schema (`output_contract`)": 2638.1,
   "pack namespace list (`pack_namespaces`, S2 only)": 0.0,
-  "stage instructions (template prose)": 6717.3
+  "stage instructions (template prose)": 6430.1
  },
  "serialization": {
   "compact_tokens": 52346,
@@ -226,13 +226,13 @@
  "solved": {
   "embed_list_tokens": 12411.5,
   "embed_over_emission": 1.23,
-  "story_tokens": 2078.5
+  "story_tokens": 1639.5
  },
  "source_transcript": {
   "documents": 50,
   "documents_with_a_tail": 9,
-  "story_after_the_subtraction": 2078.5,
-  "story_with_the_tail": 2625.0,
+  "story_after_the_subtraction": 1639.5,
+  "story_with_the_tail": 2186.0,
   "tokens_per_call_max": 1976,
   "tokens_per_call_median": 0.0
  },
@@ -243,28 +243,28 @@
   "s1": {
    "date_anchor": 78,
    "memory_granularity": 923,
-   "template_prose": 800
+   "template_prose": 629
   },
   "s2": {
-   "anti_routine": 1942,
-   "chains_text": 238,
+   "anti_routine": 1999,
+   "chains_text": 237,
    "date_anchor": 227,
-   "master_list": 3218,
-   "output_contract": 951,
+   "master_list": 3405,
+   "output_contract": 1147,
    "pack_namespaces": 0,
    "template_prose": 2762
   },
   "s4": {
-   "anti_routine": 1942,
-   "chains_text": 238,
+   "anti_routine": 1999,
+   "chains_text": 237,
    "date_anchor": 227,
    "embed_list_json": 1,
-   "master_list": 3218,
-   "output_contract": 951,
+   "master_list": 3405,
+   "output_contract": 1147,
    "search_results": 113,
    "story": 0,
    "template_prose": 1903
   }
  },
- "unattributed": 2706.8
+ "unattributed": 2994.1
 }

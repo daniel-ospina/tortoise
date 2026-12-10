@@ -408,8 +408,10 @@ Mitigation edge: `mitigated_by` — Point → Point (operator → mitigation Poi
 > **`m = 1.0` is EXACTLY neutral**; `m < 1` lowers the link's relevance and
 > `m > 1` raises it.
 >
->     charge='decrease'   slight ×0.80 · moderate ×0.625 · strong ×0.50 · decisive ×0.10
->     charge='increase'   slight ×1.25 · moderate ×1.60  · strong ×2.00 · decisive — REFUSED
+> ```text
+> charge='decrease'   slight ×0.80 · moderate ×0.625 · strong ×0.50 · decisive ×0.10
+> charge='increase'   slight ×1.25 · moderate ×1.60  · strong ×2.00 · decisive — REFUSED
+> ```
 >
 > The declared pair is stored as `mitigation_charge` / `mitigation_magnitude`;
 > the ladder is GEOMETRIC so equal grades are equal and opposite in log space
@@ -1574,7 +1576,7 @@ are. That is a decision, not an omission: `realises`/`serves`/`access` describe 
 > second axis BESIDE the meaning and is not merged into the predicate spelling: `readsLedger` and
 > `writesLedger` are Layer-3 verbs riding one meaning, and the meaning keeps the queryable fact.
 > A qualifier on a meaning that takes none is REFUSED rather than stored as decoration.
-
+>
 > **Direction rule — one fact, one edge (#15642).** `"X dependsOn Y"` and `"Y serves X"` state the
 > same reality from opposite ends. Once both spellings exist, writing both counts the fact twice in
 > retrieval AND in belief propagation. So: **`serves` records provider → consumer; one edge. The

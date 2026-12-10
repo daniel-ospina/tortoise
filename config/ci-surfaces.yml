@@ -4164,6 +4164,16 @@ surfaces:
   # no DB, no network, no provider key — `TORTOISE_TEST_CARVE_OUT=1` verified green and
   # NOT carve_out-registered (embedded-native fixture, like its neighbours).
   - test_15629_eval_mechanism_param.py
+  # `#15629` follow-up: the CAPTURE-POPULATION probe's pins
+  # (`docs/evidence/15629-armed-capture/replay.py` — the report that decides whether the
+  # escalate rung ships armed). Subject is the same dispatch seam, all of which selects
+  # `core`. Hermetic and FREE: the arm it runs is `--mechanism none`, which builds no
+  # model and needs no credential (~2-4 s, machine-dependent, and `calls: 0`,
+  # `cost_usd_priced: None` in its own meter); the second arm reads the COMMITTED
+  # `replay-result.json` and the third builds a SYNTHETIC summary — neither calls a
+  # provider — and the population sizes are derived from the audit JSON rather than
+  # typed, so no DB and no network are touched.
+  - test_15629_armed_capture_probe.py
   - test_15643_component_interface.py
   - test_15750_strength_compat.py
   - test_core_state_decls_11927.py
