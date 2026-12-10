@@ -1231,8 +1231,10 @@ def conflict_refusal(outcome: PostOutcome) -> dict | None:
     ⛔ And the naming is the point, with a BOUNDARY that must be stated because
     the trigger is the status. ``POST /v1/sessions`` has two conflicts: the
     in-flight duplicate (typed ``capture_session_in_flight`` since #14704, with
-    ``retry_after``) and an org POLICY conflict (no ``code``, no ``retry_after``,
-    cleared by reversing the policy rather than by waiting). On a TYPED body the
+    ``retry_after``) and an org POLICY conflict (typed
+    ``capture_recording_disabled`` since #14700, and deliberately NO
+    ``retry_after`` — it is cleared by reversing the policy, not by waiting; the
+    codeless prose shape survives only on a server older than the typed body). On a TYPED body the
     label is decidable — the server's own category is copied through, so the two
     conflicts read differently. On an UNTYPED 409 (a pre-#14704 server, an
     upstream proxy, any future arm) the client can only name the class it
@@ -1555,8 +1557,11 @@ def _is_recordable_conflict(refusal: dict) -> bool:
     * a ``409`` whose BODY advertises a wait (``retry_after``) with no ``code`` — a
       proxy that drops the code, a partially-typed build. NOT recorded: a wait in
       the body is the race's signature.
-    * a ``409`` with NO wait and no code — the org-policy refusal, "session
-      recording is disabled for this team/graph". ``blocked``.
+    * a ``409`` with NO wait — the org-policy refusal, "session recording is
+      disabled for this team/graph". ``blocked``. (On a current server it arrives
+      TYPED as ``capture_recording_disabled``; on a pre-#14700 one it carries no
+      ``code`` at all. Either way the ABSENCE of a wait is what decides, which is
+      why this predicate is not a code check.)
 
     ⛔ Not a code check alone: keying on the code was the review finding that made
     this function necessary. An untyped 409 is named ``capture_state_conflict`` by
