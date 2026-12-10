@@ -300,8 +300,8 @@ def test_a_conflict_a_concurrent_writer_RESOLVED_is_not_recorded_blocked(tmp_pat
     """The CONFLICT twin of `test_a_pass_that_RECOVERS_from_a_capacity_refusal_is_
     not_recorded_BLOCKED` (#14350): if the same content was filed by a peer while
     our POST was in flight, the conflict RESOLVED inside the pass and is not the
-    box's end state. `summary.skipped` records that — and `conflict_pending` must
-    stay False, or the durable record describes a box that is fine.
+    box's end state. `summary.skipped` records that — and `conflict_record` must
+    stay `None`, or the durable record describes a box that is fine.
 
     MUTATION THAT REDS THIS: set `conflict_record` where the refusal is SEEN
     instead of in the deferral write-back (i.e. key the record on
@@ -456,35 +456,82 @@ def test_an_untyped_409_that_advertises_a_WAIT_is_NOT_a_box_state(tmp_path):
     assert "409" not in capture_health_line(root).line
 
 
-def test_the_pre_14704_residual_is_a_false_alarm_that_HEALS(tmp_path):
-    """The accepted residual, pinned so it is a decision and not a surprise: a
-    pre-#14704 in-flight `409` (bare prose, wait in the HEADER the client cannot
-    read) is recorded as `capture_state_conflict`, and the very next pass that files
-    anything supersedes it. Fail-closed: better a loud, self-healing warning than a
-    hidden policy block.
+def test_a_pre_14704_in_flight_409_is_recognised_by_its_HEADER_wait(tmp_path):
+    """A pre-#14704 server sends the wait in the `Retry-After` HEADER over a bare
+    PROSE body, so its in-flight race has no `code` and no body `retry_after`. That
+    is the NORMAL race on such a deployment — and before this row's fix it was
+    recorded as a standing `capture: BLOCKED`, because the client read the body only.
 
-    MUTATION THAT REDS THIS: drop the self-heal (`attempted > 0` → `ok`) → the false
-    alarm stands forever.
+    `PostOutcome.retry_after_s` carries the header, so the race is recognised
+    WITHOUT prose-matching the sentence (#4614): the header is machine-readable.
+
+    MUTATION THAT REDS THIS: drop the header fallback from `conflict_refusal` (or stop
+    populating `retry_after_s` in `_session_post`) → the record says `blocked`.
     """
     root = tmp_path / "spool"
     write_spool_entry(root, _snapshot("legacy"))
     legacy = ('{"detail": "a capture for this session_id is already in flight — '
               'retry shortly"}')
-    flush_spool(
+    summary = flush_spool(
         root,
-        lambda payload: PostOutcome(ok=False, status=409, detail=legacy),
+        lambda payload: PostOutcome(ok=False, status=409, detail=legacy,
+                                    retry_after_s=30.0),
         now=1000.0,
     )
-    assert read_capture_status(root)["state"] == "blocked"
-    # Next pass: the entry files, and the record heals.
-    flush_spool(
-        root,
-        lambda payload: PostOutcome(ok=True, status=200,
-                                    body={"session_id": payload["session_id"]}),
-        now=1000.0 + 31_000,
-    )
-    assert read_capture_status(root)["state"] == "ok"
+    assert summary.conflict is not None
+    assert summary.conflict["retry_after"] == 30, "the HEADER wait reaches the refusal"
+    assert summary.conflict_record is None, "the race is not a box state"
+    record = read_capture_status(root)
+    assert record is None or record.get("state") != "blocked"
     assert "409" not in capture_health_line(root).line
+
+
+def test_a_typed_409_stripped_of_its_wait_is_still_excluded(tmp_path):
+    """The code gate runs FIRST, so losing only the sibling `retry_after` does not
+    turn a typed in-flight 409 into a standing block. Pinned because
+    `_is_recordable_conflict`'s docstring says so (round-3 review corrected the
+    residual list to match the code)."""
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("typed"))
+    body = ('{"detail": {"code": "capture_session_in_flight",'
+            ' "message": "already in flight"}}')
+    summary = flush_spool(
+        root,
+        lambda payload: PostOutcome(ok=False, status=409, detail=body),
+        now=1000.0,
+    )
+    assert summary.conflict["code"] == CAPTURE_IN_FLIGHT_CODE
+    assert summary.conflict_record is None
+
+
+def test_a_standing_conflict_survives_a_pass_that_FILED_nothing(tmp_path):
+    """The `attempted > 0` supersede arm is broader than "the next pass that files
+    anything": it also fires for a pass that merely ATTEMPTED an unrelated entry and
+    was refused. Clearing a standing policy block on that evidence made `tortoise
+    doctor` pass while recording was still switched off — newly reachable because a
+    409 can now write `blocked` at all (round-3 review).
+
+    MUTATION THAT REDS THIS: drop the `prior_is_conflict and summary.filed == 0`
+    carry in `_record_capture_status`'s `ok` arm.
+    """
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("policy"))
+    write_spool_entry(root, _snapshot("other"))
+
+    def policy_then_nothing(payload):
+        if payload["session_id"] == "policy":
+            return PostOutcome(ok=False, status=409, detail=POLICY_BODY)
+        return PostOutcome(ok=False, status=503, detail="upstream is down")
+
+    flush_spool(root, policy_then_nothing, now=1000.0)
+    assert read_capture_status(root)["state"] == "blocked"
+
+    # Second pass: the conflicted entry is inside its backoff, so only the OTHER
+    # entry is attempted — and it 503s. Nothing is filed.
+    summary = flush_spool(root, policy_then_nothing, now=1000.0 + 31_000)
+    assert summary.filed == 0
+    assert read_capture_status(root)["state"] == "blocked", \
+        "a standing policy block was erased by a pass that filed nothing"
 
 
 def test_the_record_does_not_depend_on_queue_order(tmp_path):

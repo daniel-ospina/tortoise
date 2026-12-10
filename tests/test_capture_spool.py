@@ -5062,9 +5062,13 @@ def test_the_health_line_is_the_SAME_STRING_on_both_legs_for_the_409_reasons(tmp
     write `status.json` (a mixed-version fleet writes both), and the other leg
     renders it.
 
-    The record is written by HAND here on purpose: it models the case that breaks
-    the weaker test — a PEER leg (or an older extension) recording a reason this
-    leg did not itself just produce.
+    The record is written by HAND here on purpose: the two legs must render these
+    codes IDENTICALLY, so a future change cannot give one leg its own vocabulary.
+    Only the `capture_state_conflict` half is reachable from a record a leg writes
+    today (`_is_recordable_conflict` keeps the in-flight race off the box); the
+    in-flight case is pinned as vocabulary agreement, and so that a record written
+    by a PEER — or by an older extension on a mixed-version box — still renders the
+    same string.
 
     MUTATION THAT REDS THIS: change `capture_spool._refusal_label`'s or
     `tortoise-capture.ts``s `refusalLabel`'s wording for either code, or give one

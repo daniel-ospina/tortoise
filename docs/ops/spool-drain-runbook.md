@@ -385,10 +385,11 @@ are five shapes and they are all recoverable:
   the `tortoise_graph_set_recording` MCP tool. (⛔ NOT `tortoise record on` —
   that installs the LOCAL capture seam on this machine, which is already
   installed, because the capture is being POSTed; it cannot clear a server-side
-  refusal, and it needs `--harness` anyway.) ⚠️ The same words also cover two
-  cases that clear on their own: a pre-#14704 server (wait in the `Retry-After`
-  header, prose body) and a proxy that strips the wait. So read `detail` before
-  acting — if it names an in-flight duplicate, re-run a drain and watch it clear.
+  refusal, and it needs `--harness` anyway.) ⚠️ A pre-#14704 in-flight race is NOT
+  this case: it advertises its wait in the `Retry-After` header, which the client
+  reads, so it is recognised and clears on the next pass. Only a `409` with neither
+  a code nor a wait anywhere is indistinguishable from the policy, so read `detail`
+  before acting.
   A 409 that is genuinely the policy IS recorded as `capture: BLOCKED (… 409
   capture state conflict)` in `status.json` (and reported by `tortoise doctor`),
   because it refuses every pass until a human acts.

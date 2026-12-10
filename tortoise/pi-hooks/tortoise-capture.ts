@@ -612,6 +612,15 @@ export interface PostResult {
   ok: boolean;
   status?: number;
   detail?: string;
+  /** #14700: the wait the server ADVERTISED on the `Retry-After` HEADER, in
+   *  seconds, unclamped — `undefined` when it advertised none. The twin of
+   *  `capture_spool.PostOutcome.retry_after_s`, and it exists for the same
+   *  reason: `POST /v1/sessions` answers two `409`s whose distinction is the WAIT,
+   *  and a pre-#14704 server puts it ONLY here, over a bare prose body. Without
+   *  it this leg cannot tell "another writer has it, wait 30 s" from "recording
+   *  is switched off for this org" on those deployments — and guessing wrote a
+   *  false `capture: BLOCKED` for the normal race (review finding). */
+  retry_after_s?: number;
   /** #12460: the PARSED 2xx body, when there was one — the only place the
    *  server's own account of a capture lives. ⛔ It is NOT a `confirmed` pair on
    *  this leg: that verdict is synthesised by the Python CLI's `_session_post`
@@ -1515,7 +1524,11 @@ async function post(
     } catch {
       // non-JSON error body — the status is enough
     }
-    return { ok: false, status: res.status, detail };
+    // #14700: the advertised wait, from the header (the body may also carry one).
+    // Total: an absent/short-circuited `headers` (every test double) answers
+    // `undefined`, and an unparseable value is not a verdict.
+    const retryAfterS = headerRetryAfter(res.headers);
+    return { ok: false, status: res.status, detail, ...(retryAfterS !== undefined ? { retry_after_s: retryAfterS } : {}) };
   } catch (err) {
     const reason = err instanceof Error && err.name === "AbortError"
       ? `timed out after ${timeoutMs / 1000}s`
@@ -1914,7 +1927,7 @@ export interface FlushSummary {
    *
    *  ⛔ It does NOT stop the pass and it does NOT charge nothing: a conflict is
    *  about ONE session (two producers racing it, or an org policy refusing this
-   *  write, so the entries behind it may file perfectly well. The entry keeps its
+   *  write), so the entries behind it may file perfectly well. The entry keeps its
    *  backoff and the bytes stay in the spool: KEEP-AND-RETRY is `captureOutcome`'s
    *  decision (#5051) under the never-destroy rule (#7708) — #14704 recorded the
    *  server-side typed code, and THIS change adds the class, the label and the
@@ -5699,6 +5712,7 @@ export function capacityRefusal(res: {
 export function conflictRefusal(res: {
   status?: number | null;
   detail?: string;
+  retry_after_s?: number;
 }): ConflictRefusal | undefined {
   const detail = typeof res.detail === "string" ? res.detail : "";
   const status =
@@ -5709,7 +5723,11 @@ export function conflictRefusal(res: {
   // Narrowing it to a typed body would leave every deployment that does not send
   // the category unlabelled — the defect this exists to close.
   if (status !== 409) return undefined;
-  const retryAfter = retryAfterSeconds(detail);
+  // The WAIT is the discriminator: the body's when the server typed it (#14704
+  // repeats it there), else the header — the only place a pre-#14704 server puts
+  // it, and without this fallback the normal race on such a deployment was
+  // recorded as a standing block (review finding).
+  const retryAfter = retryAfterSeconds(detail) ?? res.retry_after_s;
   return {
     status: 409,
     code: serverRefusalCode(detail) ?? CAPTURE_STATE_CONFLICT_CODE,
@@ -5727,28 +5745,29 @@ export function conflictRefusal(res: {
  *
  *   - `capture_session_in_flight` — the server typed it: two producers raced one
  *     session and the winner finishes in ~30 s. NOT the box's state.
- *   - a `409` carrying an advertised wait (`retry_after`) — the same race on a
- *     pre-#14704 server, which sends `Retry-After` with no `code`. NOT recorded.
- *   - a `409` with NO wait — the org-policy refusal ("session recording is
- *     disabled"). `blocked`.
+ *   - a `409` whose BODY advertises a wait (`retry_after`) with no `code` — a proxy
+ *     that drops the code, a partially-typed build. NOT recorded: a wait in the
+ *     body is the race's signature.
+ *   - a `409` with NO wait and no code — the org-policy refusal ("session recording
+ *     is disabled"). `blocked`.
  *
  * Keying on the code alone was the review finding that made this a function: an
  * untyped 409 is named `capture_state_conflict`, so a code-only gate promoted a
  * pre-#14704 in-flight race — the normal, ~35%-of-sessions case — into
  * `capture: BLOCKED`.
  *
- * ⚠️ TWO RESIDUALS, both stated because this leg also reads the BODY only
- * (`post()` keeps no headers):
+ * ⛔ THE WAIT IS READ FROM BOTH PLACES, which is why `PostResult` carries
+ * `retry_after_s`: the body's when the server typed it (#14704 repeats it there),
+ * else the `Retry-After` HEADER — the only place a pre-#14704 server puts it, over a
+ * bare prose body. Reading the header keeps the normal race on such a deployment out
+ * of the record WITHOUT prose-matching (#4614): the header is machine-readable, the
+ * sentence is not.
  *
- *   - a proxy that STRIPS `retry_after` from an in-flight 409 is recorded;
- *   - a PRE-#14704 server advertises the wait in the `Retry-After` HEADER with a
- *     bare prose body, so its in-flight race is indistinguishable from the policy
- *     one and IS recorded.
- *
- * Both are false warnings in the fail-closed direction — each supersedes itself on
- * the next pass that files anything — and the opposite error, hiding a real policy
- * block, is the one that matters. Prose-matching the legacy body to close them is
- * exactly what #4614 forbids.
+ * ⚠️ THE ONE RESIDUAL: a `409` with NEITHER a `code` NOR a wait anywhere (a proxy
+ * that rewrites the body AND strips the header). It is recorded, because it is
+ * indistinguishable from the policy refusal — and a policy block that no retry
+ * clears is the error that matters. The false-warning direction is bounded: a
+ * conflict-derived record supersedes itself as soon as a pass FILES something.
  */
 export function recordableConflict(refusal: ConflictRefusal): boolean {
   if (refusal.code === CAPTURE_IN_FLIGHT_CODE) return false;
@@ -5777,6 +5796,15 @@ const REFUSAL_CODE_BY_STATUS: Readonly<Record<number, string>> = {
   429: CAPTURE_CAPACITY_CODE,
 };
 
+/** The out-of-range status bound, in ONE place (#14700): `refusalCode` and
+ *  `refusalCodeLine` must never disagree about the same input, and the value is
+ *  bounded BEFORE truncation so this leg matches the Python leg's `abs(status)`.
+ *  A real HTTP status is three digits; anything past 1e9 is a corrupt or hostile
+ *  value, read as "no usable answer" (the same verdict both legs give `None`). */
+function statusWithinBounds(status: number | null | undefined): status is number {
+  return typeof status === "number" && Number.isFinite(status) && Math.abs(status) <= 1e9;
+}
+
 /**
  * The `code` a refusal LINE must print for this status (#14700).
  *
@@ -5793,11 +5821,13 @@ export function refusalCode(status?: number | null, detail = ""): string {
   const sent = serverRefusalCode(detail);
   if (sent) return sent;
   if (typeof status !== "number" || !Number.isFinite(status)) return "capture_no_response";
+  // ⛔ THE BOUND IS ON THE RAW VALUE, exactly as the Python leg writes it
+  // (`abs(status) > 1e9`): bounding the TRUNCATED integer first made the two legs
+  // disagree for `1e9 + 0.5` (Python `no response`, this leg
+  // `HTTP 1000000000`) — the same one-input-two-renderings class this change
+  // exists to close (review finding).
+  if (!statusWithinBounds(status)) return "capture_no_response";
   const code = Math.trunc(status);
-  // The Python leg's bound, mirrored: an out-of-range value is not a status any
-  // server sends, and both legs must render one input the same way (review
-  // finding — the bound was added to one leg only).
-  if (Math.abs(code) > 1e9) return "capture_no_response";
   if (code >= 200 && code < 300) return "capture_landed";
   if (code >= 300 && code < 400) return "capture_redirect";
   // The conflict the issue is about: `conflictRefusal` already names it, and the
@@ -5817,12 +5847,29 @@ export function refusalCode(status?: number | null, detail = ""): string {
  */
 export function refusalCodeLine(status?: number | null, detail = ""): string {
   const code = refusalCode(status, detail);
-  const head =
-    typeof status === "number" && Number.isFinite(status) && Math.abs(Math.trunc(status)) <= 1e9
-      ? `HTTP ${Math.trunc(status)}`
-      : "no response";
+  const head = statusWithinBounds(status) ? `HTTP ${Math.trunc(status as number)}` : "no response";
   const wait = retryAfterSeconds(detail);
   return `${head} code=${code}${wait === undefined ? "" : ` retry_after=${wait}s`}`;
+}
+
+/** Seconds from a `Retry-After` HEADER, or `undefined` (#14700). TOTAL: an absent
+ *  header, a response object with no `headers` (every test double), a non-string, a
+ *  negative or non-finite value all answer `undefined`; only delta-seconds is read
+ *  (the form the server sends — an HTTP-date falls back to this leg's own bounded
+ *  backoff rather than inventing a wait). Mirrors `capture_spool.header_retry_after`. */
+function headerRetryAfter(headers: unknown): number | undefined {
+  const get = (headers as { get?: (name: string) => unknown } | null | undefined)?.get;
+  if (typeof get !== "function") return undefined;
+  let raw: unknown;
+  try {
+    raw = get.call(headers, "retry-after");
+  } catch {
+    return undefined;
+  }
+  if (typeof raw !== "string" || raw.trim() === "") return undefined;
+  const value = Number(raw.trim());
+  if (!Number.isFinite(value) || value < 0) return undefined;
+  return value;
 }
 
 /**

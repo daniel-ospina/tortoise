@@ -9851,6 +9851,7 @@ def _session_post(api_key: str, api_url: str):
         UNRECORDED_OUTCOME_KEY,
         UNRECORDED_OUTCOME_VALUE,
         PostOutcome,
+        header_retry_after,
     )
 
     def handle(payload: dict) -> PostOutcome:
@@ -9957,8 +9958,19 @@ def _session_post(api_key: str, api_url: str):
                 body = e.read().decode("utf-8", "replace") if e.fp else ""
             except Exception as read_exc:
                 body = f"<error body unreadable: {read_exc}>"
+            # #14700: the WAIT may live only in the header (a pre-#14704 server
+            # sends `Retry-After` with a bare prose body), and it is what tells the
+            # in-flight conflict from the recording-disabled POLICY — one clears by
+            # waiting, the other does not. `header_retry_after` is total, and a
+            # header read must never be the thing that fails an entry.
+            try:
+                advertised = header_retry_after(e.headers.get("Retry-After")) \
+                    if e.headers is not None else None
+            except Exception:
+                advertised = None
             return _refused(PostOutcome(ok=False, status=e.code,
-                                        detail=body[:500]))
+                                        detail=body[:500],
+                                        retry_after_s=advertised))
         except URLError as e:
             return _refused(PostOutcome(ok=False, status=None,
                                         detail=str(getattr(e, "reason", e))))
