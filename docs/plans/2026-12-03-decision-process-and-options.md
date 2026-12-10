@@ -29,6 +29,19 @@ gap between them is that **priority has no design** — lifecycle model §9: *"H
 it carries a pass/fail at all … it needs its own design."* This note settles the decision/option half.
 Priority is out of scope (§9).
 
+**⚠️ Notation superseded — the selection is an edge, not an `outcome` slot.** This note was written against an
+`outcome` field on the decision event. That field no longer exists: a decision's selection is one
+`(option)-[:selectedIn]->(:decision)` edge per chosen option, paired with the menu's
+`(option)-[:consideredIn]->(:decision)` edges, and the role (`considered` / `selected` / `rejected`) is **derived**
+from the two and never stored. **Wherever this note says "outcome", read "its `selectedIn` edges"**; where it says
+a decision "declares none of the three", read "has no `status`, no `endedAt` and no `selectedIn` edge".
+
+The authority is now `docs/ONTOLOGY.md` §4.5 and §5, and the implementation is
+`tortoise/lifecycle_vocabulary.read_decision_state`, `tortoise/decide_wiring.py` and
+`tortoise/decision_readings.py`. **Nothing else in this note is affected**: the state table's rows, the
+derived-role rule, the read-only scenario and the close-time readings all stand as written, and every subtask built
+from this note has landed.
+
 ---
 
 ## The design in one paragraph
