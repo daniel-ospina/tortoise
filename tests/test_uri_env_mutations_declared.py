@@ -493,8 +493,9 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # Every site is a function-scoped `monkeypatch`, auto-undone by pytest at teardown,
     # so no lane flip leaks into a later module. DELIBERATE_URI — and the value is
     # PINNED, because this module holds exactly ONE site. The table's precedent for a
-    # PINNED value: `test_7949_capstone_measure.py` (one site, like this one) and
-    # `test_11070_source_prose_repair.py` (THREE sites, all the same literal);
+    # PINNED value: `test_11070_source_prose_repair.py` (THREE sites, all the same literal),
+    # and — historically — the since-deleted `test_7949_capstone_measure.py` (one site, like
+    # this one);
     # `test_rerank_calibration_12297.py` pins its URI setenv and rides that row's
     # KEY-ONLY `delenv` arm for its two `delenv` calls. A bare
     # `setenv\(\s*"TORTOISE_DB_URI"` arm would auto-authorize a FUTURE,
@@ -1262,16 +1263,6 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # the fixture-param monkeypatch auto-restores (no lane leak).
     "test_9192_tenant_armed_by_request.py": [
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
-    # #9080/#7949 capstone: the probe's G2/G3 gates ARE an env decision —
-    # `backend_is_searchable()` must refuse the embedded lane (S3 never searches
-    # there) and accept docker/redis, and no gate may be tested by inheriting the
-    # developer's ambient URI. So the suite sets the two supported URI shapes and
-    # strips the variable for the "no backend configured" case: the env control IS
-    # the test input (DELIBERATE_URI for the setenv sites,
-    # DELIBERATE_EMBEDDED_LANE for the delenv sites), and every site is a
-    # function-scoped `monkeypatch`, auto-undone at teardown (no lane leak).
-    "test_7949_capstone_verdict_check.py": [
-        r'monkeypatch\.(?:setenv|delenv)\(\s*"TORTOISE_DB_URI"'],
     # #9889: the three capstone probes read `TORTOISE_DB_URI` for the graph URI
     # they census, so `main()` cannot run without one — the `setenv` sites point it
     # at the deliberately-UNREACHABLE `docker://:@127.0.0.1:1/tortoise_test`
@@ -1349,20 +1340,24 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # lane flip. Do not cite it as a measured leak (review finding, baf951165).
     "test_cli_config_show.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"'],
-    # #10610 `test_the_readmes_floor_provenance_claim_matches_the_code`: the ONE
-    # site in this module, and the mutation is the TEST'S INPUT, not a lane it
-    # claims coverage on. DELIBERATE_URI: the pin drives the producer's real
-    # `main()` (the sentence it checks is about a RUN, so a helper-only call
-    # cannot see the split it pins) with `backend_ready()` and the record
-    # readers stubbed, and the URI is pinned to a DELIBERATELY UNREACHABLE
-    # docker DSN (`127.0.0.1:1`) — so a run whose refusal fails to fire before
-    # the backend is touched still cannot fall back to an embedded graph on the
-    # shared default path. Function-scoped `monkeypatch`, auto-undone at
-    # teardown, so no lane flip reaches a later test and nothing here claims a
-    # docker-half green. Read it as: this module forces the docker lane for one
-    # process and asserts a REFUSAL, never a measurement.
-    "test_7949_capstone_measure.py": [
-        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"docker://:@127\.0\.0\.1:1/'],
+    # #14936 (`test_14936_mitigation_modulator.py`) — DELIBERATE_URI, four sites, and
+    # the RESTORE is why none of them is the #2062 leak: the module-level probe writes
+    # `os.environ["TORTOISE_DB_URI"]` at IMPORT (to decide whether a graph answers), and
+    # its `finally:` puts the previous value back — or `os.environ.pop`s the key it
+    # created when there was none before — so the process-global state is identical after
+    # the probe whether it connected or not. The fourth site is the live class's
+    # function-scoped `monkeypatch.setenv`, auto-undone at teardown.
+    # ⚠️ This row closes the red #14318 records (four of the seventeen sites it listed;
+    # #15666 landed them undeclared). It is here rather than in a separate PR because
+    # `tests/test_uri_env_mutations_declared.py` is in THIS change's diff and the harness
+    # refuses a lane report that records a failing suite, so a disclosure alone could not
+    # land. The classification is the SUBJECT-side reading: the URI VALUE is what the
+    # probe measures against (a docker DSN it may or may not reach), never an ambient
+    # target a test claims coverage on.
+    "test_14936_mitigation_modulator.py": [
+        r'os\.environ\[\s*"TORTOISE_DB_URI"\s*\]',
+        r'os\.environ\.pop\(\s*"TORTOISE_DB_URI"',
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"'],
     # #11112/#11113 `turn_parity_census`: the FOUR sites here are the helpers that
     # build a REAL embedded store (`_embedded_store_with_tortoise`, its EMPTY
     # twin — a default bind, i.e. one `(:Meta)` and ZERO Points, nothing seeded
@@ -1411,8 +1406,8 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # landed without this row. Three sites, each the TEST'S INPUT rather than a
     # claimed docker-half measurement:
     #   :317  the `drive` fixture's shared `_go()` pins a DELIBERATELY
-    #         UNREACHABLE docker DSN (`127.0.0.1:1` — the identical class as
-    #         `test_7949_capstone_measure.py` above), so the run path's store
+    #         UNREACHABLE docker DSN (`127.0.0.1:1` — the identical class as the
+    #         since-deleted `test_7949_capstone_measure.py` above), so the run path's store
     #         presence check is satisfied while `sdk_mod.TortoiseSDK` is replaced
     #         by `_FakeSDK`. NOTHING dials the value, and a run whose refusal
     #         failed to fire still cannot fall back to an embedded graph on the
@@ -1879,9 +1874,9 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # `main` (measured at 84f0d4440f03: `test (b)`'s only failure was
     # `test_uri_env_mutations_declared.py::test_uri_env_mutations_declared`). The ten
     # sibling shards were then cancelled by the NEXT push on the PR SUPERSEDING that
-    # run (`concurrency: cancel-in-progress: github.event_name == 'pull_request'`,
-    # python-ci.yml:154) — not by fail-fast: all three matrices set
-    # `fail-fast: false` (python-ci.yml:756, :2218, :3420) and no `fail-fast: true`
+    # run (`concurrency: cancel-in-progress: github.event_name == 'pull_request'`)
+    # — not by fail-fast: every matrix in `python-ci.yml` sets
+    # `fail-fast: false` and no `fail-fast: true`
     # exists in this repo. That supersede left the predicate at
     # `VERDICT: UNMEASURED` and `python-ci-gate` at `failure`, because a cancelled
     # shard's failure set cannot be measured. Triaged as
@@ -1938,6 +1933,20 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # variable name and is not a censused site at all.
     "test_15700_baseline_script.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"docker://:pw@127\.0\.0\.1:1/dead"\)',
+    ],
+
+    # #15805 (`tests/test_cypher_diff_harness_safety.py`, landed on main while this
+    # branch was open): the per-axis guard test supplies the OTHER store target
+    # EXPLICITLY so a regression restoring a default from the environment is visible on
+    # each axis — and `seed_graph`/`seed_record` are stubbed to `pytest.fail`, so this
+    # fake `docker://` target is never dialled. DELIBERATE_URI intent: the mutation IS
+    # the input that proves the harness refuses an inherited store target (`main()`
+    # returns 2 before either seed runs); a real URI would defeat the assertion rather
+    # than exercise anything; `monkeypatch`-scoped, so no lane state leaks. ⛔ VALUE-pinned,
+    # like its neighbours: a `setenv`-shaped row would authorise ANY value in this file,
+    # including a live deployment's URI (the #942 vacuity vector).
+    "test_cypher_diff_harness_safety.py": [
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"docker://:pw@127\.0\.0\.1:6379"\)',
     ],
 }
 

@@ -3122,8 +3122,11 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # #9076: the E1+E2 evidence bundle
              # (`docs/evidence/7949-capstone/` — the probe, the corpus JSON and its
              # builder, the evidence log) and its structural checker
-             # (`tools/e1_e2_census_check.py`) own
-             # `tests/test_e1_e2_measurement.py`, registered `core`.
+             # (`tools/e1_e2_census_check.py`) keep the `core` surface selected, where
+             # the capstone evidence pins live. ⚠️ The pin named here until #15731
+             # (`tests/test_e1_e2_measurement.py`) was DELETED with the rest of the
+             # `#7949`/`#9075` document-pin suite; the bundle still has live `core`
+             # readers (`tests/test_9889_capstone_probes.py`), so the entry is not dead.
              #
              # MEASURED before these entries (2026-10-18, `select()` in-process):
              # a diff touching ANY of them returned `surfaces=[]`, `full=False`,
@@ -3200,42 +3203,35 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # test_the_step1_eval_evidence_doc_selects_core_not_tier1.
              "docs/ax/how-to-use-tortoise-step1-eval.md",
              # `tools/` is a flat NON_PYTHON_PREFIXES entry too, so the checker was
-             # swallowed by the same early return; its pins are `core`-registered
+             # swallowed by the same early return; its pins were `core`-registered
              # and hermetic, so `core` is the right lane (the shape
              # `tools/lane_stash.py` above takes).
+             # ⚠️ STATUS (#15731, 2026-12): its ONLY direct pin
+             # (`tests/test_e1_e2_measurement.py`) was DELETED with the rest of the
+             # `#7949`/`#9075` document-pin suite, so this row no longer buys coverage OF
+             # the checker — no test in the tree imports or executes it. Nor does the
+             # reader it is kept for read the artifact it grades: the checker opens only
+             # `args.log`, while `tests/test_9889_capstone_probes.py` reads the bundle's
+             # `probes/` and `preregistration.json`. The row is kept so that a
+             # checker-only diff still reaches the `core` capstone evidence pool rather
+             # than the docs-only early return (measured:
+             # `select(['tools/e1_e2_census_check.py'])` -> surfaces=['core'], the
+             # evidence pins present). That is a weaker justification than its neighbours
+             # make, and it is stated plainly: a check on THIS TOOL is unowned.
              "tools/e1_e2_census_check.py",
              # #9080 (#9089 review): the capstone gate itself
              # (`tools/capstone_verdict_check.py`) — the closing rule for epic
-             # #7949 — owns `tests/test_7949_capstone_verdict_check.py`, which is
-             # registered `core`. Without this row a GATE-ONLY diff came back
-             # `surfaces=[], full=False`: the pin ran only because it also sits in
-             # the `tier1` curated list, so `core` — the surface the comment in
-             # `config/ci-surfaces.yml` names as its home — was nominal, and one
-             # `tier1` edit would have dropped the pin silently (measured before
-             # this entry: `select(['tools/capstone_verdict_check.py'])` →
-             # surfaces=[], pin present only via tier1). Same shape and remedy as
-             # `tools/e1_e2_census_check.py` above, and the same polarity note:
-             # this is a cost/home fix, not a hole fix. Pinned by
-             # tests/test_ci_selection.py::test_the_capstone_gate_change_selects_core_not_tier1.
+             # #7949 — is a MANUAL gate (`uv run python tools/capstone_verdict_check.py
+             # docs/evidence/7949-capstone/…`), and its pin suite
+             # (`tests/test_7949_capstone_verdict_check.py`) was DELETED with the rest
+             # of the `#7949`/`#9075` document-pin suite (#15731). `core` is still its
+             # home rather than a dead row being kept: the surviving capstone evidence
+             # pins (`tests/test_9889_capstone_probes.py`, the ledger/record arms) are
+             # `core`-registered, so a diff that edits this gate still selects the
+             # surface whose pins read the artifacts it grades. Without the row a
+             # GATE-ONLY diff comes back `surfaces=[]` — `tools/` is a flat
+             # NON_PYTHON_PREFIXES entry — and takes the docs-only early return.
              "tools/capstone_verdict_check.py",
-             # #10982 review F2: the OTHER capstone gate — the pre-registration
-             # checker (`tools/capstone_preregistration_check.py`), which owns the
-             # completeness arms, the closed `REGISTERED_NON_BAR_ROWS` register and
-             # the floor-clause comparators. `tools/` is a flat
-             # NON_PYTHON_PREFIXES entry, so a diff touching ONLY this file came
-             # back `changed == []`, took `select()`'s docs-only early return and
-             # selected NO surface — while the arms that pin its new behaviour live
-             # in `tests/test_capstone_a_rows_10982.py`, which is `core`-registered
-             # and NOT in the `tier1` curated list (measured before this row:
-             # `select(['tools/capstone_preregistration_check.py'])` ->
-             # surfaces=[], full=False, `test_capstone_a_rows_10982.py` ABSENT).
-             # That is the reachable class, not a hypothetical one: §7 item 1 of the
-             # record says registering a further bar-less row IS A TOOL CHANGE, and
-             # the tool change is exactly this diff. Same #1349/#3332/#3616
-             # silent-drop class and same remedy as
-             # `tools/capstone_verdict_check.py` above, so `core` is the right lane
-             # (its pins are hermetic: markdown/JSON/YAML parses, no DB).
-             "tools/capstone_preregistration_check.py",
              # #4030: `supabase/config.toml` is the committed LOCAL-stack config,
              # and every env var it resolves by `env(NAME)` substitution must be
              # declared in `.env.example` — the guard for that pair
@@ -3385,8 +3381,8 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # a narrower prefix inside it can never admit a path the broader
              # one does not. Measured (2026-10-20, `select()` in-process): with
              # the narrow row deleted, a probe-only diff still returns
-             # `surfaces=['core']` and carries
-             # tests/test_7949_capstone_verdict_check.py — the broad row is what
+             # `surfaces=['core']` and carried that bundle's pin (since deleted with
+             # the rest of the #7949 suite, #15731) — the broad row is what
              # makes the probe select `core`, and it landed with #9076. A dead
              # row is not harmless: it reads as the reason a path is covered, so
              # the next lane re-adds it and the real reason (the broad row) goes
@@ -5489,8 +5485,8 @@ def select(changed_files: list[str], event: str, manifest: dict,
     # cannot run in a URI-SET leg; these cannot run in a URI-EMPTY one, and the
     # tier-2 PR legs ARE URI-empty BY DESIGN — both the URI and EXPECT_URI are
     # emptied, which is what keeps the E2E-6 tripwire INERT on the tier-2 shape
-    # (it arms only when full==true, where both are set; python-ci.yml:1254-1255
-    # and 2529-2530; epic #1647 Task 9, cycle-6 P2-8), so 'provision the URI' is
+    # (it arms only when full==true, where both are set; python-ci.yml:1227-1228
+    # and 2502-2503; epic #1647 Task 9, cycle-6 P2-8), so 'provision the URI' is
     # a reversal of a recorded
     # decision, not an available fix. Handed to such a leg each of these
     # module-skips at import, so it collects ZERO tests and `pytest
@@ -5499,7 +5495,7 @@ def select(changed_files: list[str], event: str, manifest: dict,
     # no `FAILED <nodeid>` for the merge rail to attribute — it refuses for want
     # of a failure identity (the #6798 shape; #6390 was clean-reviewed AT HEAD,
     # `mergeable=true`, `behind=0`, and still unlandable). A shard left with no
-    # files hits the empty-shard branch at python-ci.yml:1298 ('no selected files
+    # files hits the empty-shard branch at python-ci.yml:1271 ('no selected files
     # for this shard — no manifest (guard skips)') and greys out green having run
     # nothing — honest only because a tier-2 selection cannot get that small
     # (`tier1` is FAR larger than `fast_shards:` 10 — 73 rows at the commit that
