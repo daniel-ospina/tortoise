@@ -7096,17 +7096,27 @@ def tortoise_create_entity(type: str, name: str, props: Any = None,
     #
     # #3926: gate on the typed failure result, never on key presence — a user
     # prop named "error" must not suppress the observation.
-    if (not isinstance(result, _SafeError)
-            and str(type or "").strip().lower() in _OBSERVING_ENTITY_TYPES):
-        # Read the PERSISTED kind (the arm returns the node it wrote), never the
-        # one that was asked for — the same rule `tortoise_create_point` applies
-        # two hundred lines up, because the kind guard can re-route it (#9287).
+    if not isinstance(result, _SafeError):
+        _entity_type = str(type or "").strip().lower()
         _node = result.get("node") if isinstance(result, dict) else None
-        _recorded_kind = (_node.get("pointKind")
-                          if isinstance(_node, dict) else None)
-        _maybe_onboarding_auto_complete(
-            decision_observed=(str(_recorded_kind or "").strip().lower()
-                               in DECISION_SHAPED_POINT_KINDS))
+        if _entity_type in _OBSERVING_ENTITY_TYPES:
+            # Read the PERSISTED kind (the arm returns the node it wrote), never the
+            # one that was asked for — the same rule `tortoise_create_point` applies
+            # two hundred lines up, because the kind guard can re-route it (#9287).
+            _recorded_kind = (_node.get("pointKind")
+                              if isinstance(_node, dict) else None)
+            _maybe_onboarding_auto_complete(
+                decision_observed=(str(_recorded_kind or "").strip().lower()
+                                   in DECISION_SHAPED_POINT_KINDS))
+        elif _entity_type == "event":
+            # #15763 (#15147): the live decision model records a decision as an
+            # :Event with eventKind 'decision' (or namespaced 'core:decision')
+            # rather than a Point. Observe ONLY persisted decision events so
+            # ordinary events (meeting, deployment, etc.) still observe nothing.
+            _recorded_event_kind = (_node.get("eventKind")
+                                    if isinstance(_node, dict) else None)
+            if _is_decision_event_kind(_recorded_event_kind):
+                _maybe_onboarding_auto_complete(decision_observed=True)
     return result
 
 
@@ -10103,6 +10113,18 @@ _ONBOARDING_STATE_TTL = 60.0
 # label, not of the evidence. `criterion`/`evidence` are deliberately NOT in the
 # set: both protocols file them as REASONS, and a bare reason is no decision.
 DECISION_SHAPED_POINT_KINDS = frozenset({"decision", "option"})
+
+# #15763 (#15147): the live decision model records decisions as :Event nodes
+# with eventKind 'decision' (or namespaced 'core:decision'), matching
+# `tortoise/onboarding/state.py::DECISION_EVIDENCE_EVENT_KINDS`.
+DECISION_SHAPED_EVENT_KINDS = frozenset({"decision"})
+
+
+def _is_decision_event_kind(kind: Any) -> bool:
+    """True iff `kind` is a persisted decision Event kind (local name match)."""
+    if not isinstance(kind, str) or not kind.strip():
+        return False
+    return kind.strip().lower().rsplit(":", 1)[-1] in DECISION_SHAPED_EVENT_KINDS
 
 #: The `create_entity` discriminators that are POINT-SHAPED — i.e. the arms that
 #: relay to `create_point` (#11609 lane P1). They carry the point write's
