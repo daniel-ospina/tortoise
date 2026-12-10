@@ -4165,6 +4165,7 @@ surfaces:
   # NOT carve_out-registered (embedded-native fixture, like its neighbours).
   - test_15629_eval_mechanism_param.py
   - test_15643_component_interface.py
+  - test_15750_strength_compat.py
   - test_core_state_decls_11927.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's

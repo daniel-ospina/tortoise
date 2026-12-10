@@ -331,7 +331,12 @@ operator's weight cannot depend on the graph's row order.
 **Elicitation.** `tortoise_mitigate_operator` and the `mitigate` arm of `tortoise_adjust_relationship`
 now take two closed `choice`s with the multiplier bracketed in the description, defaulting
 `decrease`/`moderate`; the free numeric `strength` is **gone from both** (that was the door the
-onboarding document taught). It still answers on the retired `tortoise_operator_action` shim and on
+onboarding document taught). ⚠️ #15750 (2026-12-10) SOFTENED THE FIRST HALF: an existing caller
+passing `strength=` to `tortoise_adjust_relationship` got a `TypeError`, so the container accepts it
+again as a DEPRECATED alias that RESOLVES to the closed pair (positive = `increase`, bands at
+|s| ≤ 0.293/0.441/0.776) and never forwards the number. The RULING above stands — the closed pair is
+still what the door and the onboarding teach, and the served description marks the alias deprecated.
+It still answers on the retired `tortoise_operator_action` shim and on
 `SDK._mitigate_operator`, because `INGEST_CONTRACT` §3.2 key 6 declares a numeric `strength` — and a
 declared pair also stores the **derived down-only projection** as `mitigation_strength`, so those
 strength-only readers keep a truthful answer (a boost projects onto the weakest dampening, never a
