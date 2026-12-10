@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-hybrid-14198-1796930417-p1423078-79ae3078",
+  "_sha": "3a65cde607c125d7020160822c4c6a3760b04f83",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/hybrid-14198.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14198-hybrid-contradiction"
+    },
+    {
+      "kind": "sha",
+      "value": "21623cf93c9f1ab05a21da474ccf43d9358dee33"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/hybrid-14198"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 11400,
+  "duration_s": 2550,
+  "ended_at": 1796932967,
+  "exit_code": 0,
+  "heartbeat_at": 1796932967,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-hybrid-14198-1796930417-p1423078-79ae3078",
+  "lease_until": 1796944367,
+  "pid": 1423078,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796930417,
+  "state": "DONE",
+  "tag": "hybrid-14198",
+  "worktree": "/home/cmux/tortoise/.worktrees/hybrid-14198"
+}
