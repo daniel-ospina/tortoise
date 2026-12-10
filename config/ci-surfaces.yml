@@ -456,8 +456,10 @@ version: 1
 # 2026-12-07 sweep has since re-measured it — the row is on
 # BOTH sides, so it is not this delta's — and in `durations` nothing is ADDED here (measured: the
 # keys-only-head set is `[]`, keys-only-main is the two retired suites, VALUE-diff `[]`), while the
-# two rows that went with those two retired suites are gone; no existing weight is re-cut and no
-# `main` row's note is rewritten.
+# two rows that went with those two retired suites are gone. No existing WEIGHT is re-cut
+# (VALUE-diff `[]`) — though the NOTES on three retained `main` rows were rewritten to drop stale
+# counts (`test_13110_goalstate_doors.py`, `test_closes_landing.py`, `test_attest_census.py`) while
+# their weights stayed put.
 # ⛔ THE CASE COUNT THAT ROW USED TO STALE (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'`
 # -> 52) was repaired on `main` by the landings named below before this head was cut, which is why
 # nothing here needs to touch it.
