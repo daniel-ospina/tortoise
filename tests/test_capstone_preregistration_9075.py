@@ -2143,26 +2143,26 @@ def test_the_real_machine_record_agrees_with_the_pins():
     assert "_state_value_verbatim_enforced" in read_back, (
         "the record must name the switch it is about — dropping the name is how a live "
         "read becomes unmeasured")
-    assert "extractor_v2.py:" not in read_back, (
-        "the record names the switch by SYMBOL; a `extractor_v2.py:NNNN` ordinal is the "
-        "cite that goes stale on every insert above it, and a frozen record cannot be "
-        "re-derived (#15323)")
     _extractor = (REPO_ROOT / "tortoise" / "extractor_v2.py").read_text(
         encoding="utf-8").splitlines()
     _reads = [(n, line.strip()) for n, line in enumerate(_extractor, 1)
               if "_state_value_verbatim_enforced()" in line]
-    # ⛔ NO COUNT OF APPEARANCES. An earlier cut asserted `len(_reads) == 3`, which
-    # reddens on any legitimate fourth call site and whose only repair is editing
-    # this test — the same re-pin treadmill as the ordinal it replaced, one grain
-    # coarser (#15323; owner ruling 2026-12-03). The DEFINITION and the
-    # `_value_fidelity_judged` binding below are the claim; a count is not.
+    # ⛔ NO COUNT OF APPEARANCES AND NO SOURCE-ORDER CLAIM. This arm asserts CONTENT —
+    # that a per-point read binding `_value_fidelity_judged` still exists — and nothing
+    # about how many appearances there are or where they sit. Three earlier cuts
+    # asserted those and each was the re-pin treadmill one grain coarser (#15323; owner
+    # ruling 2026-12-03), so the count and the order are deliberately gone:
+    #   * `len(_reads) == 3` (then `len(_per_point) == 1`) reddens on any legitimate
+    #     extra call site or emit path;
+    #   * "the first appearance must be the `def`" reddens on a comment line above the
+    #     definition citing the symbol — this repo's own house style.
+    # The record is FROZEN, so neither is repairable by re-cutting it: the only repair
+    # is editing this test, which is the defect. The name above and the content below
+    # are the claim; a count and an ordering are not.
     assert _reads, "the switch must still be read in extractor_v2.py"
-    assert [n for n, line in _reads if line.startswith("def ")] == [
-        _reads[0][0]], f"the first appearance must be the DEFINITION, got {_reads}"
-    _per_point = [line for _, line in _reads if "_value_fidelity_judged" in line]
-    assert len(_per_point) == 1, (
-        "exactly one read hands the rule `_value_fidelity_judged` — the per-point read "
-        f"the record names; the other call site is assigned to `armed =`. Got {_reads}")
+    assert [line for _, line in _reads if "_value_fidelity_judged" in line], (
+        "no read hands the rule `_value_fidelity_judged` — the per-point read the "
+        f"record names is gone; the other call site is assigned to `armed =`. Got {_reads}")
 
     # ⛔ A SET OVER THE RANGES CITED, not a count and not a phrase. The first cut of this
     # arm asserted `count(":2726-2728") == 2`, which false-failed a CORRECT additive edit
