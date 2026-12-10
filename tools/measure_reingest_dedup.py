@@ -102,7 +102,11 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCHEMA_VERSION = 1
+#: 2 — the metric surface changed (2026-12-10: `never_across_rivals_superseded`
+#: added, `reingest_llm_calls` moved out of the graded set). A comparison across
+#: a version change is refused by :func:`compare` rather than graded, because a
+#: metric that did not exist cannot have "improved".
+SCHEMA_VERSION = 2
 ISSUE = "15700"
 TOOL = "measure_reingest_dedup"
 
@@ -292,6 +296,12 @@ def _no_ambient_backends(also_restore: tuple[str, ...] = ()):
     """
     saved: dict[str, str] = {}
     removed: list[str] = []
+    # Names the CALLER may set inside the block. Snapshot them by VALUE too: a
+    # seam variable the caller already had (an `eval "$(test_lane.py uri)"`
+    # shell exports TORTOISE_TEST_DOCKER_PORT) must come back as its value, not
+    # be deleted. Measured in review: absence-only snapshotting left the caller
+    # pointing at a removed container's port.
+    extra_saved = {n: os.environ[n] for n in also_restore if n in os.environ}
     absent_at_entry = {n for n in (*AMBIENT_BACKEND_ENV, *also_restore)
                        if n not in os.environ}
     mock_saved = os.environ.get("TORTOISE_SESSION_LLM_MOCK")
@@ -311,7 +321,7 @@ def _no_ambient_backends(also_restore: tuple[str, ...] = ()):
             # Set inside the block (or never present): remove it, so a caller
             # cannot inherit a target that no longer exists.
             os.environ.pop(name, None)
-        for name, value in saved.items():
+        for name, value in {**extra_saved, **saved}.items():
             os.environ[name] = value
 
 
@@ -520,23 +530,27 @@ class _ClaimLedger:
             # Work Unit 3 DELETES it — `coverage.transcribed_seams` publishes this
             # so the lane that removes it knows to re-measure rather than trust a
             # transcription of a gate that no longer exists.
-            applicable = (
+            # ⛔ THE GATE COMES FIRST. It is source-INDEPENDENT: it refuses a
+            # NOOP whatever source the re-ingest came from, so a refused fold
+            # must never be relabelled "already had this source" — that reported
+            # a fold the product cannot perform, the exact confusion the two-row
+            # `by_id_style` design exists to prevent (measured in review: the
+            # minted same-URL row read `folded=3, skipped=0` while the shipped
+            # handler skips all three).
+            gate_admits = (
                 outcome == "NOOP" and decision["reason"] == "identical"
                 and prior_id.startswith("pt_") and prior is not None
-                and prior["event_id"]
-                and stage2 is not None
-                and stage2.get("outcome") == "attach_source")
-            if applicable:
-                prior["sources"].append(source_url)
-            elif outcome == "NOOP" and stage2 is not None \
-                    and stage2.get("source_state") == "present":
-                # The source is ALREADY linked: nothing happens, and nothing is
-                # lost — a re-read of the SAME document is idempotent.
+                and prior["event_id"])
+            if not gate_admits:
+                skipped_fold = True
+                self.skipped_folds += 1
+            elif stage2 is not None and stage2.get("source_state") == "present":
+                # The gate admits it and the source is ALREADY linked: nothing
+                # happens, and nothing is lost — a re-read of the SAME document.
                 same_source_noop = True
                 self.same_source_noops += 1
             else:
-                skipped_fold = True
-                self.skipped_folds += 1
+                prior["sources"].append(source_url)
         else:
             # ADD, and UPDATE (a SUPERSEDE in the service's vocabulary: the
             # successor is a new Point and the prior survives as its history).
@@ -858,7 +872,12 @@ def _metrics(receipt: dict[str, Any]) -> dict[str, Any]:
             axes["exact_reingest"]["different_url"]["point_delta"],
         "exact_different_url_source_link_delta":
             axes["exact_reingest"]["different_url"]["source_link_delta"],
-        "reingest_llm_calls": axes["exact_reingest"]["same_url"]["llm_calls"],
+        # ⛔ NOT a graded metric, and deliberately absent from METRIC_DIRECTIONS:
+        # the dedup ladder consults no model today (0 is the DEFECT), so
+        # `direction=zero` would brand the intended fix a regression while
+        # `0 -> 0` could never appear as an improvement either. It is REPORTED
+        # under `cost` instead — visible to a reader, not scored. The real
+        # measured count (mode `--container`) is `cost.capture_llm_calls`.
         # The witness loss lands on the CROSS-URL axis: a re-read of the SAME
         # document from the same source is idempotent either way (the source is
         # already linked, so there is nothing to lose), while a second document
@@ -899,7 +918,6 @@ METRIC_DIRECTIONS: dict[str, str] = {
     "exact_same_url_source_link_delta": "zero",
     "exact_different_url_point_delta": "zero",
     "exact_different_url_source_link_delta": "higher",
-    "reingest_llm_calls": "zero",
     "exact_minted_id_point_delta": "zero",
     "exact_minted_id_source_link_delta": "higher",
     "exact_minted_id_skipped_folds": "zero",
@@ -940,6 +958,10 @@ COVERAGE: dict[str, Any] = {
         "PROVENANCE: per-link quotes, `Point.quote` vs `public.relation.quote`, "
         "`lastExtractedFingerprint` replay (Work Units 1.2/1.3) — no metric here "
         "reads either store.",
+        "ENTITY identity (Rung 1's `(kind, folded_name)` / `aliases[]` half in "
+        "`tortoise/entity_identity.py`): every axis here is CLAIM-only, so a "
+        "lane must not read `measures: exact/content-addressed resolution` as "
+        "covering entity dedup.",
         "the fold RECEIPT contract (`folded_into`, `dedup_outcome`, "
         "`possible_update`), concurrency (`claim_write_lock`, #9879), and "
         "`dedup=False` reachability from the REST door (Work Units 2/4).",
@@ -979,8 +1001,38 @@ def _assemble(*, mode: str, environment: dict[str, Any], isolation: dict[str, An
     if extra:
         receipt.update(extra)
     receipt["metrics"] = _metrics(receipt)
+    receipt["cost"] = _cost(receipt)
     receipt["verdict"] = _verdict(receipt["metrics"])
     return receipt
+
+
+def _cost(receipt: dict[str, Any]) -> dict[str, Any]:
+    """Model calls, REPORTED not graded.
+
+    ⛔ A metric that can only ever be 0 or a regression is not a measurement, it
+    is a trap: 0 is what the current deterministic ladder costs, and it is also
+    the defect #15700 exists to fix (a paraphrase never reaches an adjudicator).
+    So the count is published here, and `--compare` does not score it. The
+    `--container` figure is the only one that is a real count of a real
+    pipeline; the offline one is the ledger's own adjudication counter.
+    """
+    axes = receipt["axes"]
+    capture = axes.get("capture") or {}
+    return {
+        "offline_adjudication_calls": (
+            axes["exact_reingest"]["same_url"]["llm_calls"]
+            + axes["paraphrase_reingest"]["corpus_pair"]["llm_calls"]),
+        "capture_llm_calls": capture.get("llm_calls_total"),
+        "capture_first": (capture.get("first_capture") or {}).get("llm_calls"),
+        "capture_replay": (capture.get("same_url_replay") or {}).get("llm_calls"),
+        "capture_cross_url": (
+            (capture.get("different_url_reingest") or {}).get("llm_calls")),
+        "graded": False,
+        "why": (
+            "0 is the DEFECT on the offline ladder (no adjudicator is consulted),"
+            " so a `zero` direction would call the fix a regression and 0->0 can"
+            " never be an improvement. Read it; do not grade it."),
+    }
 
 
 def _verdict(metrics: dict[str, Any]) -> dict[str, Any]:
@@ -1132,7 +1184,10 @@ def run_container(*, keep_container: bool = False) -> dict[str, Any]:
     """
     try:
         env = _resolve_container_env()
-    except IsolationError:
+    except BaseException:
+        # NOT just IsolationError: `test_lane.py uri` can raise TimeoutExpired
+        # (timeout=600) with the container already started, and a leaked
+        # `docker run -d` is the litter this tool's own docstring forbids.
         _down_lane_container(keep=keep_container)
         raise
     with _no_ambient_backends(also_restore=tuple(env)) as removed:
@@ -1278,10 +1333,35 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             status = "regressed"
             warnings.append(f"{name}: present before, ABSENT after")
         elif name in a and name not in b:
-            # New metric: nothing to compare against, and no regression to see.
-            status = "new"
+            # ⛔ A metric the BEFORE receipt never carried has no baseline — but a
+            # `zero` metric can still be graded on its own value, and MUST be:
+            # measured in review, an after-receipt with 9 rivals superseded
+            # graded `new` and the comparison said `safe=True` while that
+            # receipt's own verdict said `precision_clean=False`. A missing
+            # baseline is not permission.
+            if direction == "zero":
+                status = "regressed" if now != 0 else "unchanged"
+                warnings.append(
+                    f"{name}: no baseline in BEFORE — graded on its own value "
+                    f"({now})")
+            else:
+                status = "new"
+                warnings.append(
+                    f"{name}: no baseline in BEFORE — a `higher` metric cannot "
+                    "be graded without one")
         elif was == now:
             status = "unchanged"
+        elif isinstance(was, (int, float)) and isinstance(now, (int, float)) \
+                and not isinstance(was, bool) and not isinstance(now, bool):
+            # Numeric promotion (int -> float) is not a regression; only a
+            # NON-numeric type change is, because it means the same key now
+            # measures something else.
+            if direction == "zero":
+                status = "improved" if now == 0 else "regressed"
+            elif direction == "higher":
+                status = "improved" if now > was else "regressed"
+            else:
+                status = "ungraded"
         elif type(was) is not type(now):
             status = "regressed"
             warnings.append(
@@ -1317,6 +1397,13 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
         warnings.append(
             "the BEFORE receipt was measured on a DIRTY tree — its numbers "
             "describe uncommitted content")
+    # ⛔ The instrument's own blind spots must reach the surface the next lane
+    # reads. A transcribed seam is the sharpest case: deleting the gate it
+    # transcribes leaves this tool reporting the OLD gate's behaviour, so a
+    # `--compare` that says "no change" is telling the truth about the tool and
+    # a lie about the product.
+    for seam in (after.get("coverage") or {}).get("transcribed_seams") or []:
+        warnings.append(f"TRANSCRIBED SEAM in the measurement: {seam}")
 
     return {
         "tool": TOOL,
@@ -1353,14 +1440,13 @@ def render_summary(receipt: dict[str, Any]) -> str:
         f"| 1 exact (same URL) | point delta | {m['exact_same_url_point_delta']} |",
         f"| 1 exact (same URL) | source-link delta | "
         f"{m['exact_same_url_source_link_delta']} |",
-        f"| 1 exact (same URL, SDK-minted id) | source-link delta | "
+        f"| 1 exact (other URL, SDK-minted id) | source-link delta | "
         f"{m['exact_minted_id_source_link_delta']} "
         f"({m['exact_minted_id_skipped_folds']} fold(s) skipped → witness lost) |",
         f"| 1 exact (other URL) | point delta | "
         f"{m['exact_different_url_point_delta']} |",
         f"| 1 exact (other URL) | source-link delta | "
         f"{m['exact_different_url_source_link_delta']} |",
-        f"| 1 exact | LLM calls | {m['reingest_llm_calls']} |",
         f"| 2 paraphrase | duplicate points | "
         f"{m['paraphrase_duplicate_points']} |",
         f"| 2 paraphrase | source attachments | "
@@ -1376,6 +1462,12 @@ def render_summary(receipt: dict[str, Any]) -> str:
         f"| 4 authored | exact folded | {m['authored_exact_folded']} |",
         f"| 4 authored | paraphrase folded | {m['authored_paraphrase_folded']} |",
         f"| 4 authored | dedup=False minted | {m['authored_bypass_minted']} |",
+        "",
+        f"cost (ungraded): adjudication calls "
+        f"{receipt['cost']['offline_adjudication_calls']}"
+        f"{' · capture calls ' + str(receipt['cost']['capture_llm_calls']) if receipt['cost']['capture_llm_calls'] is not None else ''}",
+        f"blind spots: {len(receipt['coverage']['does_not_measure'])} — "
+        "see receipt.coverage",
         "",
         f"precision_clean={v['precision_clean']}  "
         f"recall_clean={v['recall_clean']}  "
@@ -1490,7 +1582,11 @@ def main(argv: list[str] | None = None) -> int:
             print(render_comparison(result))
         if args.json:
             _write_json(result, args.json)
-        return 0
+        # 0 is the MEASUREMENT contract ("a baseline failure is still a
+        # measurement"); this branch GRADES, so an unsafe comparison is a
+        # non-zero verdict — a lane scripting `--compare … && echo improved`
+        # must not read a spent precision guard as success.
+        return 0 if result["safe"] else 3
 
     try:
         receipt = (run_container(keep_container=args.keep_container)

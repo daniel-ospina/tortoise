@@ -37,6 +37,33 @@ def receipt():
     return baseline.run_offline()
 
 
+def test_a_tool_only_diff_selects_its_own_pins():
+    """The instrument's own diff must run the cases that pin it.
+
+    `tools/` is swallowed by `ci_selection`'s `NON_PYTHON_PREFIXES`, so before
+    this change the one diff that can silently break the before/after evidence
+    Work Unit 5 must attach (a wrong gate transcription, a metric that stops
+    reading) selected NO surface and ran none of this file.
+    """
+    import subprocess
+
+    from tools import ci_selection
+
+    manifest = ci_selection.load_manifest()
+    result = ci_selection.select(["tools/measure_reingest_dedup.py"],
+                                 "pull_request", manifest)
+    assert "core" in result["surfaces"], result["surfaces"]
+    assert "test_15700_baseline_script.py" in result["test_files"]
+    # And the public CLI agrees (the path a maintainer would use).
+    out = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve().parent.parent
+                             / "tools" / "ci_selection.py"),
+         "--changed-files", "tools/measure_reingest_dedup.py"],
+        capture_output=True, text=True, timeout=120, check=False)
+    assert out.returncode == 0, out.stderr[-400:]
+    assert "test_15700_baseline_script.py" in out.stdout
+
+
 def test_the_offline_receipt_measures_the_four_axes_within_isolation(receipt):
     """Every axis reports, precision is clean, and nothing ambient was used.
 
@@ -101,9 +128,16 @@ def test_the_offline_receipt_measures_the_four_axes_within_isolation(receipt):
     # graph's own count must agree with the row-level outcomes (a skipped write
     # and a doubled count would otherwise both read as success).
     authored = receipt["axes"]["authored_parity"]
-    assert authored["rows"]["first_write"]["identity_outcome"] == "minted"
-    assert authored["rows"]["exact_repeat"]["identity_outcome"] == "merged"
-    assert authored["rows"]["dedup_false_bypass"]["identity_outcome"] == "minted"
+    # ⛔ The OUTCOME WORDS are not asserted: #15144's `identity.outcome`
+    # vocabulary (`minted`/`merged`) is Work Unit 2's to rename, and pinning it
+    # here would red on that designed change. What must hold at every head is
+    # the DELTA: the first write mints, the exact repeat does not, and the
+    # `dedup=False` bypass mints regardless of the word.
+    assert authored["rows"]["first_write"]["point_delta"] == 1
+    assert authored["rows"]["exact_repeat"]["point_delta"] == 0
+    assert authored["rows"]["dedup_false_bypass"]["point_delta"] == 1
+    for row in authored["rows"].values():
+        assert isinstance(row["identity_outcome"], str) and row["identity_outcome"]
     minted_rows = sum(1 for row in authored["rows"].values() if row["minted"])
     assert authored["points_total"] == minted_rows > 0
 
@@ -126,9 +160,15 @@ def test_the_receipt_keeps_precision_separate_from_recall(receipt):
 
     # Recall metrics are RECORDED (the receipt is the baseline) and are ints,
     # not pinned to a value: after the fix they are expected to move.
-    for name in ("paraphrase_duplicate_points", "paraphrase_source_attachments",
-                 "reingest_llm_calls"):
+    for name in ("paraphrase_duplicate_points", "paraphrase_source_attachments"):
         assert isinstance(metrics[name], int), name
+
+    # The model-call count is REPORTED, never graded: 0 is what today's ladder
+    # costs AND the defect, so a `zero` direction would call the fix a
+    # regression. It must be visible, and it must be outside `metrics`.
+    assert receipt["cost"]["graded"] is False
+    assert isinstance(receipt["cost"]["offline_adjudication_calls"], int)
+    assert not any(k in metrics for k in ("reingest_llm_calls", "capture_llm_calls"))
 
     # ⛔ A fold the shipped handler SKIPPED links nothing. Recounted here from the
     # rows so a regression in the tool's own bookkeeping cannot pass: the recall
@@ -143,9 +183,17 @@ def test_the_receipt_keeps_precision_separate_from_recall(receipt):
     # the shipped handler gates the fold on the surviving Point's `pt_` prefix,
     # so a single spelling would hide either a fold the product cannot perform
     # or a witness it silently loses.
+    # ⛔ Property, not enumeration: the two id spellings are what the axis
+    # measures, but a later Work Unit may legitimately collapse them (work unit 3
+    # deletes the `pt_`-prefix gate the difference rests on), so the test asserts
+    # that BOTH spellings are reported with the per-scenario counters, not the
+    # ledger's internal key names as a closed set.
     by_style = receipt["axes"]["exact_reingest"]["by_id_style"]
-    assert set(by_style) == {baseline._ClaimLedger.CONTENT_ADDRESSED,
-                             baseline._ClaimLedger.MINTED}
+    assert len(by_style) >= 2
+    for style_rows in by_style.values():
+        for scenario in ("same_url", "different_url"):
+            assert "skipped_folds" in style_rows[scenario]
+            assert "source_link_delta" in style_rows[scenario]
 
     # The decision layer is deterministic: the same bytes give the same deltas,
     # so a before/after comparison can never move for a run-to-run reason.
@@ -229,6 +277,20 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     traded = baseline.compare(_receipt(), _receipt(never_across_unsafe_folds=1))
     assert traded["safe"] is False
     assert traded["regressions"] == ["never_across_unsafe_folds"]
+
+    # ⛔ A `zero` metric the BEFORE receipt never carried is graded on its own
+    # value, never waved through as "new": measured in review, an after-receipt
+    # with 9 rivals superseded graded `new` and the comparison said safe while
+    # that receipt's own verdict said `precision_clean=False`.
+    no_baseline = _receipt()
+    del no_baseline["metrics"]["never_across_rivals_superseded"]
+    unbaselined = baseline.compare(
+        no_baseline, _receipt(never_across_rivals_superseded=9))
+    assert unbaselined["safe"] is False
+    assert "never_across_rivals_superseded" in unbaselined["regressions"]
+    # …and with a clean value it is not a regression either.
+    assert baseline.compare(
+        no_baseline, _receipt())["safe"] is True
 
     # A metric that VANISHES is a regression, not "ungraded": a refactor that
     # renames a recall metric must not pass the gate silently.
