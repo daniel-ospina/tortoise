@@ -257,13 +257,13 @@ surviving fallback leg still pays.
 graph" as the live decision and concluded that "the measurement supports keeping it". That was
 false at the merge target and is corrected here** (M4 review, cycle 1) — the record it cites is
 `SEARCH-ARCHITECTURE.md` **§6.2, whose heading reads "the text index has MOVED (owner ruling
-2026-12-07, `#15597`)"**, and the reversal is restated in §7's *"This paragraph described the
+2026-12-07, `#15597`)"**, and the reversal is restated in §9.1's *"This paragraph described the
 pre-#15597 placement and no longer does"* paragraph. ⚠️ **Cited by section, never by line number:**
-an earlier form of this sentence gave `:311` and `:962`, and the second one **never resolved at
-all** — it was already pointing at a different paragraph when it was introduced, and the statement
-it was meant to cite lives in §7's pre-#15597 paragraph. That is the same lesson one step stronger:
-a line citation into a document a change edits cannot stay true, **and one that was wrong to begin
-with does not announce itself** — it is only caught by opening the line. Item 2 is the *pre-move*
+an earlier form of this sentence gave `:311` and `:962`, and the second one **pointed at a different
+paragraph from the moment it was introduced** — the `#15546` residency-router paragraph, not the
+reversal. So a line citation into a document a change edits cannot stay true, **and one that was
+wrong to begin with does not announce itself** — it is only caught by opening the line. The statement
+it was meant to cite lives in §9.1's pre-#15597 paragraph (and §6.2's heading). Item 2 is the *pre-move*
 decision, it was reversed, and
 `tortoise/graph_text_index.py` implements the reversal. Nothing in this record measures an **armed
 store whose fulltext index has been retired** — that store rebuilds no index, so the arm would
