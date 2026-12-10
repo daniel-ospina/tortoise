@@ -1,39 +1,39 @@
-"""#15750 — the DEPRECATED `strength=` still answers on `adjust_relationship`.
+"""The DEPRECATED `strength=` still answers on `adjust_relationship` — as a DAMPER.
 
 WHY THIS FILE EXISTS. #14936 removed the free numeric `strength` from this door
 and replaced it with the closed `magnitude`/`charge` pair (an owner decision, and
 not reverted here). But this door is the one the onboarding document TEACHES, so
 every caller written before that ruling was left passing a keyword the handler no
-longer accepted — a `TypeError`, not a refusal. AGENTS.md's surface rule protects
-that contract, so `strength` is back as a DEPRECATED ALIAS with a deterministic
-mapping into the new vocabulary.
+longer accepted — a `TypeError`, not a refusal. The keyword therefore answers
+again, as a DEPRECATED alias with a deterministic mapping into the new vocabulary.
 
-WHAT IS PINNED, AND WHERE THE OTHER HALF LIVES. Every assertion below reads an
-observable of the shipped door: the keyword pair it hands the SDK's
-`_mitigate_operator`, or the typed refusal it returns — plus ONE end-to-end row
-(`test_a_legacy_call_reaches_storage_as_the_declared_pair`) that drives an
-embedded store and reads `mitigation_charge` / `mitigation_magnitude` back off the
-written Point, so "the legacy call succeeds" is proven at the layer a caller
-actually sees and not only at the kwarg-recording seam. The remaining
-half-a-store cases are cheap on a RECORDER, which is why most rows use one: the
-whole band table — nine boundaries, four bands, two signs — stays falsifiable
-without Docker.
+THE MAPPING IS THE PRE-#14936 MEANING, PRESERVED. `strength` was a NON-NEGATIVE
+DAMPENING AMOUNT (`w_eff = w x (1 - strength)`, band [0.10, 0.50]), so the alias
+maps it to `charge='decrease'` with the magnitude `weights.legacy_strength_grade`
+gives the same number — the SAME rule a stored pre-#14936 row migrates by:
 
-THE MAPPING (documented in the door's own docstring, restated here so a reader of
-the test can check the numbers without opening the handler):
+    charge    always 'decrease'                 (a legacy number = "less relevant")
+    magnitude `legacy_strength_grade(strength)`:
+                ≤ 0.293 → 'slight'      (ladder x0.80)
+                ≤ 0.441 → 'moderate'    (x0.625)
+                else    → 'strong'      (x0.50; `decisive` is unreachable —
+                                         the legacy band caps at 0.50)
 
-    charge    `strength >= 0` → 'increase';   `strength < 0` → 'decrease'
-    magnitude from `abs(strength)` on four bands over [0, 1]:
-                ≤ 0.293 → 'slight'      (ladder x1.25 up / x0.80 down)
-                ≤ 0.441 → 'moderate'    (x1.60 up / x0.625 down)
-                ≤ 0.776 → 'strong'      (x2.00 up / x0.50 down)
-                ≤ 1.000 → 'decisive'    (x0.10 down; `increase` has NO cell)
+⛔ THE ROW THAT MATTERS MOST IS `test_the_alias_can_never_boost`: a compatibility
+shim for a dampening parameter must not be a boost path. The mapping this file
+replaced (`charge = 'increase' if value >= 0`) turned every value a legacy caller
+could actually have sent into a BOOST — `strength=0.5`, which meant x0.50, wrote
+x2.00 — silently, on the one door the compatibility shim exists for. Since no
+pre-#14936 caller could send a negative number (the band is non-negative and the
+SDK range-checked 0-1), a negative value is a NEW declaration and is refused with
+`charge='increase'` named, rather than read as a boost.
 
-The three boundaries are ONE rule — the geometric midpoint of the adjacent
-`decrease` multipliers on the #2315 scale `s = 1 - factor` — and the first two are
-the same numbers `tortoise.weights.legacy_strength_grade` already uses, which the
-last test in this file binds so the alias and the stored-row migration cannot
-drift apart at those two edges.
+The two thresholds are `weights.py`'s, not this door's: the migration and the
+alias share them, and the last test binds the alias to the migration across the
+whole band so the two cannot drift.
+
+Named for the change tag it was written under; the review that produced this
+semantics, and the whole rationale, are on PR #15740.
 
 Runnable with:
     uv run python tools/test_lane.py run -- tests/test_15750_strength_compat.py -v
@@ -60,9 +60,9 @@ from tortoise.mcp_auth import (
     _transport_mode,
 )
 from tortoise.weights import (
-    MITIGATION_ALIAS_STRONG_MAX,
     MITIGATION_LEGACY_MODERATE_MAX,
     MITIGATION_LEGACY_SLIGHT_MAX,
+    legacy_strength_grade,
     mitigation_multiplier,
 )
 
@@ -157,32 +157,35 @@ def test_strength_is_in_the_served_input_schema():
 
 # ── 2. (a) the legacy call succeeds and produces the DOCUMENTED pair ────────
 
-def test_legacy_strength_0_7_maps_to_increase_strong(mitigate):
-    """`strength=0.7` — the value the brief names — is `increase` x `strong`.
+def test_legacy_strength_0_5_is_half_the_influence(mitigate):
+    """`strength=0.5` — "halve its influence" — is `decrease` x `strong` (x0.50).
 
-    0.7 is inside the third band (0.441 < 0.7 ≤ 0.776) and its sign is positive,
-    so the declared cell is the ladder's x2.00.
+    This is the row the review's P0 was about. Under `w_eff = w x (1 - strength)`
+    a 0.5 meant exactly a halving, and the closed pair's `decrease` x `strong` IS
+    x0.50 — so the legacy call keeps the meaning it had, and the alias is a
+    compatibility path rather than a re-declaration.
     """
     got = mcp_server.tortoise_adjust_relationship(
-        "op1", reason="legacy caller", strength=0.7)
+        "op1", reason="legacy caller", strength=0.5)
     assert got is SENTINEL, got
-    assert _declared(mitigate) == ("increase", "strong"), mitigate.calls
+    assert _declared(mitigate) == ("decrease", "strong"), mitigate.calls
     # the derived legacy projection is NOT forwarded: the raw number never leaves
     # this door, which is the whole point of resolving it here
     assert "strength" not in mitigate.calls[0][1], mitigate.calls
+    assert mitigation_multiplier("decrease", "strong") == pytest.approx(0.50)
 
 
 def test_a_legacy_call_reaches_storage_as_the_declared_pair(sdk_factory, monkeypatch):
     """END TO END: the mapped pair is what the GRAPH records, not just the kwarg.
 
     The recorder rows above prove the door resolves the alias; this one proves the
-    resolved pair survives the write path, which is the half a kwarg-recording stub
-    cannot see (a regression that accepted `charge=`/`magnitude=` and stored
-    neither would leave every other row green).
+    resolved pair survives the write path (a regression that accepted
+    `charge=`/`magnitude=` and stored neither would leave every other row green).
 
-    It also pins the DIRECTION the brief chose: a POSITIVE strength is a boost, so
-    the row must read back `increase` — the pre-#14936 reading of the same number
-    was a dampening, and a silent revert to it would red here first.
+    It also pins the DIRECTION end to end: a POSITIVE strength DAMPENS, so the row
+    must read back `decrease`. A revert to the sign-mapping the review rejected
+    would write `increase` here and read back the weakest dampening (0.10) as the
+    derived projection instead of the exact 0.50 — red on both counts.
     """
     sdk = sdk_factory(ensure_schema=True)
     src = sdk._create_point("statement", "T0 source", status="live", dedup=False)
@@ -193,7 +196,7 @@ def test_a_legacy_call_reaches_storage_as_the_declared_pair(sdk_factory, monkeyp
     monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
 
     got = mcp_server.tortoise_adjust_relationship(
-        op["id"], reason="legacy caller", strength=0.7)
+        op["id"], reason="legacy caller", strength=0.5)
     assert not isinstance(got, mcp_server._SafeError), got
 
     stored = sdk._get_proj().g.query(
@@ -202,10 +205,12 @@ def test_a_legacy_call_reaches_storage_as_the_declared_pair(sdk_factory, monkeyp
         params={"id": op["id"]}).result_set
     assert len(stored) == 1, stored
     charge, magnitude, strength = stored[0]
-    assert (charge, magnitude) == ("increase", "strong"), stored
-    # the derived legacy projection of a BOOST is the legacy band's WEAK end, never
-    # a number a strength-only reader could mistake for a strong dampening
-    assert float(strength) == pytest.approx(0.10), stored
+    assert (charge, magnitude) == ("decrease", "strong"), stored
+    # the derived projection of `decrease x strong` is EXACT (1 - 0.50 = 0.50),
+    # and it is a FIXED POINT of `legacy_strength_grade` — so a strength-only
+    # reader lands back on the same grade instead of a weaker one.
+    assert float(strength) == pytest.approx(0.50), stored
+    assert legacy_strength_grade(float(strength)) == "strong", stored
 
 
 def test_the_legacy_POSITIONAL_slot_is_the_alias(mitigate):
@@ -216,9 +221,9 @@ def test_the_legacy_POSITIONAL_slot_is_the_alias(mitigate):
     else in this file can see that property: an insert before `strength` would keep
     every keyword row green and silently bend this call onto `magnitude`.
     """
-    got = mcp_server.tortoise_adjust_relationship("op1", "why", 0.7)
+    got = mcp_server.tortoise_adjust_relationship("op1", "why", 0.5)
     assert got is SENTINEL, got
-    assert _declared(mitigate) == ("increase", "strong"), mitigate.calls
+    assert _declared(mitigate) == ("decrease", "strong"), mitigate.calls
     assert "strength" not in mitigate.calls[0][1], mitigate.calls
 
 
@@ -233,23 +238,65 @@ def test_a_legacy_FOURTH_positional_argument_is_refused_not_recorded(mitigate):
     """
     got = mcp_server.tortoise_adjust_relationship("op1", "why", 0.5, "high")
     assert isinstance(got, dict) and got.get("code") == mcp_server.ERR_INVALID, got
+    assert "magnitude" in got["error"] and "strength" in got["error"], got
     assert mitigate.calls == [], mitigate.calls
 
 
-# ── 3. (b) a NEGATIVE strength is a decrease ────────────────────────────────
+def test_a_POST_14936_positional_call_is_REFUSED_not_bent_onto_the_alias(mitigate):
+    """`(id, reason, "strong")` — a positional call written AFTER #14936.
 
-def test_negative_strength_maps_to_decrease(mitigate):
-    mcp_server.tortoise_adjust_relationship(
+    Slot 3 is `magnitude` on the merged tree, so this shape is legal there and
+    binds `strength="strong"` once the alias occupies the historical slot. It is
+    refused LOUDLY (a magnitude is not a number) rather than recorded, and the
+    refusal says so — the trade this door made is that PRE-#14936 positionals
+    keep working. Pinned because it is the one shape whose meaning the alias
+    silently changes otherwise: without this row, `strength` could be moved out of
+    slot 3 again and only a caller would notice.
+    """
+    got = mcp_server.tortoise_adjust_relationship("op1", "why", "strong")
+    assert isinstance(got, dict) and got.get("code") == mcp_server.ERR_INVALID, got
+    assert "must be a NUMBER" in got["error"], got
+    assert mitigate.calls == [], mitigate.calls
+    # …and the same call by KEYWORD is the supported spelling, which is the point
+    mcp_server.tortoise_adjust_relationship("op1", "why", magnitude="strong")
+    assert _declared(mitigate) == ("decrease", "strong"), mitigate.calls
+
+
+# ── 3. (b) there is NO boost path, and a negative is refused ───────────────
+
+def test_a_negative_strength_is_refused_and_names_the_closed_pair(mitigate):
+    """A negative was never a legal legacy value, so it is not silently mapped.
+
+    `strength` is a dampening amount (non-negative, [0.10, 0.50]) and the SDK
+    range-checked 0-1, so `-0.2` is a NEW declaration — and a boost belongs on the
+    closed pair rather than behind a number that reads as a dampening everywhere
+    else. A refusal that does not say what to do instead gets retried verbatim,
+    so it names `charge='increase'` and the magnitudes.
+    """
+    got = mcp_server.tortoise_adjust_relationship(
         "op1", reason="legacy caller", strength=-0.2)
-    assert _declared(mitigate) == ("decrease", "slight"), mitigate.calls
+    assert isinstance(got, dict) and got.get("code") == mcp_server.ERR_INVALID, got
+    assert "NEGATIVE" in got["error"], got
+    assert "charge='increase'" in got["error"], got
+    assert mitigate.calls == [], mitigate.calls
 
 
-def test_negative_high_strength_reaches_the_decisive_cell(mitigate):
-    """The `decisive` band is reachable on the DOWN side only — -0.9 → x0.10."""
-    mcp_server.tortoise_adjust_relationship(
-        "op1", reason="legacy caller", strength=-0.9)
-    assert _declared(mitigate) == ("decrease", "decisive"), mitigate.calls
-    assert mitigation_multiplier("decrease", "decisive") == pytest.approx(0.10)
+def test_the_alias_can_never_boost(mitigate):
+    """⛔ THE P0 FALSIFIER: no legal `strength` value may resolve to `increase`.
+
+    The mapping this alias replaced read the SIGN, so every value a pre-#14936
+    caller could really have sent (`0.10`–`0.50`) wrote a BOOST — `0.5` meaning
+    "halve it" wrote x2.00, silently, through the one path the shim exists for.
+    This sweeps the whole accepted domain, both ends included, and asserts the
+    charge: a re-introduced sign rule reds here on the first positive value.
+    """
+    for strength in [*range(0, 1000, 7), 1000]:
+        strength = strength / 1000
+        mcp_server.tortoise_adjust_relationship(
+            "op1", reason="no boost path", strength=strength)
+        charge, magnitude = _declared(mitigate)
+        assert charge == "decrease", (strength, charge, magnitude)
+        mitigate.calls.clear()
 
 
 # ── 4. (c) BOTH spellings in one call is REFUSED, with a typed error ────────
@@ -265,7 +312,7 @@ def test_strength_with_magnitude_is_refused(mitigate):
 
 def test_strength_with_charge_is_refused(mitigate):
     got = mcp_server.tortoise_adjust_relationship(
-        "op1", reason="both", strength=-0.5, charge="decrease")
+        "op1", reason="both", strength=0.5, charge="decrease")
     assert got["code"] == mcp_server.ERR_INVALID, got
     assert mitigate.calls == [], mitigate.calls
 
@@ -283,22 +330,19 @@ def test_strength_with_both_pair_keys_is_refused_through_action_mitigate(monkeyp
 # ── 5. the band table itself, at every boundary ────────────────────────────
 
 #: (strength, expected pair). Each boundary is asserted on BOTH sides, because a
-#: one-sided table cannot tell a correct band from an off-by-one.
+#: one-sided table cannot tell a correct band from an off-by-one. The values
+#: above the legacy band are the documented CLAMP, not a fourth band: the alias
+#: preserves a stored-row migration that cannot reach `decisive`.
 BAND_TABLE = [
-    (0.0, ("increase", "slight")),      # the sign rule's >= 0 arm, no zero case
-    (0.1, ("increase", "slight")),
-    (MITIGATION_LEGACY_SLIGHT_MAX, ("increase", "slight")),
-    (MITIGATION_LEGACY_SLIGHT_MAX + 0.001, ("increase", "moderate")),
-    (MITIGATION_LEGACY_MODERATE_MAX, ("increase", "moderate")),
-    (MITIGATION_LEGACY_MODERATE_MAX + 0.001, ("increase", "strong")),
-    (0.776, ("increase", "strong")),
-    (-0.1, ("decrease", "slight")),
-    (-MITIGATION_LEGACY_SLIGHT_MAX, ("decrease", "slight")),
-    (-MITIGATION_LEGACY_SLIGHT_MAX - 0.001, ("decrease", "moderate")),
-    (-MITIGATION_LEGACY_MODERATE_MAX - 0.001, ("decrease", "strong")),
-    (-0.776, ("decrease", "strong")),
-    (-0.7761, ("decrease", "decisive")),
-    (-1.0, ("decrease", "decisive")),
+    (0.0, ("decrease", "slight")),
+    (0.1, ("decrease", "slight")),
+    (MITIGATION_LEGACY_SLIGHT_MAX, ("decrease", "slight")),
+    (MITIGATION_LEGACY_SLIGHT_MAX + 0.001, ("decrease", "moderate")),
+    (MITIGATION_LEGACY_MODERATE_MAX, ("decrease", "moderate")),
+    (MITIGATION_LEGACY_MODERATE_MAX + 0.001, ("decrease", "strong")),
+    (0.5, ("decrease", "strong")),         # the top of the pre-#14936 band
+    (0.9, ("decrease", "strong")),         # out of band → clamped, never decisive
+    (1.0, ("decrease", "strong")),
 ]
 
 
@@ -312,38 +356,36 @@ def test_the_band_table(strength, expected, mitigate):
 def test_every_mappable_strength_lands_on_a_real_ladder_cell(mitigate):
     """No mapping may produce a hole: `mitigation_multiplier` must answer for all.
 
-    The ladder has no `increase` x `decisive` cell, so a mapping that emitted one
-    would raise at the engine. Swept rather than spot-checked, because the hole is
-    exactly one band wide. The sweep runs over the WHOLE mappable domain on both
-    sides — `[-1, 0.776]` — and stops exactly at the boundary (10 steps per 0.001
-    short of it), so the last step exercises the top of the `strong` band; the
-    hole above it is asserted separately below, as a refusal.
+    The ladder has no `increase` x `decisive` cell, and one earlier revision of
+    this alias could emit exactly that — so the property is swept over the whole
+    accepted domain rather than spot-checked. The multiplier must also be a
+    DAMPENING (`< 1.0`) at every point, which is the direction the parameter has.
     """
-    top = MITIGATION_ALIAS_STRONG_MAX
-    for step in range(-1000, int(top * 1000) + 1, 7):
-        strength = step / 1000
+    for strength in [*range(0, 1000, 7), 1000]:
+        strength = strength / 1000
         mcp_server.tortoise_adjust_relationship(
             "op1", reason="sweep", strength=strength)
         charge, magnitude = _declared(mitigate)
-        assert charge in ("increase", "decrease"), (strength, charge)
-        assert mitigation_multiplier(charge, magnitude) > 0, (strength, charge, magnitude)
+        assert charge == "decrease", (strength, charge, magnitude)
+        assert mitigation_multiplier(charge, magnitude) < 1.0, (
+            strength, charge, magnitude)
         mitigate.calls.clear()
 
 
 # ── 6. values the alias REFUSES rather than coerces ────────────────────────
 
-#: `0.777` is the `increase` x `decisive` hole; the rest are off-scale or
-#: unreadable. All are refused (a clamp would be a different declaration).
+#: A negative (not a legacy reading at all), off-scale values, and unreadable
+#: ones. All are refused rather than guessed at — the band CLAMP applies only
+#: inside `[0, 1]`, and only to the magnitude (see `BAND_TABLE`), never to the
+#: sign or to input that is not a number.
 #: `10 ** 400` is the edge review cycle 5 found: a LEGAL `int` (and a legal JSON
 #: number) whose magnitude `float()` cannot represent, so an unguarded conversion
 #: raised `OverflowError` out of a door that promises a typed refusal.
 REFUSALS = [
-    (0.777, "decisive"),        # would need the missing increase x decisive cell
-    (0.9, "decisive"),
-    (1.0, "decisive"),
-    (10 ** 400, "[-1, 1]"),     # `float()` cannot represent it
-    (1.5, "[-1, 1]"),           # out of the documented range
-    (-1.5, "[-1, 1]"),
+    (-0.2, "NEGATIVE"),
+    (-1.0, "NEGATIVE"),
+    (10 ** 400, "[0, 1]"),      # `float()` overflows — must still refuse, never raise
+    (1.5, "[0, 1]"),            # out of the documented range
     (math.nan, "finite"),
     (math.inf, "finite"),
     ("0.5", "must be a NUMBER"),
@@ -376,31 +418,14 @@ def test_an_int_past_the_digits_limit_is_refused_NOT_stringified():
         "op1", reason="huge", strength=huge)
     assert isinstance(got, dict) and got.get("code") == mcp_server.ERR_INVALID, (
         "a huge int must refuse with a typed error, never raise")
-    assert "bits" in got["error"] and "[-1, 1]" in got["error"], got["error"]
-
-
-def test_the_increase_decisive_refusal_names_the_way_out(mitigate):
-    """A refusal that does not say what to do instead gets retried verbatim.
-
-    ⛔ AND it must not steer a legacy dampener into a BOOST (review cycle 2): the
-    remedy this message used to give — "a strength at or below 0.776" — takes a
-    caller who declared the STRONGEST dampening (`strength=0.9` under
-    `w_eff = w x (1 - strength)`) and hands them `increase` x `strong` = x2.00, a
-    20x swing with no error. The refusal therefore names the legacy reading FIRST
-    and points at `charge='decrease'`.
-    """
-    error = mcp_server.tortoise_adjust_relationship(
-        "op1", reason="hole", strength=0.9)["error"]
-    assert "0.776" in error, error
-    assert "charge='decrease'" in error and "DAMPENING" in error, error
-    assert "BOOST, not a weaker dampening" in error, error
+    assert "bits" in got["error"] and "[0, 1]" in got["error"], got["error"]
 
 
 # ── 7. the compat path keeps the door's OTHER rules ────────────────────────
 
 def test_strength_alone_still_requires_a_reason(mitigate):
     """Pre-#14936 behaviour, unchanged: a magnitude without a why is refused."""
-    got = mcp_server.tortoise_adjust_relationship("op1", strength=-0.3)
+    got = mcp_server.tortoise_adjust_relationship("op1", strength=0.3)
     assert got["code"] == mcp_server.ERR_INVALID, got
     assert "reason" in got["error"], got
     assert mitigate.calls == [], mitigate.calls
@@ -421,53 +446,68 @@ def test_strength_is_refused_on_the_annotate_arm(mitigate):
 
 
 def test_action_mitigate_forwards_the_RESOLVED_pair_not_the_raw_strength(monkeypatch):
-    """The shim's own `strength` arm would store the legacy DOWN reading.
+    """The shim's own `strength` arm would store the number under its own rule.
 
-    Forwarding the number would write the opposite direction from the mapping this
-    door documents, on one of the two spellings — so the resolved pair is what
-    travels.
+    Forwarding the raw number would put the alias's meaning in a second place (the
+    shim's), so the resolved pair is what travels.
     """
     shim = _Recorder()
     monkeypatch.setattr(mcp_server, "tortoise_operator_action", shim)
     got = mcp_server.tortoise_adjust_relationship(
-        "op1", reason="legacy via action", strength=0.7, action="mitigate")
+        "op1", reason="legacy via action", strength=0.5, action="mitigate")
     assert got is SENTINEL, got
     assert len(shim.calls) == 1, shim.calls
     kwargs = shim.calls[0][1]
-    assert (kwargs.get("charge"), kwargs.get("magnitude")) == ("increase", "strong"), kwargs
+    assert (kwargs.get("charge"), kwargs.get("magnitude")) == ("decrease", "strong"), kwargs
     assert "strength" not in kwargs, kwargs
 
 
-# ── 8. the alias and the stored-row migration agree at their shared edges ───
+# ── 8. the alias IS the stored-row migration, across the whole band ────────
 
-def test_the_shared_band_edges_are_the_stored_row_migration_s():
-    """Every threshold is BOUND to the ladder — computed from it, never typed here.
+def test_the_alias_grades_exactly_as_the_stored_row_migration_does(mitigate):
+    """Same number, same API, same grade — the property P0 was about.
 
-    A door (or a test) that retyped 0.293/0.441/0.776 would be a second mapping in
-    a second place, and the two would drift on the first ladder edit. Each
-    assertion below recomputes the boundary from `MITIGATION_MODULATOR_LADDER`
-    and compares it to the constant the SHIPPED CODE reads, so a ladder edit that
-    leaves a hand-typed boundary behind reds here (and `weights.py`'s own comment
-    promises exactly that: `decisive` 0.10 → 0.05 must move the alias's band).
+    A caller-supplied legacy number and a stored pre-#14936 `mitigation_strength`
+    are the same number. If the door grows a table of its own they drift, and the
+    drift is invisible until the two disagree about a real row — so the alias is
+    bound here to `legacy_strength_grade` across the whole legacy band AND at both
+    shared thresholds and their neighbours, where an off-by-one would live.
+    """
+    points = [step / 1000 for step in range(0, 501, 5)]
+    points += [MITIGATION_LEGACY_SLIGHT_MAX, MITIGATION_LEGACY_SLIGHT_MAX + 0.001,
+               MITIGATION_LEGACY_MODERATE_MAX, MITIGATION_LEGACY_MODERATE_MAX + 0.001,
+               0.5]
+    for strength in points:
+        mcp_server.tortoise_adjust_relationship(
+            "op1", reason="migration parity", strength=strength)
+        assert _declared(mitigate) == ("decrease", legacy_strength_grade(strength)), (
+            strength, mitigate.calls)
+        mitigate.calls.clear()
 
-    ⛔ Deliberately NOT pinned: the numeric values themselves. `== 0.776` (or a
-    literal `(0.293, 0.441)` tuple) would be a tautology against a constant that IS
-    that literal, and it would ALSO red an intentional, reviewed ladder change —
-    the opposite of the property this row exists to protect.
+
+def test_the_shared_band_edges_are_derived_from_the_ladder():
+    """Both thresholds are the geometric midpoints of adjacent `decrease` steps.
+
+    A test that retyped 0.293/0.441 would be a second mapping in a second place,
+    and the two would drift on the first ladder edit. Each assertion below
+    recomputes the boundary from `MITIGATION_MODULATOR_LADDER` and compares it to
+    the constant the SHIPPED code reads, so a ladder edit that leaves a hand-typed
+    boundary behind reds here.
+
+    ⛔ Deliberately NOT pinned: the numeric values themselves. `== 0.293` would be
+    a tautology against a constant that IS that literal, and it would ALSO red an
+    intentional, reviewed ladder change — the opposite of the property this row
+    exists to protect.
     """
     from tortoise.weights import MITIGATION_MODULATOR_LADDER as ladder
 
     strong = ladder["strong"]["decrease"]
     moderate = ladder["moderate"]["decrease"]
     slight = ladder["slight"]["decrease"]
-    decisive = ladder["decisive"]["decrease"]
-    # each edge is the GEOMETRIC MIDPOINT of its two neighbours on the
-    # s = 1 - factor scale — one rule, three edges, including the fourth band that
-    # only a caller-supplied strength can reach.
-    assert round(1 - math.sqrt(strong * decisive), 3) == MITIGATION_ALIAS_STRONG_MAX
     assert round(1 - math.sqrt(moderate * strong), 3) == MITIGATION_LEGACY_MODERATE_MAX
     assert round(1 - math.sqrt(slight * moderate), 3) == MITIGATION_LEGACY_SLIGHT_MAX
-    # and the bands are ORDERED, which is what makes the ladder in
-    # `_strength_alias_to_modulator` a partition of [0, 1] rather than a shuffle.
-    assert 0 < MITIGATION_LEGACY_SLIGHT_MAX < MITIGATION_LEGACY_MODERATE_MAX \
-        < MITIGATION_ALIAS_STRONG_MAX < 1
+    # ordered, so the two bands in `_strength_alias_to_modulator` are a partition
+    # of the legacy band rather than a shuffle — and the band caps at `strong`,
+    # which is what makes `decisive` unreachable through the alias.
+    assert 0 < MITIGATION_LEGACY_SLIGHT_MAX < MITIGATION_LEGACY_MODERATE_MAX < 0.5
+    assert legacy_strength_grade(0.5) == "strong"

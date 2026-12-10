@@ -625,17 +625,15 @@ def _tool_request(approved: str, door: str, s: dict):
                        f"no supersede receipt: {_shape_of(p)}"),
         ),
         "adjust_relationship": (
-            # ⛔ #15750: this row drove the pre-#14936 `strength=` spelling, which the
-            # live door no longer accepts as a free number. On main it therefore
-            # answered an UNEXPECTED-KEYWORD VALIDATION ERROR and the row was red
-            # (`TypeError` is what a direct Python caller sees; this instrument
-            # speaks JSON-RPC `tools/call`, so pydantic rejects the keyword first) —
-            # and once the DEPRECATED alias
-            # landed, the same POSITIVE 0.25 resolved to `increase` x `slight`, i.e.
-            # a BOOST written by a payload whose reason says "weakens", with a
-            # predicate (`mitigation_strength == 0.25`) that could never pass again.
-            # Drive the SHIPPED spelling and assert the stored PAIR, so the row
-            # cannot silently invert its own meaning again.
+            # ⛔ This row used to drive the pre-#14936 `strength=` spelling, which
+            # the live door no longer accepts as a free number: on main it answered
+            # an UNEXPECTED-KEYWORD VALIDATION ERROR and the row was red (`TypeError`
+            # is what a direct Python caller sees; this instrument speaks JSON-RPC
+            # `tools/call`, so pydantic rejects the keyword first). The DEPRECATED
+            # alias that answers it again is a DAMPENING amount, and a probe payload
+            # whose reason says "weakens" should say that in the vocabulary the door
+            # TEACHES and assert the stored PAIR — not a derived number that could
+            # never pass again. Drive the SHIPPED spelling.
             {"id": s["operator"], "charge": "decrease", "magnitude": "moderate",
              "reason": "capstone probe weakens the seeded edge"},
             lambda p: (isinstance(p, dict)

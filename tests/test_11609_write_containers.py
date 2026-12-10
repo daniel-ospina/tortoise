@@ -333,8 +333,8 @@ def test_action_mitigate_CARRIES_credibility(monkeypatch):
 def test_action_annotate_REFUSES_the_mitigate_keywords(monkeypatch):
     """The same rule, other direction: `strength`/`reason`/`credibility` are
     not fields of the annotation arm, so they are refused rather than dropped."""
-    # `strength` was removed from this door entirely by #14936 and restored by
-    # #15750 as a DEPRECATED alias, so it is back in the refused-keyword set: the
+    # `strength` was removed from this door entirely by #14936 and answers again as
+    # a DEPRECATED dampening alias, so it is back in the refused-keyword set: the
     # alias belongs to the modulate arm, and a dropped keyword on a write verb is
     # indistinguishable from a recorded one.
     for keyword in ({"strength": 0.4}, {"magnitude": "strong"},

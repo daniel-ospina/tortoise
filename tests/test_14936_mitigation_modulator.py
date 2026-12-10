@@ -350,27 +350,45 @@ class TestTheAbsentCellIsRefused:
     def test_the_mcp_door_offers_closed_choices_and_no_free_number(self):
         """The CLOSED pair is the spelling the serving door points at.
 
-        ⚠️ RE-KEYED at #15750 (2026-12-10). This row used to assert
-        `"strength" not in live` outright, which was the #14936 ruling as written:
-        the agent-facing modulation door must not offer a free number. #15750
-        restores `strength` as a DEPRECATED COMPATIBILITY ALIAS (AGENTS.md's
-        surface rule: a caller passing it must not get a `TypeError`), so the
-        outright absence assertion would now pin a contract the owner overrode.
+        ⚠️ RE-KEYED, and the re-key rests on two RECORDED rules, not on an
+        unrecorded ruling. This row used to assert `"strength" not in live`
+        outright, which was the #14936 ruling as written: the agent-facing
+        modulation door must not offer a free number.
 
-        What #14936 still MEANS is preserved, and that is what this row asserts
-        now, in three halves that cannot be satisfied by re-adding a free number
-        as if it were equal:
+        What changed is the CALL SHAPE, not the vocabulary, and the reason is
+        recorded in this tree:
+
+          * `CONTRIBUTING.md` (`The MCP tool surface and public SDK methods
+            cannot grow by accident`) makes a served tool's contract something a
+            caller is entitled to keep; withdrawing a keyword from a door that is
+            still served hands every pre-#14936 caller a `TypeError` — a crash,
+            not a refusal — which is the shape of defect the surface rule exists
+            to prevent;
+          * `weights.py` (`legacy_strength_grade`) records what a legacy number
+            MEANS: always `decrease`, never a boost, never `decisive`.
+
+        So `strength` answers again, as a DEPRECATED amount that LOWERS relevance,
+        and #14936's actual ruling is preserved — nothing here is a free number
+        offered as an equal choice. The row asserts that in four halves that a
+        re-added free number cannot satisfy by itself:
 
           * the closed pair is still OFFERED on the live door;
           * the free number is marked DEPRECATED in the door's own docstring —
             the text a maintainer reads before changing this door;
           * the SERVED description (what an agent reads in `tools/list`, and the
             only place it can read it) still says the alias is deprecated, so the
-            elicitation the ruling killed is not silently restored beside it.
+            elicitation the ruling killed is not silently restored beside it;
+          * the alias CANNOT BOOST: a positive number — the only band a legacy
+            caller could have sent — resolves to `decrease`, so the free number
+            is not a second route to ×2.00 either.
         """
         import inspect
 
-        from tortoise.mcp_server import tortoise_adjust_relationship, tortoise_mitigate_operator
+        from tortoise.mcp_server import (
+            _strength_alias_to_modulator,
+            tortoise_adjust_relationship,
+            tortoise_mitigate_operator,
+        )
         from tortoise.tool_registry import TOOL_REGISTRY
 
         live = inspect.signature(tortoise_adjust_relationship).parameters
@@ -378,10 +396,10 @@ class TestTheAbsentCellIsRefused:
             assert closed in live, (
                 f"the live modulation door does not offer the closed choice "
                 f"{closed!r} — the pointer leads to a free number")
-        # #15750: present, defaulted, and DOCUMENTED as the compatibility path.
+        # present, defaulted, and DOCUMENTED as the compatibility path.
         assert "strength" in live, (
             "the deprecated `strength` alias is gone again — callers written "
-            "before #14936 get a TypeError instead of a compat path (#15750)")
+            "before #14936 get a TypeError instead of a compat path")
         assert live["strength"].default is None
         assert "DEPRECATED" in (inspect.getdoc(tortoise_adjust_relationship) or ""), (
             "the door accepts `strength` without saying it is deprecated")
@@ -391,6 +409,16 @@ class TestTheAbsentCellIsRefused:
             "the served description no longer marks `strength` as deprecated — an "
             "agent reading tools/list sees it as an equal option, which is the "
             "#14936 elicitation returning through the description")
+        # ⛔ The half that keeps the RULING, not just its wording: a compatibility
+        # alias for a dampening amount must not be a route to a boost. Every value
+        # a pre-#14936 caller could have sent is positive (the band was [0.10,
+        # 0.50]), so the charge is what this asserts.
+        for value in (0.0, 0.1, 0.3, 0.5, 0.9):
+            charge, magnitude = _strength_alias_to_modulator(value)
+            assert charge == "decrease", (
+                f"the deprecated `strength` alias mapped {value} to "
+                f"{charge!r} × {magnitude!r} — a free number on the live door "
+                "is buying a boost, which is the #14936 elicitation back")
         retired = inspect.signature(tortoise_mitigate_operator).parameters
         assert "magnitude" in retired and "charge" in retired, (
             "the retired door must accept the closed pair too — the pointer "

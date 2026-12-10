@@ -129,13 +129,12 @@ CLUSTER_RELATE = [
     {"queries": ["what connections do you think we are missing in the pricing area", "suggest links we have not made yet"], "tool": "tortoise_review_link_candidates", "args": {"kind": "connections"},
      "why": "the un-made suggestions, READ-ONLY; `link_entities` would make the edge."},
     {"queries": ["that link is weaker than we assumed, halve its influence", "damp that connection down to half strength"], "tool": "tortoise_adjust_relationship", "args": {"id": "@", "charge": "decrease", "magnitude": "strong", "reason": "@"},
-     # ⛔ #15750: this reference answer used to be `{"strength": 0.5}` — under the
-     # pre-#14936 reading that was "a 0.50 dampening", i.e. exactly "halve". The
-     # deprecated alias reads the SIGN, so the same 0.5 now resolves to
-     # `increase` x `strong` (x2.00): the reference answer would have taught the
-     # opposite of the sentence it answers. The closed pair says it directly —
-     # `decrease` x `strong` IS x0.50.
-     "why": "the closed pair IS this door's job (`charge='decrease'` x `magnitude='strong'` = x0.50, half the influence); the deprecated numeric `strength=` answers on the sign (a POSITIVE value boosts), so it is not how this is declared. Annotating the four dimensions is the other arm."},
+     # ⛔ This reference answer used to be `{"strength": 0.5}`. That number is still
+     # a HALVING under the deprecated alias (a legacy `strength` is a dampening
+     # amount, so 0.5 → `decrease` x `strong` = x0.50), but the reference answer
+     # belongs on the spelling the door TEACHES: the closed pair says "half"
+     # directly, and it is the one an agent should reach for.
+     "why": "the closed pair IS this door's job (`charge='decrease'` x `magnitude='strong'` = x0.50, half the influence); the deprecated numeric `strength=` is a dampening amount (it lowers relevance, never boosts) and is not how this is declared. Annotating the four dimensions is the other arm."},
     {"queries": ["what does this API key have access to", "which graphs and scopes does that credential reach"], "tool": "tortoise_check_connection", "args": {"key_id": "@"},
      "why": "credential reach; the graph-walk is `explore_connections`. Same word, different noun."},
 ]
@@ -282,7 +281,8 @@ CLUSTER_DESC = {
             "  op=review_link_candidates — connections found but NOT made, read-only (kind=).\n"
             "  op=adjust_relationship — damp (or boost) an existing edge: reason= with "
             "charge='decrease'|'increase' and magnitude='slight'|'moderate'|'strong'|'decisive' "
-            "— or the DEPRECATED numeric strength=, whose positive values BOOST; or annotate it.\n"
+            "— or the DEPRECATED numeric strength= (a 0-1 dampening amount: it LOWERS "
+            "relevance and never boosts); or annotate it.\n"
             "  op=check_connection — what a CREDENTIAL reaches (key_id=): graph, scopes, "
             "delegation. Not a graph walk.\n"
             "  op=approve_merge — act on a dedup/temporal candidate (candidate_id=, "

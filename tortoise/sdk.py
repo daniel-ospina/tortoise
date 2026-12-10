@@ -31872,8 +31872,8 @@ class TortoiseSDK:
 
         ``charge``/``magnitude`` (the preferred spelling, and the only one the
         container `tortoise_adjust_relationship` FORWARDS to this method: its
-        deprecated `strength` alias resolves to this pair before the write,
-        #15750 — the retired `tortoise_mitigate_operator` and
+        deprecated `strength` alias resolves to this pair before the write — the
+        retired `tortoise_mitigate_operator` and
         `tortoise_operator_action` doors still forward a numeric `strength`, which
         is the arm `INGEST_CONTRACT` §3.2 key 6 depends on) declare the effect
         directly on the geometric ladder:

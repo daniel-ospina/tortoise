@@ -181,20 +181,6 @@ MITIGATION_TIE_TOLERANCE = 1e-9
 MITIGATION_LEGACY_SLIGHT_MAX = 0.293
 MITIGATION_LEGACY_MODERATE_MAX = 0.441
 
-#: The SAME derivation one step further down the ladder, for the FOUR-BAND alias on
-#: the MCP modulation door (#15750): the boundary between ``strong`` and
-#: ``decisive`` is the geometric midpoint of their ``decrease`` multipliers on that
-#: same ``s = 1 - factor`` scale — ``sqrt(0.50 x 0.10) = 0.22361 → s = 0.77639``.
-#: DERIVED from the ladder, never typed: a ladder edit (say ``decisive`` to 0.05)
-#: moves the true midpoint, and a hand-typed 0.776 would keep mapping a strength
-#: onto a grade it no longer sits between. There is no counterpart above it for a
-#: STORED row on purpose — ``legacy_strength_grade`` can never reach ``decisive``,
-#: because the band it migrates from caps at 0.50 (×0.50 = exactly ``strong``) —
-#: so this boundary exists only for a CALLER-SUPPLIED number, which covers [0, 1].
-MITIGATION_ALIAS_STRONG_MAX = round(
-    1 - math.sqrt(MITIGATION_MODULATOR_LADDER["strong"]["decrease"]
-                  * MITIGATION_MODULATOR_LADDER["decisive"]["decrease"]), 3)
-
 
 def legacy_strength_grade(strength: float | None) -> str:
     """Map a pre-#14936 ``mitigation_strength`` onto a ``decrease`` magnitude.
