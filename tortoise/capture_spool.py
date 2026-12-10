@@ -770,11 +770,14 @@ class FlushSummary:
     #: `409` (``terminal_failure.code == capture_recording_disabled``) — counted
     #: BEFORE any filter, so a TARGETED pass sees them too.
     #:
-    #: ⛔ IT IS THE EVIDENCE THE STANDING CARRY NEEDS, not a statistic: the carry in
-    #: :func:`_record_capture_status` must be gated on the parked set still being ON
-    #: DISK, because a standing record that neither a filing nor a human can ever
-    #: release masks every later cause (measured: a ``--retry-terminal`` re-arm
-    #: followed by a genuine 402 left the box reading `409 recording disabled`
+    #: ⛔ IT IS THE **RE-ARM** LIST, not the standing carry's evidence — the carry
+    #: re-derives that at record time (:func:`policy_parked_ids` with no list), so a
+    #: peer that parks an entry INSIDE this pass's window cannot make the carry
+    #: conclude the evidence is gone. It must be this pass's PASS-START view,
+    #: because a pass must not re-arm the entries it just parked. A standing record
+    #: that neither a filing nor a human can ever release masks every later cause
+    #: (measured: a ``--retry-terminal`` re-arm followed by a genuine 402 left the
+    #: box reading `409 recording disabled`
     #: forever — a wrong cause AND a wrong documented remedy). Mirrors the Pi leg's
     #: ``policyParked``.
     policy_parked: int = 0
@@ -1231,8 +1234,10 @@ def conflict_refusal(outcome: PostOutcome) -> dict | None:
     ⛔ And the naming is the point, with a BOUNDARY that must be stated because
     the trigger is the status. ``POST /v1/sessions`` has two conflicts: the
     in-flight duplicate (typed ``capture_session_in_flight`` since #14704, with
-    ``retry_after``) and an org POLICY conflict (no ``code``, no ``retry_after``,
-    cleared by reversing the policy rather than by waiting). On a TYPED body the
+    ``retry_after``) and an org POLICY conflict (typed
+    ``capture_recording_disabled`` since #14700, and deliberately NO
+    ``retry_after`` — it is cleared by reversing the policy, not by waiting; the
+    codeless prose shape survives only on a server older than the typed body). On a TYPED body the
     label is decidable — the server's own category is copied through, so the two
     conflicts read differently. On an UNTYPED 409 (a pre-#14704 server, an
     upstream proxy, any future arm) the client can only name the class it
@@ -1665,8 +1670,11 @@ def _is_recordable_conflict(refusal: dict) -> bool:
     * a ``409`` whose BODY advertises a wait (``retry_after``) with no ``code`` — a
       proxy that drops the code, a partially-typed build. NOT recorded: a wait in
       the body is the race's signature.
-    * a ``409`` with NO wait and no code — the org-policy refusal, "session
-      recording is disabled for this team/graph". ``blocked``.
+    * a ``409`` with NO wait — the org-policy refusal, "session recording is
+      disabled for this team/graph". ``blocked``. (On a current server it arrives
+      TYPED as ``capture_recording_disabled``; on a pre-#14700 one it carries no
+      ``code`` at all. Either way the ABSENCE of a wait is what decides, which is
+      why this predicate is not a code check.)
 
     ⛔ Not a code check alone: keying on the code was the review finding that made
     this function necessary. An untyped 409 is named ``capture_state_conflict`` by
@@ -1690,14 +1698,13 @@ def _is_recordable_conflict(refusal: dict) -> bool:
     conflict-derived record).
 
     (A typed body that merely loses its ``retry_after`` is still excluded — the code
-    gate runs first, which is why that is not a residual.)
+    gate runs first, which is why that is not the residual.)
 
-    Both are false warnings in the fail-closed direction — each supersedes itself
-    on the next pass that files anything (the ``attempted > 0`` arm) — and the
-    opposite error, hiding a real policy block, is the one that matters. Reading
-    the header to close them is not free: :class:`PostOutcome` would have to carry
-    it through both legs' transport, and prose-matching the legacy body is exactly
-    what #4614 forbids.
+    ⛔ THE HEADER PATH IS CLOSED, and it is worth saying because it was once an open
+    "the client cannot know": :class:`PostOutcome` DOES carry ``retry_after_s``
+    through both legs' transport, and reading it is what keeps the normal
+    pre-#14704 race out of the record at all. Prose-matching the legacy body stays
+    forbidden (#4614) — the header is machine-readable, the body is not.
     """
     if refusal.get("code") == CAPTURE_IN_FLIGHT_CODE:
         return False
@@ -2587,6 +2594,53 @@ def reset_terminal_entries(root: Path) -> int:
     return cleared
 
 
+def policy_parked_ids(root: Path,
+                      metas: Iterable[dict] | None = None) -> list[str] | None:
+    """The session ids still PARKED by the policy `409`, in spool order.
+
+    ONE predicate, TWO callers — and that is the point (#14700 review, P1): the
+    pass collects them BEFORE its loop for the RE-ARM (it must not re-arm the
+    entries this very pass parked), while the status writer asks AGAIN at record
+    time for the standing CARRY's evidence. Those are different questions asked at
+    different moments, and answering the second with the first's answer made the
+    carry decide "the evidence is gone" about a spool a PEER had parked into
+    inside our pass window (a targeted pass takes no claim, so this needs no
+    contention to reproduce): the record was erased and the parked capture —
+    terminal, therefore re-observable by nothing — was never retried.
+
+    ``metas`` lets the pass pass the list it already scanned (one scan per pass);
+    passing ``None`` re-lists, which is what the record-time check does.
+
+    ⛔ ``None`` MEANS "COULD NOT TELL", and it is not the same answer as ``[]``
+    (review finding, P1). An ``entries/`` this process cannot read comes back from
+    ``_scan_spool`` as an EMPTY meta list plus a recorded ``spool_unreadable`` —
+    so a caller reading that emptiness as "nothing is parked" concluded the
+    standing block's evidence was gone, skipped the carry, and wrote ``ok``. The
+    parked capture is terminal, so no later pass re-observes a ``409``, nothing
+    files (0 queued), and the capture is stranded behind `capture: OK` for ever —
+    reached through a READ REFUSAL, which proves nothing (#11802). A per-entry
+    ``meta_unreadable`` is the same ambiguity one level down: the meta that could
+    not be read may be a parked one. Both answer ``None``, and the callers treat
+    that as "evidence may still be there" — the fail-closed direction.
+
+    The class is the marker's ``code``, stamped by the arm that parked the entry
+    (:func:`_quarantine_entry`) — never parsed out of its prose ``detail``.
+    """
+    if metas is None:
+        metas, discards = list_spool_metas(root)
+        unreadable = {DISCARD_SPOOL_UNREADABLE, DISCARD_META_UNREADABLE}
+        if any(d.get("reason") in unreadable for d in discards):
+            return None
+    parked: list[str] = []
+    for meta in metas:
+        session_id = meta.get("session_id")
+        marker = _terminal_marker(meta)
+        if (isinstance(session_id, str) and session_id and marker is not None
+                and marker.get("code") == CAPTURE_RECORDING_DISABLED_CODE):
+            parked.append(session_id)
+    return parked
+
+
 def rearm_policy_parked_entries(root: Path, session_ids: Iterable[str]) -> int:
     """Re-arm the entries a POLICY `409` parked, once a capture has been FILED.
 
@@ -2613,6 +2667,13 @@ def rearm_policy_parked_entries(root: Path, session_ids: Iterable[str]) -> int:
     ⛔ AND IT DOES **NOT** RESET THE BACKOFF (``reset_backoff=False``): see
     :func:`clear_terminal_failure`. A still-refused entry keeps its growing window
     instead of being re-POSTed on every filing pass.
+
+    ⛔ THE GUARD HERE IS THE SECOND OF TWO, deliberately: the caller's list comes
+    from :func:`policy_parked_ids`, which already filters on the class, and this
+    check makes the function safe for ANY caller (`rearm_policy_parked_entries(root,
+    [some_content_shaped_id])` must clear nothing). Both are pinned — the pass-level
+    one by the re-arm row, this one by calling the function directly with a
+    content-shaped id.
     """
     cleared = 0
     for session_id in session_ids:
@@ -5159,9 +5220,10 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # window is not lost: it is this PASS's observation, which is what the drain's
     # own line (`deferred N (code=…)`) and `FlushSummary.quota`/`capacity` are for;
     # the record is the box's END state and it is blocked either way.
-    # ⛔ AND THE CARRY IS GATED ON THE PARKED SET STILL BEING ON DISK
-    # (`summary.policy_parked`, counted before any filter — review finding):
-    # unconditional, a standing record could never be released by anything but a
+    # ⛔ AND THE CARRY IS GATED ON THE PARKED SET STILL BEING ON DISK — via the
+    # RECORD-TIME scan (`policy_parked_ids(root)`, below), never this pass-start
+    # `summary.policy_parked` (that is the RE-ARM's view; see its field doc).
+    # Unconditional, a standing record could never be released by anything but a
     # filing, so a human `--retry-terminal` followed by a genuine 402 left the box
     # reading `409 recording disabled` indefinitely and printed the wrong remedy.
     # With the evidence gone, this pass's own cause may speak.
@@ -5181,7 +5243,22 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # shared file the same way.
     prior_is_standing = (prior is not None
                          and _is_standing_refusal(prior_reason))
-    if prior_is_standing and summary.filed == 0 and summary.policy_parked > 0:
+    # ⛔ AND THE EVIDENCE IS ASKED FOR AT RECORD TIME, not taken from the pass
+    # summary (review finding, P1). `summary.policy_parked` is the PASS-START view
+    # the RE-ARM needs (a pass must not re-arm the entries it just parked); the
+    # record is written at pass END. Sharing the snapshot made the gate compare two
+    # different moments, so with the record standing and nothing parked at pass
+    # start — exactly what a human `--retry-terminal` leaves — a peer that parked
+    # an entry DURING our pass (a targeted pass takes no claim, so this needs no
+    # contention) left our pass publishing 0, the carry was skipped, and the record
+    # was overwritten with `ok`. The parked entry is terminal and re-observable by
+    # nothing: the capture is stranded behind `capture: OK`, permanently.
+    # `parked_now is None` is UNKNOWN (a scan that could not run), and unknown must
+    # hold the carry — see `policy_parked_ids`. Only a POSITIVE zero releases it,
+    # which is also what the tail clear below requires.
+    parked_now = policy_parked_ids(root) if prior_is_standing else []
+    if (prior_is_standing and summary.filed == 0
+            and (parked_now is None or parked_now)):
         record = dict(prior)
         record["updated_at"] = _now_iso()
     elif quota is not None:
@@ -5273,14 +5350,17 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
             record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
 
     # ⛔ A STANDING REFUSAL WITH NO EVIDENCE LEFT IS CLEARED, not carried (review
-    # finding). The carry above is refused when `summary.policy_parked == 0` — the
-    # policy-parked entries are gone (evicted by the count/byte ceiling, or re-armed
-    # and since refused for a DIFFERENT, content-shaped reason). If this pass then
+    # finding). The carry above is refused when the RECORD-TIME scan
+    # (`policy_parked_ids(root)`) found ZERO policy-parked entries — they are gone
+    # (evicted by the count/byte ceiling, or re-armed and since refused for a
+    # DIFFERENT, content-shaped reason). ⛔ Not the pass-start `summary.policy_parked`
+    # (that is the re-arm's view) and not an UNREADABLE scan (`None`, which holds the
+    # carry). If this pass then
     # earned NO record of its own (`attempted == 0`: nothing was pending), nothing
     # was written and the stale cause simply STAYED, so `capture: BLOCKED (0 queued,
     # 409 recording disabled)` outlived the entries it described for ever — measured
-    # on the post-eviction shape: pass 2 attempts nothing, `policy_parked == 0`, and
-    # the record is byte-identical to before. Same argument as the claim-axis
+    # on the post-eviction shape: pass 2 attempts nothing, the scan positively finds
+    # nothing parked, and the record is byte-identical to before. Same argument as the claim-axis
     # self-heal below: never keep a verdict on disk that no evidence supports.
     #
     # ⛔ AND IT SITS **BEFORE** THE CLAIM POLICY, not after it (review finding): the
@@ -5291,7 +5371,7 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # preserve, and diverging from the Pi leg, which clears before
     # `applyClaimPolicy`. Measured: `BLOCKED (…) + NO drain exclusion` became
     # `capture: OK (0 queued)`.
-    if record is None and prior_is_standing:
+    if record is None and prior_is_standing and parked_now == []:
         record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
 
     # ⛔ ONLY A PASS THAT **HELD** THE CLAIM MAY CLEAR THE FACT — every other write
@@ -5545,13 +5625,7 @@ def _flush_claimed(
     # (`tortoise-capture.ts` `policyParked`); THIS is what makes the two agree.
     # ⛔ AND IT IS COUNTED BEFORE THE `only_session_id` FILTER, so a TARGETED pass
     # (the SessionEnd flush) sees the parked set it must re-arm too.
-    policy_parked: list[str] = []
-    for parked_meta in queue:
-        parked_sid = parked_meta.get("session_id")
-        marker = _terminal_marker(parked_meta)
-        if (isinstance(parked_sid, str) and parked_sid and marker is not None
-                and marker.get("code") == CAPTURE_RECORDING_DISABLED_CODE):
-            policy_parked.append(parked_sid)
+    policy_parked = policy_parked_ids(root, queue)
     index = 0
     while index < len(queue):
         meta = queue[index]
@@ -6169,10 +6243,17 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # is that the server now TYPES both arms
         # (`hosted_api._capture_recording_disabled_body`), so "recording is off for
         # this org" stopped being an inference from a missing field and became a
-        # code this leg can read. That is the branch #14700 asked for — any 409
-        # that is not the in-flight one is the policy, and policy is terminal —
-        # taken ABOVE the shared status table so the table's parity across both
-        # legs and over the whole status space is not disturbed by it.
+        # code this leg can read.
+        #
+        # ⛔ AND THE BRANCH IS THE CODE, not "any 409 that is not the in-flight one":
+        # the ONE typed policy code terminates, while EVERY other 409 — the typed
+        # in-flight race, and an UNTYPED 409 (`capture_state_conflict`: a server older
+        # than the typed body, a proxy, or a future arm this client has never seen) —
+        # keeps the ordinary retry. Stating it as "not the in-flight one" would
+        # terminalise the untyped race that #3129 protects, which is the capture
+        # stranded behind a false "not retried" this arm must never create. Taken
+        # ABOVE the shared status table, so the table's parity across both legs and
+        # over the whole status space is not disturbed by it.
         #
         # ⛔ TERMINAL IS NOT DESTRUCTIVE: `_quarantine_entry` writes the ledger
         # record FIRST, then marks the entry `terminal_failure` and KEEPS the turn

@@ -10935,7 +10935,8 @@ def _cmd_session_drain(api_key: str, api_url: str,
         # formatter, so the label cannot be lost here either.
         seen = summary.conflict_refusals
         # ⛔ THE CODE PRINTED IS THE RECORDABLE ONE, not the last entry the loop
-        # happened to see (review finding). `summary.conflict` is LAST-WINS
+        # happened to see (review finding) — and, only when nothing is recordable,
+        # the last one seen. `summary.conflict` is LAST-WINS
         # (`_flush_one` overwrites it per entry), while `conflict_record` is the
         # class no client-side wait clears — the one the box is actually IN, and
         # the one the operator must act on. Printing the last-observed conflict
@@ -10944,9 +10945,10 @@ def _cmd_session_drain(api_key: str, api_url: str,
         # label for two causes" confusion #14700 exists to remove, in the
         # direction where the advice ("it clears itself") is wrong. The recordable
         # class already exists at print time (`capture_spool`'s `conflict_record`
-        # arm) — it simply was not the value rendered. When nothing is recordable
-        # every conflict self-clears, so the last-observed one is then the honest
-        # answer and there is nothing to choose between them.
+        # arm) — it simply was not the value rendered. A conflict that is not
+        # recorded either clears itself (in-flight, or a wait) or RESOLVED inside
+        # the pass through the `conflict_skipped` branch (a peer drainer filed the
+        # same content first), so the last-observed one is then the honest answer.
         conflict = summary.conflict_record or summary.conflict
         # #14700: the POLICY arm is TERMINAL — the entry was recorded and KEPT, not
         # re-armed for a retry, so a line promising "deferred on their own backoff

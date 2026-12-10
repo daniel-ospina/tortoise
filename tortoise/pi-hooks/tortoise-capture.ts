@@ -2070,12 +2070,11 @@ export interface FlushSummary {
    *  `409` (`terminal_failure.code == capture_recording_disabled`) — counted
    *  BEFORE any filter, so a TARGETED pass sees them too.
    *
-   *  ⛔ IT IS THE EVIDENCE THE STANDING CARRY NEEDS, not a statistic: the carry in
-   *  `recordOutcome` must be gated on the parked set still being ON DISK, because
-   *  a standing record that no filing and no human can ever release masks every
-   *  later cause (measured: a human `--retry-terminal`, then a genuine 402, left the
-   *  box reading `409 recording disabled` forever — a wrong cause AND a wrong
-   *  documented remedy). Mirrors `capture_spool.FlushSummary.policy_parked`. */
+   *  ⛔ IT IS THE **RE-ARM** LIST, not the standing carry's evidence: the carry
+   *  re-derives that at record time (`countPolicyParked`), so a peer that parks an
+   *  entry INSIDE this pass's window cannot make the carry conclude the evidence is
+   *  gone. It must be this pass's PASS-START view, because a pass must not re-arm
+   *  the entries it just parked. Mirrors `capture_spool.FlushSummary.policy_parked`. */
   policyParked?: number;
   discarded: DiscardRecord[];
 }
@@ -4480,6 +4479,42 @@ function terminalMarker(meta: SpoolMeta): TerminalMarker | undefined {
 }
 
 /**
+ * How many POLICY-parked entries are on disk NOW — or `undefined` when that cannot
+ * be determined (#14700).
+ *
+ * ⛔ `undefined` IS NOT `0` (review finding, P1). An entries directory this process
+ * cannot read comes back from `listSpoolEntries` as an EMPTY `metas` plus a
+ * recorded `spool_unreadable` discard, so a caller reading that emptiness as
+ * "nothing is parked" concluded the standing block's evidence was gone, skipped
+ * the carry, and wrote `ok`. The parked capture is terminal, so no later pass
+ * re-observes a `409`, nothing files (0 queued), and the capture is stranded
+ * behind `capture: OK` for ever — reached through a READ REFUSAL, which proves
+ * nothing (#11802). A per-entry `meta_unreadable` is the same ambiguity one level
+ * down: the meta that could not be read may be a parked one. Both answer
+ * `undefined`, and the caller treats that as "evidence may still be there" — the
+ * fail-closed direction. Mirrors `capture_spool.policy_parked_ids`.
+ *
+ * ⚠️ ONE caller, not two (the earlier doc claimed a shared predicate with the
+ * pass's re-arm list — the pass keeps its own pass-start copy on purpose, because
+ * a pass must not re-arm the entries it JUST parked, and this asks at RECORD
+ * time). The two answers differ by design; the CLASS filter is what must match,
+ * and both read `terminalMarker(meta)?.code`.
+ */
+export function countPolicyParked(dir: string): number | undefined {
+  const { metas, discards } = listSpoolEntries(dir);
+  for (const d of discards) {
+    if (d.reason === DISCARD_SPOOL_UNREADABLE || d.reason === DISCARD_META_UNREADABLE) {
+      return undefined;
+    }
+  }
+  let parked = 0;
+  for (const meta of metas) {
+    if (terminalMarker(meta)?.code === CAPTURE_RECORDING_DISABLED_CODE) parked += 1;
+  }
+  return parked;
+}
+
+/**
  * #14700 review (P2): RE-ARM the entries a POLICY `409` parked, once a capture has
  * been FILED in the same pass.
  *
@@ -5362,9 +5397,10 @@ async function flushSpoolPass(
   summary.discarded.push(...discards);
   const ranked = metas.sort(compareAge);
   // #14700 review (P2): the entries a POLICY `409` parked, collected BEFORE any
-  // filter, in the same walk (no second scan) so a filing pass can re-arm them and
-  // the status writer can tell whether the standing record's evidence is STILL on
-  // disk. ⛔ ABOVE `onlySessionId`/`excludeSessionId` ON PURPOSE (review finding):
+  // filter, in the same walk (no second scan) so a filing pass can re-arm them.
+  // ⛔ The STATUS WRITER asks its own question at RECORD time
+  // (`countPolicyParked`), not this list: a pass must not re-arm what it just
+  // parked, while the carry must know what is parked at the moment it is written. ⛔ ABOVE `onlySessionId`/`excludeSessionId` ON PURPOSE (review finding):
   // the collection sat inside the terminal branch BELOW those filters, so a
   // TARGETED pass — `session_shutdown` files the live session first, then runs the
   // general pass — filed a capture, re-armed nothing, and its `filed > 0` cleared
@@ -5836,10 +5872,10 @@ async function flushSpoolPass(
   // waited on a human `--retry-terminal` AND the record flipped to `ok` on this very
   // pass, so the flush line and the health line both read healthy with the turns
   // still unfiled — the false PASS this whole arm exists to remove.
-  // ⛔ AND THE COUNT IS PUBLISHED even when nothing filed, because the status
-  // writer's standing carry must be gated on this evidence still being ON DISK
-  // (review finding): with the carry unconditional, a human re-arm followed by a
-  // genuine 402 left the box reading `409 recording disabled` forever.
+  // ⛔ AND THE COUNT IS PUBLISHED even when nothing filed, because the RE-ARM is
+  // gated on it. ⛔ NOT the standing carry: `recordOutcome` asks its own question at
+  // RECORD time (`countPolicyParked`), because the record is written at pass end
+  // and a peer may park inside our window.
   summary.policyParked = policyParked.length;
   if (summary.filed > 0 && policyParked.length > 0) {
     rearmPolicyParkedEntries(dir, policyParked);
@@ -6120,8 +6156,11 @@ export function conflictRefusal(res: {
  *   - a `409` whose BODY advertises a wait (`retry_after`) with no `code` — a proxy
  *     that drops the code, a partially-typed build. NOT recorded: a wait in the
  *     body is the race's signature.
- *   - a `409` with NO wait and no code — the org-policy refusal ("session recording
- *     is disabled"). `blocked`.
+ *   - a `409` with NO wait — the org-policy refusal ("session recording is
+ *     disabled"). `blocked`. On a current server it arrives TYPED as
+ *     `capture_recording_disabled`; on a pre-#14700 one it carries no `code` at
+ *     all. Either way the ABSENCE of a wait is what decides, which is why this
+ *     predicate is not a code check. (Mirrors the Python twin's bullet.)
  *
  * Keying on the code alone was the review finding that made this a function: an
  * untyped 409 is named `capture_state_conflict`, so a code-only gate promoted a
@@ -8420,16 +8459,21 @@ function reportFlush(
     // also counts 5xx/quota deferrals, so subtracting it here attributed another
     // entry's deferral to the conflict and suppressed the skipped clause.
     // ⛔ The CODE rendered is the RECORDABLE one, not the last entry the loop saw
-    // (review finding, both legs). `summary.conflict` is last-wins, while
+    // (review finding, both legs) — and, only when nothing is recordable, the last
+    // one seen. `summary.conflict` is last-wins, while
     // `conflictRecord` is the class no client-side wait clears — the one the box
     // is actually in. Rendering the last-observed conflict made a MIXED pass
     // name the benign in-flight race while `status.json` correctly said the
     // recording-disabled policy. ⛔ Both legs must NAME the same class — one
     // code-bearing formatter (`refusalCodeLine` / `refusal_label`) over the
     // RECORDABLE conflict (`summary.conflictRecord` /
-    // `summary.conflict_record`), and the same three CONFLICT-SCOPED counts — so
-    // a RECORDED conflict can never be mislabelled, and neither leg can name a
-    // class the other would not.
+    // `summary.conflict_record`) or, when NOTHING is recordable, the last-observed
+    // `summary.conflict` (`?? summary.conflict` / `or summary.conflict`): a conflict
+    // that is not recorded either clears itself (in-flight, or a wait) or RESOLVED
+    // inside this pass through the skipped branch (a peer drainer filed the same
+    // content), so last-wins is then the honest answer — and the same three
+    // CONFLICT-SCOPED counts — so a RECORDED conflict can never be mislabelled,
+    // and neither leg can name a class the other would not.
     //
     // ⚠️ SCOPE: this does NOT promise agreement with `status.json` for every
     // pass. `status.json`'s `reason` is decided by the ARM PRECEDENCE in
@@ -8628,13 +8672,23 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // `capture_spool._record_capture_status`, on ONE shared `status.json`.
       const priorIsStanding =
         previous !== undefined && STANDING_REFUSAL_REASONS.has(previous.reason ?? "");
-      // ⛔ AND THE CARRY IS GATED ON THE PARKED SET STILL BEING ON DISK
-      // (`summary.policyParked`, counted before any filter — review finding):
-      // unconditional, a standing record could never be released by anything but a
-      // filing, so a human `--retry-terminal` followed by a genuine `402` left the
-      // box reading `409 recording disabled` indefinitely and printed the wrong
-      // remedy. With the evidence gone, the current pass's own cause may speak.
-      if (priorIsStanding && summary.filed === 0 && (summary.policyParked ?? 0) > 0) {
+      // ⛔ AND THE CARRY IS GATED ON THE PARKED SET STILL BEING ON DISK, asked
+      // AGAIN here rather than taken from the pass summary (review finding):
+      // `summary.policyParked` is the PASS-START view the RE-ARM needs, while this
+      // gate is about NOW — a peer that parks an entry inside our pass window (a
+      // targeted pass takes no claim, so this needs no contention) would otherwise
+      // make the carry conclude the evidence was gone, erase the record, and strand
+      // the parked capture for good. Unconditional, the carry could also never be
+      // released by anything but a filing: a human `--retry-terminal` followed by a
+      // genuine `402` left the box reading `409 recording disabled` forever.
+      // ⛔ `parkedNow === undefined` is UNKNOWN (a scan that could not run) and
+      // must HOLD the carry, exactly like `> 0`. Only a POSITIVE zero releases it.
+      const parkedNow = priorIsStanding ? countPolicyParked(spoolDir) : 0;
+      if (
+        priorIsStanding &&
+        summary.filed === 0 &&
+        (parkedNow === undefined || parkedNow > 0)
+      ) {
         next = { ...previous, updated_at: new Date().toISOString() };
       } else if (summary.quota) {
         next = {
@@ -8735,14 +8789,17 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
               };
       }
       // ⛔ A STANDING REFUSAL WITH NO EVIDENCE LEFT IS CLEARED, not carried (review
-      // finding). The carry above is refused when `policyParked == 0` — the
-      // policy-parked entries are gone (evicted by the spool ceiling, or re-armed
-      // and since refused for a DIFFERENT, content-shaped reason). If this pass then
+      // finding). The carry above is refused when the RECORD-TIME scan
+      // (`countPolicyParked(spoolDir)`) positively found ZERO policy-parked entries
+      // — they are gone (evicted by the spool ceiling, or re-armed and since refused
+      // for a DIFFERENT, content-shaped reason). ⛔ Not `summary.policyParked` (the
+      // pass-start RE-ARM view) and not an UNREADABLE scan (`undefined`, which HOLDS
+      // the carry). If this pass then
       // earned NO record of its own (`attempted == 0`: nothing was pending), nothing
       // was written and the stale cause simply stayed, so
       // `capture: BLOCKED (0 queued, 409 recording disabled)` outlived the entries it
       // described for ever. Mirrors `capture_spool._record_capture_status`.
-      if (next === null && priorIsStanding) {
+      if (next === null && priorIsStanding && parkedNow === 0) {
         next = { version: 1, state: "ok", updated_at: new Date().toISOString() };
       }
       // ⛔ THE CLAIM POLICY IS ONE EXPORTED FUNCTION, not four call sites: see
