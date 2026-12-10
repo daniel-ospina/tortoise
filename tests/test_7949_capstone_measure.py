@@ -4052,8 +4052,15 @@ def test_the_flag_alone_is_not_a_witness_and_has_its_own_cause():
     # which a cause naming no pass at all also satisfies. The `_IDLE_CITES[key] in
     # cause` arms below compare a cause against its OWN source text and so cannot
     # close this direction.
+    # ⛔ AND THE TOKEN MUST BE ONE THE CAUSE BODY OWNS. A first cut asserted
+    # `"classify_later" in classify_cause`, which is VACUOUS: the cause preamble names
+    # the surface (`the 'classify_later' surface IS present at receipt[...]`), so that
+    # string is present no matter what `_IDLE_CITES` says. Measured by mutation —
+    # rewriting every `classify_later` in the entry's VALUE to `classify_flag` left the
+    # row GREEN. `vet_enabled` is live by contrast (the preamble says `'vet'`), proven
+    # by the same mutant run. A gate cite is unique to the classify entry's body.
     assert "vet_enabled" in vet_cause, vet_cause
-    assert "classify_later" in classify_cause, classify_cause
+    assert "if classify_later and embed_list:" in classify_cause, classify_cause
 
     # Different text, so neither cause can stand in for the other: a version
     # emitting the SAME sentence for both surfaces would satisfy every
