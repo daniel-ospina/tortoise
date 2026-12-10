@@ -5881,6 +5881,28 @@ def test_capstone_probe_change_selects_core_not_tier1():
         assert r["full"] is False, (path, r)
 
 
+def test_the_capstone_gate_change_selects_core_not_tier1():
+    # #9089 review P2 / #15731: the GATE itself (`tools/capstone_verdict_check.py`)
+    # is a manual closing-rule gate that still ships, and `core` is its home. Its
+    # pin suite (`tests/test_7949_capstone_verdict_check.py`) was deleted with the
+    # rest of the #7949/#9075 document pins, so this arm names the surviving
+    # `core` reader instead — `tests/test_9889_capstone_probes.py`, which is
+    # `core`-registered and NOT in `tier1`, so a lost CORE_ALSO row cannot be
+    # masked by the curated list.
+    #
+    # ⛔ MEASURED at this head (in-process `select()`): as shipped
+    # `_sel=["tools/capstone_verdict_check.py"]` -> surfaces=['core'],
+    # full=False, the pin present; with the CORE_ALSO row dropped it is
+    # surfaces=[], full=False, 93 files and the pin ABSENT. `tools/` is a flat
+    # NON_PYTHON_PREFIXES entry, so without the row a gate-only diff takes the
+    # docs-only early return — the #1349/#3332/#3616 silent-drop class.
+    # Mutation check: removing the CORE_ALSO row fails the first assert.
+    r = _sel(["tools/capstone_verdict_check.py"])
+    assert "core" in r["surfaces"], r
+    assert "test_9889_capstone_probes.py" in r["test_files"], r
+    assert r["full"] is False, r
+
+
 def test_the_capstone_evidence_bundle_selects_core_not_tier1():
     # PR #9196 review P1: the S2 verdict's deciding artifacts are committed TEXT
     # — `s2-wiring-census.log` (the census output), `e2e-chain-probe.log` (the
