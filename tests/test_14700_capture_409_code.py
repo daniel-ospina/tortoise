@@ -818,8 +818,8 @@ def test_a_LONG_typed_body_keeps_its_CODE_through_the_drain_transport() -> None:
     MEASURED DEFECT THIS PINS: `tortoise._session_post` handed the spool
     `detail=body[:500]`. The TEAM-layer typed body fits (`264` B on the wire), but
     the GRAPH-layer one is `507` chars / `509` B with the `g_<26hex>` id
-    `_provision_graph` mints — so the slice cut the JSON mid-`message`, `_parsed_refusal_code` answered `None`, and
-    the POLICY `409` was classified `capture_state_conflict`: retried forever,
+    `_provision_graph` mints — so the slice cut the JSON mid-`message`,
+    `_parsed_refusal_code` answered `None`, and the POLICY `409` was classified `capture_state_conflict`: retried forever,
     labelled as an untyped conflict, and given a DIFFERENT disposition from the Pi
     leg (which parses the untruncated body) on ONE shared spool.
 
@@ -828,21 +828,14 @@ def test_a_LONG_typed_body_keeps_its_CODE_through_the_drain_transport() -> None:
     False.
     """
     from tortoise.__main__ import _ERROR_BODY_CHARS, _bounded_error_body
-    from tortoise.hosted_api import _capture_recording_disabled_body
 
-    gid = "0f8c1a2b-3d4e-4f50-8a9b-0c1d2e3f4a5b"   # a real-shaped graph id
-    message = (
-        "Session recording is disabled for this graph (override). "
-        "Enable it via PATCH /v1/graphs/" + gid + " with {recording: true} "
-        "(or {recording: null} to inherit the team default), or via the "
-        "tortoise_graph_set_recording MCP tool — both need management authority "
-        "(a team:manage scope, or the legacy full-access team key); otherwise "
-        "ask your team owner or admin, who can switch recording on for this "
-        "graph in the dashboard's Graphs tab."
-    )
-    body = json.dumps(_capture_recording_disabled_body(message))
+    # ⛔ THE FIXTURE IS THE SHARED ONE, so the row measures the shape the docstring
+    # names: the graph-layer body on the wire (`{"detail": …}`, compact separators)
+    # carrying the `g_<26hex>` id `_provision_graph` mints — 507 chars / 509 B.
+    body = _graph_layer_policy_body()
     assert len(body) > _ERROR_BODY_CHARS, (
         "this fixture must be LONGER than the prose bound, or the row proves nothing")
+    message = json.loads(body)["detail"]["message"]
 
     conflict = conflict_refusal(
         PostOutcome(ok=False, status=409, detail=_bounded_error_body(body)))
