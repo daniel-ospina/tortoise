@@ -452,8 +452,10 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
     # name the sibling defect if the gap was really there and is really gone.
     assert _about_edges_to_option(sdk, option_id) >= 1, (
         "fixture precondition: the recorded reading must carry an about* edge "
-        "pointing at this option before the delete — otherwise the delete below "
-        "removes nothing and the last assertion would blame the sibling for it")
+        "pointing at this option before the delete — otherwise the fixture never "
+        "held the link the delete is supposed to remove, and every assertion "
+        "below PASSES having exercised nothing (measured: with the edge absent "
+        "and the delete a no-op, this test goes green)")
 
     # Make the gap the way the graph really holds it: the RECORDED reading's
     # `about*` edge never landed, while a separate, non-reading event carries one
