@@ -97,8 +97,14 @@ def _census_over(monkeypatch, probe, graph, uri: str = CREDENTIALED_URI) -> dict
 
 
 def _assert_no_credentials(text: str) -> None:
-    assert "hunter2" not in text, text
+    # ⛔ ORDER IS LOAD-BEARING (mutation pass, agent-infra#3442 rule 3): the SPECIFIC claim first.
+    # `CREDENTIALED_URI` contains the password, so with the password assert first the URI assert
+    # could never be the row that reds — it was unreachable as a distinct failure (measured: a
+    # `graph_uri` mutant reddens the password join at what is now the second line and never reaches
+    # the first). Specific-first makes BOTH reachable: a leak that carries the whole URI reds the
+    # first line, and a leak that carries only the password (any other host) reds the second.
     assert CREDENTIALED_URI not in text, text
+    assert "hunter2" not in text, text
 
 
 def test_the_committed_census_block_never_carries_a_graph_credential(monkeypatch):
