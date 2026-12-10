@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """The extractor-v4 capstone MEASUREMENT run (#9080 / epic #7949).
 
+⛔ **STATUS (#15731, 2026-12).** Every `tests/test_7949_*` and `tests/test_e1_e2_measurement.py`
+reference BELOW this header names a file that change DELETED, with the rest of the `#7949`/`#9075`
+document-pin suite, under the `#14948` ruling ("measuring the artifact is not measuring the product —
+delete it"). Read the present-tense "pinned by …" / "exec'd from …" sentences as a RECORD of what was
+pinned when these numbers were taken, not as a live claim: nothing in the tree asserts them now. This
+file is kept as ARCHIVAL EVIDENCE, along with the outputs it produced.
+
 ``capstone_run.py`` (same directory) is the instrument that ships with PR #9089. It
 drives ``TortoiseSDK.capture_session`` — the real entry point — and then reads four
 step witnesses off the RECEIPT that the receipt does not carry (#9116), so it
