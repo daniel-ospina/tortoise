@@ -984,12 +984,18 @@ class _AnchorHrefParser(HTMLParser):
         element and skips those.
 
         A wedged parse records nothing further, for the reason ``_collect``
-        stops: the model is known wrong past that point. What makes that safe is
-        the page-level ratchet — `_all_website_pages()` is checked for the
-        seam's declared limits in `tests/test_website_docs_consistency.py` — but
-        that suite was deleted by `#14948` (wave 2), so a covered page that
-        wedges now reports fewer ids with NO aggregate witness. Stated, not
-        implied covered.
+        stops: the model is known wrong past that point. ⛔ The page-level ratchet
+        that used to make that safe lived in `tests/test_website_docs_consistency.py`
+        (a `_all_website_pages()` sweep confirming every in-scope page parsed within
+        this seam's declared limits) and was deleted by `#14948` (wave 2), so there is
+        no aggregate witness any more. The two live consumers fail in DIFFERENT
+        directions, which is what makes the loss worth naming:
+          * `extract_element_ids` (`tests/test_own_site_fragment_targets.py`) fails
+            CLOSED — fewer declared ids means more fragments read as dead, and that
+            test also carries an explicit match-count floor;
+          * `blog_entry_hrefs` (`tests/e2e/test_legal_pages.py`) fails OPEN — fewer
+            hrefs simply means fewer entries are checked.
+        Re-adding the ratchet is filed as its own follow-up rather than bodged here.
         """
         if self._suppress or self.wedged_reason:
             return

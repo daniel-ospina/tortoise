@@ -18,8 +18,16 @@ write path can DESTROY uncommitted work, silently and irreversibly:
   probe was blind to it by construction;
 * any TRACKED path is an uncommitted edit away from being taken with it.
 
-One test, three refusals and the positive control, because the invariant is one
-sentence: *the renderer only writes where losing the old bytes is recoverable.*
+The refusals are one test at the largest sensible grain, because the invariant is one
+sentence: *the renderer only writes where losing the old bytes is recoverable.* The
+BYPASS arms below are separate tests on purpose — each one `#14625` measured as a live
+route to the write that no other guard sees, and `#14948`'s own category table puts
+"a bypass — a PR or an agent can defeat a gate" in category A unconditionally:
+inherited `GIT_DIR` / `GIT_INDEX_FILE`, a second NAME for git metadata (a hardlink),
+a case-varied `.GIT` component, a tracking probe that cannot answer (a non-zero exit is
+NOT a permit), and a scrub list that drifts from `tools/lane_stash.py`'s.
+`docs/ONTOLOGY.md` was read before deleting: none of the deleted file held an ontology
+invariant.
 """
 
 from __future__ import annotations
@@ -112,3 +120,171 @@ def test_the_renderer_refuses_every_destination_whose_overwrite_is_unrecoverable
     assert fresh.is_file() and fresh.read_text(encoding="utf-8").strip(), (
         "a plain untracked destination must still render — otherwise the three "
         "refusals above prove nothing about the guard's discrimination")
+
+
+# --------------------------------------------------------------------------- #
+# BYPASS ARMS (#14625) — each is a measured route PAST the guards above.
+# --------------------------------------------------------------------------- #
+
+
+def test_the_guards_are_not_defeated_by_an_INHERITED_GIT_DIR(scratch, monkeypatch, capsys):
+    """An exported `GIT_DIR` must not make the probe describe ANOTHER repository.
+
+    Measured at `4019fa5` from the tool's own bytes: with `GIT_DIR=<other>` and the
+    destination an intact `--separate-git-dir` config, `--render` exited **0** and wrote
+    145,745 bytes over 92, after which `git rev-parse --git-dir` answered 128 ("bad
+    config line 1"). The same layout with a CLEAN env was refused — git exports `GIT_DIR`
+    into hooks, and CI exports it routinely, so the environment was the whole hole.
+    """
+    meta = scratch.parent / "meta"
+    repo = scratch.parent / "sgrepo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", f"--separate-git-dir={meta}", str(repo)], check=True)
+    other = scratch.parent / "other"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+
+    src = repo / "CYPHER-INVENTORY.src.md"
+    src.write_text("# the source\n", encoding="utf-8")
+    monkeypatch.setattr(census, "ROOT", repo)
+    monkeypatch.setattr(census, "DOC_SRC", src)
+    monkeypatch.setattr(census, "DOC_OUT", repo / "CYPHER-INVENTORY.md")
+    monkeypatch.setattr(census, "census", lambda *_a, **_k: _stub_census())
+
+    config = meta / "config"
+    assert config.is_file(), "premise: this layout's metadata lives OUTSIDE the tree"
+    before = config.read_bytes()
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert "GIT_DIR" not in census._git_env(), (
+        "premise: the scrubber must drop the variable under test")
+    rc = census.main(["--render", str(config)])
+    assert rc == 2, (
+        f"an inherited GIT_DIR must not retarget the metadata probe — pre-fix this "
+        f"exited 0 having overwritten the intact config; got {rc}")
+    assert config.read_bytes() == before, (
+        "the render landed on git metadata because the probe answered about the "
+        "repository `GIT_DIR` named instead of the destination's own")
+    capsys.readouterr()
+
+
+def test_the_tracked_path_guard_is_not_defeated_by_an_INHERITED_GIT_INDEX_FILE(
+    scratch, monkeypatch, capsys
+):
+    """`git ls-files` reads the index `GIT_INDEX_FILE` names, so that index must not answer.
+
+    Measured at `4019fa5`: `--render <tracked doc>` with `GIT_INDEX_FILE=<scratch>`
+    exited **0** and wrote 145,745 bytes over 14, while the same destination with a clean
+    env was refused. That is the self-locking corruption the refusal message describes —
+    the rendered document is never committed, so nothing restores the tracked file.
+    """
+    repo = scratch
+    (repo / "docs").mkdir(exist_ok=True)
+    tracked = repo / "docs" / "TRACKED.md"
+    tracked.write_text("# a tracked doc\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    before = tracked.read_bytes()
+    monkeypatch.setenv("GIT_INDEX_FILE", str(repo.parent / "junk.idx"))
+    assert "GIT_INDEX_FILE" not in census._git_env(), (
+        "premise: the scrubber must drop the variable under test")
+    rc = census.main(["--render", "docs/TRACKED.md"])
+    assert rc == 2, (
+        "a tracked destination must be refused whatever index the caller's env names — "
+        f"pre-fix this exited 0 having overwritten it; got {rc}")
+    assert tracked.read_bytes() == before, (
+        "the tracked document was overwritten because the probe read a FOREIGN index")
+    assert "TRACKED path" in capsys.readouterr().err
+
+
+def test_a_HARDLINK_to_git_metadata_is_refused(scratch, capsys):
+    """A second NAME for the metadata satisfies every path-based guard — the link count is the tell.
+
+    `ln -f <repo>/.git/config /tmp/x/doc.md` gives ONE inode TWO names: the destination
+    carries no `.git` component, is untracked, and sits in no repository. Measured at
+    `059a0382` with every other guard in place: rc **0**, and the repository's 92-byte
+    config became 391,249 bytes. `Path.resolve()` cannot see it — it follows symlinks,
+    and a hardlink is not one.
+    """
+    repo = scratch
+    config = repo / ".git" / "config"
+    assert config.is_file(), "premise: the scratch repo carries its own config"
+    outside = repo.parent / "outside"
+    outside.mkdir(exist_ok=True)
+    hard = outside / "doc.md"
+    os.link(config, hard)
+    assert hard.stat().st_nlink == 2, "premise: ONE inode under TWO names"
+    before = config.read_bytes()
+    rc = census.main(["--render", str(hard)])
+    assert rc == 2, (
+        "`--render` must refuse a destination that is a second name for git metadata — "
+        f"pre-fix this exited 0 and the write landed THROUGH the link; got {rc}")
+    assert config.read_bytes() == before, (
+        "the repository's config was overwritten through a hardlink")
+    err = capsys.readouterr().err
+    assert "hard" in err.lower() and "link" in err.lower(), (
+        f"the refusal must name the property it refused on (the link count); stderr:\n{err}")
+
+
+def test_an_UPPERCASE_dot_GIT_component_is_refused(scratch, capsys):
+    """`.GIT/config` is the same directory on a case-insensitive filesystem (macOS default).
+
+    A round-3 reviewer found this arm missing: `part.lower() == ".git"` is what makes the
+    guard case-insensitive, and `grep -c '.GIT'` in the tool answered **0**, so reverting
+    `part.lower()` to `part` left every test green while re-opening the fail-open on every
+    case-insensitive checkout.
+    """
+    repo = scratch
+    target = repo / ".GIT" / "config"
+    assert ".GIT" in target.parts and ".git" not in target.parts, (
+        "premise: the component is upper-case, so only a case-insensitive test sees it")
+    rc = census.main(["--render", ".GIT/config"])
+    assert rc == 2, (
+        f"a `.GIT` component is git metadata and must be refused — got {rc}")
+    assert not target.exists(), "the render created `.GIT/config`"
+    assert "GIT METADATA" in capsys.readouterr().err
+
+
+def test_an_UNANSWERABLE_tracking_probe_is_REFUSED_not_read_as_untracked(scratch, monkeypatch, capsys):
+    """Only git's own ANSWER is a permit; a non-zero exit is not.
+
+    The documented non-match is exit **1**; three measured states answer **128** (corrupt
+    index, unreadable index, an index that is a directory). The guard used to read EVERY
+    non-zero exit as "untracked", so `--render` over a TRACKED path in a checkout whose
+    index was unreadable WROTE at exit 0.
+    """
+    repo = scratch
+    target = repo / "docs" / "unanswerable.md"
+    target.parent.mkdir(exist_ok=True)
+    real_run = census.subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        if list(cmd[:2]) == ["git", "ls-files"]:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=128, stdout="",
+                stderr="fatal: .git/index: index file smaller than expected\n",
+            )
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(census.subprocess, "run", fake_run)
+    rc = census.main(["--render", target.relative_to(repo).as_posix()])
+    assert rc == 2, (
+        f"a tracking probe that cannot answer must exit 2 (could not run); got {rc} — 0 "
+        "means it was read as 'untracked', which is how the write landed")
+    err = capsys.readouterr().err
+    assert "for tracking" in err and "could not probe" in err, (
+        f"the refusal must name the TRACKING probe; stderr:\n{err}")
+    assert "exited 128" in err, f"the refusal must carry git's own exit code; stderr:\n{err}"
+    assert not target.exists(), "the guard must refuse before writing"
+
+
+def test_the_retargeting_scrub_list_is_the_one_lane_stash_also_uses():
+    """ONE list, not a seventh copy: `tools/lane_stash.py` carries the same set.
+
+    Two hand-maintained copies drift the moment git adds a variable or one is extended,
+    and this module's list decides whether a DESTRUCTIVE guard can be retargeted.
+    """
+    from tools import lane_stash
+
+    assert set(census._GIT_RETARGETING_ENV) == set(lane_stash._RETARGETING_ENV), (
+        "the metadata/tracked-path guards and lane_stash must scrub the same GIT_* "
+        f"retargeting set; census={sorted(census._GIT_RETARGETING_ENV)} "
+        f"lane_stash={sorted(lane_stash._RETARGETING_ENV)}")

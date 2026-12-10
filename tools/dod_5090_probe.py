@@ -497,7 +497,8 @@ def _accepted_homes(alias_name: str, level: int) -> frozenset[str]:
 
 #: Write shapes discovery CANNOT decide, with the reason — named so the
 #: register's claim can be scoped to the mechanism rather than wider than it
-#: (`tests/test_embed_writer_register.py::test_the_register_names_the_shapes_its_discovery_cannot_see`).
+#: ⛔ That pin (`tests/test_embed_writer_register.py`)
+#: was deleted by `#14948` (wave 2): the scope statement is now unbacked by any test.
 UNDECIDABLE_WRITE_SHAPES: dict[str, str] = {
     "map-merge (`SET n += $p`)": (
         "whether the merged map carries an `embedding` is DATA FLOW, not syntax: "
@@ -513,9 +514,11 @@ UNDECIDABLE_WRITE_SHAPES: dict[str, str] = {
     # ⛔ `#12020` round 6. The alias bullet above closes `from … import X as Y`. These four are
     # the same decision expressed other ways, they are BLIND today, and each is MEASURED (`{}` =
     # absent from the population, `gated` = owes nothing) rather than inferred — the register's
-    # claim must not be read as "every aliasing spelling is resolved". Pinned by
-    # `tests/test_embed_writer_register.py::test_the_alias_forms_discovery_still_cannot_see_are_named`,
-    # which reds BOTH when the naming is deleted and when one of them stops being blind.
+    # claim must not be read as "every aliasing spelling is resolved". ⛔ The pin
+    # (`test_the_alias_forms_discovery_still_cannot_see_are_named` in
+    # `tests/test_embed_writer_register.py`) was DELETED by `#14948` (wave 2), so the naming
+    # below is no longer held to the measurement: a shape that stops being blind, or a name
+    # that is dropped, now reds nothing.
     "assignment alias (`_set = set_embedding_clause`) ": (
         "a bare `Name` bound from an imported name is the same DECLARED symbol as the `as` form, "
         "but `_import_aliases` reads only `ast.ImportFrom`, so the writer below is ABSENT from the "
@@ -555,8 +558,10 @@ UNDECIDABLE_WRITE_SHAPES: dict[str, str] = {
         "`{'tortoise.m::factory': 'gated'}`). A writer that stores nothing therefore stands in the "
         "population in place of the one that does. Naming the form is the honest statement: "
         "closing it means threading the ENCLOSING chain through both the alias map and the "
-        "discovery walk — a widening of the model, not a spelling. Pinned by "
-        "`tests/test_embed_writer_register.py::test_the_alias_forms_discovery_still_cannot_see_are_named`."
+        "discovery walk — a widening of the model, not a spelling. ⛔ Was pinned by "
+        "`test_the_alias_forms_discovery_still_cannot_see_are_named`, DELETED with "
+        "`tests/test_embed_writer_register.py` by `#14948` (wave 2): the naming below is "
+        "no longer held to a measurement."
     ),
     # ⛔ `#12020` — the REACHABILITY axis, which NONE of the entries above covers (they are scope,
     # spelling and data-flow residuals between them, so naming this one "the" other axis would
@@ -6829,9 +6834,10 @@ def score_rule_bullet() -> Row:
     # defect in its other direction.
     on_by_default = deployment["on"]
     # ⛔ The population a DECLARATION is owed for: every writer the rule never sees,
-    # `unresolved_write` AND `ungated` — the same tuple
-    # `tests/test_embed_writer_register.py::NEEDS_A_DECLARATION` spells, and the
-    # population the register's own two-direction test measures.
+    # `unresolved_write` AND `ungated`. `#14948` (wave 2) deleted the suite that spelled
+    # this same tuple (`NEEDS_A_DECLARATION` in `tests/test_embed_writer_register.py`) and
+    # measured it in both directions, so the two spellings are now unpinned against each
+    # other.
     outside_gate = {**unresolved_writes, **ungated}
     # ⛔ UNMEASURED is not "nothing is declared": an unreadable or malformed register must
     # HOLD the row. Reading it as an empty mapping would render every writer `undeclared` and
@@ -7265,8 +7271,9 @@ def score_rule_bullet() -> Row:
 #: in CLAUSE position by `tortoise.vector_write::statement_uses_unmodelled_scope`), REFUSES a
 #: statement naming any label outside that set (or one it renders by INTERPOLATION, which no bound can
 #: read off the text), and — since the write-target reader landed — REFUSES a statement whose WRITE
-#: TARGET alias is unbound, unlabelled, outside the set, or whose labels it mutates. And
-#: `tests/test_embed_writer_register.py::LABEL_EVIDENCE` now carries a needle for it. ⚠️ The bound
+#: TARGET alias is unbound, unlabelled, outside the set, or whose labels it mutates. ⛔ That
+#: claim USED to be held by a `LABEL_EVIDENCE` needle in `tests/test_embed_writer_register.py`;
+#: `#14948` (wave 2) deleted that suite with the table, so nothing re-derives it at HEAD. ⚠️ The bound
 #: narrows that half; it does not close it: review still catches WHICH label the door's own
 #: declaration names, and the bound only catches what the writer's statement TEXT proves. ⛔ THE
 #: RESIDUAL, VERBATIM, because an earlier revision of this paragraph claimed totality and was

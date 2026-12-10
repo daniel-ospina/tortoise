@@ -49,10 +49,14 @@ rule exists to close.
   (wave 2) DELETED that suite (135.7 s, 5,526 L) as a census pin over this table: every
   `tests/test_embed_writer_register.py` reference in this module is now a POINTER TO A DELETED
   TEST, kept only so the rationale above still reads as it was argued. The declarations are
-  unchanged, and the enforced refusals are pinned by `tests/test_11641_runtime_vector_label.py`,
-  which imports `EMBED_WRITER_CLASSES` and drives the write path. Anything that ARMS this register
+  unchanged. The WRITE-PATH refusals are pinned by `tests/test_11641_runtime_vector_label.py`,
+  which imports `EMBED_WRITER_CLASSES` and drives the seams; this module's own VALIDATION refusals
+  are pinned by `tests/test_embed_writer_register_contract.py`. ⚠️ NOT re-derived at HEAD: the
+  per-writer `stores` labels (`LABEL_EVIDENCE`) — that arm went with the suite, and
+  `tools/strip_graph_entity_vectors.py` reads `stores` as a destructive strip's population, so an
+  UNDER-declaration is unguarded (recorded on that tool). Anything that ARMS this register
   (#11086) brings its own behavioural test.
-  It is
+  The pin list is
   **not exhaustive** (it carries a row per CLAIM, not per test, and predates several pins), so a
   reader checking ONE half should follow the pin that half names rather than assuming the map
   covers it. The halves are the cited seams and `reason`

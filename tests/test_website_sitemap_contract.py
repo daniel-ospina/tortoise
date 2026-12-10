@@ -329,13 +329,18 @@ def test_no_sitemap_advertises_a_page_that_does_not_exist() -> None:
     and a crawler is sent to a URL that answers 404 while every page still renders.
     """
     problems: list[str] = []
+    checked = 0
     for sitemap in _published_sitemaps(WEBSITE):
         if _sitemap_root_tag(sitemap) != f"{SITEMAP_NS}urlset":
             continue
         for loc in _xml_locs(sitemap):
+            checked += 1
             path = urlparse(loc).path
             if _resolve_page(path) is None:
                 problems.append(f"{sitemap.name}: {loc}")
+    assert checked, (
+        "no `<urlset>` loc was checked at all — the walk found no sitemap document, so this "
+        "test would pass on an empty tree. A population of zero is a broken walk, not a green")
     assert not problems, (
         "sitemap(s) advertising a URL this tree does not serve: "
         + ", ".join(problems)

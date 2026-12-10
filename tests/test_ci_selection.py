@@ -4799,7 +4799,7 @@ def test_e1_e2_evidence_bundle_change_selects_core_not_the_docs_only_return():
         assert "test_e1_e2_measurement.py" in r["test_files"], (path, r)
 
 
-def test_quadrature_change_keeps_the_core_pool_and_runs_the_formula_guard():
+def test_quadrature_change_selects_the_onboarding_surface_and_keeps_the_core_pool():
     # #9607 review P2: the quadrature fix has TWO halves and only ONE of them was
     # pinned. `SOURCE_PATTERNS["onboarding"]` admits `tortoise/quadrature.py`, so
     # the `onboarding` surface is selected (its /docs formula guard was
@@ -4862,7 +4862,7 @@ def test_quadrature_change_keeps_the_core_pool_and_runs_the_formula_guard():
         r["surfaces"])
 
 
-def test_commit_schema_change_keeps_the_core_pool_and_runs_the_docs_guard():
+def test_commit_schema_change_selects_the_onboarding_surface_and_keeps_the_core_pool():
     # #9607 review P2 (round 5): the SIBLING of the quadrature arm one test up, and
     # the reason an enumeration claiming to be exhaustive was wrong. The /docs
     # guard imported `Point` / `point_content_id` from `tortoise/commit_schema.py`

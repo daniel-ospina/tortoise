@@ -36,7 +36,9 @@ on:
       - "tools/cypher_diff_harness.py"
       - "tools/cypher_inventory.py"
       - "docs/architecture/CYPHER-INVENTORY.src.md"
-      - "tests/test_cypher_inventory_write_safety.py"
+      # ⛔ `tests/test_cypher_inventory_write_safety.py` is NOT a trigger: this job runs no
+      # pytest step any more (`#14948` wave 2), and that file is selected by `core` in the
+      # pre-merge matrix, so listing it here would fire a workflow that cannot observe it.
       - ".github/workflows/cypher-diff.yml"
   workflow_dispatch:
 

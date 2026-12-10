@@ -163,9 +163,11 @@ DOC_OUT = ROOT / "docs" / "architecture" / "CYPHER-INVENTORY.md"
 #: `--json --markdown` each exited **0** having run one verb and discarded the other
 #: (#14625 review, P2), and the guard that was meant to stop it tested one pair
 #: (`--check` + `--render`) while its own comment stated the invariant about the set.
-#: `tests/test_13098_cypher_inventory.py` therefore asserts that the parser's flags
-#: are EXACTLY this tuple plus `MODIFIERS`, and that EVERY pair in it is refused —
-#: so a new verb reds a test instead of silently dropping output.
+#: ⛔ `tests/test_13098_cypher_inventory.py` USED TO assert that the parser's flags are
+#: EXACTLY this tuple plus `MODIFIERS`, and that EVERY pair in it is refused; `#14948`
+#: (wave 2) deleted that suite, so a NEW verb now silently escapes the pair table and
+#: can drop output with nothing red. The tuple below is still the enumeration the code
+#: enforces — it is the WITNESS that is gone.
 OUTPUT_VERBS = ("--check", "--markdown", "--json", "--render")
 
 #: Flags that MODIFY a run instead of producing output of their own, so they may
@@ -411,8 +413,10 @@ class Site:
 #: so the caller's retargeting is never the intent — the same list
 #: `tools/lane_stash.py` scrubs for the same reason (`_RETARGETING_ENV`: inherited
 #: from a hook they "would silently make this tool write lane refs ... against a peer
-#: worktree"); `tests/test_13098_cypher_inventory.py` pins the two lists equal so
-#: neither can drift. NOT included: `GIT_CEILING_DIRECTORIES`, measured not to bypass
+#: worktree"). ⛔ The drift pin between the two lists went with
+#: `tests/test_13098_cypher_inventory.py` (`#14948` wave 2); the surviving
+#: `tests/test_cypher_inventory_write_safety.py` re-pins the pair.
+#: NOT included: `GIT_CEILING_DIRECTORIES`, measured not to bypass
 #: the metadata guard (refused, 2, bytes unchanged).
 _GIT_RETARGETING_ENV = (
     "GIT_DIR",

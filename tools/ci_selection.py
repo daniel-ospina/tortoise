@@ -1129,7 +1129,7 @@ SOURCE_PATTERNS = {
                    # entry below (a named-surface match REPLACES the `core`
                    # fallback, #2938) and pinned by
                    # tests/test_ci_selection.py::
-                   # test_commit_schema_change_keeps_the_core_pool_and_runs_the_docs_guard.
+                   # test_commit_schema_change_selects_the_onboarding_surface_and_keeps_the_core_pool.
                    "tortoise/commit_schema.py"),
     # NOTE: .github/workflows/deploy-pages.yml is deliberately NOT listed above.
     # A review pointed out that adding it would be a coverage DOWNGRADE: an
@@ -1933,7 +1933,7 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # `onboarding` set alone), i.e. the fix for one silent drop would
              # create another. Pinned by
              # tests/test_ci_selection.py::
-             # test_commit_schema_change_keeps_the_core_pool_and_runs_the_docs_guard.
+             # test_commit_schema_change_selects_the_onboarding_surface_and_keeps_the_core_pool.
              "tortoise/commit_schema.py",
              # #10549 review cycle 9 (F1): `tortoise/temporal_leg.py` is now
              # registered in `sdk` (its two behavioural pins) and `eval` (the
