@@ -7994,8 +7994,12 @@ function reportFlush(
     // `conflictRecord` is the class no client-side wait clears — the one the box
     // is actually in. Rendering the last-observed conflict made a MIXED pass
     // name the benign in-flight race while `status.json` correctly said the
-    // recording-disabled policy. This must stay byte-identical to
-    // `__main__._cmd_session_drain`'s line (the legs share one `status.json`).
+    // recording-disabled policy. ⛔ The `code=` and the three conflict-scoped
+    // counts must agree with `__main__._cmd_session_drain`'s line, because both
+    // legs read one `status.json`. The `spool flush (<where>):` prefix is THIS
+    // leg's own — the byte-identical cross-leg surface is `capture_health_line`,
+    // not this sentence (a ⛔ claim of byte-identity here would be unsatisfiable
+    // and would invite a future lane to rewrite one of the two prefixes).
     const shown = summary.conflictRecord ?? summary.conflict;
     log(
       `spool flush (${where}): capture conflict (${refusalCodeLine(

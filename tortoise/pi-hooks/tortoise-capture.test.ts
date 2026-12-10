@@ -7961,13 +7961,28 @@ test("#14700: a mixed pass keeps the BOX cause — the legs do not disagree", as
   // did — one box, two causes.
   //
   // MUTATION THAT REDS THIS: make the conflict arm an unconditional `if` again.
+  //
+  // ⛔ The UNTYPED policy body on purpose: `IN_FLIGHT_409` carries
+  // `retry_after: 30`, so `recordableConflict()` answers false, `conflictRecord`
+  // stays undefined and an independent `if (conflictToRecord)` would overwrite
+  // nothing — the row would pin the exclusion, not the CHAIN, and stay green
+  // under the very mutation it names (review finding; measured — the suite went
+  // 317/317 green with the chain broken). A recordable 409 competing with the
+  // quota arm is what makes the precedence observable. The Python twin writes
+  // the same reason at tests/test_14700_capture_409_conflict_label.py.
   const spool = tmpSpool();
   writeSpoolEntry(spool, snapshot("sess-a"));
   writeSpoolEntry(spool, snapshot("sess-b"));
   const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
     const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
     if (body.session_id === "sess-a") {
-      return { ok: false, status: 409, json: async () => ({ detail: IN_FLIGHT_409 }) };
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({
+          detail: "Session recording is disabled for this team/graph",
+        }),
+      };
     }
     return {
       ok: false,
