@@ -115,7 +115,7 @@ def test_link_source_to_entity_admits_subject():
 
         sdk._link_source_to_entity("doc3.txt", "sub-2", "Subject")
 
-        rows = proj.g.query(
+        rows = proj.g.ro_query(
             "MATCH (s:Source {url:'doc3.txt'})-[r:references]->(sub:Subject {id:'sub-2'}) "
             "RETURN count(r), collect(keys(r))"
         ).result_set

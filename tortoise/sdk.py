@@ -41193,12 +41193,25 @@ class TortoiseSDK:
         # The label SET, never the single branch label: a `:Point` that also
         # carries `:Source` must be graded on both, and `labels()` order is
         # allocation-dependent so a one-label rule cannot be right.
-        _labels_rows = proj.g.query(
+        # ⛔ `ro_query`, the vendor's PUBLIC read verb (`proj.g._query` is the
+        # private one the guard map calls an escape lane, and the privatisation
+        # ratchet counts neither, so the choice is the guarded spelling). It
+        # carries the same four pre-dispatch refusals as `query` — §17.1
+        # authority, the #3595 `=~` refusal, and the #8479 numeric-domain pair.
+        _labels_rows = proj.g.ro_query(
             "MATCH (p:Point {id:$pid}) RETURN labels(p)",
             params={"pid": point_id},
         ).result_set
+        # ⛔ AN ABSENT LABEL READ IS *NOT* PUBLISHABLE — `label_set_publishable`
+        # denies an empty set on purpose ("DENY BY DEFAULT INCLUDES ABSENCE"),
+        # and a `["Point"]` default here would be the one branch that fails
+        # OPEN: if the node vanished between `_get_point` and this read (a
+        # concurrent delete; a stale replica if one is ever configured), the
+        # assumed label would publish the stored body this PR exists to
+        # withhold. `[]` grades to not-publishable, so the arm withholds
+        # instead of disclosing.
         _point_view = publishable_payload(
-            point, (list(_labels_rows[0][0] or []) if _labels_rows else ["Point"]))
+            point, (list(_labels_rows[0][0] or []) if _labels_rows else []))
         chain = {"point": {"id": point_id,
                            "content": (_point_view.get("content") or "")[:200],
                            "authoredBy": _point_view.get("authoredBy", "")}}
