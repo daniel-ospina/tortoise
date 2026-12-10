@@ -45,9 +45,9 @@ import pytest
 from tortoise.capture_receipts import capture_outcome, may_keep_entry
 from tortoise.capture_spool import (
     CAPTURE_CAPACITY_CODE,
-    DRAIN_CAPACITY_YIELDS,
     CAPTURE_IN_FLIGHT_CODE,
     CAPTURE_STATE_CONFLICT_CODE,
+    DRAIN_CAPACITY_YIELDS,
     PostOutcome,
     Snapshot,
     capacity_refusal,
@@ -58,6 +58,7 @@ from tortoise.capture_spool import (
     read_spool_meta,
     refusal_code,
     refusal_label,
+    write_capture_status,
     write_spool_entry,
 )
 
@@ -511,26 +512,47 @@ def test_a_standing_conflict_survives_a_pass_that_FILED_nothing(tmp_path):
     doctor` pass while recording was still switched off — newly reachable because a
     409 can now write `blocked` at all (round-3 review).
 
+    ⛔ THE STANDING BLOCK IS SEEDED, and this pass sees NO conflict at all
+    (`conflict_record is None`), so the CARRY is the only thing that can keep the
+    record `blocked`. An earlier revision drove this with a second timed pass and
+    claimed the conflicted entry was "inside its backoff" — it was not: `now` is
+    epoch MILLISECONDS, so `1000.0 + 31_000` is past the 30 s backoff armed at
+    1 000 ms, the conflicted entry was re-attempted, and the CONFLICT arm (which
+    precedes `attempted > 0`) wrote `blocked` itself. That row stayed green with
+    the carry DELETED — a guard that could not fail, which is the defect class
+    this PR exists to remove (review finding).
+
     MUTATION THAT REDS THIS: drop the `prior_is_conflict and summary.filed == 0`
     carry in `_record_capture_status`'s `ok` arm.
     """
     root = tmp_path / "spool"
-    write_spool_entry(root, _snapshot("policy"))
+    # ⛔ The ENTRY FIRST: `write_capture_status` is best-effort and swallows
+    # `OSError`, so seeding the record into a spool directory that does not exist
+    # yet writes NOTHING and the row then passes for the wrong reason (measured:
+    # `read_capture_status` → None straight after the write).
     write_spool_entry(root, _snapshot("other"))
+    write_capture_status(root, {
+        "version": 1,
+        "state": "blocked",
+        "status": 409,
+        "reason": CAPTURE_STATE_CONFLICT_CODE,
+    })
+    assert read_capture_status(root)["state"] == "blocked", "the seed did not land"
 
-    def policy_then_nothing(payload):
-        if payload["session_id"] == "policy":
-            return PostOutcome(ok=False, status=409, detail=POLICY_BODY)
+    def nothing_files(payload):
         return PostOutcome(ok=False, status=503, detail="upstream is down")
 
-    flush_spool(root, policy_then_nothing, now=1000.0)
-    assert read_capture_status(root)["state"] == "blocked"
-
-    # Second pass: the conflicted entry is inside its backoff, so only the OTHER
-    # entry is attempted — and it 503s. Nothing is filed.
-    summary = flush_spool(root, policy_then_nothing, now=1000.0 + 31_000)
+    summary = flush_spool(root, nothing_files, now=1000.0)
     assert summary.filed == 0
-    assert read_capture_status(root)["state"] == "blocked", \
+    assert summary.conflict_record is None, \
+        "this scenario must NOT re-enter the conflict arm, or it pins nothing"
+
+    # ⛔ The OPERATOR surface, not the fields: `BLOCKED` needs an integer `status`,
+    # so a carry that dropped it would leave a field-level assertion green while
+    # the box reported "a working drain" (review finding). This one line pins
+    # `state` + `reason` + `status` together, and the wording both legs share.
+    assert capture_health_line(root).line == \
+        "capture: BLOCKED (1 queued, 409 capture state conflict)", \
         "a standing policy block was erased by a pass that filed nothing"
 
 
@@ -620,7 +642,7 @@ def test_the_conflict_counts_are_conflict_scoped_not_pass_wide(tmp_path):
 # printed, which is the whole contract.
 
 
-def _cli_spool(tmp_path, monkeypatch) -> "object":
+def _cli_spool(tmp_path, monkeypatch) -> object:
     """A throwaway spool, a consented capture gate, and a HOME-scoped identity.
 
     The identity half is not tidiness: `sessions import` resolves the upload host
@@ -669,8 +691,8 @@ def test_the_capture_CLI_prints_the_deferred_label(tmp_path, monkeypatch, capsys
     MUTATION THAT REDS THIS: print `capture deferred: … will retry` without
     `({refusal_label(...)})` — the exact unlabelled shape `#14700` measured
     (`HTTP 409 retry_after=30s` and no code)."""
-    from tortoise import __main__ as main
     from tests._capture_504 import text_transcript
+    from tortoise import __main__ as main
 
     _cli_spool(tmp_path, monkeypatch)
     transcript = text_transcript(tmp_path)
