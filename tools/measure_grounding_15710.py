@@ -204,6 +204,15 @@ def _render(rows: list[dict]) -> str:
         "minutiae_entities": 0, "points": 0, "quote_before": 0,
         "quote_after": 0, "minutiae_points": 0,
     }
+    def _pct(n: int, d: int) -> str:
+        """A 0/0 denominator is UNMEASURED, never `0.000`.
+
+        ⛔ Printing `0` over an empty population is the false green this
+        measurement exists to avoid: `T-minutiae` recorded no points at all, so
+        its leak rate has no denominator and must not read as "checked, clean".
+        """
+        return f"{n / d:.3f}" if d else "n/a"
+
     for row in rows:
         totals["entities"] += row["entities"]
         totals["ungrounded"] += row["ungrounded_entities_before"]
@@ -217,10 +226,10 @@ def _render(rows: list[dict]) -> str:
         lines.append(
             f"| {row['tier']} | {row['profile'] or '—'} | {row['entities']} | "
             f"{row['ungrounded_entities_before']} "
-            f"({row['ungrounded_entity_rate_before']:.3f}) | "
-            f"{row['ungrounded_entity_rate_after']:.3f} | "
+            f"({_pct(row['ungrounded_entities_before'], row['entities'])}) | "
+            f"{_pct(0, row['entities'])} | "
             f"{row['gold_entities']} | {row['entity_false_rejections']} "
-            f"({row['entity_false_rejection_rate']:.3f}) | "
+            f"({_pct(row['entity_false_rejections'], row['gold_entities'])}) | "
             f"{row['minutiae_entities_leaked']} | {row['points']} | "
             f"{row['quote_admitted_before']}→{row['quote_admitted_after']} | "
             f"{row['standalone_minutiae_points']} |")
@@ -232,6 +241,12 @@ def _render(rows: list[dict]) -> str:
             f"{totals['quote_before']}→{totals['quote_after']} | "
             f"{totals['minutiae_points']} |")
     lines += [
+        "",
+        "`n/a` means the population is EMPTY, so the rate has no denominator — it is",
+        "not a measured zero. `T-minutiae` is that case: the recorded run minted no",
+        "points there at all (`admission_applied: false`, the defect this change",
+        "fixes), so its leak rate is unmeasured on this corpus and is reported as",
+        "such rather than as a clean 0.",
         "",
         "Reading it:",
         "",

@@ -356,7 +356,6 @@ _FOLD = str.maketrans({
 _POSSESSIVE_RE = re.compile(r"(?<=\w)'s\b")
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _NUMBER_RE = re.compile(r"\d+(?:[.,:]\d+)*")
-_ACRONYM_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,7}\b")
 _WORD_BOUNDED = r"(?<!\w){}(?!\w)"
 
 #: A short, fixed stoplist. Distinctive content words are what a grounding check
@@ -450,7 +449,6 @@ def build_raw_source_index(edus: Sequence[Mapping] | None) -> RawSourceIndex | N
         return None
     turns: list[dict] = []
     parts: list[str] = []
-    acronyms: set[str] = set()
     for edu in edus:
         if not isinstance(edu, Mapping):
             continue
@@ -462,8 +460,6 @@ def build_raw_source_index(edus: Sequence[Mapping] | None) -> RawSourceIndex | N
             continue
         parts.append(norm)
         turns.append({"norm": norm, "tokens": _TOKEN_RE.findall(norm)})
-        for match in _ACRONYM_RE.findall(text):
-            acronyms.add(match.casefold())
     doc = " \n ".join(parts)
     doc_tokens = _TOKEN_RE.findall(doc)
     return RawSourceIndex(
@@ -472,7 +468,6 @@ def build_raw_source_index(edus: Sequence[Mapping] | None) -> RawSourceIndex | N
         doc_tokens=doc_tokens,
         token_set=set(doc_tokens),
         stem_set={_light_stem(t) for t in doc_tokens},
-        acronyms=acronyms,
     )
 
 
@@ -563,6 +558,10 @@ def verify_quote_in_source(
     if norm_quote in index["doc"]:
         return True, "quote_exact"
 
+    # The EVENT layer's reason is spelled apart from the claim layer's so the
+    # record says which section failed without the reader re-deriving it.
+    ungrounded = "ungrounded_event_quote" if is_event else UNGROUNDED_QUOTE
+
     qtoks = _TOKEN_RE.findall(norm_quote)
     # Tier 2 — contiguous token slice of any single turn / of the document.
     if _tokens_contiguous(index["doc_tokens"], qtoks):
@@ -637,7 +636,7 @@ def verify_quote_in_source(
                           if _light_stem(t) in index["stem_set"])
             if matched / len(blended) >= 0.50:
                 return True, "quote_over_cap_degraded"
-    return False, UNGROUNDED_QUOTE
+    return False, ungrounded
 
 
 #: The heads that turn a real noun into an INVENTED wrapper: `Checkout` is in the
@@ -672,21 +671,26 @@ def _strip_legal_suffix(norm: str) -> str:
 
 
 def _acronym_matches(norm: str, index: RawSourceIndex) -> bool:
-    """`SSO` ↔ `Single Sign-On`, in either direction, over the raw tokens."""
+    """`SSO` ↔ `Single Sign-On`: an EXPANSION in the raw text whose initialism is
+    the candidate surface.
+
+    ⛔ Three letters minimum, and no stopword in the window. A two-letter
+    initialism matches almost any sentence (`an wait staff` → `aws`), which would
+    ground a phantom on the loose window rather than on its expansion — the
+    short-string collision the tier design exists to avoid. A doc that uses the
+    acronym ITSELF is matched by Tier 1 before this is reached.
+    """
     compact = re.sub(r"[^a-z0-9]", "", norm)
-    if not compact.isalpha() or not (2 <= len(compact) <= 7):
+    if not compact.isalpha() or not (3 <= len(compact) <= 7):
         return False
-    if compact not in index["acronyms"] and compact.upper() not in index["doc"]:
-        # Not an acronym-shaped token the source used; fall through to the
-        # expansion test only when the SOURCE carries the acronym form.
-        pass
     doc_tokens = index["doc_tokens"]
     if len(doc_tokens) < len(compact):
         return False
     for start in range(0, len(doc_tokens) - len(compact) + 1):
-        initials = "".join(t[0] for t in doc_tokens[start:start + len(compact)]
-                           if t)
-        if initials == compact:
+        window = doc_tokens[start:start + len(compact)]
+        if any(token in _STOPWORDS for token in window):
+            continue
+        if "".join(token[0] for token in window if token) == compact:
             return True
     return False
 
@@ -913,7 +917,6 @@ def is_standalone_minutiae_point(
     point: Mapping,
     *,
     operators: object = None,
-    survivors: Sequence[Mapping] = (),
     events: Sequence[Mapping] = (),
 ) -> bool:
     """Is this POINT standalone operational telemetry with no epistemic bearing?
@@ -1116,14 +1119,12 @@ def _assess_points_events(
             demoted.append(
                 _demoted_item("events", event, reason, reason, source))
 
-    # Telemetry gate — needs the survivors (escape hatches a/b/c).
+    # Telemetry gate — needs the surviving decision Events (hatch c).
     operators = embed_list.get("operators")
-    survivors = list(kept_points) + list(kept_events)
     final_points: list[Mapping] = []
     for point in kept_points:
         if is_standalone_minutiae_point(
-                point, operators=operators, survivors=kept_points,
-                events=kept_events):
+                point, operators=operators, events=kept_events):
             stats["standalone_minutiae_points"] += 1
             demoted.append(_demoted_item(
                 "points", point, STANDALONE_MINUTIAE,
@@ -1133,8 +1134,7 @@ def _assess_points_events(
     final_events: list[Mapping] = []
     for event in kept_events:
         if is_standalone_minutiae_point(
-                event, operators=operators, survivors=survivors,
-                events=kept_events):
+                event, operators=operators, events=kept_events):
             stats["standalone_minutiae_points"] += 1
             demoted.append(_demoted_item(
                 "events", event, STANDALONE_MINUTIAE,
