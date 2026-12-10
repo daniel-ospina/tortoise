@@ -1282,10 +1282,14 @@ def test_the_arm_drivers_truthiness_copy_is_the_repos_contract():
     `TORTOISE_S2_DECISION_SEAM` that is a billable call inside an arm this file
     declares OFF, which is the exact concern `DEFAULT_ON_KEYS`' comment raises.
 
+    This holds the DRIVER's copy (`e1_paired_arm._TRUTHY`). ⚠️ The SCORER's copy
+    (`probes/e1_e2_scores.py::_TRUTHY`) used to be held by
     `tests/test_7949_capstone_measure.py::test_the_arm_vocabulary_is_the_repos_
-    truthiness_contract` holds the SCORER's copy to the contract; this holds the
-    DRIVER's, because a second unpinned mirror is how the two directions of one
-    comparison drift apart.
+    truthiness_contract`; that pin was DELETED by `#15731` under the `#14948` ruling,
+    so the scorer's mirror is asserted by NOTHING at this head — the reason this arm
+    still exists is that a second unpinned mirror is how the two directions of one
+    comparison drift apart, and the second one has now gone. Read it as the surviving
+    half of a pair, not as coverage of both.
     """
     from tortoise.env_truthy import FALSY, TRUTHY, is_truthy
 

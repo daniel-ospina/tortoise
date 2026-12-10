@@ -594,7 +594,7 @@ def _shadow_reason(code: str, body: str = "") -> str | None:
     # returned None, i.e. a green gate over each; the identical text WITHOUT the `echo` head was
     # refused, which is what makes the head the defect rather than the construct.
     # ⛔ NOT FIXED BY ADDING `<(` TO THE OPERATOR LIST: that reds the committed tree at
-    # `python-ci.yml:1597` (`done < <(printf … | python3 -c …)`, a legitimate redirect-from-substitution),
+    # `python-ci.yml:1570` (`done < <(printf … | python3 -c …)`, a legitimate redirect-from-substitution),
     # and it would still let the four shapes above through wherever the uv arm's redirect stripper
     # eats `(`+`uv` first (measured). The inner program is analysed by RECURSION, so the wrapper's
     # own words cannot decide the verdict — the same rule the `bash -c`/`eval` arm follows.

@@ -594,14 +594,17 @@ What gates hosted capture is **per-surface**, and not yet uniform (#3615):
 - **The consent-gated in-repo paths** fail closed on the explicit
   `TORTOISE_CAPTURE=1` opt-in (`tortoise/capture_consent.py`); the credential
   never enables capture there, so on those paths the alias is inert.
-- **The Pi `reflect-hook` is not gated that way.**
-  `agent-infra/extensions/reflect-hook.ts` resolves the credential itself
-  (`env.TORTOISE_API_KEY || file.apiKey`) and starts hosted capture whenever it
-  is present — it never reads `TORTOISE_CAPTURE`. On a Pi host, exporting
-  `TORTOISE_API_KEY` (directly, or via the alias above) therefore ships session
-  transcripts to the hosted org. That gap is **agent-infra#1117**, still open:
-  until it closes, treat that export on a Pi host as a data-sharing opt-in, not
-  a credential-only change.
+- **The Pi `reflect-hook` uses its own config-file opt-in (since `agent-infra` `7e77470e4`, 2026-10-16).**
+  Current checkouts of `agent-infra/extensions/reflect-hook.ts` gate hosted
+  capture behind `extensions/shared/capture-gate.ts`: upload requires an
+  explicit `"cloud": true` opt-in in `~/.pi/agent/tortoise-config.json` (plus
+  no `TORTOISE_CAPTURE_CLOUD=0` env deny or repo `.pi/tortoise-capture.json`
+  deny), rather than reading `TORTOISE_CAPTURE`. Credential presence alone no
+  longer enables capture on checkouts at or after `7e77470e4`; **older
+  pre-`7e77470e4` checkouts** did capture on credential presence alone, so on
+  unverified or older Pi dev-farm boxes still treat exporting
+  `TORTOISE_API_KEY` carefully until you confirm the checkout carries
+  `7e77470e4`.
 
 **2. Create/merge the committable `.mcp.json` (project scope) in this project**
 (MERGE — never replace an
@@ -700,10 +703,12 @@ records the defect it came from.
 >    `${TORTOISE_MCP_API_KEY}`) is a **policy difference, not a defect**: a
 >    profile may deliberately name its MCP credential separately — worth
 >    preserving, because capture gating is per-surface (#3615): the in-repo
->    consent-gated paths fail closed on explicit `TORTOISE_CAPTURE=1`, but the
->    Pi `reflect-hook` starts hosted capture on credential presence alone
->    (agent-infra#1117, open), so a separately-named credential that is NOT
->    aliased is still one way to keep a Pi host capture-free. Report it
+>    consent-gated paths fail closed on explicit `TORTOISE_CAPTURE=1`, while the
+>    Pi `reflect-hook` requires explicit `"cloud": true` in
+>    `~/.pi/agent/tortoise-config.json` since `agent-infra` `7e77470e4`
+>    (older pre-`7e77470e4` checkouts captured on credential presence alone, so
+>    keeping a separately-named credential unaliased can still isolate older
+>    boxes). Report it
 >    and ASK; do not rewrite it on your own initiative, and treat "this profile
 >    intentionally defines that variable" as the human's decision rather than a
 >    misconfiguration to repair. It is only *complete*, though, when that
@@ -1457,9 +1462,10 @@ Contract notes:
   opt-in `TORTOISE_CAPTURE=1`; a credential (`TORTOISE_API_KEY`) never enables
   capture on those consent-gated paths. On hook paths there is no
   in-conversation turn, so that opt-in IS the consent act and this line is the
-  disclosure that follows it. The one surface not yet covered is the Pi
-  `reflect-hook`, which captures on credential presence and reads no
-  `TORTOISE_CAPTURE` (agent-infra#1117, open).
+  disclosure that follows it. The Pi `reflect-hook` uses its own explicit
+  opt-in (`"cloud": true` in `~/.pi/agent/tortoise-config.json` since
+  `agent-infra` `7e77470e4`, rather than `TORTOISE_CAPTURE`; pre-`7e77470e4`
+  checkouts captured on credential presence alone).
 - **Timing:** first capture only, in-conversation, one line, non-blocking.
   The off-switch stays quiet-409 (no re-gate, #1927).
 - **Destination (#2002):** `Settings → Captured sessions` — the capture

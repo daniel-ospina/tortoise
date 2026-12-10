@@ -2026,8 +2026,8 @@ def test_the_write_first_index_row_cites_symbols_that_exist():
 
     `docs/00_index.md`'s `#9675` Step 2 row asserts, present tense, that *"Every
     mechanic it states is verified against the tree"* — and carried seven bare
-    `sdk.py:<line>` cites. Nothing pinned them (the index sweep in
-    `test_7949_capstone_measure.py` scopes to the `#7949` row), so the row stayed
+    `sdk.py:<line>` cites. Nothing pinned them (the index sweep in the since-deleted
+    `test_7949_capstone_measure.py` scoped to the `#7949` row), so the row stayed
     green while the numbers named unrelated code: #10214 itself inserted the
     #9116 seam 152 lines ABOVE them, so all seven shifted and one landed on a
     blank line. `ONTOLOGY.md:1187` was blank from the day the row was authored.

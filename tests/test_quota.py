@@ -35,6 +35,24 @@ def _embedded_env(monkeypatch, tmp_path):
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
 
 
+#: The transcript every capture in this module uses. ⛔ It has to NAME what the
+#: offline seam's canned payload claims: `_V2SessionMock` (`tortoise/sdk.py`)
+#: always emits the entity `the strategy` plus the point `the new strategy is
+#: durable`, and #15710's raw-source grounding arm demotes an entity that
+#: traces to no mention in the transcript. A fixture that says only "okay"
+#: therefore loses the minted Object the quota counts below are built on —
+#: silently, because a demotion emits nothing but the admission record
+#: (#15758). The point of these legs is the CHARGE, not the words, so the
+#: transcript's only job is to be groundable.
+#:
+#: A FUNCTION, not a module constant: the callers hand it to captures over and
+#: over (one loop runs 40), so a shared list is a fixture a later edit could
+#: mutate in place and every later capture in the module would inherit it.
+def _capture_turn() -> list[dict[str, str]]:
+    return [{"role": "user",
+             "content": "okay — we agreed the new strategy is durable."}]
+
+
 @pytest.fixture
 def reg_sdk(monkeypatch, tmp_path):
     """Registry SDK with a team provisioned (same embedded DB as the env)."""
@@ -435,10 +453,11 @@ class TestSessionsQuota:
         )
         tenant = TortoiseSDK(db, namespace=tid)
         try:
-            # 40 minimal captures (tiny conversation — no regex extraction)
+            # 40 minimal captures (one turn — nothing to extract but the
+            # seam's canned payload)
             for i in range(40):
                 tenant._capture_session(
-                    [{"role": "user", "content": "okay"}],
+                    _capture_turn(),
                     session_id=f"s{i:02d}",
                 )
             # P0 regression: sessions count == 40, NOT the all-nodes count
@@ -461,8 +480,7 @@ class TestSessionsQuota:
                 "trap is open")
             enforce_org_limit(limits, "sessions", sdk=tenant)  # no raise
             # 41st session is STORED, not refused (was a 402 before #4010).
-            tenant._capture_session(
-                [{"role": "user", "content": "okay"}], session_id="s40")
+            tenant._capture_session(_capture_turn(), session_id="s40")
             assert count_org_usage(tid, "sessions", sdk=tenant) == 41
         finally:
             tenant.close()
@@ -475,8 +493,7 @@ class TestSessionsQuota:
         tid = _find_org_id(reg_sdk)
         tenant = TortoiseSDK(db, namespace=tid)
         try:
-            tenant._capture_session(
-                [{"role": "user", "content": "okay"}], session_id="only_s1")
+            tenant._capture_session(_capture_turn(), session_id="only_s1")
             # ~10 non-Session nodes: turn Point + Event + extracted points
             tenant._create_point("statement", "plain non-episodic point")
             for i in range(8):
@@ -484,11 +501,11 @@ class TestSessionsQuota:
             assert count_org_usage(tid, "sessions", sdk=tenant) == 1
             # 11 = 1 plain + 8 fillers + 1 v2-extracted value point + 1
             # v2-minted Object entity (the deterministic _V2SessionMock
-            # extracts one point and one entity from "ok"); extracted value
-            # points AND minted entities are non-episodic and count against
-            # the quota by design — the capture estimate 3×Σ accounts for
-            # both, #1350/#1486/#1911). Turn points stay episodic (not
-            # counted).
+            # extracts one point and one entity — see `_capture_turn()` for why
+            # the transcript names them); extracted value points AND minted
+            # entities are non-episodic and count against the quota by design
+            # — the capture estimate 3×Σ accounts for both, #1350/#1486/#1911).
+            # Turn points stay episodic (not counted).
             assert count_org_usage(tid, "points", sdk=tenant) == 11
         finally:
             tenant.close()
@@ -1237,8 +1254,7 @@ class TestObjectSubjectQuota:
         tid = _find_org_id(reg_sdk)
         tenant = self._tenant(reg_sdk, tmp_path)
         try:
-            tenant._capture_session(
-                [{"role": "user", "content": "okay"}], session_id="cap_s1")
+            tenant._capture_session(_capture_turn(), session_id="cap_s1")
             # 1 value point + 1 minted Object = 2 (the Session/turn Point/
             # Event/Source nodes stay episodic and are excluded)
             assert count_org_usage(tid, "points", sdk=tenant) == 2
@@ -1349,8 +1365,7 @@ class TestEventQuota:
         tid = _find_org_id(reg_sdk)
         tenant = self._tenant(reg_sdk, tmp_path)
         try:
-            tenant._capture_session(
-                [{"role": "user", "content": "okay"}], session_id="ev_s1")
+            tenant._capture_session(_capture_turn(), session_id="ev_s1")
             assert count_org_usage(tid, "points", sdk=tenant) == 2
         finally:
             tenant.close()
@@ -1440,8 +1455,7 @@ class TestIsEpisodicBackfill:
         tenant = self._make_tenant(reg_sdk, tmp_path)
         try:
             proj = tenant._get_proj()
-            tenant._capture_session(
-                [{"role": "user", "content": "okay"}], session_id="new_s1")
+            tenant._capture_session(_capture_turn(), session_id="new_s1")
             # Nothing to backfill — new capture nodes already carry the flag
             # (turn Point, Event, and the session-provenance Source all stamp
             # is_episodic at creation; _link_source stamps session refs, #1486).

@@ -1217,8 +1217,8 @@ def test_artifact_carries_the_rule_as_the_harness_constant(
     that the constant existed BEFORE the 300-name run. Harness, artifact and
     brief landed in ONE commit, so the ordering is a claim about the lane's
     process, not a fact this repository can check — the repo's own executable
-    form of that claim (`tools/capstone_preregistration_check.py`) needs an
-    evidence log that predates the registration, which this lane does not have.
+    form of that claim (the since-deleted `tools/capstone_preregistration_check.py`, `#15731`)
+    needed the registration to predate the evidence log, which this lane does not have.
     """
     assert artifact["decision_rule"] == tool_mod.DECISION_RULE
     assert artifact["decision_rule"].startswith("PASS iff")

@@ -91,7 +91,7 @@ _WRITER_THREAD_ENV = {
 # gives up. The writer-death test takes FIVE bounded waits (4 staggering
 # survivors + the pre-kill read) plus ~9 s of settle sleeps, so the test's
 # worst case is 5 x bound + 9 s. At 120 s that is 609 s against the shard's
-# per-test `--timeout=300` (`.github/workflows/python-ci.yml:3333`) — pytest
+# per-test `--timeout=300` (`.github/workflows/python-ci.yml:3306`) — pytest
 # would fire FIRST, which is exactly the unattributable failure #10045 is
 # about, so a per-LINE comparison against the harness (the pin below used to
 # stop there) cannot see it. 40 s keeps the aggregate at ~205 s, leaving ~95 s

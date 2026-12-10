@@ -38,7 +38,7 @@ unknown". The blockers are named with the artefact that has to move first.
 
 | item | end-to-end test at `3fbca18ed` | green / red | what it proves | mutation that reds it |
 |---|---|---|---|---|
-| **E1** volume falls | **none** — the mechanism does not exist. Nearest pin: `tests/test_e1_e2_measurement.py::test_the_shipped_arm_moves_the_share_by_exactly_zero` | green | the shipped S2.2 selection path moves the `^the <X>` share by **exactly 0.0** through the real pipeline. It pins the **absence** of E1's mechanism, which is why E1's MECHANISM is refuted while its ROW stays undecided — the row is REFUSED at n=1 per arm (`docs/evidence/9889/e1-e2-scores.json`), never "unmeasured" | ✔ measured: making `value_gate.mechanical_verdict` discard definite descriptions moves the share `0.600000 → 0.333333` and the pin reds |
+| **E1** volume falls | **none** — the mechanism does not exist. Nearest pin: `tests/test_e1_e2_measurement.py::test_the_shipped_arm_moves_the_share_by_exactly_zero` — ⚠️ DELETED by `#15731` | green (as measured by that pin at `3fbca18ed`) | the shipped S2.2 selection path moves the `^the <X>` share by **exactly 0.0** through the real pipeline. It pins the **absence** of E1's mechanism, which is why E1's MECHANISM is refuted while its ROW stays undecided — the row is REFUSED at n=1 per arm (`docs/evidence/9889/e1-e2-scores.json`), never "unmeasured" | ✔ measured: making `value_gate.mechanical_verdict` discard definite descriptions moves the share `0.600000 → 0.333333` and the pin reds |
 | **E2** *mechanism* — the carve-out reaches the prompt | `tests/test_extractor_v2.py::TestMasterList::test_operational_value_carve_out_surfaces`; `tests/test_value_gate_4899.py::test_2453_decision_relevant_identifier_survives` | green | the operational/state value carve-out is rendered into the **real** S1 slot and the **real** S2/S4 master list (verbose *and* core-only), and the mechanical predicate cannot fire on a decision-relevant value. This is **not** a registered criterion — `E2a` is the survival count below — it is the mechanism the survival criterion depends on | ✔ measured: deleting the carve-out append in the verbose render reds it (`OPERATIONAL-VALUE CARVE-OUT` absent from the rendered master list) |
 | **E2a** values *strictly survive* a capture (bar `>= 13 of 14`) | **none** — and the property does not hold: **8 of 14** value-bearing units strictly survive against `>= 13 of 14` (the `#9889` record, `docs/evidence/9889/e2a-value-units.json`; the earlier reading this audit carried — `#9775`'s 1/14 — is SUPERSEDED) | red | nothing. The loss is **upstream of the filter** — the same run's `docs/evidence/9889/e1-gate-drops.json` records `drops_total` **0**, so no value-gate selection removed them — i.e. an extraction/render loss, not a selection loss, `#9775`. ⚠️ The row is now MEASURED on its registered denominator rather than reported: that denominator is carried by `docs/evidence/9889/e2a-value-units.json`, and the injection falsifier reaching 14/14 over the same population is what shows the counter moves. The committed table still reads **BLOCKED** because a row moves only by RE-RUNNING the probe (`README.md:85`) — the re-run scores it **RED (8 of 14)** | — (no test can prove a property the pipeline does not have) |
 | **E2b** the *fusion* control (bar `<= 0.05`) | **none** — no test executes it; the figure exists only as an artifact reading | not RED | the registered anti-gaming control: surviving planted units whose matched `Point` also matches another distinct surviving unit. The artifact figure is **1/114 = 0.008772** (`README.md:85`) — **a proxy, not the criterion**: `README.md:857-859` records that 1/114 is *"printed, and NOT used to green the row, because the artifact counts atomic Points, not surviving planted units"*, so it does **not** certify the registered denominator, and `README.md:90-94` states plainly that neither E1's nor E2's proxy may become the verdict. ⚠️ **E2b's own bar is MET** — 1/114 is ~5× inside `<= 0.05`, and the record's `e2b.below_floor` is `false`; what goes RED is the **composite E2 row**, and `e2.decided_by` says `E2a`. So the re-run score for the E2 row is **RED** on E2a's 8 of 14, NOT on this half | — (a criterion that must stay *low*; what it needs is an artifact on its registered denominator, not a proof) |
@@ -46,7 +46,7 @@ unknown". The blockers are named with the artefact that has to move first.
 | **E3** `:Object` included | `tests/test_graph_census_7949.py::test_an_object_reached_only_by_aboutObject_has_no_derivation_link` | green (as a **reported gap**) | the capture's `:Object` carries **no derivation link at all** (`with_derivation_link == 0`), so E3's literal "every derived node" bar is unreachable **as registered** — an owner metric decision (`#9736`), not a defect a lane may repair | n/a — the pin exists so a change in this fact is noticed, not to green the row |
 | **E4** planted operator edges wired + persisted | **none on the unpatched leg.** `tests/eval/write_path/test_write_path_operator_lane.py` monkeypatches `extract_session_v2` and says so in its own docstring | red (5 of 15) | nothing about the product: a patched extractor cannot say whether the extractor *forms* the operators | — (the criterion is not implemented; no proof is possible) |
 | **E5** the falsifier is run on OUR corpus | `tests/eval/write_path/test_score_qualifiers.py::test_the_committed_score_artifact_regenerates_byte_identically` | green | a fresh run of the registered scorer over the committed arm receipts reproduces the committed score artefact **byte for byte** | (pre-existing; its own docstring names the mutation class — an edit to `MARKERS`, the 0.6 threshold or `classify()`) |
-| **E5** …and **written back into §10** | **ADDED HERE** — `tests/test_7949_e5_section10_writeback.py::test_section10_publishes_the_numbers_the_registered_falsifier_produces` | green | §10's replicated-run table publishes exactly the figures a fresh falsifier run produces — the write-back half of E5's criterion, which nothing in the tree checked | ✔ measured ×8: `52.0%` → `53.0%` in §10 reds; deleting the replicated subsection reds (heading named); moving the scorer's claim threshold `0.6 → 0.9` reds (instrument drift with no write-back); swapping the arms table's `recall` / `precision` HEADER labels reds (the cells are read by position, so without this the table could publish the wrong figure green); swapping the SPLIT table's `raw loss` / `narrative loss` header labels reds (before the fix it left the decision input published inverted, GREEN); `holdout \| bound` `Δ +16.7 pp` → `+99.9 pp` reds (the figure §10 calls *past branch 1's trigger*); a `tuning` split row's rate or loss count moved reds; `Δloss +10.0 pp` → `+11.0 pp` reds while `+10 pp`, `+10.00 pp`, `+16.67 pp` and `0.0 pp` stay green (the Δ cells are parsed on the document's printed precision, not text-compared) |
+| **E5** …and **written back into §10** | **ADDED HERE** — `tests/test_7949_e5_section10_writeback.py::test_section10_publishes_the_numbers_the_registered_falsifier_produces` — ⚠️ DELETED by `#15731` | green (as measured by that pin at `3fbca18ed`) | §10's replicated-run table publishes exactly the figures a fresh falsifier run produces — the write-back half of E5's criterion, which nothing in the tree checked | ✔ measured ×8: `52.0%` → `53.0%` in §10 reds; deleting the replicated subsection reds (heading named); moving the scorer's claim threshold `0.6 → 0.9` reds (instrument drift with no write-back); swapping the arms table's `recall` / `precision` HEADER labels reds (the cells are read by position, so without this the table could publish the wrong figure green); swapping the SPLIT table's `raw loss` / `narrative loss` header labels reds (before the fix it left the decision input published inverted, GREEN); `holdout \| bound` `Δ +16.7 pp` → `+99.9 pp` reds (the figure §10 calls *past branch 1's trigger*); a `tuning` split row's rate or loss count moved reds; `Δloss +10.0 pp` → `+11.0 pp` reds while `+10 pp`, `+10.00 pp`, `+16.67 pp` and `0.0 pp` stay green (the Δ cells are parsed on the document's printed precision, not text-compared) |
 
 ### Why the E5 write-back was the one hole that could be closed now
 
@@ -153,9 +153,9 @@ a *pin that stops one step short*, which is exactly what this file exists to nam
   the README does not name this file — so "reachable through the bundle's rows" was
   false and a reader routing by the documented entry point could not reach it. (An
   earlier draft justified adding nothing by `_index_row`'s "exactly one" rule; that was
-  wrong — `_index_row` (`tests/test_e1_e2_measurement.py:3218`) selects rows
+  wrong — `_index_row` (`tests/test_e1_e2_measurement.py:3218`, DELETED by `#15731`) selected rows
   containing the literal cell `docs/evidence/7949-capstone/E1-E2.md`, so a second row
-  cannot collide. Both the premise and the conclusion were wrong, caught by the
+  could not collide. Both the premise and the conclusion were wrong, caught by the
   `#10108` review.)
 * **No E1/E2/E4 proof.** Their mechanisms are missing, not their pins (below).
 
@@ -171,10 +171,11 @@ cites are deliberately NOT line numbers — #10215's own review rounds moved the
 inside this one PR, once in the commit that had just re-pointed them.)
 
 ⚠️ **The two numbers above are not read by the bundle sweep — and, since the B4 cut,
-not read by anything.** `tests/test_7949_capstone_measure.py`'s `_BUNDLE_CITE` matches
-only the three sources this bundle prints numbers for (`sdk.py`, `edges.py`,
-`extractor_v2.py`), so a `tools/*.py` cite and the bare `:N` continuations above are
-invisible to it. They USED to be pinned by phrase, in
+not read by anything.** The bundle sweep that used to guard them was
+`tests/test_7949_capstone_measure.py`'s `_BUNDLE_CITE`: it matched only the three sources this bundle
+prints numbers for (`sdk.py`, `edges.py`, `extractor_v2.py`), so a `tools/*.py` cite and the bare `:N`
+continuations above were invisible to it — and that sweep went in `#15510`, with the FILE going in
+`#15731`. **No cite in this bundle is swept now.** They USED to be pinned by phrase, in
 `test_the_bare_continuation_cites_name_what_they_say` — which required each number to sit
 on the sentence that names it AND required the line it points at to carry the symbol
 claimed there, so a renamed message could not leave the quote behind. ⛔ THAT PIN WAS CUT
@@ -276,10 +277,11 @@ and removing the file it replaces. This note is the correction that rule permits
 candidate scanned) rather than falling back to "the newest file", and an absent pin refuses. The
 row's `evidence` follows that selection instead of a filename constant, so the row can no longer
 cite an artifact it was not measured from — which is what let this note exist while the row
-published `2/15`. Pinned by `tests/test_7949_capstone_measure.py`
+published `2/15`. Was pinned by `tests/test_7949_capstone_measure.py`
 (`test_the_e4_row_reads_a_receipt_on_the_frozen_pin_and_not_the_old_constant`,
 `test_main_builds_the_e4_row_from_the_selector_and_never_from_the_constant`,
-`test_a_row_with_no_evidence_path_is_refused_not_defaulted_to_the_constant`).
+`test_a_row_with_no_evidence_path_is_refused_not_defaulted_to_the_constant`) — DELETED with that
+suite by `#15731`, so nothing reds on this now.
 
 ---
 
@@ -291,9 +293,14 @@ published `2/15`. Pinned by `tests/test_7949_capstone_measure.py`
 # default (epic #1647 P4), so the bare command errors before this test is even set
 # up. The pin itself is hermetic (no DB, no network, no model) — the carve-out is
 # the suite gate, not a dependency of this test.
+# ⚠️ HISTORICAL (#15731): BOTH commands below name files DELETED with the
+# `#7949`/`#9075` document-pin suite under the `#14948` ruling, so they now error
+# with "file or directory not found". Restore the named file(s) from a pre-`#15731`
+# commit to re-run a pin itself.
 TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_7949_e5_section10_writeback.py -q -p no:cacheprovider
 
-# the pre-existing proofs cited above
+# the pre-existing proofs cited above — the FIRST file is the same deletion; the four
+# after it are live:
 TORTOISE_TEST_CARVE_OUT=1 \
 uv run pytest tests/test_e1_e2_measurement.py::test_the_shipped_arm_moves_the_share_by_exactly_zero \
               tests/test_extractor_v2.py::TestMasterList::test_operational_value_carve_out_surfaces \
