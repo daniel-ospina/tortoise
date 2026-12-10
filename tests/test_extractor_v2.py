@@ -4249,10 +4249,10 @@ class TestClassifyStage:
         `test_flag_on_happy_path_assigns_pack_kinds`, and no BEHAVIOURAL mutant
         can redden either without first reddening `ent["kind"] == "core:plan"`
         above (measured: forcing `classify_later = False` reds the entity-kind
-        row with `core:other`). Only a report-only mutant — flipping the
-        `classify_later` census echo while the pass still runs — reddens them
-        alone, which is evidence about the record, not about behaviour. The
-        pass-disabled class is covered by
+        row with `core:other`). A report-only mutant reddens either one alone —
+        `enabled` by flipping the census echo, `assigned_knn` by echoing the s2
+        stats zeroed — which is evidence about the record, not about behaviour.
+        The pass-disabled class is covered by
         `test_kind_preservation_restamp_observable` (`assert ... >= 1` there).
         """
         s2 = {"entities": [
@@ -4268,10 +4268,12 @@ class TestClassifyStage:
         # observable (that is the gate doing its job, not this test's subject).
         out = self._run(monkeypatch, s2, kind_classifier=_stub_classifier(),
                         story="We shipped the plan.")
-        # The entity KEEPS the kind S2's classifier assigned (`_apply_classify_kinds`,
-        # before the register): nothing is frozen onto it, which is why the
-        # re-stamp count below is the section-awareness signal. The point's kind
-        # is then the write path's repair of the sentinel, not the entity's kind.
+        # The entity's kind is not LOST, so the register — which does hold
+        # `entities:plan` — has nothing to re-stamp on this path: the count below
+        # is 0 because no kind went missing, not because nothing could be frozen
+        # (measured: making `_apply_classify_kinds` a no-op leaves `ent["kind"]`
+        # passing via the register and turns the count to 1). The point's kind is
+        # then the write path's repair of the sentinel, not the entity's kind.
         ent = out["payload"]["entities"][0]
         pt = out["payload"]["points"][0]
         assert ent["kind"] == "core:plan"
