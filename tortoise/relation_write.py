@@ -385,12 +385,25 @@ def _entity_kind(entity_index: dict, name: str) -> tuple[str, str | None]:
     return hid, kind
 
 
-def _serves_landed(edges: list[RelationEdge], *, provider: str, consumer: str) -> bool:
-    """Did the `serves` statement ``provider -> consumer`` actually plan an edge?
+def _serves_in_plan(edges: list[RelationEdge], *,
+                    provider: str, consumer: str) -> bool:
+    """Did the `serves` statement ``provider -> consumer`` survive PLANNING?
 
-    #15666 review P2: the inverse-spelling suppression reads the LANDED edge set,
-    never the stated relation list — so it can only fire when the `serves`
-    edge it refers to exists.
+    #15666 review P2: the inverse-spelling suppression reads the planned edge
+    set, never the stated relation list — so it can only fire for a `serves`
+    that got past every arm ahead of this one (endpoints, declaration, meaning,
+    qualifier, mechanism, write path).
+
+    ⚠️ PLANNED IS NOT WRITTEN (#15737 review P2). The plan is built before a
+    single write, so a `serves` the WRITER then refuses — both refusal arms are
+    real: the `except` and a `created: False` — is in this set and its inverse
+    `dependsOn` is still suppressed. That is why the drop row's reason states
+    only what is known HERE and points at the `serves` row for the outcome: the
+    writer's verdict, which this function cannot see, is what says whether the
+    fact reached the graph. The remaining gap is NAMED rather than papered over
+    — deferring the row past the writes was the alternative, and it would move a
+    suppression out of the pure, comparable plan into the writer for a fact the
+    plan has already validated.
 
     ⛔ The match is on the STATEMENT's own verb (``stated_predicate``, or a
     ``folded`` meaning), NOT on the predicate WRITTEN: a pack's declared
@@ -1050,12 +1063,13 @@ def plan_relation_edges(
     #: from the PLANNED edge set, never from the mere presence of the statement:
     #: a stated `serves` can still be refused by the qualifier arm (or by any arm
     #: after it), and suppressing its inverse on the strength of a statement that
-    #: wrote nothing lost BOTH halves of one fact — while the drop row asserted
-    #: "the `serves` edge is written" about an edge that does not exist
-    #: (measured: `serves` with a qualifier → refused, and the `dependsOn` it
-    #: mirrored dropped with it, `edges: []`). Order-independence is preserved by
-    #: PLANNING the deferred rows last, not by an earlier guess: they are decided
-    #: against whatever actually landed, whichever order the story listed them in.
+    #: wrote nothing lost BOTH halves of one fact (measured: `serves` with a
+    #: qualifier → refused, and the `dependsOn` it mirrored dropped with it,
+    #: `edges: []`). Order-independence is preserved by PLANNING the deferred rows
+    #: last, not by an earlier guess: they are decided against whatever survived
+    #: planning, whichever order the story listed them in. ⚠️ What the WRITER
+    #: then does with the twin is a later verdict this plan cannot see, so the
+    #: drop row states that much and no more (#15737 review P2).
     inverse_spelling: list[dict] = []
     _in_order: list[dict] = []
     for _rel in relations or ():
@@ -1071,7 +1085,7 @@ def plan_relation_edges(
             _in_order.append(_rel)
     # The deferred rows are planned LAST, after every statement whose fate they
     # depend on — which is what keeps the refusal order-independent without
-    # guessing: whether the twin landed is read from `edges`, not from the
+    # guessing: whether the twin was PLANNED is read from `edges`, not from the
     # stated list.
     _in_order.extend(inverse_spelling)
     for rel in _in_order:
@@ -1105,15 +1119,19 @@ def plan_relation_edges(
         # same fact already being written from the provider's end. The consumer's
         # dependency is IMPLIED and never written, so this arm drops it and NAMES
         # the reason rather than letting the graph hold both spellings.
-        # ⛔ #15666 review P2 — the refusal also requires the twin to have LANDED:
-        # every `serves` statement is planned by the time these rows are reached
-        # (the inverse-spelling rows are planned last), so `_serves_landed` reads
-        # the real edge set. Suppressing on the STATEMENT's presence dropped BOTH
-        # halves of one fact whenever the `serves` was itself refused (measured:
-        # `serves` with a qualifier → refused, its inverse `dependsOn` dropped
-        # too, `edges: []`) while the drop row asserted that edge "is written".
+        # ⛔ #15666 review P2 — the refusal also requires the twin to have been
+        # PLANNED: every `serves` statement is planned by the time these rows are
+        # reached (the inverse-spelling rows are planned last), so
+        # `_serves_in_plan` reads the surviving plan. Suppressing on the
+        # STATEMENT's presence dropped BOTH halves of one fact whenever the
+        # `serves` was itself refused (measured: `serves` with a qualifier →
+        # refused, its inverse `dependsOn` dropped too, `edges: []`).
+        # ⚠️ #15737 review P2 — planned is still not WRITTEN, so the reason below
+        # claims only what the plan knows and points at the `serves` row for the
+        # writer's verdict; asserting "the `serves` edge is written" from here
+        # was a graph fact this leg cannot observe.
         if (predicate == "dependsOn" and (dst, src) in served_pairs
-                and _serves_landed(edges, provider=dst, consumer=src)):
+                and _serves_in_plan(edges, provider=dst, consumer=src)):
             _drop_once(
                 drops, seen_drops, src=src, dst=dst, predicate=predicate,
                 semantics=semantics,
@@ -1122,7 +1140,10 @@ def plan_relation_edges(
                     f"the stated `{dst} serves {src}` — one fact, one edge "
                     f"(#15642): `serves` records provider -> consumer and "
                     f"the consumer's dependency is IMPLIED, never written. "
-                    f"The `serves` edge is written; drop this statement"))
+                    f"`{dst} serves {src}` is the spelling PLANNED for this "
+                    f"fact, and whether it reached the graph is reported on "
+                    f"that edge's own row — this leg cannot know it yet "
+                    f"(#15737 review P2)"))
             continue
         # Where the twin wrote NOTHING (refused, or routed to a writer this leg
         # does not call) this statement is the only carrier of the fact, and it
@@ -1452,6 +1473,20 @@ def apply_relation_edges(
                 # the same edge. Bypassing the public verb is deliberate and is
                 # the only way to write the fact at all without an SDK surface
                 # change (a `qualifier=` parameter on `link_entities`).
+                #
+                # ⛔ THE GUARD BELOW IS REACHABLE — the #15737 review's P2-5
+                # ("unreachable, the plan refuses first") is FALSE, and this
+                # comment is what makes the next reader check instead of
+                # deleting it again. The plan does refuse a qualifier on a
+                # meaning that takes none, but the DECLARED-PAIR leg runs AFTER
+                # that check and re-predicates the statement to the pack's
+                # declared structural verb while CARRYING the qualifier
+                # (`qualifier=qualifier`, ~:1228). Measured: `epic access(read)
+                # issue`, both kinds declared by the pack, plans ONE edge with
+                # `predicate='hasPart'`, `stated_predicate='access'`,
+                # `qualifier='read'` — a predicate that takes no qualifier, on
+                # this arm. Refuse it rather than write `hasPart` while silently
+                # discarding the qualifier the caller stated.
                 if edge.predicate not in RELATION_QUALIFIER_REQUIRED:
                     raise ValueError(
                         f"{edge.predicate!r} carries a qualifier no rule declares "

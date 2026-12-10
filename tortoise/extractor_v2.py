@@ -16177,31 +16177,6 @@ _MENTION_CONTRACT_LINE = (
 #: core-only variants do not rewrite, so this marker is stable in all four.
 _CONTRACT_EVENTS_ANCHOR = '  "events": [{"content": str,'
 
-#: The tail of the ``relations`` contract's comment — the anchor the #15642
-#: MEANING gloss is appended to. Stable in all four contract variants (the
-#: core-only derivations rewrite `pointKind`/`eventKind`/`kind` values, never
-#: this prose), so one injection reaches every prompt that carries the contract.
-_CONTRACT_RELATIONS_ANCHOR = (
-    "a per-item aggregate of coincidences is not a relation.")
-
-
-#: #14936 review P1-D — THE GLOSS RIDES THE CONTRACT ITSELF, not a render-time
-#: splice. `OUTPUT_CONTRACT` is the string the prompt EMBEDS (and the object the
-#: prompt/contract pins compare against), so appending here keeps one artifact:
-#: every render that carries the contract carries the narrowing, and a test that
-#: asserts `OUTPUT_CONTRACT in prompt` keeps meaning what it says. The core-only
-#: variant is rebuilt too, because it is a DERIVED string — editing only the base
-#: would leave the flag-on prompt (the arm #14936's measurements were taken on)
-#: with the bare names and no gloss.
-_RELATION_NARROWING_GLOSS = _relation_narrowing_sentence()
-OUTPUT_CONTRACT = OUTPUT_CONTRACT.replace(
-    _CONTRACT_RELATIONS_ANCHOR,
-    _CONTRACT_RELATIONS_ANCHOR + " " + _RELATION_NARROWING_GLOSS, 1)
-OUTPUT_CONTRACT_CORE_ONLY = OUTPUT_CONTRACT_CORE_ONLY.replace(
-    _CONTRACT_RELATIONS_ANCHOR,
-    _CONTRACT_RELATIONS_ANCHOR + " " + _RELATION_NARROWING_GLOSS, 1)
-
-
 
 def _prompt_contract(*, core_only: bool = False) -> str:
     """The ``output_contract`` text a prompt renders — armed-aware for **#11021**.

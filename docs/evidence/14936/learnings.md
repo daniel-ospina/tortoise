@@ -98,13 +98,14 @@ paraphrase of the same rule. That constant is a granularity-affecting value and 
 3. ⛔ **"Thin the menu" is refuted.** Four kinds score like one kind. Fewer candidates is not better; it is the worst arm.
 4. ⛔ **"`statement` is the villain" is refuted.** Removing it gives 0/17 — the collapse moves to `architectureDoc`. The
    generic does not need deleting; the specific kinds need to be **visible and defined**.
-5. ⚠️ **WHAT THIS EXPERIMENT'S MENU IS NOT (added by review, P1-B).** All 48-kind arms offer the PACK kinds to
-   POINT items — a menu the classifier's own section rule forbids (`compile_kind_index_spec` excludes pack pointKinds
-   and keeps `points` = `{statement}`; `TYPE_SECTIONS` then restricts a point item to that section). The arms were run
-   with their own hand-built menu, so the numbers are valid for what they measured — the MODEL's choice from a wide,
-   defined menu — but they are **not** the menu the shipped classifier can offer a point, and after the P1-B fix
-   (`widen_tail` preserves the item's section) it does not: the point tail menu is `statement` (+ the equally
-   point-restricted shortlist). So `1/17 → 9/17` must NOT be read as a product delta the widening delivers. The
+5. ⚠️ **WHAT THIS EXPERIMENT'S MENU IS NOT.** All 48-kind arms offer the PACK kinds to POINT items — a menu the
+   classifier's own section rule forbids (`compile_kind_index_spec` excludes pack pointKinds and keeps `points` =
+   `{statement}`; `TYPE_SECTIONS` then restricts a point item to that section). The arms were run with their own
+   hand-built menu, so the numbers are valid for what they measured — the MODEL's choice from a wide, defined menu —
+   but they are **not** the menu the shipped classifier can offer a point, and it never was: with `widen_tail` the
+   widened menu is filtered by the item's own section (`allow = self._restrict(item.get("type"))` in
+   `KindClassifier.classify_items`, `tortoise/kind_classifier.py`) and the point section is `statement` (+ the
+   equally point-restricted shortlist). So `1/17 → 9/17` must NOT be read as a product delta the widening delivers. The
    decomposition says the same: `no_statement` = 0/17 and `statement`-as-fallback = 9/17, i.e. every one of the 9
    matches is `statement`. What survives, and is worth keeping, is finding 2 (descriptions are worth +2 rows) and
    finding 4 (`statement` must stay on the menu) — for the kinds/sections that can legitimately be offered it.
@@ -432,12 +433,13 @@ but the honest record is the pair, not a choice between them.
   pinned equal to `SEMANTICS_VALUES`) AND **rendered into the S2/S4 output contract**, which is the
   channel where a meaning is actually CHOSEN (`extractor_v2._relation_narrowing_sentence`, which reads
   the words out of that map rather than retyping them; `docs/ONTOLOGY.md` §8 is the long-form ruling).
-  ⚠️ **Corrected by review (P1-D): the first cut claimed this was done when only the map existed.**
-  The map had exactly one consumer in the tree — a test — so the narrowing reached nothing that
-  selects a relation, and the 12 %-connectivity symptom the amendment is aimed at could not move. The
-  tell was asymmetry: the ruling's OTHER half (`qualifier` REQUIRED for `access`) did reach the
-  prompt, so one half was wired and the other was not. The prompt now carries the gloss; whether that
-  moves the measure is NOT claimed here (prompt wording is not the lever — §2).
+  ⚠️ **And the #15737 review RETRACTED a claim this section briefly carried.** An earlier cut said the
+  map "had exactly one consumer in the tree — a test", so the narrowing "reached nothing that selects a
+  relation". Measured against this PR's base (`main @ c4e5371a8e`), that is FALSE: `OUTPUT_CONTRACT`
+  has ended with `_relation_narrowing_sentence()` since #15666, and the core-only variants derive from
+  it, so every render already carried the gloss. The narrowing was wired into the choosing channel
+  already; what was missing was the RECORD of it here, which is what this section now states. Whether
+  the wording moves the measure is NOT claimed (prompt wording is not the lever — §2).
 - **A bare `access` is REFUSED by every generic door.** `link_entities` / `tortoise_create_edge` carry
   no qualifier parameter and the structural mint has no property slot (§9.6), so they refuse `access`
   outright (`pack_registry.bare_edge_refusal`); the qualified write is the relation RECORD, whose

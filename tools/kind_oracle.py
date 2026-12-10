@@ -40,7 +40,7 @@ def bare(k: str) -> str:
 
 
 def adjudicate(model, texts: list[str], menu: dict[str, str], batch: int = 25) -> list[str]:
-    from tortoise.extractor_v2 import _complete_parsed  # noqa: PLC0415
+    from tortoise.extractor_v2 import _complete_parsed
 
     kinds_txt = "\n".join(f"- {k}" + (f" — {d}" if d else "") for k, d in sorted(menu.items()))
     system = (
@@ -94,7 +94,7 @@ def main(argv=None) -> int:
     scored = [
         {"id": r["id"], "lane": r["lane"], "gold_kind": bare(r["kind"]),
          "assigned": bare(g), "match": bool(g) and bare(g) == bare(r["kind"])}
-        for r, g in zip(rows, got)
+        for r, g in zip(rows, got, strict=True)
     ]
     gated = [x for x in scored if x["lane"] in S.GATED_LANES]
     res = {

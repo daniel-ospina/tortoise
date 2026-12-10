@@ -171,7 +171,7 @@ def test_a_qualified_relation_is_REFUSED_by_the_generic_door(sdk, relation):
     The write itself is covered by the record test below.
     """
     src, dst = _pair(sdk, f"bare-{relation}")
-    with pytest.raises(ValueError, match="QUALIFIER|qualifier"):
+    with pytest.raises(ValueError, match=r"QUALIFIER|qualifier"):
         sdk.link_entities(relation, src["id"], dst["id"])
     assert _edges_of(sdk, relation, f"bare-{relation}") == [], (
         "the refused write still left an edge — an unqualified access is the "
@@ -198,6 +198,50 @@ def test_access_round_trips_into_the_graph_through_the_relation_record(sdk):
     assert receipt["edges"][0]["qualifier"] == "read", receipt["edges"]
     assert _edges_of(sdk, "access", "access-record") == [
         (src["name"], dst["name"], "access")]
+
+
+def test_a_REPREDICATED_qualifier_is_REFUSED_not_written_without_it():
+    """The writer's "no rule declares this qualifier" arm is REACHABLE (#15737 P2-5).
+
+    The review at head `668c0e55c8` called that `raise` dead code, on the grounds
+    that `plan_relation_edges` refuses a qualifier on a meaning that takes none.
+    It does — but the DECLARED-PAIR leg runs AFTER that check and re-predicates
+    the statement to the pack's declared structural verb while CARRYING the
+    qualifier. Measured here: `epic access(read) issue`, both kinds declared by
+    the pack, plans ONE edge whose predicate is `hasPart`, so the writer arm is
+    reached with a predicate that takes no qualifier at all.
+
+    The refusal is the point: writing `hasPart` and discarding the qualifier would
+    assert a structural containment fact the statement never made, silently.
+    """
+    index = {"epic": [("id-e", "dev:epic")], "issue": [("id-i", "dev:issue")]}
+    stated = [{"src": "epic", "dst": "issue", "predicate": "access",
+               "qualifier": "read"}]
+    plan, plan_drops = plan_relation_edges(stated, index)
+    assert not plan_drops, [d.reason for d in plan_drops]
+    assert [(e.predicate, e.stated_predicate, e.qualifier) for e in plan] == [
+        ("hasPart", "access", "read")], (
+        "the fixture no longer re-predicates, so it no longer reaches the arm "
+        "this test exists for — re-derive the kinds, do not delete the test")
+
+    calls: list[tuple] = []
+
+    class _Sdk:
+        def link_entities(self, *args, **kwargs):
+            calls.append(("link", args))
+            return {"created": True}
+
+        def _create_edge(self, *args, **kwargs):
+            calls.append(("mint", args))
+            return {"created": True}
+
+    receipt = apply_relation_edges(_Sdk(), stated, index)
+    assert calls == [], (
+        f"the re-predicated qualifier reached a writer instead of being "
+        f"refused: {calls}")
+    assert receipt["written"] == 0, receipt
+    assert receipt["dropped"] == 1, receipt
+    assert "hasPart" in receipt["drops"][0]["reason"], receipt["drops"]
 
 
 @pytest.mark.parametrize("relation", NEW_RELATIONS)
@@ -234,9 +278,18 @@ def test_each_new_relation_round_trips_through_the_relation_record(relation):
 def test_bare_edge_refusal_is_the_ONE_rule_every_generic_door_calls():
     """A qualifier-carrying meaning is refused BARE; nothing else is.
 
-    `link_entities`, `tortoise_create_edge` and the relation-record writer's
-    guard all read this one function, so the three doors cannot come to disagree
-    about which predicates need a qualifier (#14936 review P1-C).
+    The four doors with NO qualifier parameter read this one function —
+    `link_entities`, `tortoise_create_edge`, and the two onboarding seed surfaces
+    (`hosted_api._OrgSeedSurface.create_edge`,
+    `onboarding.selfhost._SdkSeedSurface.create_edge`, #15737 review P2-2) — so
+    they cannot come to disagree about which predicates need a qualifier
+    (#14936 review P1-C).
+
+    ⚠️ The relation-RECORD channel is deliberately NOT one of them, and this
+    docstring said it was: that leg performs no bare-edge refusal at all, because
+    it HAS the qualifier — it validates one with `validate_relation_qualifier`,
+    the same rule read from the other side (a validated qualifier is written, a
+    missing one is refused).
     """
     from tortoise.pack_registry import bare_edge_refusal
 
@@ -418,15 +471,58 @@ def test_dependson_is_refused_as_the_inverse_spelling_of_serves():
     assert len(drops2) == 1
 
 
+def test_the_inverse_suppression_states_ONLY_what_the_PLAN_knows(sdk):
+    """The drop row names the PLANNED spelling — it does not claim the write.
+
+    #15737 review P2: the row said "the `serves` edge is written" from inside
+    `plan_relation_edges`, which runs before a single write — so a `serves` the
+    WRITER then refused (the `except` arm, or `created: False`) was reported as a
+    graph fact by the one leg that cannot observe the graph. The suppression is
+    unchanged (one fact, one edge); what changed is the claim: the row names the
+    spelling the plan produced and leaves the writer's verdict to that edge's own
+    row, which is where a refusal is actually recorded.
+
+    The write leg is exercised here on purpose — the plan-level cases above stop
+    at the plan boundary, which is exactly the seam the false claim crossed.
+    """
+    provider, consumer = _pair(sdk, "inverse plan-only")
+    index = {provider["name"]: [(provider["id"], "workflow")],
+             consumer["name"]: [(consumer["id"], "workflow")]}
+    receipt = apply_relation_edges(
+        sdk,
+        [{"src": provider["name"], "dst": consumer["name"],
+          "predicate": "serves"},
+         {"src": consumer["name"], "dst": provider["name"],
+          "predicate": "dependsOn"}],
+        index)
+    assert receipt["written"] == 1, receipt
+    assert receipt["edges"][0]["predicate"] == "serves", receipt["edges"]
+    assert [d["predicate"] for d in receipt["drops"]] == ["dependsOn"], receipt
+    reason = receipt["drops"][0]["reason"]
+    assert "INVERSE SPELLING" in reason, reason
+    assert "PLANNED" in reason, reason
+    # The graph fact the review named, gone: this leg cannot see a write.
+    assert "edge is written" not in reason, reason
+    # ...and the one spelling the fact gets IS in the graph.
+    assert _edges_of(sdk, "serves", "inverse plan-only") == [
+        (provider["name"], consumer["name"], "serves")]
+
+
 def test_a_REFUSED_serves_does_not_take_its_inverse_with_it():
-    """The inverse is dropped only when the `serves` edge it mirrors LANDS.
+    """The inverse is dropped only when the `serves` it mirrors is PLANNED.
 
     #15666 review P2: the suppression set used to be built from the STATED list,
     so a `serves` that its own validation refused (here: a qualifier on a meaning
     that takes none) still took the `dependsOn` down with it — BOTH halves of one
-    fact lost, and the drop row asserting "the `serves` edge is written" about an
+    fact lost, and a drop row asserting the `serves` edge "is written" about an
     edge that does not exist. The dependency is then the only surviving spelling
     of the fact, so it is the one written.
+
+    ⚠️ The boundary is PLANNING, not the graph (#15737 review P2): this leg is
+    pure and runs before a write, so a `serves` the writer later refuses is
+    suppressed-with-inverse here — and its drop row now says only that the
+    `serves` is the PLANNED spelling, leaving the writer's verdict to that
+    edge's own row.
     """
     idx = {"ops": [("id-o", "workflow")], "billing": [("id-b", "workflow")]}
     refused_serves = {"src": "ops", "dst": "billing", "predicate": "serves",
@@ -448,10 +544,10 @@ def test_a_REFUSED_serves_does_not_take_its_inverse_with_it():
 def test_a_RE_PREDICATED_or_FOLDED_serves_still_suppresses_its_inverse():
     """The suppression follows the STATEMENT's verb, not the predicate written.
 
-    "The `serves` edge is written" is TRUE in both of these shapes, and the
-    duplicate fact it would reintroduce is exactly what the arm exists to refuse
-    — so the landed test must find the statement on the edge, wherever the
-    writer put it:
+    The `serves` statement is the spelling PLANNED for the pair in both of these
+    shapes, and the duplicate fact the inverse would reintroduce is exactly what
+    the arm exists to refuse — so the plan test must find the statement on the
+    edge, wherever the writer will put it:
 
     * a pack's declared hierarchy RE-PREDICATES the pair (a `serves` between
       `dev:epic` and `dev:issue` is written as `hasPart`);
@@ -524,18 +620,24 @@ def test_dependson_still_writes_a_prerequisite_and_says_so():
 
 
 def test_the_narrowing_reaches_the_prompt_the_model_CHOOSES_from():
-    """#14936 review P1-D — a narrowing no chooser reads is not a narrowing.
+    """Pin the channel that CHOOSES a relation: the S2/S4 output contract.
 
-    `SEMANTICS_DESCRIPTIONS` had exactly ONE consumer in the tree: a test. The
-    channel where a meaning is CHOSEN is the S2/S4 output contract, which spelled
-    the closed set as bare names with no gloss — so the amendment's stated
-    purpose ("without the narrowing it becomes the next `architecture`") reached
-    nothing that selects a relation. The tell: the ruling's OTHER half
-    (`qualifier` REQUIRED for `access`) DID reach that line.
+    The gloss lives in `SEMANTICS_DESCRIPTIONS`; the channel where a meaning is
+    chosen is `OUTPUT_CONTRACT`, whose tail has been `_relation_narrowing_sentence()`
+    — a sentence built by READING that map — since #15666, and the core-only
+    variants are derived from it. The assertion is on the RENDERED prompt, all
+    four variants, and on the words coming FROM the registry map: one home, so
+    the gloss the model reads and the gloss the vocabulary declares cannot drift
+    apart.
 
-    So the assertion is on the RENDERED prompt, for all four variants, and on the
-    words coming FROM the registry map — one home, so the gloss the model reads
-    and the gloss the vocabulary declares cannot drift apart.
+    ⚠️ CORRECTED (#15737 review P1-4, verified against the base tree): an earlier
+    cut of this docstring claimed the map "had exactly ONE consumer in the tree:
+    a test" and that the narrowing "reached nothing that selects a relation".
+    That was FALSE of this PR's base — the contract already ended with the
+    sentence, so every assertion below was already true, and this test is a
+    REGRESSION PIN, not a fix. What makes it worth keeping is exactly that: the
+    sentence is the only carrier, so dropping it (or editing the map without the
+    render) reds here instead of silently reverting the ruling.
 
     ⚠️WHAT THIS TEST DOES NOT CLAIM: that the prompt now WORKS. Prompt wording
     is not the lever (#14936 §2 measured 0.08-0.24 across six runs on an

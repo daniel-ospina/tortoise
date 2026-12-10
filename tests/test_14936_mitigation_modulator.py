@@ -557,6 +557,8 @@ def test_the_tie_break_holds_for_EVERY_symmetric_pair(magnitude):
             f"{magnitude} tie resolved to {both} (down={down}, up={up}) in row "
             f"order {first}/{second} — doubt must beat enthusiasm, and the choice "
             "must not depend on the graph's row order")
+
+
 def test_the_annotation_factor_is_still_neutral_by_default():
     """The control for test 1: `_rating(0.5)` must be exactly 1.0.
 
@@ -653,48 +655,6 @@ class TestEndToEnd:
         sdk._mitigate_operator(op_id, "barely relevant", charge="decrease",
                               magnitude="decisive")
         assert self._weight(sdk, op_id, claim["id"]) == _pytest.approx(base * 0.10)
-
-    @_pytest.mark.parametrize("strength,expected", [
-        (0.50, 0.50),    # strong
-        (0.30, 0.625),   # moderate
-    ])
-    def test_a_legacy_strength_write_REPLACES_a_declaration(self, strength,
-                                                             expected):
-        """#14936 review P1-A — declared → legacy must APPLY, never invert.
-
-        `strength=` is a declaration in the LEGACY spelling, so writing one over
-        a row that carries a charge+pair REMOVES the pair: the number the caller
-        declared is what prices, and the row is a dampener again. Before the fix
-        the pair survived (the `_decl` keys were omitted, not deleted) and
-        `weights.mitigation_modulator_for_row` takes the DECLARED branch whenever
-        both pair fields are present — so `strength=0.50` over
-        `increase × strong` kept resolving to ×2.00. A caller asking for strong
-        dampening got a strong BOOST, and BOTH live routes (this re-mitigation
-        branch via the legacy MCP doors, and `_apply_ingest_mitigation`'s numeric
-        `strength`) reported success. The reverse direction — legacy → declared —
-        is the #5048 replay case.
-        """
-        from tortoise.sdk import TortoiseSDK
-        sdk = TortoiseSDK(db_path=None, namespace=f"test_mit14936_{uuid.uuid4().hex[:8]}")
-        claim, op_id = self._chain(sdk)
-        base = self._weight(sdk, op_id, claim["id"])
-        sdk._mitigate_operator(op_id, "bears on it more than it looks",
-                               charge="increase", magnitude="strong")
-        assert self._weight(sdk, op_id, claim["id"]) == _pytest.approx(
-            base * MITIGATION_MODULATOR_MAX), "the boost did not land first"
-        sdk._mitigate_operator(op_id, "barely relevant after all",
-                               strength=strength)
-        stored = sdk._get_proj().g.query(
-            "MATCH (o:Point {id:$id})-[:mitigated_by]->(m:Point) "
-            "RETURN m.mitigation_charge, m.mitigation_magnitude, "
-            "m.mitigation_strength", params={"id": op_id}).result_set
-        assert stored == [[None, None, strength]], (
-            "the legacy write left a declaration on the node, so the read path "
-            f"prices the pair instead of the declared strength: {stored}")
-        assert self._weight(sdk, op_id, claim["id"]) == _pytest.approx(
-            base * expected), (
-            f"a strength={strength} write over increase×strong did not price "
-            f"×{expected} — the declaration was neither applied nor removed")
 
     def test_a_legacy_reassertion_RETRACTS_the_declared_pair(self):
         """The LAST write governs, whichever spelling it used (#15666 review P1).

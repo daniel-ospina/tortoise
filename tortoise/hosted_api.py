@@ -46982,6 +46982,16 @@ class _OrgSeedSurface:
         return self._sdk._create_subject(name, **props)
 
     def create_edge(self, relation, from_id, to_id):
+        # ⛔ #15737 review P2-2 — this door has no qualifier parameter either, so
+        # it refuses a bare `access` for the same reason `link_entities` does
+        # (`pack_registry.bare_edge_refusal`). The seed itself only writes
+        # `memberOf`, but the door accepts ANY predicate: without this it is a
+        # generic door outside "every generic door", reached through the private
+        # mint that the qualified channel is supposed to be alone in using.
+        from tortoise.pack_registry import bare_edge_refusal
+        _bare_refusal = bare_edge_refusal(relation)
+        if _bare_refusal is not None:
+            raise ValueError(f"_OrgSeedSurface.create_edge: {_bare_refusal}")
         return self._sdk._create_edge(relation, from_id, to_id)
 
 

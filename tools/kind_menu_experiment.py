@@ -37,8 +37,9 @@ WHAT IT DOES NOT DO
   section is `{statement}` — so offering a point the 48-kind pack+core menu is a menu
   the classifier cannot legitimately offer. The arms measure the MODEL's choice from a
   wide, defined menu (which is what the tool set out to ask); they are NOT a product
-  delta. `widen_tail` now preserves the item's section, and the shipped point tail menu
-  is `statement` + the point-restricted shortlist. See `learnings.md` §4 learning 5.
+  delta. `widen_tail` restricts the widened menu to the item's own section, so the
+  shipped point tail menu is `statement` + the point-restricted shortlist. See
+  `learnings.md` §4 learning 5.
 """
 from __future__ import annotations
 
@@ -86,7 +87,7 @@ def build_menus(master: dict, doc_namespaces: list[str]) -> dict[str, dict[str, 
 
 def adjudicate(model, points: list[dict], menu: dict[str, str], batch: int = 25) -> dict[str, str]:
     """One batched call per 25 points, mirroring the real tail's shape."""
-    from tortoise.extractor_v2 import _complete_parsed  # noqa: PLC0415
+    from tortoise.extractor_v2 import _complete_parsed
 
     kinds_txt = "\n".join(
         f"- {k}" + (f" — {d}" if d else "") for k, d in sorted(menu.items())

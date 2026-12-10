@@ -663,7 +663,9 @@ SEMANTICS_DIRECTIONS: dict[str, str] = {
     # retrieval AND in belief propagation. `serves` is the one edge to write;
     # the consumer's dependency is IMPLIED and never written (enforced in
     # `relation_write.plan_relation_edges`, which refuses a stated `dependsOn`
-    # that is the inverse spelling of a stated `serves` over the same pair).
+    # that is the inverse spelling of a `serves` PLANNED for the same pair —
+    # planned, not merely stated: a `serves` that planning refuses takes no
+    # inverse with it).
     "realises": "->",
     "serves": "->",
     "access": "->",

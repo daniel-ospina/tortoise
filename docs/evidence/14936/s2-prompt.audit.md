@@ -2,7 +2,6 @@
 
 > ⛔ **A RECORDED SNAPSHOT, not the current render.** The audited prompt predates changes that each alter it —
 > #15642 (three new relations, the `qualifier` field, `core:outcome`) and #14964 (document kinds out of the claim menu:
-
 > `dev:runbook` and `dev:architectureDoc` are still listed in this snapshot). It has moved again since (#14936's graded
 > mitigation ladder, then the #15642 relation-narrowing sentence), so a "today's render" character count is a moving
 > target and is deliberately **not** re-pinned here — re-measure it rather than trusting a number in this file (#15666
@@ -11,7 +10,6 @@
 > figure of the audited render, not of today's prompt**. The table below is deliberately left as measured — it is the
 > audit of *that* render, and `learnings.md` §6 quotes these figures. For a current render, write a new dated file and
 > restate the figures there rather than overwriting this one.
-
 
 ## Share per region (largest first)
 

@@ -146,9 +146,16 @@ STRUCTURAL_RELS = {"performs", "produces", "uses", "authoredBy", "ownedBy",
 #: vocabularies; the literals are the standalone-box fallback, the same shape
 #: `DIRECTIONS` uses (#13913 round 18).
 _FALLBACK_OP_TYPES = {"IMPL", "NAND", "coherence"}
+#: ...and it must be the WHOLE shipped set: `realises`/`serves`/`access` are the
+#: three #15642 meanings, and a copy that lost them refused a map declaring one
+#: (`validate()`'s `label not in SEMANTICS` arm) on every bare box. ⛔ They are
+#: deliberately ABSENT from `SEMANTICS_MECHANISMS_FALLBACK` below, exactly as
+#: they are absent from the shipped `SEMANTICS_MECHANISMS`: none of the three
+#: makes the ends' confidence move, so none binds a mechanism.
 _FALLBACK_SEMANTICS = {"addresses", "supports", "refutes", "mutuallySupportive",
                        "mutuallyExclusive", "hasPart", "causes", "produces",
-                       "dependsOn", "transacts", "related", "ownedBy", "managedBy"}
+                       "dependsOn", "transacts", "related", "ownedBy", "managedBy",
+                       "realises", "serves", "access"}
 try:
     from tortoise.ep import MECHANISM_REL_TYPES as _SHIPPED_OP_TYPES
     from tortoise.pack_registry import SEMANTICS_VALUES as _SHIPPED_SEMANTICS
@@ -1813,6 +1820,11 @@ FALLBACK_SEMANTICS_DIRECTIONS = {
     "ownedBy": "->", "produces": "<-", "refutes": "->", "supports": "->",
     "hasPart": "<->", "mutuallyExclusive": "<->", "mutuallySupportive": "<->",
     "related": "-", "transacts": "-",
+    # #15642 — all three run `->` (source → target: the concrete thing realises
+    # the capability, the PROVIDER serves the CONSUMER, the doer accesses the
+    # thing). A copy that omitted them made `_fallback_direction` answer
+    # `bidirectional` for a meaning the ruling pins one-way.
+    "realises": "->", "serves": "->", "access": "->",
 }
 
 

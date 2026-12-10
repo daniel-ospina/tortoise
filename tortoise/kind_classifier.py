@@ -27,10 +27,7 @@ with all error paths fail-open and census-counted.
    (``{item_key: {content, candidates}}`` → ``{item_key: kind}`` —
    ``_parse_json`` handles objects, not arrays). The LLM's pick is
    closed-vocab gated against the index kinds; invalid picks fall back to
-   kNN top-1 (never a minted kind). ⛔ With ``widen_tail`` the candidates are
-   the WIDER section-restricted menu, never the whole declared vocabulary:
-   replacing the shortlist outright dropped the per-type restriction and let
-   an event item be handed a point kind (#14936 review P1-B).
+   kNN top-1 (never a minted kind).
 
 ## Fail-open + census
 
@@ -350,20 +347,17 @@ class KindClassifier:
                 continue
             # low margin → nearMiss rerank (tie-break only) → LLM tail
             if self._widen_tail and self._descriptions:
-                # Offer the WIDER menu for THIS ITEM'S OWN SECTION: a kind the
-                # kNN never proposed must still be choosable by the tail, but a
-                # kind outside the item's section never may be (#14936 review
-                # P1-B). `top` is REPLACED here, so without the restriction the
-                # per-type candidate set that
-                # `index.nearest(..., restrict=self._restrict(type))` just
-                # applied is thrown away for every item that reaches the tail.
-                # Measured on the real master: `descriptions` is
-                # `pack_kinds ∪ points` (46 entries — 45 pack kinds +
-                # `statement`) and ZERO of the 18 objects / 5 subjects /
-                # 7 events, so an EVENT item was handed a menu holding no event
-                # kind at all, and an ENTITY could be given `statement` (a POINT
-                # kind). `_apply_classify_kinds` writes the answer with no
-                # section check, so nothing downstream caught it.
+                # offer the full declared menu, not the shortlist: a kind the kNN never
+                # proposed must still be choosable by the tail. Similarity is the kNN
+                # score where known, else 0.0 -- the model chooses by KIND FIT.
+                #
+                # ⛔ #15666 review P1-B — "the full menu" means the full menu for
+                # THIS item's SECTION, not every declared kind. Replacing `top`
+                # with the whole description map discarded the per-type
+                # restriction the kNN had just applied (`_restrict` above), so a
+                # POINT item was offered the object and event kinds too and could
+                # be assigned one — the section boundary the index exists to
+                # enforce, re-opened on the one path that bypasses the index.
                 #
                 # ⛔ And the kNN's own candidates are UNIONED back, not replaced
                 # (#15666 review B pass-2): `descriptions` carries the PACK and
@@ -373,28 +367,14 @@ class KindClassifier:
                 # (measured on the real spec: an entity's top-5 lost
                 # `core:Project`/`core:Problem`/…, i.e. the likeliest answer).
                 # The menu therefore only ever WIDENS, which is what this step is
-                # supposed to do. The shortlist's kinds are added back because
-                # they are already section-restricted and may carry no
-                # description (the core object/subject/event kinds). Similarity
-                # is the kNN score where known, else 0.0 — the model chooses by
-                # KIND FIT.
-                #
-                # ⛔ The section check is applied to the UNIONED kNN kinds too,
-                # not only to `descriptions` (one rule for the whole menu):
-                # `top` normally arrives already restricted by
-                # `index.nearest(restrict=…)`, so this is a no-op in production —
-                # but it is the boundary the step exists to hold, and a menu that
-                # only re-checks HALF of itself is a boundary with a hole in it.
+                # supposed to do.
                 known = {k: s for k, s in top}
                 allow = self._restrict(item.get("type"))
                 widened = [(k, known.get(k, 0.0)) for k in self._descriptions
                            if allow is None or k in allow]
                 offered = {k for k, _s in widened}
-                widened.extend((k, s) for k, s in top
-                               if k not in offered
-                               and (allow is None or k in allow))
+                widened.extend((k, s) for k, s in top if k not in offered)
                 top = widened
-
             try:
                 reranked = self._near_miss_rerank(top)
             except Exception as e:  # fail-open: a raising rerank must not
