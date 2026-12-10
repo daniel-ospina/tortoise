@@ -8212,6 +8212,52 @@ test("#14700: the conflict LINE prints a HEADER-only wait (legacy race)", async 
   );
 });
 
+test("#14700: the caller's wait is normalised like the Python leg's", () => {
+  // The Python twin is pinned by `test_the_renderable_wait_is_total`; without this
+  // row the Pi guard can be reduced to a bare `typeof === "number"` and every suite
+  // stays green while `NaN`/`Infinity`/`-1` render `retry_after=NaNs` etc. — the
+  // one-input-two-renderings divergence the guard exists to prevent.
+  //
+  // MUTATION THAT REDS THIS: replace `callerWait` with
+  // `typeof retryAfterS === "number" ? retryAfterS : undefined`.
+  const rejected = [Number.NaN, Number.POSITIVE_INFINITY,
+                    Number.NEGATIVE_INFINITY, -1];
+  for (const wait of rejected) {
+    const line = refusalCodeLine(409, "bare prose", wait);
+    assert.ok(!line.includes("retry_after="), `${String(wait)} rendered a wait: ${line}`);
+  }
+  assert.equal(
+    refusalCodeLine(409, "bare prose", 30),
+    "HTTP 409 code=capture_state_conflict retry_after=30s",
+  );
+  assert.equal(
+    refusalCodeLine(409, "bare prose", 0),
+    "HTTP 409 code=capture_state_conflict retry_after=0s",
+  );
+});
+
+test("#14700: a standing block is carried by CLASS, not by a known reason string", async () => {
+  // A 409's recorded `reason` is the server's own `detail.code` when it sent one, so
+  // a proxy/gateway conflict is recorded under a name this leg does not know. An
+  // allowlist of the two canonical codes let the next filing-nothing pass erase that
+  // block — the false PASS the `filed === 0` carry exists to close.
+  //
+  // MUTATION THAT REDS THIS: compare `previous.reason` only (drop `status === 409`).
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-unrelated"));
+  writeCaptureStatus(spool, {
+    version: 1,
+    state: "blocked",
+    reason: "proxy_conflict",
+    status: 409,
+    updated_at: new Date(0).toISOString(),
+  });
+  await sessionStartLines(spool, statusFetch(503, "upstream is down").fetchImpl);
+  const kept = readCaptureStatus(spool);
+  assert.equal(kept?.state, "blocked", "a 409 block under an unknown code was erased");
+  assert.equal(kept?.reason, "proxy_conflict");
+});
+
 test("#14350: an EXPIRED lease is never RESURRECTED by its own holder", async () => {
   // `renew` is a read-then-`rename` with no compare, so when OUR claim has
   // expired but a peer has not yet taken it over, every check `renew` can make

@@ -4904,8 +4904,15 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
         # finding). Any other stale cause IS superseded here, unchanged.
         prior = read_capture_status(root)
         prior_reason = (prior or {}).get("reason")
-        prior_is_conflict = prior_reason in (CAPTURE_STATE_CONFLICT_CODE,
-                                             CAPTURE_IN_FLIGHT_CODE)
+        # ⛔ THE CLASS, not a two-string allowlist. A 409's recorded `reason` is the
+        # server's own `detail.code` whenever it sent one, so a proxy or gateway that
+        # names its own conflict is recorded under that name — and an allowlist of
+        # the two codes THIS server emits would let the next filing-nothing pass
+        # erase a real standing block (a false PASS, review round 7). The record's
+        # `status` is what the conflict arm always writes; the code check stays as a
+        # belt for a record written by an older leg.
+        prior_is_conflict = (prior or {}).get("status") == 409 or prior_reason in (
+            CAPTURE_STATE_CONFLICT_CODE, CAPTURE_IN_FLIGHT_CODE)
         if prior_is_conflict and summary.filed == 0:
             record = dict(prior)
             record["updated_at"] = _now_iso()

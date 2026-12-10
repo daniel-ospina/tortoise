@@ -8262,9 +8262,16 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         // made `tortoise doctor` report a healthy box while recording was still
         // switched off (review finding — the Python half alone left the Pi leg
         // erasing the record whenever it drained last).
+        // ⛔ THE CLASS, not a two-string allowlist (the Python twin's rule): a 409's
+        // recorded `reason` is the server's own `detail.code` when it sent one, so a
+        // proxy or gateway naming its own conflict is recorded under that name — and
+        // an allowlist would let the next filing-nothing pass erase a real standing
+        // block. `status` is what the conflict arm always writes; the code check
+        // stays as a belt for a record written by an older leg.
         const priorIsConflict =
           previous?.state === "blocked" &&
-          (previous.reason === CAPTURE_STATE_CONFLICT_CODE ||
+          (previous.status === 409 ||
+            previous.reason === CAPTURE_STATE_CONFLICT_CODE ||
             previous.reason === CAPTURE_IN_FLIGHT_CODE);
         next = priorIsConflict && summary.filed === 0
           ? { ...previous, updated_at: new Date().toISOString() }

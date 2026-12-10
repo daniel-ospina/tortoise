@@ -676,6 +676,38 @@ def test_the_drain_LINE_prints_a_HEADER_only_wait(tmp_path, monkeypatch):
     assert "capture conflict (HTTP 409 code=capture_state_conflict retry_after=30s)" in err, err
 
 
+def test_a_standing_block_under_an_UNKNOWN_conflict_code_is_carried(tmp_path):
+    """The carry is a property of the CLASS, not a two-string allowlist: a 409's
+    recorded `reason` is the server's own `detail.code` when it sent one, so a proxy or
+    gateway conflict is recorded under a name this leg does not know — and an allowlist
+    of the two canonical codes let the next filing-nothing pass erase that block (a
+    false PASS, review round 7).
+
+    MUTATION THAT REDS THIS: test `prior_reason in (…)` only (drop `status == 409`).
+    """
+    from tortoise.capture_spool import write_capture_status
+
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("unrelated"))
+    write_capture_status(root, {
+        "version": 1,
+        "state": "blocked",
+        "reason": "proxy_conflict",
+        "status": 409,
+        "updated_at": "2026-12-10T00:00:00.000Z",
+    })
+
+    summary = flush_spool(
+        root,
+        lambda payload: PostOutcome(ok=False, status=503, detail="upstream is down"),
+        now=1000.0,
+    )
+    assert summary.attempted == 1 and summary.filed == 0
+    record = read_capture_status(root)
+    assert record["state"] == "blocked", "a 409 block under an unknown code was erased"
+    assert record["reason"] == "proxy_conflict"
+
+
 def test_the_record_does_not_depend_on_queue_order(tmp_path):
     """A standing policy 409 is followed by an in-flight race in the SAME pass
     (reachable on a two-producer box: admission raises the typed in-flight 409
