@@ -6531,6 +6531,24 @@ surfaces:
   # Not carve-out and not slow: an embedded graph plus a
   # real JSONL journal, DB-free — see its `durations` row.
   - test_9836_id_addressed_repoint.py
+  # #15734 — the Event-identity slice (`:Event` keys on canonical `id`; `eventId`
+  # is the mirrored read alias). Registered against `core` for the same reason as
+  # `test_9836_id_addressed_repoint.py` directly above: every subject it drives
+  # (`tortoise/projection/entities.py`, `tortoise/projection/__init__.py`,
+  # `tortoise/session_indexer.py`, `tortoise/record_projection.py`) is a
+  # `core`-selected surface, and `classify_test_file` returns `None` for an
+  # unregistered file — so without this row the file would be selected by NO
+  # surface at all, which is the under-selection class `#3400` names.
+  # Not carve-out and not slow: four of its five cases build a throwaway
+  # EMBEDDED FalkorDB; the fifth is the live-lane CLI leg and skips visibly
+  # without `TORTOISE_DB_URI`.
+  - test_15734_event_canonical_id.py
+  # #15691 — the props door's EP-dirty marking. Added with #15734 because the
+  # merge of `origin/main` `701c209bd7` carried the FILE without its manifest row,
+  # so `--integrity` reported `manifest drift` for it on every PR built on that
+  # base. Same `core` registration reasoning; GRAPH-TOUCHING (an embedded
+  # FalkorDB per case through `TortoiseSDK(tmp_path/…)`), DB-free and model-free.
+  - test_15691_props_door_marks_dirty.py
   # #9187 (epic #7879, #9078's foundation child): the RECORD-WRITE SEAM — the one
   # production boundary that drives `record_projection.replay` on the caller's
   # transaction, with its arming surface (`TORTOISE_RECORD_DSN`, default OFF),
