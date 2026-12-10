@@ -1471,10 +1471,11 @@ binding.
 above are the reason to leave the docstring alone, not a gate that enforces it — and an
 address in that docstring is not a live citation this bundle grades. ⛔ They are also NOT spelled
 here: this bundle's own rule is that a sentence DESCRIBING a citation must not put its token back
-into the population the citation arm sweeps (measured — writing the two tokens here redded
-`test_every_CODE_citation_in_the_documents_is_one_an_artifact_carries`, because no artifact carries
-them). Fixing it means re-cutting the producing commit's hash record, which is a separate decision
-rather than a re-point.
+into the population that arm swept (measured before its deletion: writing the two tokens here
+redded `test_every_CODE_citation_in_the_documents_is_one_an_artifact_carries`, because no artifact
+carried them). Correcting the docstring was gated on re-cutting the producing commit's hash record;
+with that arm deleted it is an ordinary prose edit — a decision about what the record should say,
+not a re-point.
 
 The one defect this pass found was in the rule's own description, not the rule. `_prose_tokens()`'s
 comment stated the excluded population as `### 8.1` to `### 8.19`; it was written when 8.19 was the

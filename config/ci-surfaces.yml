@@ -1028,7 +1028,10 @@ version: 1
 # commit that took it (`git log`).
 # ⛔ THIS BLOCK ARRIVES SPLICED, REPEATEDLY, and that is mechanical rather than mysterious:
 # `config/ci-surfaces.yml` carries a `merge=union` driver, so a fold applies BOTH parents'
-# derivations and the guard then reads `<est stated twice>` / `<ceil stated 2 times>`. ⛔ NOT on
+# derivations, and the guard that read a duplicated claim from them (`<est stated twice>` /
+# `<ceil stated 2 times>`) was RETIRED by `#15448` — at this head nothing reads either marker, so
+# a spliced copy of this block does not red a marker reader; what reds a duplicated span now is
+# `test_the_fast_shards_header_block_states_no_span_twice` (its repeated-span window). ⛔ NOT on
 # every fold, and the quantifier matters: `union` fires on a CONFLICTING hunk, so a fold with this
 # block changed on ONE side applies that one derivation and cannot splice it. The copies
 # disagree on the FIGURES, and the bases this lane has folded do NOT all emit distinct partitions —
