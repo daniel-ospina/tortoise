@@ -173,9 +173,11 @@ def assert_prereg_binding(prereg: str, head: str) -> str:
     §0 property — *"This document is frozen by its commit … so a threshold edited after the numbers
     are in cannot be served"* — held for the document's bytes and not for its identity.
 
-    The CI gate cannot see it either: ``tools/capstone_preregistration_check.py`` orders the WORKTREE
-    document's add-epoch against the log's and reads a log's ``prereg=`` only to test for
-    ``UNPREREGISTERED``, so it never compares a SCORED log's ``prereg=`` against history.
+    No gate sees it: ``tools/capstone_preregistration_check.py`` used to order the WORKTREE
+    document's add-epoch against the log's and read a log's ``prereg=`` only to test for
+    ``UNPREREGISTERED`` — it never compared a SCORED log's ``prereg=`` against history — and that
+    module was deleted with the ``#7949``/``#9075`` pin suite, taking the CI step that ran it
+    with it.
 
     Two mechanical conditions, both checked before any model call:
 

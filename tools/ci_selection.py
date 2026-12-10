@@ -3022,8 +3022,7 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              "docs/evidence/7950-capstone/",
              # #9076: the E1+E2 evidence bundle
              # (`docs/evidence/7949-capstone/` — the probe, the corpus JSON and its
-             # builder, the evidence log) and its structural checker
-             # (`tools/e1_e2_census_check.py`) are read by `core`-registered pins
+             # builder, the evidence log) is read by `core`-registered pins
              # (`tests/test_referentiality_11021.py` re-derives against the corpus;
              # `tests/test_9889_capstone_probes.py` pins the sibling probes). The
              # pin that named this row until #15731 (`test_e1_e2_measurement.py`)
@@ -3104,28 +3103,17 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # Pinned by tests/test_ci_selection.py::
              # test_the_step1_eval_evidence_doc_selects_core_not_tier1.
              "docs/ax/how-to-use-tortoise-step1-eval.md",
-             # `tools/` is a flat NON_PYTHON_PREFIXES entry too, so the checker was
-             # swallowed by the same early return; its pins are `core`-registered
-             # and hermetic, so `core` is the right lane (the shape
-             # `tools/lane_stash.py` above takes).
-             "tools/e1_e2_census_check.py",
-             # #9080 (#9089 review): the capstone gate itself
-             # (`tools/capstone_verdict_check.py`) — the closing rule for epic
-             # #7949 — is read by `core`-registered pins
-             # (`tests/test_9889_capstone_probes.py`,
-             # `tests/test_referentiality_11021.py`; the file it owned directly,
-             # `tests/test_7949_capstone_verdict_check.py`, was deleted with the
-             # #7949 pin suite in #15731). Without this row a GATE-ONLY diff came back
-             # `surfaces=[], full=False`: the pin ran only because it also sits in
-             # the `tier1` curated list, so `core` — the surface the comment in
-             # `config/ci-surfaces.yml` names as its home — was nominal, and one
-             # `tier1` edit would have dropped the pin silently (measured before
-             # this entry: `select(['tools/capstone_verdict_check.py'])` →
-             # surfaces=[], pin present only via tier1). Same shape and remedy as
-             # `tools/e1_e2_census_check.py` above, and the same polarity note:
-             # this is a cost/home fix, not a hole fix. Pinned by
-             # tests/test_ci_selection.py::test_the_capstone_gate_change_selects_core_not_tier1.
-             "tools/capstone_verdict_check.py",
+             # ⛔ #15749 review: TWO rows were DROPPED here, not re-justified —
+             # `tools/e1_e2_census_check.py` and `tools/capstone_verdict_check.py`.
+             # The pins that read them (`test_e1_e2_measurement.py`,
+             # `tests/test_7949_capstone_verdict_check.py`) were deleted with the
+             # #7949/#9075 pin suite in #15731; no surviving test reads either file,
+             # and the comments that stood here named readers that do not (measured:
+             # `rg -c` over `tests/test_9889_capstone_probes.py` and
+             # `tests/test_referentiality_11021.py` → 0 and 0). A row whose
+             # justification is false reads as coverage, so both went; a change to
+             # either tool now takes the docs-only early return like any other
+             # `tools/` path that no test reads.
              # #4030: `supabase/config.toml` is the committed LOCAL-stack config,
              # and every env var it resolves by `env(NAME)` substitution must be
              # declared in `.env.example` — the guard for that pair
@@ -5304,8 +5292,8 @@ def select(changed_files: list[str], event: str, manifest: dict,
     # cannot run in a URI-SET leg; these cannot run in a URI-EMPTY one, and the
     # tier-2 PR legs ARE URI-empty BY DESIGN — both the URI and EXPECT_URI are
     # emptied, which is what keeps the E2E-6 tripwire INERT on the tier-2 shape
-    # (it arms only when full==true, where both are set; python-ci.yml:1254-1255
-    # and 2529-2530; epic #1647 Task 9, cycle-6 P2-8), so 'provision the URI' is
+    # (it arms only when full==true, where both are set; the `URI=""`/`EXPECT_URI=""`
+    # writes in the tier-2 legs; epic #1647 Task 9, cycle-6 P2-8), so 'provision the URI' is
     # a reversal of a recorded
     # decision, not an available fix. Handed to such a leg each of these
     # module-skips at import, so it collects ZERO tests and `pytest
@@ -5314,7 +5302,7 @@ def select(changed_files: list[str], event: str, manifest: dict,
     # no `FAILED <nodeid>` for the merge rail to attribute — it refuses for want
     # of a failure identity (the #6798 shape; #6390 was clean-reviewed AT HEAD,
     # `mergeable=true`, `behind=0`, and still unlandable). A shard left with no
-    # files hits the empty-shard branch at python-ci.yml:1298 ('no selected files
+    # files hits the empty-shard branch in `python-ci.yml` ('no selected files
     # for this shard — no manifest (guard skips)') and greys out green having run
     # nothing — honest only because a tier-2 selection cannot get that small
     # (`tier1` is FAR larger than `fast_shards:` 10 — 73 rows at the commit that

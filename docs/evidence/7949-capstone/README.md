@@ -763,7 +763,7 @@ counted twice:
 
 | | what it counts | derived by |
 |---|---|---|
-| **29** | **sentences** in the corpus fixture matching the pre-registration's own 24 `hedge_scope_lexemes` (of 343 sentences) | `capstone_preregistration_check.derive_corpus_facts` |
+| **29** | **sentences** in the corpus fixture matching the pre-registration's own 24 `hedge_scope_lexemes` (of 343 sentences) | `capstone_preregistration_check.derive_corpus_facts` — retired in #15731; see the archival note above |
 | **25** | **planted qualifiers** in the sealed gold, which is what `score_qualifiers` classifies | `gold/<session>.gold.json → planted_qualifiers` |
 
 | session | marker sentences | planted qualifiers |
@@ -1116,7 +1116,8 @@ witnessed steps is printed — an honest finding for `#7949`, never a guess.
   instrument's `n` is 25 planted qualifiers; the record's denominator is 29 marker-bearing
   sentences; the C9 section above measures why those cannot be reconciled arithmetically (markers
   exceed qualifiers in 3 sessions and fall short in 2; wp05 has 3 qualifiers and 0 marker sentences)
-  and pins it in `tests/test_7949_e5_population_reconcile.py`. The ARITHMETIC question is answered;
+  and pinned it in `tests/test_7949_e5_population_reconcile.py` — a file #15731 deleted with the
+  `#7949`/`#9075` pin suite, so nothing re-checks the argument now. The ARITHMETIC question is answered;
   which count is CANONICAL — i.e. what E5's denominator should be — is `#5087`'s to carry (`#9738`,
   which owned it until 2026-11-02, CLOSED that morning on its own §10 *record* correction — which is
   not a measurement of this number), so neither number is called final here.

@@ -155,11 +155,13 @@ __all__ = [
 JUDGEMENT_STATES = ("met", "unmet", "unknown")
 
 #: The comparator spellings this table recognises, each mapped to the ONE
-#: semantic comparison it means. The set converges with the two places in this
-#: repo that already compare a measured value against a declared bar
-#: (``tools/capstone_preregistration_check.py::COMPARATORS``, whose operator set
-#: is ``<=``/``>=``/``<``/``>``/``=``/``≤``/``≥``; and
-#: ``battery/config/thresholds.yaml``) rather than inventing a fourth dialect.
+#: semantic comparison it means. The set converges with the places in this
+#: repo that compare a measured value against a declared bar — the operator set
+#: ``tools/capstone_preregistration_check.py::COMPARATORS`` carried
+#: (``<=``/``>=``/``<``/``>``/``=``/``≤``/``≥``; that module was deleted with the
+#: ``#7949``/``#9075`` pin suite in ``#15731``, so the set is recorded here rather
+#: than deferred to) and ``battery/config/thresholds.yaml`` — rather than
+#: inventing a fourth dialect.
 #: ``==``/``!=``/``≠`` are admitted as spellings of ``=``/``!=`` because a pack
 #: author will write them, and silently judging on an unrecognised operator
 #: would be the worst outcome available: a state computed from nothing.

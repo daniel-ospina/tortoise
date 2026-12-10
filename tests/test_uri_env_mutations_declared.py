@@ -1898,7 +1898,7 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # sibling shards were then cancelled by the NEXT push on the PR SUPERSEDING that
     # run (`concurrency: cancel-in-progress: github.event_name == 'pull_request'`,
     # python-ci.yml:154) — not by fail-fast: all three matrices set
-    # `fail-fast: false` (python-ci.yml:756, :2218, :3420) and no `fail-fast: true`
+    # `fail-fast: false` (all three python-ci.yml matrices) and no `fail-fast: true`
     # exists in this repo. That supersede left the predicate at
     # `VERDICT: UNMEASURED` and `python-ci-gate` at `failure`, because a cancelled
     # shard's failure set cannot be measured. Triaged as

@@ -213,7 +213,8 @@ def _abort(reason: str, nodeid: str = "tests/test_x.py") -> _FakeCollectReport:
         # an UNDECLARED lane (the #4221 class — 26 tests green for months).
         (_abort("no fastapi on this interpreter"), {}, True),
         # …but NOT on the lane that declared itself URI-less, because CI runs no
-        # skip matcher there at all: `--manifest-only` (python-ci.yml:3047-3052),
+        # skip matcher there at all: `--manifest-only` (python-ci.yml's own comment on
+        # that flag),
         # "this lane's skips are the expected state (URI unset), so the
         # docker-calibrated skip matchers would false-red every e2e module (24,
         # measured)". These are the tests/e2e/* OPT-IN gates — not live-storage

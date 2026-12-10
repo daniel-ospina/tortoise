@@ -1283,9 +1283,10 @@ def test_the_arm_drivers_truthiness_copy_is_the_repos_contract():
     declares OFF, which is the exact concern `DEFAULT_ON_KEYS`' comment raises.
 
     `tests/test_7949_capstone_measure.py::test_the_arm_vocabulary_is_the_repos_
-    truthiness_contract` holds the SCORER's copy to the contract; this holds the
-    DRIVER's, because a second unpinned mirror is how the two directions of one
-    comparison drift apart.
+    truthiness_contract` used to hold the SCORER's copy to the contract; `#15731`
+    deleted it with the `#7949`/`#9075` pin suite, so the SCORER's copy is now
+    UNPINNED and this test holds the DRIVER's alone — which is why the two
+    directions of one comparison can drift apart with nothing left to say so.
     """
     from tortoise.env_truthy import FALSY, TRUTHY, is_truthy
 

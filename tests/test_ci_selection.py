@@ -4670,29 +4670,32 @@ def test_extractor_tooling_change_selects_core_and_ep_not_tier1():
 
 def test_e1_e2_evidence_bundle_change_selects_core_not_the_docs_only_return():
     # #9076: the E1+E2 evidence bundle (`docs/evidence/7949-capstone/` — the probe,
-    # the corpus JSON + builder, the evidence log) and its structural checker
-    # (`tools/e1_e2_census_check.py`) are read by live `core`-registered pins
-    # (`test_referentiality_11021.py` re-derives against the corpus;
+    # the corpus JSON + builder, the evidence log) is read by live `core`-registered
+    # pins (`test_referentiality_11021.py` re-derives against the corpus;
     # `test_9889_capstone_probes.py` pins the sibling probes). The pin named here
     # until #15731 (`test_e1_e2_measurement.py`) was deleted with the #7949 pin
-    # suite; the CORE_ALSO entries stay because these pins still need them.
-    # MEASURED before the CORE_ALSO entries: all three paths
-    # returned `surfaces=[]`, `full=False`, 50 files — `docs/` and `tools/` are
-    # flat NON_PYTHON_PREFIXES entries, so the changed list came back empty and
+    # suite; the CORE_ALSO entry stays because these pins still need it.
+    # ⛔ The structural checker `tools/e1_e2_census_check.py` is NOT in the loop
+    # below and its CORE_ALSO row is GONE (#15749 review): the only pin that ran it
+    # was `test_e1_e2_measurement.py`, and no surviving test reads the file
+    # (`rg -c e1_e2_census_check tests/test_9889_capstone_probes.py` → 0). A row
+    # whose comment names readers that do not read it reads as coverage.
+    # MEASURED before the CORE_ALSO entry: the three bundle paths
+    # returned `surfaces=[]`, `full=False`, 50 files — `docs/` is a
+    # flat NON_PYTHON_PREFIXES entry, so the changed list came back empty and
     # select() took the docs-only early return (tier-1 smoke). The pin ran there
     # only because this PR dual-registers it in `tier1`; `tier1` is a CURATED
     # list, so the guard's owning surface was nominal and one tier1 edit from
     # dropping it silently. These asserts are on the `core` arm, which is what the
-    # entries create: after the change, `surfaces=['core']` and the pin is present.
-    # Mutation check: removing either CORE_ALSO entry restores `surfaces=[]` and
+    # entry creates: after the change, `surfaces=['core']` and the pin is present.
+    # Mutation check: removing the CORE_ALSO entry restores `surfaces=[]` and
     # fails the FIRST assert (`"core" in r["surfaces"]`), which is the one that
     # names the owning surface. The second assert (`full is False`) still PASSES on
     # the docs-only early return, which returns `full: False` — the mutation is
     # caught by the surface assert, not by that one (#9110 review P3).
     for path in ("docs/evidence/7949-capstone/probes/e1_e2_probe.py",
                  "docs/evidence/7949-capstone/corpus/e1e2_corpus.json",
-                 "docs/evidence/7949-capstone/e1-e2.log",
-                 "tools/e1_e2_census_check.py"):
+                 "docs/evidence/7949-capstone/e1-e2.log"):
         r = _sel([path])
         assert "core" in r["surfaces"], (path, r["surfaces"])
         assert r["full"] is False, (path, r)
@@ -5879,28 +5882,6 @@ def test_capstone_probe_change_selects_core_not_tier1():
         assert "core" in r["surfaces"], (path, r)
         assert "test_7950_capstone_probe.py" in r["test_files"], (path, r)
         assert r["full"] is False, (path, r)
-
-
-def test_the_capstone_gate_change_selects_core_not_tier1():
-    # #9089 review P2: the GATE itself (tools/capstone_verdict_check.py) is read by
-    # `core`-registered pins (`test_9889_capstone_probes.py`,
-    # `test_referentiality_11021.py` — the file it pinned directly,
-    # `tests/test_7949_capstone_verdict_check.py`, was deleted with the #7949 pin
-    # suite in #15731, so the row is asserted against the pins that survive).
-    # `config/ci-surfaces.yml` names `core` as its home. Before the
-    # CORE_ALSO row a gate-only diff came back with NO surface at all and the
-    # pin ran only because it also sits in the `tier1` curated list, so `core`
-    # was nominal and one `tier1` edit would have dropped the pin silently
-    # (the #1349/#3332/#3616 class, reached through the docs-only early return
-    # rather than through `_selection_relevant`).
-    #
-    # MEASURED before the row (2026-10-20, `select()` in-process):
-    # `_sel(["tools/capstone_verdict_check.py"])` -> surfaces=[], full=False.
-    # Mutation check: removing the CORE_ALSO row fails assert 1 below.
-    r = _sel(["tools/capstone_verdict_check.py"])
-    assert "core" in r["surfaces"], r
-    assert "test_9889_capstone_probes.py" in r["test_files"], r
-    assert r["full"] is False, r
 
 
 def test_the_capstone_evidence_bundle_selects_core_not_tier1():

@@ -4687,9 +4687,13 @@ def _unregistered_de_numbered_pointers(
     """Every `python-ci.yml` prose POINTER in `text` that no register entry covers.
 
     The register loop is one-directional — it resolves each REGISTERED pointer — so a pointer this
-    file GAINS is an unchecked claim that reds nothing. That is the hole the wall-clock doc's
-    `_unregistered_wall_clock_citations` closes in the other direction, and the reason is the same:
-    the PR whose whole purpose was correcting citations added three outside the register.
+    file GAINS is an unchecked claim that reds nothing. That is the hole the completeness arm below
+    closes in the other direction, and the reason is the same: the PR whose whole purpose was
+    correcting citations added three outside the register. (This file's own
+    `_unregistered_wall_clock_citations` closed the same direction for
+    `docs/ops/ci-wall-clock.md`'s citations until `#15731` deleted that arm with the
+    `#7949`/`#9075` suite, so the completeness arm below is now the surviving example of
+    the shape rather than a copy of a live sibling.)
 
     ⛔ Coverage is STRUCTURAL — the pointer's own `#` comment block must name a registered marker —
     and not a proximity window: the arm and the register must agree on ONE definition of coverage.
@@ -4956,7 +4960,8 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
             f"{rel}'s de-numbered pointer to `python-ci.yml` does not resolve: " + "; ".join(problems)
         )
         # ── COMPLETENESS, the reverse direction: a pointer this file GAINS must join the register ──
-        # Same hole the wall-clock doc's `_unregistered_wall_clock_citations` closes: the loop above
+        # Same hole this file's own `_unregistered_wall_clock_citations` closed for the
+        # wall-clock doc until `#15731` deleted it with the `#7949`/`#9075` suite: the loop above
         # only resolves REGISTERED pointers, so a new prose pointer is an unchecked claim. Scoped to
         # the pointer SHAPE, not to every `python-ci.yml` mention — `ci.yml` names the file 17 times
         # and fifteen of those are prose references or a `uses:` caller, not citations.

@@ -412,7 +412,10 @@ with the `provenance-stale` label instead of letting it be acted on silently. It
 > `test_7949_capstone_verdict_check.py::test_the_epic_scopes_verdict_gate_cites_resolve_where_they_say`),
 > each of which re-reds `main` on the next insertion above its cite. Deleting those is the same
 > action and the same rule; it was not done here because they were GREEN at this head and this
-> lane's scope was the red set. The carve-out's PERMISSION is unchanged (an address pin a
+> lane's scope was the red set. ⛔ **#15731 THEN DELETED BOTH FILES** (with `tools/capstone_preregistration_check.py`
+> and the rest of the `#7949`/`#9075` pin suite, under the `#14948` ruling), so the surviving
+> address pins this note deferred are gone too — the paragraph above is the record of the
+> 2026-12-06 state, not of this head. The carve-out's PERMISSION is unchanged (an address pin a
 > customer-facing artefact needs is still legal and still gated) and `tests/_cite_resolution.py` is
 > still KEPT; what changed is that it currently has NO caller. Whether the repo keeps a
 > consumer-less resolver, and whether the surviving address pins go, are the owner's calls,

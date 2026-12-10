@@ -20,10 +20,14 @@ artifact pin left behind:
    data-exposure invariant, not a formatting one (#10214).
 
 ⛔ Deliberately absent: the exact censuses (`Point=27` / `Point=149`), the registration
-reads that bound those numbers to `docs/evidence/7949-capstone/`, `path:line` citations
-of `hosted_api`/`sdk`, and the seam-ledger/`DOOR_KEYS` scrub machinery. Those measured
-the ARTIFACT — the archival numbers stay in `docs/evidence/7949-capstone/` as evidence,
-and nothing here re-pins them.
+reads that bound those numbers to `docs/evidence/7949-capstone/`, and `path:line`
+citations of `hosted_api`/`sdk`. Those measured the ARTIFACT — the archival numbers stay
+in `docs/evidence/7949-capstone/` as evidence, and nothing here re-pins them.
+
+The lever scrub is KEPT, and it is not an artifact pin: an inherited lever moves the
+population the negative control measures and reds it with a message asserting "the door's
+census moved" — a false red pointing at the wrong thing (#10983 review, round 12). See
+`_SCRUBBED_LEVERS`.
 """
 from __future__ import annotations
 
@@ -35,6 +39,63 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 
 _LANE_ENV = "TORTOISE_SESSION_EXTRACTOR"
+
+#: Every environment lever that can move the population the two-lane control measures.
+#:
+#: The deleted `tests/test_7949_c2_door.py` DERIVED this set from the probe's own
+#: `DOOR_KEYS` and `SEAM_LEDGER` (union, deduped), so a lever added to the probe could not
+#: fall outside the control's isolation. The probe is archived for the NUMBERS, not for the
+#: levers — the tables are still in it — but a control this file owns should not import an
+#: archived probe to find out what to scrub, so the union is written out. If a lever is
+#: added there, add it here: an inherited `=1`/`=0` moves the census this control compares
+#: and reds it with a message about the door.
+_SCRUBBED_LEVERS = (
+    # the probe's `DOOR_PINNED_OFF` — pinned to UNSET, which is the shipped default
+    "TORTOISE_SESSION_EXTRACTOR",
+    "TORTOISE_EXTRACTOR",
+    "TORTOISE_LABEL_ORDER",
+    "TORTOISE_LABEL_ORDER_SEED",
+    "TORTOISE_SESSION_LLM_MOCK",
+    "TORTOISE_EXTRACTOR_PROMPT",
+    "TORTOISE_EXTRACT_MODEL",
+    "TORTOISE_EXTRACTOR_MAX_TOKENS",
+    "TORTOISE_EXTRACTOR_ESCALATION_TOKENS",
+    "TORTOISE_REFERENTIALITY",
+    "TORTOISE_CONTEXT_ENRICH",
+    "TORTOISE_CHANGE_FEED",
+    "TORTOISE_SUBJECT_TAU_HI",
+    "TORTOISE_SUBJECT_TAU_LO",
+    "TORTOISE_RENARRATE_KEEP_RATE",
+    "TORTOISE_S3_DISPATCH_JEV",
+    "TORTOISE_PARTIAL_GAP_FILL",
+    "TORTOISE_S4_EMBED_JSON",
+    "TORTOISE_S3_DISPATCH_ESCALATE",
+    # …its `DOOR_PINNED_ON` — default-ON keys, where UNSET restores the shipped default
+    "TORTOISE_S4_DELTA",
+    "TORTOISE_JSON_MODE",
+    "TORTOISE_IDENTIFIER_TOKENS",
+    "TORTOISE_UNDERSCORE_TERMS",
+    "TORTOISE_STATE_VALUE_VERBATIM",
+    # …and the `SEAM_LEDGER` flags a behaviour seam reads on the write path (the rest are
+    # already in the two lists above)
+    "TORTOISE_VET",
+    "TORTOISE_CLASSIFY_LATER",
+    "TORTOISE_S2_DECISION_SEAM",
+    "TORTOISE_VALUE_GATE",
+)
+
+
+def _scrub_levers(monkeypatch) -> None:
+    """Isolate this control from the operator's shell (pytest's own guidance).
+
+    `os.environ` is process-global state, so its isolation belongs to the test: the two
+    lanes are compared on the population they BUILD, and a lever inherited from the shell
+    moves that population under a message that would blame the door or the lane selector.
+    `monkeypatch` restores every key at teardown.
+    """
+    for key in _SCRUBBED_LEVERS:
+        monkeypatch.delenv(key, raising=False)
+
 
 _LABELS = ("Object", "Point", "Event", "Session", "Operator")
 
@@ -116,6 +177,7 @@ def test_the_two_lanes_build_structurally_different_graphs(monkeypatch):
     conversation = load_fixture(sid)["conversation"]
     assert conversation, f"fixture {sid} carries no conversation"
 
+    _scrub_levers(monkeypatch)
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     measured: dict[str, dict] = {}
     for lane in ("v2", "m2"):
@@ -173,5 +235,5 @@ def test_the_step_witness_forwards_counts_and_never_candidate_text():
     assert "Ana Ruiz owns the rollout" not in rendered, (
         "the witness carried extracted candidate text — a per-candidate surface was "
         f"forwarded: {witness['vet']}")
-    assert "payload" not in rendered or '"payload"' not in rendered, (
+    assert '"payload"' not in rendered, (
         "the witness forwarded the Layer-1 payload")

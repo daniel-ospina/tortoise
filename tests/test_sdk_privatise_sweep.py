@@ -66,8 +66,9 @@ def _base_is_readable(rev: str) -> bool:
     `actions/checkout`, and no `unshallow` anywhere under `.github/`), so a historical
     `SWEEP_BASE` is ABSENT by construction there and `_sdk_source()` exits the session
     (`SystemExit`, not a skip) — which reds the very job that runs this file. The arm
-    below therefore asks the question first and skips on ABSENCE, the same idiom as
-    `tests/test_7949_capstone_measure.py` (`git show <sha>:…` → `pytest.skip`) and
+    below therefore asks the question first and skips on ABSENCE, the same idiom as the
+    since-deleted `tests/test_7949_capstone_measure.py` (`git show <sha>:…` → `pytest.skip`;
+    removed with the #7949 pin suite in #15731) and
     `tests/test_11739_quote_population_probe.py` (which names `fetch-depth: 1` for it).
     The real measurement is carried at depth 0 by the `surface-guard` job's
     `python3 tools/sdk_privatise.py --check` step, which resolves `SWEEP_BASE` through

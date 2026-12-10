@@ -14515,8 +14515,8 @@ carve_out:
 # WHY THE FIX IS HERE AND NOT IN THE WORKFLOW: the tier-2 PR legs are URI-EMPTY
 # (present and empty, never unset) BY DESIGN — both the URI and EXPECT_URI are
 # emptied, which is what keeps the E2E-6 tripwire INERT on the tier-2 shape (it
-# arms only when full==true, where both are set; python-ci.yml:1254-1255 — the
-# tier-2 branch that empties both — epic #1647 Task 9 + cycle-6 P2-8), so 'provision the URI' is a
+# arms only when full==true, where both are set; the tier-2 branch in python-ci.yml that
+# empties both (epic #1647 Task 9 + cycle-6 P2-8), so 'provision the URI' is a
 # reversal of a recorded decision, not a fix. A file that cannot collect in a
 # URI-less leg must therefore not be handed to one — the exact MIRROR of
 # `carve_out` above, which excludes files that cannot run in a URI-SET leg.
@@ -14530,8 +14530,8 @@ carve_out:
 #
 # The derivation is BEHAVIOURAL, not syntactic. It runs the failing CI command
 # itself — `pytest --collect-only` over the candidate modules with the leg's own
-# environment shape (`TORTOISE_DB_URI` PRESENT AND EMPTY, not removed; see
-# python-ci.yml:1254-1255) — and takes "this module produced no nodeids"
+# environment shape (`TORTOISE_DB_URI` PRESENT AND EMPTY, not removed; see the tier-2
+# branch that empties both in python-ci.yml) — and takes "this module produced no nodeids"
 # as the rule. Four review cycles tried a static predicate (module `if`s, alias
 # renames, local wrappers, class bodies, decorators, lambdas, `**kwargs`
 # forwarding, constructed env names, transitive helpers, default arguments,

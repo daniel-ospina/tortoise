@@ -20846,10 +20846,12 @@ __all__ = [  # noqa: RUF022
 # ── #5087: the S2.2/S2.3 typed-decision seam's two call sites ───────────────
 #
 # Appended at the END of this module on purpose: the capstone evidence bundle
-# (`docs/evidence/7949-capstone/`) cites ~115 LINE NUMBERS in this file, checked
-# by `tests/test_7949_capstone_measure.py`, and an insertion anywhere above them
-# re-stales all of them. A function defined after its caller is fine (calls
-# resolve at run time), so the seam's wiring costs the bundle nothing.
+# (`docs/evidence/7949-capstone/`) cites ~115 LINE NUMBERS in this file, and they used
+# to be checked by `tests/test_7949_capstone_measure.py` — deleted with the
+# `#7949`/`#9075` pin suite in `#15731` under the `#14948` ruling, so nothing re-checks
+# them now. The layout still matters: an insertion anywhere above them re-stales the
+# bundle's cites SILENTLY rather than reddening a gate. A function defined after its
+# caller is fine (calls resolve at run time), so the seam's wiring is appended here.
 
 def _s2_seam_armed() -> bool:
     """Whether `TORTOISE_S2_DECISION_SEAM` is truthy — the seam's ONE arming read.
@@ -20920,9 +20922,10 @@ def _s2_seam_tail_decider():
 # ── #9775: the compact render's GUARANTEE tail ──────────────────────────────
 #
 # Appended at the END of this module for the same reason the #5087 block above
-# is: `docs/evidence/7949-capstone/` cites ~115 LINE NUMBERS in this file
-# (checked by `tests/test_7949_capstone_measure.py`), and an insertion anywhere
-# above them re-stales every one. `_render_master_compact` therefore keeps its
+# is: `docs/evidence/7949-capstone/` cites ~115 LINE NUMBERS in this file (checked
+# by `tests/test_7949_capstone_measure.py` until `#15731` deleted it with the
+# `#7949`/`#9075` pin suite), and an insertion anywhere above them re-stales every
+# one — now silently, since no gate reads them. `_render_master_compact` therefore keeps its
 # exact line shape and calls this on its existing final line — a function
 # defined after its caller is fine, calls resolve at run time.
 

@@ -59,14 +59,17 @@ marked green off closed children, with no artifact at all. This closes that.
         does not predate the pre-registration) is answerable only where the
         measured commit is still reachable — see V11 for why that is reported
         rather than fatal by default.
-        ⛔ THE ANCESTRY INVARIANT HAS ONE OWNER: the commit-level form of it
-        ("the registration's add-commit strictly precedes every SCORED evidence
-        log") belongs to `tools/capstone_preregistration_check.py::check_ordering`,
-        which `changes` runs on every PR. V5's half is the ROW-level reading of
-        the same rule (a GREEN row's cited sha must not predate the frozen
-        registration), and it fires only for GREEN rows — which is why a bundle
-        can pass here and still red there (#9089 review P2). Do not grow a third
-        copy of this rule: change `check_ordering` and let this row reference it.
+        ⛔ THE ANCESTRY INVARIANT'S COMMIT-LEVEL OWNER IS RETIRED. It used to be
+        `tools/capstone_preregistration_check.py::check_ordering`, run by the
+        `changes` job on every PR; #15731 deleted that module and the CI step that
+        ran it with the `#7949`/`#9075` pin suite under the `#14948` ruling, so the
+        commit-level form ("the registration's add-commit strictly precedes every
+        SCORED evidence log") is now UNENFORCED, with no owner. V5's half is the
+        ROW-level reading of the same rule (a GREEN row's cited sha must not
+        predate the frozen registration), and it fires only for GREEN rows — which
+        is why a bundle can pass here while nothing checks the other half
+        (#9089 review P2). Do not grow a second copy of this rule here: the
+        function it used to defer to no longer exists.
     V6  non-green requires a named blocker (``#NNN``) — *name the blocking issue*;
         a ``refusal`` row must cite a capstone log that carries that row
     V12 a cited blocker that the blocker-state record reports **CLOSED** is a
@@ -155,7 +158,8 @@ SCHEMA = "capstone-verdict-v1"
 #: condition and relayed the precedent that governs: the five ``A``-rows were *"registered here,
 #: before any ``A``-row run is scored … registered, measured, reported, **not closing**"* (§3.7).
 #: ``E6`` follows that pattern — the RECORD must carry it (``REQUIRED_CRITERIA`` in
-#: ``capstone_preregistration_check.py``), a table may score it (``RECOGNISED_CRITERIA``), and an
+#: the since-deleted ``capstone_preregistration_check.py``), a table may score it
+#: (``RECOGNISED_CRITERIA``), and an
 #: epic CAN close 5-of-5 with it red. That is the recorded rule, not an oversight; promoting a row
 #: into the closing set is a re-registration (V2's row set, V9's `5/5` and §3.1 all change), which
 #: is the owner's call.
@@ -187,7 +191,7 @@ E6_CRITERIA = ("E6",)
 #: Every id this tool ACCEPTS as a criterion id. Membership here is what V2's unknown-criterion arm
 #: reads and what the DECIDED-ONCE arm counts over — it is vocabulary, never a requirement, and it
 #: is deliberately wider than both `CRITERIA` (the closing set) and `REQUIRED_CRITERIA` in
-#: ``capstone_preregistration_check.py`` (what the RECORD must carry).
+#: the since-deleted ``capstone_preregistration_check.py`` (what the RECORD must carry).
 RECOGNISED_CRITERIA = (*CRITERIA, *E6_CRITERIA, *A_CRITERIA)
 STEPS = ("S0", "S1", "S2.1", "S2.2", "S2.3", "S3", "S5", "S6")
 #: The two states a CONDITIONAL step may be accounted in (#10215). ``observed``
@@ -239,14 +243,13 @@ _MEASUREMENT_RUN_KEYS = (
     "errors",
     "corpus_sha256",
     # #10982: the A-row census is written INTO the run block by the emitter
-    # (`capstone_measure.py:5174`), beside `e3_census`/`e4_receipt`. ⛔ THE NUMBER IS
-    # REQUIRED, not decoration: `tests/test_7949_capstone_measure.py`'s
-    # `_CROSS_FILE_PROBE_CITES` reads THIS pair out of THIS file and asserts that line of the
-    # probe carries `"a_row_census": a_census,` — symbol-only prose matches nothing and reds it.
-    # It re-stales on EVERY insertion above it inside the PR that added these rows — a COUNT
-    # would be wrong by the next commit — and it is RE-DERIVED from the tree on each one
-    # (`grep -n '"a_row_census": a_census,'`), never eyeballed. Omitting it
-    # here reopened the exact construction #10601 review round 2 closed: a
+    # (`capstone_measure.py:5174`), beside `e3_census`/`e4_receipt`. ⛔ THE KEY IS
+    # REQUIRED, not decoration: it was pinned by `tests/test_7949_capstone_measure.py`'s
+    # `_CROSS_FILE_PROBE_CITES`, which read THIS pair out of THIS file and asserted that line
+    # of the probe carried `"a_row_census": a_census,` — symbol-only prose matched nothing and
+    # reddened it. #15731 deleted that pin with the `#7949`/`#9075` suite, so nothing re-checks
+    # the pair now; the requirement stays because OMITTING it here reopened the exact
+    # construction #10601 review round 2 closed: a
     # `REFUSED` table with every other key nulled and a CLOSED blocker named was
     # EXEMPTED from V12 while `a_row_census` still held produced numbers
     # (`edges_total`, `by_type`, the `pointKind` histogram, the subject-family
@@ -265,8 +268,9 @@ _MEASUREMENT_RUN_KEYS = (
 
 #: The RUN-block keys that carry NO measureMENT: the run's identity, its graph name,
 #: the step DECLARATION it was gated over, and the reasons for steps it did not take.
-#: Declared so that a NEW measurement key on the emitter reds
-#: ``tests/test_7949_capstone_verdict_check.py``'s drift arm INSTEAD of silently
+#: Declared so that a NEW measurement key on the emitter reddened
+#: ``tests/test_7949_capstone_verdict_check.py``'s drift arm (deleted with the #7949 pin
+#: suite in #15731) INSTEAD of silently
 #: escaping the set above — which is exactly how ``a_row_census`` (#10982) reopened
 #: the construction #10601 review round 2 closed. A hand-listed pin cannot see a key
 #: nobody hand-listed; this list is the other half of that pin.
@@ -318,7 +322,8 @@ _NON_MEASUREMENT_RUN_KEYS = (
 
 #: The two lists above answer OPPOSITE questions about one emitter block, so a key
 #: declared in BOTH would make the drift arm in
-#: ``tests/test_7949_capstone_verdict_check.py`` accept it either way while
+#: ``tests/test_7949_capstone_verdict_check.py`` (deleted with the #7949 pin suite in #15731)
+#: accept it either way while
 #: ``_record_carries_a_measurement`` still counted it — a silent disagreement no
 #: reader of either list can see. Refused at import: this module is a tool whose
 #: verdict CI reads, so a self-contradictory table must fail loudly at its own
@@ -950,7 +955,7 @@ def _git(repo: Path, *args: str, timeout: float = GIT_TIMEOUT) -> subprocess.Com
     measured at 85.1 s against 0.008 s for a PRESENT sha in the same checkout,
     and `GIT_NO_LAZY_FETCH=1`, `rev-parse --verify`, `rev-list --max-count=1`
     and `cat-file --batch-check` all cost the same 82-84 s (#13800). Ten tests in
-    `tests/test_7949_capstone_verdict_check.py` build a record around a
+    the since-deleted `tests/test_7949_capstone_verdict_check.py` built a record around a
     deliberately unresolvable sha, so an unbounded probe turned all ten into
     `pytest-timeout` reds that named no citation at all — a false red on a green
     tree, on the clone shape this repo recommends.

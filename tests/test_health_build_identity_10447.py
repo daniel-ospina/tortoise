@@ -104,7 +104,8 @@ def _scratch_repo_with_two_commits(tmp_path: Path) -> tuple[str, str]:
     `fetch-depth`, so CI is a SHALLOW clone where `HEAD~1` does not resolve — a
     test that used it would pass locally and red on the runner for a reason that
     has nothing to do with the fix (the hazard `tests/test_embedded_evidence.py`
-    and `tests/test_7949_capstone_verdict_check.py` both record).
+    records, and the one the since-deleted `tests/test_7949_capstone_verdict_check.py`
+    — removed with the #7949 pin suite in #15731 — recorded too).
     """
     repo = tmp_path / "history"
     repo.mkdir()

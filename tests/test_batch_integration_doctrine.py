@@ -3857,8 +3857,9 @@ def test_the_unreproduced_gate_legs_are_named() -> None:
         )
 
     # `changes` is the diff SELECTOR: a non-deferrable row of the gate's own leg
-    # table (`.github/workflows/python-ci.yml:5702` — the row itself; `:5701` is the
-    # `cat > "$LEGS_FILE" <<'LEGS'` opener — not in `DEFERRABLE_LEGS`), and the one leg
+    # table (the `changes` row in `.github/workflows/python-ci.yml`'s summary,
+    # immediately below the `cat > "$LEGS_FILE" <<'LEGS'` opener — the row is not in
+    # `DEFERRABLE_LEGS`), and the one leg
     # whose failure makes every other leg skip — the selection a batch's pytest run cannot
     # exercise (#10400 P3). It is argued in its own sentences, so it is pinned in the bullet.
     non_test_bullet = _bullet("- **Non-test legs**")

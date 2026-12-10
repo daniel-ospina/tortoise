@@ -1484,7 +1484,8 @@ def _commit_state(sha: str, repo_root: Path = REPO_ROOT) -> str:
     in the object database, and a check that only knows `exists`/`absent` reports a
     LEGITIMATE ledger as forged and reds the required check (measured: a depth-1
     clone makes `git cat-file -e <ancestor>^{commit}` exit 128). The convention is
-    the sibling capstone's (`tools/capstone_preregistration_check.py`: "a verdict it
+    the sibling capstone's (`tools/capstone_preregistration_check.py` — since deleted with
+    the `#7949`/`#9075` pin suite in `#15731`: "a verdict it
     cannot support is never given", #9075 r4 P1): a shallow checkout CANNOT answer,
     so it answers `unprovable` and the record is not blamed.
 

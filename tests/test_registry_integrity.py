@@ -124,7 +124,7 @@ def test_a_duplicate_key_inside_a_nested_mapping_is_refused(tmp_path: Path) -> N
     `config/ci-surfaces.yml` returns **12** duplicate keys, all at `.durations`
     (1,254 rows over 1,242 distinct by `yaml.compose`). The head of that same merge
     returns **0**. The required `manifest-integrity` job
-    (`.github/workflows/python-ci.yml:599`) runs this validator at every depth, so
+    (`.github/workflows/python-ci.yml`'s `manifest-integrity` job) runs this validator at every depth, so
     it was RED for it — but nothing in THIS suite named the class, so a reviewer
     reading only the tests saw a green tree.
 

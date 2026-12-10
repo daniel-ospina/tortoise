@@ -78,9 +78,10 @@ ONE LANE ARM IS DELIBERATELY WIDER HERE, AND IT IS NAMED RATHER THAN CLAIMED
 CLOSED. `lane_declaration()` folds `TORTOISE_TEST_CARVE_OUT` into `False`
 (a URI-less declaration — the same opt-in `_p4_uri_required` demands), while
 the guard's own `lane_expects_live_uri()` reads only `TORTOISE_TEST_EXPECT_URI`.
-So on CI's `test-carve-out` leg (`python-ci.yml:3456` sets the carve-out flag
-and NOT the expectation, and its skip-guard runs WITHOUT
-`--manifest-only`, `:3752-3754`) the log matcher sees lane `None` and would hold an
+So on CI's `test-carve-out` leg (`python-ci.yml`'s `test-carve-out` job sets the carve-out flag
+and NOT the expectation, and TWO of its three skip-guard invocations run WITHOUT
+`--manifest-only` — the `if`/`else` pair; the platform-gated one that follows passes
+it) the log matcher sees lane `None` and would hold an
 availability skip against the run, where this gate exempts it. That asymmetry
 is deliberate on this side, and it is CREATED here (the guard's derivation and
 that leg's matcher are what pre-exist): epic #1647 P4 records the carve-out
