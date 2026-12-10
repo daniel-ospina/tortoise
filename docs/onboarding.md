@@ -60,6 +60,7 @@ dashboard** (`website/apps/dashboard/src/wizardFlow.js`, `wizardPrompts.js`,
 Onboarding progress is held in the graph (`tortoise/onboarding/state.py`,
 `tortoise/onboarding/selfhost.py`) and observed server-side — never from a
 dashboard click:
+
 - `harness-connected` + `first-points-filed`: observed on a real agent write.
 - `decide-completed`: observed on a persisted decision Event (`eventKind:
   decision` / `core:decision`), `tortoise_write_question` /
