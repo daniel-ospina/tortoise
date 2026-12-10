@@ -396,7 +396,11 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
     # to the same option. A non-reading sibling is deliberate —
     # `_recorded_readings` overwrites per option with no ORDER BY, so a second
     # *reading* of the same option would make this assertion order-dependent.
-    _graph(sdk).query(
+    # `_query`, not `query`: the write is the SAME guarded path (`_query` keeps
+    # `_bar`, the cache-write refusal and the numeric guards — see
+    # `projection/__init__.py`), but the ordinary-word receiver would add one to
+    # the `sdk_privatise` untyped-receiver RATCHET, which reds on any addition.
+    _graph(sdk)._query(
         "MATCH (e:Event {optionId: $o})-[r]->() "
         "WHERE type(r) STARTS WITH 'about' DELETE r",
         params={"o": option_id})
