@@ -4060,8 +4060,20 @@ def test_the_flag_alone_is_not_a_witness_and_has_its_own_cause():
     # rewriting every `classify_later` in the entry's VALUE to `classify_flag` left the
     # row GREEN. `vet_enabled` is live by contrast (the preamble says `'vet'`), proven
     # by the same mutant run. A gate cite is unique to the classify entry's body.
-    assert "vet_enabled" in vet_cause, vet_cause
-    assert "if classify_later and embed_list:" in classify_cause, classify_cause
+    # ⛔ BOTH GATES PER SURFACE, not one token. A pass is idled by EITHER list gate, so a
+    # cause naming only `embed_list` tells a reader that one gate idles the pass when the
+    # code has two. MEASURED pre-fix: dropping the `complete_list` cite from
+    # `_IDLE_CITES["vet"]` left every arm in this file GREEN (2 passed, 283 deselected),
+    # so the positive direction was unguarded. The deleted `_EXTRACTOR_SITES` arms asserted
+    # this claim over LINE NUMBERS — the treadmill #15510 deleted — and this is the SAME
+    # claim in GATE-TOKEN form. A gate cite is unique to the entry's own body (the cause
+    # preamble names the surface, never its gates), so it cannot pass vacuously.
+    for own_token in ("vet_enabled", "if vet_enabled and embed_list:",
+                      "if vet_enabled and complete_list:"):
+        assert own_token in vet_cause, (own_token, vet_cause)
+    for own_token in ("if classify_later and embed_list:",
+                      "if classify_later and complete_list:"):
+        assert own_token in classify_cause, (own_token, classify_cause)
 
     # Different text, so neither cause can stand in for the other: a version
     # emitting the SAME sentence for both surfaces would satisfy every
