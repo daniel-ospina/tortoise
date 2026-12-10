@@ -447,6 +447,22 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     assert [r["status"] for r in strings["rows"]] == ["ungraded"]
     assert strings["comparable"] is False and strings["safe"] is False
 
+    # ⛔ EQUALITY is not gradability: a `higher` metric reading `None` (this
+    # tool's "not measured" sentinel) or a list on BOTH sides is "unchanged" and
+    # used to certify `safe=True` with nothing graded.
+    for same in (None, "x", [1], {}):
+        equal = baseline.compare(
+            {"tool": baseline.TOOL, "mode": "offline",
+             "metrics": {"paraphrase_source_attachments": same}},
+            {"tool": baseline.TOOL, "mode": "offline",
+             "metrics": {"paraphrase_source_attachments": same}})
+        assert [r["status"] for r in equal["rows"]] == ["ungraded"], same
+        assert equal["comparable"] is False and equal["safe"] is False, same
+    # …while an equal PAIR of numbers is still a legitimate `unchanged`.
+    clean_pair = baseline.compare(_receipt(), _receipt())
+    assert clean_pair["safe"] is True
+    assert all(row["status"] == "unchanged" for row in clean_pair["rows"])
+
     structured = baseline.compare(
         {"tool": baseline.TOOL, "mode": "offline",
          "metrics": {"never_across_unsafe_folds": {"a": 1}}},
@@ -527,7 +543,8 @@ def test_the_compare_cli_returns_the_documented_grading_verdict(tmp_path, capsys
     # check: a string `head` / a list `coverage` used to raise AttributeError out
     # of `main()` (exit 1) instead of refusing the file.
     for key, bad in (("head", "3e7e47bc"), ("coverage", [1, 2]),
-                     ("head", {"commit": 1})):
+                     ("head", {"commit": 1}),
+                     ("coverage", {"transcribed_seams": 5})):
         payload = json.loads(Path(before).read_text(encoding="utf-8"))
         payload[key] = bad
         path = tmp_path / f"bad_{key}.json"

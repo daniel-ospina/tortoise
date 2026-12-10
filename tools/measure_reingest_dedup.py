@@ -1525,16 +1525,27 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
                     "be graded without one")
                 not_gradable.append(name)
         elif was == now:
-            # ⛔ "Unchanged" on a `zero` metric is NOT permission. The AFTER
-            # receipt still carries the failing value, so its OWN verdict says
-            # `precision_clean=False`; certifying that comparison `safe` is the
-            # same false PASS the no-baseline branch below closes, reached by
-            # the quietest route (a Work Unit that touches nothing). The status
-            # stays honest about the delta — nothing moved — while `safe`
-            # refuses to bless an instrument that is still red.
-            status = "unchanged"
-            if direction == "zero" and now != 0:
-                still_failing.append(name)
+            # ⛔ EQUALITY IS NOT GRADABILITY EITHER. A `higher` metric reading
+            # `None` (this tool's own "not measured" sentinel) or a list on BOTH
+            # sides is "unchanged" — and would certify `safe=True` with nothing
+            # graded, the "measured nothing, reads as a pass" shape. A bool is an
+            # int subclass, so the `authored_*` metrics still grade.
+            if direction in ("zero", "higher") and not isinstance(was, (int, float)):
+                status = "ungraded"
+                ungraded_orderable.append(name)
+                warnings.append(f"{name}: value is not a number")
+            else:
+                # ⛔ "Unchanged" on a `zero` metric is NOT permission. The AFTER
+                # receipt still carries the failing value, so its OWN verdict
+                # says `precision_clean=False`; certifying that comparison
+                # `safe` is the same false PASS the no-baseline branch below
+                # closes, reached by the quietest route (a Work Unit that
+                # touches nothing). The status stays honest about the delta —
+                # nothing moved — while `safe` refuses to bless an instrument
+                # that is still red.
+                status = "unchanged"
+                if direction == "zero" and now != 0:
+                    still_failing.append(name)
         elif isinstance(was, (int, float)) and isinstance(now, (int, float)) \
                 and not isinstance(was, bool) and not isinstance(now, bool):
             # Numeric promotion (int -> float) is not a regression; only a
@@ -1846,6 +1857,15 @@ def main(argv: list[str] | None = None) -> int:
             if commit is not None and not isinstance(commit, str):
                 print(f"REFUSED: the {side} file's `head.commit` is not a "
                       "string", file=sys.stderr)
+                return 2
+            # …and the one field `compare()` ITERATES (`for seam in …`): a
+            # scalar there raised `TypeError: 'int' object is not iterable` out
+            # of `main()` with no `BROKEN:` line.
+            seams = (loaded.get("coverage") or {}).get("transcribed_seams")
+            if seams is not None and not isinstance(seams, list):
+                print(f"REFUSED: the {side} file's "
+                      "`coverage.transcribed_seams` is not a list",
+                      file=sys.stderr)
                 return 2
         result = compare(before, after)
         if not args.quiet and args.json != "-":
