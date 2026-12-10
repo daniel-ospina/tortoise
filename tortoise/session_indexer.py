@@ -770,6 +770,19 @@ def main():
                             metadata.get("topics", []),
                         )
                     props = {
+                        # ⛔ #15734 — `id` is the Event's CANONICAL identity
+                        # and `eventId` its mirrored read alias, so BOTH are
+                        # written here. This CLI used to stamp `eventId` only
+                        # (the CREATE below bound it as the pattern key), which
+                        # left every session-indexed `:Event` with NO `id` at
+                        # all — and the belief fold addresses an Event's belief
+                        # as `MATCH (n:Event {id:$rid})`
+                        # (`projection._fold_confidence_changed`), so a
+                        # confidence change on a session Event matched NOTHING
+                        # and was silently dropped. The re-index arm (`SET e +=
+                        # $props`) heals a node an older build minted that way.
+                        "id": event_id,
+                        "eventId": event_id,
                         "name": metadata.get("summary", file_path.stem),
                         "eventKind": "AgentSession",
                         "session_id": session_id or f"file_{file_path.stem}",

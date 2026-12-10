@@ -6103,6 +6103,14 @@ class _EntityHandlers:
                     pass
         props = {
             "id": eid,  # ensure Event node has id for edge matching (#122)
+            # ⛔ #15734 — `id` is the Event's CANONICAL identity and `eventId`
+            # is its mirrored read alias; the two are written together on
+            # EVERY arm of this fold so no `:Event` can exist with only one of
+            # them. Before this, the plain path happened to agree (the MERGE
+            # key was `eventId`, so the pattern supplied it and `id` came from
+            # this dict) while the guard's SUFFIX branch did not — see
+            # `_event_guarded_merge`.
+            "eventId": eid,
             "eventKind": inner.get("eventKind", ""),
             "subject": inner.get("subject", ""),
             "object": inner.get("object", ""),
@@ -7288,6 +7296,23 @@ class _EntityHandlers:
         # no-ops).
         for width in (8, 12, 16):
             suffixed = f"{candidate}-{hashlib.sha256((sf or '').encode('utf-8')).hexdigest()[:width]}"
+            # ⛔ #15734 — THE SPLIT-BRAIN, and this is where it was minted.
+            # `full["id"]` still holds the CANDIDATE here, so the suffix MERGE
+            # wrote `eventId = <suffixed>` while `id` kept `<candidate>`: two
+            # DISTINCT `:Event` nodes then shared one `id`. Everything keyed on
+            # `id` (the belief fold's `_fold_confidence_changed`, Postgres
+            # `public.event`, the identity registries) then addressed whichever
+            # of the pair it happened to hit, and `consistency._graph_view`
+            # documented the collision as a known residual (#8879) that no
+            # in-tree writer was supposed to be able to mint. This branch did.
+            #
+            # Both identity properties therefore FOLLOW THE RESOLVED ID, and
+            # they are stamped BEFORE the write rather than after it, because
+            # `ON CREATE SET e += $props` is the only statement that carries
+            # them on a first write. The MERGE key and the props can never now
+            # disagree, so `e.id == e.eventId == suffixed` is an invariant of
+            # every node this branch can produce.
+            sfull = {**full, "id": suffixed, "eventId": suffixed}
             held = self.g.query(
                 "MATCH (e:Event {eventId: $eid}) RETURN e.source_file",
                 params={"eid": suffixed},
@@ -7303,12 +7328,12 @@ class _EntityHandlers:
             if hit2:
                 self.g.query(
                     "MATCH (e:Event {eventId: $eid}) SET e += $props",
-                    params={"eid": suffixed, "props": full},
+                    params={"eid": suffixed, "props": sfull},
                 )
             else:
                 self.g.query(
                     "MERGE (e:Event {eventId: $eid}) ON CREATE SET e += $props",
-                    params={"eid": suffixed, "props": full},
+                    params={"eid": suffixed, "props": sfull},
                 )
             # extra-props tail re-targets to the RESOLVED id (never the
             # candidate when it exists as the colliding file's Event).
