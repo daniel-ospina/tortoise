@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15743-1796888217-p654277-34e6999f",
+  "_sha": "3f5fe121980df859f19b55bc3d32b21848b00801",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15743.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15717-main-red-three-legs"
+    },
+    {
+      "kind": "sha",
+      "value": "94fd3b34775bf2524308cc3305da95e1cfcdd5b1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix/15717-main-red-three-legs"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 717,
+  "ended_at": 1796888934,
+  "exit_code": 0,
+  "heartbeat_at": 1796888934,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15743-1796888217-p654277-34e6999f",
+  "lease_until": 1796925534,
+  "pid": 654277,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796888217,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15743",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix/15717-main-red-three-legs"
+}
