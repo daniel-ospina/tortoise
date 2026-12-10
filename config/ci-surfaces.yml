@@ -4213,6 +4213,7 @@ surfaces:
   # typed, so no DB and no network are touched.
   - test_15629_armed_capture_probe.py
   - test_15643_component_interface.py
+  - test_15708_entity_aliases.py
   - test_core_state_decls_11927.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's
