@@ -9078,20 +9078,24 @@ class TestAReportIsNotAClaim:
         # table. ⛔ `by` AND `through` ARE CARRIED BY BOTH TABLES, so NEITHER spelling is
         # evidence about (a) alone — they are also in `_AGENT_PREPOSITIONS`, so losing their
         # heading-table membership still leaves the pair ABSTAINING through signal (c)
-        # (measured: empty it from `_CLAUSE_HEADING_TOKENS` and this file stays GREEN, 429
-        # passed, because `Reported by Alice the office is in Lisbon.` is still `neutral` /
+        # (measured: remove either from `_CLAUSE_HEADING_TOKENS` and this file stays GREEN,
+        # because `Reported by Alice the office is in Lisbon.` is still `neutral` /
         # `source-unstated`). ⚠️ The mutation has to be on `_CLAUSE_HEADING_TOKENS` itself: it
         # is a SNAPSHOT built from the two tables at import, so a runtime `-=` on
         # `_PREPOSITIONS` alone is a no-op that leaves the file green without testing anything
         # (measured, #15679 review). The rows that pin each table INDEPENDENTLY are the ones
         # with no second signal to fall back on: `Recorded in March …` / `Recorded at dawn …`
         # for (a) — no agent preposition, no separator — and `recorded today by Alice …` for
-        # (c), whose first token (`today`) is not a heading. Deleting `by` alone from
-        # `_AGENT_PREPOSITIONS` takes that pair to `None` — the RUNG hole, not a write
-        # (#15679 review, measured: 2 failed / 427 passed, both `is not None` assertions) —
-        # while removing the whole set turns the `through`/`via`/`per` rows into
-        # `contradiction` with an absorbed identity on both sides, i.e. a WRITE
-        # (`agent_empty`: 2 failed).
+        # (c), whose first token (`today`) is not a heading. ⛔ AND ON THIS SIDE A MISS IS NOT
+        # THE WORST OUTCOME (#15679 review, measured): deleting `by` alone takes that pair to
+        # `None` — the RUNG hole — and ALSO reinstates a WRITE on the adverb+conjunction
+        # spelling (`Recorded clearly by Alice but the lease says …` / `… Bob …` →
+        # `contradiction` over `the lease` on BOTH sides, `writes_nand=True`, a NAND between two
+        # witnesses), so that one word is load-bearing for both failure modes. Emptying the
+        # whole set is worse still: the `through`/`via`/`per` rows then answer `contradiction`
+        # over `recorded today through alice the lease` / `… bob …` — measured by a DIRECT probe,
+        # not from the test run, which aborts at the first interposed row and never reaches
+        # them.
         # ⚠️ AND NONE OF THE ROWS BELOW IS EVIDENCE ABOUT THE SEPARATOR EITHER (measured,
         # #15679 review): remove the separator term and every one of them still answers
         # `neutral` — the `by`/`through` rows are carried by (c), the two `Reported by Alice …`
@@ -9206,7 +9210,7 @@ class TestAReportIsNotAClaim:
         assert named_agent is not None, named_agent
         assert named_agent["verdict"] == NLI_CONTRADICTION, named_agent
         # ⛔ AND THE HEADING TABLE IS PINNED, WHICH IT WAS NOT (#15679 review, measured): with
-        # `headed = False` this whole file stayed GREEN (429 passed) while BOTH halves of
+        # `headed = False` this whole file stayed GREEN while BOTH halves of
         # `_CLAUSE_HEADING_TOKENS` stopped being read. The cost differs per half, and both are
         # misses of a kind the leg is allowed to make but must not make SILENTLY: the
         # PREPOSITION half turned its pair back into the `contradiction` the PRE-ARM tree records
