@@ -11,6 +11,15 @@ aboutSubjects: Cypher surface, FalkorDB, Postgres record, differential testing, 
 aboutObjects: SEARCH-ARCHITECTURE.md §3 / §6.2 / §6.3, #13082, #13083, #13099, #12458, #7879, #7970, #12894
 ---
 
+<!-- ⛔ #14948 (wave 2) DELETED `tests/test_13098_cypher_inventory.py`, the suite whose arms this
+     document's "pinned by …" / "graded by …" notes name throughout (§0 and the appendix notes).
+     Every such reference below now points at a DELETED test: the numbers and prose rows here are
+     no longer re-derived at HEAD. The appendix half is graded only by
+     `tools/cypher_inventory.py --check` (a TOOL step in `cypher-diff.yml`, which reads §0's scalars
+     and the HTML-comment markers). The surviving behavioural guards are
+     `tests/test_cypher_inventory_write_safety.py` and `tests/test_cypher_diff_harness_safety.py`;
+     re-deriving the classifier and harness facts at HEAD is filed as #15806. -->
+
 # The Cypher surface, inventoried by shape (#13098)
 
 **Issue:** [#13098](https://github.com/daniel-ospina/tortoise/issues/13098) · **Roadmap:** `#13082`
