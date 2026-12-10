@@ -88,10 +88,12 @@ two arms comparable: the instrument and the model route are unchanged, and only 
    than one row: **+4 matches (20 → 24)** and **+3 gated (15 → 18)** on the same instrument. Six
    rows flipped, five of them from miss to match. That is the opposite of the earlier
    cross-commit reading, and it is the reading the controlled design licenses.
-2. **The over-broad assignment had `architecture` as its own biggest recipient** (8 of 45 in the
-   control), and every one of those 8 was a miss. With it gone, **four of them moved to their own
-   row's reference word** (`rule`; rows 13, 14, 18 and 24). A fifth (row 15) also went to `rule`, but
-   that row's reference word is `decision`, so it is **still a miss** and is not counted as a
+2. **`architecture` was assigned 8 of 45 times in the control and got NONE of them right** — the
+   largest label with a zero match rate (`rule` took 19 assignments for 17 matches, `statement` 13
+   for 1). It is NOT the largest RECIPIENT of assignments, and an earlier revision of this sentence
+   said it was; the 8-and-0 figure is the measured one. With it gone, **four of them moved to their
+   own row's reference word** (`rule`; rows 13, 14, 18 and 24). A fifth (row 15) also went to `rule`,
+   but that row's reference word is `decision`, so it is **still a miss** and is not counted as a
    recovery — five assignments went to `rule`, four are recoveries. This is the plausible mechanism
    the ruling asserts — the label the model reaches for because it is vague — and the arm measures
    it rather than repeating it.
