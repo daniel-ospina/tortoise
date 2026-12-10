@@ -121,6 +121,7 @@ __all__ = [
     "PART_FIRST",
     "REFUTATION_CUES",
     "STRENGTH_BANDS",
+    "TRIAGE_LABELS",
     "admissible_predicates",
     "batch_entities",
     "containment_declarations",
@@ -166,9 +167,16 @@ CONTAINMENT_DIRECTION: dict[str, str] = {
     "partOf": PART_FIRST,              # venture: program partOf investment
 }
 
-#: NLI's three labels — the closed set the triage rung chooses among. These are
-#: the standard NLI labels the research names, spelled as data so the seam's
-#: ``choice`` can only answer one of them.
+#: NLI's three VERDICT labels — the standard ones the research names, spelled as data.
+#:
+#: ⛔ **THIS IS NO LONGER THE SET THE MODEL IS OFFERED.** Since `#14198` the triage asks
+#: ONE four-way question and that set is :data:`TRIAGE_LABELS`, which spells the state
+#: change ``replacement`` (the label the 2-stage judge was validated on) rather than the
+#: seam's own ``supersedes``. These three stay exported because they are the VOCABULARY
+#: of a verdict — a caller reads them off a record — and :data:`NLI_ENTAILMENT` /
+#: :data:`NLI_NEUTRAL` are answers the seam still returns. Nothing here may be offered
+#: to a model again without re-measuring, which is why the offered set is a separate,
+#: named constant rather than this tuple plus one.
 NLI_ENTAILMENT = "entailment"
 NLI_CONTRADICTION = "contradiction"
 NLI_NEUTRAL = "neutral"
@@ -177,10 +185,10 @@ NLI_LABELS: tuple[str, ...] = (NLI_ENTAILMENT, NLI_CONTRADICTION, NLI_NEUTRAL)
 #: The verdict the ARITHMETIC leg returns — a contradiction, but one the numbers
 #: decided rather than a model, and one that must NAME the constraint that makes it
 #: true (#14924): *"a correct constraint-derived incompatibility must record WHICH
-#: constraint"*. ⛔ It is deliberately NOT a member of :data:`NLI_LABELS`: that tuple
-#: is the closed set the choice rung OFFERS a model, and adding a fourth option there
-#: would change what every existing rung may answer. This is a verdict the module can
-#: produce, never an answer it asks for.
+#: constraint"*. ⛔ It is deliberately NOT a member of :data:`TRIAGE_LABELS`: that tuple
+#: is the closed set the seam OFFERS a model, and adding a fourth option there would
+#: change what every rung may answer. This is a verdict the module can produce, never
+#: an answer it asks for.
 NLI_CONSTRAINT = "incompatible_under_constraint"
 
 #: The verdicts that may WRITE a NAND — one predicate, one place (#14924 row 5:
