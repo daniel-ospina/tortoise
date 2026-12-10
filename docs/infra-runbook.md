@@ -1064,7 +1064,9 @@ this paragraph, which cannot enumerate them: an `ingest_rate_limited` 429 carrie
 `in_flight`/`limit`/`retry_after` (no `scope`/`resource`/`used`/`unit`), a capture points `402`
 carries `resource`/`used`/`limit`/`estimate`, and the sibling **in-flight `409`** is typed on this
 surface as well (`error_code: "capture_session_in_flight"` + `retry_after: 30`) — the
-RECORDING-DISABLED `409` carries no class, exactly as on REST. The envelope carries no headers, so
+RECORDING-DISABLED `409` is typed too (`error_code: "capture_recording_disabled"`, no
+`retry_after`), because a policy no retry clears must not advertise a wait. The envelope
+carries no headers, so
 before #11231 the wait was unrecoverable there and the class was lost. A `detail` that carries no
 sentence is rendered as JSON (a mapping or a sequence, including FastAPI's 422 list), never as a
 Python `repr` (`_render_detail` in `tortoise/mcp_server.py`).

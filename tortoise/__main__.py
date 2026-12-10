@@ -9833,6 +9833,41 @@ def _parse_transcript(text: str) -> list:
     return turns
 
 
+#: How much of a PROSE error body to keep. Nothing reads these by structure.
+_ERROR_BODY_CHARS = 500
+#: How much of a MACHINE-READABLE error body to keep — generous on purpose, see
+#: :func:`_bounded_error_body`.
+_ERROR_JSON_CHARS = 8192
+
+
+def _bounded_error_body(body: str) -> str:
+    """The refusal body, truncated ONLY where truncation cannot make it unreadable.
+
+    ⛔ A MACHINE-READABLE body is kept INTACT (up to a generous ceiling), because
+    cutting it mid-JSON is how a client loses the `code=` that decides what to DO.
+    Measured (#14700 review): the graph-layer "recording is disabled" `409` is
+    `512` chars with a 36-char graph id and the default separators (`515` / `517`
+    with a UUID-shaped id on the wire), so the old unconditional ``[:500]`` slice
+    made the body unparseable. What it cut was the `message` — the sentence — and
+    BEFORE the client grew its prefix reader (`capture_spool._refusal_field_prefix`,
+    this stack) `_parsed_refusal_code` answered ``None`` too, so the policy refusal
+    fell back to `capture_state_conflict` and the capture was retried forever with
+    the wrong label. The TEAM sentence (256 bytes) fit, which is why no existing
+    test saw it: the truncation only bites the LONGER of the two arms.
+
+    A PROSE body stays bounded at 500 characters: nothing parses it, and an
+    unbounded diagnostic line is its own problem. The 8 KiB ceiling still bounds a
+    hostile or buggy server: `_parse_error_body` has already read the whole body
+    into memory, so this bounds the COPY that reaches logs and `status.json`.
+    """
+    if not isinstance(body, str):
+        return str(body)[:_ERROR_BODY_CHARS]
+    stripped = body.lstrip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        return body[:_ERROR_JSON_CHARS]
+    return body[:_ERROR_BODY_CHARS]
+
+
 def _session_post(api_key: str, api_url: str):
     """Build the POST callable the capture spool replays through (#3963).
 
@@ -9969,25 +10004,7 @@ def _session_post(api_key: str, api_url: str):
             except Exception:
                 advertised = None
             return _refused(PostOutcome(ok=False, status=e.code,
-                                        # #14700: 4096, NOT 500. The typed refusal
-                                        # envelope has to survive the transport or the
-                                        # client cannot branch on it — and the
-                                        # GRAPH-layer `409` sentence interpolates the
-                                        # graph id. Measured on the WIRE (starlette's
-                                        # compact separators, the bytes a client
-                                        # receives): 486 chars / 488 B for `default`,
-                                        # 497 / 499 for a `g_<16hex>` id, 515 / 517
-                                        # for a UUID-shaped one. The 500-cap therefore
-                                        # cut exactly the UUID arm MID-JSON:
-                                        # `json.loads` raised, the refusal was named
-                                        # `capture_state_conflict` and retried on the
-                                        # capacity cadence, then dropped — #14700's
-                                        # defect on the arm a per-graph override
-                                        # actually produces (a control-plane graph row
-                                        # carries a UUID-shaped id, and the Pi leg
-                                        # never truncates, so the two legs disagreed
-                                        # about one body).
-                                        detail=body[:4096],
+                                        detail=_bounded_error_body(body),
                                         retry_after_s=advertised))
         except URLError as e:
             return _refused(PostOutcome(ok=False, status=None,
