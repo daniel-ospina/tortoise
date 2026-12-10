@@ -1934,6 +1934,20 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_15700_baseline_script.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"docker://:pw@127\.0\.0\.1:1/dead"\)',
     ],
+
+    # #15805 (`tests/test_cypher_diff_harness_safety.py`, landed on main while this
+    # branch was open): the per-axis guard test supplies the OTHER store target
+    # EXPLICITLY so a regression restoring a default from the environment is visible on
+    # each axis — and `seed_graph`/`seed_record` are stubbed to `pytest.fail`, so this
+    # fake `docker://` target is never dialled. DELIBERATE_URI intent: the mutation IS
+    # the input that proves the harness refuses an inherited store target (`main()`
+    # returns 2 before either seed runs); a real URI would defeat the assertion rather
+    # than exercise anything; `monkeypatch`-scoped, so no lane state leaks. ⛔ VALUE-pinned,
+    # like its neighbours: a `setenv`-shaped row would authorise ANY value in this file,
+    # including a live deployment's URI (the #942 vacuity vector).
+    "test_cypher_diff_harness_safety.py": [
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"docker://:pw@127\.0\.0\.1:6379"\)',
+    ],
 }
 
 # Carve-out TEST-MODULE stems (Task 5 wires these into TEST_NO_REDIRECT_STEMS;
