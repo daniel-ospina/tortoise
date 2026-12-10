@@ -1836,8 +1836,8 @@ def test_every_primary_property_the_journal_carries_is_storable():
             # the STORABLE shape — the question this leg asks is "is every
             # PRIMARY field storable?", and a sentinel here would pin the
             # pre-#13207 behaviour the CHECKs exist to forbid.
-            payload.update({"baseline_source": "set-by-author",
-                            "baseline_alpha": 1.5, "baseline_beta": 1.0})
+            payload = {**payload, "baseline_source": "set-by-author",
+                       "baseline_alpha": 1.5, "baseline_beta": 1.0}
         record = _synthetic_record_for(table, payload)
         statements = rp.mutations_for(record, org_id="o", graph_id="g")
         stored = _stored_names(statements)
@@ -4744,7 +4744,16 @@ def test_a_recomputable_baseline_token_is_stored_nowhere(token, patch):
     # an orphaned pair, and an unknown token — neither is a storable triple
     {"baseline_alpha": 1.0, "baseline_beta": 1.0},
     {"baseline_source": "banana", "baseline_alpha": 1.0, "baseline_beta": 1.0},
-], ids=["incomplete", "nan", "boolean", "orphaned-pair", "unknown-token"])
+    # a token of the WRONG TYPE. Not a hypothetical: `EventAPI.add_point`
+    # journals caller `fields` verbatim (it never reaches `_sanitize_props`),
+    # so a hand-authored journal replay can carry one — and a set-membership
+    # test on an unhashable value raised `TypeError` OUT of this taxonomy,
+    # refusing the whole batch (#13207 review, measured). A non-str token is
+    # an UNKNOWN source: warn and omit, like every other arm here.
+    {"baseline_source": ["set-by-author"], "baseline_alpha": 1.0,
+     "baseline_beta": 1.0},
+], ids=["incomplete", "nan", "boolean", "orphaned-pair", "unknown-token",
+        "non-string-token"])
 def test_an_unrepresentable_baseline_is_omitted_with_a_warning(props, caplog):
     """Store what can be stored, declare what could not (#11783, #14746).
 

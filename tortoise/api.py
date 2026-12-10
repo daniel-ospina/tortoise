@@ -103,6 +103,21 @@ _SERVER_MANAGED_EMBEDDING_KEYS = frozenset({
     "embedding_text_hash",
 })
 
+#: The record's OWN names for a point's prior, refused at the `add_point` seam
+#: (#13207): `public.point` stores `baseline_source` + `(baseline_alpha,
+#: baseline_beta)` as PRIMARY (#7955's narrowed exception) and
+#: `baseline_system_default` as the recorded #2199 birth fact, so a caller who
+#: sets any of them forges a prior the graph's `ep_*` scalars contradict — and
+#: `_hydrate_rebuilt_point_baselines` then stamps it into the EP pair on every
+#: `rebuild_from_record`. Matched through `snake()` at the seam, so a camelCase
+#: alias cannot reach the same column by spelling.
+_BASELINE_RECORD_NAMES = frozenset({
+    "baseline_source",
+    "baseline_alpha",
+    "baseline_beta",
+    "baseline_system_default",
+})
+
 #: The record facts a CALLER must not set on `_emit`, on EITHER channel: no seam
 #: call in this module ever MINTS them, so a value can only be a caller's, and
 #: each one corrupts something of its own — which is why they are listed by harm
@@ -2739,6 +2754,39 @@ class EventAPI:
                 f"{_forged} are server-managed journal fields (embedding "
                 "identity / provenance) and cannot be set via "
                 "add_point(fields=...)")
+        # ⛔ #13207: THE BASELINE TRIPLE IS CLOSED HERE TOO, and this seam is
+        # the one that made the gap CONSEQUENTIAL. `_sanitize_props` (SDK) and
+        # `mcp_server._reject_server_managed_props` refuse these names, and the
+        # comment above says why this seam needs its own entry: `add_point` is
+        # "the one producer that never reaches `_sanitize_props`", so it
+        # journals caller `fields` verbatim. Before #13207 a forged pair there
+        # failed CLOSED (the CHECK refused the record write); after it the
+        # forged triple is stored CLEANLY and `_hydrate_rebuilt_point_baselines`
+        # then stamps it into `ep_alpha`/`ep_beta` on every
+        # `rebuild_from_record` — a fail-closed shape turned into a successful
+        # forgery. `baseline_system_default` is in the set for the same reason:
+        # it is the marker the system-default hydration arm keys on, so a
+        # caller who sets it forges the #2199 birth fact.
+        #
+        # ⛔ MATCHED ON `snake(k)`, like `sdk._sanitize_props`: the record
+        # resolves every prop key through `snake()`, so `baselineAlpha` reaches
+        # the same `public.point` COLUMN as `baseline_alpha` and a literal-name
+        # list would let the alias through. `isinstance(k, str)` keeps this
+        # from reporting a non-`str` carrier as a baseline field — that is
+        # `_refuse_non_str_keys`'s job on the record channel, name-independently
+        # (#11996 review round 15), and folding the two would mis-diagnose it.
+        from .record_projection import snake as _snake  # local: import weight
+        _baseline_forged = sorted(
+            k for k in fields
+            if isinstance(k, str) and _snake(k) in _BASELINE_RECORD_NAMES)
+        if _baseline_forged:
+            raise ValueError(
+                f"{_baseline_forged} are baseline fields the dedicated "
+                "writers own (the record's own names for an author-set prior, "
+                "and the #2199 birth marker) — the record stores them as "
+                "PRIMARY and a rebuild hydrates them into the EP scalars, so a "
+                "caller value is a forged prior, not a property. They cannot "
+                "be set via add_point(fields=...) (#13207).")
         # #5256: resolve the extractedFrom read-version from the :Source on the
         # LIVE path and put it in the payload, so the Point's OWN journaled
         # snapshot carries it and the replay never re-reads the Source (whose

@@ -29,8 +29,8 @@ this document classifies **statements**.
 | **statement sites (this census)** | **1376** |
 | of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **902** (615 read, 287 write) |
 | **`plain` READS — the migration candidates** | **615** |
-| `adjacency` (edge pattern, fixed length) | 312 |
-| `ep` (the epistemic scalars) | 34 |
+| `adjacency` (edge pattern, fixed length) | 313 |
+| `ep` (the epistemic scalars) | 33 |
 | `traversal` (variable length) | 3 |
 | `fulltext` | 2 |
 | `ddl` | 18 |
@@ -231,8 +231,8 @@ placement table — or, for a shape §3 names explicitly, a reopen argued on `#4
 | shape | total | roles |
 |---|---|---|
 | `plain` | **902** | read=615, write=287 |
-| `adjacency` | **312** | read=211, write=101 |
-| `ep` | **34** | read=21, write=13 |
+| `adjacency` | **313** | read=211, write=102 |
+| `ep` | **33** | read=21, write=12 |
 | `ddl` | **18** | ddl=18 |
 | `traversal` | **3** | read=3 |
 | `fulltext` | **2** | read=2 |
@@ -248,12 +248,19 @@ carry: `plain` **900** (`read` **613** + `write` **287**), `adjacency` **307** (
 `ep` **32** (21/11), `ddl` **18**, `traversal` **3**, `fulltext` **2**, `unresolved`
 **105** — which sums to **1,367** = `sites`, as a shape table must.
 ⛔ **RE-CUT AT THE HEAD THIS DOCUMENT SHIPS (#13207), and the rows above are NOT what that head
-reads:** they are now `plain` **902** (615/287), `adjacency` **312** (211/101), `ep` **34** (21/13),
+reads:** they are now `plain` **902** (615/287), `adjacency` **313** (211/102), `ep` **33** (21/12),
 summing to **1,376** = `sites`. Two contributions, both measured by running the tool rather than
 differenced: `origin/main` `701c209bd7` itself read **1,374 / 277** with stale pins of **1,367**, i.e.
 **+5 `adjacency` reads and +2 `plain` reads** landed on `main` with no re-cut (`cypher-diff.yml`
 never runs on `main`, which is the recurring shape this section keeps repairing), and this branch
-adds the **TWO `ep` WRITES** that re-derive a rebuilt point's EP pair (§7).
+adds the **TWO WRITES** that re-derive a rebuilt point's EP pair (§7) — one `ep` WRITE (the
+author-set arm) and one `adjacency` WRITE (the system-default arm, which the census classifies by its
+`NOT (n)-[:extractedFrom]->(:Source)` gate). ⛔ **An earlier cut of the paragraph below said BOTH were
+`ep` WRITES, and that was true only of the tree it measured:** the source-evidence gate was added by
+this lane's own review fix, AFTER the pin re-cut, so the classification moved `ep` WRITE 13→**12** and
+`adjacency` WRITE 101→**102** with `sites`, `plain` and every other row UNCHANGED — which is why the
+merged tree's `--check` reported exactly `shape_adjacency`, `shape_adjacency_write`, `shape_ep` and
+`shape_ep_write`, and nothing else.
 ⛔ **AND IT WAS RE-CUT ONCE MORE AT THIS HEAD, by THIS PR (`#15597`) — the movement is the
 branch's OWN and it is ENUMERATED rather than differenced.** The class ledger CLOSES against the
 pins, one row per class: `tortoise/projection/__init__.py` consolidated the fulltext-flag Cypher
@@ -465,8 +472,8 @@ if both forms answer the same wrong thing, the diff is empty and says so honestl
 * **No flip is taken here.** The first candidate is *proposed with a measurement* (§4) and the harness
   authorises it; landing it deletes the Cypher form in the same PR, which is a caller-visible change
   owned by `#13083`'s placement table.
-* **No shape §3 keeps is proposed for a move.** `traversal` (3), `ep` (32), `fulltext`
-  (2) are `stays`, each citing its section. `adjacency` (307) is `measure`, not `move`.
+* **No shape §3 keeps is proposed for a move.** `traversal` (3), `ep` (33), `fulltext`
+  (2) are `stays`, each citing its section. `adjacency` (313) is `measure`, not `move`.
 * The text index is **not** re-decided: `#13099` measured the gate and §6.2's STATUS note records that
   the decision stands; adopting from that measurement is a reopen on `#4051`, not a lane's move.
 * `cache_projection.py` and `cache_tier` are untouched — `#13083` owns them.
@@ -1203,22 +1210,22 @@ index RESOLVED (`--check` now prints `25 pinned counts match`), never by arithme
 
 **The cut this lane (#13207, `fix/13207-point-baseline-projection`) makes — TWO `ep` WRITE sites of its own, on top of a SEVEN-site drift that had already landed on `main` without a re-cut, so TEN pins move and the attribution is stated rather than differenced.** Re-cut by RUNNING `uv run python tools/cypher_inventory.py` on the tree that ships (`origin/main` `701c209bd7` merged in), never by arithmetic on the markers: `--check` printed ten DRIFTs before this re-cut and prints `25 pinned counts match` after it.
 
-⛔ **The two contributions are separated because only one of them is this branch's, and merging them would credit this lane with another's statements.** THIS branch adds exactly two statements, both in `tortoise/projection/__init__.py::_hydrate_rebuilt_point_baselines` — the record-sourced rebuild's re-derivation of a `:Point`'s EP pair: the author-set arm (`MATCH (n:Point) WHERE n.baseline_source = 'set-by-author' AND n.baseline_alpha IS NOT NULL … SET n.ep_alpha = n.baseline_alpha, …`) and the #2199 system-default arm (`MATCH (n:Point) WHERE n.baseline_system_default = true AND n.baseline_source IS NULL SET n.ep_alpha = $alpha, …`). Both are `ep` WRITES by the census's own classifier (the statements name the epistemic scalars), which is why `shape_ep` 32→**34** and `shape_ep_write` 11→**13** and every other shape row moves ONLY by the base drift below. `sites` at the base reads **1,374** and at this head **1,376** — the delta is those two, measured as two `--json` runs rather than inferred from the pin.
+⛔ **The two contributions are separated because only one of them is this branch's, and merging them would credit this lane with another's statements.** THIS branch adds exactly two statements, both in `tortoise/projection/__init__.py::_hydrate_rebuilt_point_baselines` — the record-sourced rebuild's re-derivation of a `:Point`'s EP pair: the author-set arm (`MATCH (n:Point) WHERE n.baseline_source = 'set-by-author' AND n.baseline_alpha IS NOT NULL … SET n.ep_alpha = n.baseline_alpha, …`) and the #2199 system-default arm (`MATCH (n:Point) WHERE n.baseline_system_default = true AND n.baseline_source IS NULL AND NOT (n)-[:extractedFrom]->(:Source) SET n.ep_alpha = $alpha, …`). The author-set arm is an `ep` WRITE by the census's own classifier; the system-default arm is an `adjacency` WRITE, because the source-evidence gate this lane's review fix added is an edge pattern — so of the two sites this lane adds, ONE lands in `ep` and ONE in `adjacency`, and an earlier cut of this paragraph that said "Both are `ep` WRITES" measured a tree taken BEFORE that fix (which is why `shape_ep_write` reads 11→**12** and `shape_adjacency_write` 101→**102** at the shipping tree, while the pre-fix cut had published 11→13 with the `adjacency` write unchanged) and every other shape row moves ONLY by the base drift below. `sites` at the base reads **1,374** and at this head **1,376** — the delta is those two, measured as two `--json` runs rather than inferred from the pin.
 
 ⛔ **`main` WAS ALREADY DRIFTING BY SEVEN SITES, and that is measured at its own tree rather than assumed:** `origin/main` `701c209bd7` reads `sites` **1,374**, `shape_adjacency` **312** (read **211**), `shape_plain` **902** (read **615**), `partial` **343** and `non_cypher_door_calls` **277**, against pins of 1,367 / 307 / 900 / 334 — i.e. **five `adjacency` reads and two `plain` reads** landed on `main` with no re-cut, which is the recurring shape this section repairs (`cypher-diff.yml` never runs on `main`). Those seven sites move `sites`, `shape_adjacency`, `shape_adjacency_read`, `shape_plain`, `shape_plain_read`, `candidates` (613→**615**), `partial` (334→**343**) and `ast_door_calls`; this branch's two move `shape_ep`, `shape_ep_write` and `ast_door_calls` again. `non_cypher_door_calls` **277**, `files` **109**, `files_scanned` **339**, `unresolved` **105** (and its two role pins), `ddl` **18**, `traversal` **3**, `fulltext` **2**, `shape_ep_read` **21**, `shape_adjacency_write` **101** and `shape_plain_write` **287** all HOLD. `ast_door_calls` 1,644→**1,653** = 1,376 + 277, and the second source this section requires AGREES on the population: `git ls-tree -r --name-only HEAD tortoise | grep '\.py$' | grep -vc '^tortoise/test_'` reads **339**.
 
 **§1's deck is re-cut to THIS run's `rg_totals`, at both trees rather than differenced from an older deck:** at this head `lines_door_calls` **1,712** across `files_door_calls` **121**, `door_occurrences_without_a_call` **59** (UNCHANGED — the two added statements sit on lines that carry a door call), `door_occurrences_on_call_lines` **1,653**, `lines_match_or_merge` **2,545** across **165** files, `lines_where_regex_and_ast_disagree` **0**, closing as `1,712 − 59 = 1,653 = 1,376 + 277`; at `origin/main` `701c209bd7` the same verb reads **1,710 / 121**, **59**, **1,651**, **2,543 / 165** and **0**, closing as `1,710 − 59 = 1,651 = 1,374 + 277`. So the deck's own delta is **+2 door occurrences and +2 verb occurrences**, this branch's, and the deck's PREVIOUS spelling (`1,703` / `2,522` / `1,644`) was **7 and 21 occurrences behind its own base** — stale on `main` in the unpinned face this section keeps warning about, which is why it is re-measured here rather than carried or differenced.
 
-⚠️ **Scope of this cut, stated so it is not over-read:** the `rg` VARIANT bullets below the deck in §1 (the bare `tortoise/` form, the `-t py` pairs, the case-sensitive pair, the verb-at-end-of-line scan and the `--all-surface` clause) were NOT re-measured at this head — they were already stale on `main` before this branch and they move by nothing this lane can reproduce with `rg_totals`, so their readings stay DATED to the `#15671` cut's tree rather than being re-typed from an unmeasured run. §0's table and finding, §1's deck block and mode row, §3's shape table and its re-cut clause, and §4's two size cells (`615`) and its `adjacency/traversal/ep/fulltext` size (**351** = 312 + 3 + 34 + 2) are re-cut with the pins, and §4's top-files row for `tortoise/projection/__init__.py` moves **92→94** — the two statements this lane adds. Appendix A is regenerated by `--render` at this tree, so no row is hand-edited.
+⚠️ **Scope of this cut, stated so it is not over-read:** the `rg` VARIANT bullets below the deck in §1 (the bare `tortoise/` form, the `-t py` pairs, the case-sensitive pair, the verb-at-end-of-line scan and the `--all-surface` clause) were NOT re-measured at this head — they were already stale on `main` before this branch and they move by nothing this lane can reproduce with `rg_totals`, so their readings stay DATED to the `#15671` cut's tree rather than being re-typed from an unmeasured run. §0's table and finding, §1's deck block and mode row, §3's shape table and its re-cut clause, and §4's two size cells (`615`) and its `adjacency/traversal/ep/fulltext` size (**351** = 313 + 3 + 33 + 2) are re-cut with the pins, and §4's top-files row for `tortoise/projection/__init__.py` moves **92→94** — the two statements this lane adds. Appendix A is regenerated by `--render` at this tree, so no row is hand-edited.
 
 <!-- cypher-inventory:sites = 1376 -->
 <!-- cypher-inventory:files = 109 -->
 <!-- cypher-inventory:files_scanned = 339 -->
 <!-- cypher-inventory:unresolved = 105 -->
 <!-- cypher-inventory:candidates = 615 -->
-<!-- cypher-inventory:shape_adjacency = 312 -->
+<!-- cypher-inventory:shape_adjacency = 313 -->
 <!-- cypher-inventory:shape_ddl = 18 -->
-<!-- cypher-inventory:shape_ep = 34 -->
+<!-- cypher-inventory:shape_ep = 33 -->
 <!-- cypher-inventory:shape_fulltext = 2 -->
 <!-- cypher-inventory:shape_plain = 902 -->
 <!-- cypher-inventory:shape_traversal = 3 -->
@@ -1226,9 +1233,9 @@ index RESOLVED (`--check` now prints `25 pinned counts match`), never by arithme
 <!-- cypher-inventory:shape_plain_read = 615 -->
 <!-- cypher-inventory:shape_plain_write = 287 -->
 <!-- cypher-inventory:shape_adjacency_read = 211 -->
-<!-- cypher-inventory:shape_adjacency_write = 101 -->
+<!-- cypher-inventory:shape_adjacency_write = 102 -->
 <!-- cypher-inventory:shape_ep_read = 21 -->
-<!-- cypher-inventory:shape_ep_write = 13 -->
+<!-- cypher-inventory:shape_ep_write = 12 -->
 <!-- cypher-inventory:shape_ddl_ddl = 18 -->
 <!-- cypher-inventory:shape_traversal_read = 3 -->
 <!-- cypher-inventory:shape_fulltext_read = 2 -->

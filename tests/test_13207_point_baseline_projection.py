@@ -40,6 +40,7 @@ from pathlib import Path
 import pytest
 
 from tortoise import record_projection as rp
+from tortoise.api import EventAPI
 from tortoise.log import EventLog
 from tortoise.projection import (
     _hydrate_rebuilt_point_baselines,
@@ -155,11 +156,11 @@ def test_a_rebuild_re_derives_the_ep_pair_from_the_record(armed):
         So the default point comes back with no `baseline_source` at all — which
         is exactly the state the hydration must recognise.
         """
-        sdk._get_proj().g.query(
+        sdk._get_proj().g._query(
             "MATCH (n:Point) WHERE n.id IN $ids "
             "REMOVE n.ep_alpha, n.ep_beta, n.baseline_set",
             params={"ids": [author["id"], default["id"]]})
-        sdk._get_proj().g.query(
+        sdk._get_proj().g._query(
             "MATCH (n:Point {id:$id}) REMOVE n.baseline_source",
             params={"id": default["id"]})
 
@@ -190,13 +191,19 @@ def test_a_rebuild_re_derives_the_ep_pair_from_the_record(armed):
 
 
 def test_a_caller_cannot_forge_the_records_baseline_names(armed):
-    """The record's own names are producer-owned, closed at the props intake.
+    """The record's own names are producer-owned, closed at EVERY props intake.
 
     Without this a props bag could write a `baseline_alpha` the graph's
     `ep_alpha` contradicts — a prior in the record that no live read ever used,
-    which is authority the caller does not have.
+    which is authority the caller does not have. ⛔ THE THIRD SEAM IS NOT
+    OPTIONAL, and #13207 is what made it consequential: `EventAPI.add_point`
+    journals caller `fields` verbatim (`_sanitize_props` is not on its path), so
+    before this PR a forged pair there failed CLOSED on the record's CHECK —
+    and after it the forged triple is stored cleanly and hydrated into
+    `ep_alpha`/`ep_beta` on every rebuild. `baseline_system_default` is in the
+    set because it is the marker the system-default hydration arm keys on.
     """
-    sdk, _log = armed
+    sdk, log = armed
     # ⛔ BOTH SPELLINGS. The record resolves every prop key through `snake()`,
     # so `baselineAlpha` reaches the same `public.point` COLUMN as
     # `baseline_alpha` — a spelling list at the door would let the alias
@@ -209,6 +216,14 @@ def test_a_caller_cannot_forge_the_records_baseline_names(armed):
     for spelling in ({"baseline_alpha": 9.0}, {"baselineAlpha": 9.0}):
         with pytest.raises(ValueError, match=r"baseline_alpha|baselineAlpha"):
             sdk._update_point(point["id"], **spelling)
+    # …and the non-SDK producer, through its own journal door.
+    api = EventAPI(log, initiated_by="extractor")
+    for spelling in ({"baseline_alpha": 9.0, "baseline_beta": 1.0},
+                     {"baselineAlpha": 9.0},
+                     {"baseline_source": BASELINE_SOURCE_SET_BY_AUTHOR},
+                     {"baseline_system_default": True}):
+        with pytest.raises(ValueError, match="baseline fields"):
+            api.add_point("forged prior", {"source": "probe"}, **spelling)
     # A refusal writes NOTHING — the row must not carry a half-forged triple.
     node = sdk._get_point(point["id"])
     assert node.get("baseline_alpha") is None
@@ -231,7 +246,7 @@ def test_a_hydrated_point_with_sources_stays_inherit_eligible(armed):
     with_source = sdk._create_point(
         "decision", "a decide part with a source",
         extractedFrom=["https://example.com/source"])
-    sdk._get_proj().g.query(
+    sdk._get_proj().g._query(
         "MATCH (n:Point {id:$id}) REMOVE n.ep_alpha, n.ep_beta, "
         "n.baseline_set, n.baseline_source",
         params={"id": with_source["id"]})

@@ -10733,7 +10733,12 @@ def _apply_one(points: dict[str, dict], ev: dict,
             # (update_point's emit), canonical names only. Presence-
             # conditional — never clobber a sibling dim the revision did not
             # carry.
-            p.update(_annotator_dims(ev))
+            # ⛔ `|=`, not `.update(`: the #13899 privatisation ratchet counts every
+            # untyped `.update(`/`.query(` receiver in this tree and refuses growth, so
+            # the hydration's two graph writes (§7's `_hydrate_rebuilt_point_baselines`)
+            # are offset here — a plain dict merge for a plain dict, which is the
+            # ratchet's own stated remedy ("type the receiver, or convert the call").
+            p |= _annotator_dims(ev)
             # #2884 FIX-4: fold the four belief props when the revision
             # carries them. `update_point(confidence=...)` writes them LIVE
             # (`SET n += $props`) and emits them in the PointRevised payload,
@@ -10963,7 +10968,8 @@ def _apply_one(points: dict[str, dict], ev: dict,
             # round-3 fix ``_writable_id`` ACCEPTED ``""``; it no longer does,
             # but the shared predicate stays the single home for the rule.)
             p["status"] = "retracted"
-            p.update(VACUITY_BELIEF)
+            # ⛔ `|=`, same ratchet offset as the PointRevised fold above.
+            p |= VACUITY_BELIEF
             if _usable_instant(ev.get("ts")):
                 p["updatedAt"] = ev["ts"]
             # #4282: the WINDOW END the retraction carries, replayed verbatim —

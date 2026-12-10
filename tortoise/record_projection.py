@@ -3954,9 +3954,26 @@ def _normalize_point_baseline(props: Mapping[str, Any]) -> dict[str, Any]:
             by_column[snake(key)] = value
     remainder = {k: v for k, v in props.items() if k not in carried}
     source = by_column.get("baseline_source")
-    if source in _RECOMPUTABLE_BASELINE_SOURCES:
+    # ⛔ `isinstance(source, str)` IS LOAD-BEARING, not defensive typing: a
+    # non-STR token (a list, a dict, a number) would make the set-membership
+    # test below raise `TypeError: unhashable type` out of the SPECIFIC
+    # `RecordProjectionError` taxonomy, and an uncaught TypeError refuses the
+    # WHOLE batch — the `REFUSED … ROLLED BACK` class this function exists to
+    # end (#11783/#14746). `EventAPI.add_point` journals caller `fields`
+    # verbatim (it never reaches `_sanitize_props`), so a list-valued token is
+    # reachable from a hand-authored journal replay. A non-str token is an
+    # UNKNOWN source and takes the warn-and-omit arm below, like any other.
+    if isinstance(source, str) and source in _RECOMPUTABLE_BASELINE_SOURCES:
+        # ⛔ CANONICAL ORDER, never the frozenset: `_BASELINE_TRIPLE_COLUMNS`
+        # is a SET, and iterating it here made the emitted column order depend
+        # on Python's string-hash seed (measured: three distinct orders across
+        # `PYTHONHASHSEED=0..5` for one `system-default` payload). The values
+        # are identical, but the ordered SQL text `_upsert_statement` builds
+        # varies per process, which flakes any statement-digest comparison —
+        # and this is the MOST COMMON shape (every decide part is born
+        # `system-default`).
         cleared = dict(remainder)
-        for column in _BASELINE_TRIPLE_COLUMNS:
+        for column in ("baseline_source", "baseline_alpha", "baseline_beta"):
             cleared[column] = None
         return cleared
     alpha = _baseline_number(by_column.get("baseline_alpha"))
