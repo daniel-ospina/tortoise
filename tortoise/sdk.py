@@ -747,8 +747,8 @@ _CALIBRATION_GATED_LABELS = ("Point",)
 #: door's own docstring names. Widening this tuple is a product decision, not a config change.
 #:
 #: `(label, id-prop)` shaped so the register's constant pin can read it in BOTH directions
-#: (`tests/test_embed_writer_register.py::test_every_declared_label_re_derives_at_this_head`) —
-#: ⚠️ only the LABEL element is re-derived there; `eventId` is the label's primary identity key
+#: (the `LABEL_EVIDENCE` pin, deleted with `tests/test_embed_writer_register.py` in `#14948` wave 2)
+#: — ⚠️ only the LABEL element was re-derived there; `eventId` is the label's primary identity key
 #: (`projection._CANONICAL_ENTITY_ID_PROPS`) and is what this door's own statements match on, not a
 #: second fact the pin proves.
 _RAW_WRITE_DOOR_LABELS: tuple[tuple[str, str], ...] = (("Event", "eventId"),)
