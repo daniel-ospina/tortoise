@@ -112,6 +112,15 @@ design.
 > `#7949`/`#9075` document-pin suite that asserted it, so nothing requires these slot names at this
 > head. The vocabulary is kept as the record of what the checker read, not as a claim that a tool
 > still enforces it.
+>
+> ⚠️ **DIGEST RE-CUT (#15731, 2026-12).** The `#15731` annotation pass (`68ffa6ad71`) edited this
+> frozen document and left the pin behind, so `preregistration.json`'s `document_sha256` is re-cut to
+> match in the commit that carries this note. Any later edit — an erratum included — must re-cut it
+> again in the SAME commit: `tests/test_s3_prior_ablation.py`'s
+> `test_the_frozen_pre_registration_is_still_the_document_its_record_pins` reds otherwise, and the
+> probe compares the pin at the `--prereg` commit, so a stale one makes every run refuse at exit 3.
+> The document's digest AS PUBLISHED ON `origin/main` is recorded separately in
+> `REMEASUREMENT-a83c23a8.md` §2, so the ordering provenance that record establishes is unaffected.
 
 ## 4. Analysis rules, registered against the known traps of a percentage bar at n = 7
 
