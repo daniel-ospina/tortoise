@@ -238,7 +238,8 @@ class TestTheTwoStageJudge:
         assert answer == label
         assert len(model.calls) == 2
         assert model.calls[1]["max_tokens"] == llm_choice.CONFIRM_MAX_TOKENS
-        assert stats["calls"] == 1 and stats["confirm_calls"] == 1
+        # `calls` is the TOTAL (stage 1 + stage 2) and `confirm_calls` is the subset.
+        assert stats["calls"] == 2 and stats["confirm_calls"] == 1
         assert stats["input_tokens"] == 22 and stats["output_tokens"] == 4
 
     def test_the_confirm_call_CAN_veto_the_write(self) -> None:

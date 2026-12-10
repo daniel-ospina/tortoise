@@ -110,15 +110,49 @@ printing the no-model baseline under the model's name.
 
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
-none          12/17     10/10       0/56      31      0          -      free  0.4-4 s
-jev           16/17     10/10       2/56       7     72          -  unpriced   17-32 s
-llm           15-16/17  10/10       2/56       7     72    0.00148    priced   48-53 s
-llm-escalate  15-16/17  10/10       2/56     7-19  12-24   0.00025-0.0005 priced   12-19 s
-jev+llm       16/17     10/10       2/56       7     72          -  unpriced   18-31 s
+none           4/17      0/11       0/55      78      0          -      free  0.4-4 s
+llm-escalate  13-15/17  11/11       5/55       0   124-125  0.0087    priced   61-66 s
 ```
 
-⛔ **`llm-escalate` IS NOW THE SHIPPED DEFAULT** (`#15629`, owner decision on
-`#14924` option B): `TORTOISE_S3_DISPATCH_ESCALATE` resolves ON when unset and the
+⛔ **RE-MEASURED AT `#14198`'s HYBRID SEAM, AND THE OLD ROWS ARE SUPERSEDED.** The
+`scope` band, the `#15646` attribution leg and the `#15645` continuity reader are GONE:
+the verdict is the exact-ordered-identity guard, the arithmetic leg, then ONE four-way
+question to the model with a reasoned confirm-on-write pass. So `none` is no longer a
+recall mechanism at all — it catches the 4 pairs ARITHMETIC proves and holds everything
+else, which is the fail-closed direction the product wants from a box with no credential
+(`llm_choice.is_available()` false). The armed row is the shipped configuration.
+
+Measured on this box with `deepseek-flash` (the provider accepted `deepseek-v4-flash`
+and served `deepseek-flash`), two consecutive runs of the same command:
+**13-15/17 caught, 11/11 replaced, 5/55 false alarms, 0 held, 124-125 calls,
+`$0.0087` priced, 61-66 s**. Two of the five false alarms are `subjective-003/004` —
+the aesthetic pairs the `#14924` ruling calls correctly recorded — so **three** are
+genuine, and all three are report-vs-world pairs (`report-005` and its neighbours),
+where a witness/record contradicts an unattributed world claim.
+
+⛔ The corpus arithmetic moved with `report-028` (its `want` is now `replace`: one
+source explicitly UPDATING its own claim over time is a supersession, and the old
+`nothing` label encoded the retired `#15652` regex negation bar rather than product
+semantics), so the columns are 17 conflicts + 11 replacements + 55 `nothing` = 83.
+
+⛔ **Stage 2 was measured ON and OFF, and ON won.** Withholding the proposed label from
+the confirmation message ("confirm or correct it" → just "answer") measured 6 and 8
+false alarms against 5 and 5 with it, on the same pack and model: the second call's task
+is to confirm a specific write, and a model handed only the pair re-derives the first
+answer from the same one-sided evidence. The `LABEL:` line is still parsed from scratch
+against the offered set, so the proposal cannot become the answer by default.
+
+⚠️ **HISTORICAL, kept because they are the record of how this seam got here** — the rows
+below were measured on the RETIRED matcher and are not reproducible from this tree
+(neither its `none` nor its armed behaviour exists any more). The mechanism names `jev`,
+`llm` and `jev+llm` still run, but they now pose the four-way question:
+`jev           16/17     10/10       2/56       7     72          -  unpriced   17-32 s`
+`llm           15-16/17  10/10       2/56       7     72    0.00148    priced   48-53 s`
+`jev+llm       16/17     10/10       2/56       7     72          -  unpriced   18-31 s`
+
+⛔ **`llm-escalate` IS THE SHIPPED DEFAULT** (`#15629`, owner decision on
+`#14924` option B), and the paragraph below is the RETIRED matcher's measurement of it —
+read the table above for the current seam: `TORTOISE_S3_DISPATCH_ESCALATE` resolves ON when unset and the
 explicit `=0` is the escape hatch. **That row is the one to quote for a capture**;
 `jev+llm` is what both flags arm, and `llm` is a slot no production flag wires. The
 re-measured row at the head this became the default: **15–16/17 caught, 10/10
@@ -138,7 +172,13 @@ classes: the seven measured classes of the `#15630` guard plus a control), **83*
 |---|---|---|---|---|
 | 41 cases (parent) | 5/11 | 3/3 | 0/27 | 29 |
 | 54 cases (`#15645`) | 5/11 | 8/8 | 0/35 | 37 |
-| 83 cases (this tree, both packs) | **12/17** | **10/10** | **0/56** | **31** |
+| 83 cases (`#15646` head, RETIRED matcher) | **12/17** | **10/10** | **0/56** | **31** |
+| 83 cases (`#14198` hybrid seam) | **4/17** | **0/11** | **0/55** | **78** |
+
+⛔ **THE PARAGRAPHS BELOW DESCRIBE THE RETIRED MATCHER** (`#15646` head). They are kept
+as the record of what that mechanism measured; none of it is reproducible from this tree,
+because neither the band nor the legs exist any more. The `#14198` row above is the
+current reading of the same corpus.
 
 The 83-case row is RE-MEASURED here, and it is the two legs adding, not trading: the
 attribution leg answers six of the seventeen conflict pairs the band could not

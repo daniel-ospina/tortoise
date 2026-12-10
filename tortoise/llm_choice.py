@@ -299,7 +299,13 @@ def _record_call(stats: dict | None, model: Any, counter: str) -> None:
     """
     if stats is None:
         return
-    stats[counter] = int(stats.get(counter) or 0) + 1
+    # ⛔ `calls` IS THE TOTAL, and `confirm_calls` is the SUBSET Stage 2 spent. A caller
+    # that reports its spend reads `calls`; a caller that asks "how much did the
+    # confirmation cost?" reads `confirm_calls`. Counting ONLY `calls` for Stage 1 made
+    # the eval under-report every concluded write by one call (#14198).
+    stats["calls"] = int(stats.get("calls") or 0) + 1
+    if counter == "confirm_calls":
+        stats["confirm_calls"] = int(stats.get("confirm_calls") or 0) + 1
     cost = getattr(model, "last_cost_usd", None)
     if cost is not None:
         stats["cost_usd"] = float(stats.get("cost_usd") or 0.0) + float(cost)
@@ -424,7 +430,18 @@ def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
 
 
 def _confirm_user(text: str, labels: Sequence[str], proposed: str) -> str:
-    """Stage 2's user message: the same pair, the label the fast leg proposed, the rules."""
+    """Stage 2's user message: the same pair, the proposed label, the two-line format.
+
+    ⛔ **THE PROPOSED LABEL IS IN THIS MESSAGE, and the measurement is why** — an
+    earlier cut withheld it on the theory that a told confirmation is an anchored one.
+    Measured on the 83-case pack with the same model and the same prompt rules, three
+    runs each: WITH the proposal 5 false alarms, WITHOUT it 6 and 8. The theory was
+    wrong about which task the second call is: Stage 2 is asked to CONFIRM OR CORRECT a
+    specific write, and a model handed only the pair re-derives the first answer with
+    the same one-sided evidence that produced it. The `LABEL:` line is still parsed from
+    scratch against the offered set, so the proposal cannot become the answer by default
+    — a confirmation that says something else, or nothing, replaces or voids it.
+    """
     return ("Labels: " + ", ".join(labels) + "\n\n" + str(text)
             + f"\n\nThe fast pass proposed `{proposed}`. Confirm or correct it.\n"
             "Answer in exactly two lines:\n"
