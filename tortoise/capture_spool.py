@@ -5029,18 +5029,29 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
       (it clears itself, and it is the ENTRY's business — ``attempts``).
     * ``409`` untyped with no wait — charged: YES; recorded: YES (a policy no
       retry clears).
-    * ``409`` typed ``capture_recording_disabled`` — the POLICY arm — charged: NO;
+    * ``409`` typed ``capture_recording_disabled`` — the POLICY arm — deferred: NO;
       recorded: YES, and TERMINAL: ``_flush_one`` QUARANTINES it
       (``_quarantine_entry``: a ledger record FIRST, then ``terminal_failure`` on
-      the entry, kept and re-armable by ``--retry-terminal``). Charged nothing
-      because no wait clears it — the four 30 s backoffs the pre-#14700 code spent
-      on it were the defect. This row is the one the diff added, so it is named
-      here rather than left to be inferred from the two ``409`` rows above.
+      the entry, kept and re-armable by ``--retry-terminal``). No DEFERRAL is
+      spent — the arm returns before ``summary.deferred`` and before the ordinary
+      backoff write — because no wait clears it, and the four attempt charges the
+      pre-#14700 code spent on it (doubling from a 30 s first window) were the
+      defect. This row is the one #14700 added, so it is named here rather than
+      left to be inferred from the two ``409`` rows above.
     * ``5xx`` / transport / ``408`` / ``3xx`` — charged: YES; recorded: NO.
     * a PERMANENT refusal (``422``/``400``/…) — charged: NO and not deferred at
       all: ``_flush_one`` QUARANTINES it before any of the arms above
       (``_quarantine_entry``, terminal, kept — #7708). It therefore appears in
       neither column, which is why the class is named here rather than omitted.
+
+    ⚠️ "CHARGED: NO" ON A **QUARANTINED** ENTRY MEANS NO *DEFERRAL* IS SPENT, not
+    that ``attempts`` is untouched: the arm returns before the deferral write, so
+    nothing re-POSTs the entry on its own, while ``_quarantine_entry`` still
+    advances ``attempts`` and ``next_attempt_at_ms`` ON PURPOSE — a content change
+    that rebuilds the meta starts from a fresh, backoff-gated attempt instead of
+    re-POSTing a still-refused payload at turn cadence, and a re-armed entry
+    therefore rides its own window (``reset_backoff=False``). The axis above is
+    the DEFERRAL, which is why both quarantine rows read "charged: NO".
 
     So "charged to attempts" does NOT imply "not recorded", and "recorded" does
     not imply "box-level charging" — the two questions are answered separately,
@@ -6116,8 +6127,9 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # record FIRST, then marks the entry `terminal_failure` and KEEPS the turn
         # log (#7708 — the bytes on disk may be the only copy).
         # `--retry-terminal` re-arms it the moment recording is switched back on,
-        # so nothing is lost; what is dropped is four 30 s backoffs on a condition
-        # no wait can lift, and the mislabelling that made an operator read an org
+        # so nothing is lost; what is dropped is four attempt charges on a
+        # condition no wait can lift (doubling from a 30 s first window), and the
+        # mislabelling that made an operator read an org
         # policy as a quota story.
         #
         # ⛔ AND IT SITS **BELOW** THE `_entry_is_filed` RE-READ, not above it
