@@ -1384,11 +1384,12 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
     ⛔ THE KEY IS THE LABEL'S OWN, READ FROM THE CONTRACT — never a hard-coded
     ``id`` and never a skip list. ``cache_projection.KEY_PROPERTY`` is the
     label→key-property reader (#9881 moved ``Object``/``Subject`` from ``name`` to
-    ``id``; ``Source`` is ``url``, ``Event`` is ``eventId``), and :func:`read_node`
+    ``id``; ``Source`` is ``url``; #15734 moved ``Event`` from ``eventId`` to
+    ``id``), and :func:`read_node`
     anchors on the record's ``node_key`` column, which the schema pins to that
     property by CHECK. So the bare value is handed to each label exactly as the
     cache resolver's branch WHOSE PROPERTY IS THAT CONTRACT KEY is handed it —
-    ``Event {eventId:$v}`` for an id, ``{id:$v}`` for Point/Subject/Object, a
+    ``{id:$v}`` for Point/Subject/Object/Event, a
     ``Source {url:$v}`` for a url. ⛔ A label with a SECOND cache branch the record
     cannot reproduce (``Source {id:$v}``) is what
     :data:`ENTITY_UNION_ADDRESS_RESIDUALS` exists to keep honest — this sentence
@@ -1396,7 +1397,9 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
 
     ⛔ THE PREVIOUS SPELLING SKIPPED ANY LABEL WHOSE KEY WAS NOT THE LITERAL
     ``"id"``, AND THAT WAS TWO DEFECTS IN ONE LINE (#13322 review, F2): it threw
-    away ``Event``, whose record ``node_key`` IS the eventId a bare id names, and
+    away ``Event``, whose record ``node_key`` then held the eventId a bare id
+    names (it holds the ``id`` since #15734, which does not change the
+    argument — the reader must follow the CONTRACT, not the literal), and
     it made the coverage predicate and this reader agree only BY ACCIDENT, so
     "served" and "readable" were two different questions. A label with no
     declared key now RAISES instead of being skipped, because a declaration this

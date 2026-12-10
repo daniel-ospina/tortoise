@@ -373,6 +373,13 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # for the registry reason this tuple's header states — an index-only file
     # still has to reach the wheel and the reverse-direction pin.
     "20261209000002_record_point_text_includes_quote.sql",
+    # #15734 — `Event` keys on `id`, not `event_id` (parent #15702 slice 1). It
+    # contributes the re-declared `node_identity.key_property` CASE (`Event ->
+    # 'id'`) that `key_properties()` takes the LAST of, plus the back-filled
+    # `id` column. Listed for the registry reason this tuple's header states: an
+    # unlisted `*_record_*.sql` file reaches neither this reader nor
+    # `tests/test_9231_record_migrations_trigger.py`'s reverse direction.
+    "20261210000005_record_event_id_key.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -524,7 +531,12 @@ THE_RECORD_TABLES: tuple[str, ...] = (
 NODE_TABLES: dict[str, tuple[str, str]] = {
     # table: (node_label, key column)
     "source": ("Source", "url"),
-    "event": ("Event", "event_id"),
+    # #15734 — `Event` keys on the canonical `id`, not on `event_id`. The two
+    # columns hold the SAME value (`_heal_event_identity` on the graph,
+    # `20261210000005_record_event_id_key.sql` on the record), so this is a
+    # change of which column is authoritative, not a key move; `event_id`
+    # remains a mirrored alias and stays NOT NULL.
+    "event": ("Event", "id"),
     "session": ("Session", "id"),
     # #9881 — `Object`/`Subject` key on the STABLE `id`, not on `name`. Under
     # #3590 the name is a MUTABLE natural key that two live entities may share,
@@ -1839,11 +1851,16 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     ),
     # ── The event stream, materialized (the episodic layer) ──────────────────
     "EventRecorded": Mutation(
-        NodeSnapshot(Node("event", "Event", "event_id"), path=None,
-                     key_from="eventId"),
-        note="the key column is `event_id`; the Event is named by the payload's "
-             "`eventId`/`id` (the fold's MERGE key), NEVER the `_emit_event` "
-             "envelope `event_id` — that is a per-record ULID, record-only",
+        # #15734 — keyed on the canonical `id`, with a fallback to the legacy
+        # `eventId` (`_key_value`). The fallback is not a second identity: a
+        # PRE-#15734 journal line carries only `eventId`, and the backlog must
+        # still fold; once folded, `id` and `eventId` are the same value.
+        NodeSnapshot(Node("event", "Event", "id"), path=None,
+                     key_from="id"),
+        note="the key column is `id`; the Event is named by the payload's "
+             "`id`/`eventId` (the fold's MERGE key is `id`, with `eventId` as "
+             "the mirrored read alias), NEVER the `_emit_event` envelope "
+             "`event_id` — that is a per-record ULID, record-only",
     ),
     "SourceCreated": Mutation(
         NodeSnapshot(Node("source", "Source", "url"), path=None, key_from="url"),
@@ -4137,6 +4154,16 @@ def _key_value(node: Node, payload: Mapping[str, Any], key_from: str,
         # MERGE key is `inner.get("id") or inner.get("eventId")`); the
         # envelope `event_id` is a per-record ULID and must never be used.
         value = payload.get("eventId") or payload.get("id")
+    elif value is None and key_from == "id" and node.label == "Event":
+        # ⛔ #15734 — `id` is the Event's CANONICAL key, and a PRE-#15734
+        # journal line carries only `eventId` (the old key). The record is
+        # `replay(journal)`, so the whole backlog has to fold; refusing these
+        # here would drop every historical Event out of the record. The
+        # fallback reads the ALIAS the line does carry, and what lands is the
+        # same value `id` would have held — a shape swap, never a second
+        # identity. Labelled, so the dispatch above (which resolves a bare
+        # `id` for Point/Object/Subject/Session) cannot be widened by it.
+        value = payload.get("eventId")
     # A `:Source`'s MERGE key is `url`, and `_upsert_source` resolves it as
     # `raw_key = url or sid` — so a document record that names its identity `id`
     # (the `EventAPI.add_document` shape: `id=doc_id`, no `url`) keys the node by
@@ -4160,6 +4187,10 @@ def _key_value(node: Node, payload: Mapping[str, Any], key_from: str,
         value = fallback.get(key_from)
         if value is None and key_from in ("event_id", "eventId"):
             value = fallback.get("eventId") or fallback.get("id")
+        elif value is None and key_from == "id" and node.label == "Event":
+            # The same #15734 backlog arm as the envelope read above, one
+            # source over: a pre-#15734 line puts the id in the SNAPSHOT.
+            value = fallback.get("eventId")
     if not isinstance(value, str) or not value:
         raise RecordProjectionError(
             f"record has no usable {key_from!r} key for {node.label} "
@@ -4937,10 +4968,9 @@ _STRUCTURAL_REL_LABELS: dict[str, str] = {
 #: The structural repoint rels whose target is addressed by the descriptor's
 #: OWN label rather than by a label derived from the rel (#9836), and HOW each
 #: label is addressed: the node's own IDENTITY property — `id` for
-#: Point/Subject/Object, `eventId` for an `Event` (the meeting guard's SUFFIX
-#: branch keeps `id = <candidate>`, so two distinct Events can share one `id`;
-#: `eventId` is what this route files an Event under, `public.event.node_key =
-#: event_id`), `url` for a `:Source`. Restated from
+#: Point/Subject/Object **and Event** (`public.event.node_key = id` since
+#: #15734; `eventId` is the mirrored read alias, never the key) — and `url` for
+#: a `:Source`. Restated from
 #: `projection/edges.py::ID_ADDRESSED_STRUCTURAL_RELS` /
 #: `ID_ADDRESSED_TARGET_ADDRESSING` for the STANDALONE reason every other constant
 #: in this block is (the PGlite harness `spec_from_file_location`s this module, so
@@ -4970,7 +5000,7 @@ _ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
     "Point": "id",
     "Subject": "id",
     "Object": "id",
-    "Event": "eventId",
+    "Event": "id",
     "Source": "url",
 }
 

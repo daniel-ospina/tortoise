@@ -2646,19 +2646,21 @@ def _graph_view_key(label: str, props: dict) -> tuple[str, bool] | None:
     under, and whether that identity came from the declared fallback.
 
     ``_ENTITY_ID_PROP[label]`` is the key the entity WRITERS and the entity
-    comparison address a node by (``id`` for Point/Object/Subject, ``eventId``
-    for Event), and it is tried first so the in-tree shape (an ``:Event`` whose
-    ``id == eventId``) gets exactly ONE key.
+    comparison address a node by — ``id`` for Point/Object/Subject **and Event**
+    (since #15734) — and it is tried first so the in-tree shape gets exactly ONE
+    key.
 
-    ONE declared fallback, for ``Event`` only: the BELIEF fold does not use
-    ``eventId`` — ``_fold_confidence_changed`` expands
+    ONE declared fallback, for ``Event`` only, and it is now a BACKLOG arm rather
+    than a live shape: the BELIEF fold does not use ``eventId`` —
+    ``_fold_confidence_changed`` expands
     ``epistemic_label_queries("MATCH (n:{label} {id:$id})")``, so it matches an
-    ``:Event`` by ``id`` like the other three labels. An ``:Event`` carrying
-    ``id`` but no ``eventId`` (reachable from a raw writer; the in-tree mirror
-    legacy shape is the reverse, ``eventId`` only) therefore has a WRITABLE
-    belief while ``eventId`` yields nothing — and dropping it from the index
-    would leave exactly the residual this file's fix removes, a graph-only
-    belief write on a non-Point node that leaves ``db_hash`` unmoved.
+    ``:Event`` by ``id`` like the other three labels. A PRE-#15734
+    ``:Event`` carrying ``eventId`` and no ``id`` (``session_indexer`` minted
+    them) therefore had a WRITABLE belief while its ``eventId`` yielded nothing.
+    #15734 fixed those writers and ``projection._heal_event_identity`` repairs
+    the nodes they left; the fallback stays so a view read BEFORE that heal — or
+    on a graph an older build wrote — still indexes the node instead of dropping
+    it, which is the residual this file's fix removes.
 
     ``via_fallback`` is returned because the fallback WIDENS an existing
     key-collision surface (see :func:`_graph_view`): caller-side, a node keyed

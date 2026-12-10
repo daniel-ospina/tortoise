@@ -68,9 +68,9 @@ job is the layer relocation the other one cannot do.
 5. **Operator nodes stay ``:Point``.** ONTOLOGY §5: "*the operator node itself
    stays* ``:Point {is_operator:true}``; only its children and targets may be
    any of the four labels". A decision that moves an operator is refused.
-6. **The target layer's identity contract.** ``:Event`` is keyed on
-   ``eventId`` (``_upsert_event``'s MERGE key) while ``:Point``/``:Object``/
-   ``:Subject`` are keyed on ``id``; ``:Object``/``:Subject`` merge on a
+6. **The target layer's identity contract.** Every layer is keyed on ``id``
+   (``:Event`` included since #15734 — ``_upsert_event``'s MERGE key; its
+   ``eventId`` is the mirrored read alias); ``:Object``/``:Subject`` merge on a
    writable ``name`` and an ``:Event``'s FULLTEXT index is ``(subject, name)``,
    so a name-less node is unaddressable or unsearchable in all three.
    ``eventId`` is derived mechanically (from ``id``); a ``name`` is NOT
@@ -144,13 +144,13 @@ KIND_PROP: dict[str, str] = {
 }
 
 #: Each layer's identity property (``projection._CANONICAL_ENTITY_ID_PROPS``).
-#: ``:Point``/``:Object``/``:Subject`` are keyed on ``id``; ``:Event`` on
-#: ``eventId`` (``_upsert_event``'s MERGE key).
+#: Every layer — ``:Event`` included since #15734 — is keyed on ``id``; an
+#: ``:Event``'s ``eventId`` is the mirrored read alias, never the key.
 IDENTITY_PROP: dict[str, str] = {
     "Point": "id",
     "Object": "id",
     "Subject": "id",
-    "Event": "eventId",
+    "Event": "id",
 }
 
 #: Layers that are unaddressable without a ``name``. ``:Object``/``:Subject``
@@ -165,9 +165,10 @@ NAME_EMBEDDED_TARGETS: frozenset[str] = frozenset({"Object", "Subject"})
 
 #: Layers whose write path MERGEs on ``name`` (#7369) — two nodes sharing one
 #: name are ONE identity in the target graph, so a name must be unique among
-#: them. ``:Event`` is deliberately absent: ``_upsert_event`` MERGEs on
-#: ``eventId``, so a duplicated Event name is search ambiguity (its FULLTEXT
-#: index is ``(subject, name)``), not an identity break.
+#: them. ``:Event`` is deliberately absent: ``_upsert_event`` MERGEs on ``id``
+#: (with ``eventId`` mirrored beside it, #15734), so a duplicated Event name is
+#: search ambiguity (its FULLTEXT index is ``(subject, name)``), not an identity
+#: break.
 NAME_MERGE_TARGETS: frozenset[str] = frozenset({"Object", "Subject"})
 
 #: Why a name is required, per layer — the refusal says which mechanism bites.
@@ -175,7 +176,7 @@ NAME_REQUIRED_REASON: dict[str, str] = {
     "Object": "a :Object MERGEs on its name (#7369)",
     "Subject": "a :Subject MERGEs on its name (#7369)",
     "Event": "the Event FULLTEXT index is (subject, name) — without one it is "
-    "findable by eventId and invisible to the Event search leg",
+    "findable by id and invisible to the Event search leg",
 }
 
 #: Operator / epistemic edge types (the EP engine's vocabulary).

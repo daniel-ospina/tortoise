@@ -454,11 +454,14 @@ _RELATION_ENDPOINT_NAME = (
     "CASE WHEN m:Source THEN m.url "
     "     WHEN m:Point THEN coalesce(m.content, m.name) "
     # ⛔ ``m.eventId`` last, the same order the IDENTITY projection uses in the
-    # SELECT beside this one (``coalesce(m.id, m.eventId, m.url) AS oid``): an
-    # ``:Event``'s identity key is ``eventId`` and it writes no ``id``
-    # (``why.py``: ``MERGE (e:Event {eventId:$eid})``), so without it an unnamed
-    # Event neighbour answered ``name: null`` while the SAME row carried its
-    # eventId as ``other.id`` — measured (#14593 review P3).
+    # SELECT beside this one (``coalesce(m.id, m.eventId, m.url) AS oid``): since
+    # #15734 an ``:Event``'s canonical identity key is ``id`` and every writer
+    # mirrors ``eventId`` beside it, but the alias is still read here because a
+    # legacy graph may hold a node an older build minted with ``eventId`` only
+    # (``_heal_event_identity`` repairs those on open, and until it has, this
+    # coalesce is what keeps an unnamed Event neighbour from answering
+    # ``name: null`` while the SAME row carried its eventId as ``other.id`` —
+    # measured (#14593 review P3)).
     "     ELSE coalesce(m.name, m.url, m.id, m.eventId) END"
 )
 

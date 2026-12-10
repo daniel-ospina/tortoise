@@ -819,8 +819,13 @@ def main():
                         stored = exists[0][0] or {}
                     else:
                         props["startedAt"] = __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()
+                        # #15734: keyed on the canonical `id`; `props` carries
+                        # `id` and the mirrored `eventId` (see the props dict
+                        # above). The read arm above stays on `eventId` — that
+                        # alias is present on a node of either vintage, so the
+                        # branch decision is correct across the heal boundary.
                         statement = (
-                            "CREATE (e:Event {eventId: $eid}) SET e += $props, "
+                            "CREATE (e:Event {id: $eid}) SET e += $props, "
                             + set_embedding_clause("e", preserve_on_null=False)
                         )
                         stored = {}

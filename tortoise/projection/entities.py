@@ -6049,10 +6049,11 @@ class _EntityHandlers:
         """
         inner = event.get("event", event)  # unwrap nested format
         eid = inner.get("id") or inner.get("eventId")
-        # #7369: `eid` is the MERGE KEY (`MERGE (e:Event {eventId:$eid})`).
+        # #7369/#15734: `eid` is the MERGE KEY (`MERGE (e:Event {id:$eid})`);
+        # `eventId` is written beside it as the mirrored read alias.
         from tortoise.projection import _log_identity_skip, _writable_id
         if not _writable_id(eid):
-            _log_identity_skip("Event", eid, "eventId (MERGE key)")
+            _log_identity_skip("Event", eid, "id (MERGE key)")
             if _wrote is not None:
                 _wrote[0] = False     # no MERGE key ⇒ no statement
             return
@@ -6650,8 +6651,15 @@ class _EntityHandlers:
         # is being written, leaving the ``ELSE e.embedding`` preserve branch
         # untouched.
         clear_embedding(self.g, "(e:Event {eventId: $eid})", "e", {"eid": eid}, embedding)
+        # ⛔ #15734 — the MERGE KEY is `id`, the Event's CANONICAL identity; the
+        # `eventId` in `$props` is the mirrored read alias (`_upsert_event`
+        # writes both, and `_heal_event_identity` makes a legacy `eventId`-only
+        # node addressable by it BEFORE this key can be used). `clear_embedding`
+        # above stays on `eventId` on purpose: that alias is present on every
+        # node of either vintage, so the clear reaches the same node the MERGE
+        # will, including across the heal boundary.
         self.g.query(
-            "MERGE (e:Event {eventId: $eid}) "
+            "MERGE (e:Event {id: $eid}) "
             "ON CREATE SET e += $props, " + set_embedding_clause("e", preserve_on_null=False) + " "
             "ON MATCH SET e += $props, " + set_embedding_clause("e"),
             params={"eid": eid, "props": props, "embedding": embedding},
@@ -7273,9 +7281,9 @@ class _EntityHandlers:
                 full[k] = v
         # (1) MERGE candidate — creates if absent, no-op if present (ON CREATE
         # SET is the supported directive; the props NEVER land on a colliding
-        # node).
+        # node). #15734: keyed on `id`; `eventId` rides `$props` as the mirror.
         self.g.query(
-            "MERGE (e:Event {eventId: $eid}) ON CREATE SET e += $props",
+            "MERGE (e:Event {id: $eid}) ON CREATE SET e += $props",
             params={"eid": candidate, "props": full},
         )
         # (2) guarded classification — is the candidate OURS?
@@ -7332,7 +7340,7 @@ class _EntityHandlers:
                 )
             else:
                 self.g.query(
-                    "MERGE (e:Event {eventId: $eid}) ON CREATE SET e += $props",
+                    "MERGE (e:Event {id: $eid}) ON CREATE SET e += $props",
                     params={"eid": suffixed, "props": sfull},
                 )
             # extra-props tail re-targets to the RESOLVED id (never the

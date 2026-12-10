@@ -8816,7 +8816,7 @@ _NO_POINT_FOLD = _NO_PROJECTION_FOLD | frozenset({
 # ``sdk._delete_entity`` and ``sdk._update_entity``.
 _CANONICAL_ENTITY_ID_PROPS: tuple[tuple[str, str], ...] = (
     ("Point", "id"), ("Subject", "id"), ("Object", "id"),
-    ("Source", "id"), ("Event", "eventId"),
+    ("Source", "id"), ("Event", "id"),
 )
 #: #4649 — the SECOND identity key a canonical label may be addressed by, so the
 #: write paths agree with the read path on what an entity's identity is. Only
@@ -8890,8 +8890,10 @@ _NAME_KEYED_ENTITY_LABELS: frozenset[str] = frozenset({"Object", "Subject"})
 #: boundary :func:`journal_epistemic_existence` builds is keyed on the node's
 #: ``id`` property for EVERY one of them, because ``_fold_confidence_changed``
 #: matches ``MATCH (n:{label} {id:$rid})`` for all four (#7903 P1a/P1b).
-#: ``Event`` is the one label whose GRAPH state-op / delete key is a DIFFERENT
-#: property (``eventId``), so its simulation carries both coordinates.
+#: Since #15734 ``Event`` is no longer the exception it used to be: its graph
+#: write key IS ``id`` (``eventId`` is the mirrored read alias), so the belief
+#: fold's anchor and the writer's key are the same property for all four
+#: labels — which is the divergence this slice removes.
 _EPISTEMIC_BOUNDARY_LABELS: frozenset[str] = frozenset(
     {"Point", "Subject", "Object", "Event"})
 #: The non-Point canonical labels the REFERENCE entity fold models. This is
@@ -12557,6 +12559,15 @@ class FalkorProjection(
         # residual 2) after a knob that does not deliver on its own.
         if ensure_indexes:
             self._ensure_indexes()
+            # ⛔ #15734 — the LEGACY-SHAPE heal for `:Event` identity. It runs
+            # here, before any write this handle can issue, because the write
+            # paths now `MERGE (e:Event {id: …})`: on a graph still holding a
+            # node with `eventId` and no `id` (this CLI's own pre-#15734
+            # session Events) that MERGE would CREATE a SECOND node instead of
+            # finding the first, turning a key change into a duplicate. Guarded
+            # by a `:Meta` watermark, so it is one keyed read per construction
+            # after the first pass. See `_heal_event_identity`.
+            self._heal_event_identity()
 
         # Lifecycle hardening (plan Task 4 + issue #1005):
         # - _closed flag for idempotent close()
@@ -22560,6 +22571,91 @@ class FalkorProjection(
             f"fulltext index MIGRATION could not run for {label}, so the legacy "
             f"content-only index REMAINS (its sparse path covers retrieval): {exc}"
         )
+
+    #: The `:Meta` watermark for the one-shot `:Event` identity heal (#15734).
+    #: Versioned because the heal is a SHAPE repair: a future shape change ships
+    #: a new key rather than editing this one, exactly as the FTS watermarks do.
+    _EVENT_ID_HEAL_FLAG = "event_id_canonical_v1"
+
+    def _heal_event_identity(self) -> None:
+        """Make `id` and `eventId` agree on every `:Event` this graph holds.
+
+        WHY IT EXISTS (#15734). `:Event` identity is being unified onto `id` —
+        the property `_fold_confidence_changed` matches, the record keys its
+        `public.event` row on, and every identity registry names. Two writers
+        left nodes that violate that:
+
+        * `session_indexer` created `(:Event {eventId: $eid})` with NO `id`;
+        * `_event_guarded_merge`'s suffix branch wrote `id = <candidate>` beside
+          `eventId = <suffixed>`, so two distinct Events shared one `id`.
+
+        Both are FIXED at their writers, but the nodes they already minted stay
+        broken until something rewrites them. That is not cosmetic once the
+        write paths MERGE on `{id: …}`: a node with `eventId` and no `id` is
+        invisible to the new key, so the very next write CREATES a second node
+        carrying the same `eventId` — a key change that mints the duplicate it
+        was supposed to remove.
+
+        THE LANE IS THE REPLAY ONE, deliberately. What this writes is
+        recoverable CORPUS state — the exact property pair a replayed
+        `EventRecorded` produces, since that record carries both `id` and
+        `eventId` (`sdk._journal_event_raw_write` stamps `eventId`; the envelope
+        carries `id`). `_graph_metadata_write_scope`'s own contract refuses
+        corpus writes (`#9068`), so claiming the schema lane here would be the
+        widening its docstring forbids; and this is emphatically NOT admitted to
+        `_ensure_indexes`' pinned "exactly ONE corpus data write" contract.
+
+        `eventId` WINS as the canonical value where the two disagree. It is the
+        key the node was MERGEd/created under, so it is the identifier the
+        writer actually intended; the disagreeing `id` is either absent or the
+        candidate the suffix branch failed to advance.
+
+        DEGRADES, NEVER RAISES. A construction that threw here would take the
+        whole SDK down over a legacy-shape repair, and the write path is still
+        correct for every node that already has an `id`. The watermark is set
+        ONLY on success, so a failed pass simply retries on the next
+        construction — an error is logged naming the duplicate risk, never
+        swallowed into a false success.
+        """
+        try:
+            if self._fts_flag(self._EVENT_ID_HEAL_FLAG):
+                return
+        except Exception as exc:  # noqa: BLE001, RUF100
+            logger.warning(
+                "event-identity heal: could not read the %s watermark, so the "
+                "legacy `:Event` id repair is SKIPPED for this handle: %s",
+                self._EVENT_ID_HEAL_FLAG, exc)
+            return
+        try:
+            with _replay_write_scope():
+                # 1. The canonical direction: `eventId` is present and
+                #    disagrees. Covers BOTH measured shapes — a session Event
+                #    with no `id` at all, and a suffix Event whose `id` is
+                #    still the candidate.
+                self.g.query(
+                    "MATCH (e:Event) "
+                    "WHERE e.eventId IS NOT NULL AND e.eventId <> '' "
+                    "  AND (e.id IS NULL OR e.id <> e.eventId) "
+                    "SET e.id = e.eventId")
+                # 2. The reverse: an `id`-only `:Event` (a raw writer, or a
+                #    retyped node) gets the read alias stamped. Idempotent.
+                self.g.query(
+                    "MATCH (e:Event) "
+                    "WHERE (e.eventId IS NULL OR e.eventId = '') "
+                    "  AND e.id IS NOT NULL AND e.id <> '' "
+                    "SET e.eventId = e.id")
+                # The watermark rides the same `:Meta{key:…}` seam every other
+                # one-shot sweep uses (`_fts_flag`/`_set_fts_flag`) — the seam
+                # is the `:Meta` idiom, not an FTS-only door, and a second
+                # spelling of it here is what that seam exists to prevent.
+                self._set_fts_flag(self._EVENT_ID_HEAL_FLAG)
+        except Exception as exc:  # noqa: BLE001, RUF100
+            logger.error(
+                "event-identity heal FAILED, so this graph may still hold "
+                "`:Event` nodes whose `id` is absent or disagrees with "
+                "`eventId`; the next write of such an event can CREATE a "
+                "second node carrying the same `eventId` (#15734). Re-run by "
+                "reopening the projection: %s", exc)
 
     def _ensure_indexes(self) -> None:
         """Create the store's schema — DECLARED to §17.1 as graph metadata.

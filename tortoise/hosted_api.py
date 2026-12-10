@@ -28396,8 +28396,10 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     # never land (review fix, PR #953). The Event is REQUIRED — a write
     # failure fails the commit closed (no non-fatal wrapper). ──
     proj.g.query(
-        "MERGE (e:Event {eventId:$eid}) "
-        "SET e.id=$eid, e.eventKind='AgentSession', e.name=$name, "
+        # ⛔ #15734 — keyed on the canonical `id`; `eventId` is written beside it
+        # as the mirrored read alias every `.eventId` consumer still uses.
+        "MERGE (e:Event {id:$eid}) "
+        "SET e.eventId=$eid, e.eventKind='AgentSession', e.name=$name, "
         "    e.capturedAt=$cap, e.startedAt=$cap, e.endedAt=$cap, "
         "    e.sessionId=$sid, e.summary=$sum, "
         "    e.is_episodic=true, e.keywords=$kw, e.eventStatus='pending', "
@@ -28423,8 +28425,9 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     _deferred_about_objects: list[tuple[str, str, bool]] = []
     for ev in (payload.events or []):
         proj.g.query(
-            "MERGE (e:Event {eventId:$eid}) "
-            "SET e.id=$eid, e.eventKind=$ek, e.name=$name, e.content=$content, "
+            # #15734: canonical `id` key, `eventId` mirrored beside it.
+            "MERGE (e:Event {id:$eid}) "
+            "SET e.eventId=$eid, e.eventKind=$ek, e.name=$name, e.content=$content, "
             "    e.confidence=$conf, e.source_ref=$sref, e.is_episodic=true, "
             "    e.capturedAt=coalesce(e.capturedAt, $cap), "
             "    e.startedAt=coalesce(e.startedAt, $sat), e.updatedAt=$now",
