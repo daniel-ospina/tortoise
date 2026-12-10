@@ -242,6 +242,40 @@ def test_the_receipt_keeps_precision_separate_from_recall(receipt):
     assert baseline._axis_never_across() == receipt["axes"]["never_across"]
 
 
+def test_the_verdict_names_every_failing_graded_metric(receipt):
+    """A red graded metric must appear in the machine-readable verdict.
+
+    ⛔ `verdict` is the summary a Work-Unit-5 lane reads. At this head axis 1's
+    SDK-minted leg skips three folds — the summary TABLE says "witness lost" —
+    and no verdict field named it, so a receipt could read clean over its own
+    red `zero` metric (measured: driving `_verdict` with the paraphrase halves
+    fixed and the minted leg red returned `baseline_failures: []`). Driven here
+    with crafted metric dicts, so nothing a Work Unit must MOVE is pinned — the
+    live receipt is used only to prove the two agree at this head.
+    """
+    base = {name: 0 for name in baseline.METRIC_DIRECTIONS}
+    base.update({"paraphrase_narrow_folded": True,
+                 "authored_paraphrase_folded": True})
+    clean = baseline._verdict(base)
+    assert clean["baseline_failures"] == []
+    assert clean["precision_clean"] is True and clean["recall_clean"] is True
+
+    for metric, label in (("exact_minted_id_skipped_folds",
+                           "exact_minted_witness_lost"),
+                          ("paraphrase_skipped_folds",
+                           "paraphrase_witness_lost")):
+        verdict = baseline._verdict(dict(base, **{metric: 3}))
+        assert label in verdict["baseline_failures"], metric
+        assert verdict["recall_clean"] is False, metric
+
+    # The live receipt agrees: whatever its own numbers are, a red minted leg can
+    # only appear in the verdict if the verdict reads the metric.
+    if receipt["metrics"]["exact_minted_id_skipped_folds"]:
+        assert "exact_minted_witness_lost" in \
+            receipt["verdict"]["baseline_failures"]
+        assert receipt["verdict"]["recall_clean"] is False
+
+
 def test_an_offline_run_gives_the_callers_environment_back():
     """The scrub is scoped — an in-process caller keeps its own backends.
 

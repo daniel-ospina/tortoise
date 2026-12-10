@@ -1175,8 +1175,13 @@ def _verdict(metrics: dict[str, Any]) -> dict[str, Any]:
     """What the BASELINE number is, stated as failures rather than a score.
 
     ⛔ A single pass/fail here would be dishonest: the baseline is EXPECTED to
-    fail axis 2 and axis 4 (that is why #15700 exists), while axis 3's zero is
-    the property Work Units 1–5 must not lose. So the verdict names both.
+    fail axis 2, axis 4 AND axis 1's SDK-minted leg (the three-folds-skipped
+    witness loss, which is why #15700 exists), while axis 3's zero is the
+    property Work Units 1–5 must not lose. So the verdict names each.
+    ⛔ And every GRADED metric that is red must appear in `baseline_failures`:
+    this block is the machine-readable summary a before/after lane reads, so a
+    red `zero` metric that no verdict field names would let the receipt read
+    clean over its own failing number.
     """
     return {
         "precision_clean": (
@@ -1188,6 +1193,10 @@ def _verdict(metrics: dict[str, Any]) -> dict[str, Any]:
         "recall_clean": (
             metrics["paraphrase_duplicate_points"] == 0
             and metrics["paraphrase_skipped_folds"] == 0
+            # axis 1's minted-id leg loses the re-ingest's source witness when
+            # the shipped handler skips the fold — the same defect as a skipped
+            # paraphrase fold, on the other axis.
+            and metrics["exact_minted_id_skipped_folds"] == 0
             and metrics["paraphrase_narrow_folded"]
             and metrics["authored_paraphrase_folded"]
         ),
@@ -1196,6 +1205,8 @@ def _verdict(metrics: dict[str, Any]) -> dict[str, Any]:
             name for name, value in (
                 ("paraphrase_not_folded", metrics["paraphrase_duplicate_points"]),
                 ("paraphrase_witness_lost", metrics["paraphrase_skipped_folds"]),
+                ("exact_minted_witness_lost",
+                 metrics["exact_minted_id_skipped_folds"]),
                 ("authored_paraphrase_not_folded",
                  not metrics["authored_paraphrase_folded"]),
             ) if value
