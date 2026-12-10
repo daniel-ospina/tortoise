@@ -43644,17 +43644,19 @@ class TortoiseSDK:
         What stays a root is every id a converged pass can clear by ``affected``
         OR by classification — and, because a root no pass can clear is
         PERMANENT, the EP-inert classes below are dropped HERE rather than
-        left to strand. ⚠️ ONE RESIDUAL is NOT filtered here: a claim whose
-        factor has fewer than two participating live inputs (a terminal or
-        draft factor-mate) is retained by the sweep and never cleared —
-        pre-existing, reproduced on an API-built graph BEFORE any correction,
-        filed as #15799. This door neither widens nor closes it.
-        the claims (``ep._non_operator`` admits them), the #9269 OPERATOR-SHAPED
-        nodes an operator FEEDS (the sweep clears those by classification), and
-        the nodes a REAL operator (``is_operator = true``) feeds — EP seeds
-        factors only from those, so a pass affects them. The substitution also
-        reads only real operators, for the same reason: marking a legacy
-        operator's targets could never reach its factor.
+        left to strand: the claims (``ep._non_operator`` admits them), the #9269
+        OPERATOR-SHAPED nodes an operator FEEDS (the sweep clears those by
+        classification), and the nodes a REAL operator (``is_operator = true``)
+        feeds — EP seeds factors only from those, so a pass affects them. The
+        substitution also reads only real operators, for the same reason:
+        marking a legacy operator's targets could never reach its factor.
+
+        ⚠️ ONE RESIDUAL is NOT filtered here: a claim whose factor has fewer
+        than two participating live inputs (a terminal or draft factor-mate) is
+        retained by the sweep and never cleared — pre-existing, reproduced on an
+        API-built graph BEFORE any correction, filed as #15799. This door neither
+        widens nor closes it.
+
         ⛔ EP-INERT ROOTS ARE DROPPED (below): a claim EP never selects — a
         ``draft`` claim, or one whose every ``IMPL|NAND`` feeder is an
         operator-ish node EP never selects (a draft operator, #780, or a legacy
