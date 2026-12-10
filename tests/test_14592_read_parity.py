@@ -2870,10 +2870,13 @@ def test_the_CALLEE_point_arm_withholds_a_hybrid_sources_payload_too(tmp_path):
     with _graph(str(tmp_path / "g.db")) as ha:
         sdk = _sdk(ha)
         try:
+            sdk._create_subject("ada-hybrid", subjectKind="naturalPerson")
             # `:Point` FIRST, `:Source` second: the allocation order the leak was
-            # measured with. `content` is undeclared on the `:Source` half.
+            # measured with. `content` AND `authoredBy` are undeclared on the
+            # `:Source` half, so the filter drops both.
             sdk._get_proj().g._query(
-                "CREATE (n:Point:Source {id:$i, url:$u, content:$c})",
+                "CREATE (n:Point:Source {id:$i, url:$u, content:$c, "
+                "authoredBy:'ada-hybrid'})",
                 params={"i": hybrid_id, "u": url, "c": secret},
                 read_only=False)
             plain = sdk._create_point(
@@ -2895,3 +2898,13 @@ def test_the_CALLEE_point_arm_withholds_a_hybrid_sources_payload_too(tmp_path):
     # published body, so the fix must not withhold it (a false block of its own).
     assert plain_chain["point"]["content"] == "a plainly sourced claim", \
         plain_chain
+    # ⛔ `authoredBy` IS OMITTED, NEVER BLANKED (#15744 review P3). The filter
+    # drops `authoredBy` on the non-publishable arm, and publishing `""` there
+    # would ASSERT "no author" in the same response whose `subject` block NAMES
+    # one — a meaning the data does not support. Both halves are graded, so
+    # neither "publish the key anyway" nor "drop it everywhere" can pass.
+    assert "authoredBy" not in hybrid_chain["point"], hybrid_chain["point"]
+    assert hybrid_chain["subject"]["name"] == "ada-hybrid", hybrid_chain
+    # …and the plain-Point contract is unchanged: `""` is the documented value
+    # there, because the map IS publishable and the key exists.
+    assert plain_chain["point"]["authoredBy"] == "", plain_chain

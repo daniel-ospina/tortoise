@@ -41210,11 +41210,22 @@ class TortoiseSDK:
         # assumed label would publish the stored body this PR exists to
         # withhold. `[]` grades to not-publishable, so the arm withholds
         # instead of disclosing.
-        _point_view = publishable_payload(
-            point, (list(_labels_rows[0][0] or []) if _labels_rows else []))
-        chain = {"point": {"id": point_id,
-                           "content": (_point_view.get("content") or "")[:200],
-                           "authoredBy": _point_view.get("authoredBy", "")}}
+        _point_labels = (list(_labels_rows[0][0] or []) if _labels_rows else [])
+        _point_view = publishable_payload(point, _point_labels)
+        _point_entry: dict = {"id": point_id,
+                              "content": (_point_view.get("content") or "")[:200]}
+        # ⛔ NEVER PUBLISH ``authoredBy: ""`` OVER A NAMED AUTHOR (#15744 review
+        # P3). On the non-publishable arm the filter drops ``authoredBy`` (it is
+        # undeclared on the ``:Source`` half) while the SAME response still
+        # resolves the author and names it in ``subject`` — an empty string
+        # there would ASSERT "no author" beside a named one, a meaning the data
+        # does not support. So the key is OMITTED on that arm. On a PUBLISHABLE
+        # arm it keeps its documented value (``""`` when the node stores none —
+        # ``tests/test_p1_differentiators.py`` pins that), because there the map
+        # IS the node's own published record and the key is not a denial.
+        if label_set_publishable(_point_labels):
+            _point_entry["authoredBy"] = _point_view.get("authoredBy", "")
+        chain = {"point": _point_entry}
         # #3998 (D30): the raw is OPTIONAL. Attach the source's index entry —
         # including the absent-raw state — so a memory whose raw was deleted is
         # still readable AND SAYABLE. `offline`/`access_revoked` are conditions
