@@ -80,7 +80,11 @@ KNOWN_STALE_TOOL_NAMES = {
         # `tortoise_fts_query`, which resolve nowhere and are BROKEN (their rows below say
         # so, and each names the destination it needs).
         # Re-cutting those three mirrors from upstream SHRINKS this map; the ratchet must
-        # never grow for any other reason.
+        # never grow for any other reason. ⛔ THE ROWS THAT SAID SO ARE GONE: the `#15762`
+        # re-cut shrank the `how-to-use-tortoise` entry (which carried the archived-door
+        # rows for `tortoise_query`, `tortoise_ingest` and `tortoise_fts_query`) out of
+        # this map entirely, so NO served skill names those doors any more — the note
+        # above is the history of why they were once here, not a pointer to rows below.
         "tortoise_audit",           # #4282 → tortoise_graph_overview(section="audit")
         # #11609 Phase 2 retired these three into containers; the mirror still
         # names them and they still RESOLVE through the #3883 warning shim, which
@@ -125,9 +129,14 @@ _TOOL_TOKEN = re.compile(r"\btortoise_[a-z_]+")
 # `mcp__github__create_issue`), and a pattern that captured any namespaced tail
 # would feed `create_issue` to a ratchet whose `live` set holds only tortoise tool
 # names — a FALSE RED with no legal repair, since the map must never grow for
-# this repo's own text. So only grants addressed to the tortoise MCP server (in
-# either namespace form) feed the ratchet; everything else is out of scope.
-_GRANT_TOKEN = re.compile(r"mcp__(?:plugin_[a-z0-9_]+_)?tortoise__([a-z0-9_]+)")
+# this repo's own text. So only grants addressed to the tortoise MCP server feed
+# the ratchet, in every namespace form the harnesses actually emit:
+# `mcp__tortoise__<tool>`, `mcp__tortoise-<suffix>__<tool>` and
+# `mcp__plugin_<plugin>_tortoise__<tool>` (the plugin and server segments may be
+# KEBAB-case — this repo publishes `tortoise-graph` and `premise-labs` — so `-` is
+# in both char classes; a rename to a kebab plugin id must not put a retired name
+# out of the graded position).
+_GRANT_TOKEN = re.compile(r"mcp__(?:plugin_[a-z0-9_-]+_)?tortoise(?:[-_][a-z0-9_]+)?__([a-z0-9_]+)")
 
 
 def _served_skill_dirs() -> list[str]:

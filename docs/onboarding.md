@@ -18,22 +18,31 @@ dashboard** (`website/apps/dashboard/src/wizardFlow.js`, `wizardPrompts.js`,
    editable name) or lets them accept a pending invitation.
 2. **Choose how you'll use Tortoise** — presentation fork (`For my internal
    setup`, `Build an application on top`, or `Not sure yet — decide later`).
-   Changeable while setup is unfinished (`#14907`).
+   Changeable while setup is unfinished (`#14907`) — ⛔ **except for a COMPACT
+   Organization, which is never changeable** whatever its status: it inherited
+   its fork at creation and `write_fork` refuses the change (`forkAnswerChangeable`,
+   `wizardFlow.js`; `tortoise/onboarding/state.py`).
 3. **Connect your agent harness** — progressive-reveal multi-select checklist
    covering 9 harness leaves across Claude (Code [plugin route + fallback],
    Desktop, Web), Codex, Cursor, Pi, Hermes, Antigravity, and ChatGPT. Includes
-   per-harness session recording controls, live per-harness connection status
-   strip + `Re-check connection`, and a non-blocking advance warning with a
-   copyable diagnostic prompt.
+   per-harness session recording controls, and — for the leaves that carry a
+   recorder seam, **not** the three teach-human leaves (Claude Desktop, Claude
+   Web, ChatGPT) — a live per-harness connection status strip with
+   `Re-check connection`, plus a non-blocking advance warning with a copyable
+   diagnostic prompt.
 4. **Additional data sources** — optional integrations grid (`MemorySources`
    component shared with `Settings → Memory sources`) for GitHub issues,
    GitHub documents, and upcoming connectors.
-5. **You're all set** — clean success screen. On the **self** fork it hands over
-   the one copyable `Tortoise Decide` starter prompt (the owner's verbatim
-   `DECIDE_PROMPT` in `wizardPrompts.js`, copied by the end page); the **build**
-   fork's last page is its connection report instead, headed
+5. **You're all set** — clean success screen. It hands over a **3-chip starter
+   prompt switcher** (`DECIDE_PROMPT_OPTIONS` in `wizardPrompts.js`:
+   *Product: Prioritize next 2 weeks*, *Engineering: Build vs. buy*, *Founder:
+   Validate next assumption*), a copyable card for the selected prompt, and the
+   persistent-memory payoff note (`DECIDE_PAYOFF_NOTE`). `main.jsx`'s
+   `isBuildFork ? … : …` renders that block in the ELSE arm — the **self** fork —
+   so the **build** fork's done page is its connection report instead, headed
    `Finish connecting in your app` until the server observes a write.
-   (`#14907` wave 3, DECISION 12/13.)
+   (`#15763`, an owner ruling that **OVERRIDES** `#14907` DECISION 12's single
+   prompt; the diagnosis prompt is DECISION 13.)
 
 ## Shipped skills vs. optional next set (#4643 / #1652 / #15762)
 
@@ -66,15 +75,14 @@ dashboard click:
 
 - `harness-connected` + `first-points-filed`: observed on a real agent write.
 - `decide-completed`: observed on a decision-shaped **Point** — a write whose
-  `pointKind` is `decision` or `option` (`DECISION_SHAPED_POINT_KINDS`,
-  `tortoise/mcp_server.py`) through `tortoise_create_entity(type="point", …)` — or
-  through `tortoise_write_question`.
-  ⛔ **NOT on a decision `Event`**: `_OBSERVING_ENTITY_TYPES` is `{"point"}`, so
-  `tortoise_create_entity(type="event", props={"eventKind": "decision"})` writes
-  the decision and observes NOTHING, and the onboarding gate never completes. That
-  gap is #15828. (`tortoise_file_decision` still RESOLVES through
-  the `#3883` warning shim, whose message names `tortoise_write_question`; it is
-  retired, not advertised.)
+  `pointKind` is `decision` or `option` (`DECISION_SHAPED_POINT_KINDS`) through
+  `tortoise_create_entity(type="point", …)` — **and** on a persisted decision
+  **Event**, via the `elif _entity_type == "event"` arm of `create_entity`
+  (`tortoise/mcp_server.py`; `DECISION_SHAPED_EVENT_KINDS` = `decision`, matched
+  with the namespace stripped, so `core:decision` counts — `#15763`). Ordinary
+  events (meeting, deployment, …) observe nothing. Also `tortoise_write_question`.
+  (`tortoise_file_decision` still RESOLVES through the `#3883` warning shim, whose
+  message names `tortoise_write_question`; it is retired, not advertised.)
 - Returning users with incomplete setup resume through `Settings → Setup guide`
   (`setupGuide.js`). Completed Organizations never re-enter the wizard.
 
