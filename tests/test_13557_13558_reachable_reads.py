@@ -744,10 +744,11 @@ def test_the_commitment_read_reads_no_relationship_edge():
     statement = build_cypher(narrow_kinds=True)
     assert "aboutObject" not in statement, (
         f"the commitment read is walking the aboutObject edge again:\n  {statement}\n"
-        "That makes this module a customer-callable READER of the edge, which §13 "
-        "must enumerate and which nothing in the commitment answer consumes — "
-        "register the row in §13 (and settle §13.8's base-name keying for a "
-        "second `build_cypher`) or drop the edge")
+        "That makes this module a customer-callable READER of the edge, which "
+        "§13's read-site table should carry (that table is hand-measured prose "
+        "since `#14948` / #15732 — `#15774` — so nothing reds it and there is no "
+        "keying gate left to settle) and which nothing in the commitment answer "
+        "consumes — drop the edge rather than register it")
     # the general shape, so a DIFFERENT edge is not a silent way around the pin
     assert "OPTIONAL MATCH" not in statement and "MATCH (n:Object) WHERE" in statement, (
         f"the commitment statement is no longer the single node filter it claims "
