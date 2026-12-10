@@ -217,7 +217,7 @@ def _core_concept_kinds() -> frozenset[str]:
     Read from ``pack_registry``'s canonical sets — the same constants the pack
     reference universe is built from (``CORE_KINDS`` / ``CORE_ALIASED_KINDS``,
     which adds the §5 Subject kinds ``CORE_KINDS`` omits: ``organization``,
-    ``team``, ``role``, ``naturalPerson``, ``legalPerson``). The layer labels are
+    ``team``, ``role``, ``naturalPerson``, ``legalPerson``, ``agent``). The layer labels are
     removed here rather than at the comparison, so a caller reading the universe
     sees the thing the test actually uses.
     """

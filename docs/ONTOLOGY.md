@@ -54,7 +54,7 @@ Five core types.
 | 4 | **Event** | `prov:Activity` (instantiated) / `schema:Event` | Temporal occurrence — the verb. Reified middle node: (Subject)-[performs]->(Event)-[produces]->(Object) | What happened |
 | 5 | **Source** | `prov:Entity` (provenance) / `pav:Source` | Provenance anchor — where content was extracted from | Where it came from |
 
-**Core subclass model (§6):** Object has core subclasses (Project, WorkItem, Problem, tag, user, skill, tool, agent, workflow, agreement, standard, other, strategy, plan, goal, target — the full §5 object-kind vocabulary). Subject has core subclasses (organization, team, role, legalPerson, naturalPerson, other). Expansion packs declare further subclasses via `subclassOf` (§9). A **document is not an Object subclass** — it is a `:Source` (§4.4); a source's kind axis is `sourceKind` and `documentKind` is its genre.
+**Core subclass model (§6):** Object has core subclasses (Project, WorkItem, Problem, tag, user, skill, tool, workflow, agreement, standard, other, strategy, plan, goal, target, indicator, outcome — the full §5 object-kind vocabulary). Subject has core subclasses (organization, team, role, legalPerson, naturalPerson, agent, other). Expansion packs declare further subclasses via `subclassOf` (§9). A **document is not an Object subclass** — it is a `:Source` (§4.4); a source's kind axis is `sourceKind` and `documentKind` is its genre.
 
 ---
 
@@ -207,12 +207,12 @@ Connector entities (GitHub/Linear/Slack) get Source nodes at the projection chok
 |-----------|-----------|-----------|-------------|--------------------|---------|
 | `performs` | Subject → Event | unidirectional | N-ary | **`schema:agent` inverse** — schema.org's "direct performer or driver of the action", reversed (we go Agent→Activity) | X **did** this. The doing relation: subject executes the event. PROV has no Agent→Activity predicate (its `wasAssociatedWith` is Activity→Agent accountability); we name the performer-side verb ourselves, aligned to schema.org's performer concept. |
 | `produces` | **any → Object or Point** | unidirectional | 1→many | `schema:result` (same direction) / `prov:wasGeneratedBy` inverse | Output artifact the source created — an **Object** (a report, a PR, a build) or a **decision Point** (the #531 `humanApproval` pattern: an approval Event produces the decision Point that seeds its grounding). The event→artifact shape is the **encouraged pattern, not a restriction** |
-| `uses` | Event → Object | unidirectional | N-ary | **`prov:used`** (W3C: Activity→Entity, direction-identical — canonical) / `schema:instrument` for mechanisms | Input the event consumed — **including the mechanism** (skill/tool/agent/workflow Object) that produced the output |
+| `uses` | Event → Object | unidirectional | N-ary | **`prov:used`** (W3C: Activity→Entity, direction-identical — canonical) / `schema:instrument` for mechanisms | Input the event consumed — **including the mechanism** (skill/tool/workflow Object) that produced the output. The **actor** who performed the event is a Subject (`performs`, §3.3), not a mechanism Object |
 | `wasDerivedFrom` | Object → Object | unidirectional | N-ary | `prov:wasDerivedFrom` | Entity derivation (distinct from Source provenance) |
 
 > **One edge, two names:** `uses` (graph predicate) = `prov:used` (PROV property). Same thing — present tense in our vocabulary, past tense in PROV's. `produces` = `schema:result` (Activity→Entity, matching direction); `prov:wasGeneratedBy` names the reverse (Entity→Activity).
 >
-> **Mechanism provenance ("how was it produced"):** the producing mechanism is a first-class Object linked via `uses` — `(Event)-[:uses]->(Object {objectKind: skill|tool|agent|workflow})`. The mechanism is therefore searchable and shared (finite skill set, not per-event). Mechanism *specifics* (version, model, config, pipeline hash) live in the immutable event-log record, reachable via the Event's `eventId` — they are NOT materialized as per-event graph nodes (avoids O(events) node growth at scale). Full lineage: `(Point)-[:extractedFrom]->(:Source)` — the source a point was read from, which carries the `eventId` of the Event that ingested it, reaching the log record; a session Source also `references` the document Sources it contains (`Source → Source`, §3.4). (The `references` hop is wired in the ingest path for connector entities at the `_upsert_event` choke point — since #388 — see §3.4.)
+> **Mechanism provenance ("how was it produced"):** the producing mechanism is a first-class Object linked via `uses` — `(Event)-[:uses]->(Object {objectKind: skill|tool|workflow})`. The mechanism is therefore searchable and shared (finite skill set, not per-event). The **agent** that performed the event is the Subject on the `performs` edge (§5 Subject kinds, §3.3) — the asserting identity, distinct from the mechanism that ran. Mechanism *specifics* (version, model, config, pipeline hash) live in the immutable event-log record, reachable via the Event's `eventId` — they are NOT materialized as per-event graph nodes (avoids O(events) node growth at scale). Full lineage: `(Point)-[:extractedFrom]->(:Source)` — the source a point was read from, which carries the `eventId` of the Event that ingested it, reaching the log record; a session Source also `references` the document Sources it contains (`Source → Source`, §3.4). (The `references` hop is wired in the ingest path for connector entities at the `_upsert_event` choke point — since #388 — see §3.4.)
 
 ### §3.6 Subject ↔ Subject (Organisational)
 
@@ -514,7 +514,7 @@ About edges: `aboutSubject`, `aboutObject`, `aboutEvent`, `aboutPoint`, `aboutDo
 |-------|------|----------|-------------|---------|
 | `id` | string | ✅ | `dc:identifier` | Canonical identifier |
 | `name` | string | ✅ | `foaf:name` / `schema:name` | Human-readable name |
-| `subjectKind` | string | ✅ | `dcterms:type` | organization, team, role, legalPerson, naturalPerson, other |
+| `subjectKind` | string | ✅ | `dcterms:type` | organization, team, role, legalPerson, naturalPerson, agent, other |
 | `status` | string | — | `pav:status` | Lifecycle: `draft`, `live`, `deprecated`, `superseded` — `archived` is accepted on write as a synonym of `deprecated` and stored as `deprecated` (#11824). **Projection-owned since #1423** — the Subject twin of the Object status cache (§11: the journal is the reconstruction source, the property is a cache). `_upsert_subject` SEEDS it ON CREATE (`status=coalesce($st,'live')`) and `status` ∈ `_SUBJECT_HANDLED`, so `_persist_extra_props` never rewrites it on MATCH — the #1350/#2194 clobber guard ported to Subject (before #1423 `status` rode the extras lane, which applies ON MATCH, so a **re-mention of a superseded team/role/person reset it to `live` live-side while replay kept the supersession** — the #2193 live≠replay class, pinned by `tests/test_subject_supersession_1423.py`). Supersession folds through the generic entity surface: `commit_ops.apply_supersessions` writes `status`/`supersededBy`/`supersededAt` and journals `EntityMutated op="supersede"`, which the ONE `SET n += $state` arm replays in all four engines. **Write side (review P1)**: `create_entity`/`update_entity` validate a Subject `status` against `commit_ops.SUBJECT_STATUS_VALUES` (this §4.2 lifecycle) and raise for anything else, so an undeclared value (e.g. `dead`) can neither be stored nor leak. Read side: `commit_ops.SUBJECT_TERMINAL_STATUSES` (superseded / deprecated / archived / retracted — `retracted` is not among the §4.2 declared verbs and the write guard REFUSES it, but the read set is the NET for a state a legacy/pre-fix SDK or a raw producer may already have stored, on the Object family's own precedent (#2977), where a read vocabulary kept `retracted` with no in-tree writer) excludes terminal Subjects from the four retrieval legs by default |
 | `supersededBy` / `supersededAt` | string / ISO8601 | — | — | #1423: successor NAME (stored verbatim) and the fold instant, written together with `status='superseded'` by the subject supersession lane. Carried in the journaled `EntityMutated` `state` map, so a wipe+rebuild restores the ORIGINAL instant rather than a rebuild-time one — the #2164-P4 drift class the Object twin still exhibits (`_fold_object_superseded` falls back to `now` on the live path while replay reads the journaled `ts`). Absent on non-superseded Subjects |
 | `validFrom` / `validTo` | ISO8601 | — | `prov:generatedAtTime` / `prov:invalidatedAtTime` | Valid-time window — when the Subject held in the world (declared §4.7, #3642) |
@@ -532,7 +532,7 @@ About edges: `aboutSubject`, `aboutObject`, `aboutEvent`, `aboutPoint`, `aboutDo
 |-------|------|----------|-------------|---------|
 | `id` | string | ✅ | `dc:identifier` | Canonical identifier |
 | `name` | string | ✅ | `schema:name` | Human-readable name (`_upsert_object` writes `title`; `name` aliased) |
-| `objectKind` | string | ✅ | — | The §5 object-kind vocabulary (Project, WorkItem, Problem, tag, user, skill, tool, agent, workflow, agreement, standard, other, strategy, plan, goal, target) + pack objectKinds |
+| `objectKind` | string | ✅ | — | The §5 object-kind vocabulary (Project, WorkItem, Problem, tag, user, skill, tool, workflow, agreement, standard, other, strategy, plan, goal, target, indicator, outcome) + pack objectKinds |
 | `title` | string | — | `dc:title` | Display title (what `_upsert_object` actually stores) |
 | `status` | string | — | `pav:status` | Write-through cache of lifecycle events (ObjectRegistered→live; ObjectSuperseded→superseded + `supersededBy` + `supersededAt`; built-in connector work-item events→in_progress/completed; **pack-declared `kindDefs[].statuses`/`folds` for the pack's own kinds — #2729**, dispatched on the namespaced kind and suppressed for built-in folds once a kind declares a lifecycle) — **the event stream is the reconstruction source for `Object.status` (§11 cache doctrine); the property is a performance cache, folded keep-first per Object (divergent re-folds never blind-overwrite — #2193 resolved)**. **Core Object types accept `draft`, `live`, `deprecated`, `superseded` (#11824); an Object created without a status stores none and reads as `live` (#9974 R1 — never a fabricated `live` write). `superseded` means replaced: it names the successor; `deprecated` is ended with nothing replacing it and needs no successor — `archived` is accepted as its synonym on write and stored as `deprecated`. A journal rebuild is unchanged and still restores a supersession recorded without a successor. `in_progress` and `completed` are **positions, not lifecycle words** — they become stages of the kind's declared pipeline (`pipelineStageId`, #2792), and the built-in connector folds that write them target those stages. `outdated` and `retracted` are not Object lifecycle words and are not retained. Pack-declared kinds validate against their own declared words, which become their pipeline stages rather than a wider status list (#11824).** |
 | `supersededAt` | ISO8601 | — | — | The fold TIMESTAMP written by the supersession fold (`apply_supersessions` / `ObjectSuperseded` projection, pinned after the fold via `SET o.supersededAt` for byte-reproducible state headers). R17 P3-1 (#2165): `supersededAt` is the connected-assembly state-header's date source — **byte-golden renders depend on it being a pinned story date, never a wall-clock fold time** (Task-1 fixture pins `2026-09-01T00:00:00Z`). Absent on non-superseded Objects. A separate fact from `expiredAt` — "replaced by a successor" and "our record stopped being current" are independent, and both can apply (§4.7). |
@@ -1147,7 +1147,7 @@ decision, vision, strategy, plan, goal, target, observation, hypothesis, humanAp
 ### Object Kind Vocabulary (core)
 
 ```text
-Project, WorkItem, Problem, tag, user, skill, tool, agent, workflow, agreement, standard, other,
+Project, WorkItem, Problem, tag, user, skill, tool, workflow, agreement, standard, other,
 strategy, plan, goal, target,   # commitment-state family (state-centric, 2026-08-12) — states that
                                 # commitments produce; carry lifecycle + derived confidence
 indicator                       # a measured quantity — a DEFINITION: it names what is measured
@@ -1169,13 +1169,13 @@ outcome                         # the REALISED end state — what actually chang
 
 > **Legacy extraction path (pinned, #2727):** the Phase-2 entity stage in
 > `tortoise/extractor.py` (`_OBJECT_KIND_VOCAB`) intentionally supports a
-> narrower 14-kind subset only — it omits the four commitment-state kinds
+> narrower 13-kind subset only — it omits the four commitment-state kinds
 > (`strategy`/`plan`/`goal`/`target`), which are extraction surfaces of
 > `extractor_v2.CORE_OBJECT_KEYS` (state-centric); `_intersect_object_kinds`
 > drops them from the prompt vocabulary and `_normalize_object_kind` collapses
 > any that still appear to `other`. The test
 > `test_legacy_extractor_vocab_is_a_documented_subset` pins exactly that gap.
-> **`indicator` and `outcome` are IN that 14-kind subset, not in the omission set** — the legacy
+> **`indicator` and `outcome` are IN that 13-kind subset, not in the omission set** — the legacy
 > vocabulary carries it, so the pinned omission set stays exactly the four
 > commitment-state kinds. A core Object kind added later belongs in this subset
 > too, or it silently widens the documented gap.
@@ -1280,9 +1280,15 @@ meetingNotes, experimentResults, evidenceLog, handoff, transcript, roadmap, brie
 ### Subject Kind Vocabulary (core)
 
 ```text
-organization, team, role, legalPerson, naturalPerson, other
+organization, team, role, legalPerson, naturalPerson, agent, other
 ```
 
+> **`agent` is an ACTOR, not a mechanism (#15707, owner ruling 2026-12-09).** An `agent` Subject is the
+> non-human identity whose assertions can be attributed (`authoredBy → Subject`) — a software/AI agent,
+> aligned with W3C PROV-O `prov:SoftwareAgent`. The **harness or tool that ran** is still an `Object`
+> (`tool`): the mechanism, not the asserting identity. Anonymous assertions leave `authoredBy` absent —
+> no synthetic "unknown agent" Subject is ever minted.
+>
 > **Account layer vs in-graph Subjects (#2311):** the `organization` / `team` kinds above (and their §6 subclasses) are **in-graph Subjects inside a memory** — semantically distinct from the control-plane account unit that owns the graph(s), the **organization account** (billing/tenure; legacy code/API/DB identifiers still read "team"). Subject kinds are not renamed by #2311. Definitions note: docs/registry-graph-schema.md ("Definitions — account layer vs in-graph Subjects").
 
 ### Source Type Vocabulary (`sourceKind`) + Credibility Tier
@@ -1387,9 +1393,9 @@ At query time, `expand_kind("Project")` returns `["Project", "dev:epic"]`. Queri
 
 | Parent | Core subclasses |
 |--------|-----------------|
-| Object | Project, WorkItem, Problem, tag, user, skill, tool, agent, workflow, agreement, standard, other, strategy, plan, goal, target, indicator, outcome |
+| Object | Project, WorkItem, Problem, tag, user, skill, tool, workflow, agreement, standard, other, strategy, plan, goal, target, indicator, outcome |
 | Document | **Not a subclass** — a document is a `:Source` (§4.4). Its vocabulary is the `documentKind` genre axis over `sourceKind: document` (§5) |
-| Subject | organization, team, role, legalPerson, naturalPerson |
+| Subject | organization, team, role, legalPerson, naturalPerson, agent |
 
 > No Object subclass has its own metadata table — they inherit Object fields verbatim. A document's fields are a source's fields, and they are in **§4.6**.
 
