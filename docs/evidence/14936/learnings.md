@@ -165,12 +165,12 @@ times.**
 
 > **Snapshot provenance:** this audit describes the prompt as it rendered **before** #15642 (three new relations, the
 > `qualifier` field, `core:outcome`) and **before** #14964 (document kinds out of the claim menu). The figures below are
-
+>
 > those of that render and are left unchanged. ⛔ The prompt has been edited again since (#14936's graded mitigation
 > ladder, then the #15642 relation-narrowing sentence), so any "current render" figure is a moving target and is
 > deliberately **not** restated here — re-measure before quoting one. What did not move with those edits is the SHAPE of
 > the finding, and the kind count in the render (**45** pack kinds, not 47).
-
+>
 > Every structural finding below (kind/entity lists ≈36 % of the prompt, big prose rule blocks ≈35 %) is a finding about
 > the *shape*, and the shape did not change.
 

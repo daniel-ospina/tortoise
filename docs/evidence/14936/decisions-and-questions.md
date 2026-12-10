@@ -22,6 +22,7 @@ requires the owner's approval recorded in `docs/product/canonical-mcp-tools.md` 
 | **#15664** | the kind-identity RULE (same definition collapses, different stays) + its two instruments | filed, **not started** |
 
 **Still owed, in priority order:**
+
 1. Collect the two review lanes and fix what they find.
 2. The `capability`/`feature` synonym fix in `packs/product-strategy/manifest.yaml` (drop `synonyms: [capability,
    function]`, add `feature —realises→ capability`) — two lines, and it needs #15642's `realises`, which has landed.

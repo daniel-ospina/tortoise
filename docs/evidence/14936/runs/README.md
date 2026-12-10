@@ -35,7 +35,7 @@ claims in a merged document. A number whose raw artifact is ignored is a number 
 | `narrative.json` (+ its wrapper `probe.json`) | **operating-model probe run A** — arm `narrative`, threshold 0.45: **31 points / 36 entities / 7 operators**; gated 8/25 matched, all 15/45, kind-match 0 | `learnings.md` §8 (the comparison run) |
 | `om-probe/narrative.json` (+ its wrapper `om-probe/probe.json`) | **operating-model probe run B** — the same arm and threshold: **33 points / 23 entities / 4 operators**; gated 11/25 matched, all 16/45, kind-match 0 | `learnings.md` §8 and `ONTOLOGY.md` §8 — **the 4/33 goal-metric figure is THIS run** |
 
-### The two operating-model probes, and the difference between them
+## The two operating-model probes, and the difference between them
 
 Both are the `narrative` arm at `threshold: 0.45`, scored against the SAME 45-item gold set, on the same code.
 What differed is the EXTRACTION, and the artifacts record only its output (the probe stores emitted
