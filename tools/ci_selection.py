@@ -104,6 +104,15 @@ HALF_DURATION_IMBALANCE_RATIO = 1.25
 # be as good as its weights, hence the coverage guard (#3400).
 DEFAULT_FAST_WEIGHT = 2.0
 
+# #15007: the surfaces `--register --surface` accepts. It is a LITERAL because
+# argparse is built before `config/ci-surfaces.yml` is parsed — and that ordering
+# is exactly the trap: `--register` defaults to `core`, so a surface missing here
+# puts a new CI/tooling suite back on the product path, which is the cost
+# `ci_tooling` exists to remove. Kept in sync by
+# `tests/test_ci_selection.py::test_every_surface_is_registerable`.
+REGISTERABLE_SURFACES = ("api", "battery", "classify", "ci_tooling", "core",
+                         "ep", "eval", "onboarding", "sdk")
+
 # #3400: `durations` rotted to 15 entries for 500 fast files (97% packed at
 # the flat default), which silently degenerated the duration-aware pack into
 # a count-based one. Floor the coverage so it cannot rot back. The check is
@@ -382,12 +391,22 @@ SOURCE_PATTERNS = {
     # suite whose subjects it cannot touch. The five weights are 678.2 s of the
     # `core`/`sdk` pools, and a `tortoise/`-only diff broke none of them.
     #
-    # ⚠️ ONE pattern, deliberately — the manifest itself. Every OTHER subject these
-    # suites grade (`tools/ci_selection.py`, `tools/ci_timing.py`,
-    # `tools/collision_preflight.py`, `.github/**`, `scripts/**`) is ALREADY a
-    # fail-closed FULL-matrix path (a `TOOL_CARVEOUTS` / `SHARED_MODULES` member or
-    # an unknown path), and FULL is a strict SUPERSET of a named-surface match — so
-    # those edits select this surface without a row here.
+    # ⚠️ ONE pattern, deliberately — the manifest itself, plus `.ci-checks/`. The
+    # `.ci-checks/` row is what gives this surface an ISOLATING subject: it is a
+    # `NON_PYTHON_PREFIXES` directory that no other surface claims and that the
+    # `config/`-style `core` fallback does not reach, so a diff there resolves
+    # `['ci_tooling']` ALONE — which
+    # `tests/test_stdlib_shadow_guard.py::test_the_guard_is_selected_on_every_surface_that_can_shadow`
+    # requires of every `SOURCE_PATTERNS` surface (measured: `config/ci-surfaces.yml`
+    # alone co-resolves `core` through the `CORE_ALSO` row, so it cannot be the
+    # isolating one). It is also a genuine CI subject — the directory holds the
+    # CI's own check scripts — and a WIDENING: today a `.ci-checks/`-only diff is
+    # dropped to tier-1 smoke, so the change adds coverage rather than moving it.
+    # ⛔ Every OTHER subject these suites grade (`tools/ci_selection.py`,
+    # `tools/ci_timing.py`, `tools/collision_preflight.py`, `.github/**`,
+    # `scripts/**`) is ALREADY a fail-closed FULL-matrix path (a `TOOL_CARVEOUTS` /
+    # `SHARED_MODULES` member or an unknown path), and FULL is a strict SUPERSET of
+    # a named-surface match — so those edits select this surface without a row here.
     # ⛔ A blanket `"tools/"` row would be WORSE than nothing in both directions:
     # it PRE-EMPTS the unknown-path fail-closed branch, DOWNGRADING every
     # `TOOL_CARVEOUTS` member (including `tools/ci_selection.py`, whose full-matrix
@@ -397,7 +416,7 @@ SOURCE_PATTERNS = {
     # every `tools/longmem_eval/`-style `eval` diff. It would NOT close the
     # #1349/#3332 silent-drop class for other tools either — their own suites are
     # registered on `core`, not here.
-    "ci_tooling": ("config/ci-surfaces.yml",),
+    "ci_tooling": ("config/ci-surfaces.yml", ".ci-checks/"),
     "battery": ("battery/",),
     "onboarding": ("tortoise/onboarding/",
                    # #4054: the auth surface moved to the app project — the BFF's
@@ -1841,11 +1860,13 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # way to reach it, and `integrity()` cannot see a selector that never
              # runs), while THIS row is what keeps `core` — a named-surface match
              # REPLACES the `config/` `core` fallback, so without it a
-             # manifest-only edit would lose the 1025-file `core` selection it has
-             # always taken. That is a NARROWING, and this row is why it does not
+             # manifest-only edit would lose the `core` selection it has always
+             # taken (MEASURED at this head: `core`'s own product selection is
+             # 1023 files; the pair selects 1027 = 1023 + this surface's four
+             # fast members). That is a NARROWING, and this row is why it does not
              # happen: the pair makes a manifest edit a UNION (measured:
-             # `select(['config/ci-surfaces.yml'])` -> `['ci_tooling', 'core']`, and
-             # `core` still carries the same 1025 files).
+             # `select(['config/ci-surfaces.yml'])` -> `['ci_tooling', 'core']`;
+             # without this row, `['ci_tooling']` and 100 files).
              # Pinned by
              # tests/test_ci_selection.py::test_a_manifest_only_diff_runs_the_tooling_suites_and_keeps_core.
              "config/ci-surfaces.yml",
@@ -5399,9 +5420,22 @@ def select(changed_files: list[str], event: str, manifest: dict,
             # `test_ci_selection.py` in `slow_selected`), and neither would have
             # run at all. A surface match ADDS here, so `tests/` -> `core` (the
             # fallback below `if not found`) is untouched — this is deliberately
-            # NOT a `SOURCE_PATTERNS["tests/"]` row, which would match a
-            # `tests/` path BEFORE that fallback and leave `tests/conftest.py`
-            # selecting five files instead of the whole `core` pool.
+            # NOT a `SOURCE_PATTERNS["tests/"]` row, which would match a `tests/`
+            # path BEFORE that fallback and leave a NON-shared helper under
+            # `tests/` selecting five files instead of the whole `core` pool
+            # (measured with that row injected: `tests/foo_helper.py` ->
+            # `['ci_tooling']`, 100 files, vs `['core']`, 1023 today. A
+            # `tests/conftest.py`-style `SHARED_MODULES` member would NOT be hurt —
+            # it returns the FULL matrix before the loop's answer is used — so the
+            # harm is real but it is the unshared helper that shows it).
+            # ⚠️ STATED COST of this arm, because it is not uniform: for a
+            # `core`-classified test edit it restores the merge-base cost exactly,
+            # but a test edit on ANY OTHER surface now also arms the slow leg —
+            # measured `select(['tests/eval/ask/test_x.py'])`: merge base
+            # `['eval']`, 168 files, `slow_run=False`; here `['ci_tooling', 'eval']`,
+            # 172 files, `slow_run=True` (155.5 s). That is the price of the
+            # census's whole-tree observation, and it is stated rather than
+            # hidden because a test-only PR now pays a slow leg it did not.
             if c[len("tests/"):].rsplit("/", 1)[-1].startswith("test_"):
                 matched.add("ci_tooling")
 
@@ -8583,8 +8617,7 @@ def main() -> int:
     ap.add_argument("--register", action="store_true",
                     help="auto-register unlisted test files in the manifest (#1429)")
     ap.add_argument("--surface", default="core",
-                    choices=["api", "battery", "classify", "core", "ep",
-                             "eval", "onboarding", "sdk"],
+                    choices=list(REGISTERABLE_SURFACES),
                     help="surface for --register (default: core — the selection fallback)")
     ap.add_argument("--dry-run", action="store_true", help="preview --register without writing")
     ap.add_argument("--emit-push-matrix", action="store_true",

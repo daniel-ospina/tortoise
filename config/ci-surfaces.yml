@@ -4100,14 +4100,18 @@ surfaces:
   #     select five files instead of the whole `core` pool.
   #   * `.github/**`, `scripts/**`, and every `tools/` path that owns one of these
   #     suites (`tools/ci_selection.py`, `tools/collision_preflight.py`,
-  #     `tools/ci_timing.py`) — no row, because all of them ALREADY fail closed to
-  #     the FULL matrix (a `TOOL_CARVEOUTS` member, a `SHARED_MODULES` member, or an
-  #     unknown path), which is a strict SUPERSET of this surface. ⛔ A blanket
+  #     `tools/ci_timing.py`) — no row, because each ALREADY reaches the FULL matrix
+  #     (a `TOOL_CARVEOUTS` member, a `SHARED_MODULES` member, or an unknown path),
+  #     which is a strict SUPERSET of this surface. ⚠️ Scoped to what was measured:
+  #     `.github/**` is not uniformly full — `.github/pull_request_template.md` is a
+  #     non-code doc and takes the tier-1 early return — but no suite here grades a
+  #     PR template, and every `.github/workflows/*`, `.github/actions/`,
+  #     `scripts/**` and team-tool path measured `full=True`. ⛔ A blanket
   #     `"tools/"` row would be WORSE in both directions: it PRE-EMPTS the
   #     unknown-path branch and DOWNGRADES `tools/ci_selection.py` — whose
   #     full-matrix gate is a recorded decision in `TOOL_CARVEOUTS` — from the whole
-  #     matrix to these five files, and a surface match ADDS, so it would also drag
-  #     678 s of tooling suites onto every `tools/longmem_eval/`-style `eval` diff.
+  #     matrix to these members, and a surface match ADDS, so it would also drag
+  #     the surface's cost onto every `tools/longmem_eval/`-style `eval` diff.
   #     It would not close the #1349/#3332 silent-drop class for other tools either:
   #     their own suites are registered on `core`, not here.
   #   * the record-migration family (`*_record_*.sql`) — `select()`'s family rule
@@ -4117,22 +4121,31 @@ surfaces:
   #
   # ⛔ NOT members, and the reason is load-bearing: `tests/test_reaper.py`
   # (156.3 s) and `tests/test_pi_volunteer_seam.py` (167.2 s) are PRODUCT suites
-  # that merely happen to be heavy. The first imports `tortoise/embedded_reaper.py`
-  # (428 product references, a `carve_out` member whose module is imported by five
-  # `tortoise/` modules); the second grades the SHIPPED
-  # `tortoise/pi-hooks/tortoise-volunteer.ts` seam through the real
-  # `tortoise volunteer` reflex and is deliberately api+core+onboarding (#2119).
-  # Moving either here would stop a `tortoise/` change from running it — the
-  # false-PASS direction, which is not a saving.
+  # that merely happen to be heavy. The first imports `discover`/`_parse_min_uptime`
+  # from `tortoise/embedded_reaper.py` (6 import sites, ALL in
+  # `tortoise/embedded_lifecycle.py`; five further `tortoise/` modules mention the
+  # module only in comments and strings), and it is a `carve_out` member; the second
+  # grades the SHIPPED `tortoise/pi-hooks/tortoise-volunteer.ts` seam through the
+  # real `tortoise volunteer` reflex and is deliberately api+core+onboarding
+  # (#2119). Moving either here would stop a `tortoise/` change from running it —
+  # the false-PASS direction, which is not a saving.
   #
   # `test_ci_selection.py` is also a `slow_files` member: a `ci_tooling` match puts
   # it in `slow_selected` (the `test-slow` leg), and it is off every other
-  # surface, so a product PR no longer pays its 155.5 s either.
+  # surface, so a `core` product PR no longer pays its 155.5 s either.
   - test_collision_preflight.py      # tools/collision_preflight.py (#3061)
   - test_ci_selection.py             # tools/ci_selection.py + this file
   - test_ci_timing.py                # tools/ci_timing.py (#1477)
   - test_ci_manifest.py              # the `durations`-map validator (#5050)
   - test_uri_requiring_selection.py  # the `uri_requiring` declaration (#6884)
+  # The stdlib-shadow guard is registered on EVERY surface a named match can
+  # resolve (#4348): a `tests/` shadow can be introduced by a commit that also
+  # touches CI tooling, and
+  # `tests/test_stdlib_shadow_guard.py::test_the_guard_is_selected_on_every_surface_that_can_shadow`
+  # requires exactly that of every `SOURCE_PATTERNS` surface. It is cheap (1.3 s in
+  # the committed map) and its `classify` row is already described there as
+  # belt-and-braces for the same reason.
+  - test_stdlib_shadow_guard.py
   core:
   # #15707 axis 3: the recording audit trail. `core` because every subject it
   # pins is `core`-selecting — `tortoise/sdk.py::_emit_event`'s envelope,

@@ -78,6 +78,22 @@ def _sel(changed, event="pull_request"):
 #: rule is therefore a ONE-LINE edit here rather than five.
 RECORD_MIGRATION_SURFACES = ["ci_tooling", "core"]
 
+#: #15007: the five HEAVY suites the `ci_tooling` surface exists to take off the
+#: product path — the population its pin is about. It is an explicit tuple rather
+#: than "every member" because the surface also carries repo-wide guards
+#: (`test_stdlib_shadow_guard.py`) that are registered on EVERY surface on purpose
+#: and MUST keep running on a product diff; deriving the population from membership
+#: alone would either include them (and red on a correct registration) or drift
+#: silently when a member is re-registered. Each name is asserted to exist below, so
+#: a rename reds instead of shrinking the pin.
+CI_TOOLING_SUITES = (
+    "test_collision_preflight.py",
+    "test_ci_selection.py",
+    "test_ci_timing.py",
+    "test_ci_manifest.py",
+    "test_uri_requiring_selection.py",
+)
+
 
 #: A string literal that IS a path to the operator runbook — the shape a test
 #: builds the path from (`REPO_ROOT / "docs" / "infra-runbook.md"`,
@@ -6832,6 +6848,25 @@ def test_ci_timing_tool_change_fails_closed_to_full():
     assert "core" in r["surfaces"]
 
 
+def test_every_surface_is_registerable():
+    """#15007: `--register --surface` must accept every surface the manifest declares.
+
+    `--register`'s own default is `core`, and `REGISTERABLE_SURFACES` is a literal
+    because argparse is constructed before the manifest is parsed. So a surface
+    added to `config/ci-surfaces.yml` and not to that list is UNREACHABLE by the
+    tool — and a new CI/tooling suite registered by the tool then lands on `core`,
+    which is the exact cost `ci_tooling` exists to remove. Measured before this
+    pin: `--register --surface ci_tooling --dry-run` exited 2 with
+    "invalid choice: 'ci_tooling'".
+    """
+    manifest = load_manifest()
+    missing = sorted(set(manifest["surfaces"]) - set(cs.REGISTERABLE_SURFACES))
+    assert not missing, (
+        f"surface(s) {missing} are declared in config/ci-surfaces.yml but cannot be "
+        f"named to `--register --surface`, so the tool would put their new files on "
+        f"`core` instead — add them to `REGISTERABLE_SURFACES`")
+
+
 def test_a_manifest_only_diff_runs_the_tooling_suites_and_keeps_core():
     """#15007/#14948: the `ci_tooling` path filter, in BOTH directions.
 
@@ -6852,30 +6887,33 @@ def test_a_manifest_only_diff_runs_the_tooling_suites_and_keeps_core():
     manifest edit would lose the `core` selection it has always taken — a
     narrowing of exactly the diff that re-writes every rule.
 
-    ⛔ The member set is taken WHOLE, slow members included. An earlier cut
-    filtered `slow_files` out of it — and a slow member can NEVER appear in
-    `test_files` (`select()` does `files -= slow`), so that cut left
-    `test_ci_selection.py`, the largest single saving here, asserted by NOTHING.
-    The ownership arm below is what actually pins it: `classify_test_file`
-    returns the FIRST surface that names a file, so a re-registration on an
-    earlier-ordered surface would silently re-add the suite to that surface's
-    diffs, and `--integrity` stays green (the file is still classified).
+    ⛔ The five are an EXPLICIT tuple (`CI_TOOLING_SUITES`), not "every member":
+    the surface also carries repo-wide guards registered on every surface on
+    purpose, and those MUST keep running on a product diff. Each of the five is
+    asserted SINGLE-OWNED, because `classify_test_file` returns the FIRST surface
+    that names a file — a re-registration on an earlier-ordered surface would
+    silently re-add the suite to that surface's diffs while `--integrity` stayed
+    green (the file is still classified).
     """
     manifest = load_manifest()
     members = set(cs._surface_members(manifest["surfaces"]["ci_tooling"]))
     assert members, "`ci_tooling` selects nothing — the surface would be decorative"
-    for name in sorted(members):
+    suites = set(CI_TOOLING_SUITES)
+    assert suites <= members, sorted(suites - members)
+    for name in sorted(suites):
         owners = [surface for surface, value in manifest["surfaces"].items()
                   if name in cs._surface_members(value)]
         assert owners == ["ci_tooling"], (name, owners)
-        assert classify_test_file(name, manifest) == "ci_tooling", name
+        assert classify_test_file(name, manifest) == "ci_tooling", (name, owners)
 
     product = _sel(["tortoise/extractor_v2.py"])
     assert product["surfaces"] == ["core"], product["surfaces"]
-    assert not (members & set(product["test_files"])), sorted(
-        members & set(product["test_files"]))
-    assert not (members & set(product["slow_selected"])), sorted(
-        members & set(product["slow_selected"]))
+    # The slow member can only show up in `slow_selected` (a `slow_files` member is
+    # removed from `test_files` by `files -= slow`), so both sets are checked.
+    assert not (suites & set(product["test_files"])), sorted(
+        suites & set(product["test_files"]))
+    assert not (suites & set(product["slow_selected"])), sorted(
+        suites & set(product["slow_selected"]))
 
     manifest_only = _sel(["config/ci-surfaces.yml"])
     assert manifest_only["surfaces"] == ["ci_tooling", "core"], manifest_only["surfaces"]
