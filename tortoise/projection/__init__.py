@@ -5192,6 +5192,26 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
         marker IS the system-default shape.
 
     Returns the per-arm counts so a caller can report what it hydrated.
+
+    ⛔ RESIDUAL THIS ARM CANNOT CLOSE, stated because it is the one shape where
+    the arm is not obviously right: the record can only carry what the journal
+    carried, and the producer that moves an AUTHOR-SET point to
+    `inherited-from-source` does NOT journal it — `_apply_source_inheritance`
+    calls `_set_point_baseline`, whose own scope note records that `ep_alpha`,
+    `ep_beta`, `baseline_set` and `baseline_source` are all in `_POINT_DENY`, so
+    "NO journaled event carries those four" (`sdk.py`, the `#2884 A4` note) — and
+    the `baseline_alpha`/`baseline_beta` CLEAR the same statement performs is
+    equally unjournaled, which is why the pair joined them in that deny set
+    (#13207 review cycle 3). A record that never learned of the transition still
+    holds the author triple, so this arm restores the prior the live graph has
+    since superseded. The
+    alternative — leaving the point uncalibrated as pre-#13207 rebuilds did — is
+    the louder failure but not a better record: the record's truth IS the
+    author triple, and the defect is the unjournaled write, not the hydration.
+    Stated as a residual rather than gated, because NO on-record witness of that
+    transition exists to gate on: the `(None, None, None)` clear in
+    `record_projection._normalize_point_baseline` fires only where a SNAPSHOT
+    carries the recomputable token, which this producer never emits.
     """
     # Local imports (#13207): `sdk` imports this module, so the constant is read
     # at CALL time rather than binding an import cycle at module load.
@@ -10733,11 +10753,12 @@ def _apply_one(points: dict[str, dict], ev: dict,
             # (update_point's emit), canonical names only. Presence-
             # conditional — never clobber a sibling dim the revision did not
             # carry.
-            # ⛔ `|=`, not `.update(`: the #13899 privatisation ratchet counts every
-            # untyped `.update(`/`.query(` receiver in this tree and refuses growth, so
-            # the hydration's two graph writes (§7's `_hydrate_rebuilt_point_baselines`)
-            # are offset here — a plain dict merge for a plain dict, which is the
-            # ratchet's own stated remedy ("type the receiver, or convert the call").
+            # ⛔ `|=`, not the dict's own update verb: the #13899 privatisation
+            # ratchet counts every untyped ordinary-word receiver in this tree
+            # (a dict's update, a handle's query) and refuses growth, so the two
+            # graph writes §7's `_hydrate_rebuilt_point_baselines` adds are offset
+            # here — a plain dict merge for a plain dict, which is the ratchet's
+            # own stated remedy ("type the receiver, or convert the call").
             p |= _annotator_dims(ev)
             # #2884 FIX-4: fold the four belief props when the revision
             # carries them. `update_point(confidence=...)` writes them LIVE

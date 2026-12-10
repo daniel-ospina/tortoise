@@ -41,6 +41,7 @@ import pytest
 
 from tortoise import record_projection as rp
 from tortoise.api import EventAPI
+from tortoise.consistency import check_consistency
 from tortoise.log import EventLog
 from tortoise.projection import (
     _hydrate_rebuilt_point_baselines,
@@ -125,9 +126,12 @@ def test_a_system_default_point_produces_no_storable_triple(armed):
     snapshot = _last_point_snapshot(log)
     assert snapshot["baseline_source"] == "system-default"
     assert "baseline_alpha" not in snapshot
-    # …and the record binds the triple as explicit NULLs, so a row that WAS
-    # author-set and has since inherited is CLEARED rather than left stale (an
-    # omitted column is one an UPDATE never touches).
+    # …and a SNAPSHOT that carries the token binds the triple as explicit NULLs
+    # rather than omitting the columns (an omitted column is one an UPDATE never
+    # touches, so a carried token would leave a stale author triple in the row).
+    # ⛔ Scope: this is the SHAPE rule, not the author-set → inherited transition
+    # — that producer journals no event, so its row is not cleared (the residual
+    # stated in `record_projection._normalize_point_baseline`).
     assert _baseline_columns(snapshot) == {
         "baseline_source": None, "baseline_alpha": None, "baseline_beta": None}
 
@@ -260,3 +264,35 @@ def test_a_hydrated_point_with_sources_stays_inherit_eligible(armed):
         "carries source evidence — the recompute then treats it as frozen and "
         "the inherited prior is lost")
     assert node.get("baseline_set") is None
+
+
+def test_an_inherited_recompute_does_not_red_the_consistency_gate(armed):
+    """A FAITHFUL graph is not reported as diverged after a recompute (#13207).
+
+    The producer that moves an author-set point to `inherited-from-source`
+    clears the pair LIVE and journals no event carrying the clear, so the
+    checker's `derived == replay(journal)` comparison cannot see it. While
+    `baseline_alpha`/`baseline_beta` were merely DECLARED props, the passthrough
+    restored them from `PointAdded` and left the live `NULL`s beside them: a
+    correct graph reddened `check_consistency` on `fields: ['baseline_alpha',
+    'baseline_beta']`, and the repair it prints — "replay the journal" —
+    reproduces exactly the superseded pair, so the operator's only offered
+    action reinstates a prior the graph has discarded. Both names are therefore
+    in `_POINT_DENY`, beside `ep_alpha`/`baseline_source`.
+    """
+    sdk, log = armed
+    url = "https://doi.org/10.9999/inherit-13207"
+    point = sdk._create_point("statement", "an authored claim",
+                              credibility="high", extractedFrom=url)
+    sdk._get_proj().g._query(
+        "MATCH (s:Source {url:$url}) SET s.credibilityTier = 'T1'",
+        params={"url": url})
+    sdk._apply_source_inheritance(recency_decay=1.0)
+
+    node = sdk._get_point(point["id"])
+    assert node["baseline_source"] == "inherited-from-source"
+    assert node.get("baseline_alpha") is None
+    assert node["ep_alpha"] is not None
+
+    result = check_consistency(str(log.path), sdk._get_proj())
+    assert result["ok"], result.get("divergent_points")

@@ -3916,13 +3916,23 @@ def _normalize_point_baseline(props: Mapping[str, Any]) -> dict[str, Any]:
         These are the normal, expected tokens on most points (every decide part
         is born `system-default`), so warning here would bury the genuine
         defects in a per-point wall of noise. ⛔ The explicit NULLs are
-        load-bearing, not tidiness: a point that WAS author-set and has since
-        become `inherited-from-source` (the recompute's own write, which also
-        clears the graph's `baseline_alpha`/`baseline_beta`) would otherwise
-        keep its stale author triple in the record for ever, because an OMITTED
-        column is one an `UPDATE` / `ON CONFLICT DO UPDATE` never touches — and
-        a record-sourced rebuild would then hydrate the author's discarded prior
-        back onto the graph. All-NULL is a legal row under both CHECKs.
+        load-bearing, not tidiness: an OMITTED column is one an `UPDATE` /
+        `ON CONFLICT DO UPDATE` never touches, so a snapshot that carried the
+        token would leave a stale author triple in the record for ever and a
+        record-sourced rebuild would hydrate the author's discarded prior back
+        onto the graph — all-NULL is a legal row under both CHECKs.
+        ⛔ **SCOPE OF THAT GUARD, stated because an earlier cut of this
+        docstring claimed more than it delivers:** the cleared arm fires only
+        when a SNAPSHOT carries the recomputable token, and the one producer
+        that moves an author-set point to `inherited-from-source` does NOT
+        journal it — `_apply_source_inheritance` calls `_set_point_baseline`,
+        whose note records that `ep_alpha`, `ep_beta`, `baseline_set` and
+        `baseline_source` are all in `_POINT_DENY` so "NO journaled event
+        carries those four" (`sdk.py`, the `#2884 A4` scope note). A record
+        that never learns of the transition therefore still holds the author
+        triple, and a rebuild restores it. That residual belongs to the
+        unjournaled-recompute gap, not to this normalisation, and is tracked
+        where the writer records it.
       * **anything else** — a missing/unknown source, an orphaned pair, a
         non-finite or non-numeric operand, an incomplete author-set triple →
         the triple is OMITTED (not cleared) and ONE warning names what was in
@@ -3979,9 +3989,22 @@ def _normalize_point_baseline(props: Mapping[str, Any]) -> dict[str, Any]:
     alpha = _baseline_number(by_column.get("baseline_alpha"))
     beta = _baseline_number(by_column.get("baseline_beta"))
     if source == _AUTHOR_BASELINE_SOURCE:
-        if alpha is None:
+        # ⛔ BOTH OR NEITHER, never per-operand, and gated on PRESENCE rather
+        # than on resolution: the fallback exists for a HISTORICAL journal, where
+        # the producer wrote the prior ONLY under the graph's `ep_*` spelling and
+        # no canonical column is present. Two ways to get it wrong, both
+        # measured: a per-operand fallback assembles a pair the graph never held
+        # (`{baseline_alpha: 1.1, ep_beta: 9.9}` binds `(1.1, 9.9)`, and
+        # `{baseline_alpha: 1.1, baseline_beta: NaN, ep_beta: 7.0}` binds
+        # `(1.1, 7.0)`), and a RESOLUTION test falls back when the canonical pair
+        # is present but unusable (`{baseline_alpha: NaN, baseline_beta: NaN,
+        # ep_alpha: 1.1, ep_beta: 1.0}` bound `(1.1, 1.0)` — a DERIVED value in
+        # the PRIMARY column, in the shape arm 3 promises to omit). Either way a
+        # rebuild is handed a prior the live graph never used (§17.5). A
+        # half-canonical or canonical-but-unusable triple is an incomplete
+        # author-set triple and takes the warn-and-omit arm below.
+        if "baseline_alpha" not in by_column and "baseline_beta" not in by_column:
             alpha = _baseline_number(props.get("ep_alpha"))
-        if beta is None:
             beta = _baseline_number(props.get("ep_beta"))
         if alpha is not None and beta is not None:
             out = dict(remainder)

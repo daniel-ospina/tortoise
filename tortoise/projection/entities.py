@@ -2611,6 +2611,20 @@ class _EntityHandlers:
         "reason",
         "c_cal", "posterior_alpha", "posterior_beta",
         "ep_alpha", "ep_beta", "baseline_set", "baseline_source",
+        # #13207 review (P1, measured): the AUTHOR-SET prior's own node names,
+        # `sdk._create_point`/`_set_point_baseline` write them LIVE and the
+        # writer that CLEARS them (`_set_point_baseline` on an inherited
+        # recompute) journals no event carrying the clear (the four tokens above
+        # are `_POINT_DENY` for the same reason), so a replay cannot state their
+        # current value. Declared-but-denied is not an option: while the
+        # passthrough restored the `PointAdded` pair, a FAITHFUL graph whose
+        # point had since inherited reddened `check_consistency` on
+        # `fields: ['baseline_alpha', 'baseline_beta']` and the advice it prints
+        # — "replay the journal" — reproduces exactly the stale pair, so the only
+        # offered repair was a rebuild that reinstates a superseded prior. They
+        # are PRIMARY in `public.point` and are restored from there by the
+        # record-sourced rebuild's own hydration, never from the journal.
+        "baseline_alpha", "baseline_beta",
         "inherited_at", "lastDreamedAt", "expiredAt", "outdated",
     })
     # #2795 (D2): D1's declared payload/capture props (contract.py has not
@@ -2702,15 +2716,11 @@ class _EntityHandlers:
         # does not log a FALSE `"Point prop %r is not declared"` drift warning
         # on every rebuild.
         "baseline_system_default",
-        # #13207: the AUTHOR-SET prior's own names (`sdk._baseline_create_fields`
-        # writes them, and `set_point_baseline` keeps them in lockstep with
-        # `baseline_source`). They carry the non-reconstructible input
-        # `public.point` stores as PRIMARY (#7955's narrowed exception), so a
-        # replay restores them and the rebuild can re-derive `ep_alpha`/`ep_beta`
-        # from them. Declared for the same measured reason as the marker above:
-        # undeclared, every rebuild of every author-calibrated point logs a
-        # FALSE `"Point prop %r is not declared"` drift warning.
-        "baseline_alpha", "baseline_beta",
+        # ⛔ #13207: `baseline_alpha`/`baseline_beta` are NOT declared here —
+        # they are in `_POINT_DENY` above, because their CLEAR is unjournaled and
+        # a passthrough-restored pair reds a faithful graph (see the entry
+        # there). A declaration here cannot help: a denied key never reaches
+        # the extras this warning inspects.
         # #11822: the JUDGEMENT claim's own properties — the comparator's inputs
         # and the state they produced, carried by a `statement` Point with
         # `claimClass: 'derived'` (`tortoise/goal_judgement.py`).
