@@ -36,8 +36,8 @@ The write operations appear once in this skill (by operation name). Invoke them 
 | Operation | Hosted — MCP tool | Self-hosted — SDK |
 |---|---|---|
 | Create entity / point | `tortoise_create_entity(type="point"\|"object"\|"subject"\|"event"\|"document"\|"diary", name=..., props={...})` | `sdk.create_entity(type, name, **props)` |
-| Create operator (IMPL/NAND edge) | `tortoise_link_entities(relation="IMPL"\|"NAND", from_id=..., target_ids=[...], operator=True, semantics=...)` | `sdk.link_entities("IMPL"\|"NAND", from_id, target_ids=[...], operator=True, semantics=...)` |
-| Modulate / mitigate operator (#14936) | `tortoise_adjust_relationship(id=..., reason=..., magnitude=..., charge="decrease"\|"increase", credibility=...)` | `sdk.adjust_relationship(id, reason=..., magnitude=..., charge=...)` |
+| Create operator (IMPL/NAND edge) | `tortoise_link_entities(relation="IMPL"\|"NAND", from_id=..., target_ids=[...], operator=True, semantics=...)` | `sdk.link_entities("IMPL"\|"NAND", from_id, to_id, operator=True)` — ONE target per call (`to_id` is a single id; there is no `target_ids` on the SDK) and no `semantics` parameter: name `"supports"`/`"refutes"` as the relation and the meaning sets the storage |
+| Modulate / mitigate operator (#14936) | `tortoise_adjust_relationship(id=..., reason=..., magnitude=..., charge="decrease"\|"increase", credibility=...)` | NOT exposed on the SDK — `sdk.adjust_relationship(operator_id, bias=, precision=, consistency=, directness=)` moves the four graded dimensions, which is the **Rate** row below, not relevance modulation |
 | Rate / annotate operator (SUPPORT) | `tortoise_adjust_relationship(id=..., bias=..., precision=..., consistency=..., directness=...)` | `sdk.adjust_relationship(id, bias=..., precision=..., consistency=..., directness=...)` |
 | Supersede node | `tortoise_supersede_knowledge(old_id=..., new_id=...)` | `sdk.supersede_knowledge(old_id, new_id)` |
 | Invalidate / retract claim | `tortoise_supersede_knowledge(old_id=..., new_id=..., transfer_edges=False)` or `tortoise_update_knowledge(id=..., invalid_at=...)` | `sdk.supersede_knowledge(old_id, new_id, transfer_edges=False)` |
@@ -141,7 +141,7 @@ Challenge received:
 | T3 | Tertiary Source | Synthesis, summaries, encyclopedias |
 | T4 | Speculative | Hypothetical, unverified claims |
 
-**Session provenance (#8171):** When filing a claim from an agent conversation with no external document URL, register or reference the session as a `:Source` (`url="session:<session_id>"`, `sourceKind="agentSession"`) via `tortoise_register_source` and link the Point via `tortoise_link_entities(relation="extractedFrom", from_id=<point_id>, to_id="session:<session_id>")`. Note: `tortoise_create_entity(type="document", ...)` materializes `extractedFrom` inline, while for `point`/`subject`/`object`/`event` pass `source={"url": ...}` or wire `extractedFrom` explicitly via `tortoise_link_entities`.
+**Session provenance (#8171):** When filing a claim from an agent conversation with no external document URL, register the session as a `:Source` (`url="session:<session_id>"`, `sourceKind="agentSession"`) via `tortoise_register_source`, then pass the ref as a **props field in the create call**: `tortoise_create_entity(type="point", name=<claim>, props={"extractedFrom": "session:<session_id>"})`. `extractedFrom` is a props field, **not a link relation** — it creates the `:Source` and the `extractedFrom` edge in the same write. ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED (`Unknown predicate: extractedFrom`: that door mints the structural `about*`/`references`/`wasDerivedFrom` edges and nothing else), and `tortoise_create_entity` takes **no** `source=` argument — its signature is `(type, name, props, goalState)`. Materialization is per node kind: a `document` materializes `extractedFrom` from props, while for an `object`/`subject`/`event` a declared ref is INERT (the response carries an `extracted_from_inert` advisory). To attach provenance to an existing **entity** (not a Point) after the fact, use `tortoise_link_entities(relation="references", from_id=<source_url>, to_id=<entity_id>, entity_label="Source"\|"Object"\|"Event"\|"Subject")` — the provenance writer, and note `from_id` is the SOURCE side.
 
 ## Decision Provenance: Tracing Criteria to Customer Needs
 
@@ -384,9 +384,11 @@ self-hosted: `sdk.link_entities`.)
 **Strength:** Set via `tortoise_refresh_confidence(scope="baseline", point_id=operator_id, alpha=..., beta=...)` (self-hosted: `sdk.refresh_confidence`). High alpha = strong support. High beta = strong contradiction.
 
 ```python
-# The meaning resolves the direction — no need to state it
-op = sdk.link_entities("IMPL", feature_id, target_ids=[need_id],
-                       operator=True, semantics="addresses", label="implements")
+# The relation carries the meaning; IMPL is the mechanism for "supports".
+# ONE target per call — `to_id` is a single id, and there is no `semantics`
+# parameter on the SDK: name the meaning as the relation instead.
+op = sdk.link_entities("supports", feature_id, need_id,
+                       operator=True, label="implements")
 ```
 
 ---
@@ -557,7 +559,7 @@ and terminal statuses too). The sanctioned promotion routes:
 - `promotion_policy="auto"` opts into #131 parity (source auto-promotion on
   first edge write) — the migration path from the old default.
 
-The response carries `warnings` (never fatal) — see the TWELVE-key table.
+The response carries `warnings` (never fatal) — see the THIRTEEN-key table.
 
 ## Idempotent resubmission
 
@@ -613,7 +615,7 @@ mitigation (the operator route) or split into singular connections.
   rejections — migrate via `reify:true` ×2 (the operator route preserves
   both labels).
 
-## Warnings — the TWELVE keys (closed set)
+## Warnings — the THIRTEEN keys (closed set)
 
 `warnings` entries are key-prefixed strings. A key outside this table is a
 divergence — report it:
@@ -623,7 +625,11 @@ divergence — report it:
 `mitigation_strength_change` · `partial_operator_residue` ·
 `operator_absorb_completed` · `label_dropped_resubmit` ·
 `direction_dropped_resubmit` · `direction_changed_resubmit` ·
-`point_mediated_route`
+`point_mediated_route` · `duplicate_target_deduped`
+
+The set is CLOSED at thirteen and `docs/INGEST_CONTRACT.md` §3.2 is the
+canonical table (key 13 is `duplicate_target_deduped`, the repeated-target
+collapse #9750 added).
 
 ## Query-back verification (J8 exit state)
 

@@ -26,10 +26,9 @@ The steps below use the live advertised MCP tools, which work for both audiences
 1. Accept finding content and source (URL, document reference, or `"session:<id>"`) from the user or calling agent.
 2. Call `tortoise_graph_overview(section="sources")` to see what sources already exist in the graph.
 3. Register the source if needed with `tortoise_register_source(url=<source_url>, sourceKind=<kind>)` (e.g. `"report"`, `"document"`, `"web"`, `"agentSession"`).
-4. Call `tortoise_create_entity(type="point", name=<finding>, props={"pointKind": "statement", "credibility": "high|medium|low"})` to create the Point (content-deduped automatically).
-5. Link provenance explicitly with `tortoise_link_entities(relation="extractedFrom", from_id=<point_id>, to_id=<source_url>)`.
-6. Call `tortoise_search_knowledge(query=<finding>, kind="statement")` (or `tortoise_search_knowledge(mode="full_text", kind="statement")`) to find existing related Points and check for duplicates.
-7. If related Points are found, surface them as connection candidates and offer to wire `IMPL` / `NAND` links via `tortoise_link_entities(relation="IMPL"|"NAND", from_id=<point_id>, target_ids=[<target_id>], operator=True)`.
+4. Call `tortoise_create_entity(type="point", name=<finding>, props={"pointKind": "statement", "credibility": "high|medium|low", "extractedFrom": <source_url>})` to create the Point **with its provenance** (content-deduped automatically). `extractedFrom` is a props field, not a link relation: it creates the `:Source` and the `extractedFrom` edge in the same write. ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED (`Unknown predicate: extractedFrom`).
+5. Call `tortoise_search_knowledge(query=<finding>, kind="statement")` (or `tortoise_search_knowledge(mode="full_text", kind="statement")`) to find existing related Points and check for duplicates.
+6. If related Points are found, surface them as connection candidates and offer to wire `IMPL` / `NAND` links via `tortoise_link_entities(relation="IMPL"|"NAND", from_id=<point_id>, target_ids=[<target_id>], operator=True)`.
 
 ## Quality Gates
 
@@ -38,5 +37,5 @@ The steps below use the live advertised MCP tools, which work for both audiences
 
 ## Error Handling
 
-- If `tortoise_create_entity` fails, report the error and do not proceed to linking or search.
+- If `tortoise_create_entity` fails, report the error and do not proceed to search.
 - If `tortoise_search_knowledge` returns empty, report "no existing related Points found" — this is a valid success state.

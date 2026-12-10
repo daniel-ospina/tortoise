@@ -121,8 +121,13 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
    ⚠️ **A `statement` gets NO system default — pass `credibility`.** Omitting
    `credibility` leaves an unsourced claim with no baseline, which EP refuses
    fail-closed. When you have an external or session `:Source`, register it
-   with `tortoise_register_source(url=..., sourceKind=...)` and link it via
-   `tortoise_link_entities(relation="extractedFrom", from_id=<point_id>, to_id=<source_url>)`.
+   with `tortoise_register_source(url=..., sourceKind=...)` and pass the ref as
+   a props field in the create call above:
+   `props={"pointKind": "statement", "credibility": <tier>, "extractedFrom": <source_url>}`.
+   ⛔ `extractedFrom` is a props field, NOT a link relation —
+   `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED
+   (`Unknown predicate: extractedFrom`), so provenance arrives in the SAME
+   write that creates the Point.
 5. **Wire criteria & findings → options** —
    `tortoise_link_entities(relation="IMPL"|"NAND", from_id=<claim_id>, target_ids=[<option_id>], operator=True, semantics="supports"|"refutes")`.
 6. **Modulate or rate operators** —
