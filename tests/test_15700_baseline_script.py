@@ -115,8 +115,15 @@ def test_the_offline_receipt_measures_the_four_axes_within_isolation(receipt):
             assert isinstance(row["decision"], str) and row["decision"], row["category"]
     assert receipt["axes"]["never_across"]["rivals_supersedable"] == 0
     # The other half of D12/O4: a rival may be neither folded NOR superseded, and
-    # a fold-only predicate cannot see a silent retirement.
-    assert receipt["metrics"]["never_across_rivals_superseded"] == 0
+    # a fold-only predicate cannot see a silent retirement. ⛔ Graded FAIL-CLOSED
+    # on the decision WORD: for a rival the only safe decision is the ADD word,
+    # so a Work Unit that RENAMES the retirement word (UPDATE -> SUPERSEDE) is
+    # still counted instead of reading a silent 0 — the false PASS a
+    # word-matching predicate (`== "UPDATE"`) produced on a designed rename.
+    assert receipt["metrics"]["never_across_rivals_closed"] == 0
+    assert all(row["decision"] == "ADD"
+               for row in rows if row["kind"] == "rival"), (
+                   "a rival must be decided ADD — any other word closed it")
 
     # Isolation: no external target was contacted. The temp-graph check is
     # derived from the FILESYSTEM, not from the receipt's own self-report.
@@ -160,8 +167,16 @@ def test_the_receipt_keeps_precision_separate_from_recall(receipt):
 
     # Recall metrics are RECORDED (the receipt is the baseline) and are ints,
     # not pinned to a value: after the fix they are expected to move.
-    for name in ("paraphrase_duplicate_points", "paraphrase_source_attachments"):
+    for name in ("paraphrase_duplicate_points", "paraphrase_source_attachments",
+                 "paraphrase_skipped_folds"):
         assert isinstance(metrics[name], int), name
+    # ⛔ The WITNESS half is graded, not merely recorded: a fold on the corpus
+    # pair's second document that the shipped handler SKIPS leaves that
+    # document's provenance with nowhere to land, so `duplicate_points 0` alone
+    # would read as recall FIXED while the receipt lost a source. Ungraded, that
+    # state compared `safe` (measured: fold-but-skip gave dup 0 / attach 0).
+    assert metrics["paraphrase_skipped_folds"] == 0
+    assert baseline.METRIC_DIRECTIONS["paraphrase_skipped_folds"] == "zero"
 
     # The model-call count is NOT MEASURED offline and is therefore NOT
     # published as a number: the ladder takes the arbiter's verdict as an
@@ -289,6 +304,17 @@ def test_the_claim_ledger_still_separates_same_from_different():
     assert unrelated["minted"], "an unrelated claim must never fold into it"
     assert ledger.point_count() == 2
 
+    # ⛔ And the PUBLICATION of the split, not just the row flags: the count must
+    # be of LINKS, not of folds. On these three rows the pre-fix expression
+    # (`not minted and not skipped_fold`) reads 2 while only ONE source was ever
+    # linked — the mutant that reverts `source_attachments` to it survives every
+    # receipt-level assertion at this head (the corpus pair's second pass is all
+    # ADDs), so the discriminating case is pinned here.
+    rows = [first, repeat, same_source]
+    assert baseline._attachment_count(rows) == 1
+    assert sum(1 for r in rows
+               if not r["minted"] and not r["skipped_fold"]) == 2
+
 
 def test_comparison_grades_each_metric_in_its_own_direction():
     """A fix may not buy recall by spending precision — the comparison says so.
@@ -322,11 +348,11 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     # with 9 rivals superseded graded `new` and the comparison said safe while
     # that receipt's own verdict said `precision_clean=False`.
     no_baseline = _receipt()
-    del no_baseline["metrics"]["never_across_rivals_superseded"]
+    del no_baseline["metrics"]["never_across_rivals_closed"]
     unbaselined = baseline.compare(
-        no_baseline, _receipt(never_across_rivals_superseded=9))
+        no_baseline, _receipt(never_across_rivals_closed=9))
     assert unbaselined["safe"] is False
-    assert "never_across_rivals_superseded" in unbaselined["regressions"]
+    assert "never_across_rivals_closed" in unbaselined["regressions"]
     # …and with a clean value it is not a regression either.
     assert baseline.compare(
         no_baseline, _receipt())["safe"] is True
@@ -376,6 +402,55 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     other_mode["mode"] = "container"
     mismatch = baseline.compare(_receipt(), other_mode)
     assert mismatch["comparable"] is False and mismatch["safe"] is False
+
+    # ⛔ An EMPTY metric surface is not a clean comparison: NOTHING was compared,
+    # so `safe` may not be True. Reachable through the documented CLI by handing
+    # `--compare` two stored COMPARISON reports — they carry `tool` and no
+    # `metrics`, so every graded list is empty and a "no regressions" summary
+    # would read as permission with zero rows behind it.
+    nothing = baseline.compare({"tool": baseline.TOOL}, {"tool": baseline.TOOL})
+    assert nothing["rows"] == []
+    assert nothing["comparable"] is False
+    assert nothing["safe"] is False
+
+
+def test_the_compare_cli_returns_the_documented_grading_verdict(tmp_path, capsys):
+    """The exit code a lane scripts against, driven through the REAL CLI.
+
+    ⛔ The module docstring makes exit 3 the whole point of the grading branch —
+    "a lane scripting `--compare … && echo improved` must not read a spent
+    precision guard as success" — and `main()` is the only place that contract
+    lives. Every other test calls `compare()` directly, so `return 0`
+    unconditionally was green.
+    """
+
+    def _write(name, **metrics):
+        base = {n: 0 for n in baseline.METRIC_DIRECTIONS}
+        base.update({"authored_exact_folded": True,
+                     "authored_bypass_minted": True})
+        base.update(metrics)
+        payload = {"tool": baseline.TOOL, "mode": "offline",
+                   "schema_version": baseline.SCHEMA_VERSION,
+                   "head": {"commit": "test"}, "metrics": base}
+        path = tmp_path / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return str(path)
+
+    before = _write("before.json")
+    clean = _write("clean.json", paraphrase_duplicate_points=0)
+    spent = _write("spent.json", never_across_unsafe_folds=2)
+    assert baseline.main(["--compare", before, clean, "--quiet"]) == 0
+    assert baseline.main(["--compare", before, spent, "--quiet"]) == 3
+    # …and an unreadable / wrong-shaped pair is a REFUSAL (2), never a traceback.
+    assert baseline.main(["--compare", before, str(tmp_path / "nope.json"),
+                          "--quiet"]) == 2
+
+    # `--json -` means the comparison IS stdout: a summary table appended after
+    # it makes it unparseable, so the rendering must be suppressed.
+    capsys.readouterr()
+    assert baseline.main(["--compare", before, clean, "--json", "-"]) == 0
+    emitted = capsys.readouterr().out
+    assert json.loads(emitted)["safe"] is True
 
 
 def test_a_shared_or_live_graph_is_refused_before_anything_runs():

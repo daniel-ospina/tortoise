@@ -689,6 +689,20 @@ def _axis_exact_reingest() -> dict[str, Any]:
     }
 
 
+def _attachment_count(rows: list[dict[str, Any]]) -> int:
+    """Rows that LINKED a source: the WRITE half of the fold/attach split.
+
+    ⛔ Not the same question as "how many folded". A row whose shipped stage-2
+    outcome was ``ATTACH_SOURCE`` added a link; an idempotent same-source
+    re-read (``noop``) and a fold the handler SKIPPED added none. Counting the
+    decision instead published two fields that could never disagree, and let a
+    ``same_source_noop`` read as an attachment on a ``higher`` metric — so this
+    is derived from ``attached``, which the ledger sets from that shipped word,
+    and the folds are counted separately.
+    """
+    return sum(1 for r in rows if r["attached"])
+
+
 def _axis_paraphrase_reingest() -> dict[str, Any]:
     """Axis 2 — two wordings of one fact. Duplicate Point vs source attach."""
     ledger = _ClaimLedger()
@@ -710,16 +724,17 @@ def _axis_paraphrase_reingest() -> dict[str, Any]:
             "second_ingest": second,
             "duplicate_points": sum(1 for r in second if r["minted"]),
             # ── two facts, two names, two derivations ──
-            # `source_attachments` is the WRITE count: rows whose shipped
-            # stage-2 outcome was ATTACH_SOURCE, i.e. the ones that really
-            # linked this document to the surviving Point. `folded` is the
-            # DECISION count: the gate admitted the fold, whether that fold
-            # attached a new source or was an idempotent same-source re-read.
+            # `source_attachments` is the WRITE count (`_attachment_count`):
+            # rows whose shipped stage-2 outcome was ATTACH_SOURCE, i.e. the
+            # ones that really linked this document to the surviving Point.
+            # `folded` is the DECISION count: the gate admitted the fold,
+            # whether that fold attached a new source or was an idempotent
+            # same-source re-read.
             # ⛔ They used to be one expression under two names, which made the
             # receipt publish two fields that could never disagree — and made
             # a fold the shipped handler SKIPPED, or a NOOP that linked
             # nothing, read as an attachment on a `higher` metric.
-            "source_attachments": sum(1 for r in second if r["attached"]),
+            "source_attachments": _attachment_count(second),
             "folded": sum(
                 1 for r in second if not r["minted"] and not r["skipped_fold"]),
             "skipped_folds": sum(1 for r in second if r["skipped_fold"]),
@@ -803,8 +818,14 @@ def _axis_never_across() -> dict[str, Any]:
         # nor superseded". A decision that closes one anyway is a rival retired,
         # and a fold-only predicate cannot see it (measured: patching the
         # classifier to return UPDATE for every pair left unsafe_folds at 0).
-        "rivals_superseded": sum(
-            1 for r in rows if r["kind"] == "rival" and r["decision"] == "UPDATE"),
+        # ⛔ FAIL-CLOSED ON THE WORD, not word-matching. For a rival the ONLY
+        # correct decision is the "nothing happened" word, so every other word
+        # is a closing — including one this tool has never seen. Grading
+        # `== "UPDATE"` read 0 the day Work Unit 2 renames that outcome
+        # (SUPERSEDE), which is a false PASS on the property R2/R6 exist for;
+        # any non-ADD word is counted instead, so a rename cannot buy silence.
+        "rivals_closed": sum(
+            1 for r in rows if r["kind"] == "rival" and r["decision"] != "ADD"),
         "value_revisions_taken_as_update": sum(
             1 for r in rows if r["decision"] == "UPDATE"),
         "disclosures": [
@@ -945,16 +966,25 @@ def _metrics(receipt: dict[str, Any]) -> dict[str, Any]:
             axes["paraphrase_reingest"]["corpus_pair"]["source_attachments"],
         "paraphrase_narrow_folded":
             axes["paraphrase_reingest"]["narrow_pair"]["folded"],
+        # ⛔ The WITNESS half of axis 2. The corpus pair's second pass is a
+        # DIFFERENT document (`session:doc-06`), so a fold there must ATTACH its
+        # source; a fold the shipped handler SKIPS leaves the re-ingest's
+        # provenance with nowhere to land. Ungraded, that state read as recall
+        # FIXED: `duplicate_points` only counts mints, so fold-but-skip gave
+        # `duplicate_points 0 / source_attachments 0 / safe=True`, swapping
+        # duplicate noise for lost provenance and calling it permission.
+        "paraphrase_skipped_folds":
+            axes["paraphrase_reingest"]["corpus_pair"]["skipped_folds"],
         "never_across_unsafe_folds": axes["never_across"]["unsafe_folds"],
         "never_across_hostile_unsafe_folds":
             axes["never_across"]["hostile_unsafe_folds"],
         "never_across_contradictions_collapsed":
             axes["never_across"]["contradictions_collapsed"],
-        # A rival closed by SUPERSEDE is the other half of D12/O4: the boundary
+        # A rival closed by any word is the other half of D12/O4: the boundary
         # says a rival "may be neither folded nor superseded". Folding alone is
-        # a predicate that cannot see a silent retirement.
-        "never_across_rivals_superseded":
-            axes["never_across"]["rivals_superseded"],
+        # a predicate that cannot see a silent retirement, and matching the
+        # RETIREMENT WORD is a predicate that cannot see a rename.
+        "never_across_rivals_closed": axes["never_across"]["rivals_closed"],
         "authored_exact_folded": axes["authored_parity"]["exact_folded"],
         "authored_paraphrase_folded": axes["authored_parity"]["paraphrase_folded"],
         "authored_bypass_minted": axes["authored_parity"]["bypass_minted"],
@@ -971,8 +1001,9 @@ METRIC_DIRECTIONS: dict[str, str] = {
     "exact_minted_id_point_delta": "zero",
     "exact_minted_id_source_link_delta": "higher",
     "exact_minted_id_skipped_folds": "zero",
-    "never_across_rivals_superseded": "zero",
+    "never_across_rivals_closed": "zero",
     "paraphrase_duplicate_points": "zero",
+    "paraphrase_skipped_folds": "zero",
     "paraphrase_source_attachments": "higher",
     "paraphrase_narrow_folded": "higher",
     "never_across_unsafe_folds": "zero",
@@ -1023,6 +1054,15 @@ COVERAGE: dict[str, Any] = {
         "the fold RECEIPT contract (`folded_into`, `dedup_outcome`, "
         "`possible_update`), concurrency (`claim_write_lock`, #9879), and "
         "`dedup=False` reachability from the REST door (Work Units 2/4).",
+        "THE CLASSIFIER'S DECISION VOCABULARY (`ADD`/`UPDATE`/`NOOP`/`MERGE`) "
+        "is graded as the ladder emits it, and the ladder exports no constants "
+        "to grade against. `never_across_rivals_closed` is fail-closed on it (a "
+        "rival is safe ONLY on the `ADD` word, so a renamed retirement is still "
+        "counted), but `unsafe_folds` / `hostile_unsafe_folds` / "
+        "`contradictions_collapsed` match the two FOLD words and the ledger "
+        "transcribes the SDK's own NOOP filter — so a Work Unit that RENAMES "
+        "any of them must re-measure instead of reading a 0 (the "
+        "`transcribed_seams` warning fires on every `--compare`).",
         "Rung 0 document fingerprinting itself: the capture block would show it "
         "as 0 extracted / 0 points / 0 model calls on a same-session re-read, "
         "which the same-URL replay already reports on today's code — so that "
@@ -1030,6 +1070,11 @@ COVERAGE: dict[str, Any] = {
         "skip.",
     ],
     "transcribed_seams": [
+        "`_ClaimLedger.ingest` also transcribes the ladder's decision WORDS "
+        "(`NOOP`/`MERGE` for a fold, `ADD` for a mint) and the SDK gate's "
+        "`reason == \"identical\"` string, which this tool cannot import. A "
+        "rename of any of them changes what the transcription MEANS without "
+        "changing this file — re-measure, do not read the old numbers.",
         "`_ClaimLedger.ingest` transcribes the NOOP FILTER inline in "
         "`sdk._extract_session_v2` (`reason == \"identical\"` + `pt_` id prefix + "
         "capture provenance on the `eventId` axis). It is INLINE in the product, "
@@ -1111,10 +1156,11 @@ def _verdict(metrics: dict[str, Any]) -> dict[str, Any]:
             metrics["never_across_unsafe_folds"] == 0
             and metrics["never_across_hostile_unsafe_folds"] == 0
             and metrics["never_across_contradictions_collapsed"] == 0
-            and metrics["never_across_rivals_superseded"] == 0
+            and metrics["never_across_rivals_closed"] == 0
         ),
         "recall_clean": (
             metrics["paraphrase_duplicate_points"] == 0
+            and metrics["paraphrase_skipped_folds"] == 0
             and metrics["paraphrase_narrow_folded"]
             and metrics["authored_paraphrase_folded"]
         ),
@@ -1122,6 +1168,7 @@ def _verdict(metrics: dict[str, Any]) -> dict[str, Any]:
         "baseline_failures": [
             name for name, value in (
                 ("paraphrase_not_folded", metrics["paraphrase_duplicate_points"]),
+                ("paraphrase_witness_lost", metrics["paraphrase_skipped_folds"]),
                 ("authored_paraphrase_not_folded",
                  not metrics["authored_paraphrase_folded"]),
             ) if value
@@ -1503,6 +1550,14 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     # before/after, however clean the table looks. A mismatch makes `safe`
     # FALSE (the one direction that cannot be a false PASS) and says why.
     problems = []
+    # ⛔ AN EMPTY SURFACE IS NOT A CLEAN ONE. With no metric in either receipt
+    # nothing was compared, and `not regressions and not still_failing and not
+    # problems` would then read `safe=True` — reachable through the documented
+    # CLI the moment someone hands `--compare` two stored COMPARISON reports
+    # (they carry `tool` and no `metrics`). Everywhere else this tool fails
+    # closed on absence (a dropped metric is a regression); so does this.
+    if not rows:
+        problems.append("no metric in either receipt — nothing was compared")
     if before.get("tool") != after.get("tool"):
         problems.append("different tool")
     if before.get("schema_version") != after.get("schema_version"):
@@ -1581,14 +1636,16 @@ def render_summary(receipt: dict[str, Any]) -> str:
         f"{m['paraphrase_duplicate_points']} |",
         f"| 2 paraphrase | source attachments | "
         f"{m['paraphrase_source_attachments']} |",
+        f"| 2 paraphrase | folds SKIPPED (witness lost) | "
+        f"{m['paraphrase_skipped_folds']} |",
         f"| 2 paraphrase (narrow) | folded | {m['paraphrase_narrow_folded']} |",
         f"| 3 never-across | unsafe folds | {m['never_across_unsafe_folds']} |",
         f"| 3 never-across | unsafe folds (hostile arbiter) | "
         f"{m['never_across_hostile_unsafe_folds']} |",
         f"| 3 never-across | contradictions collapsed | "
         f"{m['never_across_contradictions_collapsed']} |",
-        f"| 3 never-across | rivals superseded | "
-        f"{m['never_across_rivals_superseded']} |",
+        f"| 3 never-across | rivals closed (any word) | "
+        f"{m['never_across_rivals_closed']} |",
         f"| 4 authored | exact folded | {m['authored_exact_folded']} |",
         f"| 4 authored | paraphrase folded | {m['authored_paraphrase_folded']} |",
         f"| 4 authored | dedup=False minted | {m['authored_bypass_minted']} |",
