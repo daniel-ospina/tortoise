@@ -777,7 +777,12 @@ def build_plan(
                 "identity property); the node carries none"
             )
             continue
-        derives_event_id = target == "Event" and not props.get(identity_prop)
+        # ⛔ #15734 — the ALIAS is derived from `id`, not from the identity
+        # property (which IS `id` now). An `:Event` must carry `eventId` beside
+        # its key: every `.eventId` read and response contract still reads it,
+        # and the graph/MATCH paths that stay on the alias would otherwise go
+        # blind on exactly the nodes this tool creates.
+        derives_event_id = target == "Event" and not props.get("eventId")
         if kind_only and kind == props.get("pointKind"):
             keeps.append(key)  # a no-op decision is a keep, not a silent move
             continue
@@ -919,8 +924,10 @@ def apply_plan(
 
         # The target layer's identity contract.
         identity_prop = IDENTITY_PROP[move.dst_label]
-        if move.dst_label == "Event" and not props.get(identity_prop):
-            props[identity_prop] = props.get("id")
+        if move.dst_label == "Event" and not props.get("eventId"):
+            # The identity property is `id` since #15734; `eventId` is derived
+            # from it as the mirrored alias (see `derives_event_id` above).
+            props["eventId"] = props.get("id") or props.get(identity_prop)
             derived_event_ids += 1
         if move.dst_label in NAME_REQUIRED_TARGETS:
             props["name"] = move.name

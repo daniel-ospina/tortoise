@@ -215,26 +215,25 @@ def test_an_unaddressable_target_is_not_half_journaled():
     a target instead of filing a descriptor the record cannot apply (a record
     RICHER than the graph, the one direction Interface A forbids).
 
-    ⛔ THE ONE REMAINING SHAPE IS AN `Event` WITH NO `eventId` — the residual the
-    docs name. Since the url arm landed, every OTHER label a `create_edge` can
-    resolve a target to is addressable: `ID_ADDRESSED_TARGET_ADDRESSING` is
-    exactly `_RESOLVE_BRANCHES`' vocabulary (Point, Subject, Object, Event,
-    Source). An `Event` is keyed by its `eventId`, NOT by its `id`, because the
-    meeting guard can give two distinct Events one `id` — so an Event node the
-    journal never gave an `eventId` has no identity this family can name, and
-    that is the shape this guard catches. The live consequence is asymmetric and
-    is stated in the docs: live still MOVES that edge while both rebuild routes
-    hold nothing.
+    ⛔ THE ONE REMAINING SHAPE IS A **PRE-#15734** `Event` WITH NO `id` — the
+    backlog the heal repairs. Since #15734 every in-tree writer stamps `id` on
+    an `:Event`, so the only node this family cannot name is one an OLDER build
+    minted (``session_indexer`` bound ``eventId`` as its pattern key; the
+    guarded merge wrote the candidate) and ``projection._heal_event_identity``
+    has not yet rewritten. Keying such a node by its ``id`` would resolve
+    NOTHING, and the descriptor the record cannot apply is the record RICHER
+    than the graph — the one direction Interface A forbids — so the emission
+    SKIPS it, and the live consequence is stated in the docs: live still MOVES
+    that edge while both rebuild routes hold nothing.
     """
     assert id_addressed_target(["Tag"], {"id": "x"}) is None
     assert id_addressed_target(["Source"], {"id": "no-url-here"}) is None
-    # The residual: an Event carries `id` but the journal gave it no `eventId`.
-    assert id_addressed_target(["Event"], {"id": "evt-1"}) is None
-    # …and the moment it HAS one, that — never `id` — is its identity, so two
-    # guarded-merge Events sharing one `id` still name themselves.
+    # The residual: an Event an older build minted with no `id`.
+    assert id_addressed_target(["Event"], {"eventId": "evt-1"}) is None
+    # …and once it HAS an `id` (every node the heal has visited, and every node
+    # any writer produces), that is its identity — for all five labels.
     assert id_addressed_target(
-        ["Event"], {"id": "cand", "eventId": "cand-abcd1234"}) == (
-            "Event", "cand-abcd1234")
+        ["Event"], {"id": "evt-1", "eventId": "evt-1"}) == ("Event", "evt-1")
     assert set(ID_ADDRESSED_TARGET_ADDRESSING) > RECORD_ADDRESSABLE_EDGE_LABELS
 
 
@@ -635,14 +634,15 @@ def test_id_addressed_target_picks_the_labels_own_key():
     subject = {"id": "sub-1", "name": "Alice"}
     assert id_addressed_target(["Subject"], subject) == ("Subject", "sub-1")
     assert id_addressed_target(["Point", "Event"], {"id": "x"}) == ("Point", "x")
-    # ⛔ #9836 review (P2): an Event is keyed by its OWN `eventId`, never by `id`.
-    # The meeting guard keeps `id = <candidate>` on the SUFFIXED Event too, so the
-    # `id` names two nodes while `eventId` names one.
-    guarded = {"id": "cand", "eventId": "cand-4a94ebe5"}
+    # ⛔ #15734: an Event is keyed by its `id`, like every other canonical
+    # label. `eventId` is the mirrored read alias — a property, never the key —
+    # so a node carrying both answers with `id` even when they disagree.
+    guarded = {"id": "cand-4a94ebe5", "eventId": "cand-4a94ebe5"}
     assert id_addressed_target(["Event"], guarded) == ("Event", "cand-4a94ebe5")
-    # An Event the journal never gave an `eventId` is unaddressable — SKIP, never
-    # a descriptor keyed on the property that is ambiguous.
-    assert id_addressed_target(["Event"], {"id": "cand"}) is None
+    # An Event an OLDER build minted with `eventId` only (no `id`) is
+    # unaddressable on this route until `_heal_event_identity` has rewritten it
+    # — SKIP, never a descriptor keyed on a property the record does not key on.
+    assert id_addressed_target(["Event"], {"eventId": "cand"}) is None
     # A `:Source` is addressed by its url — NOT declined (review P1: "not
     # addressable by id" is not "not addressable").
     assert id_addressed_target(["Source"], {"url": "u"}) == ("Source", "u")
@@ -661,11 +661,10 @@ def test_the_identity_property_is_the_labels_CANONICAL_one():
     graph's replay matches and the value the record resolves — so a row that
     disagreed with the tree's canonical identity tables would put one descriptor
     on two different nodes. Pinned to the two existing authorities rather than
-    restated from memory: the fold's `_CANONICAL_ENTITY_ID_PROPS` (Point/Subject/
-    Object → `id`, Event → `eventId`) and the record's own event key
-    (`NODE_TABLES['event']` keys on `event_id`, which `node_key` mirrors under
-    `chk_event_node_key_is_contract_key`, and `_ENTITY_MATCH_COLUMNS['event']`
-    resolves by `node_key`).
+    restated from memory: the fold's `_CANONICAL_ENTITY_ID_PROPS` (every label
+    → `id` except `Source` → `url`) and the record's own Event key
+    (`NODE_TABLES['event']` keys on `id` since #15734, which `node_key` mirrors
+    under `chk_event_node_key_is_contract_key`).
 
     ⛔ The map is a SUPERSET of `RECORD_ADDRESSABLE_EDGE_LABELS`, not equal to it:
     `:Source` is addressable HERE (by its url, which is its `node_key`) and is
@@ -684,9 +683,11 @@ def test_the_identity_property_is_the_labels_CANONICAL_one():
             f"{label} is addressed by {prop!r} here and by {canonical[label]!r} in "
             "the fold's own identity table — one of the two replay routes would "
             "resolve a different node")
-    # The record half of the same fact, for the one label where it is not `id`.
-    assert ID_ADDRESSED_TARGET_ADDRESSING["Event"] == "eventId"
-    assert rp.NODE_TABLES["event"] == ("Event", "event_id")
+    # The record half of the same fact: the Event key column is `id` (#15734),
+    # and the resolver still matches the row on `node_key`, which the schema
+    # pins to it.
+    assert ID_ADDRESSED_TARGET_ADDRESSING["Event"] == "id"
+    assert rp.NODE_TABLES["event"] == ("Event", "id")
     assert rp._ENTITY_MATCH_COLUMNS["event"] == ("node_key",)
 
 
@@ -727,15 +728,16 @@ def _guarded_meeting_events(sdk, candidate: str, files) -> list[str]:
             "MATCH (e:Event) RETURN e.eventId").result_set)
 
 
-def test_the_guarded_meeting_shape_really_does_share_one_id(edge_sdk):
-    """The premise the old comment denied, measured — and what it broke.
+def test_the_guarded_meeting_shape_gives_each_event_its_own_id(edge_sdk):
+    """The guarded writer is driven for real, and each Event names itself.
 
-    The review's finding 3: the id arm's refusal was justified as "a live
-    producer cannot create that shape for these rels". It can, in this tree, and
-    the consequence was not the refusal alone — the record files an Event under
-    `node_key` (= `event_id` = `eventId`), so keying the descriptor on `id` also
-    pointed the two routes at DIFFERENT Events. This asserts the shape exists and
-    that keying on `eventId` names one node per descriptor.
+    The review's finding 3 (pre-#15734) was that this shape gave BOTH Events the
+    same `id`, which made an `id`-keyed descriptor ambiguous and pointed the two
+    replay routes at different nodes. #15734 fixed the WRITER — `id` and
+    `eventId` both follow the RESOLVED id — so the premise of that argument is
+    gone and this leg asserts the invariant that replaced it: the guarded
+    writer's output is addressable by `id`, one node per id, and every node's two
+    identity properties agree.
     """
     sdk, _journal, _tmp = edge_sdk
     _world(sdk)  # materialises the projection
@@ -743,25 +745,25 @@ def test_the_guarded_meeting_shape_really_does_share_one_id(edge_sdk):
                                  ["/caps/a.jsonl", "/caps/b.jsonl"])
     assert len(ids) == 2, ids
     assert len(set(ids)) == 2
-    shared = sdk._proj.g.query(
+    rows = sdk._proj.g.query(
         "MATCH (e:Event) RETURN e.id, e.eventId").result_set
-    assert {row[0] for row in shared} == {"evt-cand-9836"}, (
-        "the guarded shape must give BOTH Events the same `id` — otherwise this "
-        f"leg is not measuring the shape it claims to ({shared})")
-    # `id` names two nodes: that is the ambiguity the old blanket match hit.
-    assert len(sdk._proj.g.query(
-        "MATCH (x:Event {id:$i}) RETURN ID(x)",
-        params={"i": "evt-cand-9836"}).result_set) == 2
-    # `eventId` names ONE per descriptor, and each resolves to its own node — the
-    # fix, measured on the graph the live writer produced.
+    assert {row[0] for row in rows} == set(ids), (
+        "each guarded Event must carry its OWN resolved id as `id` — a shared "
+        f"`id` is the split-brain #15734 removed ({rows})")
+    assert all(row[0] == row[1] for row in rows), (
+        f"id and eventId must agree on every Event ({rows})")
+    # One node per id, and each descriptor resolves to its own — the invariant
+    # the id arm relies on.
     internals = set()
     for eid in ids:
+        assert len(sdk._proj.g.query(
+            "MATCH (x:Event {id:$i}) RETURN ID(x)",
+            params={"i": eid}).result_set) == 1, eid
         resolved = resolve_structural_target(
             sdk._proj.g, "Event", eid, "wasDerivedFrom", by_id=True)
         assert resolved is not None, (
-            f"{eid}: the id-addressed arm resolved NOTHING — keyed on `id` this "
-            "is the ambiguity refusal, which drops the descriptor while live has "
-            "already moved the edge")
+            f"{eid}: the id-addressed arm resolved NOTHING for a node the live "
+            "writer produced")
         assert resolved["logical"] == eid
         internals.add(resolved["internal"])
     assert len(internals) == 2, internals

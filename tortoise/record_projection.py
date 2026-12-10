@@ -5735,15 +5735,27 @@ _NESTED_NODE_CARRIERS = ("event",)
 
 
 def _nested_node_carrier(record: Mapping[str, Any],
-                         key_from: str) -> Mapping[str, Any] | None:
+                         key_from: str,
+                         label: str | None = None) -> Mapping[str, Any] | None:
     """The nested mapping that CARRIES *key_from*, or None.
 
     Only consulted when the envelope itself cannot be keyed, so it can widen the
     accepted producer shapes and never re-point a record that already resolves.
+
+    *label* widens the SEARCH to the label's mirrored key aliases, and exists
+    because #15734 moved `Event`'s canonical key to `id` while the producers did
+    not move with it: `ConversationMiner` emits `{event: {eventId: …}}` with no
+    `id` at all, and a search for `id` alone would refuse every mined event
+    (#9078's defect, re-opened from the other side). The alias is a SEARCH key
+    here; what comes back is still resolved by `_key_value`, which is where the
+    canonical answer is decided.
     """
+    keys = (key_from, "eventId") if (label == "Event" and key_from == "id") \
+        else (key_from,)
     for name in _NESTED_NODE_CARRIERS:
         nested = record.get(name)
-        if isinstance(nested, Mapping) and nested.get(key_from) is not None:
+        if isinstance(nested, Mapping) and any(
+                nested.get(key) is not None for key in keys):
             return nested
     return None
 
@@ -7027,7 +7039,9 @@ def _declared_mutations(
             # (…event:{eventId:…}) and flat (eventId at top level) formats
             # transparently"). Without this leg every mined event was refused
             # (#9078 review, measured) — the record would lose them in silence.
-            nested = _nested_node_carrier(record, effect.key_from) if effect.path is None else None
+            nested = _nested_node_carrier(
+                record, effect.key_from,
+                label=node.label) if effect.path is None else None
             if nested is None:
                 raise
             key = _key_value(node, nested, effect.key_from)

@@ -1,0 +1,226 @@
+"""#15734 — `:Event` identity is its canonical `id`, on every store.
+
+THE DEFECT THIS PINS. `:Event` was the last canonical label whose key was not
+its `id`. Two writers produced nodes that `id` did not describe, and the read
+paths that DO address an Event by `id` therefore missed or mis-addressed them:
+
+1. `projection/entities.py::_event_guarded_merge`'s SUFFIX branch built the
+   follow-up node from props that still held `id = <candidate>`, so a second,
+   distinct Event was created with `eventId = <suffixed>` beside `id =
+   <candidate>` — two nodes sharing one `id`.
+   `consistency._graph_view` documented that collision as a residual (#8879)
+   whose comment asserted no in-tree writer could mint it. This branch did.
+2. `session_indexer.py` created `(:Event {eventId: …})` with NO `id`, so
+   `projection._fold_confidence_changed`'s `MATCH (n:Event {id:$rid})` matched
+   nothing and a confidence change on a session Event was silently dropped.
+
+WHAT MUST NOW BE TRUE, and each is a test below:
+
+1. two colliding meeting Events are two nodes with DISTINCT, self-equal
+   identities (`id == eventId`), so the belief fold addresses exactly one;
+2. a session-indexed Event carries `id == eventId` (needs the live lane);
+3. a PRE-#15734 journal/`eventId`-only node still folds, still replays, and is
+   healed by `projection._heal_event_identity` rather than duplicated by the new
+   key — the backlog is the reason the key change needed a heal at all;
+4. the record's key contract agrees with the graph and with the registries:
+   `key_properties()` (read from the LAST `node_identity` CASE), `NODE_TABLES`,
+   and the `public.event` CHECK body all say `id`, and `EventRecorded` still
+   resolves a legacy `eventId`-only payload.
+
+⚠️ Grain. Each test asserts an OUTPUT or a behaviour, not a statement shape: no
+test here reads the Cypher text. The two `grep`-shaped indicators in the issue
+("0 `MERGE (e:Event {eventId:` sites") are a MECHANISM, and pinning the text
+would fail on any legitimate refactor without saying whether an Event is
+addressable.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tortoise.projection import FalkorProjection, _replay_write_scope  # noqa: E402
+
+
+def _embedded(name: str) -> FalkorProjection:
+    return FalkorProjection(
+        os.path.join(tempfile.mkdtemp(prefix="tortoise_15734_"), name),
+        graph_name="test")
+
+
+def _meeting_props(eid: str) -> dict:
+    """The props `_upsert_event` hands the guard: `id` and `eventId` mirrored."""
+    return {"id": eid, "eventId": eid, "eventKind": "meeting", "name": eid}
+
+
+# ── 1. The split-brain, measured as a graph state ───────────────────────────
+def test_colliding_meeting_events_keep_distinct_canonical_ids():
+    """Two sources claiming one candidate id are two Events, each self-equal.
+
+    Before the fix the second (suffixed) node carried `id = <candidate>` — the
+    FIRST node's id — so a `MATCH (n:Event {id:$rid})` matched two nodes and the
+    record filed both rows under one `id`. The assertion is on the graph state
+    the belief fold reads, not on how it was written.
+    """
+    proj = _embedded("split.db")
+    first = proj._event_guarded_merge(
+        {"eventKind": "meeting", "source_file": "a.md"}, "ev-1",
+        _meeting_props("ev-1"), "a.md")
+    second = proj._event_guarded_merge(
+        {"eventKind": "meeting", "source_file": "b.md"}, "ev-1",
+        _meeting_props("ev-1"), "b.md")
+
+    assert first == ("ev-1", False), first
+    assert second[1] is True, "the second source must be GUARD-REJECTED, not merged"
+    suffixed = second[0]
+    assert suffixed.startswith("ev-1-") and suffixed != "ev-1", second
+
+    rows = proj.g.query(
+        "MATCH (e:Event) RETURN e.id, e.eventId, e.source_file").result_set
+    assert len(rows) == 2, rows
+    ids = [r[0] for r in rows]
+    assert len(set(ids)) == 2, f"two Events share one id: {rows}"
+    for node_id, event_id, _sf in rows:
+        assert node_id == event_id, (
+            f"id and eventId disagree on one node — {node_id!r} vs {event_id!r}. "
+            "The Event's canonical identity is `id`, and `eventId` is a mirror "
+            "of it; a node where they differ is the #15734 split-brain.")
+    assert {r[0] for r in rows} == {"ev-1", suffixed}
+
+
+# ── 2. session_indexer (live lane) ──────────────────────────────────────────
+@pytest.mark.timeout(600)
+def test_session_indexed_events_carry_the_canonical_id():
+    """A CLI-indexed session Event is addressable by `id`.
+
+    `session_indexer.main()` is the CLI, and it only indexes into a real server
+    (`--db` rejects an embedded path), so this leg skips visibly without one.
+    Measured on the live lane after the fix: the node carries `id == eventId`.
+    """
+    from tests import _live_utils
+
+    _live_utils._skip_unless_live_uri()
+
+    from tortoise import session_indexer
+
+    graph = f"t15734_session_{os.getpid()}"
+    uri = _live_utils.docker_uri(graph)
+    workdir = tempfile.mkdtemp(prefix="tortoise_15734_session_")
+    session_file = os.path.join(workdir, "sess.md")
+    with open(session_file, "w", encoding="utf-8") as fh:
+        fh.write("# Session\n\n## Summary\nA session about graphs.\n\n"
+                 "## Messages\nuser: hello\nassistant: hi there\n")
+
+    argv = sys.argv
+    sys.argv = ["session_indexer", session_file, "--no-llm", "--db", uri]
+    try:
+        session_indexer.main()
+    finally:
+        sys.argv = argv
+
+    proj = FalkorProjection.from_uri(uri, graph_name=None)
+    try:
+        rows = proj.g.query(
+            "MATCH (e:Event) WHERE e.eventKind = 'AgentSession' "
+            "RETURN e.id, e.eventId").result_set
+        assert rows, "the CLI indexed no AgentSession Event at all"
+        for node_id, event_id in rows:
+            assert node_id, (
+                "a session-indexed Event has no `id`, so the belief fold's "
+                "`MATCH (n:Event {id:$rid})` cannot reach it (#15734)")
+            assert node_id == event_id, (node_id, event_id)
+    finally:
+        try:
+            _live_utils.drop_test_graph(proj, name=graph)
+        finally:
+            proj.close()
+
+
+# ── 3. The pre-#15734 backlog: it folds, and the heal does not duplicate it ─
+def test_a_legacy_eventid_only_node_is_healed_not_duplicated():
+    """Keying on `id` must not mint a second node for the nodes already there.
+
+    This is the regression the key change itself would have shipped: a graph
+    holding `(:Event {eventId:'X'})` with no `id` is INVISIBLE to
+    `MERGE (e:Event {id:'X'})`, which would CREATE a duplicate carrying the same
+    `eventId`. `_heal_event_identity` runs on graph open, before any write, and
+    rewrites the legacy shape in place.
+    """
+    proj = _embedded("heal.db")
+    # A node the pre-fix `session_indexer` minted: the pattern key is the
+    # eventId and no `id` is stamped at all.
+    with _replay_write_scope():
+        proj.g.query("CREATE (e:Event {eventId:'legacy-X', eventKind:'AgentSession'})")
+
+    proj._clear_fts_flag(proj._EVENT_ID_HEAL_FLAG)
+    proj._heal_event_identity()
+
+    healed = proj.g.query(
+        "MATCH (e:Event {id:'legacy-X'}) RETURN e.id, e.eventId").result_set
+    assert healed == [["legacy-X", "legacy-X"]], healed
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'legacy-X'}) RETURN count(e)").result_set == [[1]], (
+        "the heal must repair the node, never add a second one beside it")
+
+
+def test_a_legacy_eventid_only_record_still_folds():
+    """A PRE-#15734 journal line carries `eventId` and no `id`.
+
+    The record is `replay(journal)`, so the whole backlog has to keep folding —
+    and what lands is the same node, with both properties set.
+    """
+    proj = _embedded("fold.db")
+    proj.apply({"type": "EventRecorded", "ts": "2026-12-10T00:00:00Z",
+                "eventId": "legacy-rec", "eventKind": "decision",
+                "name": "a legacy record"})
+
+    rows = proj.g.query(
+        "MATCH (e:Event {eventId:'legacy-rec'}) RETURN e.id, e.eventId").result_set
+    assert rows == [["legacy-rec", "legacy-rec"]], rows
+
+
+# ── 4. The record's key contract, and its parity with the registries ────────
+def test_the_record_key_contract_says_event_keys_on_id():
+    """One answer across the DDL, the table map, and the replay key reader.
+
+    `key_properties()` is the record's ONLY declaration of the contract (read
+    from the LAST `node_identity` CASE), and `cache_projection.KEY_PROPERTY`
+    delegates to it — so a graph write keyed on one property and a record row
+    keyed on the other is a divergence nothing else would catch.
+    """
+    from tortoise.cache_projection import KEY_PROPERTY
+    from tortoise.record_projection import (
+        NODE_TABLES,
+        RECORD_MUTATIONS,
+        RecordProjectionError,
+        _key_value,
+        key_properties,
+    )
+    from tortoise.record_projection import Node
+
+    assert key_properties()["Event"] == "id", key_properties()
+    assert KEY_PROPERTY["Event"] == "id", KEY_PROPERTY
+    assert NODE_TABLES["event"] == ("Event", "id"), NODE_TABLES["event"]
+
+    # The replay key reader must still resolve the legacy payload shape.
+    node = Node("event", "Event", "id")
+    snapshot = RECORD_MUTATIONS["EventRecorded"].effect
+    assert snapshot.node == node, snapshot
+    assert snapshot.key_from == "id", snapshot
+    assert _key_value(node, {"eventId": "legacy-key"}, "id") == "legacy-key"
+    assert _key_value(node, {"id": "canonical", "eventId": "alias"}, "id") == "canonical"
+    with pytest.raises(RecordProjectionError):
+        _key_value(node, {"eventKind": "decision"}, "id")
+
+    # And the per-table pin the DDL enforces.
+    from pathlib import Path
+
+    sql = (Path(__file__).resolve().parent.parent / "supabase" / "migrations"
+           / "20261210000005_record_event_id_key.sql").read_text(encoding="utf-8")
+    assert ("ADD CONSTRAINT chk_event_node_key_is_contract_key CHECK ("
+            "\n        id IS NOT NULL AND event_id IS NOT NULL AND node_key = id"
+            ) in sql, sql[-600:]

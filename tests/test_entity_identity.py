@@ -315,18 +315,29 @@ class TestResolveEntityId:
         with pytest.raises(AmbiguousEntityName):
             resolve_document_target_id(proj.g, "doc")
 
-    def test_document_target_doubly_claimed_id_refuses_via_target_space(
+    def test_document_target_duplicate_id_in_the_candidate_space_refuses(
             self, sdk_factory):
-        """`create_edge`'s TARGET OR-set is id|eventId, deduped by the node's own
-        identity. An Event keyed ``eventId='X'`` but carrying a DIFFERENT ``id``
-        resolves as a SECOND target alongside an Object ``id='X'`` — the
-        resolved artifact id would be addressed by two endpoints."""
+        """An id claimed by TWO candidates in the resolver's own space refuses.
+
+        ⚠️ #15734 rewrote this leg's FIXTURE, and the reason is worth stating
+        rather than hidden. It used to build `(e:Event {id:'Y', eventId:'X'})`
+        beside an `(o:Object {id:'X'})` and rely on the Event resolving to the
+        SAME coordinate through a DIFFERENT branch (`eventId`) — two distinct
+        endpoint idents for one value, the `endpoint-collision` arm. That
+        fixture is the split-brain #15734 removed: no writer mints a node whose
+        `id` and `eventId` disagree, and Event is now resolved by `id` like
+        every other label, so the two nodes genuinely share ONE ident and
+        collapse to a single endpoint under `create_edge`'s documented
+        first-branch-wins precedence (`_require_unique_id`'s stated LIMIT).
+        The invariant that remains — and is the corruption check that arm sits
+        beside — is check 1: an id claimed by two candidates in the SAME space
+        is raw corruption and refuses BEFORE any dedup can collapse it.
+        """
         sdk = sdk_factory()
         proj = sdk._get_proj()
         proj.g.query("CREATE (o:Object {id:'X', name:'doc', "
                      "objectKind:'thing', status:'live'})")
-        proj.g.query("CREATE (e:Event {id:'Y', eventId:'X', "
-                     "eventKind:'analysis', eventStatus:'completed'})")
+        proj.g.query("CREATE (s:Source {id:'X', url:'u', documentKind:'note'})")
         with pytest.raises(AmbiguousEntityName):
             resolve_document_target_id(proj.g, "doc")
 
