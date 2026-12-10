@@ -1175,9 +1175,19 @@ pre_existing_unscored_logs:
 
 ## 8. Change control
 
+> ⚠️ **STATUS (#15731, 2026-12): the enforcement described in this section NO LONGER EXISTS.**
+> `tools/capstone_preregistration_check.py` was DELETED with the rest of the `#7949`/`#9075`
+> document-pin suite under the `#14948` ruling, so **no gate reads `document_sha256` and nothing reds
+> on a stale one** — contrary to the present tense below, and consistent with §10.54. The rule still
+> binds AUTHORS (nothing else), and it is still the only way the pin is worth anything: re-cut it in
+> the SAME commit as any edit to this file. The sibling bundle's pin IS still machine-checked
+> (`tests/test_s3_prior_ablation.py` holds `docs/evidence/5087-hypothesis/`'s); this one's is not.
+> The banner is here rather than inside §7 or §10 because this is the section that states the digest
+> rule, and it is the belief that let a stale pin through once already.
+
 **Every edit carries a re-cut.** `preregistration.json` pins this file's `document_sha256`, and the
-gate checks it in BOTH halves (§7 item 3) — so a commit that touches this file **anywhere**, including
-a typo or a disclosure clarification in §0, must re-cut the digest or the check reds. That is the
+gate checked it in BOTH halves (§7 item 3) — so a commit that touches this file **anywhere**, including
+a typo or a disclosure clarification in §0, had to re-cut the digest or the check went red. That is the
 point (a pre-registration is the artefact that must not be silently editable), but it is easy to trip
 over, so the command is here:
 
