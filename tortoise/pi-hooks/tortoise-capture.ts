@@ -4435,9 +4435,13 @@ function terminalMarker(meta: SpoolMeta): TerminalMarker | undefined {
  * ⛔ NARROW TO THE ONE REASON: every other `terminal_failure` is a property of the
  * CONTENT (too large, a torn turn log, a permanent 4xx) and a 2xx for a DIFFERENT
  * entry says nothing about it. MIRRORS `capture_spool.rearm_policy_parked_entries`
- * / `clear_terminal_failure` (marker dropped, backoff reset), because the two legs
- * share ONE spool: a leg that re-armed and a leg that did not would make the parked
- * capture's fate depend on which harness happened to drain next.
+ * (marker dropped, backoff KEPT — see the write below, and the Python twin's
+ * `reset_backoff=False`), because the two legs share ONE spool: a leg that re-armed
+ * and a leg that did not would make the parked capture's fate depend on which
+ * harness happened to drain next. ⛔ Only the HUMAN exit
+ * (`--retry-terminal` / `resetTerminalEntries`) resets the backoff; an automatic
+ * re-arm must not, or a policy that is still off re-POSTs the parked entry on
+ * every filing pass.
  */
 export function rearmPolicyParkedEntries(
   dir: string,

@@ -925,12 +925,21 @@ def test_the_re_arm_is_NARROW_content_shaped_terminal_markers_survive(
     different entry says nothing about it: re-arming it would re-POST content the
     server refused forever, and grow `discarded.jsonl` on every filing pass.
 
-    MUTATION THAT REDS THIS: widen the guard in `rearm_policy_parked_entries` to
-    `if marker is None: continue` — both markers are cleared.
+    ⛔ THE CALLEE IS DRIVEN DIRECTLY, with both ids handed to it (review finding).
+    Through `flush_spool` the list it receives is ALREADY filtered by the caller's
+    pre-scan, so widening the callee's guard alone could never be observed — the row
+    would pass on the very mutation it named, which is the "a guard that cannot
+    fail" class this PR exists to remove. Calling it with a content-shaped id makes
+    the callee's own `code` test the thing under test.
+
+    MUTATION THAT REDS THIS: widen the callee's guard in
+    `rearm_policy_parked_entries` to `if marker is None: continue` — the
+    content-shaped marker is cleared too.
     """
     from tortoise.capture_spool import (
         DISCARD_ENTRY_TOO_LARGE,
         _quarantine_entry,
+        rearm_policy_parked_entries,
     )
 
     write_spool_entry(tmp_path, _snapshot("sess-409-policy"))
@@ -944,13 +953,11 @@ def test_the_re_arm_is_NARROW_content_shaped_terminal_markers_survive(
     assert read_spool_meta(tmp_path, "sess-too-large")["terminal_failure"]["reason"] \
         == DISCARD_ENTRY_TOO_LARGE
 
-    write_spool_entry(tmp_path, _snapshot("sess-fresh"))
-
-    def ok(payload: dict) -> PostOutcome:
-        return PostOutcome(ok=True, status=200, detail="")
-
-    summary = flush_spool(tmp_path, ok, now=10**6)
-    assert summary.filed == 1, summary
+    # The callee, handed BOTH ids — the caller's pre-scan is covered by the
+    # end-to-end rows beside this one.
+    cleared = rearm_policy_parked_entries(
+        tmp_path, ["sess-409-policy", "sess-too-large"])
+    assert cleared == 1, "exactly one of the two markers is the policy class"
 
     policy = read_spool_meta(tmp_path, "sess-409-policy")
     assert policy is not None and "terminal_failure" not in policy, policy
@@ -1411,3 +1418,42 @@ def test_the_standing_record_is_CLEARED_when_a_pass_earns_NOTHING(
         "the standing record outlived every entry it described — the box reports a "
         f"policy block with nothing left to clear it ({recorded})")
     assert recorded.get("state") == "ok", recorded
+
+
+def test_clearing_a_STANDING_record_does_NOT_delete_the_CLAIM_fact(
+        tmp_path: Path) -> None:
+    """The clear writes this pass's END state — so the claim rules must still apply.
+
+    MEASURED DEFECT THIS PINS (review finding): the tail clear was written AFTER the
+    claim policy block, so a TARGETED pass — which takes no claim by design —
+    replaced a record carrying `claim_unavailable` with a fresh bare `ok`, deleting
+    the fact (#14480 F1) that the block immediately above exists to preserve, and
+    diverging from the Pi leg (which clears before `applyClaimPolicy`). Measured:
+    `BLOCKED (…) + NO drain exclusion (…)` became `capture: OK (0 queued)`.
+
+    MUTATION THAT REDS THIS: move the `record is None and prior_is_standing` clear
+    BELOW `if summary.claim_unavailable:` — the claim fields are dropped.
+    """
+    from tortoise.capture_spool import write_capture_status
+
+    write_capture_status(tmp_path, {
+        "version": 1,
+        "state": "blocked",
+        "reason": CAPTURE_RECORDING_DISABLED_CODE,
+        "status": 409,
+        "claim_unavailable": True,
+        "claim_unavailable_reason": "the spool root cannot hold a claim",
+    })
+
+    # A TARGETED pass: it asks for no claim, and there is nothing to attempt, so the
+    # standing block has no evidence left and this pass is the one that clears it.
+    summary = flush_spool(tmp_path, _refusing(500, "unused", []), now=1000.0,
+                          only_session_id="sess-absent")
+    assert summary.attempted == 0 and summary.policy_parked == 0, summary
+
+    recorded = read_capture_status(tmp_path) or {}
+    assert recorded.get("reason") != CAPTURE_RECORDING_DISABLED_CODE, recorded
+    assert recorded.get("claim_unavailable") is True, (
+        "clearing the standing block deleted the drain-exclusion fact — the pass "
+        f"had no standing to clear it: {recorded}")
+    assert recorded.get("claim_unavailable_reason")

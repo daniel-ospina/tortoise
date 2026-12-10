@@ -5118,6 +5118,28 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
         else:
             record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
 
+    # ⛔ A STANDING REFUSAL WITH NO EVIDENCE LEFT IS CLEARED, not carried (review
+    # finding). The carry above is refused when `summary.policy_parked == 0` — the
+    # policy-parked entries are gone (evicted by the count/byte ceiling, or re-armed
+    # and since refused for a DIFFERENT, content-shaped reason). If this pass then
+    # earned NO record of its own (`attempted == 0`: nothing was pending), nothing
+    # was written and the stale cause simply STAYED, so `capture: BLOCKED (0 queued,
+    # 409 recording disabled)` outlived the entries it described for ever — measured
+    # on the post-eviction shape: pass 2 attempts nothing, `policy_parked == 0`, and
+    # the record is byte-identical to before. Same argument as the claim-axis
+    # self-heal below: never keep a verdict on disk that no evidence supports.
+    #
+    # ⛔ AND IT SITS **BEFORE** THE CLAIM POLICY, not after it (review finding): the
+    # record it writes is this pass's END state, so the carry rules below must still
+    # get their say. Written after them, a TARGETED pass — which takes no claim by
+    # design — replaced a record carrying `claim_unavailable` with a fresh bare
+    # `ok`, deleting the fact (#14480 F1) that the very next block exists to
+    # preserve, and diverging from the Pi leg, which clears before
+    # `applyClaimPolicy`. Measured: `BLOCKED (…) + NO drain exclusion` became
+    # `capture: OK (0 queued)`.
+    if record is None and prior_is_standing:
+        record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
+
     # ⛔ ONLY A PASS THAT **HELD** THE CLAIM MAY CLEAR THE FACT — every other write
     # CARRIES IT FORWARD. The rule was written as "a pass that holds the claim
     # self-heals it", but the code cleared it on any `attempted > 0` write, and the
@@ -5173,19 +5195,6 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
         record["claim_unavailable"] = True
         if prior.get("claim_unavailable_reason") is not None:
             record["claim_unavailable_reason"] = prior["claim_unavailable_reason"]
-
-    # ⛔ A STANDING REFUSAL WITH NO EVIDENCE LEFT IS CLEARED, not carried (review
-    # finding). The carry above is refused when `summary.policy_parked == 0` — the
-    # policy-parked entries are gone (evicted by the count/byte ceiling, or re-armed
-    # and since refused for a DIFFERENT, content-shaped reason). If this pass then
-    # earned NO record of its own (`attempted == 0`: nothing was pending), nothing
-    # was written and the stale cause simply STAYED, so `capture: BLOCKED (0 queued,
-    # 409 recording disabled)` outlived the entries it described for ever — measured
-    # on the post-eviction shape: pass 2 attempts nothing, `policy_parked == 0`, and
-    # the record is byte-identical to before. Same argument as the claim-axis
-    # self-heal above: never keep a verdict on disk that no evidence supports.
-    if record is None and prior_is_standing:
-        record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
 
     if record is not None:
         write_capture_status(root, record)
