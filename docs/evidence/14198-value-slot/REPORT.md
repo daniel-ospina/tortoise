@@ -712,7 +712,7 @@ is the BOUNDARY's reader and is deliberately not part of this arm.)
     and the pair closes although both claims are true of different subsets:
     "accounts that are **not** verified are billed" against "accounts that **are**
     verified are billed" (measured `_polarity_flip(b) is True`; the identity set
-    is `negation,scope`, so nothing blocks). Filed together as tortoise#15723.
+    is `negation,scope`, so nothing blocks). Filed as **tortoise#15723 §1**.
     ⛔ **The class is ANY NOMINAL DEPENDENT CLAUSE, not only a relative clause** —
     a `that`-complement or appositive takes the same branch and closes the same
     way: `the requirement that the build is reproducible is waived` against
