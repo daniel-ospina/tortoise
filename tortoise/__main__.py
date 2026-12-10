@@ -10841,6 +10841,28 @@ def _cmd_session_drain(api_key: str, api_url: str,
               f") — pass ended{yields}; nothing charged to any entry's attempts, "
               f"resumes on the next opportunity",
               file=_sys.stderr)
+    if summary.conflict is not None:
+        # #14700: a CONFLICT is named, and named APART from capacity. Before this,
+        # a 409 reached this screen as one more `deferred` — the same shape a full
+        # box produces — and the retry log line carried no `code` at all
+        # (`HTTP 409 retry_after=30s`, measured 2026-11-25), so "we are over
+        # quota" and "two producers raced this session" were the same sentence.
+        #
+        # ⛔ `code` is printed unconditionally: `conflict_refusal` guarantees one
+        # (`capture_session_in_flight` from a typed server, `capture_state_conflict`
+        # otherwise), so an unlabelled conflict line is not reachable from here —
+        # and the sentence says out loud what a 409 is NOT, because the operator's
+        # next action differs: wait for the racing writer to finish (in flight) or
+        # reverse the recording policy (state conflict), never "buy a plan".
+        retry_after = summary.conflict.get("retry_after")
+        retry_clause = "" if retry_after is None else f" retry_after={retry_after:g}s"
+        plural = "y" if summary.conflict_refusals == 1 else "ies"
+        print(f"spool drain: capture conflict (HTTP 409 code="
+              f"{summary.conflict.get('code')}{retry_clause}"
+              f") — {summary.conflict_refusals} entr{plural} deferred on "
+              f"their own backoff clock; NOT a capacity refusal, nothing was "
+              f"dropped",
+              file=_sys.stderr)
     # #4197: a store-only 2xx delivered by THIS drain is the same silent loss
     # the ledger exists to close — turns stored, no import receipt (by design),
     # the capture-failure breadcrumb cleared by the 2xx, and no local record
@@ -12335,6 +12357,7 @@ def _cmd_sessions_import(args) -> int:
                 _terminal_marker,
                 capture_key,
                 read_spool_meta,
+                refusal_label,
                 spool_dir,
                 write_spool_entry,
             )
@@ -12401,8 +12424,19 @@ def _cmd_sessions_import(args) -> int:
                     # treats a window beyond now + RETRY_MAX as corrupt and files
                     # it IMMEDIATELY, so claiming a drain is pointless there
                     # would be the opposite lie.
+                    #
+                    # ⛔ #14700: THE RETRY LINE NAMES ITS CAUSE. `refusal_code`
+                    # is total (a server-sent `detail.code` wins, else the class
+                    # supplies one), so this loop can never print the shape the
+                    # issue measured — `HTTP 409 retry_after=30s` with nothing to
+                    # triage — and the sentence says which family of refusal it
+                    # is, because a 409's next action (wait for the racing writer)
+                    # is not a 429's (wait for a slot) and is not a 402's (buy
+                    # points).
                     print(f"Spooled session: {session_id} — a retry is waiting "
-                          "on the backoff window; a later drain will file it.",
+                          "on the backoff window (last: "
+                          f"{refusal_label(status, detail)}); "
+                          "a later drain will file it.",
                           file=_sys.stderr)
                 else:
                     # Name the command: only the claude/pi SessionStart hook

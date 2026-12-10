@@ -1,0 +1,317 @@
+"""#14700 — a `409` is its OWN class on the capture client: labelled, kept, visible.
+
+THE DEFECT THIS PINS
+--------------------
+`POST /v1/sessions` answers TWO refusals that clear by waiting, and the client
+folded them into ONE anonymous outcome. `~/.tortoise/capture-retry.log`
+(2026-11-25), the measurement the issue starts from:
+
+    20:58:25Z [reflect-hook] capture retry STARTED (attempt 2/4, last: HTTP 429 code=capture_capacity_saturated retry_after=30s)
+    21:29:44Z [reflect-hook] capture retry STARTED (attempt 2/4, last: HTTP 409 retry_after=30s)
+
+The `429` names its cause; the `409` carries a status and a wait and NOTHING
+else — no `code`, no message — so the two failure modes are indistinguishable at
+the client. On this repo's drain the same fold showed up as one number:
+`spool drain: filed 0, deferred N`, identical for a full box and for a session
+two producers were racing.
+
+WHAT IS PINNED (each row a MUTATION TARGET)
+-------------------------------------------
+1. `conflict_refusal` names a `409` by the SERVER's category when it sent one
+   (`capture_session_in_flight`, #14704) and by the observed class
+   (`capture_state_conflict`) when it did not — `code` is NEVER absent, so the
+   unlabelled line above cannot be produced again;
+2. a `409` is NOT a capacity refusal and does NOT stop the pass the way one does
+   (`capacity_refusal` answers `None`, `capacity_stopped` stays `False`, and the
+   entries behind it still file) — while the 429 row proves the capacity path is
+   untouched;
+3. the retry POLICY is unchanged (`capture_outcome(409) == "retryable"`,
+   `may_keep_entry(409)` true): the bytes stay in the spool on their backoff
+   clock, because a 409 clears itself when the racing writer finishes (#3713,
+   #3129, and #14704's recorded conclusion);
+4. the refusal is DURABLE and LABELLED — `status.json` carries the status, the
+   code and the server's bytes, and the health line reads
+   `capture: BLOCKED (1 queued, 409 capture in flight)` rather than inheriting
+   the capacity word;
+5. every refusal STATUS has a code and every retry/refusal line renders through
+   one `code=`-bearing formatter, so "unlabelled" is unreachable by construction.
+"""
+from __future__ import annotations
+
+import pytest
+
+from tortoise.capture_receipts import capture_outcome, may_keep_entry
+from tortoise.capture_spool import (
+    CAPTURE_CAPACITY_CODE,
+    CAPTURE_IN_FLIGHT_CODE,
+    CAPTURE_STATE_CONFLICT_CODE,
+    PostOutcome,
+    Snapshot,
+    capacity_refusal,
+    capture_health_line,
+    conflict_refusal,
+    flush_spool,
+    read_capture_status,
+    read_spool_meta,
+    refusal_code,
+    refusal_label,
+    write_spool_entry,
+)
+
+#: The typed body #14704 made the server send (`hosted_api._capture_session_in_flight_body`).
+IN_FLIGHT_BODY = (
+    '{"detail": {"code": "capture_session_in_flight",'
+    ' "message": "a capture for this session_id is already in flight — retry shortly",'
+    ' "retry_after": 30}}'
+)
+#: The route's OTHER 409 — the org policy. Its body is prose and carries no code.
+POLICY_BODY = ('{"detail": "Session recording is disabled for this team/graph — '
+               'enable recording to capture this session."}')
+CAPACITY_BODY = ('{"detail": {"code": "capture_capacity_saturated",'
+                 ' "message": "capture capacity saturated — too many captures in'
+                 ' flight; retry shortly", "retry_after": 30}}')
+
+TURNS = [
+    {"role": "user", "content": "Ship it."},
+    {"role": "assistant", "content": "Shipping."},
+]
+
+
+def _snapshot(session_id: str) -> Snapshot:
+    return Snapshot(
+        session_id=session_id,
+        turns=list(TURNS),
+        source="t.claude.jsonl",
+        machine_id="m" * 64,
+        harness="claude",
+    )
+
+
+class _Server:
+    """A fake `/v1/sessions` that refuses ONE named session and files the rest.
+
+    Per-session rather than global on purpose: the claim under test is that a
+    conflict is about ONE session and must not stop the pass, which a global
+    outcome cannot express.
+    """
+
+    def __init__(self, refused: str, outcome: PostOutcome):
+        self.refused = refused
+        self.outcome = outcome
+        self.posts: list[str] = []
+
+    def post(self, payload: dict) -> PostOutcome:
+        sid = str(payload["session_id"])
+        self.posts.append(sid)
+        if sid == self.refused:
+            return self.outcome
+        return PostOutcome(ok=True, status=200, body={"session_id": sid})
+
+
+# ── (1) The two 409s are DECIDABLE, and neither is the capacity class ──────
+
+
+def test_the_typed_in_flight_409_is_named_by_the_servers_own_code():
+    """MUTATION THAT REDS THIS: drop `conflict_refusal`, or fall back to the
+    capacity code for any 409 → the refusal the issue measured becomes
+    indistinguishable from #12992's saturation story again."""
+    refusal = conflict_refusal(PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY))
+    assert refusal is not None
+    assert refusal["status"] == 409
+    assert refusal["code"] == CAPTURE_IN_FLIGHT_CODE == "capture_session_in_flight"
+    assert refusal["retry_after"] == 30
+    # ...and it is NOT the capacity refusal (the fold this issue removes).
+    assert capacity_refusal(
+        PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY)) is None
+
+
+def test_an_untyped_409_still_gets_a_code_of_its_own():
+    """The policy conflict (recording disabled) has no `code` on the wire: that
+    absence is the gap. MUTATION THAT REDS THIS: `code` becomes optional /
+    `None` for a body the server did not type → the log line loses its label
+    again on exactly the deployment that motivated the trigger-on-status rule."""
+    refusal = conflict_refusal(PostOutcome(ok=False, status=409, detail=POLICY_BODY))
+    assert refusal is not None
+    assert refusal["code"] == CAPTURE_STATE_CONFLICT_CODE == "capture_state_conflict"
+    # The server's bytes are kept for the operator — the client must not
+    # prose-match them (#4614), so it carries them instead.
+    assert "Session recording is disabled" in refusal["detail"]
+    assert "retry_after" not in refusal
+    assert capacity_refusal(
+        PostOutcome(ok=False, status=409, detail=POLICY_BODY)) is None
+
+
+def test_a_409_is_not_a_capacity_refusal_and_a_429_is_not_a_conflict():
+    """The two classes never overlap, in either direction.
+
+    MUTATION THAT REDS THIS: make `conflict_refusal` trigger on "not ok" (or let
+    the capacity arm claim a 409) → one refusal is counted in two buckets, which
+    is how the drain went back to reporting one cause for two faults."""
+    capacity = PostOutcome(ok=False, status=429, detail=CAPACITY_BODY)
+    assert capacity_refusal(capacity) is not None
+    assert conflict_refusal(capacity) is None
+
+    conflict = PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY)
+    assert conflict_refusal(conflict) is not None
+    assert capacity_refusal(conflict) is None
+
+
+def test_the_retry_policy_is_unchanged_by_the_naming():
+    """#14704's recorded conclusion, pinned so a later "tidy" cannot reverse it:
+    a 409 is still `retryable` and still KEPT. MUTATION THAT REDS THIS: classify
+    a 409 as `permanent` (or `policy`-terminal) → the entry is quarantined for a
+    race that clears in 30 s, the #3713/#7708 data-safety class."""
+    assert capture_outcome(409) == "retryable"
+    assert may_keep_entry(409, IN_FLIGHT_BODY) is True
+    assert may_keep_entry(409, POLICY_BODY) is True
+
+
+# ── (2) The drain: named, not charged like capacity, and it does not stop ──
+
+
+def test_a_409_is_named_and_does_NOT_stop_the_pass_like_capacity_does(tmp_path):
+    """One session conflicts; the next one files normally.
+
+    MUTATION THAT REDS THIS: route the conflict through the capacity arm
+    (`stopped = "capacity"` / `return`) → the entry behind it is never
+    attempted, so one racing session stalls the whole backlog, which is the
+    defect the capacity stop correctly avoids for a BOX condition but must not
+    do for a per-SESSION one.
+    """
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("racing"))
+    write_spool_entry(root, _snapshot("fine"))
+    server = _Server("racing", PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY))
+
+    summary = flush_spool(root, server.post, now=1000.0)
+
+    assert summary.conflict is not None
+    assert summary.conflict["code"] == CAPTURE_IN_FLIGHT_CODE
+    assert summary.conflict_refusals == 1
+    assert summary.deferred == 1, "the conflicted entry keeps its deferral"
+    assert summary.filed == 1, "a conflict must NOT stop the pass"
+    assert summary.capacity_stopped is False
+    assert summary.capacity is None
+    # The bytes are still the spool's, and they are on the backoff clock —
+    # `attempts` is charged because the refusal IS about this entry.
+    meta = read_spool_meta(root, "racing")
+    assert meta is not None and meta.get("filed_key") is None
+    assert meta.get("attempts") == 1
+
+
+def test_a_429_still_takes_the_capacity_path_and_charges_nothing(tmp_path):
+    """The sibling row: the capacity arm is untouched. MUTATION THAT REDS THIS:
+    make the capacity refusal a per-entry deferral (#14350's regression) →
+    `attempts` is charged for a condition about the box and the head stops
+    falling."""
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("a"))
+    write_spool_entry(root, _snapshot("b"))
+    server = _Server("a", PostOutcome(ok=False, status=429, detail=CAPACITY_BODY))
+
+    # The capacity arm YIELDS (honouring `retry_after`) before it gives up, so the
+    # sleep is injected: this row is about the CLASSES, not about waiting 90 s.
+    summary = flush_spool(root, server.post, now=1000.0, sleep=lambda _s: None)
+
+    assert summary.capacity is not None
+    assert summary.capacity["code"] == CAPTURE_CAPACITY_CODE
+    assert summary.capacity_stopped is True, "a capacity refusal still ends the pass"
+    assert summary.conflict is None and summary.conflict_refusals == 0
+    # Every POST went to the SAME entry: the pass yields on the ceiling and never
+    # reaches the second entry, which is the box-level behaviour a conflict must
+    # NOT inherit.
+    assert set(server.posts) == {"a"}
+    assert summary.capacity_yields == 3, "the documented yield budget is unchanged"
+    meta = read_spool_meta(root, "a")
+    assert meta is not None and meta.get("attempts") in (None, 0), \
+        "a box-level refusal must not be charged to the entry"
+
+
+# ── (3) The refusal is DURABLE and labelled on the box's own line ──────────
+
+
+def test_the_conflict_is_recorded_durably_with_status_code_and_reason(tmp_path):
+    """MUTATION THAT REDS THIS: leave the 409 on the `ok` fall-through (the
+    pre-#14700 behaviour: it wrote NOTHING) → the only trace of a repeated
+    conflict is a `deferred: 1` in a console line the firing hook discards."""
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("racing"))
+    flush_spool(
+        root,
+        _Server("racing", PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY)).post,
+        now=1000.0,
+    )
+
+    record = read_capture_status(root)
+    assert record is not None, "the conflict must be DURABLE, not only a console line"
+    assert record["state"] == "blocked"
+    assert record["status"] == 409
+    assert record["reason"] == CAPTURE_IN_FLIGHT_CODE
+    assert "capture_session_in_flight" in record["detail"]
+
+    line = capture_health_line(root)
+    assert line.state == "blocked" and line.queued == 1 and line.status == 409
+    # The cause word is the CONFLICT's, never the capacity one.
+    assert line.line == "capture: BLOCKED (1 queued, 409 capture in flight)"
+    assert "capacity" not in line.line
+
+
+def test_an_untyped_409_is_recorded_under_its_own_class_name(tmp_path):
+    """The policy conflict is a standing block, not a race — the operator's
+    action is to reverse the policy. MUTATION THAT REDS THIS: record every 409
+    as the in-flight code (or as capacity) → the line sends them to wait for a
+    slot that does not exist."""
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("policy"))
+    flush_spool(
+        root,
+        _Server("policy", PostOutcome(ok=False, status=409, detail=POLICY_BODY)).post,
+        now=1000.0,
+    )
+    record = read_capture_status(root)
+    assert record is not None and record["reason"] == CAPTURE_STATE_CONFLICT_CODE
+    assert capture_health_line(root).line == \
+        "capture: BLOCKED (1 queued, 409 capture state conflict)"
+
+
+# ── (4) No refusal line can be unlabelled ─────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "status,detail,expected",
+    [
+        (None, "", "capture_no_response"),
+        (409, IN_FLIGHT_BODY, CAPTURE_IN_FLIGHT_CODE),
+        (409, POLICY_BODY, CAPTURE_STATE_CONFLICT_CODE),
+        (429, CAPACITY_BODY, CAPTURE_CAPACITY_CODE),
+        # The server's own category always wins over the status fallback: the
+        # capture lane has a SECOND 429 and relabelling it would name a cause
+        # the server never sent.
+        (429, '{"detail": {"code": "ingest_rate_limited"}}', "ingest_rate_limited"),
+        (402, "", "quota_exceeded"),
+        (503, "HTTP 503", "capture_server_error"),
+        (422, "bad payload", "capture_unprocessable"),
+        (301, "", "capture_redirect"),
+    ],
+)
+def test_every_refusal_line_carries_its_own_code(status, detail, expected):
+    """MUTATION THAT REDS THIS: make the label optional (return `None`/`""` for
+    a status with no server code) → #14700's measured unlabelled line comes
+    back, which is the whole defect in one line."""
+    assert refusal_code(status, detail) == expected
+    rendered = refusal_label(status, detail)
+    assert f"code={expected}" in rendered
+    assert rendered.strip() != "" and "code=None" not in rendered
+
+
+def test_a_huge_retry_after_is_total_and_does_not_raise():
+    """Totality on the wait: a JSON integer too large for a float RAISES
+    `OverflowError` out of `float()`, which would escape into the drain's
+    per-entry loop. MUTATION THAT REDS THIS: drop the OverflowError guard in
+    `_retry_after_seconds` → `conflict_refusal` raises on a hostile body."""
+    body = '{"detail": {"code": "capture_session_in_flight", "retry_after": ' \
+           + "9" * 400 + "}}"
+    refusal = conflict_refusal(PostOutcome(ok=False, status=409, detail=body))
+    assert refusal is not None and refusal["code"] == CAPTURE_IN_FLIGHT_CODE
+    assert "retry_after" not in refusal
+    assert "retry_after" not in refusal_label(409, body)
