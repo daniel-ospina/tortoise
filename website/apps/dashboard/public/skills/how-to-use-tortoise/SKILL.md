@@ -5,7 +5,7 @@ domain: capability
 type: Workflow
 status: live
 tags: [tortoise, graph, epistemology, knowledge-graph, operations, search, entity-type, pack, decision-comparison, discovery]
-summary: "Safe Tortoise graph write operations — teaches edge semantics (IMPL vs NAND), mitigation ranges, supersession cleanup, sourceKind taxonomy, annotation rules, decision comparison workflow, structural discovery, and ID fragmentation. Routed for hosted (MCP tools) and self-hosted (SDK) invocation."
+summary: "Safe Tortoise graph write operations — teaches edge semantics (IMPL vs NAND), the charge/magnitude modulation ladder (#14936), supersession cleanup, sourceKind taxonomy, annotation rules, decision comparison workflow, structural discovery, and ID fragmentation. Routed for hosted (MCP tools) and self-hosted (SDK) invocation."
 created: 2026-07-14
 updated: 2026-12-10
 allowed-tools: read write edit bash grep find
@@ -546,8 +546,11 @@ and `connections` (operator/relation edges between them).
 
 `granularity`: `"bulk"` (default — aggregated counts) or `"granular"`
 (adds a per-item `results` array). The response is the SAME key set either
-way: `{granularity, batch_id, created, deduped, ids, nudges, warnings}`
-(+ `results` for granular); `created`/`deduped` count
+way: `{granularity, batch_id, created, deduped, ids, nudges, warnings,
+connections, relation_declarations}` (+ `results` for granular); `connections`
+carries the per-batch wiring report (`checked`/`wired`/`unwired`) and
+`relation_declarations` is ALWAYS present (empty when nothing was reported, so
+the key set is stable); `created`/`deduped` count
 `{points, entities, sources, connections}`; `ids` carries
 `{points, entities, sources, connections, refs}`.
 

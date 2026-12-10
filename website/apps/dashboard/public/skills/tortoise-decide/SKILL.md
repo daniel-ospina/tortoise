@@ -52,10 +52,12 @@ a decision's options — including `draft` candidates — call
 `tortoise_rank_options(decision=<decision_id>)`. It runs a **read-only what-if
 scenario** over the decision's committed neighbourhood plus its own drafts,
 writing no posterior, no edge message, and no dirty flag, and returns
-`{option_id, rank, confidence, role, basis}` per option (`basis` is `"scenario"` when a scenario factor reached the option, and
-`"scenario-committed"` when NONE did — and that second value means the number IS
-this graph's COMMITTED belief, not a what-if, so it must never be presented to
-the user as a scenario result).
+`{option_id, rank, confidence, role, basis}` per option (`basis` is a DICT, not a string: `{"node": …, "kind": "scenario", "ep_version": …}`.
+`basis["node"]` is the per-node marker — `"scenario-committed"` when NO scenario
+factor reached the option, `"not-computed"` when the scenario could not compute
+it — and `basis["kind"]` says the number came from a scenario read. So
+`basis["node"] == "scenario-committed"` means the number IS this graph's COMMITTED
+belief, not a what-if, and must never be presented to the user as a scenario result).
 
 ## The 8-step workflow (the ORDER the loop must go in)
 
@@ -165,8 +167,8 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
 ```
 Decision: <name> (<decision_id>)
 Options ranked by EP scenario confidence (read-only):
-  1. <option_name> (<option_id>) — <confidence> (basis: <scenario|scenario-committed>) — top reasons: <edges>
-  2. <option_name> (<option_id>) — <confidence> (basis: <scenario|scenario-committed>) — top reasons: <edges>
+  1. <option_name> (<option_id>) — <confidence> (basis: <basis.kind>/<basis.node>) — top reasons: <edges>
+  2. <option_name> (<option_id>) — <confidence> (basis: <basis.kind>/<basis.node>) — top reasons: <edges>
 Relevance modulations applied: <n>
 Selected: <selected option(s) | none | not concluded>
 ```
@@ -190,7 +192,8 @@ round at exactly the options and criteria the graph cannot yet justify; the loop
 stops on convergence or at the cycle budget (default 3). Two consequences for
 this workflow:
 
-- Run the loop **before** step 5 hardens the modulations. A criterion that is
+- Run the loop **before** the "Modulate or rate operators" step hardens the
+modulations. A criterion that is
   load-bearing and unsourced is precisely what a modulation pass otherwise
   papers over — the criterion stays TRUE and stops mattering, so the missing
   evidence never gets filed.
