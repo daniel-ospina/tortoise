@@ -4435,8 +4435,9 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
       (another writer holds this one session) name themselves the same way, each
       under its OWN ``code`` so the operator line can tell "wait for a slot"
       (#14350) from "retry shortly, nothing is wrong with the box" (#14700), and
-    * any pass that ATTEMPTED a POST and was not refused for quota SUPERSEDES
-      it: without that, a box that was quota-blocked yesterday and is now
+    * any pass that ATTEMPTED a POST and was refused by NONE of the three above
+      (quota, a capacity stop, or the in-flight 409) SUPERSEDES it: without that, a
+      box that was quota-blocked yesterday and is now
       ``ECONNREFUSED``/500ing keeps telling its operator to buy points — the
       same misdiagnosis as agent-infra#2100 in mirror image.
 

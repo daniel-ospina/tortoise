@@ -5388,9 +5388,10 @@ async function flushSpoolPass(
       // ⛔ The COUNT is about the REFUSAL: the server answered 409 to an attempt,
       // so it counts here even if the entry then turns out to be filed already
       // (`entryFiled` below is the concurrent writer winning the race). Counting
-      // it at the tail instead made the two legs disagree about one shared record
-      // (`in_flight_refusals` / `inFlightRefusals`), on a field both document as
-      // "how many attempts the server refused as IN FLIGHT" — found in review.
+      // it at the tail instead made the two legs report different COUNTS for the
+      // same pass (`in_flight_refusals` / `inFlightRefusals`, a summary field — NOT
+      // a `status.json` one; both document it as "how many attempts the server
+      // refused as IN FLIGHT") — found in review.
       //
       // ⛔ The IDENTITY is about the PASS: a refusal whose entry was already filed
       // blocked NOTHING, and naming the record `blocked` for it leaves a false
@@ -7908,9 +7909,14 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         // ⛔ THIS IS A CHAIN, AND THE ORDER IS THE CONTRACT: quota → capacity →
         // in-flight → ok — the Python twin's `elif` order in
         // `capture_spool._record_capture_status`, arm for arm. More than one arm can
-        // fire in a single pass (entry A refused 409 in flight, entry B refused 429
-        // at the box ceiling, entry C refused 402 for the org's allowance), and the
-        // cause that needs a HUMAN must beat the one that clears itself: reporting
+        // fire in a single pass, and the reachable combinations are: a 409 on the
+        // OLDER entry, then EITHER a 402 for the org's allowance OR a 429 at the box
+        // ceiling on a later one — both of those end this leg's pass (the top-of-loop
+        // `summary.quota` / `summary.capacity` guards), so no third arm can follow.
+        // (The Python leg does not stop after a quota refusal, so it can observe all
+        // three, arriving as quota → in-flight → capacity.) Whichever combination
+        // occurs, the cause that needs a HUMAN must beat the one that clears itself:
+        // reporting
         // "nothing is wrong with the box, retry shortly" about an exhausted
         // allowance — or about a saturated box — is #14700's misdiagnosis in mirror
         // image. Per-arm guards (`!summary.capacity`) were tried first and are the

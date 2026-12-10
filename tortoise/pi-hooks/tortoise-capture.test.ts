@@ -8281,9 +8281,13 @@ test("#14700: the BOX keeps the record when one pass sees BOTH refusals", async 
   // BOX one: telling an operator "nothing is wrong with the box, retry shortly"
   // about a saturated box is #14700's own misdiagnosis in mirror image.
   //
-  // MUTATION THAT REDS THIS: drop the `&& !summary.capacity` guard on the
-  // `summary.inFlight` arm in `recordOutcome` — the in-flight cause then overwrites
-  // the capacity one (and the Python leg's `elif` chain disagrees).
+  // MUTATION THAT REDS THIS: turn `} else if (summary.inFlight) {` into a separate
+  // `if (summary.inFlight) {` — the in-flight cause then overwrites the capacity
+  // record written by the arm above (measured: reds this row AND the quota row).
+  // ⛔ There is no per-arm `!summary.capacity` guard to drop: `recordOutcome` is one
+  // ordered chain (quota → capacity → in-flight → ok), because a per-arm guard left
+  // the NEXT arm unguarded — which is how the quota cause became overwritable
+  // before review round 3.
   const spool = tmpSpool();
   // ORDER IS LOAD-BEARING: the pass walks entries oldest-first, and the capacity
   // refusal STOPS it — so the in-flight entry must be the OLDER one, or the second
