@@ -724,8 +724,8 @@ def test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones():
     this docstring claims to pin — delete the `try:` import, keep
     `OP_TYPES = set(_FALLBACK_OP_TYPES)`, and both sides are still equal. The row
     was a comparison between two equal sets, which is exactly the shape
-    `test_direction_of_is_the_DOOR_s_resolver_not_a_transcription` (above) rejects
-    one file over. `_SHIPPED_*` is bound BY THE IMPORT, so `is` proves the import
+    `test_direction_of_is_the_DOOR_s_resolver_not_a_transcription` rejects by
+    identity. `_SHIPPED_*` is bound BY THE IMPORT, so `is` proves the import
     is the source.
 
     Mutant, measured RED: delete the `try:` import leg — `_SHIPPED_*` is then
@@ -1149,10 +1149,9 @@ def test_direction_of_is_the_DOOR_s_resolver_not_a_transcription(monkeypatch):
     """`direction_of` must CALL the shipped resolver, not merely agree with it.
 
     With the import made to fail, `_fallback_direction` takes over and every row
-    still passes — because the comparison test compared the fallback's own
-    expectations, so the two became the same object (measured: injecting
-    `raise ImportError` before the import left the suite green; that comparison
-    test was deleted by `#14948` (#15732) as a transcription pin). A sentinel on
+    still passes — because the comparison test compares the fallback's own
+    expectations, so the two become the same object (measured: injecting
+    `raise ImportError` before the import left the suite green). A sentinel on
     the real resolver is the only thing that proves the import is the source
     (#13913 review round 17).
 
@@ -3548,6 +3547,44 @@ def test_the_direction_expectation_is_the_DOOR_s_OWN_resolution(map_doc):
     ]
     for edge, want in cases:
         assert filer.direction_of(edge) == want, (edge, want)
+
+
+def test_the_FALLBACK_resolves_what_the_DOOR_resolves():
+    """`_fallback_direction` answers what the shipped resolver answers, for every case.
+
+    ⛔ THIS IS THE HALF OF THE OLD `test_the_direction_FALLBACK_is_the_shipped_resolution`
+    THAT WAS KEPT (`#14948` / #15732). Its sibling assertion —
+    `dict(SEMANTICS_DIRECTIONS) == FALLBACK_SEMANTICS_DIRECTIONS` — asserted that a
+    hand-written transcription EQUALS the shipped table, so every ontology addition reddened
+    it and the only repair was to retype the literal: the re-pin treadmill `AGENTS.md`
+    deletes. This loop is a different animal and does NOT re-stale — the case set is DERIVED
+    (`for s in (None, *SEMANTICS_DIRECTIONS)`), so an ontology addition is graded the moment
+    it lands and this test needs no edit. Deleting it would have been "delete coverage to
+    make CI green".
+
+    WHY IT MUST STAY: `_fallback_direction` is PRODUCT code — it is what a standalone box
+    (`--dry-run`'s no-checkout promise) resolves a direction with, and `presence()` trusts
+    the answer to decide a declared edge is present. `#15642` grew the shipped vocabulary by
+    three values while the fallback tables lagged, so that box resolved
+    `access`/`realises`/`serves` as `bidirectional` where the door writes `->` — the shape
+    that makes a correctly filed edge read back as ABSENT, and `validate()` refused the map
+    before it got that far. Measured at this head: 255 derived cases, 0 mismatches, so the
+    coverage costs nothing.
+
+    Mutant: the pre-#15767 fallback tables (13 of 16 semantics) red it on exactly the three
+    missing values; so does a `FALLBACK_SEMANTICS_DIRECTIONS` entry with the wrong token.
+    """
+    from tortoise.pack_registry import SEMANTICS_DIRECTIONS
+
+    edges = [{"op": op, "direction": d, "label": s}
+             for op in ("IMPL", "NAND", "coherence")
+             for d in (None, "->", "<->", "bidirectional", "unidirectional")
+             for s in (None, *SEMANTICS_DIRECTIONS)]
+    mismatched = [e for e in edges
+                  if filer._fallback_direction(e) != filer.direction_of(e)]
+    assert not mismatched, (
+        "the bare-box fallback disagrees with the shipped resolver, which is how a "
+        f"correctly filed edge reads back as ABSENT: {mismatched[:5]}")
 
 
 def test_the_direction_aliases_are_the_SHIPPED_ones():

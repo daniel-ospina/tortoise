@@ -105,17 +105,23 @@ OBJECT_KINDS = {
     "workflow", "agreement", "standard", "other", "strategy", "plan", "goal", "target",
     # product-strategy pack — #15643: `architecture` → `component` + `interface`.
     # ⚠️ This hand-copied fallback is PARTIAL, and only reached on a box that
-    # cannot import the registry. Like the `SEMANTICS`/`OP_TYPES`/`DIRECTIONS`
-    # fallbacks further down this file it has NO pin — though not for one reason:
-    # the `SEMANTICS`/`OP_TYPES` parity pins were deleted by `#14948` (#15732) as
-    # transcription pins, while this axis and the `DIRECTIONS` set never had one
-    # (that block says so itself: nothing covers its `except` leg). It is narrower
-    # than the shipped object axis by 33 kinds — 65 shipped vs 32 here at this
-    # head; it was 33 here and a 32-kind gap at `f14830826a`, before `#15757` moved
-    # `agent` to the Subject axis on BOTH sides — with every entry here still
-    # shipped — drift recorded, not fixed. The #15643 change is applied so the
-    # retired spelling is not itself a reason an offline box refuses a correct
-    # write.
+    # cannot import the registry — RECORDED AS DRIFT, not fixed: it is narrower than
+    # the shipped object axis by 33 kinds (65 shipped vs 32 here, re-measured
+    # through this module's own `shipped_vocab()`) with every entry here still
+    # shipped. ⛔ IT IS NOT THE ONLY ONE, and it never had a parity test to lose:
+    # the other level-1 kind fallbacks in this file (`POINT_KINDS`, `EVENT_KINDS`,
+    # `SOURCE_KINDS`) are short by the same mechanism —
+    # `POINT_KINDS` 1 of 21, `EVENT_KINDS` 16 of 54, `SOURCE_KINDS` 8 of 16 — and
+    # `validate()` gates `point_kind`/`event_kind`/`source_kind` on those literals
+    # on a bare box, so each refuses a correct map there. NOTHING in the suite names
+    # any of them (measured at `#14948`/ #15732's head): `#14948` deleted the
+    # transcription pins for the SEMANTICS/OP_TYPES tables because their
+    # only repair was to retype the literal, and the kind tables never had one
+    # (no `DIRECTIONS` fallback pin was deleted either — there never was one, as
+    # the comment on that set records).
+    # #15767 carries the whole class (four level-1 tables, one fix). The #15643
+    # change is applied so the retired spelling is not itself a
+    # reason an offline box refuses a correct write.
     "product-strategy:product", "product-strategy:feature", "product-strategy:customer",
     "product-strategy:competitor", "product-strategy:customerSegment",
     "product-strategy:market", "product-strategy:requirement",
@@ -183,8 +189,10 @@ except Exception:  # standalone box: the literals, never a silent pass
 #: `->`/`<-`/`<->`/`-` ONLY — the set minus the two legacy model tokens — so on a
 #: standalone box the refusal survived the fix; corrected with the same four
 #: literals PLUS the two model spellings the door accepts. It is taken only on a
-#: box with no checkout (`--dry-run`'s standalone promise), and like the two
-#: tables below it has no test: nothing covers the `except` leg.
+#: box with no checkout (`--dry-run`'s standalone promise). ⚠️ NO TEST drives this
+#: `except` leg: `tests/test_business_map_filer.py::test_the_FALLBACK_resolves_what_the_DOOR_resolves`
+#: pins `_fallback_direction` (the semantics→direction table), not this set,
+#: so a drift here still reds nothing. Stated rather than implied.
 try:
     from tortoise.live import ACCEPTED_DIRECTION_VALUES as _SHIPPED_DIRECTIONS
 
@@ -1826,11 +1834,14 @@ DIRECTION_ALIASES = {"unidirectional": "->", "bidirectional": "<->"}
 
 #: `pack_registry.SEMANTICS_DIRECTIONS` — the direction each Layer-2 meaning
 #: records. A bare-box transcription of the shipped table (a drifted transcription
-#: is how a read-back starts refusing legal maps). ⛔ NOTHING PINS IT ANY MORE:
-#: the parity test was deleted by `#14948` (#15732) because its only repair was to
-#: retype the literal, and it had silently drifted by three values (`access`,
-#: `realises`, `serves`, #15642) — fixed here, with the de-duplication of this
-#: table tracked on #15767.
+#: is how a read-back starts refusing legal maps). ⛔ A DRIFT HERE IS GRADED
+#: BEHAVIOURALLY, not by an equality pin: the parity assertion
+#: (`dict(SEMANTICS_DIRECTIONS) == FALLBACK_SEMANTICS_DIRECTIONS`) was deleted by
+#: `#14948` (#15732) because its only repair was to retype the literal, and it had
+#: silently drifted by three values (`access`, `realises`, `serves`, #15642) —
+#: fixed here. `tests/test_business_map_filer.py::test_the_FALLBACK_resolves_what_the_DOOR_resolves`
+#: reds on a MISSING or WRONG entry (measured both ways), so the drift cannot
+#: recur unobserved; the de-duplication of the table is tracked on #15767.
 FALLBACK_SEMANTICS_DIRECTIONS = {
     "addresses": "->", "causes": "->", "dependsOn": "->", "managedBy": "->",
     "ownedBy": "->", "produces": "<-", "refutes": "->", "supports": "->",
@@ -1959,11 +1970,11 @@ def direction_of(edge: dict) -> str:
     expectation (`<->`) refused it (#13913 review round 6).
 
     So the expectation is the writer's own resolver whenever the repo is
-    importable; `_fallback_direction` reproduces its outcome otherwise. ⛔ It is
-    NOT pinned equal to the door by a test any more — that parity pin was deleted
-    by `#14948` (#15732) as a re-pin treadmill — so its transcription must be read
-    as hand-maintained (see `FALLBACK_SEMANTICS_DIRECTIONS`, and #15767 for the
-    de-duplication).
+    importable; `_fallback_direction` reproduces its outcome otherwise, and
+    `test_the_FALLBACK_resolves_what_the_DOOR_resolves` holds it to that outcome
+    over a DERIVED case set (op × direction × every shipped semantics) — the
+    transcription itself is still hand-maintained, so see
+    `FALLBACK_SEMANTICS_DIRECTIONS` and #15767 for the de-duplication.
     """
     try:
         from tortoise.sdk import TortoiseSDK
