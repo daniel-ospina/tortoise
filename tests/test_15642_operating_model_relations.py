@@ -290,6 +290,14 @@ def test_bare_edge_refusal_is_the_ONE_rule_every_generic_door_calls():
     it HAS the qualifier — it validates one with `validate_relation_qualifier`,
     the same rule read from the other side (a validated qualifier is written, a
     missing one is refused).
+
+    ⛔ THIS TEST ONLY EXERCISES THE HELPER, and that is not the same claim: it
+    cannot redden if a door stops CALLING the helper. Three doors have their own
+    door-level row (`test_a_qualified_relation_is_REFUSED_by_the_generic_door`,
+    `test_onboarding_seed.py`'s surface loop, and
+    `test_the_MCP_edge_door_REFUSES_a_qualifier_carrying_predicate` below); the
+    fourth had none until #15737 review P2 measured that deleting its four
+    refusal lines left the suite green.
     """
     from tortoise.pack_registry import bare_edge_refusal
 
@@ -298,6 +306,54 @@ def test_bare_edge_refusal_is_the_ONE_rule_every_generic_door_calls():
         assert reason and "qualifier" in reason.lower(), (meaning, reason)
     for meaning in ("dependsOn", "serves", "realises", "produces", "", None):
         assert bare_edge_refusal(meaning) is None, meaning
+
+
+def test_the_MCP_edge_door_REFUSES_a_qualifier_carrying_predicate(sdk,
+                                                                 monkeypatch):
+    """The FOURTH door, pinned AT THE DOOR — the row `mcp_server` had none of.
+
+    `tortoise_create_edge` does NOT route through `link_entities`: it calls
+    `_get_org_sdk()._create_edge` directly, which is exactly why it needed its
+    own copy of `bare_edge_refusal`. That copy is four lines of pure refusal in
+    the `_SafeError` shape (a RETURN carrying `code: ERR_INVALID`, not a raise),
+    so no helper test and no other door's test can redden it — measured in the
+    review: deleting those four lines left the whole suite green.
+
+    ⛔ Both halves are asserted, and the second is the load-bearing one: the
+    refusal must precede the private mint, so the check is on the GRAPH (nothing
+    landed), not merely on the answer — a door that wrote and then refused would
+    still return the error. The control is what keeps this row about the
+    PREDICATE rather than about the door: `hasPart` takes no qualifier and must
+    still forward to the mint, so a door that refuses everything reds here.
+    """
+    from tortoise import mcp_server
+    from tortoise.mcp_auth import _current_org_limits, _transport_mode
+
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+    # `_safe` fail-CLOSES on an unset transport mode, and the quota gate runs
+    # INSIDE it — both restored afterwards, because a leaked `stdio` would
+    # silently un-gate every later MCP test in this process.
+    tokens = [(_transport_mode, _transport_mode.set("stdio")),
+              (_current_org_limits, _current_org_limits.set(None))]
+    try:
+        src, dst = _pair(sdk, "mcp-door")
+        refused = mcp_server.tortoise_create_edge(
+            source_id=src["id"], target_id=dst["id"], predicate="access")
+        assert isinstance(refused, mcp_server._SafeError), refused
+        assert refused.get("code") == mcp_server.ERR_INVALID, refused
+        assert "qualifier" in str(refused.get("error", "")).lower(), refused
+        assert _edges_of(sdk, "access", "mcp-door") == [], (
+            "the MCP door reached the private mint with a bare `access` before "
+            "refusing it — ONTOLOGY §8 forbids the WRITE, not just the answer")
+
+        forwarded = mcp_server.tortoise_create_edge(
+            source_id=src["id"], target_id=dst["id"], predicate="hasPart")
+        assert not isinstance(forwarded, mcp_server._SafeError), forwarded
+        assert _edges_of(sdk, "hasPart", "mcp-door") == [
+            (src["name"], dst["name"], "hasPart")], forwarded
+    finally:
+        for var, token in reversed(tokens):
+            var.reset(token)
 
 
 def test_the_pack_declaration_path_validates_the_qualifier():
