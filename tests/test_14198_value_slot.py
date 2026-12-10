@@ -578,6 +578,43 @@ ISOLATING = [
      "adjective/ordinal forms `a large fraction of the fleet`, `the first half "
      "of the fleet`; `a portion of` belongs to the `_PARTITIVE_NOUNS` branch, "
      "measured)"),
+    # ── the SUBORDINATE-CLAUSE boundary on the substitution arm (#15678 review
+    # cycle 5). One carrier per subordinator shape, each refused by
+    # `_first_subordinator_index` ALONE: the pole pair is declared (so the
+    # vocabulary guard passes), nothing is exchanged, and the frame and subject
+    # agree — without the boundary these close as `UPDATE` and stamp an
+    # un-supersedeable `CORRECTS` (`REPORT.md` §6 item 26). Measured on the
+    # pre-fix head `3100b54`: each returned `('substitution', …)`.
+    ("subordinate/causal",
+     "the alert fires because the cache is enabled",
+     "the alert fires because the cache is disabled",
+     "a CAUSAL subordinate clause — the alert is raised on BOTH transitions"),
+    ("subordinate/temporal",
+     "we paged since the queue was enabled",
+     "we paged since the queue was disabled",
+     "a TEMPORAL subordinator (`since`) that is not a condition marker"),
+    ("subordinate/concessive",
+     "it held although the cache was enabled",
+     "it held although the cache was disabled",
+     "a CONCESSIVE clause asserts nothing either way"),
+    ("subordinate/after",
+     "the pipeline promotes after the gate is enabled",
+     "the pipeline promotes after the gate is disabled",
+     "`after` is a subordinator and NOT a condition marker, so only this "
+     "boundary refuses it"),
+    # ⛔ THE PROXY'S RESIDUAL, pinned so it cannot widen silently. The boundary is a
+    # POSITION, not a parse: in a FRONTED subordinate clause the main clause FOLLOWS
+    # the marker, so a value that lives in the main clause sits after the boundary and
+    # is refused. That is the FAIL-CLOSED direction (a missed `UPDATE`, the class
+    # items 5, 6 and 19 accept), NOT a refusal this arm claims as correct —
+    # `REPORT.md` §6 item 26 states it as the cost of the positional read. Pinned here
+    # so a future narrowing of the guard has to red this row and argue with it.
+    ("fronted subordinate (FAIL-CLOSED residual)",
+     "after the deploy the gate is enabled",
+     "after the deploy the gate is disabled",
+     "a FRONTED subordinate clause puts the main clause AFTER the marker, so the "
+     "positional boundary refuses a value that is really in the main clause — a "
+     "missed `UPDATE`, never a false close"),
 ]
 
 #: The negator half has its own position rules (review cycle 4, P0): a negator

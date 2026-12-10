@@ -1111,23 +1111,54 @@ is the BOUNDARY's reader and is deliberately not part of this arm.)
     red it and argue with this item rather than ship quietly.
 26. **A value swapped INSIDE a subordinate clause no longer closes the main claim —
     the arm REFUSES it, and this is the fix rather than a residual.** Measured at
-    `3100b540595d` before the guard: `_value_slot("the alert fires because the cache
-    is enabled", "… because the cache is disabled")` returned
-    `('substitution', {'substituted_content'})` and the pair closed as `UPDATE`,
-    stamping an un-supersedeable `CORRECTS` — item 25's direction, one mechanism
-    wider. Both halves are true of one system at once: an alert fires *because* the
-    cache is enabled and also because it is disabled (it is raised on both
-    transitions), so the second claim does not correct the first. `when`/`while`
-    escaped it only by accident (`_boundary` also reports `scope` for a condition
-    marker); `after`/`because`/`since`/`although` are `_SUBORDINATOR_MARKERS` and NOT
-    `_CONDITION_MARKERS`, so nothing blocked them.
+    `3100b540595d` before the guard, each of these returned
+    `('substitution', {'substituted_content'})` and closed as `UPDATE`, stamping an
+    un-supersedeable `CORRECTS` — item 25's direction, one mechanism wider:
+    `because` (*"the alert fires because the cache is enabled"* / *"…because the cache
+    is disabled"*), `since` (*"we paged since the queue was enabled"* / *"…disabled"*),
+    `although` (*"it held although the cache was enabled"* / *"…disabled"*) and `after`
+    (*"the pipeline promotes after the gate is enabled"* / *"…disabled"*). Both halves
+    are true of one system at once: an alert is raised on BOTH transitions of the
+    cache, a pipeline promotes after each gate result, so the second claim does not
+    correct the first. `when`/`while` escaped it only by accident (`_boundary` also
+    reports `scope` for a condition marker); `after`/`because`/`since`/`although` are
+    `_SUBORDINATOR_MARKERS` and NOT `_CONDITION_MARKERS`, so nothing blocked them.
+
+    ⛔ **A spelling that looks like a carrier and is NOT one.** *"…after the gate is
+    **green**"* / *"…**red**"* was never a false close: `green`/`red` is in no
+    declared value family, so `_one_declared_value` refuses the pair first and
+    `_value_slot` returned `None` on the pre-fix head (measured). It is recorded here
+    because an over-stated carrier is a claim with no artifact behind it, and it
+    cannot serve as a regression target.
 
     The guard is the boundary `_negator_scope_ok` already reads, factored out as
     `_first_subordinator_index` and applied to the slot's own position — one walk,
     two readers, so the negation arm and the substitution arm cannot drift. Measured
     after: the four carriers above return `None` while `the flag is enabled` /
     `… disabled`, `we ship in 30 days` / `… 30 weeks` and the issue's own
-    `"staging"` → `"production"` still read `substitution`. Nothing in the suite
+    `"staging"` → `"production"` still read `substitution`.
+
+    ⛔ **THE PROXY'S RESIDUAL, stated rather than discovered later.** The boundary is a
+    POSITION, not a parse. In a FRONTED subordinate clause the main clause FOLLOWS the
+    marker, so a value that lives in the main clause sits after the boundary and is
+    refused: *"after the deploy the gate is enabled"* / *"… disabled"* reads `None`
+    (measured; boundary index 0, the differing token at 6). That is the FAIL-CLOSED
+    direction — a missed `UPDATE`, the class items 5, 6 and 19 accept — and it is the
+    opposite of the false close this item fixes, which is why it is an accepted cost
+    and not a defect. Separately, *"the gate is enabled after the deploy"* is refused
+    too, but by the PRE-EXISTING attributive-pole rule (a content token follows the
+    pole), not by this boundary — measured, and the distinction matters because that
+    row is not coverage for this guard.
+
+    **Pinned, not merely measured.** The four carriers are rows in
+    `ISOLATING` (`tests/test_14198_value_slot.py`), each asserted
+    `_value_slot(...) is None`, `classify_consolidation(...) == ADD` AND
+    `fold_allowed(...) is False` — the same three-way assertion the negation arm's
+    carriers carry — and the fronted-clause residual above is an `ISOLATING` row too,
+    so a future narrowing of the boundary reds it and has to argue with this item. Measured: deleting the five guard lines leaves the whole suite
+    green (929 passed) on the FIRST cut of this fix, which is exactly the
+    green-suite-is-not-evidence defect cycle 2 of this PR already recorded; with the
+    rows above, the same deletion reds four `ISOLATING` rows. Nothing in the suite
     depended on the subordinate-clause closure, so it was a FALSE CLOSE that would
     have shipped unopposed — which is why it is fixed here and not recorded as an
     accepted cost.
