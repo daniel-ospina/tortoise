@@ -1333,8 +1333,8 @@ def _refusal_field_prefix(detail: str, key: str) -> str | None:
     pattern = _REFUSAL_FIELD_PREFIX.get(key)
     if not detail or pattern is None:
         return None
-    # The transport prepends `HTTP <status> — ` on this leg; the Python drain passes
-    # the raw body. Strip to the first brace, then require the ANCHORED form.
+    # The PI leg composes `HTTP <status> — <body>`; the Python drain passes the raw
+    # body. Strip to the first brace, then require the ANCHORED form.
     brace = detail.find("{")
     if brace < 0:
         return None
@@ -1351,8 +1351,10 @@ def _refusal_field_prefix(detail: str, key: str) -> str | None:
     # the Pi twin never had — so on a body whose (intact) message exceeded it the two
     # legs disagreed about ONE refusal: Python answered `None` and the ledger printed
     # its generic fallback while the Pi leg carried the server's own sentence. The
-    # value cannot exceed the transport's 4096-byte cap anyway, so the bound bought
-    # nothing and cost the parity this reader exists for.
+    # bound bought nothing either: this leg's transport keeps a machine-readable body
+    # up to `__main__._ERROR_JSON_CHARS` (8192), so a value read here cannot exceed
+    # ~8 KiB — the figure `_STATUS_DETAIL_CHARS` below is derived from — and the
+    # 4096 that bound was reasoned from is the PI leg's suffix cap, not this one's.
     if not text:
         return None
     # A body cut INSIDE the value has no closing quote: refuse rather than hand back

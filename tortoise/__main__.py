@@ -9845,15 +9845,18 @@ def _bounded_error_body(body: str) -> str:
 
     ⛔ A MACHINE-READABLE body is kept INTACT (up to a generous ceiling), because
     cutting it mid-JSON is how a client loses the `code=` that decides what to DO.
-    Measured (#14700 review): the graph-layer "recording is disabled" `409` is
-    `512` chars with a 36-char graph id and the default separators (`515` / `517`
-    with a UUID-shaped id on the wire), so the old unconditional ``[:500]`` slice
-    made the body unparseable. What it cut was the `message` — the sentence — and
-    BEFORE the client grew its prefix reader (`capture_spool._refusal_field_prefix`,
-    this stack) `_parsed_refusal_code` answered ``None`` too, so the policy refusal
-    fell back to `capture_state_conflict` and the capture was retried forever with
-    the wrong label. The TEAM sentence (256 bytes) fit, which is why no existing
-    test saw it: the truncation only bites the LONGER of the two arms.
+    Measured (#14700 review) on the WIRE — starlette's `JSONResponse.render`
+    (`ensure_ascii=False`, `separators=(",", ":")`, the `{"detail": …}` envelope a
+    client actually receives): the graph-layer "recording is disabled" `409` is
+    `486` chars / `488` B for `default`, `497` / `499` for a `g_<16hex>` id, and
+    `515` / `517` for a UUID-shaped one — the id a control-plane graph row carries.
+    So the old unconditional ``[:500]`` slice cut exactly that last arm MID-JSON.
+    What it cost was the `message` (the sentence), and BEFORE the client grew its
+    prefix reader (`capture_spool._refusal_field_prefix`, this stack)
+    `_parsed_refusal_code` answered ``None`` too, so the policy refusal fell back to
+    `capture_state_conflict` and the capture was retried forever with the wrong
+    label. The TEAM-layer typed body is `264` B, which is why no existing test saw
+    it: the truncation only bites the LONGER of the two arms.
 
     A PROSE body stays bounded at 500 characters: nothing parses it, and an
     unbounded diagnostic line is its own problem. The 8 KiB ceiling still bounds a

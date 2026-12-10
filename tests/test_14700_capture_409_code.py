@@ -816,12 +816,12 @@ def test_a_LONG_typed_body_keeps_its_CODE_through_the_drain_transport() -> None:
     """A machine-readable refusal body must survive the drain's size bound.
 
     MEASURED DEFECT THIS PINS: `tortoise._session_post` handed the spool
-    `detail=body[:500]`. The TEAM sentence fits (256 bytes), but the GRAPH-layer
-    one is 512 bytes with a 36-char graph id — so the slice cut the JSON
-    mid-`message`, `_parsed_refusal_code` answered `None`, and the POLICY `409`
-    was classified `capture_state_conflict`: retried forever, labelled as an
-    untyped conflict, and given a DIFFERENT disposition from the Pi leg (which
-    parses the untruncated body) on ONE shared spool.
+    `detail=body[:500]`. The TEAM-layer typed body fits (`264` B on the wire), but
+    the GRAPH-layer one is `515` chars / `517` B with a UUID-shaped id — so the
+    slice cut the JSON mid-`message`, `_parsed_refusal_code` answered `None`, and
+    the POLICY `409` was classified `capture_state_conflict`: retried forever,
+    labelled as an untyped conflict, and given a DIFFERENT disposition from the Pi
+    leg (which parses the untruncated body) on ONE shared spool.
 
     MUTATION THAT REDS THIS: revert `_bounded_error_body` to `body[:500]` (or drop
     its JSON arm) — `conflict_refusal` then answers `state_conflict`, `terminal`
