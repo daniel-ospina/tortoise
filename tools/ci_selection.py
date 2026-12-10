@@ -5281,6 +5281,15 @@ def select(changed_files: list[str], event: str, manifest: dict,
         # means the enumeration above cannot fall behind a new migration.
         if is_record_migration_path(c):
             matched.add("core")
+            # #15007: and `ci_tooling`, because the family's COMPLETENESS pin lives
+            # in `tests/test_ci_selection.py` — that file derives the family from
+            # the tree (`_RECORD_MIGRATION_RE` vs an independent `iterdir` walk) and
+            # reds when a new member selects no surface (#10080/#11728). Moving it
+            # to its own surface would otherwise put the pin to sleep on the one
+            # diff class that can break it: a `*_record_*.sql`-only edit. Pinned by
+            # tests/test_ci_selection.py::test_every_record_migration_selects_core_and_its_readers,
+            # whose `slow_selected` arm is what caught the omission.
+            matched.add("ci_tooling")
             found = True
         # #11766 review P1: the SAME shape for the Function-sitemap family. Without it a
         # new `website/functions/<x>/sitemap.xml.ts` matched no SOURCE_PATTERNS row (the

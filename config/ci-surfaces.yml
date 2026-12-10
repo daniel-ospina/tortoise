@@ -4070,10 +4070,13 @@ surfaces:
   #
   # WHY IT EXISTS: registered on `core` / `sdk` (where four of them sat) they
   # were paid by EVERY product PR. The committed `durations` weights are
-  # 195.0 + 185.6 + 155.5 + 128.1 + 14.0 = 678.2 s, and a `tortoise/`-only diff —
-  # which can break none of them — ran all five. That is the direction the owner
-  # directive on #15007 names: run a suite when the files IT GRADES move, not
-  # when anything does.
+  # 195.0 + 185.6 + 155.5 + 128.1 + 14.0 = 678.2 s, split across the two surfaces
+  # they were registered on — MEASURED on a `tortoise/extractor_v2.py`-only diff
+  # (a `core` selection): the fast gate paid 380.6 s and the slow leg 155.5 s
+  # (536.1 s), and the remaining 142.1 s of `test_ci_timing.py` + `test_ci_manifest.py`
+  # was paid by an `sdk` diff. A `tortoise/` diff can break none of them. That is
+  # the direction the owner directive on #15007 names: run a suite when the files
+  # IT GRADES move, not when anything does.
   #
   # WHAT SELECTS THIS SURFACE (each measured with the shipped selector):
   #   * `tools/` — the blanket `SOURCE_PATTERNS["ci_tooling"]` row. It also ends
