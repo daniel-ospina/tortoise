@@ -356,13 +356,16 @@ def test_about_linked_reads_only_its_own_event(sdk):
       * **FalkorDB 6.0.1 (graph module 60001)** — the shipped query's ``e.id``
         predicate is DROPPED when no load-bearing ``WITH e`` separates it from
         the following ``MATCH``, so ``e`` binds ANY ``:Event``: the unlinked
-        reading below answers ``True`` (``count=1``; ``count=21`` with twenty
-        more events in the graph) and this test FAILS. With the barrier it
-        returns ``0`` and the test passes — measured both ways on a throwaway
-        6.0.1 container.
-      * **FalkorDB 4.20.6 (module 42006, this lane) and 6.0.4 (60004)** — the
-        same unbarriered query BINDS (``count=0``), so this test is green before
-        and after the fix. The CI fail-before for the shape is the static rail,
+        reading below answers ``True`` (``count=1``; ``count=21`` once twenty
+        more events each carry an ``about*`` edge to the same option — the count
+        is the FOREIGN edges, so it grows by one per extra linked event) and this
+        test FAILS. With the barrier it returns ``0`` and the test passes —
+        measured both ways on a throwaway 6.0.1 container.
+      * **The embedded engine this test actually runs on, plus FalkorDB 4.20.6
+        (module 42006) and 6.0.4 (60004)** — the same unbarriered query BINDS
+        (``count=0``; measured here by removing the barrier: this test still
+        passes), so it is green before and after the fix on every engine the CI
+        lanes run. The CI fail-before for the shape is the static rail,
         ``tests/test_relationships_bounded.py::
         test_no_query_loses_its_id_predicate``.
     """
