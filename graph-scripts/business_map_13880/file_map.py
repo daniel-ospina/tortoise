@@ -105,15 +105,19 @@ OBJECT_KINDS = {
     "workflow", "agreement", "standard", "other", "strategy", "plan", "goal", "target",
     # product-strategy pack — #15643: `architecture` → `component` + `interface`.
     # ⚠️ This hand-copied fallback is PARTIAL, and only reached on a box that
-    # cannot import the registry — and it is RECORDED AS DRIFT, not fixed: it is
-    # narrower than the shipped object axis by 33 kinds (65 shipped vs 32 here,
-    # re-measured through this module's own `shipped_vocab()`) with every entry
-    # here still shipped. ⛔ Its parity test is gone: `#14948` (#15732) deleted the
-    # transcription pins for this fallback and the three below, because their only
-    # repair was to retype the literal. The `SEMANTICS`/`DIRECTIONS` fallbacks are
-    # held to their shipped tables by a DERIVED equivalence test
-    # (`test_the_FALLBACK_resolves_what_the_DOOR_resolves`); THIS one is not, so it
-    # is the one place the drift is unpinned. #15767 carries it. The #15643 change is applied so the retired spelling is not itself a
+    # cannot import the registry — RECORDED AS DRIFT, not fixed: it is narrower than
+    # the shipped object axis by 33 kinds (65 shipped vs 32 here, re-measured
+    # through this module's own `shipped_vocab()`) with every entry here still
+    # shipped. ⛔ IT IS NOT THE ONLY ONE, and it never had a parity test to lose:
+    # the level-1 kind fallbacks below are short by the same mechanism —
+    # `POINT_KINDS` 1 of 21, `EVENT_KINDS` 16 of 54, `SOURCE_KINDS` 8 of 16 — and
+    # `validate()` gates `point_kind`/`event_kind`/`source_kind` on those literals
+    # on a bare box, so each refuses a correct map there. NOTHING in the suite names
+    # any of them (measured at `#14948`/ #15732's head): `#14948` deleted the
+    # transcription pins for the SEMANTICS/OP_TYPES/DIRECTIONS tables because their
+    # only repair was to retype the literal, and the kind tables never had one.
+    # #15767 carries the whole class (four level-1 tables, one fix). The #15643
+    # change is applied so the retired spelling is not itself a
     # reason an offline box refuses a correct write.
     "product-strategy:product", "product-strategy:feature", "product-strategy:customer",
     "product-strategy:competitor", "product-strategy:customerSegment",
