@@ -6706,6 +6706,132 @@ def _cmd_volunteer(args) -> int:
     return 0
 
 
+def _cmd_install_antigravity(args) -> int:
+    """`tortoise install antigravity` — the MCP entry AND the capture seam.
+
+    #15607. Antigravity (Google) reads an ``mcpServers`` map from
+    ``mcp_config.json`` and lifecycle hooks from ``hooks.json`` — GLOBAL
+    ``~/.gemini/config/`` or WORKSPACE ``<dir>/.agents/`` — so the seam has two
+    halves, and this verb owns BOTH (the Hermes shape, #15545):
+
+    * ``tortoise.antigravity_config`` writes the ``mcpServers.tortoise`` entry
+      (``serverUrl`` + OAuth by default; a bearer header only when the caller
+      supplies a key AND asks for ``--scope global`` — a token never goes into
+      the workspace ``.agents/`` file, which may be committed. Antigravity
+      documents no precedence between the two files, which is why the default
+      ``both`` writes the SAME entry to each);
+    * ``capture_install`` writes the two hooks (``Stop`` = capture,
+      ``SessionStart`` = install probe) plus their ``hooks.json``
+      registrations.
+
+    ``--uninstall`` inverts exactly those two halves. It is NOT the generic
+    "remove the per-turn READ hook" behaviour of the other harnesses: there is
+    no read hook here, and leaving the MCP entry behind after the user asked to
+    uninstall would leave the tool surface connected while the command reported
+    it gone. (`tortoise record off --harness antigravity` is the narrower verb
+    that stops recording and leaves the tools alone.)
+
+    ⚠️ NOTHING HERE IS VERIFIED AGAINST A LIVE ANTIGRAVITY INSTALL (#15607):
+    no ``agy`` binary and no Antigravity account exist on the machine this was
+    written on. The file shapes are the documented ones; whether Antigravity's
+    OAuth completes against our hosted endpoint (unknown #2) is a capstone's
+    work, and this command therefore claims only what it wrote — never that
+    the client connected.
+    """
+    from tortoise import antigravity_config as _ag
+    from tortoise.capture_consent import CAPTURE_OPT_IN_ENV
+    from tortoise.capture_install import install_capture, remove_capture
+
+    harness = "antigravity"
+    dry_run = getattr(args, "dry_run", False)
+    workspace = getattr(args, "dir", ".") or "."
+    scope = getattr(args, "scope", "both") or "both"
+    api_key = getattr(args, "api_key", None)
+    rc = 0
+
+    if getattr(args, "uninstall", False):
+        # Registrations/artifacts first (the recorder), then the tool entry:
+        # a failed MCP removal must not leave the user believing capture is
+        # still on, and vice versa — every action is printed either way.
+        result = remove_capture(harness, home=Path.home(), dry_run=dry_run)
+        for action in result.actions:
+            print(action)
+        if not result.ok:
+            print(f"Uninstall FAILED for the {harness} recorder: {result.error}",
+                  file=sys.stderr)
+            rc = 1
+        entry = _ag.remove_mcp_entry(home=Path.home(), workspace=workspace,
+                                    scope=scope, dry_run=dry_run)
+        for action in entry.actions:
+            print(action)
+        if not entry.ok:
+            print(f"Uninstall FAILED for the Antigravity MCP entry: "
+                  f"{entry.refusal}", file=sys.stderr)
+            return 1
+        if dry_run:
+            # ⛔ `changed` KEEPS ITS "WOULD-CHANGE" MEANING UNDER `--dry-run`
+            # (InstallResult's contract), so the removal sentence below is a
+            # claim about a write that did not happen. Measured before this
+            # guard: `install antigravity --uninstall --dry-run` printed "the
+            # tortoise_* tools and the capture hooks are removed" while both
+            # scripts and hooks.json were untouched — the same over-claim the
+            # install arm and `record`'s own dry-run arm already refuse
+            # (#3808 R13).
+            print("(dry run — nothing was changed)")
+            return 0
+        if rc == 0 and not (result.changed or entry.changed):
+            print("Nothing to uninstall — no Antigravity recorder or MCP entry "
+                  "was found in this scope.")
+        elif rc == 0:
+            print("The tortoise_* tools and the capture hooks are removed. "
+                  "Restart Antigravity (or open a new conversation) so it "
+                  "reloads hooks.json and mcp_config.json.")
+        return rc
+
+    # ── the MCP entry FIRST ───────────────────────────────────────────────
+    # It is the half a user notices (no entry = no tools at all), and it is
+    # the half that refuses most often (a foreign entry at our key). Running
+    # it before the capture write means a refusal leaves NOTHING behind
+    # rather than a recorder filing sessions for a harness with no tools.
+    entry = _ag.install_mcp_entry(home=Path.home(), workspace=workspace,
+                                 scope=scope, api_key=api_key,
+                                 dry_run=dry_run)
+    if not entry.ok:
+        for action in entry.actions:
+            print(action)
+        print(f"Install FAILED for the Antigravity MCP entry: {entry.refusal}",
+              file=sys.stderr)
+        return 1
+    for action in entry.actions:
+        print(action)
+
+    rc = _install_capture_seam(args, install_capture)
+    if rc != 0:
+        return rc
+
+    if dry_run:
+        print("(dry run — nothing was changed)")
+        return 0
+    print(
+        "Antigravity reads the entry and the hooks when a conversation "
+        "starts. Restart Antigravity (or open a new conversation), then call "
+        "the tortoise_health tool (Antigravity lazy-loads MCP tools: use "
+        "call_mcp_tool with ServerName \"tortoise\" if it is not listed "
+        "directly). If the first connection opens Tortoise's sign-in page, "
+        "sign in, pick the Organization you are onboarding, then Authorize — "
+        "⚠️ that OAuth leg has NOT been exercised against a live Antigravity "
+        "install (#15607 unknown 2), so if you see anything else, report what "
+        "you saw rather than working around it. Inspect what loaded with "
+        "/hooks.")
+    print(
+        "Capture is opt-in on this machine: without "
+        f"{CAPTURE_OPT_IN_ENV}=1 in the shell that launches Antigravity the "
+        "Stop hook files nothing (a credential alone never enables capture). "
+        "`tortoise record off --harness antigravity` stops it later without "
+        "disconnecting the tools.")
+    return 0
+
+
 def _cmd_install_hooks(args) -> int:
     """`tortoise install <harness>` — the full harness seam (#3808).
 
@@ -6745,14 +6871,26 @@ def _cmd_install_hooks(args) -> int:
     listing = getattr(args, "list", False) or not harness
     uninstall = getattr(args, "uninstall", False)
 
-    # `--uninstall` is scoped to the read-hook registration (its documented
-    # contract) and never removes the capture scripts out from under a project.
+    # `--uninstall` is scoped to the read-hook registration for every harness
+    # EXCEPT Hermes, whose single module is both halves: `install hermes
+    # --uninstall` removes the capture plugin AND the MCP entry (there is no
+    # separate Hermes capture switch — see its own arm below). For the rest it
+    # never removes the capture scripts out from under a project.
     # `pi` has NO read-hook registration, so it must not fall through to
     # `_install_read_hook`'s cline target (a non-codex/claude harness lands in
     # that `else` branch): `tortoise install pi --uninstall` would otherwise
     # inspect — and could rewrite — `<dir>/.clinerules/hooks/UserPromptSubmit`
     # (the cline target since #2124; the pre-#2124 `.cline/hooks` path is the
     # legacy one, removed by cline's own uninstall).
+    # #15607: Antigravity owns TWO files — the `mcpServers.tortoise` entry in
+    # `mcp_config.json` and the hook pair `install antigravity` writes into
+    # `~/.gemini/config/hooks.json`. Neither half can be left to the generic
+    # read-hook path below (that would inspect — and could rewrite — a CLINE
+    # registration, the `else` branch of `_install_read_hook`), and the MCP
+    # write is this module's, so the whole verb is handled here.
+    if harness == "antigravity":
+        return _cmd_install_antigravity(args)
+
     if uninstall and harness == "pi":
         # #2119: Pi's read seam is NOT a shell-hook registration — it is the
         # second extension file `tortoise install pi` writes beside the capture
@@ -7459,9 +7597,29 @@ def _cmd_record(args) -> int:
     # false whenever another checkout still carried its own recorder — the same
     # absence-from-one-directory error the no-op branch below names. The three
     # HOME-scoped seams really are machine-wide, so they keep the phrase.
+    #
+    # ⛔ HERMES IS THE EXCEPTION (#15545 review, P1, measured): its own READ seam
+    # is HOME-scoped, but `tortoise install hermes --dir <project>` ALSO writes a
+    # project-local copy of the same plugin, and Hermes loads that one too (with
+    # `HERMES_ENABLE_PROJECT_PLUGINS=1`). This verb acts on the HOME root only, so
+    # "on this machine" was a claim about a machine that may still be armed —
+    # name the root that was handled, and the verb that removes every copy.
     if harness == "claude":
         scope_phrase = (f" in {Path(getattr(args, 'dir', '.')).resolve()}"
                         " (other checkouts keep their own recorder)")
+    elif harness == "hermes":
+        from tortoise.capture_install import hermes_plugin_dir
+        # ⛔ THE REMEDY MUST BE A COMMAND THAT WORKS. `--dir` is IGNORED by this
+        # HOME-scoped seam (see the no-op arm below, same rule), so "re-run this
+        # with the same --dir" was an instruction that provably could not remove
+        # the copy it named — measured: the project recorder stayed armed after
+        # the user followed it. The verb that owns every copy is `install
+        # hermes`, and it is the verb whose own marker line promises the removal.
+        _root = hermes_plugin_dir(Path.home())
+        scope_phrase = (
+            f" in {_root} (a project-local copy that `tortoise install hermes "
+            "--dir <project>` wrote is separate — remove it with `tortoise "
+            "install hermes --dir <project> --uninstall`)")
     else:
         scope_phrase = " on this machine"
 
@@ -7540,8 +7698,10 @@ def _cmd_record(args) -> int:
                 # Each HOME-scoped root has ONE resolver in capture_install; read
                 # it, exactly as `_codex_hook_trust_guidance` already does.
                 from tortoise.capture_install import (
+                    antigravity_home,
                     codex_home,
                     cursor_home,
+                    hermes_plugin_dir,
                     pi_home,
                 )
                 resolver, hint = {
@@ -7551,6 +7711,16 @@ def _cmd_record(args) -> int:
                                "HOME is what relocates it"),
                     "pi": (lambda: pi_home(Path.home()),
                            "HOME is what relocates it"),
+                    # #15545 stage 2: the plugin DIRECTORY, not a hook file —
+                    # the Hermes seam has no file the verb could name.
+                    "hermes": (lambda: hermes_plugin_dir(Path.home()),
+                               "set $HERMES_HOME to relocate it"),
+                    # #15607: Antigravity's hooks.json is GLOBAL
+                    # (~/.gemini/config/hooks.json); there is no env var to
+                    # relocate it, which is what the hint says.
+                    "antigravity": (
+                        lambda: antigravity_home(Path.home()) / "hooks.json",
+                        "HOME is what relocates it"),
                 }[harness]
                 scope = str(resolver())
             print(f"No {harness} recorder found in {scope} — nothing to stop "
@@ -7573,7 +7743,14 @@ def _cmd_record(args) -> int:
         # injection half (#8110) removes the capture script, sets `changed`, and
         # would have announced an injection that was never there.
         injection_artifacts = {"claude": "session-start.sh",
-                               "cursor": "tortoise-session-start.sh"}
+                               "cursor": "tortoise-session-start.sh",
+                               # #15545: the Hermes seam's ONE plugin module is
+                               # both halves — `register()` arms the recall hook
+                               # and the capture hooks from the same file, so
+                               # removing it takes `pre_llm_call` (the per-turn
+                               # memory injection) with the recorder. Saying only
+                               # "recording stopped" would hide that.
+                               "hermes": "__init__.py"}
         seam_has_injection = (injection_artifacts.get(harness)
                               in result.changed_artifacts)
         print("The MCP connection was not touched."
@@ -7785,16 +7962,31 @@ def _install_read_hook_impl(args) -> int:
               "hooks on Enterprise) this installer does not write)")
         print("  tortoise install hermes  → <dir>/.hermes/plugins/"
               "tortoise-volunteer/ (the pre_llm_call PLUGIN — Hermes' per-turn "
-              "injection surface; import with `tortoise sessions import "
-              "--harness hermes --file <state.db>`. ACTIVATION: a project "
-              "install needs HERMES_ENABLE_PROJECT_PLUGINS=1 AND "
-              "`hermes plugins enable tortoise-volunteer` — Hermes plugins "
-              "are opt-in, so the directory alone injects nothing)")
+              "injection surface) AND $HERMES_HOME/plugins/"
+              "tortoise-volunteer/ (the global copy Hermes loads without the "
+              "project-plugin opt-in), plus the mcp_servers.tortoise entry in "
+              "$HERMES_HOME/config.yaml (the tortoise_* TOOLS — merged, never "
+              "overwritten; `auth: oauth` unless --api-key is given). Import "
+              "with `tortoise sessions import --harness hermes --file "
+              "<state.db>`. ACTIVATION: `hermes plugins enable "
+              "tortoise-volunteer` — Hermes plugins are opt-in, so the "
+              "directory alone injects nothing; a project-local copy ALSO "
+              "needs HERMES_ENABLE_PROJECT_PLUGINS=1)")
         print("  tortoise install openclaw → ~/.openclaw/extensions/"
               "tortoise/ (the plugin DIRECTORY: its before_prompt_build hook "
               "is the per-turn READ seam and its llm_output hook the capture "
               "seam) + plugins.entries.tortoise.enabled in "
               "~/.openclaw/openclaw.json — discovered is not loaded (#2120)")
+        print("  tortoise install antigravity → ~/.gemini/config/hooks.json "
+              "(the hook pair: Stop = session capture, SessionStart = install "
+              "probe — Antigravity keys that file by HOOK NAME, so ours is a "
+              "hook named `tortoise`) AND mcpServers.tortoise in "
+              "~/.gemini/config/mcp_config.json plus <dir>/.agents/"
+              "mcp_config.json (serverUrl + OAuth; Antigravity documents no "
+              "precedence between the two files, so `--scope both` writes the "
+              "same entry to each). `--scope global|workspace|both` picks the "
+              "config files; the workspace file never carries a token, so "
+              "`--api-key` requires `--scope global` (#15607)")
         print("Other seams (docs/matrix only, this wave): "
               "gemini, opencode — see "
               "docs/research/2026-09-01-gbrain-learnings/platform-seams.md")
@@ -8049,8 +8241,27 @@ def _install_read_hook_impl(args) -> int:
     # A LEGACY registration also counts as "something to remove" (#2124): it
     # is where an earlier release wrote, so a user who installed then has
     # exactly that file to clean up.
-    if uninstall and not target.exists() and not (
-            legacy_target is not None and legacy_target.exists()):
+    # ⛔ #15545: a seam with a SECOND target must be tested over EVERY target.
+    # Hermes writes a global copy (``$HERMES_HOME/plugins/``) and a project copy
+    # (``--dir``), and this precondition inspected the project one only — so
+    # `install hermes --uninstall` from any directory other than the one it was
+    # installed from printed `nothing to remove` at rc 0 while the GLOBAL plugin
+    # and the `mcp_servers.tortoise` entry it wrote both survived (measured).
+    # ⛔ AND THE CONFIG ENTRY IS A THIRD TARGET (re-review, P1): `record off`
+    # removes the plugin and deliberately leaves the entry, so after
+    # `record on` → `record off` there is no plugin anywhere and the entry is
+    # the ONLY thing left to disconnect — a plugin-only test answered "nothing to
+    # remove" over the entry whose own marker line says `--uninstall` removes it.
+    extra_targets: tuple[Path, ...] = ()
+    entry_left = False
+    if uninstall and harness == "hermes":
+        from tortoise import hermes_config as _hermes_extra
+        extra_targets = (_hermes_extra.plugin_root(),)
+        entry_left = _hermes_extra.entry_present()
+    if (uninstall and not target.exists()
+            and not (legacy_target is not None and legacy_target.exists())
+            and not entry_left
+            and not any(extra.exists() for extra in extra_targets)):
         print(f"No {harness} registration at {target} — nothing to remove.")
         return 0
 
@@ -8453,6 +8664,8 @@ def _install_read_hook_impl(args) -> int:
     #    is never overwritten and never deleted (#2383's rule applied to a
     #    directory-shaped seam). ──────────────────────────────────────────
     if harness == "hermes":
+        from tortoise import hermes_config as _hermes_config
+
         src_dir = Path(__file__).resolve().parent / "hermes-plugin"
         bundled = {name: src_dir / name
                    for name in ("plugin.yaml", "__init__.py")}
@@ -8462,27 +8675,41 @@ def _install_read_hook_impl(args) -> int:
                   f"under {src_dir}) — cannot install", file=_sys.stderr)
             return 1
         marker = "tortoise-hermes-plugin"
-        if target.exists() and not target.is_dir():
-            print(f"{target} exists and is not a directory — refusing to "
-                  "touch it.", file=_sys.stderr)
-            return 1
-        ours = False
-        if target.is_dir():
-            try:
-                ours = marker in (target / "__init__.py").read_text(
-                    encoding="utf-8", errors="replace")
-            except OSError:
-                ours = False
-            if not ours:
-                if uninstall:
-                    print(f"{target} is not our {marker} plugin — refusing "
-                          "to delete it.", file=_sys.stderr)
-                else:
-                    print(f"{target} already exists and is not our "
-                          f"{marker} plugin — refusing to overwrite it. "
-                          "Move it aside or install into another dir.",
-                          file=_sys.stderr)
-                return 1
+        # #15545: TWO plugin targets, because Hermes discovers BOTH and only one
+        # of them loads without further opt-in. ``$HERMES_HOME/plugins/`` (the
+        # global root) is read unconditionally; a project-local
+        # ``<dir>/.hermes/plugins/`` additionally needs
+        # ``HERMES_ENABLE_PROJECT_PLUGINS=1``. Installing the global copy is what
+        # makes a plain `tortoise install hermes` produce a seam that actually
+        # arms; the project-local copy keeps the per-project workflow working for
+        # a user who wants the plugin beside their repo. The targets come from
+        # ONE declaration (``hermes_config.plugin_root`` / the project path
+        # below), so the read, the write and the uninstall cannot disagree.
+        targets: list[tuple[str, Path]] = [
+            ("global", _hermes_config.plugin_root()),
+            ("project", target),
+        ]
+
+        def _plan(target_path: Path) -> str | None:
+            """Ownership refusal for one target, or ``None`` when it is ours."""
+            if target_path.exists() and not target_path.is_dir():
+                return (f"{target_path} exists and is not a directory — "
+                        "refusing to touch it.")
+            if target_path.is_dir():
+                try:
+                    ours = marker in (target_path / "__init__.py").read_text(
+                        encoding="utf-8", errors="replace")
+                except OSError:
+                    ours = False
+                if not ours:
+                    if uninstall:
+                        return (f"{target_path} is not our {marker} plugin — "
+                                "refusing to delete it.")
+                    return (f"{target_path} already exists and is not our "
+                            f"{marker} plugin — refusing to overwrite it. "
+                            "Move it aside or install into another dir.")
+            return None
+
         # A delete that would land outside the root must refuse. This branch
         # UNLINKS files, `rmtree`s `__pycache__` and `rmdir`s the plugin dir,
         # so the guard belongs on the UNINSTALL side — and HERE, after the
@@ -8498,57 +8725,188 @@ def _install_read_hook_impl(args) -> int:
         # files GONE and `Removed …` printed). The rule stated at :6177 — guard
         # a path iff the run WRITES or DELETES it — must enumerate EVERY branch
         # that deletes, not only the ones under review.
-        if uninstall and _escape_refusal([target]):
-            return 1
-        if dry:
-            verb = "uninstall from" if uninstall else "write"
-            print(f"[dry-run] would {verb} {target}:")
-            for name in sorted(bundled):
-                print(f"  {name}")
-            return 0
-        if uninstall:
-            # Remove ONLY the files this installer wrote. Anything else left in
-            # the directory (a user's extra module, a __pycache__ Hermes's own
-            # import created) keeps the directory alive — an uninstall must
-            # never delete config it cannot prove it created.
-            for name in bundled:
-                (target / name).unlink(missing_ok=True)
-            cache = target / "__pycache__"
-            if cache.is_dir():
-                _shutil.rmtree(cache, ignore_errors=True)
-            leftovers = sorted(p.name for p in target.iterdir())
-            if leftovers:
-                print(f"Removed the {marker} plugin files from {target} — "
-                      f"left unrelated files in place: "
-                      f"{', '.join(leftovers)}")
+        # #15545: the PROJECT target is the one under `--dir`, so it is the one
+        # `_escape_refusal` can speak about. The GLOBAL target resolves from
+        # $HERMES_HOME, which may point anywhere, so it is guarded against ITS
+        # OWN home — measuring it against `--dir` refused every global uninstall
+        # on macOS, where `/tmp` is a symlink to `/private/tmp` (measured).
+        #
+        # ⛔ AND IT RUNS ON INSTALL TOO (#15545 review, P1, measured). It used
+        # to sit behind `if uninstall:`, so the INSTALL side had no guard for the
+        # global target at all: with
+        # ``~/.hermes/plugins/tortoise-volunteer -> <a user checkout>``, the
+        # ``mkdir`` and every file write below followed the DIRECTORY link and
+        # rewrote ``__init__.py`` inside that checkout at rc 0. The sibling verb
+        # already refuses this exact layout (``capture_install``'s `record on`
+        # answers ``Refusing: … outside the Hermes state dir``), and two verbs
+        # must not disagree about the same path. Guarding here also keeps the
+        # dry-run prediction equal to the real run (#11588 cycle 12).
+        def _escapes_home(candidate: Path) -> str | None:
+            home_base = _hermes_config.hermes_home()
+            try:
+                resolved_base = home_base.resolve()
+                resolved = candidate.resolve()
+            except (RuntimeError, OSError):
+                return (f"Refusing: {candidate} cannot be resolved, so "
+                        "whether it stays inside the Hermes home "
+                        f"{home_base} cannot be established. Remove the "
+                        "symlink first.")
+            try:
+                resolved.relative_to(resolved_base)
+            except ValueError:
+                return (f"Refusing: {candidate} resolves to {resolved} — "
+                        f"outside the Hermes home {resolved_base}. "
+                        "Symlinked harness configs are not touched "
+                        "(unlink the symlink first).")
+            return None
+
+        for _label, _target in targets:
+            if _label == "project":
+                if _escape_refusal([_target]):
+                    return 1
             else:
-                target.rmdir()
-                print(f"Removed {target}")
+                escape = _escapes_home(_target)
+                if escape:
+                    print(escape, file=_sys.stderr)
+                    return 1
+
+        if uninstall:
+            # #15545: `--uninstall` is the seam's OFF switch, so it removes BOTH
+            # plugin copies and the MCP entry this installer merged. The MCP half
+            # is the tool surface the read seam rides on: leaving it behind would
+            # report a clean uninstall over a Hermes that still holds Tortoise's
+            # tools. Foreign entries are refused, never deleted, and the refusal
+            # names what was found.
+            rc = 0
+            for label, target_path in targets:
+                refusal = _plan(target_path)
+                if refusal:
+                    print(refusal, file=_sys.stderr)
+                    rc = 1
+                    continue
+                if not target_path.is_dir():
+                    print(f"no {label} plugin at {target_path} — nothing to "
+                          "remove there")
+                    continue
+                if dry:
+                    print(f"[dry-run] would uninstall from {target_path}:")
+                    for name in sorted(bundled):
+                        print(f"  {name}")
+                    continue
+                # Remove ONLY the files this installer wrote. Anything else left
+                # in the directory (a user's extra module, a __pycache__ Hermes's
+                # own import created) keeps the directory alive — an uninstall
+                # must never delete config it cannot prove it created.
+                for name in bundled:
+                    (target_path / name).unlink(missing_ok=True)
+                cache = target_path / "__pycache__"
+                if cache.is_dir():
+                    _shutil.rmtree(cache, ignore_errors=True)
+                leftovers = sorted(p.name for p in target_path.iterdir())
+                if leftovers:
+                    print(f"Removed the {marker} plugin files from "
+                          f"{target_path} — left unrelated files in place: "
+                          f"{', '.join(leftovers)}")
+                else:
+                    target_path.rmdir()
+                    print(f"Removed {target_path}")
+            entry = _hermes_config.remove_mcp_entry(dry_run=dry)
+            for line in entry.actions:
+                print(line)
+            if entry.refusal:
+                print(entry.refusal, file=_sys.stderr)
+                rc = 1
+            return rc
+
+        if dry:
+            print("[dry-run] would write:")
+            for label, target_path in targets:
+                # ⛔ THE PREDICTION MUST EQUAL THE REAL RUN (the rule this
+                # function states for its uninstall arm, applied to the install
+                # arm too — re-review, P2): the ownership refusal used to be
+                # evaluated only in the write loop below, so a dry run over a
+                # foreign `tortoise-volunteer` directory predicted success at
+                # rc 0 and the real run refused at rc 1.
+                refusal = _plan(target_path)
+                if refusal:
+                    print(refusal, file=_sys.stderr)
+                    return 1
+                print(f"  {target_path}  ({label})")
+                for name in sorted(bundled):
+                    print(f"    {name}")
+            entry = _hermes_config.install_mcp_entry(
+                api_key=getattr(args, "api_key", None), dry_run=True)
+            for line in entry.actions:
+                print(f"  {line}")
+            if entry.refusal:
+                print(entry.refusal, file=_sys.stderr)
+                return 1
             return 0
-        if target.is_symlink() and not target.exists():
-            # #2121 review: a DANGLING in-root symlink at the plugin path is
-            # neither a directory nor a file — ``exists()`` follows the link
-            # and is False, so the ownership guards above skip it and the
-            # ``mkdir(exist_ok=True)`` below re-raises ``FileExistsError``
-            # (opaque, rc 1) while the write-free dry run reports success
-            # over the same tree. The file seams REPLACE a dangling leaf
-            # symlink (``_atomic_write_text`` → ``os.replace``); a
-            # directory-shaped seam does the same — drop the dead link and
-            # create the real dir. The symlink-escape guard above already
-            # refused any link resolving OUTSIDE the install root.
-            target.unlink()
-        target.mkdir(parents=True, exist_ok=True)
-        for name, src in sorted(bundled.items()):
-            # #3918: ATOMIC write, like every other seam in this function.
-            # `write_text` truncates in place (a crash/ENOSPC mid-write can
-            # leave a truncated plugin), and it writes THROUGH a leaf symlink
-            # in `target` — the guard above only walks root → target, never
-            # the leaf files. `os.replace` closes both.
-            _atomic_write_text(target / name, src.read_text(encoding="utf-8"))
-        print(f"{'Updated' if ours else 'Installed'} {target}")
-        print("Hermes discovers project plugins from ./.hermes/plugins/ (and "
-              "global ones from $HERMES_HOME/plugins/). Validate with "
-              "`hermes plugins doctor --ci`; session ingestion is "
+
+        installed: list[Path] = []
+        for label, target_path in targets:
+            refusal = _plan(target_path)
+            if refusal:
+                print(refusal, file=_sys.stderr)
+                return 1
+            ours = target_path.is_dir()
+            if target_path.is_symlink() and not target_path.exists():
+                # #2121 review: a DANGLING in-root symlink at the plugin path is
+                # neither a directory nor a file — ``exists()`` follows the link
+                # and is False, so the ownership guards above skip it and the
+                # ``mkdir(exist_ok=True)`` below re-raises ``FileExistsError``
+                # (opaque, rc 1) while the write-free dry run reports success
+                # over the same tree. The file seams REPLACE a dangling leaf
+                # symlink (``_atomic_write_text`` → ``os.replace``); a
+                # directory-shaped seam does the same — drop the dead link and
+                # create the real dir. The symlink-escape guard above already
+                # refused any link resolving OUTSIDE the install root.
+                target_path.unlink()
+            try:
+                target_path.mkdir(parents=True, exist_ok=True)
+                for name, src in sorted(bundled.items()):
+                    # #3918: ATOMIC write, like every other seam in this
+                    # function.  `write_text` truncates in place (a crash/ENOSPC
+                    # mid-write can leave a truncated plugin), and it writes
+                    # THROUGH a leaf symlink in `target` — the guard above only
+                    # walks root → target, never the leaf files. `os.replace`
+                    # closes both.
+                    _atomic_write_text(target_path / name,
+                                       src.read_text(encoding="utf-8"))
+            except OSError as e:
+                # #15545: a failed write on ONE target must not read as a clean
+                # install of the other. Name the target, keep the exit non-zero,
+                # and still merge the MCP entry (the tool surface is independent
+                # of the plugin and is the half that fails hardest when absent).
+                print(f"could not write the {label} plugin at {target_path}: "
+                      f"{e}", file=_sys.stderr)
+                entry = _hermes_config.install_mcp_entry(
+                    api_key=getattr(args, "api_key", None))
+                for line in entry.actions:
+                    print(line)
+                # #15545: this arm exists BECAUSE the entry is the half that fails
+                # hardest when absent — so a refusal from it is the one sentence the
+                # user must read. Dropping it (the brother of the #10241
+                # short-circuit: printing the actions but not the error) told the
+                # user the tool surface was missing and never why.
+                if entry.refusal:
+                    print(entry.refusal, file=_sys.stderr)
+                return 1
+            print(f"{'Updated' if ours else 'Installed'} {target_path} "
+                  f"({label})")
+            installed.append(target_path)
+
+        entry = _hermes_config.install_mcp_entry(
+            api_key=getattr(args, "api_key", None))
+        for line in entry.actions:
+            print(line)
+        if entry.refusal:
+            print(entry.refusal, file=_sys.stderr)
+            return 1
+
+        print("Hermes discovers plugins from $HERMES_HOME/plugins/ (global — "
+              "installed above) and ./.hermes/plugins/ (project). Validate "
+              "with `hermes plugins doctor --ci`; session ingestion is "
               "`tortoise sessions import --harness hermes --file <state.db>`.")
         # Hermes loads plugins through TWO opt-ins, and this installer
         # performs neither: project plugins are OFF by default
@@ -8557,11 +8915,14 @@ def _install_read_hook_impl(args) -> int:
         # (``gate_manifest``). Printing success without them is an inert
         # install read as a working seam (#3808 R13, #2121 review P1).
         print("ACTIVATION (required — Hermes plugins are opt-in; without "
-              "both steps this plugin is discovered but never loaded and "
-              "injects nothing): set HERMES_ENABLE_PROJECT_PLUGINS=1 in the "
-              "environment Hermes runs in (project plugins are disabled by "
-              "default), then run `hermes plugins enable "
-              "tortoise-volunteer` and restart Hermes.")
+              "`hermes plugins enable` this plugin is discovered but never "
+              "loaded and injects nothing): run `hermes plugins enable "
+              "tortoise-volunteer` and restart Hermes. (The global copy needs "
+              "only that; a project-local copy ALSO needs "
+              "HERMES_ENABLE_PROJECT_PLUGINS=1.)")
+        print("TOOLS: the mcp_servers.tortoise entry above is what gives "
+              "Hermes the tortoise_* tools. If it needed OAuth, Hermes asks you "
+              "to authorize on first connect (`hermes mcp login tortoise`).")
         return 0
 
     # ── codex / claude: JSON registration file (merge-aware). ──────────
@@ -9011,6 +9372,7 @@ def _cmd_hooks(args) -> int:
         detect_install,
         get_layout,
         is_manual_fix,
+        is_partial_fix,
         upgrade_install,
     )
 
@@ -9234,6 +9596,19 @@ def _cmd_hooks(args) -> int:
                 elif not manual and kinds:
                     print("\nRun `tortoise hooks upgrade"
                           f"{hsel}" f" --dir {root}` to repair.")
+                    # ⛔ AND SAY WHAT THE RUN WILL NOT DO. These kinds are
+                    # improved by the upgrade (our handlers are merged beside
+                    # the foreign one) but it cannot clear them by design, so
+                    # the footer above must not be the last word: without this
+                    # line the user runs the command, sees the identical
+                    # finding, and is told to run it again.
+                    partial = {k for k in kinds
+                               if is_partial_fix(k)}
+                    if partial:
+                        print("It will NOT clear "
+                              + ", ".join(sorted(partial))
+                              + " — that one waits for your decision (the "
+                              "detail above says which).")
         # #3797: the hook-run observation — the install's OWN evidence that
         # it ran, which is what separates "installed and ran" from "not
         # installed" without a credential.  Human-readable branch ONLY: the
@@ -9458,6 +9833,49 @@ def _parse_transcript(text: str) -> list:
     return turns
 
 
+#: How much of a PROSE error body to keep. Nothing reads these by structure.
+_ERROR_BODY_CHARS = 500
+#: How much of a MACHINE-READABLE error body to keep — generous on purpose, see
+#: :func:`_bounded_error_body`.
+_ERROR_JSON_CHARS = 8192
+
+
+def _bounded_error_body(body: str) -> str:
+    """The refusal body, truncated ONLY where truncation cannot make it unreadable.
+
+    ⛔ A MACHINE-READABLE body is kept INTACT (up to a generous ceiling), because
+    cutting it mid-JSON is how a client loses the `code=` that decides what to DO.
+    Measured (#14700 review) on the WIRE — starlette's `JSONResponse.render`
+    (`ensure_ascii=False`, `separators=(",", ":")`, the `{"detail": …}` envelope a
+    client actually receives): the graph-layer "recording is disabled" `409` is
+    `486` chars / `488` B for `default`, `497` / `499` for the `g_<16hex>` id that
+    `sdk._graph_create` and `supabase_control` mint (it FITS under 500), and
+    `507` / `509` for the `g_<26hex>` id `_provision_graph` mints through
+    `_short_id()` — so the old unconditional ``[:500]`` slice cut the arm a
+    per-graph override on a provisioned graph actually produces.
+    ⛔ The ids are the ones this control plane MINTS (`graph_identity`:
+    `g_[0-9a-f]{8,32}`, "every mint"); a UUID-shaped id is not a graph id here and
+    no row carries one, so it is not the fixture this bound was measured against.
+    What it cost was the `message` (the sentence), and BEFORE the client grew its
+    prefix reader (`capture_spool._refusal_field_prefix`, this stack)
+    `_parsed_refusal_code` answered ``None`` too, so the policy refusal fell back to
+    `capture_state_conflict` and the capture was retried forever with the wrong
+    label. The TEAM-layer typed body is `264` B, which is why no existing test saw
+    it: the truncation only bites the LONGER of the two arms.
+
+    A PROSE body stays bounded at 500 characters: nothing parses it, and an
+    unbounded diagnostic line is its own problem. The 8 KiB ceiling still bounds a
+    hostile or buggy server: `_parse_error_body` has already read the whole body
+    into memory, so this bounds the COPY that reaches logs and `status.json`.
+    """
+    if not isinstance(body, str):
+        return str(body)[:_ERROR_BODY_CHARS]
+    stripped = body.lstrip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        return body[:_ERROR_JSON_CHARS]
+    return body[:_ERROR_BODY_CHARS]
+
+
 def _session_post(api_key: str, api_url: str):
     """Build the POST callable the capture spool replays through (#3963).
 
@@ -9476,6 +9894,7 @@ def _session_post(api_key: str, api_url: str):
         UNRECORDED_OUTCOME_KEY,
         UNRECORDED_OUTCOME_VALUE,
         PostOutcome,
+        header_retry_after,
     )
 
     def handle(payload: dict) -> PostOutcome:
@@ -9582,8 +10001,19 @@ def _session_post(api_key: str, api_url: str):
                 body = e.read().decode("utf-8", "replace") if e.fp else ""
             except Exception as read_exc:
                 body = f"<error body unreadable: {read_exc}>"
+            # #14700: the WAIT may live only in the header (a pre-#14704 server
+            # sends `Retry-After` with a bare prose body), and it is what tells the
+            # in-flight conflict from the recording-disabled POLICY — one clears by
+            # waiting, the other does not. `header_retry_after` is total, and a
+            # header read must never be the thing that fails an entry.
+            try:
+                advertised = header_retry_after(e.headers.get("Retry-After")) \
+                    if e.headers is not None else None
+            except Exception:
+                advertised = None
             return _refused(PostOutcome(ok=False, status=e.code,
-                                        detail=body[:500]))
+                                        detail=_bounded_error_body(body),
+                                        retry_after_s=advertised))
         except URLError as e:
             return _refused(PostOutcome(ok=False, status=None,
                                         detail=str(getattr(e, "reason", e))))
@@ -9821,6 +10251,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
         flush_spool,
         outcome_unrecorded,
         read_spool_meta,
+        refusal_label,
     )
     if not capture_consent_enabled():
         # Durable + one-time: a stale copied hook discards this stderr
@@ -9910,9 +10341,17 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
         # TRANSIENT (network / 5xx / retryable 4xx): the capture is DURABLE in
         # the spool — report the deferral honestly and exit 0 (the data is not
         # lost; the hook must never be blocked by a capture failure).
+        # ⛔ #14700: this line is THE retry line of the hook-driven capture path
+        # (`claude-hooks/session-end.sh`, `codex-hooks/session-end.sh` read this
+        # stderr into the capture-error breadcrumb), and it used to print a bare
+        # status — `... will retry (409)` — which is the exact unlabelled shape the
+        # issue measured. `refusal_label` is total (a server-sent `detail.code`
+        # first, else the class), so it cannot lose its `code=` and a 409 here names
+        # itself (`capture_session_in_flight` / `capture_state_conflict`) instead of
+        # reading like a rate.
         print(
             f"capture deferred: session {session_id} is spooled and will retry "
-            f"({outcome.status if outcome.status is not None else 'network error'})",
+            f"({refusal_label(outcome.status, outcome.detail)})",
             file=_sys.stderr,
         )
         print(f"Spooled session: {session_id}")
@@ -10414,7 +10853,13 @@ def _cmd_session_drain(api_key: str, api_url: str,
         capture_consent_enabled,
         record_capture_declined,
     )
-    from tortoise.capture_spool import flush_spool, reset_terminal_entries, spool_dir
+    from tortoise.capture_spool import (
+        flush_spool,
+        refusal_code_list,
+        refusal_label,
+        reset_terminal_entries,
+        spool_dir,
+    )
     if not capture_consent_enabled():
         record_capture_declined()
         print(f"spool drain: capture declined — {CAPTURE_DECLINED_HINT}",
@@ -10466,6 +10911,62 @@ def _cmd_session_drain(api_key: str, api_url: str,
               f") — pass ended{yields}; nothing charged to any entry's attempts, "
               f"resumes on the next opportunity",
               file=_sys.stderr)
+    if summary.conflict is not None:
+        # #14700: a CONFLICT is named, and named APART from capacity. Before this,
+        # a 409 reached this screen as one more `deferred` — the same shape a full
+        # box produces — and the retry log line carried no `code` at all
+        # (`HTTP 409 retry_after=30s`, measured 2026-11-25), so "we are over
+        # quota" and "two producers raced this session" were the same sentence.
+        #
+        # ⛔ `code` is printed unconditionally: `conflict_refusal` guarantees one
+        # (`capture_session_in_flight` from a typed server, `capture_state_conflict`
+        # otherwise), so an unlabelled conflict line is not reachable from here —
+        # and the sentence says out loud what a 409 is NOT, because the operator's
+        # next action differs: wait for the racing writer to finish (in flight) or
+        # reverse the recording policy (state conflict), never "buy a plan".
+        # ⛔ THREE DIFFERENT COUNTS, and they must not be derived from one another
+        # (review finding): a refusal was SEEN (`conflict_refusals`), the entry
+        # went onto its backoff clock (`conflict_deferred`), or a concurrent writer
+        # filed the same content first (`conflict_skipped`) — in which case
+        # promising a retry would be false. They are CONFLICT-SCOPED: subtracting
+        # the pass-wide `deferred` (which also counts 5xx and quota deferrals)
+        # attributed another entry's deferral to the conflict and suppressed the
+        # skipped clause, in both legs. `refusal_label` is the ONE code-bearing
+        # formatter, so the label cannot be lost here either.
+        seen = summary.conflict_refusals
+        # ⛔ THE CODE PRINTED IS THE RECORDABLE ONE, not the last entry the loop
+        # happened to see (review finding) — and, only when nothing is recordable,
+        # the last one seen. `summary.conflict` is LAST-WINS
+        # (`_flush_one` overwrites it per entry), while `conflict_record` is the
+        # class no client-side wait clears — the one the box is actually IN, and
+        # the one the operator must act on. Printing the last-observed conflict
+        # made a MIXED pass name the benign in-flight race on a box whose durable
+        # `status.json` correctly said the recording-disabled policy: the "one
+        # label for two causes" confusion #14700 exists to remove, in the
+        # direction where the advice ("it clears itself") is wrong. The recordable
+        # class already exists at print time (`capture_spool`'s `conflict_record`
+        # arm) — it simply was not the value rendered. A conflict that is not
+        # recorded either clears itself (in-flight, or a wait) or RESOLVED inside
+        # the pass through the `conflict_skipped` branch (a peer drainer filed the
+        # same content first), so the last-observed one is then the honest answer.
+        conflict = summary.conflict_record or summary.conflict
+        # #14700: the POLICY arm is TERMINAL — the entry was recorded and KEPT, not
+        # re-armed for a retry, so a line promising "deferred on their own backoff
+        # clock" would be false for it. Named on the same line as the code that
+        # decided it.
+        terminal = (" — TERMINAL: kept on disk, not retried (re-arm with "
+                    "'tortoise session drain --retry-terminal')"
+                    if conflict.get("terminal") else "")
+        print(f"spool drain: capture conflict "
+              f"({refusal_label(conflict.get('status'),
+                                str(conflict.get('detail') or ''))}"
+              f") — {seen} refusal{'s' if seen != 1 else ''}, "
+              f"{summary.conflict_deferred} deferred on their own backoff clock"
+              + (f", {summary.conflict_skipped} already filed by a concurrent "
+                 f"writer (skipped)" if summary.conflict_skipped else "")
+              + "; NOT a capacity refusal, nothing was dropped"
+              + terminal,
+              file=_sys.stderr)
     # #4197: a store-only 2xx delivered by THIS drain is the same silent loss
     # the ledger exists to close — turns stored, no import receipt (by design),
     # the capture-failure breadcrumb cleared by the 2xx, and no local record
@@ -10484,7 +10985,12 @@ def _cmd_session_drain(api_key: str, api_url: str,
     if summary.attempted or summary.discarded or summary.probe_refusals \
             or summary.held_by_backoff or summary.terminal:
         print(
-            f"spool drain: filed {summary.filed}, deferred {summary.deferred}, "
+            f"spool drain: filed {summary.filed}, deferred {summary.deferred} "
+            # #14700: WHICH refusal — `deferred N` alone counted refusals without
+            # naming one, so a 409 (a policy no wait clears) and a 429 (the box at
+            # its ceiling) read identically here. Total by construction, so no
+            # deferral is ever counted without a label.
+            f"({refusal_code_list(summary.refusal_codes)}), "
             f"skipped {summary.skipped} "
             f"({summary.held_by_backoff} waiting on backoff), "
             f"held back {summary.held_back}, "
@@ -11960,6 +12466,7 @@ def _cmd_sessions_import(args) -> int:
                 _terminal_marker,
                 capture_key,
                 read_spool_meta,
+                refusal_label,
                 spool_dir,
                 write_spool_entry,
             )
@@ -12026,8 +12533,19 @@ def _cmd_sessions_import(args) -> int:
                     # treats a window beyond now + RETRY_MAX as corrupt and files
                     # it IMMEDIATELY, so claiming a drain is pointless there
                     # would be the opposite lie.
+                    #
+                    # ⛔ #14700: THE RETRY LINE NAMES ITS CAUSE. `refusal_code`
+                    # is total (a server-sent `detail.code` wins, else the class
+                    # supplies one), so this loop can never print the shape the
+                    # issue measured — `HTTP 409 retry_after=30s` with nothing to
+                    # triage — and the sentence says which family of refusal it
+                    # is, because a 409's next action (wait for the racing writer)
+                    # is not a 429's (wait for a slot) and is not a 402's (buy
+                    # points).
                     print(f"Spooled session: {session_id} — a retry is waiting "
-                          "on the backoff window; a later drain will file it.",
+                          "on the backoff window (last: "
+                          f"{refusal_label(status, detail)}); "
+                          "a later drain will file it.",
                           file=_sys.stderr)
                 else:
                     # Name the command: only the claude/pi SessionStart hook
@@ -12347,6 +12865,16 @@ def _session_fields(s: dict, fields: tuple[str, ...] | None = None) -> dict[str,
             # is unrecorded (never a bare `stored` for a session whose
             # extraction outcome nobody recorded).
             out[field] = _session_extraction_display(val)
+        elif field == "capture_diagnostics":
+            # #15541: the capture diagnostic is an OBJECT too (the #15473
+            # block), so it gets the same rule `extraction` gets — a Python
+            # dict repr is not a rendering. Absent (None) renders `-` beneath,
+            # never a fabricated `{}`; present renders as compact JSON so the
+            # one line stays one line and the value stays copy-pasteable into
+            # the investigation it exists for.
+            import json as _json
+            out[field] = ("-" if val is None
+                          else _json.dumps(val, sort_keys=True, default=str))
         elif val is None or val == "":
             out[field] = "-"
         elif field == "created_at" and isinstance(val, str):
@@ -19508,9 +20036,9 @@ def main(argv: list[str] | None = None) -> int:
     inst.add_argument(
         "harness", nargs="?",
         choices=["codex", "claude", "cline", "devin", "cursor", "pi",
-                 "hermes", "openclaw"],
+                 "hermes", "openclaw", "antigravity"],
         help="Harness to install (codex | claude | cline | devin | cursor | "
-             "pi | hermes | openclaw)")
+             "pi | hermes | openclaw | antigravity)")
     inst.add_argument(
         "--dir", default=".",
         help="Project directory to install into (default: cwd)")
@@ -19525,7 +20053,39 @@ def main(argv: list[str] | None = None) -> int:
         help="Remove the per-turn read-hook (volunteer-turn.sh) registration "
              "for the harness — only registrations this installer wrote are "
              "removed (a user wrapper or a foreign hook is refused, not "
-             "deleted); the capture seam is left in place")
+             "deleted). What happens to the CAPTURE seam is per harness: Pi "
+             "keeps its capture hook (this verb only unregisters the read "
+             "hook), while Hermes has no separate capture switch, so its "
+             "`install hermes --uninstall` removes both the plugin and the "
+             "`mcp_servers.tortoise` entry")
+    # #15545: Hermes' `mcp_servers` entry is written with `auth: oauth` (no
+    # credential at all) unless the user hands the installer a key. When they
+    # do, the token goes to `$HERMES_HOME/.env` and config.yaml carries only a
+    # `${MCP_TORTOISE_API_KEY}` reference — Hermes documents both, and its
+    # `MCP_<NAME>_API_KEY` convention is what keeps a secret out of the config.
+    # #15607: `--scope` selects WHICH mcp_config.json files the Antigravity
+    # entry goes into. Antigravity documents no precedence between the two, so
+    # `both` is the default and writes the SAME entry to each — the precedence
+    # question then cannot change the answer. `--api-key` forces `global`,
+    # because a token cannot go in a project file (see antigravity_config).
+    inst.add_argument(
+        "--scope", default="both", choices=["global", "workspace", "both"],
+        help="Antigravity only: which mcp_config.json files to write — the "
+             "global ~/.gemini/config/ one, the workspace <dir>/.agents/ one, "
+             "or both (default: both, with the same entry in each). The "
+             "workspace file is a PROJECT file and never carries an API key, so "
+             "`--api-key` requires `--scope global`")
+    inst.add_argument(
+        "--api-key", default=None, metavar="TT_KEY",
+        help="Hermes / Antigravity: with Hermes, hold this `tt_…` personal key "
+             "(or `tk_…` graph/scoped key) in $HERMES_HOME/.env and, "
+             "WHEN THE ENTRY IS CREATED, write it in bearer form referencing "
+             "${MCP_TORTOISE_API_KEY}. An entry that already exists keeps its "
+             "form (the run says so) and only gains the credential in .env "
+             "(default: OAuth, no credential at all). With Antigravity, write "
+             "the bearer form into the GLOBAL mcp_config.json — it REQUIRES "
+             "`--scope global`, because a token never goes in the workspace "
+             "file (see `--scope`)")
     # tortoise hooks — capture-hook install drift + in-place upgrade (#3795,
     # #3801). `status` reports a stale/un-timed install; `upgrade` repairs it
     # (re-copies the scripts AND merges the settings.json timeout). Also
@@ -19571,13 +20131,13 @@ def main(argv: list[str] | None = None) -> int:
         help="on = install the recorder for this harness; off = remove it")
     rec.add_argument(
         "--harness", required=True,
-        choices=["claude", "codex", "cursor", "pi"],
+        choices=["claude", "codex", "cursor", "pi", "hermes", "antigravity"],
         help="Harness whose recorder to start or stop")
     rec.add_argument(
         "--dir", default=".",
         help="Project directory the Claude Code recorder installs into "
              "(default: cwd). Ignored by the HOME-scoped harnesses, which "
-             "resolve $CODEX_HOME / ~/.cursor / ~/.pi")
+             "resolve $CODEX_HOME / ~/.cursor / ~/.pi / $HERMES_HOME")
     rec.add_argument(
         "--dry-run", action="store_true",
         help="Print what would change without touching anything")

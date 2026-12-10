@@ -547,7 +547,16 @@ def test_census_equality_mixed_errors(monkeypatch):
 
     monkeypatch.setattr(v2, "resolve_entities", _boom_resolve)
     monkeypatch.setattr(v2, "execute_embed", _boom_embed)
-    out2 = v2.extract_session_v2(_S2S4Good(), _conv())
+    # ⛔ THE FIXTURE'S ENTITY MUST BE GROUNDED (#15710). Stage 4 now verifies a
+    # named entity against the raw source text, so the model's `gym` has to
+    # actually be mentioned — otherwise it is (correctly) demoted as a phantom,
+    # resolution never runs, and the `entity_resolution_failed` class this arm
+    # exists to pin is never bumped. The `_conv()` default ("we decided X" /
+    # "the plan is durable") never mentioned it; that was a synthetic fixture,
+    # not a claim about the gate.
+    out2 = v2.extract_session_v2(
+        _S2S4Good(),
+        [{"role": "user", "content": "we decided gym at 6pm"},])
     assert len(out2["errors"]) == sum(out2["error_census"].values())
     assert out2["error_census"]["entity_resolution_failed"] == 1
     assert out2["error_census"]["s5_failed"] == 1

@@ -53,6 +53,20 @@ from tortoise import code_freshness as _code_freshness
 # ``create_direct_edge`` / 2a-DIRECT transfer probe it in this exact order) —
 # imported, never re-listed, so the preview cannot drift from the write.
 from tortoise.live import EPISTEMIC_LABELS
+# #4282 owner decision 2026-12-07: `scope=` names the population on the search door.
+# The vocabulary and the three-part refusal live in `state_intent` (stdlib-only, so
+# no cycle) and are imported at module level rather than inline so the DOOR and the
+# SDK cannot word the same refusal differently.
+from tortoise.state_intent import (
+    SCOPES,
+    SCOPE_CURRENT,
+    SCOPE_CURRENT_LINE,
+    SCOPE_HISTORY,
+    SCOPE_OMITTED_LINE,
+    history_with_query_refusal,
+    include_retracted_conflict_refusal,
+    unknown_scope_refusal,
+)
 # ⛔ `is_terminal_status` is KEPT although no LIVE handler uses it (#11609 lane P12):
 # its one live consumer was `tortoise_query`'s `tag=` arm, and that door was ARCHIVED. The
 # CAPABILITY moved WITH it — `TortoiseSDK.search_knowledge`'s `tag=` arm now asks the
@@ -5883,22 +5897,56 @@ def tortoise_get_operator(id: str) -> dict:
     return point
 
 
-def tortoise_mitigate_operator(id: str, reason: str, strength: float = 0.5,
-                               credibility: str | int | float | None = None) -> dict:
+def tortoise_mitigate_operator(id: str, reason: str,
+                               magnitude: Literal[
+                                   "slight", "moderate", "strong", "decisive"
+                               ] | None = None,
+                               charge: Literal["decrease", "increase"] | None = None,
+                               credibility: str | int | float | None = None,
+                               strength: float | None = None) -> dict:
     """Create a mitigation Point that modulates an operator's edge strength.
 
-    MITIGATION STRENGTH SEMANTICS — single source of truth is the
-    tortoise/weights.py module docstring (#2315; product decision
-    2026-09-07: mitigation is a GRADED DAMPENER, not a refutation).
-    Sanctioned band: [0.10, 0.50] — 0.10 minor caveat (weakest), 0.50
-    major counter-evidence (STRONGEST; never >0.50 — would invert the
-    claim, use NAND). Formula: w_eff = w * (1 - strength); EP reads
-    mitigation_strength via compute_operator_weight (weights.py). Strength
-    is NOT how true the reason is and is NOT fused into the mitigation
-    point's prior. The decide tooling clamps to the band before writing.
+    MITIGATION SEMANTICS — single source of truth is the tortoise/weights.py
+    module docstring (#2315 as AMENDED by the #14936 owner ruling 2026-12-09: a
+    mitigation is a signed MODULATOR of the link's RELEVANCE, neutral exactly
+    1.0 — not a one-way dampener). Two claims can both be true and still be
+    irrelevant to each other, so relevance is its own axis; a mitigation says
+    how much a connection BEARS on the matter, never whether it is true.
 
-    reason: Why the edge is weaker than it appears.
-    strength: dampening strength in [0.10, 0.50] (0.50 = strong).
+    TWO CLOSED CHOICES, NEVER A FREE NUMBER. The magnitude ladder is geometric,
+    so up and down are equal and opposite in log space:
+
+      charge='decrease' (lower the link's relevance)
+          magnitude='slight'    ×0.80   barely less relevant
+          magnitude='moderate'  ×0.625  (DEFAULT)
+          magnitude='strong'    ×0.50   half as relevant
+          magnitude='decisive'  ×0.10   nearly irrelevant
+      charge='increase' (raise the link's relevance)
+          magnitude='slight'    ×1.25
+          magnitude='moderate'  ×1.60
+          magnitude='strong'    ×2.00   as relevant as it gets
+          magnitude='decisive'  REJECTED — no such cell (see below)
+
+    ⛔ `increase` stops at `strong`: relevance has a FLOOR (zero bearing) and no
+    ceiling above "fully bearing", so the asymmetric top is deliberate. Asking
+    for `increase` × `decisive` is REFUSED at this door rather than evaluated,
+    because any number it could return would be a down-shift handed to a caller
+    who asked for up.
+
+    The declared magnitude is the FULL effect; the ACTUAL effect is scaled by
+    how strong the mitigating premise itself is (its own EP confidence, 0.5 =
+    untouched → full effect, lower → shrinks toward neutral, 0 = exactly
+    neutral). A counter-argument against the reason therefore pulls the effect
+    toward neutral from whichever side it was on — doubt means less reason to
+    modulate. The mitigation sends no confidence of its own (ONTOLOGY §2): its
+    confidence is read only as that attenuation scale.
+
+    reason: Why the edge is less (or, on `increase`, more) relevant than it
+      appears.
+    magnitude: how far to move it — one of slight/moderate/strong/decisive
+      (`decisive` is `decrease`-only). Never a numeric magnitude: free 0-100
+      elicitation is measurably misread.
+    charge: 'decrease' (default, the tool's downward default) or 'increase'.
     credibility: optional starting belief for the mitigation reason itself
       (plain-language ladder gold/high/medium/low/unverified, T0-T4, or
       numeric 0-4) — stamped 'set-by-author'. Omit for the #2199 system
@@ -5909,37 +5957,175 @@ def tortoise_mitigate_operator(id: str, reason: str, strength: float = 0.5,
     call mints a NEW mitigation Point and returns its id, because a retraction
     is terminal (#432/#2422) and is never revived by a re-assertion.
     """
-    return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1), id, reason, strength, credibility)
+    # ⛔ THIS DOOR IS RETIRED (#4282 Phase 2) AND STILL SERVED through the #3883
+    # shim, so its OLD `strength=` spelling must keep answering — that is the
+    # contract `tools/surface_capstone_probe.py` probes and
+    # `tests/test_mcp_rename_table.py` pins. The free numeric magnitude is
+    # therefore absent from the LIVE container (`tortoise_adjust_relationship`)
+    # and present here, on the compatibility surface only, exactly as
+    # `tortoise_operator_action` and the `tortoise_delete` shim already are.
+    if strength is not None and (charge is not None or magnitude is not None):
+        return _SafeError({"error": (
+            "mitigate_operator: 'strength' and 'magnitude'/'charge' are the same "
+            "declaration in two spellings — pass the closed pair, or strength "
+            "alone (legacy).")})
+    if strength is not None:
+        return _safe(
+            _quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
+            id, reason, strength, credibility)
+    from tortoise.weights import MITIGATION_CHARGE_DEFAULT, MITIGATION_MAGNITUDE_DEFAULT
+    return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
+                 id, reason,
+                 charge=MITIGATION_CHARGE_DEFAULT if charge is None else charge,
+                 magnitude=(MITIGATION_MAGNITUDE_DEFAULT if magnitude is None
+                            else magnitude),
+                 credibility=credibility)
 
 
 def tortoise_file_decision(options: Any, evidence: Any,
-                           choice: int) -> dict:
+                           choice: int,
+                           option_entities: Any = None) -> dict:
     """File a simple decision directly to the graph.
 
-    Creates decision + options + evidence + IMPL edges atomically.
-    For low-stakes decisions where the answer is clear — no EP,
-    no calibration, no research cycles. Under 5 graph operations.
+    Writes the decision as an ``:Event {eventKind: decision}`` concluded at the
+    chosen option (an ``endedAt``, a ``selectedIn`` edge and the lifecycle word),
+    one ``consideredIn`` participation edge per option, one ``WorkItem`` entity
+    per option description (or — when ``option_entities`` is passed — no new
+    option node at all), and one ``statement`` Point per evidence string with an
+    IMPL edge to the chosen option. No ``pointKind: option`` is minted (#15147
+    S6). Under 5 graph writes per option.
 
     options: list of option descriptions (e.g. ["JSON", "YAML", "TOML"])
     evidence: list of evidence statements supporting the choice
     choice: 0-indexed option index (e.g. 0 = JSON)
+    option_entities: ids of EXISTING entities to use as the options; when this is
+        passed the option lists are read positionally and nothing is created
 
-    Returns {decision_id, option_ids: [...], evidence_ids: [...]}.
+    Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...]}.
     """
     options = _parse(options)
     evidence = _parse(evidence)
+    if option_entities is not None:
+        option_entities = _parse(option_entities)
     # #329 batch caps
     from tortoise.quota import MAX_FILE_DECISION_EVIDENCE, MAX_FILE_DECISION_OPTIONS
-    if isinstance(options, list) and len(options) > MAX_FILE_DECISION_OPTIONS:
-        return _SafeError({"error": f"file_decision options exceed the cap "
-                                    f"({MAX_FILE_DECISION_OPTIONS})",
-                           "code": ERR_QUOTA})
-    if isinstance(evidence, list) and len(evidence) > MAX_FILE_DECISION_EVIDENCE:
-        return _SafeError({"error": f"file_decision evidence exceeds the cap "
-                                    f"({MAX_FILE_DECISION_EVIDENCE})",
-                           "code": ERR_QUOTA})
+
+    #: Containers whose `len` IS the walk — exactly these types, not subclasses.
+    #: `__len__` on anything else is a CLAIM (a container of 51 ids may answer 1),
+    #: and a cap that believes it is a cap the caller writes through.
+    _COUNTED_BY_LEN = frozenset(
+        {list, tuple, dict, set, frozenset, str, bytes, bytearray, range})
+
+    def _menu(value: Any, truth_tested: bool = False) -> tuple[Any, int]:
+        """The value the writer will iterate, and how many items that is.
+
+        ⛔ THE CAP IS A SIZE TEST, NOT A TYPE TEST (#15520 review, rounds 2-6).
+        `isinstance(value, list)` is a cap a caller steps around by wrapping the
+        same ids in another container: `_parse` decodes JSON **strings** only, so
+        a JSON OBJECT arrives as a `dict` and a direct caller can pass a tuple —
+        and `sdk._file_decision` iterates whatever it gets (a dict iterates its
+        KEYS), writing one `consideredIn` edge per element. Measured before this
+        fix: 51 ids as a list → `ERR_QUOTA`, the same 51 as a tuple or as a dict's
+        keys → 51 edges written.
+
+        The count and the value are returned TOGETHER, and they are derived from
+        ONE walk: a value whose type is in `_COUNTED_BY_LEN` is counted by its own
+        `len` (the same number the writer walks — those are the builtins, where
+        `len` IS the truth), and EVERYTHING ELSE is materialised through the
+        ordinary iteration protocol and counted as the list the writer receives.
+        Materialising is what makes the invariant hold rather than merely read
+        well: a `__len__` of the caller's own invention cannot move the count, a
+        generator cannot be counted and then written empty, and the legacy
+        `__getitem__`-only sequence (no `__len__`, no `__iter__`, still iterable)
+        still walks.
+
+        A `str` is sized like any builtin, and NOT exempted: `_parse` has already
+        decoded a real JSON list/object, so a string surviving to here is the
+        un-decoded form the writer iterates one CHARACTER at a time
+        (`labels = list(options)`, `for ev in evidence`) — 51 WorkItems out of one
+        "option", which is the amplification this cap exists to stop.
+
+        A value that cannot be walked at all — a scalar, or a container whose
+        iteration raises — is REFUSED here as `-1`, and the caller answers
+        `ERR_INVALID` (a tool-level param error, never a raise: this helper runs
+        BEFORE `_safe`, so raising would take the exception out of the tool). The
+        refusal is not an over-block: the write would fail on the same walk. It is
+        also not the `#1934` case `_tag_gate` records — that note forbids refusing
+        a NON-list value the SDK writes happily, and this is a value it cannot
+        iterate at all.
+
+        A non-list value that IS walkable is CAPPED, never refused outright, for
+        that same #1934 reason — and `options` alone is exempt when it is FALSY, with
+        a count of 0, because `sdk._file_decision` TRUTH-TESTS it (`if options:`, then
+        labels from the graph) and skips it entirely. `evidence` and
+        `option_entities` are iterated UNCONDITIONALLY (a `for` and a comprehension),
+        so a falsy one is still walked and must still be sized — `truth_tested` says
+        which argument this is, per call.
+
+        The builtin test is IDENTITY, never `in`: a metaclass can define
+        `__eq__`/`__hash__` so that `type(value) in frozenset({list, ...})` is True
+        for its own class — the same `__len__` claim, one level up.
+        """
+        if value is None:
+            return None, 0
+        if any(type(value) is kind for kind in _COUNTED_BY_LEN):
+            return value, len(value)
+        if truth_tested:
+            # ⛔ THE TRUTH TEST COMES FIRST, and it is the WRITER's own test: `options`
+            # is reached through `if options:` and skipped entirely when falsy (labels
+            # then come from the graph). Materialising it before this check would turn
+            # a falsy container into a TRUTHY list — the caller's labels would silently
+            # replace the graph's names — and would charge a cap on items nobody walks.
+            try:
+                if not value:
+                    return value, 0
+            except Exception:  # an uncooperative `__bool__` is not a refusal
+                pass
+        try:
+            walkable = list(value)
+        except Exception:
+            # Not walkable. The WRITER cannot walk it either, so the write would fail
+            # on the same iteration — that is what makes refusal safe for every
+            # argument it iterates.
+            return value, -1
+        return walkable, len(walkable)
+
+    options, n_options = _menu(options, truth_tested=True)
+    evidence, n_evidence = _menu(evidence)
+    if option_entities is not None:
+        option_entities, n_option_entities = _menu(option_entities)
+    else:
+        n_option_entities = 0
+
+    # ONE loop, so the three arguments cannot drift apart in shape: a value the
+    # helper could not read is ERR_INVALID, a walkable one over its cap is
+    # ERR_QUOTA, and the bodies are the ones these doors already answer with.
+    for _name, _n, _cap in (
+            ("options", n_options, MAX_FILE_DECISION_OPTIONS),
+            ("evidence", n_evidence, MAX_FILE_DECISION_EVIDENCE),
+            ("option_entities", n_option_entities, MAX_FILE_DECISION_OPTIONS)):
+        if _n < 0:
+            return _SafeError({"error": f"file_decision {_name} is not a readable "
+                                        "list of items", "code": ERR_INVALID})
+        if _n > _cap:
+            return _SafeError({"error": f"file_decision {_name} exceed the cap "
+                                        f"({_cap})",
+                               "code": ERR_QUOTA})
+    # ⛔ `option_entities` is on the SAME AXIS as `options`: it opens the MENU
+    # instead of the labels (one `consideredIn` edge plus one existence probe per
+    # id, `sdk._file_decision`), and it arrived as a kwarg the two caps above never
+    # saw — 500 ids paid one quota unit and cleared a batch cap the description
+    # path respects. It is in the weight too, because the cap bounds ONE call and
+    # the weight is what the abuse engine sees.
     result = _safe(_quota_gated(_get_org_sdk().write_question, "points",
-                          abuse_weight=lambda r, a, k: 1 + len(a[0] or []) + len(a[1] or [])), options, evidence, choice)
+                          abuse_weight=lambda r, a, k: (
+                              1
+                              + max(len(a[0] or []),
+                                    len((k or {}).get("option_entities") or []))
+                              + len(a[1] or []))),
+                   options, evidence, choice, **(
+                       {} if option_entities is None
+                       else {"option_entities": option_entities}))
     # #3926: gate on the typed failure result, never on key presence.
     if not isinstance(result, _SafeError):
         # #3784: this call IS the observation — a decision was filed.
@@ -5953,17 +6139,17 @@ def tortoise_file_human_approval(approver_id: str, artifact_id: str,
     """File a human approval of a planning artifact to the graph (#531).
 
     Records an Event (eventKind: humanApproval) with full provenance
-    (approver, artifact, approved claims), creates a decision Point
-    (pointKind: humanApproval) that seeds grounding and carries an EP
-    evidence prior, and fans out unidirectional IMPL edges (label
-    approvedBy) from the approval Point to the approved claim Points so
-    dependent claims strengthen.
+    (approver, artifact, approved claims), carries the EP evidence prior on that
+    Event, and fans out unidirectional IMPL edges (label approvedBy) from it to
+    the approved claim Points so dependent claims strengthen. ⛔ No decision
+    Point is created any more (#15147 S7: a decision IS an Event), so
+    `decision_point_id` in the reply is always null.
 
     approver_id: Subject id of the human approving
     artifact_id: Object id, or the url of the document Source, of the artifact
         being approved
     point_ids: claim Point ids being approved
-    decision_content: optional content override for the decision Point
+    decision_content: optional content override for the approval record
 
     Returns {event_id, decision_point_id, impl_operator_ids, confidence_delta}.
     """
@@ -6905,22 +7091,32 @@ def tortoise_create_entity(type: str, name: str, props: Any = None,
     # `tortoise_diary_write` — the door `type="diary"` absorbs — never did, so
     # observing for the diary arm would be a product behaviour change smuggled
     # into a retirement (a diary entry flipping the dashboard to Connected).
-    # `subject`/`object`/`event`/`document` never observed either and must not
-    # start. See `_OBSERVING_ENTITY_TYPES` for the recorded set.
+    # `subject`/`object`/`document`/`diary` never observed and must not start;
+    # `event` observes ONLY persisted decision events (#15763) — see below.
     #
     # #3926: gate on the typed failure result, never on key presence — a user
     # prop named "error" must not suppress the observation.
-    if (not isinstance(result, _SafeError)
-            and str(type or "").strip().lower() in _OBSERVING_ENTITY_TYPES):
-        # Read the PERSISTED kind (the arm returns the node it wrote), never the
-        # one that was asked for — the same rule `tortoise_create_point` applies
-        # two hundred lines up, because the kind guard can re-route it (#9287).
+    if not isinstance(result, _SafeError):
+        _entity_type = str(type or "").strip().lower()
         _node = result.get("node") if isinstance(result, dict) else None
-        _recorded_kind = (_node.get("pointKind")
-                          if isinstance(_node, dict) else None)
-        _maybe_onboarding_auto_complete(
-            decision_observed=(str(_recorded_kind or "").strip().lower()
-                               in DECISION_SHAPED_POINT_KINDS))
+        if _entity_type in _OBSERVING_ENTITY_TYPES:
+            # Read the PERSISTED kind (the arm returns the node it wrote), never the
+            # one that was asked for — the same rule `tortoise_create_point` applies
+            # two hundred lines up, because the kind guard can re-route it (#9287).
+            _recorded_kind = (_node.get("pointKind")
+                              if isinstance(_node, dict) else None)
+            _maybe_onboarding_auto_complete(
+                decision_observed=(str(_recorded_kind or "").strip().lower()
+                                   in DECISION_SHAPED_POINT_KINDS))
+        elif _entity_type == "event":
+            # #15763 (#15147): the live decision model records a decision as an
+            # :Event with eventKind 'decision' (or namespaced 'core:decision')
+            # rather than a Point. Observe ONLY persisted decision events so
+            # ordinary events (meeting, deployment, etc.) still observe nothing.
+            _recorded_event_kind = (_node.get("eventKind")
+                                    if isinstance(_node, dict) else None)
+            if _is_decision_event_kind(_recorded_event_kind):
+                _maybe_onboarding_auto_complete(decision_observed=True)
     return result
 
 
@@ -7006,10 +7202,22 @@ def tortoise_delete_knowledge(id: str, dry_run: bool = False,
         receipt["edges"] = preview.get("edges", [])
         return receipt
     _deletion.verify(confirmation, target=id)
+    # ⛔ #15195: a delete is not BELIEF-NEUTRAL, and the caller must be told. A
+    # member or a source carries choice-set memberships, and removing one deletes
+    # the couplings (pair operators) that set recorded for it, plus any mitigation
+    # history hanging off them — both irreversible. The SDK cannot see this: its
+    # `delete_knowledge` returns a bool by contract, so the cascade publishes its
+    # receipt on the instance and this door attaches it. Additive: the two keys
+    # that were always here are unchanged, and `choice_sets` appears only when a
+    # cascade actually removed something.
     result = _safe(delete, id)
     if isinstance(result, _SafeError):
         return result
-    return {"deleted": bool(result), "id": id}
+    reply: dict = {"deleted": bool(result), "id": id}
+    _cascade = getattr(sdk, "last_choice_set_receipt", None)
+    if _cascade:
+        reply["choice_sets"] = _cascade
+    return reply
 
 
 def tortoise_delete(id: str, dry_run: bool = False,
@@ -7032,14 +7240,24 @@ def tortoise_operator_action(action: str, id: str, reason: str | None = None,
                              bias: float | None = None,
                              precision: float | None = None,
                              consistency: float | None = None,
-                             directness: float | None = None) -> dict:
+                             directness: float | None = None,
+                             magnitude: str | None = None,
+                             charge: str | None = None) -> dict:
     """Consolidated operator write action — action=mitigate|annotate.
 
-    mitigate: reason (required) + strength (0-1, default 0.5) + credibility (an
-    optional validated label) — creates/updates a CURRENT mitigation Point
+    mitigate: reason (required) + magnitude/charge (the closed choices, see
+    `tortoise_mitigate_operator`) or the LEGACY `strength` (0-1) + credibility
+    (an optional validated label) — creates/updates a CURRENT mitigation Point
     (idempotent only while it is current: a re-assertion after withdrawal mints
     a NEW Point). annotate: bias/precision/consistency/directness (all
     required, 0-1).
+
+    ⛔ `strength` SURVIVES HERE ON PURPOSE (#14936). This is the RETIRED
+    spelling, kept answering through the #3883 shim precisely so an old caller
+    keeps working; `tortoise_mitigate_operator` and `tortoise_adjust_relationship`
+    no longer offer a free numeric magnitude, because those are the doors that
+    ELICIT. Keeping the compatibility arm here is the same asymmetry the
+    `tortoise_delete` shim above already has.
 
     ⛔ `credibility` is CARRIED here, never dropped (#12915 review F4):
     `mitigate_operator` takes it as a validated label, and this handler used to
@@ -7066,16 +7284,44 @@ def tortoise_operator_action(action: str, id: str, reason: str | None = None,
                 f"{', '.join(stray)} — those belong to the 'annotate' arm. "
                 "ONE arm per call: a silent partial write is indistinguishable "
                 "from a full one.")})
+        # `strength` and the closed pair are the SAME declaration in two
+        # spellings, so declaring both is refused rather than silently letting
+        # one win — the caller cannot tell which the graph recorded (#14936).
+        if strength is not None and (magnitude is not None or charge is not None):
+            return _SafeError({"error": (
+                "operator_action(action='mitigate') cannot record both "
+                "'strength' and 'magnitude'/'charge' — they are the same "
+                "declaration in two spellings. Pass magnitude/charge (the "
+                "closed choices), or strength alone (legacy).")})
+        if magnitude is not None or charge is not None:
+            return _safe(
+                _quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
+                id, reason,
+                **({} if magnitude is None else {"magnitude": magnitude}),
+                **({} if charge is None else {"charge": charge}),
+                credibility=credibility)
+        if strength is None:
+            # ⛔ NEITHER spelling declared, so the DOCUMENTED DEFAULT governs
+            # (#14936: `decrease` × `moderate`, ×0.625). It must NOT fall through
+            # to the legacy 0.5, which the ladder reads as `strong` (×0.50): that
+            # was the old implicit default, and it is a different effect from the
+            # one every other door advertises.
+            from tortoise.weights import MITIGATION_CHARGE_DEFAULT, MITIGATION_MAGNITUDE_DEFAULT
+            return _safe(
+                _quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
+                id, reason, charge=MITIGATION_CHARGE_DEFAULT,
+                magnitude=MITIGATION_MAGNITUDE_DEFAULT, credibility=credibility)
         return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
-                     id, reason, 0.5 if strength is None else strength, credibility)
+                     id, reason, strength, credibility)
     if action == "annotate":
         dims = (bias, precision, consistency, directness)
         if any(d is None for d in dims):
             return _SafeError({"error": "operator_action(action='annotate') requires "
                                          "bias, precision, consistency, directness"})
         stray = [name for name, value in zip(
-            ("reason", "strength", "credibility"),
-            (reason, strength, credibility), strict=True) if value is not None]
+            ("reason", "strength", "credibility", "magnitude", "charge"),
+            (reason, strength, credibility, magnitude, charge), strict=True)
+            if value is not None]
         if stray:
             return _SafeError({"error": (
                 f"operator_action(action='annotate') cannot record "
@@ -8277,6 +8523,45 @@ def _row_section_envelope(result: Any) -> Any:
     )
 
 
+def _with_scope_note(payload: Any, note: str) -> Any:
+    """Add the ONE-LINE `scope` notice to the shape the arm returned (#15563).
+
+    ⛔ WHY THIS EXISTS INSTEAD OF A DICT SPREAD. The first cut did
+    `{**payload, "scopeNote": note}` behind an `isinstance(payload, dict)` gate, and
+    `_row_section_envelope` turns every LIST arm into a `ToolResult` — so `hybrid`,
+    the only arm whose PAGE is the routed population, never carried the note while the
+    dict-shaped `issue_insight` arm (which runs its own search behind a relevance
+    gate) did. A reviewer measured it end to
+    end: `hybrid: type=ToolResult note=None`. The advertised feature was therefore
+    absent from the surface it was written for.
+
+    ⛔ SO THE MAPPING BRANCH IS GONE (#15583 review, P2 — measured): every call site is
+    gated on the arm applying `scope`, and the ONE arm that does (`hybrid`) calls
+    `_tortoise_fts_query`, which returns rows — so a successful payload is ALWAYS a
+    ``ToolResult``, and a ``dict`` here is always a refusal (returned untouched).
+    Keeping `{**payload, "scopeNote": note}` alive as a second branch would be a path
+    no call can reach, which is exactly what a reader would take as evidence that some
+    arm still answers a mapping.
+
+    The note rides ``structured_content``, next to the ``result`` rows
+    ``_row_section_envelope`` put there. ⚠️ The ``content`` text is the rows' JSON and
+    stays a LIST: making it an object to carry a notice would change the wire shape of
+    every search reply, which is the kind of collateral a notice does not get to cause.
+
+    A refusal (``_SafeError``) is returned untouched — it already carries the reason.
+    """
+    if isinstance(payload, dict):
+        return payload
+    structured = getattr(payload, "structured_content", None)
+    # ⛔ NO `"error"` TEST HERE (#15583 review, P2): a refusal is a `_SafeError`, which IS
+    # a dict and returns above, and `_row_section_envelope` builds this dict as
+    # `{"result": rows}` — so an error key can never be on this path.
+    if isinstance(structured, dict):
+        return payload.model_copy(
+            update={"structured_content": {**structured, "scopeNote": note}})
+    return payload
+
+
 def tortoise_overview(section: str | None = None,
                       entity_id: str | None = None,
                       days: int = 30,
@@ -8460,6 +8745,7 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
                               limit: int | None = None,
                               offset: int = 0,
                               include_retracted: bool = False,
+                              scope: str | None = None,
                               min_confidence: float = 0.0,
                               order_by: str = "relevance",
                               threshold: float = 0.0,
@@ -8475,9 +8761,108 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     """Find things by text — full-text and hybrid (#4282 row 3).
 
     One search door; `mode` selects the question (hybrid | full_text | tag |
-    sessions | entry_points | issue_insight). Every arm answers with the rows its
-    own read returned, and an unknown mode refuses naming the valid set.
+    sessions | entry_points | issue_insight). `scope` names the POPULATION
+    (current | history | all). Every arm answers with the rows its own read
+    returned, and an unknown mode or scope refuses naming the valid set.
     """
+    # ── `scope=` — the caller-named population (owner decision 2026-12-07) ──
+    #
+    # ⛔ `scope: str | None = None` in the SIGNATURE, with `default: "current"`
+    # advertised by `_with_search_scope_help` (tool_registry). `None` is what makes
+    # "the caller never named a word" OBSERVABLE, which is the precondition for the
+    # one-line notice below — with a `"current"` literal in the signature, an
+    # explicit `scope='current'` would be indistinguishable from an omission and the
+    # notice would fire on a caller who had already said exactly what they meant.
+    # The SERVED schema is still the approved `scope="current"` (see the helper),
+    # so a caller reading the tool sees the default the decision specified.
+    scope_omitted = scope is None or (isinstance(scope, str) and not scope.strip())
+    # ⛔ VALIDATED HERE *AND* IN THE SDK, deliberately: this door refuses before the
+    # read so the sentence a caller sees is the `scope` one rather than an arm-guard
+    # sentence about a different argument, and the SDK keeps its own guard for
+    # non-MCP callers. Both render the SAME functions, so they cannot disagree.
+    if not scope_omitted and (not isinstance(scope, str) or scope.strip().lower() not in SCOPES):
+        return _SafeError({"error": unknown_scope_refusal(scope)})
+    _scope_word = SCOPE_CURRENT if scope_omitted else scope.strip().lower()
+    # ⛔ `history` IS AN ENUMERATION AND CANNOT CARRY A `query` (#15563 review, P1).
+    # Refused at the DOOR, through the shared sentence, so the caller is told about
+    # the word they passed — reaching the SDK instead produces a sentence about
+    # `ended_scope`, a parameter this door does not expose.
+    # ⛔ `query is not None`, NOT truthiness: `""` was SENT, and it is counted as
+    # sent by the very list the arm refuses by (`_retrieval_knobs` reads
+    # `query is not None`), so a truthy gate let `query=""` slip past this sentence
+    # and reach `ended_scope`'s — the "parameter this door does not expose" sentence
+    # this guard exists to prevent (#15563 review, P2).
+    # ⛔ AND ONLY WHERE `scope` IS APPLIED (#15563 review, P2 — measured): on the arms
+    # that refuse `scope`, this sentence's own remedy is refused as well, so firing it
+    # there costs a second round trip where the arm's sentence names the mode. Read
+    # from the SDK's table, never a literal, so the two cannot drift.
+    #
+    # ⛔ AND ONLY FOR A FAMILY THE ENDED READ SERVES (#15583 review, P2 — measured).
+    # `history` maps to `enumerate_ended`, which REFUSES a family with no lifecycle
+    # (`event`/`operator`/`source` — `tortoise/ended.py`), and the router gates on the
+    # same table. Firing this sentence for `entity_type='event'` therefore prescribes
+    # "keep `scope='history'`, omit `query`" — a call that arm REFUSES — which is the
+    # two-hop repair this sentence exists to remove. The table is READ, not re-typed.
+    #
+    # ⛔ THE LOOKUP IS TYPED BEFORE IT NORMALISES (#15563 review, P2 — measured).
+    # `(mode or "hybrid").strip().lower()` is the SDK's own expression and there it runs
+    # INSIDE `_safe`, which converts a truthy non-str `mode` into an error payload; the
+    # same expression here ran OUTSIDE `_safe`, so `mode=5` raised `AttributeError` out of
+    # the tool body — a new un-funnelled crash path for a value the served schema cannot
+    # describe (it types `mode` as a string, so only an in-process caller reaches it).
+    # ⛔ IT MIRRORS `(mode or "hybrid")`, FALSY SPELLINGS INCLUDED (#15583 review, P2 —
+    # measured): a plain `isinstance(mode, str)` guard dropped `mode=0`/`False`/`[]` from
+    # the arm lookup, where the SDK reads every falsy value as `hybrid` and routes — so a
+    # history-shaped question with `mode=0` lost its notice, condition 1's silence for a
+    # spelling the SDK accepts. A TRUTHY non-str names no arm, so no `scope` guard fires
+    # and the caller gets the funnelled `_safe` payload — as `main` did.
+    _mode_or_default = mode or "hybrid"
+    _arm_mode = (_mode_or_default.strip().lower()
+                 if isinstance(_mode_or_default, str) else None)
+    if _arm_mode is None:
+        _scope_applies = False
+    else:
+        _scope_applies = "scope" in TortoiseSDK.SEARCH_ARM_ARGUMENTS.get(
+            _arm_mode, frozenset())
+    # The families `enumerate_ended`, the state router and `scope='history'` all serve —
+    # one table (`tortoise/ended.FAMILIES`), read here so a sentence cannot prescribe a
+    # value the read refuses on this `entity_type` (#15583 review, P2 — measured).
+    from tortoise.ended import FAMILIES as _ENDED_FAMILIES
+    # ⛔ TYPED BEFORE IT HASHES (#15583 review, P2 — measured): `entity_type in <dict>`
+    # raises `TypeError: unhashable type: 'list'` for a list/dict, OUTSIDE `_safe` — the
+    # same escape round 2 closed for `mode`. A non-str `entity_type` is served by no arm,
+    # so no `scope` guard fires and the SDK's own `entity_type` sentence answers from
+    # inside `_safe`, which is where `main` put it.
+    _history_served = isinstance(entity_type, str) and entity_type in _ENDED_FAMILIES
+    if (_scope_applies and _history_served and _scope_word == SCOPE_HISTORY
+            and query is not None):
+        return _SafeError({"error": history_with_query_refusal(
+            include_retracted=bool(include_retracted))})
+    # ⛔ ARM-GATED LIKE ITS SIBLING ABOVE (#15563 review, P2 — measured). Without
+    # `_scope_applies`, `mode='sessions'` + `include_retracted=True` + a CONFLICTING
+    # scope (`history`) was answered with "Pass `scope='all'` for both" — a call that arm
+    # REFUSES — while the arm's own "cannot be applied on mode" sentence (the one-hop
+    # repair) never got to speak.
+    #
+    # ⛔ AND `current` IS NOT A CONFLICT (#15563 review, P1 — measured). `current` is the
+    # schema's advertised `default`, so a client that MATERIALISES that default sent
+    # `scope='current'` beside `include_retracted=True` — a call `main` SERVED (resolved to
+    # `all`) and that the first cut refused, against the owner decision's condition 2 ("the
+    # deprecated spelling keeps an existing call's read"). The advertised default is read
+    # as "the caller named no DIFFERENT population", and the deprecation resolves it to
+    # `all` as before. `history` still conflicts: no client can restate it by materialising
+    # a default, and it means a population `include_retracted` cannot widen.
+    # ⛔ `history` IS THE ONLY REACHABLE CONFLICT (#15583 review, P2): an OMITTED word
+    # IS `SCOPE_CURRENT` and `all` agrees with the alias, so `not in (all, current)`
+    # was two conjuncts saying what this one value says.
+    if (_scope_applies and include_retracted and _scope_word == SCOPE_HISTORY):
+        return _SafeError({"error": include_retracted_conflict_refusal(
+            scope, history_served=_history_served)})
+    # ⛔ `scope` FORWARDED AS `None` WHEN OMITTED, never as `"current"`: the SDK
+    # distinguishes the two (an explicit `current` suppresses the ENDED route, an
+    # omission keeps today's behaviour), and collapsing them here would make the
+    # served help false for one of the two spellings (#15563 review, P2).
+    _scope_fwd = None if scope_omitted else _scope_word
     # ⛔ #12582 CARRIED TO THIS DOOR FROM THE ARCHIVED `tortoise_query` (#11609 lane
     # P12). A `kind` that is SET but not a string (`True`, `1`, `5`, `["statement"]`)
     # can never MATCH: the accessor builds an equality against a string property, so
@@ -8508,14 +8893,87 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # the list arms (`hybrid`, `sessions`, `entry_points`) ship `{"result": [...]}`
     # exactly as the doors they absorbed did; the dict arms (`tag`'s page,
     # `issue_insight`) and any `_SafeError` refusal pass through untouched.
-    return _row_section_envelope(_safe(
+    payload = _row_section_envelope(_safe(
         _get_org_sdk().search_knowledge, query, mode, kind=kind, tag=tag,
         entity_type=entity_type, limit=limit, offset=offset,
-        include_retracted=include_retracted, min_confidence=min_confidence,
+        include_retracted=include_retracted, scope=_scope_fwd,
+        min_confidence=min_confidence,
         order_by=order_by, threshold=threshold,
         relationship_filter=relationship_filter,
         traversal_path=traversal_path, agent=agent, topics=topics, after=after,
         before=before, title=title, body=body, repo=repo))
+    # ── THE UNCERTAINTY LINE (owner decision 2026-12-07, condition 1) ──
+    #
+    # "Omitting it must never be wrong silently." When the caller never named a
+    # `scope` and the question LOOKS like a history question, say so in one line and
+    # name the word — the caller learns the explicit spelling from the reply that
+    # used the implicit one.
+    #
+    # ⛔ IT CLAIMS ONLY WHAT IS CERTAIN. The SDK's router fires only for a PLAIN
+    # question (a retrieval knob at a non-default value suppresses it), and this note
+    # does not know that gate's outcome — so it says the question LOOKS like a
+    # history question and names the word. It must NOT claim "it was answered from
+    # the ended population": with `threshold=0.3` that sentence would be false, and a
+    # wrong cause is worse than no note.
+    #
+    # ⛔ IT MUST REACH THE SHAPE THE ARM ACTUALLY RETURNS (#15563 review, P1). The
+    # first cut gated on `isinstance(payload, dict)`, and `_row_section_envelope`
+    # turns every LIST arm into a `ToolResult` — so `hybrid` (the only arm whose PAGE
+    # is the routed population; `entry_points`/`issue_insight` also reach the router,
+    # then drop or gate its rows) never carried the note, while the dict-shaped
+    # `issue_insight` arm, which the gate let through, did. Measured by a reviewer end
+    # to end: `hybrid: type=ToolResult note=None`. The note now goes into
+    # `structured_content` for a `ToolResult`; a mapping on this path is a REFUSAL and
+    # is returned untouched (`_with_scope_note`), so there is no second shape.
+    #
+    # ⛔ ADDITIVE AND ONLY ON A WORD THAT DOES NOT ROUTE: a caller who named `history` or
+    # `all` has nothing to be told — they already chose a population. `_SafeError` payloads
+    # carry the refusal instead, and a non-`scope` arm has no population to report.
+    #
+    # ⛔ AND AN EXPLICIT `current` GETS ITS OWN LINE (#15563 review, P1 — measured).
+    # `current` is the schema's advertised `default`, and NAMING it suppresses the ENDED
+    # route (the LIVE commitments population still routes)
+    # — so the client that materialises the advertised default holds a DIFFERENT read from
+    # the one an omission gets, and the first cut said nothing at all about it
+    # (`explicit current -> scopeNote: None`). That is condition 1's silence one spelling
+    # over. `SCOPE_OMITTED_LINE` cannot be reused: it begins "`scope` was not given", which
+    # is FALSE here, and a wrong cause is worse than no note.
+    #
+    # ⛔ AND ONLY ON AN ARM THAT APPLIES `scope` (#15563 review, P1 — measured).
+    # `scope` is in ONE arm's argument set (`TortoiseSDK.SEARCH_ARM_ARGUMENTS`), so the
+    # note's own prescription (`scope='all'`) is REFUSED on the other five — the reply
+    # that told a caller to act would hand them an error. (Not "nothing routes there":
+    # `entry_points` and `issue_insight` do reach the router; they just do not apply a
+    # population, which is why their replies cannot be prescribed one.)
+    # The table is READ, not re-typed: a second literal would be a second home, and
+    # the note would outlive the set it describes.
+    # ⛔ AND NOT BESIDE `include_retracted` (#15583 review, P1 — measured). The
+    # deprecated flag resolves the read to `all` (`sdk.py` floors `scope_word` to
+    # `SCOPE_ALL`), so on that path BOTH notes would be false: the omitted one tells a
+    # caller holding both populations to pass `scope='all'`, and the explicit one says
+    # the live graph was named while the read carried the ended rows too. A wrong cause
+    # is worse than no note — and here the caller's read was never live-only, so there
+    # is no silence to close either.
+    # ⛔ AND ONLY FOR A FAMILY `scope='history'` SERVES (#15583 review, P2 — measured):
+    # both notes name that value as one of the two ways out, and `enumerate_ended`
+    # refuses a family with no lifecycle, so for `entity_type='event'` the note would
+    # prescribe a call the read rejects. There is no silence to close on that path
+    # either — the population does not exist for the family, so the relevance read is
+    # the only answer. (The router's `missed_route` report exists but this door has no
+    # sink for it, so there is no remedy a note could offer that the read accepts.)
+    # ⛔ NORMALISED THE WAY THE SDK NORMALISES IT (#15563 review, P2 — measured):
+    # `search_knowledge` does `(mode or "hybrid").strip().lower()`, and the served
+    # `mode` is an unconstrained string, so `mode='Hybrid'` / `' hybrid '` route and
+    # serve the ended rows — and an un-normalised lookup here dropped the note, which
+    # is condition 1's silence for a spelling the SDK accepts.
+    if (_scope_applies and _history_served and query and not include_retracted
+            and _scope_word == SCOPE_CURRENT):
+        from tortoise.state_intent import ENDED, detect_state_question
+        if detect_state_question(query).population == ENDED:
+            payload = _with_scope_note(
+                payload,
+                SCOPE_OMITTED_LINE if scope_omitted else SCOPE_CURRENT_LINE)
+    return payload
 
 
 def tortoise_list_knowledge(kind: str = "claim",
@@ -8971,7 +9429,10 @@ def tortoise_supersede_knowledge(old_id: str, new_id: str,
 
 def tortoise_adjust_relationship(id: str,
                                  reason: str | None = None,
-                                 strength: float | None = None,
+                                 magnitude: Literal[
+                                     "slight", "moderate", "strong", "decisive"
+                                 ] | None = None,
+                                 charge: Literal["decrease", "increase"] | None = None,
                                  credibility: str | int | float | None = None,
                                  bias: float | None = None,
                                  precision: float | None = None,
@@ -8982,8 +9443,10 @@ def tortoise_adjust_relationship(id: str,
 
     Dispatches on the ADJUSTMENT:
 
-      reason=/strength=/credibility=  → MITIGATE (the graded dampener). Was
-                                        `tortoise_mitigate_operator`.
+      reason=/magnitude=/charge=/credibility=
+                                      → MODULATE the link's relevance (the
+                                        signed modulator, neutral exactly 1.0).
+                                        Was `tortoise_mitigate_operator`.
       bias/precision/consistency/directness
                                       → ANNOTATE the four dimensions. Was
                                         `tortoise_annotate_operator`.
@@ -8992,6 +9455,14 @@ def tortoise_adjust_relationship(id: str,
     published, and selects the same two arms explicitly — so that door retires
     here as well, with no third code path. An unknown `action` is refused with the
     two values that exist (never defaulted: a wrong arm writes the wrong thing).
+
+    ⛔ `strength` is GONE from this door (#14936). It was a free numeric
+    magnitude, and this is the door the onboarding document TEACHES — so leaving
+    it here kept the unusable elicitation alive on the surface that a reader
+    actually follows. `charge`/`magnitude` are closed choices with the ladder
+    bracketed in `tortoise_mitigate_operator`'s description; the numeric spelling
+    still answers on the retired `tortoise_operator_action` shim and on the SDK
+    method, which the ingest connection contract depends on.
 
     ⛔ Annotating a link IS `update_knowledge` on it (`beta-sdk-surface.md` row 25,
     which states it in both directions) — the container accepts it because the
@@ -9003,8 +9474,9 @@ def tortoise_adjust_relationship(id: str,
         if action not in ("mitigate", "annotate"):
             return _SafeError({
                 "error": (f"adjust_relationship: unknown action {action!r} — the "
-                          "documented values are 'mitigate' (reason=/strength=) "
-                          "and 'annotate' (bias/precision/consistency/directness)."),
+                          "documented values are 'mitigate' (reason=/magnitude=/"
+                          "charge=) and 'annotate' "
+                          "(bias/precision/consistency/directness)."),
                 "code": ERR_INVALID})
         if action == "annotate" and any(d is None for d in dims):
             return _SafeError({
@@ -9019,13 +9491,14 @@ def tortoise_adjust_relationship(id: str,
         # ⛔ ONE arm per call — the SAME rule the fields-only spelling below
         # enforces. A keyword the chosen arm cannot record is REFUSED here, not
         # dropped: the `action=` spelling used to hand `credibility` (and
-        # `bias..directness` under 'mitigate', `reason`/`strength` under
+        # `bias..directness` under 'mitigate', `reason`/`magnitude` under
         # 'annotate') to `tortoise_operator_action`, which discarded whatever its
         # single branch did not read and returned success (#12915 review F4).
         if action == "annotate":
             stray = [name for name, value in
-                     (("reason", reason), ("strength", strength),
-                      ("credibility", credibility)) if value is not None]
+                     (("reason", reason), ("magnitude", magnitude),
+                      ("charge", charge), ("credibility", credibility))
+                     if value is not None]
         else:
             stray = [name for name, value in zip(
                 ("bias", "precision", "consistency", "directness"), dims,
@@ -9041,13 +9514,21 @@ def tortoise_adjust_relationship(id: str,
                           "from a full one."),
                 "code": ERR_INVALID})
         if action == "mitigate":
+            # Routed through the retired shim, exactly as before (#14936 kept the
+            # ROUTE and changed the KEYWORDS): `tortoise_operator_action` owns the
+            # one-arm rules for this arm, and sending this spelling straight to
+            # `tortoise_mitigate_operator` would leave the two doors disagreeing
+            # again — the #12915 F4 defect this routing exists to close. The shim
+            # still accepts the legacy numeric `strength` for old callers; this
+            # door does not offer it, so it is never forwarded.
             return tortoise_operator_action(
                 action, id, reason=reason,
-                strength=0.5 if strength is None else strength,
+                **({} if magnitude is None else {"magnitude": magnitude}),
+                **({} if charge is None else {"charge": charge}),
                 credibility=credibility)
-        # The annotate arm takes the four dimensions and NOTHING else: `strength`
-        # has a mitigate-side default, so forwarding it here would hand the
-        # annotate branch a keyword it must refuse (#12915 review).
+        # The annotate arm takes the four dimensions and NOTHING else: every
+        # mitigate-side keyword has a default, so forwarding one here would hand
+        # the annotate branch a keyword it must refuse (#12915 review).
         return tortoise_operator_action(
             action, id, bias=bias, precision=precision, consistency=consistency,
             directness=directness)
@@ -9063,28 +9544,34 @@ def tortoise_adjust_relationship(id: str,
                       "so pass all four or none."),
             "code": ERR_INVALID})
     if named_dims:
-        if reason is not None or strength is not None or credibility is not None:
+        if (reason is not None or magnitude is not None or charge is not None
+                or credibility is not None):
             return _SafeError({
                 "error": ("adjust_relationship: ONE arm per call — the annotation "
-                          "arm records the four dimensions and the mitigation arm "
-                          "records a reason + strength. Send them as two calls."),
+                          "arm records the four dimensions and the modulation arm "
+                          "records a reason + magnitude/charge. Send them as two "
+                          "calls."),
                 "code": ERR_INVALID})
         return tortoise_annotate_operator(id, bias, precision, consistency,
                                          directness)
 
-    if reason is not None or strength is not None or credibility is not None:
+    if (reason is not None or magnitude is not None or charge is not None
+            or credibility is not None):
         if not reason:
             return _SafeError({
-                "error": ("adjust_relationship: the mitigation arm requires "
-                          "'reason' — strength= alone says how much weaker the "
-                          "edge is without saying why."),
+                "error": ("adjust_relationship: the modulation arm requires "
+                          "'reason' — magnitude=/charge= alone says how far to "
+                          "move the edge without saying why."),
                 "code": ERR_INVALID})
         return tortoise_mitigate_operator(
-            id, reason, 0.5 if strength is None else strength, credibility)
+            id, reason,
+            **({} if magnitude is None else {"magnitude": magnitude}),
+            **({} if charge is None else {"charge": charge}),
+            credibility=credibility)
 
     return _SafeError({
-        "error": ("adjust_relationship: nothing to adjust — pass reason=/strength= "
-                  "to mitigate the edge, or all four of bias/precision/"
+        "error": ("adjust_relationship: nothing to adjust — pass reason=/magnitude=/"
+                  "charge= to modulate the edge, or all four of bias/precision/"
                   "consistency/directness to annotate it."),
         "code": ERR_INVALID})
 
@@ -9242,28 +9729,63 @@ def tortoise_refresh_confidence(scope: str | None = None,
     return tortoise_set_point_baseline(point_id, alpha, beta)
 
 
-def tortoise_write_question(options: Any, evidence: Any, choice: int) -> dict:
+def tortoise_write_question(options: Any, evidence: Any, choice: int,
+                            option_entities: Any = None) -> dict:
     """File a QUESTION with its options and the evidence behind them (#4282 row 20).
 
     Was `tortoise_file_decision` — it was filing a *question* and calling it a
-    decision (`beta-sdk-surface.md`). The body is that handler, unchanged: a
-    question Point, one Point per option, one per evidence statement, and the IMPL
-    edges between them, written atomically.
+    decision (`beta-sdk-surface.md`). The body is that handler, and since #15147
+    S6 it writes the decision MODEL rather than the retired one: the decision is
+    an `:Event {eventKind: decision}` concluded at the chosen option, each option
+    is an ENTITY joined by a `consideredIn` participation edge (one draft
+    `WorkItem` per description, or the existing ids in `option_entities`), and the
+    evidence statements are `statement` Points IMPL'd to the CHOSEN OPTION —
+    reasons never hang off the decision (`ONTOLOGY.md` §2). No `pointKind: option`
+    is written.
+
+    Returns {decision_id, outcome, option_ids, evidence_ids}.
     """
-    return tortoise_file_decision(options, evidence, choice)
+    if option_entities is None:
+        return tortoise_file_decision(options, evidence, choice)
+    return tortoise_file_decision(options, evidence, choice,
+                                  option_entities=option_entities)
 
 
 def tortoise_record_decision(approver_id: str, artifact_id: str, point_ids: Any,
                              decision_content: str | None = None) -> dict:
     """Record that a question was resolved — the human-approval record (#4282 row 21).
 
-    Was `tortoise_file_human_approval`. The body is that handler, unchanged: an
-    Event (eventKind humanApproval) with full provenance, a decision Point that
-    carries an EP evidence prior, and unidirectional IMPL (approvedBy) edges to
-    the approved claims.
+    Was `tortoise_file_human_approval`. The body is that handler: an Event
+    (eventKind humanApproval) with full provenance, the EP evidence prior carried
+    on that Event, and unidirectional IMPL (approvedBy) edges to the approved
+    claims. ⛔ It no longer creates a decision Point (#15147 S7), so
+    `decision_point_id` in the reply is null.
     """
     return tortoise_file_human_approval(approver_id, artifact_id, point_ids,
                                         decision_content)
+
+
+def tortoise_rank_options(decision: str) -> dict:
+    """Rank the options one decision is weighing, against each other (#15147 S9).
+
+    Read-only: a what-if scenario over the decision's committed neighbourhood plus
+    its own drafts, boundary held still, writing no posterior, no edge message, no
+    journal record and no dirty flag. Each row is
+    {option_id, rank, confidence, role, basis}, and `basis` is mandatory — it says
+    the number came from a `scenario`, which per-node basis it stood on, and the
+    `ep_version` it stood on, so a what-if number can never be read as this
+    graph's belief. `role` (considered / selected / rejected) is DERIVED from the
+    decision's `selectedIn` edges, never stored.
+
+    `decision` takes a decision Event's id (or eventId). Anything that is not
+    `eventKind: decision` is refused — including a retired `pointKind: decision`
+    Point, which is named as such rather than silently ranked.
+
+    Returns {decision_id, selected, options, menu, basis, boundary, scope,
+    non_participating, unresolved}. `selected` is a LIST: a decision may ratify
+    more than one option (#15195), so a single value could not report it.
+    """
+    return _safe(_get_org_sdk()._rank_options, decision)
 
 
 _GET_TYPES = ("point", "operator", "entity", "event", "session",
@@ -9486,11 +10008,19 @@ def tortoise_promote_point(point_id: str) -> dict:
 
 
 def tortoise_belief_timeline(topic: str, limit: int = 50) -> dict:
-    """Dated, ordered belief chain for a topic (J-4, #786/#787).
+    """Dated, ordered chain of DECISIONS about a topic (J-4, #786/#787).
 
-    Decision Points aboutObject-connected to the topic entity, validFrom-
-    ordered (superseded priors kept visible via the CORRECTS chain), each
-    with {content, pointKind, validFrom, status, linked_by, related}.
+    Concluded decision Events (`eventKind: decision`, `endedAt` set and at least
+    one `selectedIn` edge) aboutObject-connected to the topic entity, oldest first,
+    each with {decision_id, content, eventKind, endedAt, status, selected}. Since
+    #15147 S7 the population is decision EVENTS, not Decision Points — a decision is
+    an Event now, so a Point-shaped read silently stopped matching new decisions.
+    `selected` is a list, because a decision may choose more than one option
+    (#15195 retired the single-valued `outcome`).
+    `status` lets a concluded-then-replaced decision read as replaced, which is
+    how "which superseded which" is answered; a decision that ended WITHOUT a
+    selection (called off, or replaced before concluding) did not conclude and is
+    not in the chain. `limit` is a newest-end window.
 
     ⛔ The rows are returned INSIDE ``{"result": [...]}``, and the annotation
     stays ``-> dict``, because `TortoiseSDK.belief_timeline` returns a LIST
@@ -9583,6 +10113,18 @@ _ONBOARDING_STATE_TTL = 60.0
 # label, not of the evidence. `criterion`/`evidence` are deliberately NOT in the
 # set: both protocols file them as REASONS, and a bare reason is no decision.
 DECISION_SHAPED_POINT_KINDS = frozenset({"decision", "option"})
+
+# #15763 (#15147): the live decision model records decisions as :Event nodes
+# with eventKind 'decision' (or namespaced 'core:decision'), matching
+# `tortoise/onboarding/state.py::DECISION_EVIDENCE_EVENT_KINDS`.
+DECISION_SHAPED_EVENT_KINDS = frozenset({"decision"})
+
+
+def _is_decision_event_kind(kind: Any) -> bool:
+    """True iff `kind` is a persisted decision Event kind (local name match)."""
+    if not isinstance(kind, str) or not kind.strip():
+        return False
+    return kind.strip().lower().rsplit(":", 1)[-1] in DECISION_SHAPED_EVENT_KINDS
 
 #: The `create_entity` discriminators that are POINT-SHAPED — i.e. the arms that
 #: relay to `create_point` (#11609 lane P1). They carry the point write's
@@ -10489,15 +11031,14 @@ def _maybe_onboarding_auto_complete(*,
       first memory").
     - ``decide-completed`` (label: "Make your first decision"): filed ONLY
       when the caller observed a decision-shaped write —
-      ``tortoise_file_decision`` succeeded, or ``tortoise_create_point``
+      ``tortoise_file_decision`` / ``tortoise_write_question`` succeeded,
+      ``tortoise_create_point`` / ``tortoise_create_entity(type="point")``
       PERSISTED a pointKind in ``DECISION_SHAPED_POINT_KINDS`` (``decision``
-      or ``option``). BOTH documented decide protocols are observed: the
-      generic MCP-tool protocol (``tortoise/onboarding/SKILL.md`` §7) files
-      one ``decision`` point per option, and the ``tortoise-decide`` skill
-      files each option as ``option`` — the same node under two labels
-      (#3916). A plain point write (e.g. the setup prompt's ``statement``)
-      observes no decision and must not claim one; ``criterion``/``evidence``
-      alone observe none either (a reason is not a decision).
+      or ``option``), or ``tortoise_create_entity(type="event")`` PERSISTED an
+      eventKind matching ``DECISION_SHAPED_EVENT_KINDS`` (``decision`` or
+      ``core:decision``, #15763). Ordinary events (meeting, deployment, etc.),
+      plain ``statement`` points, and ``criterion``/``evidence`` alone observe
+      no decision (a reason is not a decision).
     - ``catalog-presented`` (label: "Review the catalog"): NEVER inferred
       from a write. Its presentation is observed by the agent catalog
       checkpoint (``hosted_api._CHECKPOINT_STEPS``), or asserted by an

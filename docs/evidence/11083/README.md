@@ -33,7 +33,7 @@ is a GRAPH fact, so it is compared by `tests/test_pack_logic_writeprobe_11083.py
 instead — a check that needs a database is run rarely, and that is how an
 artifact rots.
 
-## Baseline at this stamp — 7 packs, 49 declared (43 relations + 6 hierarchies), 45 distinct connections, 0 load errors
+## Baseline at this stamp — 7 packs, 51 declared (45 relations + 6 hierarchies), 47 distinct connections, 0 load errors
 
 ⚠️ **Rows ≠ connections.** `pack_hierarchy` calls a `hierarchies[]` entry and a
 `relations[]` row over the same pack + pair + meaning *"one declaration spelled
@@ -42,7 +42,7 @@ twice"*, and **4 of the 6 hierarchy rows are exactly that** (`dev` theme→epic,
 product→feature). The artifact derives both numbers from each hierarchy row's own
 `restates_relation` (`population.declared` / `population.restated_hierarchy_rows`
 / `population.distinct_connections`) rather than leaving the subtraction to a
-paragraph: 49 rows are 45 distinct connections, and the 2 that no `relations[]`
+paragraph: 51 rows are 47 distinct connections, and the 2 that no `relations[]`
 row declares **in the same direction** are venture's.
 
 ⚠️ **The join is ORDERED** — `pack_hierarchy._matching_row` matches the same
@@ -58,17 +58,17 @@ RULE only, because only a computed cell may carry a count.
 
 | | before #11083 | after #11083 | at this stamp |
 |---|---|---|---|
-| `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev.addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) | **40** |
-| `declaration-only` | 0 | **1** (`pm:onBoard`) | **3** (`pm:onBoard`, and `product-strategy:competesWith` / `product-strategy:options` once `#15195`'s charged-set decision left them binding no mechanism and no kind pair) |
+| `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev:addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) | **43** (`#15684` added `product-strategy:realises` (`feature → capability`), and `#15643` added the two that make its replacement kinds connectable — `product-strategy:realises` (`component → capability`) + `product-strategy:hasPart`; the 2026-12-08 collapse had already been measured at the base) |
+| `declaration-only` | 0 | **1** (`pm:onBoard`) | **2** (`pm:onBoard`, `product-strategy:mutuallyExclusive`) |
 | `predicate-not-in-allowlist` | 4 (all `pm`) | **0** | **0** |
-| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **49** (`#15195` added `options` without kind endpoints, and `competesWith` became declaration-only) |
+| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **51** (`#15195`'s six-to-three collapse replaced `competesWith` + `options` with the one `mutuallyExclusive` row, leaving 48; `#15684` added `realises` (`feature → capability`); `#15643` added `component —realises→ capability` and `component —hasPart→ interface`) |
 
-⚠️ **The three verdict rows count the 43 `relations[]` rows only**, while `declared
-population` counts **49** rows over BOTH surfaces: the census's `verdicts` filters
-`surface == "relations"` (`tools/pack_relation_census.py`). Over all 49 rows it is
-**46 `writable` / 3 `declaration-only`** — the 6 `hierarchies[]` rows are all `writable`, so
-they never appear in the verdict rows at all. Do not read `40 + 3 = 43` against the `49`
-two rows below it as a gap.
+⚠️ **The three verdict rows count the 45 `relations[]` rows only**, while `declared
+population` counts **51** rows over BOTH surfaces: the census's `verdicts` filters
+`surface == "relations"` (`tools/pack_relation_census.py`). Over all 51 rows it is
+**49 `writable` / 2 `declaration-only`** — the 6 `hierarchies[]` rows are all `writable`, so
+they never appear in the verdict rows at all. Do not read `43 + 2 = 45` against the `51`
+two rows below it as a gap: the gap is the 6 hierarchies.
 
 `written`, measured by the write probe (one node per declared KIND, cached and
 reused; a row whose `from_kind` and `to_kind` are the same kind mints its
@@ -77,22 +77,43 @@ the row's own write path invoked, the graph read back):
 
 | shape | rows | what it means |
 |---|---|---|
-| `direct` | 9 | a real `(:Object)-[:p]->(:Object)` (or `->(:Subject)`) edge — 3 relations (`dev:hasPart`, `dev:dependsOn`, `dev:ownedBy`) + 6 declared hierarchies |
-| `mediated` | 37 | the relation IS persisted and the two Objects ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)`. A different graph from a direct edge, which is why this column exists |
-| `none` | 3 | `pm:onBoard`, `product-strategy:competesWith`, `product-strategy:options` — `declaration-only`, reason printed in the row |
+| `direct` | 12 | a real `(:Object)-[:p]->(:Object)` (or `->(:Subject)`) edge — 6 relations (`dev:hasPart`, `dev:dependsOn`, `dev:ownedBy`, `product-strategy:realises` twice — `feature → capability` from `#15684` and `component → capability` from `#15643` — and `#15643`'s `product-strategy:hasPart`) + 6 declared hierarchies |
+| `mediated` | 37 | the relation IS persisted and the two ends ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)` (the destination is `(:Object)` or `->(:Subject)`, same as the `direct` row). A different graph from a direct edge, which is why this column exists |
+| `none` | 2 | `pm:onBoard`, `product-strategy:mutuallyExclusive` — `declaration-only`, reason printed in the row |
 
-⚠️ **A census that asked only "written?" would report 46/49 and hide that the
-direct class is 9/49 (8 of them `Object↔Object`, one `Object→Subject`) and that 37 rows are operator bridges.**
-That is the whole argument for the three-way column.
+⚠️ **A census that asked only "written?" would collapse the column to one
+yes/no per row and hide the split: the direct class is the minority, all but one
+of its rows are `Object↔Object` (the exception is `ownedBy`'s `Object→Subject`),
+and the remaining WRITTEN rows are operator bridges (a `none` row is not one:
+nothing was written to read).** The counts live in the table above and in
+`written_counts` — this paragraph deliberately restates none of them, because a
+remembered figure here is what stales. That is the whole argument for the
+three-way column.
 
-**Why `direct` is 9 and not 11.** A Layer-3 domain word can only be written
-through the operator path: `create_edge` is STRICT and keyed on the edge's own
-predicate, so `blocks`/`partOfSprint` are not structural edge types (only
-`dependsOn`/`hasPart`/`ownedBy` are — `ownedBy` is the direct row this pack
-declares). Keeping the words — which the ruling requires —
-therefore moves those two `pm` rows from `direct` to `mediated`. That is the
-measurement being honest, not a regression: the same two declarations, written
-through the writer their own vocabulary selects.
+⚠️ **`product-strategy:realises` writes `direct`, and the base decides that.**
+`#15666` made `realises` writable by the structural writer — it is in
+`_VALID_EDGE_PREDICATES` (`tortoise/projection/edges.py`, beside `serves` and
+`access`), one of the two sets `STRUCTURAL_WRITE_PREDICATES` unions, and THAT
+union is what `pack_registry.relation_write_paths` reads — so the row lands a
+real `(:Object)-[:realises]->(:Object)` edge instead of riding an operator
+Point. The census DERIVES `write_path` from the registry, so this cell is a
+property of the tree it is measured on: it read
+`mediated` while this branch's base predated `#15666` and reads `direct` on the
+merged tree. Hence the artifact is always REGENERATED on the tree it ships into
+(`tools/pack_relation_census.py --write-probe --out …`), never transcribed — a
+transcribed cell is what reds `tests/test_pack_logic_writeprobe_11083.py`.
+
+**Why `direct` is not the whole `Object↔Object` class.** A Layer-3 domain word
+can only be written through the operator path: `create_edge` is STRICT and keyed
+on the edge's own predicate, so `blocks`/`partOfSprint` are not edge types
+`create_edge` accepts. `create_edge`'s own set is `_VALID_EDGE_PREDICATES` (27
+predicates) and the union ACROSS the structural writers is
+`STRUCTURAL_WRITE_PREDICATES` (29, `tortoise/projection/edges.py`) — the
+pack-declared `dependsOn`/`hasPart` and `dev`'s `ownedBy` are merely among them,
+as are `#15666`'s `realises`/`serves`/`access`. Keeping the words — which the
+ruling requires — therefore moves those two `pm` rows from `direct` to
+`mediated`. That is the measurement being honest, not a regression: the same two
+declarations, written through the writer their own vocabulary selects.
 
 ⚠️ **A `from_kind == to_kind` row is measured between TWO nodes.** The probe
 caches one node per KIND, so `pm:blocks` (`pm:card → pm:card`) used to hand the

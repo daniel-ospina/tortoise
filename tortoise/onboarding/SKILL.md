@@ -1,6 +1,6 @@
 ---
 name: tortoise-onboarding
-description: "Install and connect Tortoise for your agent — self-adjudicate your harness (Claude Code / Cursor / Codex / Pi = self-install; Claude Desktop / Claude Web = teach-human), write the MCP config, verify with tortoise_graph_overview(section=\"health\"), checkpoint harness-connected, and reach the decide protocol without any local skill file. Self-hosted: Docker-first install (Compose daemon + FalkorDB sidecar); embedded is the eval-only fallback. Successor to AGENT_ONBOARDING.md (archived)."
+description: "Install and connect Tortoise for your agent — self-adjudicate your harness (Claude Code / Cursor / Codex / Pi / Hermes = self-install; Claude Desktop / Claude Web = teach-human), write the MCP config, verify with tortoise_graph_overview(section=\"health\"), checkpoint harness-connected, and reach the decide protocol without any local skill file. Self-hosted: Docker-first install (Compose daemon + FalkorDB sidecar); embedded is the eval-only fallback. Successor to AGENT_ONBOARDING.md (archived)."
 domain: capability
 type: Workflow
 status: live
@@ -19,7 +19,7 @@ allowed-tools: read write bash
 > printed by `tortoise init` as `onboarding_prompt_url`, or named by the dashboard's
 > connect command — and is never copied into a harness's skills namespace. The skill
 > installer ships the three reusable capabilities only (`how-to-use-tortoise`,
-> `tortoise-decide`, `tortoise-file-finding`); reach across all six harnesses comes
+> `tortoise-decide`, `tortoise-file-finding`); reach across all nine harnesses comes
 > from reading this document, not from a local install.
 
 # Tortoise Onboarding — install and connect your agent
@@ -34,9 +34,10 @@ follows after you run or paste it — nothing is installed into a skills dir.
 ## When to use
 
 - The user pastes the dashboard's universal setup command into you (any of
-  the 6 harnesses this document covers — 4 config-writing harnesses that run
-  the skill installer, plus 2 teach-human leaves) or runs it in a terminal.
-  (A 7th harness — ChatGPT — connects key-less via OAuth and never runs this
+  the 8 harnesses this document's table covers — 6 config-writing harnesses
+  that run the skill installer, plus 2 teach-human leaves) or runs it in a
+  terminal.
+  (A 9th harness — ChatGPT — connects key-less via OAuth and never runs this
   command; see the #1701 note beneath the harness table.)
 - The Setup guide card / Overview says the organization is waiting on
   "Connect your agent".
@@ -108,7 +109,7 @@ Branch on what you find:
 
 ## 2. Harness self-adjudication (which agent are you?)
 
-Identify which of the six supported harnesses you are. There is **no
+Identify which of the nine supported harnesses you are. There is **no
 harness-chooser UI** — you adjudicate from the table, then follow YOUR row.
 
 | # | Harness | Class | You can… |
@@ -117,14 +118,44 @@ harness-chooser UI** — you adjudicate from the table, then follow YOUR row.
 | 2 | **Cursor** | self-install (config-write) | write project files |
 | 3 | **Codex** | self-install (config-write) | run shell commands; write project files |
 | 4 | **Pi** | self-install (config-write) | run shell commands; write project files |
-| 5 | **Claude Desktop** | teach-human | **no local filesystem** — guide the human |
-| 6 | **Claude Web** | teach-human | **no local filesystem, no shell** — guide the human |
+| 5 | **Hermes** | self-install (config-write) | run shell commands; write project files |
+| 6 | **Antigravity** | self-install (config-write) | run shell commands; write project files |
+| 7 | **Claude Desktop** | teach-human | **no local filesystem** — guide the human |
+| 8 | **Claude Web** | teach-human | **no local filesystem, no shell** — guide the human |
 
 If you are unsure which row applies (e.g. a wrapper/terminal agent), assume
 the config-writing class — you can verify after writing (section 3, failure
 mode → teach-human fallback).
 
-> **#1701 — ChatGPT is a 7th harness, outside this table.** ChatGPT connects
+> **#15545 — Hermes is the fifth config-writing harness.** Hermes (Nous
+> Research) is a local agent with its own shell and filesystem, so it is in
+> the self-install class: your `mcp_servers` entry lives in
+> `$HERMES_HOME/config.yaml` (default `~/.hermes/config.yaml`) and the Tortoise
+> seam is a native plugin at `$HERMES_HOME/plugins/tortoise-volunteer/`.
+> `tortoise install hermes` writes both; `tortoise record on --harness hermes`
+> installs the capture plugin and also writes the `mcp_servers` entry when the
+> config has none of ours (`tortoise install hermes --uninstall` is the way back
+> to no entry). Prefer the one command in §3b's Hermes row. Hermes discovers a project-local `.hermes/plugins/` only with
+> `HERMES_ENABLE_PROJECT_PLUGINS=1`, so the global plugin directory is the one
+> that arms.
+>
+> **#15607 — Antigravity is the sixth config-writing harness.** Google
+> Antigravity (App / CLI / standalone IDE) is a local agent with its own shell
+> and filesystem, and it reads ONE customization tree: workspace `.agents/`
+> (project) or `~/.gemini/config/` (global). Your MCP entry is
+> `mcpServers.tortoise` in `mcp_config.json` (`serverUrl`, OAuth — no
+> credential in the file by default) and the Tortoise seam is a hook pair in
+> `hooks.json`: `Stop` files the session, `SessionStart` fires the install
+> probe. `tortoise install antigravity` writes both halves;
+> `tortoise install antigravity --uninstall` removes both, and
+> `tortoise record off --harness antigravity` stops only the recorder. Two
+> client facts that change what you WRITE: Antigravity's `hooks.json` is keyed
+> by **hook name**, so ours is a hook named `tortoise` (not an event at the top
+> level), and MCP tools are **lazy-loaded** by default — reach them through
+> `call_mcp_tool` with `ServerName "tortoise"` rather than expecting a bare
+> `tortoise_*` name in the tool list.
+>
+> **#1701 — ChatGPT is a 9th harness, outside this table.** ChatGPT connects
 > key-less through OpenAI's custom MCP server (chatgpt.com/plugins → Add →
 > Add custom MCP server → fill the dialog: Name `Tortoise`, Connection
 > **Server URL**, Server URL `https://api.premiselabs.co/mcp`, Authentication
@@ -144,7 +175,7 @@ mode → teach-human fallback).
 > (one upload, one-time), then a paste-able first job. The public setup docs
 > page at <https://premiselabs.co/docs#chatgpt> carries the reference
 > copy of those steps. It has no row
-> here — these six rows are the harnesses this document covers (4
+> here — these eight rows are the harnesses this document's table covers (6
 > config-writing, 2 teach-human).
 > **Never a request header.** ChatGPT's connector takes NO header: never accept,
 > request, or paste a `tt_…`/`tk_…` key or an `Authorization: Bearer` value, and
@@ -254,9 +285,9 @@ must never be reported as a durable setup.
 
 ### 3b. Hosted connect — one command per harness
 
-The universal setup command is ONE copy block that works for any of the six
-harnesses: for the four config-writing harnesses it is a shell/config-write
-recipe your agent executes; for Claude Desktop/Claude Web it is the manual
+The universal setup command is ONE copy block that works for any of the eight
+harnesses in the §2 table: for the six config-writing harnesses it is a
+shell/config-write recipe your agent executes; for Claude Desktop/Claude Web it is the manual
 teach-human path. Follow your harness row. Keep the API key OUT of any file
 that could be committed (project-scoped configs reference `$TORTOISE_API_KEY`
 or `${TORTOISE_API_KEY}`); Desktop/Web configs stay literal-with-privacy-note
@@ -403,6 +434,113 @@ project folder is open; the Desktop flow defers the installer to a one-time
 terminal or the agent running it inside the project. First-time MCP calls may
 prompt for approval — `tortoise_graph_overview` and the read tools are safe to
 allow.
+
+### Hermes (self-install)
+
+Hermes (Nous Research) keeps its whole state tree under `$HERMES_HOME`
+(default `~/.hermes`): the MCP entries in `config.yaml`, the session store in
+`state.db`, and the plugins in `plugins/`. Both halves of the Tortoise seam
+are written by the product's own installer, so prefer it over hand-editing:
+
+```bash
+# Writes mcp_servers.tortoise (auth: oauth by default) and the plugin at
+# $HERMES_HOME/plugins/tortoise-volunteer/ — the tools AND the capture half.
+# It does NOT install the reusable skills; that is the step below.
+export TORTOISE_API_KEY=tt_YOUR_KEY
+tortoise install hermes --api-key "$TORTOISE_API_KEY"
+# The three reusable capabilities, into $HERMES_HOME/skills (Hermes' own
+# "primary directory and source of truth" for skills, docs
+# user-guide/features/skills):
+curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness hermes
+# Capture on its own. It writes the MCP entry only when the config has none
+# of ours — an entry that is already ours is left exactly as it is:
+tortoise record on --harness hermes
+```
+
+The bearer form puts the token in `$HERMES_HOME/.env` as
+`MCP_TORTOISE_API_KEY` and leaves only a `${MCP_TORTOISE_API_KEY}` reference in
+`config.yaml` — never paste the key into the config file. Omitting
+`--api-key` writes the OAuth form instead (`auth: oauth`, no credential at
+all), which is the right shape for a member who holds no key of their own.
+
+The installer **merges, never overwrites**: a `mcp_servers.tortoise` entry it
+cannot prove it wrote is refused by name, with what it found, and nothing in the
+CONFIG is touched — the plugin half is installed first and reported before any
+such refusal, so `install hermes --uninstall` is what puts that half back to
+nothing. A project-local `.hermes/plugins/` loads only with
+`HERMES_ENABLE_PROJECT_PLUGINS=1`, so the global plugin directory is the one
+that arms. `hermes plugins enable tortoise-volunteer` is required for the
+plugin to be loaded rather than merely discovered, then **restart Hermes from
+a new shell** (it reads the key from the launching environment), and validate
+with `hermes plugins doctor --ci` / `hermes mcp list`.
+
+Session capture comes from the same plugin: `on_session_end` (every
+conversation end and CLI exit) and `on_session_finalize` (CLI/gateway
+teardown) file the session with `harness=hermes`. Neither hook carries the
+conversation, so the plugin reads the turns from `$HERMES_HOME/state.db` —
+the store `tortoise sessions import --harness hermes --file <state.db>`
+backfills from. Stopping capture is `tortoise record off --harness hermes`;
+the MCP entry is deliberately left in place (stopping recording is not
+disconnecting the tools).
+
+### Antigravity (self-install)
+
+Google Antigravity reads a single customization tree — workspace `.agents/`
+(project) or `~/.gemini/config/` (global) — and everything Tortoise needs lives
+in it: `mcp_config.json` (the `mcpServers` map) and `hooks.json` (lifecycle
+hooks). Both halves are written by the product's own installer, so prefer it
+over hand-editing:
+
+```bash
+# Writes mcpServers.tortoise into ~/.gemini/config/mcp_config.json AND
+# <dir>/.agents/mcp_config.json (serverUrl + OAuth, no credential in either
+# file), and the Stop/SessionStart hook pair with its hooks.json registration.
+# It does NOT install the reusable skills; that is the step below.
+export TORTOISE_API_KEY=tt_YOUR_KEY
+tortoise install antigravity --dir .
+# The three reusable capabilities, into .agents/skills (Antigravity's
+# documented default skill root, docs antigravity.google/docs/skills):
+curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness antigravity
+# Capture on its own. It does not touch the MCP entry:
+tortoise record on --harness antigravity
+```
+
+`--scope global|workspace|both` picks which `mcp_config.json` files the entry
+goes into. The default is `both`, writing the SAME entry to each —
+**Antigravity documents no precedence between the two files**, so identical
+entries are the only shape where that question cannot change the answer. **The
+workspace file never carries a token**: `.agents/mcp_config.json` lives in a
+project that may be committed, and Antigravity documents no `${VAR}`
+indirection for `headers` — so `--api-key` requires `--scope global`, which
+writes the bearer form into the global file and leaves the project untouched.
+
+The installer **merges, never overwrites**: an `mcpServers.tortoise` entry it
+cannot prove it wrote is refused by name, with what it found, and nothing in the
+config is touched. `hooks.json` is keyed by HOOK NAME, so our registration is a
+hook named `tortoise` holding `Stop` and `SessionStart` handlers — a foreign
+hook of that name is left exactly as it was, and our handlers are appended
+beside it. Then **restart Antigravity (or open a new conversation)** — hooks and
+MCP entries are read at conversation start — and inspect `/hooks` in the TUI to
+see what loaded. MCP tools are lazy by default: call them through
+`call_mcp_tool` with `ServerName "tortoise"`, or list them from the schema cache
+Antigravity writes under `~/.gemini/antigravity/mcp/tortoise/`.
+
+Session capture comes from the same pair: `Stop` files the conversation with
+`harness=antigravity`, reading the transcript path from the hook payload
+(`transcriptPath` — `<app_data_dir>/brain/<conversationId>/.system_generated/
+logs/transcript.jsonl`), and `SessionStart` fires the install probe (harness +
+timestamp only, no content). Both are fail-open: a capture that cannot run
+leaves a breadcrumb under `~/.tortoise/capture-errors/` rather than blocking the
+session. Capture is opt-in per machine (`export TORTOISE_CAPTURE=1`);
+`tortoise record off --harness antigravity` stops it and leaves the MCP entry in
+place.
+
+> ⚠️ The Antigravity seam was written against the published docs (#15607) and
+> has not been exercised against a live Antigravity install: the transcript
+> SCHEMA, the OAuth handshake against our hosted endpoint, the exact `Stop`
+> payload and the tool namespacing are all unverified. If you are an
+> Antigravity agent and any of the above does not match what you observe, say
+> so and report what you saw — do not improvise around it.
 
 ### Pi (self-install)
 
@@ -738,8 +876,8 @@ Never hand-edit inside markers you did not write; the next refresh discards it.
 
 ## 4. Verify, then checkpoint harness-connected
 
-1. Call `tortoise_graph_overview(section="health")` (MCP tool, all 6 harnesses
-   once connected). It must report the graph reachable — `status: "ok"` with a
+1. Call `tortoise_graph_overview(section="health")` (MCP tool, all 8 harnesses
+   in the §2 table, once connected). It must report the graph reachable — `status: "ok"` with a
    `graph_size`. ⛔ It does **not** name the organization (the payload has no org
    key at all), so "it must report your org" is a criterion this call can never
    satisfy. The org is named by `tortoise_graph_overview(section="graphs")` on
@@ -1045,7 +1183,8 @@ connect** — turning issues off never disconnects GitHub for documents (the
   step's turn.
 - **Decide** — when the user makes a real decision, run the generic
   MCP-tool decide protocol below. It requires NO local skill file (works on
-  all 6 harnesses); the local `tortoise-decide` skill is a convenience, not
+  all 8 harnesses in the §2 table); the local `tortoise-decide` skill is a
+  convenience, not
   a prerequisite.
 - **Capture disclosure** — see the copy contract in section 8 (fired at the
   user's first capture, not during install).
@@ -1107,6 +1246,40 @@ read **first**, and let the grid render what the backend already exposes. An
 integration whose only enable path is a bespoke UI flow is a design bug, not a
 feature.
 
+### First-run context discovery (onboarding only — #15763)
+
+Run this **only when the graph is sparse or the user is making their first
+onboarding decision** — never re-run a business-context interview on every
+routine `tortoise-decide` session once their docs and sessions are already in
+Tortoise.
+
+1. **Check the graph first** (`tortoise_graph_overview(section="taxonomy")` /
+   `tortoise_search_knowledge`). Never ask the user to repeat context already
+   stored in Tortoise.
+2. **Discover existing local context before asking.** Inspect what you already
+   have access to: repo README, docs, roadmaps, open issues, connected tools
+   (GitHub, Linear, Notion, Slack), and product/company docs.
+3. **Establish minimum viable context for this decision.** Adapt these six
+   default categories to the decision (skip what is irrelevant for a purely
+   technical build-vs-buy choice):
+   - **Product** (what we are building and its core value)
+   - **Customers** (who we serve and their key problems)
+   - **Stage** (pre-launch, validating demand, growing, scaling)
+   - **Objectives** (top 30-90 day outcomes)
+   - **Bottlenecks** (what is holding those outcomes back)
+   - **Constraints** (capacity, budget, deadlines, technical limits)
+4. **Run an adaptive mini-interview (at most 3 questions).** Present what you
+   learned first so the user can correct misunderstandings, then ask only for
+   material gaps that could change the decision.
+5. **Persist context as discovered, separating facts from assumptions.** File
+   verified facts with sources (`props={"source": {"url": ...}}` or
+   `tortoise_register_source` + `tortoise_link_entities(relation="extractedFrom", ...)`)
+   and mark inferred assumptions clearly so missing information never becomes
+   fabricated certainty.
+6. **Hand off to `tortoise-decide`**, then close by noting that the business
+   context, evidence, and decision are now saved in Tortoise so future sessions
+   and new evidence can build on them and reassess confidence automatically.
+
 ### The generic MCP-tool decide protocol (options → criteria → findings → EP ranking)
 
 Use ONLY the standard Tortoise MCP tools (all always-listable during
@@ -1118,61 +1291,57 @@ connection):
 1. **Refine the decision with the user.** Write it as a short domain label
    (e.g. `2026-Q3-db-migration`). Get the options right first — the user owns
    the option set.
-2. **File the decision parts as points** with
-   `tortoise_create_entity(type="point", ...)`:
-   - one `decision` point per option (`kind="decision"`, content = the
-     option),
-   - one `criterion` point per decision criterion,
-   - `evidence` points for findings that bear on the choice.
-   Use stable ids (returned ids or your own) — the graph is edge-based and
-   the ranking reads the wiring.
-
-   ⚠️ **`option`, `criterion` and `evidence` are ROLES, not kinds** (#14910),
-   and the current `tortoise-decide` skill does not write them: an option is an
-   ordinary entity there, a criterion or a finding is a `statement` Point, and
-   the decision is an `eventKind: decision` Event. This onboarding flow still
-   files the parts as Points because the `decide-completed` step OBSERVES that
-   shape (`tortoise/mcp_server.py` `DECISION_SHAPED_POINT_KINDS`, #3916) — a
-   point spelling here is what the step detects, never a claim that the graph
-   models an option kind. Follow this protocol if you are running the onboarding
-   walkthrough, and the `tortoise-decide` skill's if you are deciding for real.
-   Never re-label the nodes to unblock a step that looks open.
-
-   **Calibration is automatic (#2199) — no promote/calibrate chores.**
-   Decision parts are HUMAN-authored judgment, so they are born LIVE with an
-   explicit, provenance-recorded starting belief: omit `credibility` and the
-   system applies its standard starting belief (medium = Beta(3,1), mean
-   0.75, provenance `system-default` — visible per point in
-   `tortoise_check_confidence(calibrate=True)`). Pass `credibility="high"` (ladder: gold /
-   high / medium / low / unverified) when you have a real belief — it is
-   recorded as `set-by-author`. The documented flow below ranks on the FIRST
-   attempt with zero undocumented calls (0 CalibrationError).
+2. **File the decision as an Event, options as entities, and criteria/findings
+   as `statement` Points** with `tortoise_create_entity`:
+   - one decision Event (`type="event"`, `props={"eventKind": "decision"}`) —
+     persisting this Event observes `decide-completed` automatically (#15763),
+   - one entity per option (`type="object"`, `props={"objectKind": ..., "status": "draft"}`
+     for a new candidate, or reuse the existing entity id if it already exists),
+     linked to the decision via `consideredIn`,
+   - `statement` Points for criteria and findings (`credibility="high"|"medium"|"low"`),
+     wired to the **options** they judge (never to the decision Event).
+   Rank candidates read-only with `tortoise_rank_options(decision=<decision_id>)`
+   (which includes the decision's draft options without mutating committed
+   beliefs), group mutually exclusive alternatives with `tortoise_choices` if
+   applicable, and record the chosen option(s) via
+   `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`.
+   (Legacy `pointKind="decision"`/`"option"` writes remain recognized by
+   `decide-completed` for backward compatibility, but new decisions should use
+   the Event + entity model above.)
 3. **Confirm with the user before wiring:** list the criteria (for value)
    and the options (for completeness).
 4. **Wire criteria → options** with `tortoise_link_entities` (`target_ids=[…]` selects the operator writer):
    - `criterion -[IMPL]-> option` — the criterion argues FOR the option,
    - `criterion -[NAND]-> option` — the criterion argues AGAINST the option.
-   A ranking needs ≥1 IMPL edge before `tortoise_check_confidence(recompute=True)` can
+   A ranking needs ≥1 IMPL edge before `tortoise_rank_options(decision=<decision_id>)` can
    produce signal.
 5. **Mitigate, don't NAND, for fit.** When a finding is true but matters
-   less, express it on the OPERATOR with
-   `tortoise_adjust_relationship(action='mitigate')`
-   (strength 0.10–0.50), never NAND the option for a bad fit. When you can
+   less — or matters MORE — express it on the OPERATOR with
+   `tortoise_adjust_relationship(action='mitigate')` with `magnitude=` and
+   `charge=` (never a numeric strength), never NAND the option for a bad fit. When you can
    grade how much the connection contributes, rate it with
    `tortoise_update_knowledge(annotation={...})` (bias, precision, consistency,
    directness — all four are required arguments).
 
    **Mitigation semantics (single source: tortoise/weights.py module
-   docstring, #2315):** `strength` is the graded DAMPENER of the
-   operator's effective EP weight — sanctioned band 0.10–0.50, 0.50 =
-   major counter-evidence (strongest); never >0.50 (would invert the
-   claim — use NAND). Formula `w_eff = w * (1 - strength)`: a 0.30
-   mitigation keeps 70% of the operator's weight; 0.50 keeps 50% —
-   dampened, never refuted. It is NOT how true the reason is and is NOT
-   fused into the mitigation's belief: the mitigation POINT itself is
-   calibrated like any other decision part (omit `credibility` → system
-   starting belief medium; pass it → set-by-author). EP reads
-   `mitigation_strength` via `compute_operator_weight`.
+   docstring, #2315 as amended by #14936):** a mitigation is a signed
+   MODULATOR of the operator's RELEVANCE — neutral exactly 1.0, going down
+   (`charge='decrease'`: slight ×0.80, moderate ×0.625, strong ×0.50,
+   decisive ×0.10) or up (`charge='increase'`: slight ×1.25, moderate
+   ×1.60, strong ×2.00; `decisive` is refused there because relevance has
+   no ceiling above "fully bearing"). Formula `w_eff = w * m`, attenuating
+   the declared factor by how strong the reason itself is (its own EP
+   confidence: untouched 0.5 → full effect, doubt → toward neutral,
+   refuted → exactly neutral) — so a counter-argument against the reason
+   does not erase the mitigation, it makes it matter less. `decrease` is
+   neither a refutation nor a contradiction: that is still NAND's job.
+   The declaration is NOT how true the reason is and is NOT fused into the
+   mitigation's belief: the mitigation POINT itself is calibrated like any
+   other decision part (omit `credibility` → system starting belief medium;
+   pass it → set-by-author). EP reads the declared
+   `mitigation_charge`/`mitigation_magnitude` via
+   `compute_operator_weight`, and the legacy `mitigation_strength` number
+   maps onto the `decrease` ladder.
 
    **Rating semantics — the SUPPORT direction (#6151 owner ruling, PR #8181;
    single source: `tortoise/weights.py` → `annotation_factor`).** Rating an
@@ -1195,15 +1364,22 @@ connection):
    16.0 base the clamp absorbs every factor at or above 0.625 (16.0 × 0.625 =
    10.0), so a mild downgrade moves nothing, and even the worst rating only
    reaches 16.0 × 0.5 = 8.0 — a ~20% cut, not the nominal 50%. And never use a
-   rating to disagree with a connection — that is NAND's job. #2315's
-   `never > 0.50` rule is untouched: it governs mitigation strength, not this
-   multiplier.
+   rating to disagree with a connection — that is NAND's job. Nor does a rating
+   absorb a mitigation: since #14936 the mitigating modulator is applied AFTER
+   the structural clamp, so the two are independent axes (the rating says how
+   SOUND the connection is, the modulator how much of it BEARS on the matter),
+   and neither can squeeze the other off the ceiling. The `never >0.50`
+   dampener band this paragraph used to defer to was #2315's, and #14936
+   replaced it with that modulator — it was never this multiplier's rule.
 6. **Options can IMPL/NAND each other** — two go well together (IMPL), three
    are mutually exclusive (NAND).
-7. **Rank + sanity-check.** Run `tortoise_check_confidence(recompute=True)` (anchors =
-   the decision/options) → present the ranked options with EP confidence AND the
-   *why*: the top edges that moved each option. Run `tortoise_graph_overview(section="structure_check")`
-   to confirm no orphaned operators.
+7. **Rank, sanity-check, and close.** Run `tortoise_rank_options(decision=<decision_id>)`
+   (read-only scenario over committed neighbourhood + this decision's drafts) →
+   present the ranked options with scenario confidence AND the *why*: the top
+   edges that moved each option. Run `tortoise_graph_overview(section="structure_check")`
+   to confirm no orphaned operators. Once the user chooses, record the winner(s)
+   via `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`
+   and stamp `endedAt` on the decision Event with `tortoise_update_knowledge`.
 
 ## 8. Capture-announcement COPY CONTRACT (W6 implements the trigger)
 

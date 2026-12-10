@@ -155,7 +155,8 @@ RETIRED_LITERAL: dict[str, str] = {
     "tortoise_invalidate":
         "tortoise_supersede_knowledge(id, corrected_by_id, transfer_edges=False)",
     "tortoise_mitigate_operator":
-        "tortoise_adjust_relationship(id, reason=..., strength=..., credibility=...)",
+        "tortoise_adjust_relationship(id, reason=..., magnitude=..., charge=..., "
+        "credibility=...)",
     "tortoise_operator_action":
         'tortoise_adjust_relationship(id, action="mitigate"|"annotate", ...)',
     "tortoise_promote_point": 'tortoise_refresh_confidence(scope="promote", point_id=...)',
@@ -620,15 +621,18 @@ def test_destination_counts_table_and_prose_are_arithmetic() -> None:
     # (`manage_sources`, the consolidated source-management operation), so the
     # approved target surface moved 26 -> 27. It is a target ADDITION with a
     # served-surface REDUCTION — the tool count still fell by one.
-    #
+    # #15147 S9: the owner approved ONE more (`rank_options`, the read-only
+    # decision-scoped ranking), so the target moved 27 -> 28 at THIS PR's head.
     # #15195 (owner-approved 2026-12-07, recorded as the amendment in
-    # `docs/product/canonical-mcp-tools.md` and relayed by PR #15519) moved it
-    # again, 27 -> 28, for the second MCP-only door: `choices`. That amendment is
-    # the authority this constant follows — it is NOT re-derived here, and a
-    # target added WITHOUT one still reds this row.
-    assert n_targets == 28, (
-        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 28 "
-        "(27 at #3540 + `choices` at the #15195 amendment)"
+    # `docs/product/canonical-mcp-tools.md` and relayed by PR #15519) approved a
+    # DIFFERENT door, `choices`, taking main 27 -> 28 independently. ⛔ The merged
+    # target is therefore 29, not 28: two separately approved additions, each with
+    # its own amendment, stack. Neither amendment is re-derived here, and a target
+    # added WITHOUT one still reds this row.
+    assert n_targets == 29, (
+        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 29 "
+        "(27 at #3540 + `choices` at the #15195 amendment + `rank_options` at the "
+        "#15147 S9 approval)"
     )
     assert on_mcp + sdk_only + tenancy + removed == n_tools
 

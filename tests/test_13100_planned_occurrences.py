@@ -1231,8 +1231,8 @@ class TestAnEventCarriesALifecycleWord:
     plan route, which stays the right home for a scheduled occurrence with no
     deliberation attached.
 
-    The decision state TABLE (a finished ``live`` decision must carry an outcome;
-    a ``deprecated`` one never does) is pinned in
+    The decision state TABLE (``(status, endedAt)``; what a decision SELECTED is
+    its ``selectedIn`` edges, not a field) is pinned in
     ``tests/test_15147_decision_state_table.py`` and
     ``tests/test_15147_event_lifecycle.py``.
     """

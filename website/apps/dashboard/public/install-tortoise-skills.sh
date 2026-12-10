@@ -71,7 +71,7 @@
 #
 # Usage:
 #   curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness claude
-#   (or codex | cursor | pi)
+#   (or codex | cursor | pi | hermes | antigravity)
 #
 # Idempotent: re-running updates the skills in place and refreshes the version
 # stamp. A destination that already holds a file we did not write is backed up
@@ -94,7 +94,7 @@ SKILLS=(how-to-use-tortoise tortoise-decide tortoise-file-finding)
 
 usage() {
   cat <<'HELP'
-Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi
+Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi|hermes|antigravity
 
 Installs the official Tortoise skills into the harness's skills directory:
   claude -> .claude/skills    (project)
@@ -103,6 +103,12 @@ Installs the official Tortoise skills into the harness's skills directory:
                                        installer writes the project root only)
   cursor -> .cursor/skills   (project)
   pi     -> ~/.pi/agent/skills (personal)
+  hermes -> $HERMES_HOME/skills (personal; default ~/.hermes/skills — the
+            agent's "primary directory and source of truth", docs
+            user-guide/features/skills)
+  antigravity -> .agents/skills (project) — Antigravity's documented default
+            skill root (docs antigravity.google/docs/skills: "Antigravity
+            defaults to .agents/skills"), the same path Codex reads
 
 Run: curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness <harness>
 HELP
@@ -120,16 +126,46 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$HARNESS" ]; then
-  echo "Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi" >&2
+  echo "Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi|hermes|antigravity" >&2
   exit 2
 fi
+
+# #15545: Hermes' skill root, resolved the way every Python resolver does —
+# $HERMES_HOME else ~/.hermes, with a tilde EXPANDED and a RELATIVE value
+# anchored at $HOME (`hermes_config.hermes_home`, and the #3818 CODEX_HOME
+# rule). ⛔ The anchor is load-bearing: `HERMES_HOME=relhermes` used to install
+# into `./relhermes/skills` under the user's PROJECT, which Hermes never reads
+# (it resolves `$HOME/relhermes/…`), and `HERMES_HOME=~/custom` created a
+# literal `~` directory in the cwd. Kept as a function so the `case` arm stays
+# one line — `harnesses.test.js` READS the arms to prove every harness a prompt
+# sends here is accepted.
+hermes_skills_root() {
+  hh="${HERMES_HOME:-$HOME/.hermes}"
+  case "$hh" in
+    "~") hh="$HOME" ;;
+    "~/"*) hh="$HOME/${hh#\~/}" ;;
+    /*) ;;
+    *) hh="$HOME/$hh" ;;
+  esac
+  printf '%s' "$hh"
+}
 
 case "$HARNESS" in
   claude) DEST=".claude/skills" ;;
   codex)  DEST=".agents/skills" ;;
   cursor) DEST=".cursor/skills" ;;
   pi)     DEST="$HOME/.pi/agent/skills" ;;
-  *) echo "Unknown harness: $HARNESS (expected claude|codex|cursor|pi)" >&2; exit 2 ;;
+  # Hermes keeps its state tree under $HERMES_HOME and reads skills from
+  # <that>/skills — "the primary directory and source of truth" (docs
+  # user-guide/features/skills). `hermes_skills_root` owns the resolution.
+  hermes) DEST="$(hermes_skills_root)/skills" ;;
+  # #15607: Antigravity's default skill root is `.agents/skills` in the
+  # workspace (its docs: "Antigravity defaults to .agents/skills, but still
+  # maintains backward compatibility for .agent/skills"). The PERSONAL root is
+  # ~/.gemini/config/skills, which this installer deliberately does not write:
+  # like the Codex arm above, it writes the project root only.
+  antigravity) DEST=".agents/skills" ;;
+  *) echo "Unknown harness: $HARNESS (expected claude|codex|cursor|pi|hermes|antigravity)" >&2; exit 2 ;;
 esac
 
 echo "Installing Tortoise skills (${SKILLS_VERSION}) into: $DEST"
@@ -1094,10 +1130,21 @@ if [ ${#missing[@]} -eq 0 ]; then
     echo ""
   fi
   echo "Next: restart your agent, then confirm the skills are listed:"
+  # ⛔ THIS `case` HAS ITS OWN HARNESS LIST — it is NOT the `DEST=` case above,
+  # so a harness added there and not here gets the cue line followed by NOTHING
+  # (that is what Hermes and Antigravity both shipped with). The destination
+  # case is the accepted set; this one must cover it (`test_onboarding_variants`
+  # asserts the cover).
   case "$HARNESS" in
     claude) echo "   claude — the skills appear under /skills" ;;
     codex)  echo "   codex — open the project in Codex and check /skills, or ask the agent \"Set up Tortoise\"" ;;
     cursor) echo "   cursor — skills load from .cursor/skills" ;;
+    hermes)
+      echo "   hermes — skills load from $(hermes_skills_root)/skills when the agent starts"
+      ;;
+    antigravity)
+      echo "   antigravity — skills load from .agents/skills (the project root Antigravity scans) when the session starts"
+      ;;
     pi)
       echo "   pi — skills load from ~/.pi/agent/skills when the session starts."
       echo "   pi — verify the MCP CONNECTION too (installed skills are not proof it connected):"

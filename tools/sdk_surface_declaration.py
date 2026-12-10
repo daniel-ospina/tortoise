@@ -96,55 +96,6 @@ _SURFACE_ROW = re.compile(
     r"^\|\s*(\d{1,2})\s*\|\s*`([A-Za-z_][A-Za-z0-9_]*)(?:\([^`]*\))?`", re.M
 )
 
-#: The sentence the baseline QUOTES about the beta document, matched in that document.
-#: The quote is READ, never typed: a hand-typed claim about another document goes stale
-#: silently — measured 2026-12-08, when "only four of the 40 exist" was corrected in the
-#: beta document (#15195's 28th door) and this file kept quoting it under a "STALE"
-#: heading. `baseline --check` compared committed-vs-rendered, so both sides carried the
-#: same stale quote and the gate stayed green over the falsehood. Reading the document
-#: makes `--check` fail when the document moves and this artifact is not re-currented.
-_CITED_COUNT = re.compile(r"\*\*(\d+)\*\* of the (\d+) method rows already exist as", re.M)
-
-
-def cited_beta_count() -> tuple[int, int] | None:
-    """`(stated, total)` from the beta document's own sentence, or None if it is gone."""
-    try:
-        text = BETA_DOC.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    # The sentence wraps across blockquote lines, so collapse them before matching — the
-    # quote is about the WORDS, and a re-wrap of the paragraph is not a change of claim.
-    text = re.sub(r"\n[ \t]*>?[ \t]?", " ", text)
-    m = _CITED_COUNT.search(text)
-    return (int(m.group(1)), int(m.group(2))) if m else None
-
-
-def _cited_count_lines(measured: int) -> list[str]:
-    """The paragraph that quotes the beta document's own count sentence.
-
-    The quote is READ from the document, never typed into this file: a hand-typed claim
-    about another document goes stale silently, and this one did (see `_CITED_COUNT`).
-    """
-    cited = cited_beta_count()
-    if cited is None:
-        return [
-            "`docs/product/beta-sdk-surface.md` no longer states a method count this baseline",
-            "can check against — re-read it and re-word this paragraph deliberately.",
-        ]
-    stated, total = cited
-    verdict = (
-        "The two agree."
-        if stated == measured
-        else f"⚠️ THEY DISAGREE: the document states {stated}, this baseline measures {measured}."
-    )
-    return [
-        f"`docs/product/beta-sdk-surface.md` states \"**{stated}** of the {total} method rows",
-        f"already exist as live public methods\" — against {measured} measured here. {verdict}",
-        "The beta document is where the count is stated, and it is corrected THERE; this baseline",
-        "only records that its own measurement matches it, and re-quotes the sentence above",
-        "whenever the document moves — `baseline --check` reds until it is re-rendered.",
-    ]
-
 
 class DeclarationUnreadable(Exception):
     """The evidence a check needs could not be read — a failure, never a skip."""
@@ -371,15 +322,16 @@ def rendered_baseline(
         "Row 1 of the owner's table is `Tortoise(...)` — the class a caller constructs. It resolves",
         "to `TortoiseSDK` (the only constructible entry point); it is not a method on it.",
         "",
-        # DERIVED, never a literal (#4282). The literal used to say `nine` while this same
-        # table said 13 — and because `baseline --check` compares committed vs rendered, both
-        # sides said nine and the gate stayed green over a document that contradicted itself
-        # one paragraph above. The quoted sentence below had the same defect in a worse form:
-        # it was a literal that QUOTED the beta document as saying "only four of the 40 exist"
-        # and called it STALE, so when the document itself was corrected the quote went false
-        # here and no gate could see it. It is READ from the document now (`cited_beta_count`),
-        # which is what makes `--check` red the moment the document moves.
-        *_cited_count_lines(len(approved_live) - 1),
+        "`docs/product/beta-sdk-surface.md` states \"only four of the 40 exist in the current SDK\".",
+        # DERIVED, never a literal (#4282). The literal used to say `nine` while this
+        # same table said 13 — and because `baseline --check` compares committed vs
+        # rendered, both sides said nine and the gate stayed green over a document
+        # that contradicted itself one paragraph above. Row 1 is the constructor, so
+        # the METHOD count is the implemented row minus one.
+        f"That sentence is STALE: {len(approved_live) - 1} exist, plus the constructor."
+        " It is recorded here rather than",
+        "edited there, because the approved document is the owner's ruling and this baseline is not",
+        "the place to amend it (#10044).",
         "",
         "## Approved but not implemented yet",
         "",

@@ -297,12 +297,16 @@ Two consequences that are easy to get wrong:
 **An edge has three layers.** The **mechanism** (`IMPL` / `NAND`) and the
 direction it records; the **meaning** — the closed semantics vocabulary:
 `addresses`, `supports`, `refutes`, `mutuallySupportive`, `mutuallyExclusive`,
-`hasPart`, `related`, …; and the **predicate** — the specific verb (`fixes`,
+`hasPart`, `dependsOn`, `related`, `realises`, `serves`, `access`, …; and the
+**predicate** — the specific verb (`fixes`,
 `bearsOn`). Declare the meaning and the direction resolves from it. Do not hand a
 meaning to the mechanism slot: a meaning is not a mechanism. If your mechanism
 contradicts the mechanism your declared meaning fixes, you get a warning and the
 write proceeds **with the mechanism you passed** — so an accidentally inverted
-edge stores the inversion.
+edge stores the inversion. ⛔ `dependsOn` is a PREREQUISITE (the target must
+exist or must have happened) — provision is `serves` (provider → consumer, one
+edge; the consumer's dependency is implied) and use is `access`, which REQUIRES
+a `read` / `write` / `read-write` qualifier (#15642).
 
 **Write a rationale, not a label.** Annotate why an edge exists, not what shape
 it has: *"the minutes contradict the revenue figure because they cover a
@@ -323,24 +327,29 @@ Choosing the wrong one is the failure the whole document exists for.
 
 **Relevance lives on the operator; truth lives on the belief.**
 
-### The dampener, exactly
+### The modulator, exactly
 
 A mitigation is **not a third edge kind and not a peer in the operator menu**. It
-is a node attached to the operator it weakens. Its `strength` is a graded
-**dampener** of that operator's effective weight:
+is a node attached to the operator whose bearing it changes. Its declaration is a
+signed **modulator** of that operator's effective weight:
 
 ```text
-w_eff = w × (1 − strength)        strength ∈ [0.10, 0.50]
+w_eff = w × m                      m neutral exactly 1.0
+charge='decrease'  slight ×0.80 · moderate ×0.625 · strong ×0.50 · decisive ×0.10
+charge='increase'  slight ×1.25 · moderate ×1.60  · strong ×2.00 · decisive refused
 ```
 
-0.10 reads as a minor caveat and keeps 90% of the weight; 0.30 a significant
-limitation, 70%; **0.50 the strongest sanctioned** — major counter-evidence,
-50%. Never below 0.10 (negligible) and never above 0.50 — above that you are
-inverting the claim, which is a contradiction's job. **A dampened contradiction is
-still a contradiction, only weaker.** Strength is not how true the reason is; it
-is the fraction of the operator's weight this reason removes. Several mitigations
-on one operator compose by **max**, never by product — dampening never stacks
-past 0.50.
+`decrease` reads as "less relevant than it looks"; `increase` as "more relevant
+than it looks". `increase` stops at `strong` — relevance has a floor (zero
+bearing) and no ceiling above "fully bearing", so `increase × decisive` has no
+valid cell and the write doors refuse it. **Neither direction is a refutation:** a
+modulated contradiction is still a contradiction, only weaker (`decrease`) or
+stronger (`increase`). The declared factor is attenuated by how strong the reason
+itself is — its own EP confidence, untouched 0.5 giving the full effect, doubt
+pulling toward neutral and refutation to exactly neutral — so doubt about the
+reason means less reason to modulate. Several mitigations on one operator compose
+by the strongest **displacement** (`max |ln m|`), never by product: modulation
+never stacks.
 
 **Retract, do not delete, to undo.** A retracted mitigation (any terminal status)
 contributes nothing, so the operator's undamped weight returns. Deleting it is

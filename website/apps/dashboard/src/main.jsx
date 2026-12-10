@@ -15,12 +15,12 @@ import { errorMessage, headerUpgradeEligible, nudgeRoute, shouldNudgeUpgrade } f
 // unit-tested (nodeUsage.test.js).
 import { nextUpgradePlan, nodeBarColor, nodeNudge, nodeUsage, nodeUsageText } from './nodeUsage.js'
 import {
-  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, harnessDisplayName, harnessFamilyOf, skillArchiveUrl,
+  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SELF_INSTALL, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, harnessDisplayName, harnessFamilyOf, skillArchiveUrl,
 } from './harnesses.js'
 // #4880/#4365: the wizard's agent-facing copy is a RENDERED value the guards
 // assert — main.jsx is JSX and cannot be imported by `node --test`, so parsing
 // it as source is the mechanism that produced five false greens.
-import { COPY_PROMPT_LABEL, DECIDE_PROMPT, HARNESS_DIAGNOSTIC_PROMPT, WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
+import { COPY_PROMPT_LABEL, DECIDE_PAYOFF_NOTE, DECIDE_PROMPT_OPTIONS, HARNESS_DIAGNOSTIC_PROMPT, WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
 // #1728 Slice 3 (Tasks 16-17): the SHARED 4-state capture-status derivation
 // (off → install-pending → waiting → active, probe-driven) — pure, node --test
 // unit-tested (captureStatus.test.js). #1927: the re-ask gate predicate was
@@ -1939,6 +1939,7 @@ function claimIntentInFlight() {
   // key reveal; for returning empty-graph users it re-opens at step 0
   // (harness); step-0 Back returns to the orientation card.
   const [wizardStep, setWizardStepRaw] = React.useState(0)
+  const [wizardDecideOption, setWizardDecideOption] = React.useState('product')
   const setWizardStep = React.useCallback((n) => { setWizardStepRaw(n); setWizardCopied((c) => (c === 'harness' ? '' : c)); setCopiedStep('') }, [])
   // #14907: NO harness is pre-selected. This used to start as 'claude' (and
   // the mount effect below re-seated any other value on 'pi'), so the whole
@@ -9814,11 +9815,23 @@ function claimIntentInFlight() {
                       // session that wrote the MCP config — before any restart
                       // could load the server. `codexDesktop` stays single-block:
                       // it is a human TOML paste with no agent-facing verify.
-                      const agentDriven2Step = ['pi', 'cursor', 'claude', 'codex']
+                      // ⛔ THE LIST IS DERIVED, NOT RETYPED (#15545 review). It
+                      // used to be a literal here, so Hermes — added to every
+                      // table in harnesses.js — was in none of the three
+                      // `procedure` branches and reached the final keyed arm with
+                      // `procedure === null`: a numbered "Set on Hermes" heading
+                      // with NOTHING under it, and no way to reach the prompt this
+                      // same change wrote. `HARNESS_SELF_INSTALL` is exactly "the
+                      // leaves the agent installs for you", which is the set that
+                      // takes the two-block handshake; `codexDesktop` and the
+                      // teach-human leaves are absent from both, by construction.
+                      // A harness added to the tables can no longer fall out of
+                      // this page.
+                      const agentDriven2Step = HARNESS_SELF_INSTALL
                       // #2710: pills are pure display-mode toggles — they must
                       // never queue the shared create modal (it renders only in
                       // the dashboard tree, so it would pop after exit).
-                      const keyModeToggleable = ['pi', 'cursor', 'claude', 'codex'].includes(leaf)
+                      const keyModeToggleable = agentDriven2Step.includes(leaf)
                       /* #2756 (code-review P1): the Codex DESKTOP surface embeds
                          the key in the config block by construction, so there is
                          no separate key row there. Manual harnesses (no mode
@@ -9912,6 +9925,26 @@ function claimIntentInFlight() {
                             </ol>
                             <p className="wizard-note">
                               The <code>tortoise_*</code> tools appear once you authorize. The authorization belongs to your Tortoise account — remove the Tortoise connector any time in {web ? 'claude.ai' : 'Claude Desktop'} → Settings → Connectors.{web ? ' Claude connects from Anthropic\u2019s cloud — nothing is stored on a local machine.' : ''}
+                            </p>
+                            {/* #15609: the PLUGIN route, added beside the connector
+                                recipe above — never instead of it. On these two
+                                surfaces a plugin is the only way the SKILLS can
+                                arrive without a paste: the connector leaves keep no
+                                local skills directory, so before the plugin the
+                                three skills reached them only as URLs inside a
+                                pasted prompt (wizardWorkflowsText). A plugin's
+                                remote MCP server is listed under Connectors on its
+                                plugin page in both Chat and Cowork, which is why
+                                the note still tells the user to connect it once —
+                                the plugin does not silently replace the connector.
+                                The version floor is the documented one for
+                                marketplace plugins in Cowork (Desktop 1.32352.0+);
+                                the copy claims none for chat, where the plugin
+                                arrives from the account. ⛔ Both routes stay: a build
+                                with no plugin installer still follows the recipe
+                                above. */}
+                            <p className="wizard-note">
+                              Tortoise is also installable as a plugin on claude.ai and in the Claude desktop app (Cowork plugin support needs Desktop 1.32352.0 or later): open the plugins page, add the marketplace <code>daniel-ospina/tortoise</code> and install <strong>Tortoise</strong>. The three skills arrive with it, and the Tortoise connector is then listed on the plugin&apos;s page — connect it there once. This route is additive: the connector recipe above still works, and is the path on a build with no plugin installer.
                             </p>
                           </>
                         )
@@ -10510,7 +10543,7 @@ function claimIntentInFlight() {
   // `wizardHarness: null` is the SETTINGS default, and it is the value the
   // Settings bundle RESOLVES. The wizard mount still passes the pick
   // (`harnessPickEstablished ? wizardHarness : null`) but nothing on that mount
-  // READS it — the seven harness rows left the wizard for the harness page, so
+  // READS it — the harness rows left the wizard for the harness page, so
   // `HarnessStatusCard` (the prop's only reader) now renders Settings-only,
   // behind `surface !== DEMAND_SURFACE_WIZARD`.
   //
@@ -11468,10 +11501,40 @@ function claimIntentInFlight() {
                         // The header's <h1> and lede are this page's title and one
                         // line (wizardStageLabel / wizardStepSub) — rendering them
                         // again here would say one thing twice in one viewport.
-                        <WizardPromptCard
-                          text={DECIDE_PROMPT}
-                          label={COPY_PROMPT_LABEL}
-                        />
+                        // ── #15763 (owner ruling 2026-12-10, OVERRIDES #14907 DECISION 12):
+                        // Step 5 keeps the clean success screen and adds a lightweight
+                        // 3-chip starter prompt switcher (Product / Engineering / Founder)
+                        // plus a 1-line persistent-memory payoff note (no em dashes).
+                        (() => {
+                          const activeDecide = DECIDE_PROMPT_OPTIONS.find((opt) => opt.id === wizardDecideOption) || DECIDE_PROMPT_OPTIONS[0]
+                          return (
+                            <>
+                              <div className="decide-prompt-switcher" role="group" aria-label="Starter decision">
+                                {DECIDE_PROMPT_OPTIONS.map((opt) => {
+                                  const selected = opt.id === activeDecide.id
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      className={'decide-prompt-chip' + (selected ? ' active' : '')}
+                                      aria-pressed={selected}
+                                      onClick={() => setWizardDecideOption(opt.id)}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                              <WizardPromptCard
+                                text={activeDecide.text}
+                                label={COPY_PROMPT_LABEL}
+                              />
+                              <p className="dim small done-payoff">
+                                {DECIDE_PAYOFF_NOTE}
+                              </p>
+                            </>
+                          )
+                        })()
                       )}
                       {/* #3428/#2937 (lane B3, review cycle 3 P2-8): the poll
                           backs off after consecutive failures; past its threshold

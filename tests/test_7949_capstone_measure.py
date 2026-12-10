@@ -24,7 +24,7 @@ measurement, so the claim cannot re-stale silently. The files it reads are the s
 pre-registration, the landed E1/E2 log, the log the probe itself wrote, the six
 documents `_BUNDLE_DOCS` registers — read WHOLE by the E2 content check (`README.md`,
 `E1-E5-PROOFS.md`, both probes, `docs/00_index.md`, `EXTRACTOR-V4-ARCHITECTURE.md`) —
-and the source the per-surface CAUSE pins read their sites out of (`extractor_v2.py`).
+and (until this 2026-12-10 cut, under #15510's decision) the source the per-surface CAUSE pins derived their line numbers from (`extractor_v2.py`).
 It also reads `sdk.py` as TEXT, for the seam-cause pin (`SDK_SOURCE`).
 ⛔ `projection/edges.py` was read here until 2026-12-06, when the bundle's cite
 sweep was deleted with the rest of the `file:line` pins — and the
@@ -117,98 +117,6 @@ def _enclosing_functions(source: str, lineno: int) -> list[str]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         and node.lineno <= lineno <= (node.end_lineno or node.lineno)
     ]
-
-
-_EXTRACTOR = "tortoise/extractor_v2.py"
-
-
-def _extractor_lineno(code: str) -> int:
-    """The ONE line of `extractor_v2.py` whose code starts with `code` — READ from the tree.
-
-    `_sdk_line_naming`'s reason applies verbatim to the extractor's line cites, and
-    the red it prevents is the one this file carried: `69f156db0` re-derived every
-    `extractor_v2.py` cite the bundle prints (`ef231735b` had inserted 4 lines above
-    the whole S0→S6 block, moving all of them by +4) but left the pins below typed
-    at the old numbers — so the two tests asserting them failed at the very head
-    whose claim was "the shard is green". A typed number can only be repaired by
-    another hand re-derivation; DERIVED here, the assertion keeps its teeth (a cause
-    or an `_IDLE_CITES` entry naming ANY OTHER line still reds) without carrying a
-    number that re-stales on the next insert above it.
-    """
-    hits = [n for n, line in enumerate(
-        (_REPO / _EXTRACTOR).read_text().splitlines(), 1)
-        if line.strip().startswith(code)]
-    assert len(hits) == 1, (
-        f"`{code}` starts {len(hits)} lines of extractor_v2.py {hits} — the pin names one")
-    return hits[0]
-
-
-def _extractor_block(start: int) -> tuple[int, int]:
-    """The first..last line of the `{`-block opened on line `start`, brace-counted.
-
-    A RANGE cite is the shape the bundle prints for an emitted block
-    (``result["vet"]``, the early-return dict), and its END moves with every key
-    added to the block. Counting braces derives both ends from the tree instead of
-    typing the span.
-    """
-    lines = (_REPO / _EXTRACTOR).read_text().splitlines()
-    depth = 0
-    for n in range(start, len(lines) + 1):
-        depth += lines[n - 1].count("{") - lines[n - 1].count("}")
-        if depth == 0:
-            return start, n
-    raise AssertionError(f"unbalanced `{{` from extractor_v2.py:{start}")
-
-
-def _extractor_cite(code: str) -> str:
-    """``:LINE`` for the one line carrying `code` (bare, the shape causes embed)."""
-    return f":{_extractor_lineno(code)}"
-
-
-def _extractor_range(code: str) -> str:
-    """``:START-END`` for the brace block opened on `code`'s line."""
-    start, end = _extractor_block(_extractor_lineno(code))
-    return f":{start}-{end}"
-
-
-def _extractor_items_gate(gate_code: str) -> str:
-    """``:LINE`` of the first `if items:` after the classify gate `gate_code`.
-
-    `if items:` is not uniquely searchable (the S2 pass and the union pass each
-    carry one), so the pin derives the SECOND gate from its enclosing gate rather
-    than from a bare string that would match either.
-    """
-    lines = (_REPO / _EXTRACTOR).read_text().splitlines()
-    for n in range(_extractor_lineno(gate_code) + 1, len(lines) + 1):
-        if lines[n - 1].strip() == "if items:":
-            return f":{n}"
-    raise AssertionError(f"no `if items:` after extractor_v2.py:{gate_code!r}")
-
-
-#: Every ``extractor_v2.py`` cite the flag-on/zero-activity causes print, DERIVED
-#: from the tree — one table per SURFACE, because the whole point of the rule below
-#: is that the two passes are different code. Every entry except `result` is a line
-#: `_IDLE_CITES` must name (so the bundle cannot drift from the tree without a red);
-#: `result` is the absent-surface cause's ``:START-END`` for the block it names.
-_EXTRACTOR_SITES: dict[str, dict[str, str]] = {
-    "vet": {
-        "flag": _extractor_cite("vet_enabled = (vet_arbiter is not None"),
-        "early": _extractor_cite('"vet": {"enabled": vet_enabled'),
-        "gate_s2": _extractor_cite("if vet_enabled and embed_list:"),
-        "gate_union": _extractor_cite("if vet_enabled and complete_list:"),
-        "result": _extractor_range('result["vet"] = {'),
-    },
-    "classify_later": {
-        "flag": _extractor_cite("classify_later = kind_classifier is not None"),
-        "init_fail": _extractor_cite("classify_later = False"),
-        "early": _extractor_range('"classify_later": {"enabled": classify_later,'),
-        "gate_s2": _extractor_cite("if classify_later and embed_list:"),
-        "items_s2": _extractor_items_gate("if classify_later and embed_list:"),
-        "gate_union": _extractor_cite("if classify_later and complete_list:"),
-        "items_union": _extractor_items_gate("if classify_later and complete_list:"),
-        "result": _extractor_range('result["classify_later"] = {'),
-    },
-}
 
 
 def _load():
@@ -4018,9 +3926,7 @@ def test_a_surface_that_says_the_pass_did_not_run_is_not_a_witness():
 
     `extract_session_v2` emits `result["vet"]` and `result["classify_later"]`
     UNCONDITIONALLY — on the FLAG-OFF arm and on the early-return path the block
-    is `{"enabled": False, "s2": {}, "union": {}}` (the two cites are the block
-    ranges `_EXTRACTOR_SITES[k]["early"/"result"]` read out of the tree, see
-    `_extractor_block`). An acceptance test of "a non-empty dict" therefore takes an OFF
+    is `{"enabled": False, "s2": {}, "union": {}}`. An acceptance test of "a non-empty dict" therefore takes an OFF
     block as the witness for "the S2.2 VET pass RAN" and prints
     `step S2.2 WITNESSED … enabled=false, s2={}`. That is the hazard, not
     pedantry: the moment #9116 copies the sibling key at the meta fold — exactly
@@ -4087,11 +3993,12 @@ def test_the_flag_alone_is_not_a_witness_and_has_its_own_cause():
     `classify_later` is computed from the classifier / flag pair, its gates are
     `if classify_later and embed_list:` around `if items:` and
     `if classify_later and complete_list:` around `if items:`, and its fail-open
-    `except` sits below each. Every number the two causes print is DERIVED from
-    `extractor_v2.py` (`_EXTRACTOR_SITES`), never typed — they move with every
-    insert above them (`ef231735b` shifted ALL of them by +4 while the pins stayed
-    typed at the old numbers, reddening the very shard the re-derivation commit
-    claimed to green). A cause templated for the
+    `except` sits below each. The cause text names those sites by SYMBOL; the LINE
+    NUMBERS it also prints are navigational prose that nothing grades — this
+    2026-12-10 cut deleted the last arms that graded them (#15510 had already deleted
+    the rest of that species), because a line number re-stales on every unrelated
+    insert above it and its only repair was re-pinning (`ef231735b` shifted every one
+    of them by +4). A cause templated for the
     surface NAME while citing the VET lines told a reader of the classify block
     that the VET pass's gate idled it — false: an idle classify block comes from no
     embed list or no classify ITEMS, and `embed_list` is only its first gate
@@ -4125,43 +4032,48 @@ def test_the_flag_alone_is_not_a_witness_and_has_its_own_cause():
         assert _SEAM_SYMBOL not in cause, cause
         assert "did NOT run" not in cause, cause
 
-    # ── S2.2 cites the VET pass's own code … ──────────────────────────────
-    for name, site in _EXTRACTOR_SITES["vet"].items():
-        if name == "result":       # emitted by the absent-surface cause, not this one
-            continue
-        assert site in vet_cause, (site, vet_cause)
-    # … and NOT one line of the classify pass's, nor its flag/gate TOKENS
-    for site in _EXTRACTOR_SITES["classify_later"].values():
-        # a range cite reds on its FIRST line too: the reader sent to `:8612`
-        # has landed on the classify early return even if `-8615` is not printed
-        for form in {site, site.split("-", 1)[0]}:
-            assert form not in vet_cause, (form, vet_cause)
+    # ── each cause names ITS OWN pass's tokens, never the other's ─────────
+    # ⛔ TOKENS, not line numbers. This block used to compare the causes against
+    # `_EXTRACTOR_SITES`, a table of `extractor_v2.py:NNNN` cites derived from the
+    # tree — which grades WHERE a cite points, so it reddens on any unrelated insert
+    # above the cited line and its only repair is re-pinning. That is the treadmill
+    # #15510 deleted the species of (#15487/#15498/#15499 were its specimens, and
+    # #15330/#15350 did the same to the doc-pin family); it is the owner ruling in
+    # AGENTS.md: *a test that reads a doc, a citation, a line number … delete it*.
+    # The BEHAVIOURAL claim survives in token form, and
+    # `test_the_flag_on_cause_is_per_surface_so_a_swap_cannot_pass` already asserts
+    # the full per-surface token exclusivity over `_IDLE_CITES` — so nothing here is
+    # lost by the number-form being gone.
     for classify_token in ("classify_later", "if classify_later"):
         assert classify_token not in vet_cause, (classify_token, vet_cause)
-
-    # ── S2.3 cites the CLASSIFY pass's own code … ────────────────────────
-    for name, site in _EXTRACTOR_SITES["classify_later"].items():
-        if name == "result":
-            continue
-        assert site in classify_cause, (site, classify_cause)
-    # … and NOT the VET pass's flag, pass function or any of its lines
-    for site in _EXTRACTOR_SITES["vet"].values():
-        for form in {site, site.split("-", 1)[0]}:
-            assert form not in classify_cause, (form, classify_cause)
     for vet_token in ("vet_enabled", "_run_vet_pass", "if vet_enabled"):
         assert vet_token not in classify_cause, (vet_token, classify_cause)
-
-    # The constant the causes are built FROM must name those same lines: this is
-    # the seam the pre-fix red was on. `69f156db0` re-derived every cite the
-    # bundle prints and left these pins typed, so a `_IDLE_CITES` entry can now
-    # only move together with the tree — a re-derivation to a wrong line reds
-    # here instead of shipping.
-    for key, sites in _EXTRACTOR_SITES.items():
-        for name, site in sites.items():
-            if name == "result":       # emitted by the absent-surface cause, not the table
-                continue
-            assert site in measure._IDLE_CITES[key], (
-                key, name, site, measure._IDLE_CITES[key])
+    # ⛔ THE POSITIVE DIRECTION TOO, or "names neither pass" would satisfy every
+    # assertion above: the negative arms only say a cause never names the OTHER pass,
+    # which a cause naming no pass at all also satisfies. The `_IDLE_CITES[key] in
+    # cause` arms below compare a cause against its OWN source text and so cannot
+    # close this direction.
+    # ⛔ AND THE TOKEN MUST BE ONE THE CAUSE BODY OWNS. A first cut asserted
+    # `"classify_later" in classify_cause`, which is VACUOUS: the cause preamble names
+    # the surface (`the 'classify_later' surface IS present at receipt[...]`), so that
+    # string is present no matter what `_IDLE_CITES` says. Measured by mutation —
+    # rewriting every `classify_later` in the entry's VALUE to `classify_flag` left the
+    # row GREEN. `vet_enabled` is live by contrast (the preamble says `'vet'`), proven
+    # by the same mutant run. A gate cite is unique to the classify entry's body.
+    # ⛔ BOTH GATES PER SURFACE, not one token. A pass is idled by EITHER list gate, so a
+    # cause naming only `embed_list` tells a reader that one gate idles the pass when the
+    # code has two. MEASURED pre-fix: dropping the `complete_list` cite from
+    # `_IDLE_CITES["vet"]` left every arm in this file GREEN (2 passed, 283 deselected),
+    # so the positive direction was unguarded. The deleted `_EXTRACTOR_SITES` arms asserted
+    # this claim over LINE NUMBERS — the treadmill #15510 deleted — and this is the SAME
+    # claim in GATE-TOKEN form. A gate cite is unique to the entry's own body (the cause
+    # preamble names the surface, never its gates), so it cannot pass vacuously.
+    for own_token in ("vet_enabled", "if vet_enabled and embed_list:",
+                      "if vet_enabled and complete_list:"):
+        assert own_token in vet_cause, (own_token, vet_cause)
+    for own_token in ("if classify_later and embed_list:",
+                      "if classify_later and complete_list:"):
+        assert own_token in classify_cause, (own_token, classify_cause)
 
     # Different text, so neither cause can stand in for the other: a version
     # emitting the SAME sentence for both surfaces would satisfy every
@@ -5246,16 +5158,37 @@ def test_no_document_quotes_the_superseded_runs_e1_aux_numbers_as_current():
 #     `capstone_measure.py:N` cites in `e1_e2_scores.py` and
 #     `capstone_verdict_check.py`, and the pin that resolved them.
 #
+#     ⛔ THE LAST `_EXTRACTOR_SITES` LEG WENT ON 2026-12-10, in the same species.
+#     `_EXTRACTOR_SITES` was the `extractor_v2.py` span table the flag-on/zero-activity
+#     causes were held to, and five helpers existed only to build it —
+#     `_extractor_lineno`, `_extractor_block`, `_extractor_cite`, `_extractor_range`,
+#     `_extractor_items_gate`, plus the module constant `_EXTRACTOR`. The numbers it
+#     graded had ALREADY re-staled, which is the point rather than bad luck: the causes
+#     cited an `extractor_v2.py` line that no longer held the flag they named, and the
+#     record cited one that no longer held the read it named — `extractor_v2.py` had moved
+#     under both, so the only "repair" was another hand-re-typed number. ⛔ NO NUMBERS ARE
+#     QUOTED HERE, DELIBERATELY: an earlier cut named the pairs to show the drift, and a
+#     later `main` commit moved them again, so the note was itself stale at the head it was
+#     reviewed on. The fact — the cite rots because the file moves — does not need the
+#     arithmetic to be current, and quoting it only re-creates the decay. The BEHAVIOURAL
+#     claim survives in TOKEN form in
+#     `test_the_flag_alone_is_not_a_witness_and_has_its_own_cause`, and
+#     `test_the_flag_on_cause_is_per_surface_so_a_swap_cannot_pass` asserts the full
+#     per-surface token exclusivity over `_IDLE_CITES` independently — nothing in the
+#     product guard was deleted with the number form.
+#
 #     ⛔ SITES OUTSIDE THIS FILE STILL DESCRIBE THE DELETED MACHINERY IN THE PRESENT
 #     TENSE. They are DOCUMENTS (or other suites' comments), so they are NOT edited by
 #     this cut: this note is the record, and a FOLLOW-UP ISSUE MUST carry the same list
-#     — it does not exist yet, so do not read this sentence as one that already does.
+#     — that issue is #15511, and it carries the enumeration as it stood at #15510's
+#     head. The `_EXTRACTOR_SITES` sites this note adds below are recorded on #15511 as
+#     a comment rather than left to be rediscovered.
 #     Those numbers/cites are NAVIGATIONAL now: re-derive them by hand when the tree
 #     moves. ⛔ THE LIST BELOW IS THE SITES FOUND AT THIS HEAD, NOT A CLAIM OF
 #     EXHAUSTIVENESS — no count is typed, because a count re-stales the moment one is
 #     fixed or a new one lands. The enumeration, not this list, is the authority:
 #
-#         rg -n '_BUNDLE_CITE|_BUNDLE_ROW_FILTER|_BARE_CITE|_cited_spans|_live_blocks|_without_change_history|_change_control_entries|_cited_lines|_CROSS_FILE_PROBE_CITES|_PREREG_STEP_CITE_DOCS|_extractor_fail_open_except|test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers|test_the_pre_registration_cites_the_classify_sites_the_tree_actually_has|test_the_newest_change_control_entry_describes_the_shipped_tree|test_the_pre_registration_cites_the_state_value_carve_out_extent|test_the_e2_routing_claim_cites_the_row_it_describes|test_the_probes_cross_file_cites_resolve_to_the_symbols_they_name'
+#         rg -n '_EXTRACTOR_SITES|_extractor_lineno|_extractor_block|_extractor_cite|_extractor_range|_extractor_items_gate|_BUNDLE_CITE|_BUNDLE_ROW_FILTER|_BARE_CITE|_cited_spans|_live_blocks|_without_change_history|_change_control_entries|_cited_lines|_CROSS_FILE_PROBE_CITES|_PREREG_STEP_CITE_DOCS|_extractor_fail_open_except|test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers|test_the_pre_registration_cites_the_classify_sites_the_tree_actually_has|test_the_newest_change_control_entry_describes_the_shipped_tree|test_the_pre_registration_cites_the_state_value_carve_out_extent|test_the_e2_routing_claim_cites_the_row_it_describes|test_the_probes_cross_file_cites_resolve_to_the_symbols_they_name'
 #
 #       * `tools/capstone_verdict_check.py:242` — "THE NUMBER IS REQUIRED, not
 #         decoration" (`_CROSS_FILE_PROBE_CITES` is gone);
@@ -5273,7 +5206,12 @@ def test_no_document_quotes_the_superseded_runs_e1_aux_numbers_as_current():
 #       * `docs/evidence/7949-capstone/README.md:255` — "Two of them are still
 #         re-checked, because a surviving pin derives them from the tree", naming the
 #         per-surface pin this cut deleted (and `:1206`, "TWO NARROW LEGS DO STILL
-#         GRADE SOMETHING HERE", restated at `:1223`);
+#         GRADE SOMETHING HERE", restated at `:1223`); ⚠️ AND THIS IS THE SAME
+#         DOCUMENT the 2026-12-10 cut re-dates: `:259` still says the bundle "reads
+#         the S2.2 and S2.3 `extractor_v2.py` spans out of `_EXTRACTOR_SITES` and reds
+#         if this", `:1211` still grades "the S2.2/S2.3 `extractor_v2.py` spans below
+#         against `_EXTRACTOR_SITES`", and `:1224` still says "`_EXTRACTOR_SITES`
+#         derives each of them" — all three describe a table that no longer exists;
 #       * `docs/epics/2026-11-04-7949-extractor-v4-capstone/05-verify.md:106` — the
 #         live D5 row's "`_BUNDLE_CITE`'s alternation names only `sdk`, `edges` and
 #         `extractor_v2`, so no sweep reads a `tests/…:<line>` token at all" (the

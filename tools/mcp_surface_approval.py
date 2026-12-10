@@ -2,7 +2,7 @@
 """The owner-approved MCP tool NAMES, READ from the two documents that own them.
 
 WHY THIS EXISTS (#13036 review F1)
-    `tools/surface-target-check.py` reads the approved target COUNT (28) out of the two
+    `tools/surface-target-check.py` reads the approved target COUNT (27) out of the two
     product docs and refuses when it cannot. Nothing read the approved NAMES:
     `tools/surface_capstone_probe.py` carried a hand-typed 27-tuple whose docstring
     claimed a test bound it to the document — and `git grep` found that test name in
@@ -14,23 +14,18 @@ WHY THIS EXISTS (#13036 review F1)
     The probe's SDK half already refused at run time when its transcription and the
     declaration disagreed. This module is the MCP half of that symmetry.
 
-WHERE THE NAMES COME FROM — three inputs, each with its own reason
+WHERE THE NAMES COME FROM — two sources, each with its own reason
     1. `docs/product/beta-sdk-surface.md`, the **MCP twin** column of rows 1-40: the
        owner's beta surface. A row whose twin is `—` contributes NO name (the
        constructor, `close`, `write_knowledge_batch`, and the whole tenancy block); a
        row whose twin is a name contributes it, with a trailing parenthetical dropped
        (row 30's `graph_set_recording (recording only)` contributes
-       `graph_set_recording`). That is 26 of the 28.
+       `graph_set_recording`). That is 26 of the 27.
     2. `docs/product/canonical-mcp-tools.md`, the **#3540 amendment**:
        `tortoise_manage_sources` is the 27th, and it is deliberately NOT on the beta
        list — the amendment says the MCP target moved to 27 *because* that tool was
        added to the merged list. So the name is read from the amendment, not typed
        here.
-    3. The SAME doc's **#15195 amendment** (the 2026-12-07 ruling): the numbered tool
-       item `tortoise_choices` is the 28th — also name-only, served by the SDK's
-       private `_choice_set_write` seam, so it has no beta row either. Both amendments
-       are read by `_AMENDMENT_TOOL`, one pattern per ruling; a reworded amendment
-       makes the count check below REFUSE rather than yield a short list.
 
     Both docs must record the SAME MCP target count, and the number of names read must
     equal it. Otherwise this REFUSES: a silent short read is how a denominator shrinks
@@ -52,7 +47,7 @@ WHY NOT `tools/surface-target-check.py`
 
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
-    docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK
+    docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK
     surface in tortoise/__all__.py (owner, 40 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them. Same ruling, same
     marker as `tools/surface-guard.py`, `tools/surface_manifest.py` and
@@ -102,10 +97,10 @@ class ApprovalUnreadable(Exception):
 # it silently — the same redundancy `tools/surface-target-check.py` relies on. These are
 # the same two patterns, kept as its sibling copy (that file is not importable):
 #
-#   * canonical: `the MCP target count is 28` — PRESENT TENSE only (`is`, never `was`),
+#   * canonical: `the MCP target count is 29` — PRESENT TENSE only (`is`, never `was`),
 #     or the historical `was 26 at that ruling` sentence would be counted too, and
 #     `beta target` names the beta list's own count rather than the MCP target's;
-#   * beta: `**MCP: 28 tools**`.
+#   * beta: `**MCP: 29 tools**`.
 _MCP_COUNT_PATTERNS = {
     "canonical": (
         re.compile(
@@ -120,15 +115,9 @@ _MCP_COUNT_PATTERNS = {
 #: prose tables elsewhere in the doc are not read as surface rows.
 _ROW = re.compile(r"\|\s*(\d+)\s*\|")
 
-#: The amendment sentences that ADD a tool to the merged list, one pattern per ruling.
-#: #3540's: *"the merged list gains `tortoise_manage_sources`"*. #15195's: the numbered
-#: tool item of its amendment, *"1. **`tortoise_choices`** — the ONE write door…"*. A
-#: reword is not silently missed: it makes the stated count and the names read disagree,
-#: and `load_approved_tools` REFUSES with both numbers in hand.
-_AMENDMENT_TOOL = (
-    re.compile(r"merged[\s*]+list[\s*]+gains[\s*]+`tortoise_([a-z0-9_]+)`", re.I),
-    re.compile(r"^\d+\.\s*\*\*`tortoise_([a-z0-9_]+)`\*\*", re.M),
-)
+#: An amendment's own sentence: *"the merged list gains `tortoise_manage_sources`"*
+#: (#3540) and *"the merged list gains `tortoise_choices`"* (#15195).
+_AMENDMENT_TOOL = re.compile(r"merged[\s*]+list[\s*]+gains[\s*]+`tortoise_([a-z0-9_]+)`", re.I)
 
 #: The beta doc's `MCP-only addition (no SDK twin)` table. A tool with no SDK method row
 #: cannot appear among the NUMBERED rows `_beta_twins` reads, so this table is the only
@@ -255,12 +244,11 @@ def _beta_twins(beta: Path) -> list[str]:
 def _amendment_tools(canonical: Path) -> list[str]:
     """Tool names the canonical doc's amendments ADD to the merged list.
 
-    Today that is the #3540 ruling's `tortoise_manage_sources` and the #15195 ruling's
+    Today those are the #3540 ruling's `tortoise_manage_sources` and #15195's
     `tortoise_choices`. Read rather than typed: each amendment is the record that moved
-    the target, so the name it introduces has to come from it.
+    the target (26 -> 27 -> 28), so the name it introduces has to come from it.
     """
-    text = _read(canonical)
-    return sorted({m.group(1) for p in _AMENDMENT_TOOL for m in p.finditer(text)})
+    return sorted({m.group(1) for m in _AMENDMENT_TOOL.finditer(_read(canonical))})
 
 
 def _mcp_only_tools(beta: Path) -> list[str]:

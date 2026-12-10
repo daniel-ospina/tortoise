@@ -747,7 +747,8 @@ _VALID_EDGE_PREDICATES = frozenset({
     # these edges itself.
     #
     # ⛔ AND NO ROLE ATTRIBUTE, on purpose. The role (considered / selected /
-    # rejected) is DERIVED from the decision's outcome slot, never stored: the
+    # rejected) is DERIVED from the `consideredIn`/`selectedIn` edges, never
+    # stored (#15195 retired the `outcome` slot it used to be read from): the
     # structural-edge verbs take no property parameter (§9.6, pinned by
     # `tests/test_references_boundary_5213.py`) and `_record_structural_edge`
     # declines to journal properties, so a role written here would be lost by
@@ -755,10 +756,32 @@ _VALID_EDGE_PREDICATES = frozenset({
     # stronger: it cannot disagree with itself. `decide_wiring.participation_roles`
     # is the ONE derivation.
     'consideredIn',
+    # #15195 — THE DECISION SELECTION. `(any entity)-[:selectedIn]->(:Event)`, one
+    # edge per CHOSEN option, no properties. It is the selection counterpart of
+    # the menu above and shares its reasons: an option may be a Point, Subject,
+    # Object or Event, so it needs its own predicate rather than a label-typed
+    # `about*` rel; the ROLE is derived (`decide_wiring.participation_roles`) and
+    # never stored; and several edges are ordinary, which is what a decision that
+    # ratified more than one option looks like — the reason the single-valued
+    # `outcome` field it replaces could not express it.
+    'selectedIn',
     # #391: about* edges (ONTOLOGY §3.2/§3.3) were only creatable via
     # create_about_edge — the generic create_edge set missed them.
     'aboutSubject', 'aboutObject', 'aboutEvent', 'aboutDocument',
     'aboutSource', 'aboutAction',
+    # #15642 (owner ruling 2026-12-09): the operating-model relations. All three
+    # are STRUCTURAL and mechanism-free (pack_registry.SEMANTICS_MECHANISMS
+    # carries no row for them), so the plain-edge writer is their ONLY write
+    # path — `relation_write.plan_relation_edges` reads this set through
+    # `STRUCTURAL_WRITE_PREDICATES` and would otherwise DROP every one of them
+    # with "neither in the structural writer's predicate set nor bound to a
+    # mechanism", i.e. a vocabulary entry nothing can write.
+    # ⛔ `access`'s qualifier does NOT ride the edge: the structural mint takes
+    # no property parameter (§9.6), so the qualifier is validated on the
+    # relation RECORD (extractor_v2 / relation_write) and on pack declarations,
+    # never stored on the graph edge. Said here so the absence is not read as an
+    # oversight — carrying it needs an SDK surface change (#15642 residual).
+    'realises', 'serves', 'access',
 })
 
 
@@ -853,6 +876,11 @@ def about_document_target_reason(label: str | None,
 # `Object` is deliberately ABSENT. Every in-repo writer of a Source→Object
 # `references` link is identity/mention — a connector artifact whose Source `url`
 # IS the artifact — so a version there would be a non-answer, not a stale mark.
+# `Subject` is deliberately ABSENT for the same reason, and it is the newest
+# member of the set's complement: #15707's 4C ruling made it a `references`
+# target (`valid` below), and its writers are identity/mention too, so a version
+# there would be a non-answer rather than a stale mark
+# (`tests/test_references_edge.py` pins the empty `keys(r)`).
 # Referential-containment links (Source→Source) carry no `sourceVersion`: a "Source"
 # caller lands in the un-anchored branch below, and the in-repo containment
 # writers (the session→external MERGE in `hosted_api.py`) write them outside this
@@ -1331,6 +1359,19 @@ RECORD_CARRIED_STRUCTURAL_RELS = frozenset({
     # must classify it here, by hand"). Its target is always an `:Event`, which
     # is addressable by the fold's id sweep, so the emission is never declined.
     "consideredIn",
+    # #15642 (owner ruling 2026-12-09): the operating-model relations. Same rule
+    # as the row above — each is classified here in the change that made it
+    # writable, or the edge is live-only and a `rebuild_all` loses "who does what
+    # for whom", which is the whole point of the addition. Their endpoints are
+    # the ordinary epistemic labels the pass-2b sweep addresses, so the emission
+    # is never declined (unlike the `:Source`-targeted rows below).
+    "realises", "serves", "access",
+    # #15195: the decision SELECTION — `(entity)-[:selectedIn]->(:Event)`, one edge
+    # per chosen option, so several (or none) are expressible. It is here for the
+    # same reason as `consideredIn` above: an unlisted predicate is live-only, and
+    # the next `rebuild_all` would silently delete what the decision chose. Its
+    # target is always an `:Event`, so the fold's id sweep always addresses it.
+    "selectedIn",
 })
 
 #: The lane predicates whose CANONICAL target is a `:Source`, and which are
@@ -2961,11 +3002,29 @@ class _EdgeHandlers:
 
         Args:
             source_url: the Source node's url (auto-created if missing)
-            entity_id: the Document/Event/Object node id the source references
-            entity_label: the entity label (Source|Event|Object) for the MATCH.
-                The retired ``"Document"`` is accepted as a DEPRECATED ALIAS and
-                resolved to ``Source`` (D10, ONTOLOGY v3.15 §4.4).
+            entity_id: the Source/Event/Object/Subject node id the source references
+            entity_label: the entity label (Source|Event|Object|Subject) for the
+                MATCH. The retired ``"Document"`` is accepted as a DEPRECATED
+                ALIAS and resolved to ``Source`` (D10, ONTOLOGY v3.15 §4.4).
             source_kind: sourceKind to set on auto-created Source (default: "document")
+
+        ⛔ ``Subject`` IS A TARGET AS OF #15707 (owner ruling 2026-12-09, the 4C
+        decision relay on that issue). It was excluded while ``references`` was
+        declared ``Source -> Event | Object | Source``, and the exclusion leaked
+        into the write doors as a REFUSAL whose remedy was the indirect
+        ``Source -> Event <- Subject`` chain. A ``:Subject`` is a first-class
+        target: identity-bearing assertions about a person, team or agent are
+        read from documents too, and the backfill has been writing these edges
+        for longer than the validator admitted them (``tests/test_references_
+        edge.py`` pins ``(Source)-[:references]->(:Subject)``). ``docs/ONTOLOGY.md``
+        §3.4's widening rides #15733; this writer and its readers move first so
+        the model does not gate a link the tree already stores.
+
+        ⛔ NOT A DERIVATION LINK. ``Subject`` is deliberately ABSENT from
+        ``_DERIVATION_REFERENCES_LABELS`` (pinned by a test): like ``Object``, a
+        subject carries no ``sourceVersion`` anchor — the anchor answers "which
+        version was this READ from", and the readers of a subject link do not
+        consult it.
 
         Anchor (#5199, owner-approved 2026-09-25): a DERIVATION link
         (``entity_label`` in ``_DERIVATION_REFERENCES_LABELS``) records the version
@@ -3011,14 +3070,16 @@ class _EdgeHandlers:
 
         ⚠️ Deliberately NOT narrowed to "``references`` is a Source→Source
         predicate": its target set is legitimately ``Event`` | ``Object`` |
-        ``Source`` (docs/ONTOLOGY.md §3.4), so a Source-only declaration would
-        reject legal links. The degenerate class is SAME-NODE, not same-label —
-        which is why the guard tests identity and the ``Event``/``Object`` labels
-        (where an equal ``id`` string addresses a DIFFERENT node) are untouched.
+        ``Source`` | ``Subject`` (docs/ONTOLOGY.md §3.4's own set, widened to
+        subjects by #15707's 4C ruling — the doc edit itself rides #15733), so a
+        Source-only declaration would reject legal links. The degenerate class
+        is SAME-NODE, not same-label — which is why the guard tests identity and
+        the ``Event``/``Object`` labels (where an equal ``id`` string addresses a
+        DIFFERENT node) are untouched.
 
         Raises:
-            ValueError: if entity_label is not one of Source, Event, Object
-                (Action was dissolved in Ontology v3.0).
+            ValueError: if entity_label is not one of Source, Event, Object,
+                Subject (Action was dissolved in Ontology v3.0).
         """
         # #5199 × D10 (merge resolution): the DERIVATION question is about the
         # LINK's meaning, so it is answered from the label the CALLER passed,
@@ -3036,7 +3097,11 @@ class _EdgeHandlers:
             # deprecated alias so existing callers/journal replay converge on
             # the same node instead of creating a second label.
             entity_label = "Source"
-        valid = {"Source", "Event", "Object"}
+        # #15707 (4C, owner ruling 2026-12-09): ``Subject`` joins the target set.
+        # The non-derivation branch below already matches on ``{id: …}`` for every
+        # non-``Source`` label, so a subject link is the same bare ``MERGE`` an
+        # ``Object`` link is — no anchor, which is the declared shape.
+        valid = {"Source", "Event", "Object", "Subject"}
         if entity_label not in valid:
             raise ValueError(
                 f"Invalid entity_label: {entity_label}. Must be one of {valid} "

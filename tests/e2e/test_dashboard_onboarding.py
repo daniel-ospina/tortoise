@@ -86,7 +86,8 @@ def _local_preview_servers() -> None:
 # #2698: ChatGPT is key-less OAuth — deliberately NOT a wizard harness choice.
 # #2912: level 1 = the harness family, level 2 = the surface (only Claude and
 # Codex have one).
-WIZARD_HARNESS_FAMILIES = ["Claude", "Codex", "Cursor", "Pi", "ChatGPT"]
+WIZARD_HARNESS_FAMILIES = ["Claude", "Codex", "Cursor", "Pi", "Hermes", "Antigravity",
+                           "ChatGPT"]
 WIZARD_CLAUDE_SURFACES = ["Claude Code", "Claude Desktop", "Claude Web"]
 WIZARD_CODEX_SURFACES = ["Codex CLI", "Codex Desktop"]
 
@@ -680,9 +681,11 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     _walk_to_connect(page)
     # #2865: the chooser is no longer owner/admin-only — a member reaches every
     # harness family (the OAuth leaves need no mint). #9660 added the ChatGPT
-    # family, so this is FIVE; the count is asserted against the rendered row
-    # rather than derived, so a family disappearing is a failure here.
-    assert page.locator(".harness-family").count() == 5, \
+    # family, #15545 the Hermes one and #15607 the Antigravity one, so this is
+    # SEVEN; the count is asserted
+    # against the rendered row rather than derived, so a family disappearing is
+    # a failure here.
+    assert page.locator(".harness-family").count() == 7, \
         "members must reach the harness chooser (#2865 removed the role gate)"
     # #2912 (test-review P2): the member LEDE, measured rather than inferred.
     # The default Claude Code leaf is KEYED, so the member paste lede stays.
@@ -746,12 +749,23 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "Store the relevant business context, evidence and decision rationale in Tortoise "
         "so we can build on them in future sessions.")
-    # exactly ONE control, and it is the copy
+    # #15763 (amending #14907 DECISION 12): 3 starter prompt chips + 1 Copy button
+    # plus the 1-line persistent-memory payoff note (no em dashes).
     expect(done.get_by_role("button", name="Copy the prompt")).to_be_visible(timeout=5_000)
-    assert done.get_by_role("button").count() == 1, \
-        "#14907: the last page carries exactly ONE control (the copy) — the owner rejected the rest"
-    # and none of the deleted reporting
+    expect(done.get_by_role("button", name="Product: Prioritize next 2 weeks")).to_have_attribute("aria-pressed", "true")
+    expect(done.get_by_role("button", name="Engineering: Build vs. buy")).to_be_visible(timeout=5_000)
+    expect(done.get_by_role("button", name="Founder: Validate next assumption")).to_be_visible(timeout=5_000)
+    assert done.get_by_role("button").count() == 4, \
+        "#15763: the last page carries the 3 starter-prompt chips + 1 copy control"
+    done.get_by_role("button", name="Engineering: Build vs. buy").click()
+    expect(done.locator(".wizard-prompt-text")).to_contain_text(
+        "build a capability in-house or adopt an existing tool", timeout=5_000)
+    done.get_by_role("button", name="Product: Prioritize next 2 weeks").click()
+    expect(done.locator(".done-payoff")).to_contain_text(
+        "Your context, evidence, and decision are saved to Tortoise.", timeout=5_000)
+    # and none of the deleted reporting (and no em dashes on Step 5)
     done_text = done.inner_text()
+    assert "—" not in done_text, "#15763: Step 5 copy must not contain em dashes"
     for gone in ("We haven't seen", "GitHub was not connected", "Back to sources",
                  "Finish connecting", "Open Setup guide", "Go to dashboard"):
         assert gone not in done_text, f"#14907 wave 3 deleted this from the last page: {gone!r}"
@@ -1753,8 +1767,9 @@ def test_member_without_key_reaches_keyless_claude_connectors(
     _walk_to_connect(page)
 
     # (a) The chooser itself is reachable for a member — the #2865 gate change.
-    # Five families since #9660 added ChatGPT.
-    expect(page.locator(".harness-family")).to_have_count(5, timeout=10_000)
+    # Seven families since #9660 added ChatGPT, #15545 added Hermes and #15607
+    # added Antigravity.
+    expect(page.locator(".harness-family")).to_have_count(7, timeout=10_000)
     expect(page.get_by_role("button", name="Claude", exact=True)).to_be_visible(timeout=5_000)
 
     # Level 1 → level 2: Claude is already the active family; pick the surface.

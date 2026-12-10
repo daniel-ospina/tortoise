@@ -24,8 +24,8 @@ they do — not pruned from the existing 110.
 > `pack_install`, `run_onboarding`, `manage_deployment`) were **settled on 2026-09-22** (recorded on
 > **#4282**) — see
 > §"The four open placements — settled". None of the four changes the count: they are all **off the
-> MCP target**, which is why the MCP **stayed at 26** for that ruling (it was **27** from #3540
-> until #15195 added the 28th door on 2026-12-07 — see the current-target note below). See `vision-mcp-sdk-surface.md`
+> MCP target**, which is why the MCP **stayed at 26** for that ruling (it is **27** since #3540,
+> 2026-10-17 — see the current-target note below). See `vision-mcp-sdk-surface.md`
 > §"Cross-artifact tensions".
 
 **This document is a PROPOSAL, and it is NOT the authority for the MCP target** (⛔). Where it
@@ -128,30 +128,24 @@ person managing their own account).
 > logic survives as the internal `_graph_count`). `config/surface-manifest.yml`'s
 > `high_water_counts` pin does **not** move, and the approved 40 does not grow.
 
-**40 methods** against **39** live public methods today (row 1, `Tortoise`, is the class itself —
-`tortoise/__all__.py` declares all 40; `tools/sdk_surface.py --check` reports 39). **MCP: 28 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07) — every row except the tenancy block (28–39), `write_knowledge_batch`
+**40 methods** against **111** served MCP tools today. **MCP: 29 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (28–39), `write_knowledge_batch`
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That
-arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target is **28**: #3540
-(2026-10-17) added `tortoise_manage_sources` and #15195 (2026-12-07) added `tortoise_choices`,
-neither of which was ever on this list — the two switches #3540 retires were not target tools. The **served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head it is
-**110 = 28 live + 82 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 28`).
+arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target is **29**,
+because #3540 (2026-10-17) added `tortoise_manage_sources`, which was never on this list — the two
+switches it retires were not target tools — #15195 (2026-12-07) added the choice-set door
+`tortoise_choices`, and #15147 S9 added the read-only ranking door `tortoise_rank_options`. Neither
+of the two latter doors has an SDK twin at all (each is served by a private seam — `_choice_set_write`
+and `_rank_options` — so no public method is minted), so both are declared in the MCP-only table
+below. The **served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head
+it is **111 = 29 live + 82 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 29`).
 
-> **Every name here is a target, not a description of today.** **39** of the 40 method rows already
-> exist as live public methods — among them `create_entity`, `get_entity`, `approve_merge` and `close`
-> (`uv run python tools/sdk_surface.py --check` → 39; row 1, `Tortoise`, is the class itself,
-> declared in `tortoise/__all__.py`). The MCP column names the *target* tool. None of the **28** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix, so a target's served name is `tortoise_<target>`. ⚠️ **The hand-kept "only 5 of 27 have a prefixed equivalent / the other 22 have neither" enumeration that used to sit here is GONE, and it was already false before #15195:** measured over `TARGET_MCP` and `TOOL_REGISTRY`, **every** target has a live `tortoise_<target>` door. A hand count cannot be kept true, so the mapping is read from the generated `docs/product/mcp-rename-table.md` instead of restated here.
-> The **SDK** half of the old→new mapping is **generated on demand** — `uv run python
-> tools/sdk_rename_table.py` prints the Phase 0.3b table (`vision-mcp-sdk-surface.md` §Phase table: 0.3
-> owns the *MCP* table, 0.3b the SDK per-method pair) — and its `.md` is deliberately NOT committed
-> (#5373), which is why there is no file to open. The DEPENDENCY runs the other way: the one
-> AST walk of the SDK surface lives in `tools/bridge_table.py` (`_sdk_targets`), which
-> `tools/sdk_rename_table.py` imports — and `bridge_table` carries the two contested destinations
-> that table determined, in `CONTESTED_DESTINATION`. A new or changed SDK determination belongs
-> in `bridge_table`'s walk (a second copy would be a second answer). The MCP half IS a committed artifact — `docs/product/mcp-rename-table.md`, kept current by
-> `tools/mcp_rename_table.py --check` — and `docs/product/bridge-table.md` maps every *current* tool to
-> its destination; neither names the SDK method's replacing name, which is exactly what 0.3b owes.
+> **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
+> current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim.
+> The old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do not look for it.
+Until it lands, the only per-tool mapping is `docs/product/bridge-table.md`, which maps every
+*current* tool to its destination but does not name the target's replacing name.
 
 ## Tenancy is not on the MCP
 
@@ -248,7 +242,8 @@ method table. `tests/test_bridge_table.py` reads this table, so the two declarat
 | MCP-only addition (no SDK twin) | Authority |
 |---|---|
 | `manage_sources` | owner ruling B on #3540 (2026-10-12) |
-| `choices` | owner amendment 2026-12-07, recorded in `docs/product/canonical-mcp-tools.md` and relayed by PR #15519 — the 28th door of #15195, served by the SDK's PRIVATE choice-set write seam. No public method exists by design: the freeze counts TOOLS and PUBLIC methods, and the owner approved the tool, not a 40th public method. |
+| `choices` | owner ruling 2026-12-07 (#15195): the 28th target, served by the private choice-set write seam, so there is no SDK method row to twin |
+| `rank_options` | owner approval 2026-12-04 (#15147 S9): served by the private ranking seam, so there is no SDK method row to twin. It landed on a branch whose own base had 28 targets; merged with `choices` the target is 29 |
 
 ## Provisioning: primitives, and the credential carries the tenant
 
@@ -337,7 +332,7 @@ Cognee's config-supplied ontology. Pack curation is a **user/builder** concern, 
   surface is frozen for beta, not permanently closed.
 - **The SDK/REST surface is the natural home.** The pack catalog is *content*, not agent memory, so
   a per-graph pack operation belongs with the tenancy/pack operations (SDK + REST), not the MCP
-  tool list (27 targets as of #3540, 28 since #15195's door).
+  tool list (29 targets since #15540's `choices` and #15147 S9's `rank_options`; 27 as of #3540).
 
 **Where a post-beta per-graph pack operation would slot in:** an SDK/REST operation addressed to
 **one memory graph** — list / install / remove on that graph, plus authoring a user-supplied pack

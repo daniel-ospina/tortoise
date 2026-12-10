@@ -3379,7 +3379,7 @@ def test_no_per_row_comment_quotes_a_stale_surface_count():
     )
 
     # Everything AFTER the header: the header is exempt BY DESIGN, because it quotes the
-    # owner's approved TARGET (28 MCP tools / 40 methods, read from
+    # owner's approved TARGET (29 MCP tools / 40 methods, read from
     # `docs/product/canonical-mcp-tools.md`), which is deliberately not this tree's count.
     body = MANIFEST.read_text(encoding="utf-8").split("manifest_version:", 1)[1]
     stale = _stale_surface_count_claims(body, live)
@@ -5561,6 +5561,23 @@ def test_the_render_does_not_claim_a_client_cap_binds_a_smaller_surface(tmp_path
 # CI-surfaces manifest does not need a second registration for the same surface.
 
 
+def load_approved_tools():
+    """The owner-approved MCP names, from `tools/mcp_surface_approval.py`.
+
+    The docs state a COUNT; this is the list it must agree with, so a test can assert the
+    identity instead of re-typing the number (the rot that #15540's 28th door exposed).
+
+    Imported as a PACKAGE, the way `tests/test_13036_capstone_v2.py` and
+    `tools/surface_capstone_probe.py` already do. `spec_from_file_location` is this file's
+    convention for HYPHENATED filenames only (`surface-guard.py`,
+    `surface-target-check.py`); a second loader for an importable module would be a
+    mechanism nothing needs, and it would break on the first relative import the tool grows.
+    """
+    from tools.mcp_surface_approval import load_approved_tools as _names
+
+    return _names()
+
+
 def _load_target_check():
     """Import `tools/surface-target-check.py` (hyphenated filename) as a module."""
     import importlib.util
@@ -5688,12 +5705,54 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # off the target and it left by the same ARCHIVE mechanism as the two above — but only
     # after its destination was BUILT rather than found: `POST /v1/graphs/{graph_id}/ingest`
     # and its only caller (`tools/curate_graph.py`) moved onto it in the same change. So the
-    # term is again exactly −1 with no `+ n`, and it is the last term of THAT chain:
-    # 28 − 1 = 27 at #14919.
-    # ⛔ #15195 (2026-12-07, PR #15540): 27 -> 28 — the owner approved ONE new door
-    # (`tortoise_choices`), so this is again an approved move rather than drift. The pin
-    # follows the approval, exactly as it did for #3540.
-    assert live["mcp"] == manifest["counts"]["tools"] == 28
+    # term is again exactly −1 with no `+ n`, and it is the last term that chain had:
+    # 28 − 1 = the approved 27.
+    # ⛔ #15540: 27 -> 28, the owner's 2026-12-07 amendment
+    # (`docs/product/canonical-mcp-tools.md` -> "Amended 2026-12-07": "**the target grows
+    # 27 → 28**"). `tortoise_choices` — the choice-set write door — was REGISTERED, so
+    # this is a target ADDITION: +1 with no retirement and no SDK movement, because it is
+    # served by the SDK's private `_choice_set_write` seam and the public count stays 39.
+    # The approved target is 28 — and this assertion is not where that is decided.
+    #
+    # ⛔ The `== 27` this assertion used to end with is GONE. It was a second copy of the
+    # approved target, so every approved door demanded a hand edit HERE as well as where the
+    # target is declared — and a copy that must be retyped to admit an approved change grades
+    # nothing about the change. What THIS test is for is its own docstring: the two
+    # instruments must measure the SAME surface. Two things it is NOT:
+    #   * `manifest["counts"]` is a FREEZE OF WHAT EXISTS, not the approval — its own header
+    #     says so. The manifest carries no APPROVED-target field: `read_approval` copies only
+    #     the canonical doc's `approval_*` fields into it (`tools/surface_manifest.py`), and
+    #     the OVERRIDES line it emits quotes the target as a POINTER to that doc, never as the
+    #     manifest's own datum — which is why the doc, not this file, is the source of truth.
+    #     The one target-COUPLED number it does carry is the `high_water_counts` GROWTH PIN,
+    #     which `cut` carries forward rather than derives; the canonical doc requires it be
+    #     raised explicitly in the change that lands a door, so a re-cut cannot raise it
+    #     silently;
+    #   * compliance with the target is `tools/surface-target-check.py`, which reads the
+    #     canonical doc's PARSED target (`the MCP target count is 28` after the 2026-12-07
+    #     amendment), and `test_the_compliance_check_is_GREEN_at_the_reached_target` grades
+    #     that instrument.
+    #
+    # Nor does a re-cut emit a stale copy of the figure silently: the COUNTING copies in the
+    # marker's three graded homes — including `MANIFEST_HEADER`, the constant `cut` re-emits —
+    # are graded EQUAL to the owner's target, read from its sources by
+    # `tools/surface-target-check.py::read_targets` (the MCP target from the canonical doc, the
+    # SDK target from `tortoise/__all__.py`), by
+    # `test_the_overrides_marker_names_the_same_target_in_every_copy` (the third home,
+    # `tools/surface-target-check.py`, states no count by design — that test pins its
+    # PRESENCE and rejects any superseded figure in it, but its equality arm only fires on a
+    # copy that DOES state a count, so the count-free property itself is not asserted), and
+    # the counting copies must agree with EACH OTHER, so moving the target REDS that test
+    # until the marker text is edited in all FIVE GRADED counting copies
+    # (`tools/surface_manifest.py` ×3 including the header, `tools/surface-guard.py` ×2) and
+    # the manifest is re-cut from that header. "Three graded homes" is the honest scope, not
+    # "every copy": the census is `_MARKER_FILES`, and the figure has a FOURTH HOME outside it —
+    # `tools/mcp_surface_approval.py` — whose marker states the same target and is graded by
+    # nothing. The committed `config/surface-manifest.yml` is not a fifth home: it is
+    # `MANIFEST_HEADER`'s emission, graded byte-equal to it by
+    # `test_the_committed_manifest_header_is_exactly_what_cut_re_emits`. Named here so the
+    # next reader is not reassured by a claim this file cannot make.
+    assert live["mcp"] == manifest["counts"]["tools"]
     # #4282 Phase 2.2 (#10053): 149 -> 150, the three approved-but-absent names now
     # having a `def` (+3) less `main`'s two retirements in #10012 (`graph_count` →
     # `_graph_count`, `org_list` deleted) (−2). The manifest pin records the same
@@ -5759,7 +5818,7 @@ def test_the_compliance_check_is_GREEN_at_the_reached_target(capsys):
     This is the RED form's arithmetic, flipped and kept whole: the owner's ruling is still the
     invariant (read from the docs, not restated), the live numbers are still MEASURED, and the
     per-leg deltas are still asserted — so the test pins the REACHED state rather than merely
-    "not red". `(28, 40)` is also pinned explicitly: if the surface drifts in EITHER direction,
+    "not red". The target is DERIVED (never re-typed): if the surface drifts in EITHER direction,
     this reds with the numbers in hand instead of leaving the target to the tool's own output.
 
     ⛔ Two arms are deliberately NOT carried over, and their absence is the point:
@@ -5772,16 +5831,27 @@ def test_the_compliance_check_is_GREEN_at_the_reached_target(capsys):
     tc = _load_target_check()
     live = tc.live_surface()
     targets = tc.read_targets()
-    assert (targets["mcp"], targets["sdk"]) == (28, 40), (
-        "#3540 ruling B took 26 -> 27; #15195 (2026-12-07) added the approved 28th door")
+    # ⛔ The target is DERIVED, never re-typed: this used to pin `(27, 40)`, so every
+    # owner-approved door demanded a hand edit HERE (#15540's 28th door reddened it as
+    # `assert (28, 40) == (27, 40)`). The identity that actually matters is that the docs'
+    # target IS the number of owner-approved tools.
+    assert targets["mcp"] == len(load_approved_tools()), (
+        f"the docs state an MCP target of {targets['mcp']} but "
+        f"{len(load_approved_tools())} tools are owner-approved")
+    # ⛔ No literal on the SDK leg either. `read_targets` takes it from the DECLARATION
+    # (`tortoise/__all__.py`) and REFUSES when the beta doc disagrees, so the cross-check the
+    # literal `== 40` was providing already lives in the reader — a second copy here would
+    # only be retyped on every approved method, which is the rot this commit removes.
+    assert targets["sdk"] > 0, "the SDK target parsed as zero — the reader found no names"
     # ⛔ The gap has CLOSED (#14919 archived the last off-target door), so this is now an
     # equality on the REAL instrument rather than an inequality pinning a RED. It still
     # reds on drift in either direction, which is what keeps the migration from silently
     # reopening.
-    assert (live["mcp"], live["sdk_declared"]) == (28, 40), (
+    assert (live["mcp"], live["sdk_declared"]) == (targets["mcp"], targets["sdk"]), (
         f"the live surface is {live['mcp']} MCP / {live['sdk_declared']} SDK, not the "
-        "approved 28 / 40 — #15195 added the 28th door, so a move away from it is "
-        "either a surface change that needs Daniel's approval, or a drift this pins")
+        f"approved {targets['mcp']} / {targets['sdk']} — the target was reached in #14919, "
+        "so a move away from it is either a surface change that needs Daniel's approval, or "
+        "a drift this pins")
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
     assert rc == 0, out
@@ -5804,13 +5874,21 @@ def test_an_OVER_target_surface_is_still_labelled_OVER(monkeypatch, capsys):
     over the target, so `test_the_compliance_check_is_*` graded the label for free; reaching
     27 removed that case, and a verdict label with no case behind it is a line nobody has
     executed. The stub is the seam (`live_surface`), so the arm is graded without touching
-    the registry.
+    the registry — and the stub is TARGET+1 rather than a literal, because the target moves
+    whenever the owner approves a tool (#15540 moved it 27 → 28, #15147 S9 28 → 29) and a literal here reds on a
+    correct record instead of grading the label.
     """
     tc = _load_target_check()
+    target = tc.read_targets()
+    # One past the CURRENT target. ⛔ The literal `28` here was one past the 27 it replaced,
+    # so an approved door turned this arm's OVER into an EQUAL — and, MEASURED rather than
+    # assumed, that reddens LOUDLY (`assert rc == 1` / `assert 0 == 1`, the tool printing OK
+    # and Δ +0). So the hazard was a stale fixture that fails noisily, not a silent pass; what
+    # deriving buys is that the arm keeps grading OVER TARGET instead of becoming a red.
     monkeypatch.setattr(
         tc,
         "live_surface",
-        lambda *_a, **_kw: _live_stub(mcp=29, sdk=40),
+        lambda *_a, **_kw: _live_stub(mcp=target["mcp"] + 1, sdk=target["sdk"]),
     )
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
@@ -5862,16 +5940,17 @@ def test_a_surface_UNDER_the_target_is_labelled_UNDER_not_OVER(monkeypatch, caps
 def test_the_compliance_check_is_GREEN_when_the_live_surface_equals_the_target(
     monkeypatch, capsys
 ):
-    """The fixture is the migrated surface: 28 tools, 40 methods → exit 0.
+    """The fixture is the migrated surface — the docs' own target → exit 0.
 
     `live_surface` is the seam, so the test does not have to delete 56 tools to prove
     the green path (which the task explicitly forbids anyway).
     """
     tc = _load_target_check()
+    target = tc.read_targets()
     monkeypatch.setattr(
         tc,
         "live_surface",
-        lambda *_a, **_kw: _live_stub(mcp=28, sdk=40),
+        lambda *_a, **_kw: _live_stub(mcp=target["mcp"], sdk=target["sdk"]),
     )
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out

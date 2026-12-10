@@ -370,28 +370,63 @@ class MockExtractor:
 _ISSUE_REF_RE = re.compile(r"([a-zA-Z0-9_-]+)#(\d+)")
 
 # objectKind vocab reuse (issue #782 complexity table + plan §4.1):
-# Project, WorkItem, Problem, tag, user, skill, tool, agent,
+# Project, WorkItem, Problem, tag, user, skill, tool,
 # workflow, agreement, standard, other.
+# `agent` left this set in #15707 (owner ruling 2026-12-09, 4C): it is an ACTOR
+# identity, so §5 files it under Subject, not Object — keeping it here would
+# break the documented-subset relation this literal is pinned against.
 # `document` is deliberately NOT here: D10 (#5013, ONTOLOGY v3.15, #5022) retired
 # `objectKind: document` — a document is a `:Source`, not a graph node, so it is
 # not an extractable object kind. Removing it from the canonical set without
 # removing it here would break the documented-subset relation in ONTOLOGY §5.
 _OBJECT_KIND_VOCAB = frozenset({
     "project", "workitem", "problem", "tag", "user", "skill", "tool",
-    "agent", "workflow", "agreement", "standard", "other",
+    "workflow", "agreement", "standard", "other",
     # #7860: `indicator` is a core Object kind AND part of this narrower subset.
     # The legacy stage's gap is pinned to exactly the four commitment-state kinds
     # (`strategy`/`plan`/`goal`/`target`), so a newly-promoted core kind belongs
     # HERE too — leaving it out would silently widen the documented gap and red
     # `test_legacy_extractor_vocab_is_a_documented_subset`.
     "indicator",
+    # #15642 (owner ruling 2026-12-09): `outcome` is a core Object kind and part
+    # of this narrower subset, on exactly the rule the `indicator` row above
+    # states — the gap this frozen literal documents is the FOUR commitment-state
+    # kinds, so a newly-declared core kind that is left out silently widens it.
+    "outcome",
 })
 
 
+#: #15707: kinds that LEFT the Object axis in the owner's 2026-12-09 4C ruling.
+#: A legacy transcript that names one is not a vocabulary typo — it names a real
+#: entity the modern tree files on the SUBJECT layer — so it must not be folded
+#: into the same silent ``other`` bucket as a model hallucination. This lane
+#: writes Objects only (re-labelling it here would be the #2489 silent-relabel
+#: class), so the honest move is to repair the kind AND say so, once.
+_MOVED_TO_SUBJECT_AXIS = frozenset({"agent"})
+_warned_moved_kinds: set[str] = set()
+
+
 def _normalize_object_kind(kind: str) -> str:
-    """DE2E-N7: unknown objectKind values fall back to 'other'."""
+    """DE2E-N7: unknown objectKind values fall back to 'other'.
+
+    #15707: a kind that moved from the Object axis to the Subject axis is
+    reported before it is repaired — see `_MOVED_TO_SUBJECT_AXIS`. It still
+    normalizes to ``'other'`` (this stage writes Objects and a silent relabel
+    onto another LABEL is the #2489 class), but the degradation is now visible
+    in the log instead of indistinguishable from a model inventing a kind.
+    """
     k = str(kind or "other").strip().lower()
-    return k if k in _OBJECT_KIND_VOCAB else "other"
+    if k in _OBJECT_KIND_VOCAB:
+        return k
+    if k in _MOVED_TO_SUBJECT_AXIS and k not in _warned_moved_kinds:
+        _warned_moved_kinds.add(k)
+        logger.warning(
+            "extractor: objectKind %r is a §5 SUBJECT kind since #15707 (owner "
+            "ruling 2026-12-09) and this legacy conversation stage writes "
+            "Objects only, so the mention is recorded as 'other'. File it with "
+            "create_subject(subjectKind=%r) — or let the v2 extractor, which "
+            "carries both axes, type it.", k, k)
+    return "other"
 
 
 def _named_kind(key: str, value: object) -> dict:
@@ -907,14 +942,15 @@ class _SemanticStage:
                  object_kinds: list[str] | None = None):
         self.model = model
         self.subject_kinds = subject_kinds or ["organization", "team", "role",
-                                               "legalPerson", "naturalPerson", "other"]
+                                               "legalPerson", "naturalPerson",
+                                               "agent", "other"]
         # `document` is absent per D10 (#5013, ONTOLOGY v3.15, #5022): a document
         # is a `:Source`, not an object kind. (This legacy default list also
         # carries non-canonical pack kinds — product/customer/competitor — and
         # this fallback path does not normalize the model's objectKind output.)
         self.object_kinds = object_kinds or ["product", "customer",
                                              "competitor", "user", "skill",
-                                             "workflow", "tool", "agent", "indicator",
+                                             "workflow", "tool", "indicator",
                                              "database", "api", "code", "software",
                                              "infrastructure", "agreement", "standard",
                                              "epic", "project", "task", "other"]
@@ -958,9 +994,13 @@ class _SemanticStage:
 _ENTITY_CONV_SYS = (
     "TASK: extract_conversation_entities\n"
     "Extract named OBJECT entities from the conversation transcript: tools, "
-    "products, documents, projects, work items (issues/PRs), skills, agents, "
+    "products, documents, projects, work items (issues/PRs), skills, "
     "workflows, agreements, standards, tags, users, etc. Do NOT extract "
-    "speakers/subjects as entities — only the things they act on or reference. "
+    "speakers/subjects as entities — only the things they act on or "
+    "reference. ⛔ An `agent` (or the harness/model that DID the acting) is a "
+    "§5 SUBJECT since #15707 — an actor identity, not a mechanism — so it has "
+    "no objectKind here: asking for it is what the closed Object vocabulary "
+    "then repairs to 'other' (`_normalize_object_kind`, warn-once).\n"
     "Object kinds: {object_kinds}\n\n"
     'Return JSON: {{"entities": [{{"name": "...", "objectKind": "...", '
     '"canonical_candidates": ["canonical variant", ...], '
@@ -990,7 +1030,7 @@ class EntityStage(_SemanticStage):
         super().__init__(model, object_kinds=_intersect_object_kinds(
             object_kinds or [
                 "project", "workitem", "problem", "document", "tag", "user",
-                "skill", "tool", "agent", "workflow", "agreement",
+                "skill", "tool", "workflow", "agreement",
                 "standard", "other",
             ],
         ))

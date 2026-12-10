@@ -549,6 +549,59 @@ _UNRESOLVED = {
     # appends no record of its own, and writes nothing.
     "_capture_stamp_targets",
     "_read_capture_passthrough_props",
+    # #15691: `_belief_point_ids` fills the LABEL and the matched KEY into its
+    # statement (both taken from the module's own identity table, never from a
+    # caller), so the resolver reports '<unresolved>' and cannot unfold it.
+    # Checked by hand: the rendered statement is ONE query per landed label —
+    # `MATCH (n:<label> {<key>:$id}) WHERE n:Point RETURN n.id AS id` UNION
+    # `MATCH (n:<label> {<key>:$id}) MATCH (p:Point)-[:<about*|…>]-(n)
+    #  RETURN p.id AS id` — the self-mark asks the NODE, not the door's arm, so
+    # a `:Point:Event` addressed by `eventId` still marks itself (#15768 review
+    # 2). A read, with no SET/CREATE/MERGE/DELETE/REMOVE and no write procedure,
+    # appending no record. It is this function's ONLY handle reach: it exists to
+    # resolve the ids `_mark_dirty` must stamp, and the stamp itself happens
+    # inside `_mark_dirty` under the calling door's lane.
+    "_belief_point_ids",
+    # #15691: `_claims_only` is the substitution half of that resolution — it
+    # drops the ids no pass can clear, substitutes their `IMPL|NAND` targets, and
+    # drops the EP-INERT ids a pass can never AFFECT. It issues FOUR statements,
+    # all reads:
+    #  (1) the substitution `UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->
+    #      (c:Point) WHERE coalesce(o.is_operator = true, false)
+    #      AND <_live_only(o.status)> AND <ep._non_operator(c)>
+    #      RETURN DISTINCT c.id`;
+    #  (2) `UNWIND $ids AS pid MATCH (n:Point {id: pid})
+    #      WHERE NOT <_live_only(n.status)> RETURN DISTINCT n.id`;
+    #  (3) `UNWIND $ids AS pid MATCH (n:Point {id: pid})
+    #      MATCH (o)-[:IMPL|NAND]-(n) WHERE <epistemic_disjunction(o)>
+    #      AND <operator-ish o> AND NOT <live real operator> RETURN DISTINCT n.id`
+    #      — the inert-NEIGHBOUR half;
+    #  (4) the same edge UNDIRECTED with `NOT (…)`, the rescuing half.
+    # ⛔ BOTH read the edge UNDIRECTED and with `epistemic_disjunction(o)` rather
+    # than `(o:Point)`: the operator-less direct-edge factor is shared by BOTH
+    # endpoints, so an OUTGOING plain edge makes the claim affectable, and
+    # `:Subject`/`:Object`/`:Event` are epistemic too (#15768 review 2, after
+    # review 1's label half — each was a separate measured defect).
+    # None has a SET/CREATE/MERGE/DELETE/REMOVE, a write procedure, or a record
+    # appended (one more handle reach is through `_never_clearable_roots`, the row
+    # below). Same posture as the row above: it exists to decide what `_mark_dirty`
+    # should stamp, and the stamp happens in `_mark_dirty` under the calling
+    # door's lane.
+    "_claims_only",
+    # #15691: `_never_clearable_roots` is the classification half — it answers
+    # which candidate ids no converged pass can clear. `_unsweepable_dirty_roots`
+    # cannot be reused for it: that one derives its candidates from
+    # `self._dirty_roots`, not from an argument. It issues TWO statements, both
+    # anchored on the id batch:
+    # `UNWIND $ids MATCH (n:Point {id: pid}) WHERE ((n.is_operator = true) OR
+    #  n.op_type IS NOT NULL) RETURN DISTINCT n.id` and
+    # `UNWIND $ids MATCH (o:Point)-[:IMPL|NAND]->(n:Point {id: pid}) WHERE
+    #  o.is_operator = true OR (<operator-ish o> AND <shaped n>)
+    #  RETURN DISTINCT n.id` — reads, with no
+    # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and no record appended.
+    # It decides what `_mark_dirty` should stamp; the stamp happens in
+    # `_mark_dirty` under the calling door's lane.
+    "_never_clearable_roots",
     # #11823/#12116: both are pure READ censuses whose statements interpolate a
     # shared predicate builder (`epistemic_disjunction`; `_propagation_counts`
     # also `ep_has_belief_cypher`), so the resolver reports '<unresolved>' and
@@ -4276,10 +4329,15 @@ _DECLARED_DOOR_NESTED_INVENTORIED = {
     "_delete_point": {"_mark_dirty"},
     "_create_operator": {"_mark_dirty"},
     "_create_direct_edge": {"_mark_dirty"},
+    # #15691: the props door now reaches `_mark_dirty` too, so a content
+    # correction through `update_knowledge`/`_update_entity` marks the belief
+    # network instead of leaving it believing the old content. Reviewed line:
+    # the nested write is the same re-derivable EP marking the sibling doors
+    # above carry (ep_dirty flags + the graph-wide epoch, no journal record).
+    "_update_entity": {"_mark_dirty"},
     # Declared doors that reach NO inventoried helper — listed explicitly so a
     # future nested no-journal call reds HERE rather than being absorbed by an
     # unpinned door (a door absent from this dict is not measured at all).
-    "_update_entity": set(),
     "_delete_entity": set(),
     "_materialize_session_source": set(),
     "_write_capture_turns": set(),
@@ -4971,6 +5029,23 @@ _PROVEN_READS: set[tuple[str, str]] = {
     # reason the `_hydrate_evidence` entry above gives: that inventory satisfies
     # the census test but leaves the flip gate permanently unproven.
     ("tortoise/sdk.py", "TortoiseSDK._endpoint_kind_map"),
+    # #15147 S7: the belief timeline's ONLY handle reach is one READ, and the
+    # enumerator cannot flatten it. The statement is `MATCH (s)-[:selectedIn]->
+    # (e:Event)-[:aboutObject]->(o:Object) WHERE … RETURN …`; its WHERE interpolates
+    # `entity_predicate`, built at run time from `name_key_space_same_entity` and
+    # `_terminal_excluded('o.status')` (the canonical terminal vocabulary, which this
+    # row must NOT hand-roll into a literal — the #2901 defect class those predicates
+    # exist to stop), and its kind clause interpolates `DECISION_EVENT_KIND`, imported
+    # INSIDE the function so it is not a module constant the resolver can read. Checked
+    # by hand: no SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and it appends no
+    # record — the chain is read and returned, and the only other writes behind it are
+    # the SDK doors that already carry their own rows. ⛔ NOT an `_UNRESOLVED` row, for
+    # the reason the `_hydrate_evidence` entry above gives: that inventory satisfies the
+    # census test but leaves the flip gate permanently unproven. ⛔ The verb is
+    # `ro_query`, which this entry PINS — the read used the graph-creating `query` until
+    # #15520's de-conflicted head, and it is §17.1's own subject that a READ must not
+    # reach the write handle.
+    ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"),
 }
 
 #: WHAT WAS PROVEN, not only whose statement was — keyed like `_PROVEN_READS`,
@@ -5030,6 +5105,11 @@ _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     # back into a literal is the #2901 defect class the shared predicate exists to stop, so
     # the CODE is not the thing to change here; the systemic resolver work is #9387.
     ("tortoise/sdk.py", "TortoiseSDK._hydrate_dirty_roots"): ("query",),
+    # ONE `ro_query`, resolving to the selectedIn/`aboutObject` chain read that
+    # serves the belief timeline (#15147 S7). Measured with the module's own
+    # enumerator on this head: `writes == [(29977, 'ro_query', '<unresolved>', 0)]`,
+    # `_is_unresolved_only` True.
+    ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"): ("ro_query",),
 }
 
 

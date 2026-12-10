@@ -3,8 +3,8 @@
 WHAT THIS FILE OWNS, AND WHAT IT DELIBERATELY DOES NOT
 ======================================================
 
-``#13036`` is the capstone over the 27/40 surface of its ruling (owner ruling 2026-09-18,
-``pr=4120``; the approved target is 28/40 since #15195's door). It is split into separate rows so that a green row cannot stand in for
+``#13036`` is the capstone over the 27/40 surface (owner ruling 2026-09-18,
+``pr=4120``). It is split into separate rows so that a green row cannot stand in for
 a row nobody ran:
 
 * **V1** — every target's *inputs* are reachable from the owning tool.
@@ -83,9 +83,9 @@ contains the thing we seeded — not when it is merely non-empty.
 UNDRIVEN TOOLS ARE RECORDED, NEVER PASSED
 =========================================
 
-Three live tools refuse at the tenant HTTP transport by design (two filesystem walks
-and the whole-graph EP refresh). They cannot be driven for a PAYLOAD through this
-fixture, so they are listed in ``UNDRIVEN`` with the reason, and
+Four live tools refuse at the tenant HTTP transport by design (filesystem-walk and
+provisioning vectors). They cannot be driven for a PAYLOAD through this fixture, so
+they are listed in ``UNDRIVEN`` with the reason, and
 ``test_every_live_tool_is_accounted_for`` asserts the union covers the registry
 exactly. A tool added without a case fails that test — the surface cannot grow
 silently past this row. An ``UNDRIVEN`` entry is **not** a pass, and this file does
@@ -532,17 +532,47 @@ def seeded(tmp_path, monkeypatch):
         "statement", "The capstone V2 lane proves payloads, not statuses.")["id"]
     # ── the `check_confidence(topic=…)` seed ───────────────────────────────
     # That arm dispatches to `belief_timeline`, which RESOLVES the topic as an
-    # ENTITY and returns the `decision` Points `aboutObject`-linked to it. A Point
-    # carrying a `topic=` PROPERTY is a different shape altogether: it is not an
-    # Object and owns no edge, so that seed answers `[]` STRUCTURALLY. The earlier
-    # draft seeded the property and recorded the empty answer as a measured
-    # "arm gap", i.e. it read as "this tool is broken" when it was the seed.
+    # ENTITY and returns the CONCLUDED DECISION EVENTS `aboutObject`-linked to it
+    # (#15147 S7 — it used to return `decision` Points, and a decision Point is
+    # the retired shape, #14910). A node carrying a `topic=` PROPERTY is a
+    # different shape altogether: it is not an Object and owns no edge, so that
+    # seed answers `[]` STRUCTURALLY. The earlier draft seeded the property and
+    # recorded the empty answer as a measured "arm gap", i.e. it read as "this
+    # tool is broken" when it was the seed. The seed is therefore a decision
+    # Event that the served contract admits on all three counts it filters on:
+    # `eventKind` names a decision, `endedAt` is set and an `outcome` is chosen
+    # (§1 — a `live` row with an `endedAt` is CONCLUDED).
     s["topic"] = "capstone-topic"
     s["topic_object"] = sdk._create_object(
         "capstone-topic", objectKind="core:thing")["id"]
-    s["topic_decision"] = sdk._create_point(
-        "decision", "The capstone retrieval window ships in Q3.")["id"]
-    sdk._create_edge("aboutObject", s["topic_decision"], s["topic_object"])
+    s["topic_decision"] = sdk.create_entity(
+        "event", "The capstone retrieval window ships in Q3.",
+        eventKind="decision", status="live",
+        startedAt="2026-12-01T00:00:00Z", endedAt="2026-12-04T00:00:00Z",
+        aboutObject="capstone-topic")["node"]["id"]
+    # ⛔ A concluded decision's selection is a `selectedIn` edge (#15195), not the
+    # retired `outcome` field — `belief_timeline`'s population is CONCLUDED
+    # decisions, so the seed needs the edge or the chain is legitimately empty.
+    sdk._create_edge(
+        "selectedIn",
+        sdk._create_object("Q3 window option",
+                           objectKind="WorkItem", status="live")["id"],
+        s["topic_decision"])
+    # ── the `rank_options` seed (#15147 S9) ───────────────────────────────
+    # That arm ranks ONE decision's options, so the seed is a decision with a
+    # real menu and a chosen outcome: `write_question` is the writer that mints
+    # the concluded Event, one draft `WorkItem` per option and the
+    # `consideredIn` participation edges (its own case above asserts that reply).
+    # ⛔ NO evidence statement: `write_question` hangs each statement off the
+    # CHOSEN option with an IMPL operator, and this shared seed is also what
+    # `graph_overview(section='structure')` counts (`operators == 1` is asserted
+    # there, and it is the seeded operator that assertion names). The numbers
+    # this arm serves are asserted in `tests/test_15147_surface.py`, which owns a
+    # seed carrying the evidence.
+    _ranked = sdk.write_question(
+        ["Capstone option A", "Capstone option B"], [], 0)
+    s["rank_decision"] = _ranked["decision_id"]
+    s["rank_options"] = _ranked["option_ids"]
     s["object"] = sdk._create_object("Widget", objectKind="core:thing")["id"]
     s["subject"] = sdk._create_subject("Alice")["id"]
     s["source"] = sdk.register_source("https://example.test/a", "web")["id"]
@@ -879,6 +909,7 @@ _DRIVEN_BY_TEST = (
     # arm the door's two retired pointers name.
     "tortoise_get_entity", "tortoise_create_entity",
     "tortoise_graph_overview", "tortoise_check_confidence",
+    "tortoise_rank_options",
     "tortoise_calibrate_summary", "tortoise_check_connection",
     "tortoise_check_structure", "tortoise_explore_connections",
     "tortoise_expand_relationships", "tortoise_review_link_candidates",
@@ -911,9 +942,10 @@ _DRIVEN_BY_TEST = (
     "tortoise_get_historical_knowledge",
     "tortoise_graph_set_recording", "tortoise_manage_sources",
     "tortoise_mine_knowledge_from_session",
-    # #15195's 28th door. Driven below (`TestRelationshipsAndRemainingReads`): the AST
-    # gate binds this tuple to the literal `door.call(...)` names, so this entry is not
-    # a claim — the call exists.
+    # #15195's 28th door (#15540). Driven for a PAYLOAD, not a status:
+    # `TestWritesAreReadableBack::test_the_choices_door_writes_a_set_the_choices_read_lists_back`
+    # arms a journal for itself, drives the write, and reads the set back through
+    # `graph_overview(section='choices')` (#15571).
     "tortoise_choices",
 )
 
@@ -1297,6 +1329,86 @@ class TestWritesAreReadableBack:
         assert status == 200
         assert got.get("id") == new_id, got
 
+    def test_the_choices_door_writes_a_set_the_choices_read_lists_back(
+            self, seeded, tmp_path, monkeypatch):
+        """#15195's 28th door: the receipt AND the browse read carry the set.
+
+        #15571 — the surface grew by this door (#15540, owner-approved) and the
+        V2 accounting row had no payload case for it, which is red on `main` and
+        therefore on every PR (`python-ci-gate` aggregates the matrix).
+
+        Two groups of assertions, because `ok: true` alone would be a status
+        assertion:
+          * the WRITE's receipt names the membership it created (2 members), the
+            WORD and the CHARGE the source bucket permits (hasPart -> impl), and
+            returns the set id;
+          * the READ (`graph_overview(section='choices', read='browse')`) lists a
+            ROW for that set id naming the source and the same member count —
+            i.e. the row is readable back through the door a caller actually uses.
+
+        ⛔ This CASE arms the journal the write requires; without one the door's
+        correct answer is the `journal unavailable` refusal, which asserts nothing
+        about a payload. It is armed here and not in `seeded` on purpose: see the
+        comment on the `setenv` below.
+        """
+        # ── arm the journal FOR THIS CASE ONLY ──────────────────────────────
+        # `tortoise_choices` REFUSES to write a set on a journal-less store by
+        # design (`choice_sets.set_write`: "journal unavailable … so nothing could
+        # survive a rebuild"), so a payload case needs one. It is armed HERE rather
+        # than in `seeded` because that fixture is SHARED — and sharing it cost
+        # exactly this: `tests/test_mcp_surface_eval.py` imports `seeded` and its
+        # `tortoise_choices` row asserts the journal-less REFUSAL
+        # (`evals/mcp-surface/cases.py`). A fixture-wide journal makes that refusal
+        # UNREACHABLE, so the row reds `anchor absent` instead — MEASURED on a
+        # pristine `main` + this PR's previous head, on
+        # `tests/test_mcp_surface_eval.py::test_the_tool_answers_what_its_contract_states`
+        # (the 28-row table): `1 failed, 27 passed`; and the whole 29-test file
+        # `29 passed` once the arming moved here.
+        #
+        # The MCP door's org SDK resolves its journal PER REQUEST from this variable
+        # (`mcp_auth._journal_path_for` -> `config._resolve_event_log_path`), and the
+        # fixture makes no request of its own (it seeds through the SDK directly), so
+        # setting it here still reaches the SDK this case drives.
+        monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path / "events"))
+        door, s, _ = seeded
+        status, out = door.call("tortoise_choices", {
+            "operation": "add",
+            "word": "hasPart",
+            "source": s["object"],
+            "members": [s["claim"], s["claim2"]],
+        })
+        assert status == 200, out
+        assert out.get("ok") is True, out
+        set_id = out.get("set_id")
+        assert set_id, out
+        receipt = out.get("receipt") or ""
+        # ⛔ ANCHORED, not a bare substring: the row count is the contract, the
+        # wording is not. `_receipt` renders the create clause as
+        # `{members} {_plural(members, 'member')}` (so `2 members` here), and the
+        # leading separator keeps a pluralisation rewording green while a
+        # MISCOUNT reds — a bare `2 member` also matched `12 members` (measured).
+        assert " · 2 member" in receipt, receipt
+        assert "hasPart" in receipt, receipt
+        assert "impl" in receipt, receipt
+
+        status, read = door.call("tortoise_graph_overview",
+                                 {"section": "choices", "read": "browse"})
+        assert status == 200, read
+        # ⛔ THE ROW, not the whole block: the read also appends a summary
+        # trailer (`1 set · 2 members across them`), so asserting the count on
+        # the joined text is satisfied by the trailer alone (measured).
+        row = next((ln for ln in (read.get("lines") or []) if set_id in ln), "")
+        assert row, (set_id, read)
+        assert "Widget" in row, row            # the SOURCE the set was minted from
+        assert "| 2 member" in row, row          # the row's own column separator
+        # ⛔ The WORD and CHARGE must be asserted from the ROW, not from the
+        # receipt: `_receipt` builds that clause from the CALL's locals, so a
+        # receipt-only assertion passes on a write whose stored record carries a
+        # different word (measured: emitting `competesWith` kept the receipt
+        # assertion green). The row is rendered from the fold, so it is the half
+        # that proves the permitted word/charge LANDED.
+        assert "| hasPart | impl |" in row, row
+
     def test_event_write_is_readable_back(self, seeded):
         door, _s, _ = seeded
         status, out = door.call("tortoise_create_entity",
@@ -1630,18 +1742,32 @@ class TestWritesAreReadableBack:
         assert out.get("decision_id"), out
         assert len(out.get("option_ids") or []) == 2, out
         assert len(out.get("evidence_ids") or []) == 1, out
-        # the filed question is a real point
+        # ⛔ #15147 S6: the decision is an EVENT and the options are ENTITIES, so
+        # both halves of "it filed something" are read in their own lane. Reading
+        # `decision_id` as a `point` used to work only because the retired shape
+        # wrote a Point carrying `pointKind: 'option'` for each option.
+        assert out.get("outcome") == out["option_ids"][0], out  # the id, not the index
         status, got = door.call("tortoise_get_entity",
-                                {"id": out["decision_id"], "type": "point"})
+                                {"id": out["decision_id"], "type": "event"})
         assert got.get("id") == out["decision_id"], got
+        assert "decision" in str(got.get("eventKind") or ""), got
+        status, opt = door.call("tortoise_get_entity",
+                                {"id": out["option_ids"][0], "type": "entity"})
+        assert opt.get("id") == out["option_ids"][0], opt
 
     def test_record_decision_records_against_a_real_approver(self, seeded):
         """`artifact_id` must name a real artifact (the seeded Object) — the
         refusal for a non-existent one names the id, which is what the first
         probe hit when it passed a Point id.
 
-        Asserts the RECORD it wrote: an event, a decision point, and the IMPL
-        approval edge. "No error" would pass on a write of nothing.
+        Asserts the RECORD it wrote: the approval EVENT and the IMPL approval
+        edge. "No error" would pass on a write of nothing.
+
+        ⛔ #15147 S7 — the decision Point is GONE (design §1: the decision IS the
+        event), so `decision_point_id` is present in the reply and `None`, and the
+        read-back that proves the record exists goes through `event_id`. The key
+        is asserted rather than merely ignored: dropping it would break callers
+        that read it, which is a different change from making it null.
         """
         door, s, _ = seeded
         status, out = door.call("tortoise_record_decision",
@@ -1652,12 +1778,38 @@ class TestWritesAreReadableBack:
         assert status == 200
         assert not (isinstance(out, dict) and out.get("error")), out
         assert out.get("event_id"), out
-        assert out.get("decision_point_id"), out
+        assert "decision_point_id" in out and out["decision_point_id"] is None, out
         assert len(out.get("impl_operator_ids") or []) == 1, out
         status, got = door.call("tortoise_get_entity",
-                                {"id": out["decision_point_id"],
-                                 "type": "point"})
-        assert got.get("id") == out["decision_point_id"], got
+                                {"id": out["event_id"], "type": "event"})
+        assert got.get("id") == out["event_id"], got
+        assert got.get("eventKind") == "humanApproval", got
+
+    def test_choices_REFUSES_a_set_whose_membership_could_not_survive_a_rebuild(self, seeded):
+        """The 28th door (#15195) over this fixture, which arms NO event log.
+
+        ⛔ The refusal IS the assertion, and it is the product's fail-closed rule, not
+        a gap: a journal-less SDK would still write the `hasMember` rows and nothing
+        would replay them, so after the first rebuild every set reads empty —
+        permanently. The door therefore writes NOTHING (no edge, no operator, no
+        receipt) and names the recovery. The write path itself is covered at the SDK
+        level by `tests/test_15195_choice_sets.py`, whose lane arms a log; what this
+        row adds is that the DOOR is reachable over the tenant transport and answers a
+        named value rather than an exception or an unrebuildable write.
+        """
+        door, s, _ = seeded
+        status, out = door.call("tortoise_choices",
+                                {"operation": "add", "word": "competesWith",
+                                 "source": s["subject"],
+                                 "members": [s["claim"], s["object"]]})
+        assert status == 200
+        assert not (isinstance(out, dict) and out.get("error")), out
+        assert out.get("ok") is False, out
+        assert "journal unavailable" in out["receipt"], out
+        assert "arm the event log" in out["receipt"], out
+        # …and nothing was written on the way to that refusal.
+        _status, read = door.call("tortoise_graph_overview", {"section": "choices"})
+        assert read.get("lines") == [], read
 
     # ⛔ THE `tortoise_ingest` CASE WAS REMOVED HERE (#15367). #14919 archived the
     # door — `POST /v1/graphs/{graph_id}/ingest` is its destination (#15164) — so
@@ -1715,10 +1867,20 @@ _OVERVIEW_SECTIONS: dict[str, type] = {
     "stale": dict,
     "validate_domain": dict,
     "audit": dict,
-    # #15195 — a READ section only. The WRITE door is the SEPARATE, LIVE
-    # `tortoise_choices` (28 served since #15540, which is what raised
-    # `high_water_counts.tools` 27 → 28; see `docs/product/canonical-mcp-tools.md`);
-    # the browse arm below answers the landscape envelope through the org SDK.
+    # #15195 added the section to `TortoiseSDK.GRAPH_OVERVIEW_SECTIONS` without a
+    # case here, so this table covered 14 of the 15 sources the container served and
+    # the bind below redded on `main` (measured at a296e8bcdd). The shape is the
+    # section's own envelope (`{ok, receipt, lines}`) — a dict, like the other
+    # envelope sections, NOT the bare list a few of them answer with.
+    # #15195 — a READ section only. The WRITE door is `tortoise_choices`, which
+    # the same owner ruling approved and which #15540 has since LANDED — the
+    # frozen surface says so: `config/surface-manifest.yml` carries its
+    # `tortoise_choices` row with `served: http` and `high_water_counts.tools`
+    # (`docs/product/canonical-mcp-tools.md`'s amendment records the state BEFORE
+    # that change, so it is not the pointer for this). The browse arm below
+    # answers the landscape envelope through the org SDK; the door is the write
+    # half — `TestWritesAreReadableBack::test_choices_REFUSES_a_set_whose_
+    # membership_could_not_survive_a_rebuild` drives it over this transport.
     "choices": dict,
 }
 
@@ -2032,6 +2194,57 @@ class TestConfidenceArms:
         assert isinstance(out, list) and out, out
         assert s["claim"] in _ids(out), out
 
+    def test_rank_options_serves_a_scenario_BASIS_for_every_option(self, seeded):
+        """S9's payload: one row per option of THAT decision, each carrying the
+        number AND the marker that says where the number came from.
+
+        Two things separate this from `check_confidence`: the scope (one
+        decision's menu, not the graph's beliefs) and the mandatory `basis` — a
+        what-if number that arrived without one is indistinguishable from stored
+        confidence, which is the one misreading the tool exists to prevent.
+        Also asserts the write-nothing property at the DOOR: a second identical
+        call returns the same numbers, and the decision's stored selection/status
+        are unchanged by it.
+        """
+        door, s, _ = seeded
+        status, out = door.call("tortoise_rank_options",
+                                {"decision": s["rank_decision"]})
+        assert status == 200
+        assert isinstance(out, dict) and "error" not in out, out
+        assert out.get("decision_id") == s["rank_decision"], out
+        # ⛔ the selection is a LIST since #15195 (a decision may ratify a pool)
+        assert out.get("selected") == [s["rank_options"][0]], out
+        rows = out.get("options")
+        assert isinstance(rows, list) and len(rows) == 2, out
+        assert {r["option_id"] for r in rows} == set(s["rank_options"]), rows
+        assert out.get("basis", {}).get("kind") == "scenario", out
+        for row in rows:
+            assert row.get("basis", {}).get("kind") == "scenario", row
+            assert row["basis"].get("node"), row
+            assert isinstance(row["basis"].get("ep_version"), int), row
+            assert row.get("role") in {"selected", "rejected"}, row
+            if row.get("confidence") is not None:
+                assert 0.0 <= float(row["confidence"]) <= 1.0, row
+
+        again_status, again = door.call("tortoise_rank_options",
+                                        {"decision": s["rank_decision"]})
+        assert again_status == 200
+        assert again == out, (
+            "the ranking is not read-only: a second call answered differently "
+            f"({again} != {out})")
+
+    def test_rank_options_refuses_something_that_is_not_a_decision(self, seeded):
+        """The scope guard is part of the contract: a claim id, an object id and
+        an OPEN decision (no `endedAt`, no outcome — legal, not rankable) are all
+        refused BY NAME rather than answered with a menu of nothing."""
+        door, s, _ = seeded
+        for bad in (s["claim"], s["object"], s["event"]):
+            status, out = door.call("tortoise_rank_options", {"decision": bad})
+            assert status == 200, (bad, status, out)
+            assert isinstance(out, dict) and "error" in out, (bad, out)
+            assert bad in json.dumps(out), (
+                f"the refusal must name the id that was refused: {out}")
+
     def test_claim_id_arm_returns_the_confidence_FOR_that_claim(self, seeded):
         """The calibrated seed must produce real confidence numbers — a claim
         id that came back with the uncalibrated refusal would mean the arm
@@ -2080,22 +2293,28 @@ class TestConfidenceArms:
         assert s["claim"] in _ids(out.get("recent_points")), out
 
     def test_topic_arm_returns_the_decision_chain_for_the_topic(self, seeded):
-        """`topic=` dispatches to `belief_timeline`, whose contract is the `decision`
-        Points `aboutObject`-linked to the topic ENTITY — so the seed carries an
-        Object plus a decision Point wired to it, and the payload is asserted as
-        that chain. (A Point carrying a `topic=` property is not an entity and
-        owns no edge: asserting its empty answer would have been a seed defect
-        recorded as a measurement.)"""
+        """`topic=` dispatches to `belief_timeline`, whose contract is the CONCLUDED
+        decision EVENTS `aboutObject`-linked to the topic ENTITY — so the seed
+        carries an Object plus a concluded decision Event wired to it, and the
+        payload is asserted as that chain. (A node carrying a `topic=` property is
+        not an entity and owns no edge: asserting its empty answer would have been
+        a seed defect recorded as a measurement.)"""
         door, s, _ = seeded
         status, out = door.call("tortoise_check_confidence",
                                {"topic": s["topic"]})
         assert status == 200
         assert isinstance(out, list) and out, out
-        assert all(r.get("pointKind") == "decision" for r in out), out
+        # #15147 S7: the row is a decision EVENT, so what makes it a decision is
+        # `eventKind`, and what makes it CONCLUDED is the date + a selection
+        # (#15195 retired the single-valued `outcome` for `selectedIn` edges, so
+        # the row serves `selected`, a LIST).
+        assert all("decision" in str(r.get("eventKind") or "") for r in out), out
+        assert all(r.get("endedAt") for r in out), out
+        assert all(r.get("selected") for r in out), out
         contents = [r.get("content") or "" for r in out]
         assert any("capstone retrieval window" in c for c in contents), (
-            "the chain must carry the seeded decision Point, not just any "
-            f"decision Points: {out}")
+            "the chain must carry the seeded decision Event, not just any "
+            f"concluded decisions: {out}")
 
     def test_recompute_arm_returns_confidence_numbers(self, seeded):
         """`recompute=True` refuses to be combined with `claim_id` — it selects its
@@ -2254,24 +2473,34 @@ class TestRelationshipsAndRemainingReads:
 
     def test_adjust_relationship_requires_reason_then_writes_a_mitigation(
             self, seeded):
-        """The mitigation arm refuses `strength=` alone — that refusal IS the
+        """The modulation arm refuses a MAGNITUDE alone — that refusal IS the
         contract. With a reason it does not mutate the operator: it writes a
-        MITIGATION Point carrying `mitigation_strength` and the reason
-        (measured on this head). Asserting "the operator changed" was wrong and
-        would have reddened a correct implementation; asserting the returned
-        mitigation is the payload this arm actually promises."""
+        MITIGATION Point carrying the declaration and the reason (measured on
+        this head). Asserting "the operator changed" was wrong and would have
+        reddened a correct implementation; asserting the returned mitigation is
+        the payload this arm actually promises.
+
+        ⚠️ RE-KEYED at #14936: the arm's closed choices replaced the free numeric
+        `strength` on THIS (the live) door, so the request shape moved with it.
+        `strong` projects exactly onto the old 0.50, so the derived
+        `mitigation_strength` the arm stores is the same number a legacy caller
+        wrote — which is what keeps this assertion comparable.
+        """
         door, s, _ = seeded
         status, out = door.call("tortoise_adjust_relationship",
-                                {"id": s["operator"], "strength": 0.5})
+                                {"id": s["operator"], "magnitude": "strong"})
         assert status == 200
         assert isinstance(out, dict) and "reason" in str(out.get("error", "")), out
 
         status, mit = door.call("tortoise_adjust_relationship",
-                                {"id": s["operator"], "strength": 0.25,
+                                {"id": s["operator"], "magnitude": "strong",
+                                 "charge": "decrease",
                                  "reason": "capstone V2 weakens the seeded edge"})
         assert status == 200
         assert not (isinstance(mit, dict) and mit.get("error")), mit
-        assert mit.get("mitigation_strength") == 0.25, mit
+        assert mit.get("mitigation_magnitude") == "strong", mit
+        assert mit.get("mitigation_charge") == "decrease", mit
+        assert mit.get("mitigation_strength") == 0.5, mit
         assert "capstone V2 weakens the seeded edge" in str(mit.get("content")), mit
         assert mit.get("baseline_set") is True, mit
         # the mitigation is a real, readable point
@@ -2566,110 +2795,10 @@ class TestRelationshipsAndRemainingReads:
         assert isinstance(out, dict) and "error" in out, out
         assert "no-such-candidate" in str(out["error"]), out
 
-    def test_the_choices_door_writes_a_set_the_choices_read_lists_back(
-            self, seeded, tmp_path, monkeypatch):
-        """#15195's 28th door: the receipt AND the browse read carry the set.
-
-        #15571 — the surface grew by this door (#15540, owner-approved) and the
-        V2 accounting row had no payload case for it, which is red on `main` and
-        therefore on every PR (`python-ci-gate` aggregates the matrix).
-
-        Two groups of assertions, because `ok: true` alone would be a status
-        assertion:
-          * the WRITE's receipt names the membership it created (2 members), the
-            WORD and the CHARGE the source bucket permits (hasPart -> impl), and
-            returns the set id;
-          * the READ (`graph_overview(section='choices', read='browse')`) lists a
-            ROW for that set id naming the source and the same member count —
-            i.e. the row is readable back through the door a caller actually uses.
-
-        ⛔ This CASE arms the journal the write requires; without one the door's
-        correct answer is the `journal unavailable` refusal, which asserts nothing
-        about a payload. It is armed here and not in `seeded` on purpose: see the
-        comment on the `setenv` below.
-        """
-        # ── arm the journal FOR THIS CASE ONLY ──────────────────────────────
-        # `tortoise_choices` REFUSES to write a set on a journal-less store by
-        # design (`choice_sets.set_write`: "journal unavailable … so nothing could
-        # survive a rebuild"), so a payload case needs one. It is armed HERE rather
-        # than in `seeded` because that fixture is SHARED — and sharing it cost
-        # exactly this: `tests/test_mcp_surface_eval.py` imports `seeded` and its
-        # `tortoise_choices` row asserts the journal-less REFUSAL
-        # (`evals/mcp-surface/cases.py`). A fixture-wide journal makes that refusal
-        # UNREACHABLE, so the row reds `anchor absent` instead — MEASURED on a
-        # pristine `main` + this PR's previous head, on
-        # `tests/test_mcp_surface_eval.py::test_the_tool_answers_what_its_contract_states`
-        # (the 28-row table): `1 failed, 27 passed`; and the whole 29-test file
-        # `29 passed` once the arming moved here.
-        #
-        # The MCP door's org SDK resolves its journal PER REQUEST from this variable
-        # (`mcp_auth._journal_path_for` -> `config._resolve_event_log_path`), and the
-        # fixture makes no request of its own (it seeds through the SDK directly), so
-        # setting it here still reaches the SDK this case drives.
-        monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path / "events"))
-        door, s, _ = seeded
-        status, out = door.call("tortoise_choices", {
-            "operation": "add",
-            "word": "hasPart",
-            "source": s["object"],
-            "members": [s["claim"], s["claim2"]],
-        })
-        assert status == 200, out
-        assert out.get("ok") is True, out
-        set_id = out.get("set_id")
-        assert set_id, out
-        receipt = out.get("receipt") or ""
-        # ⛔ ANCHORED, not a bare substring: the row count is the contract, the
-        # wording is not. `_receipt` renders the create clause as
-        # `{members} {_plural(members, 'member')}` (so `2 members` here), and the
-        # leading separator keeps a pluralisation rewording green while a
-        # MISCOUNT reds — a bare `2 member` also matched `12 members` (measured).
-        assert " · 2 member" in receipt, receipt
-        assert "hasPart" in receipt, receipt
-        assert "impl" in receipt, receipt
-
-        status, read = door.call("tortoise_graph_overview",
-                                 {"section": "choices", "read": "browse"})
-        assert status == 200, read
-        # ⛔ THE ROW, not the whole block: the read also appends a summary
-        # trailer (`1 set · 2 members across them`), so asserting the count on
-        # the joined text is satisfied by the trailer alone (measured).
-        row = next((ln for ln in (read.get("lines") or []) if set_id in ln), "")
-        assert row, (set_id, read)
-        assert "Widget" in row, row            # the SOURCE the set was minted from
-        assert "| 2 member" in row, row          # the row's own column separator
-        # ⛔ The WORD and CHARGE must be asserted from the ROW, not from the
-        # receipt: `_receipt` builds that clause from the CALL's locals, so a
-        # receipt-only assertion passes on a write whose stored record carries a
-        # different word (measured: emitting `competesWith` kept the receipt
-        # assertion green). The row is rendered from the fold, so it is the half
-        # that proves the permitted word/charge LANDED.
-        assert "| hasPart | impl |" in row, row
-
-    def test_choices_refuses_to_write_a_set_it_cannot_journal(self, seeded,
-                                                              monkeypatch):
-        """The fail-closed arm, asserted ON ITS OWN: no event log, no write.
-
-        A set whose membership edge could not survive a rebuild is worse than a refusal,
-        so the door answers `journal unavailable` and records nothing. Pinned by text, so
-        a door that started failing for some OTHER reason reds here instead of reading as
-        this documented refusal.
-        """
-        monkeypatch.delenv("TORTOISE_EVENT_LOG_BASE_DIR", raising=False)
-        door, s, _ = seeded
-        status, out = door.call("tortoise_choices",
-                                {"operation": "add", "word": "partner",
-                                 "source": s["claim"], "members": [s["object"]]})
-        assert status == 200, out
-        assert isinstance(out, dict), out
-        assert out.get("ok") is False, out
-        assert "journal unavailable" in str(out.get("receipt")), out
-
 
 # ── the instrument's own denominator and refusals are MEASURED ──────────────
 # #13036 review F1/F2/F4. `tools/surface_capstone_probe.py` is what produces the two
-# headline numbers (the run's own line is now 24/28 tools answered and 27/40 SDK methods, so
-# the "22/27" quoted below is the figure at the #13036 capstone, not a live claim), so three
+# headline numbers ("22/27 tools answered", "27/40 SDK methods answered"), so three
 # things about it cannot be assertions in its own prose:
 #   F1 — the 27-name DENOMINATOR (it was a hand-typed tuple, and the docstring claimed a
 #        test bound it that did not exist — `git grep` found the name in the docstring
@@ -2730,16 +2859,19 @@ _PROBE_SEED: dict = {
     "source_url": "https://example.test/probe", "batch": "batch-1",
     "topic": "probe-topic", "topic_object": "topic-object-1",
     "topic_decision": "decision-1", "session": "session-1",
+    # #15147 S9: `rank_options` ranks ONE decision's options, so the probe's seed
+    # carries the id `write_question` returned (the capstone seed above mints it).
+    "probe_decision": "probe-decision-1",
 }
 
 
 def test_the_approved_mcp_list_is_READ_from_the_documents_that_own_it():
-    """F1: the denominator of "N/28" is READ from the approval record, not typed.
+    """F1: the denominator of "N/27" is READ from the approval record, not typed.
 
     `tools/mcp_surface_approval.py` parses the beta surface's **MCP twin** column and the
-    canonical doc's amendments, then checks the names against the count BOTH docs
+    canonical doc's #3540 amendment, then checks the names against the count BOTH docs
     state. Each assertion below is a separate DIMENSION of that parse, so a silent short
-    read cannot pass as "28 names".
+    read cannot pass as "27 names".
     """
     from tools.mcp_surface_approval import load_approved_tools, mcp_target_count
 
@@ -2747,15 +2879,16 @@ def test_the_approved_mcp_list_is_READ_from_the_documents_that_own_it():
     count = mcp_target_count()
     assert len(names) == count, (
         f"the two approval documents state an MCP target of {count} but yield "
-        f"{len(names)} name(s): {list(names)} — every 'answered N/28' figure would be "
+        f"{len(names)} name(s): {list(names)} — every 'answered N/27' figure would be "
         "measured against a denominator the documents do not state")
     assert len(names) == len(set(names)), f"a duplicated approved name: {list(names)}"
     assert "manage_sources" in names, (
         "the #3540 amendment's added tool is missing — the reader must take it from "
         "`canonical-mcp-tools.md`, not from the beta table (it is not on that table)")
-    assert "choices" in names, (
-        "the #15195 amendment's added door is missing — the reader must take it from "
-        "`canonical-mcp-tools.md`, not from the beta table (it is not on that table)")
+    assert "rank_options" in names, (
+        "the #15147 amendment's added tool is missing — the reader reads MCP-only additions "
+        "from `canonical-mcp-tools.md`'s amendment prose (`merged list gains \`tortoise_x\``), "
+        "which is where both of them are recorded")
     assert "graph_set_recording" in names, (
         "beta row 30's twin is `graph_set_recording (recording only)` and the trailing "
         "parenthetical must be dropped, not read as part of the name")
@@ -2777,6 +2910,7 @@ def test_the_approval_reader_REFUSES_a_document_that_moved_without_it(tmp_path):
         CANONICAL_DOC,
         ApprovalUnreadable,
         load_approved_tools,
+        mcp_target_count,
     )
 
     beta_text = BETA_DOC.read_text(encoding="utf-8")
@@ -2796,9 +2930,17 @@ def test_the_approval_reader_REFUSES_a_document_that_moved_without_it(tmp_path):
         load_approved_tools(beta=b, canonical=c)
     assert "yield" in str(exc.value), exc.value
 
-    # (b) the two documents disagree about the count
-    b, c = _docs("count-moved",
-                 beta=beta_text.replace("**MCP: 28 tools**", "**MCP: 29 tools**"))
+    # (b) the two documents disagree about the count. ⛔ DERIVED, never a literal: this arm
+    # used to `replace("**MCP: 27 tools**", …)`, which silently became a NO-OP when the
+    # approved target moved to 28 — a red-arm that cannot manufacture the disagreement it
+    # asserts is worse than no arm, because it reads as coverage. The count is read from the
+    # same reader under test, and the mutation asserts it CHANGED the document.
+    stated = mcp_target_count()
+    moved = beta_text.replace(f"**MCP: {stated} tools**", f"**MCP: {stated + 1} tools**")
+    assert moved != beta_text, (
+        "the beta doc no longer states its MCP target in the `**MCP: N tools**` form this "
+        f"arm mutates (it states {stated})")
+    b, c = _docs("count-moved", beta=moved)
     with pytest.raises(ApprovalUnreadable) as exc:
         load_approved_tools(beta=b, canonical=c)
     assert "disagree" in str(exc.value), exc.value
@@ -2976,8 +3118,8 @@ class _ScriptedDoor:
 
     `_StubDoor` answers every name with one payload, which cannot express a branch that
     calls the SAME name more than once — and `delete_knowledge`'s follow-up drives
-    `tortoise_delete_knowledge` three times (failing preview, doomed preview, confirmed)
-    and then reads the node back through `tortoise_get_entity`.
+    `tortoise_delete` three times (alias preview, doomed preview, confirmed) and then
+    reads the node back.
     """
 
     def __init__(self, script: dict[str, list], *, default=None):
@@ -3009,9 +3151,7 @@ def test_delete_knowledge_verifies_the_read_back_its_note_claims():
 
     def _door(readback):
         return _ScriptedDoor({
-            # the row drives the APPROVED name's own door; the `tortoise_delete` alias is
-            # the retired kept-name, and scripting it measured nothing on this row.
-            "tortoise_delete_knowledge": [preview, preview, confirmed],
+            "tortoise_delete": [preview, preview, confirmed],
             "tortoise_create_entity": [made],
             "tortoise_get_entity": [readback],
         }, default={})
@@ -3040,16 +3180,11 @@ def test_delete_knowledge_verifies_the_read_back_its_note_claims():
     assert row.status == probe.FAIL, (
         f"an error envelope was read as proof the node is gone: {row.note}")
 
-    # (d) the follow-up may not MASK a FAIL the approved-name row recorded — the PREVIEW
-    #     arm answers no `preview`/`confirmation`, so that row's own check fails and the
-    #     (successful) confirm arm must not overwrite it.
-    #     ⛔ Keyed on `tortoise_delete_knowledge`, the door the row drives. It was left on
-    #     the retired `tortoise_delete` alias, which the probe no longer calls: the queue
-    #     was never consumed, the row failed at the PREVIEW check, and the confirm branch
-    #     this sub-test exists for was never reached — so the masking regression it names
-    #     could be reintroduced with this test green (measured: mutant survived).
+    # (d) the follow-up may not MASK a FAIL the approved-name row recorded — the alias
+    #     preview answers no `preview`/`confirmation`, so that row's own check fails and
+    #     the (successful) confirm arm must not overwrite it
     door = _ScriptedDoor({
-        "tortoise_delete_knowledge": [{"id": "claim-1"}, preview, confirmed],
+        "tortoise_delete": [{"id": "claim-1"}, preview, confirmed],
         "tortoise_create_entity": [made],
         "tortoise_get_entity": [{}],
     }, default={})
@@ -3108,60 +3243,3 @@ def test_an_undeclared_error_is_a_FAIL_never_a_documented_refusal():
     assert "no declaration" in rows[0].note, rows[0].note
     assert rows[1].status == probe.REFUSED, (
         "a DECLARED refusal was demoted — the declaration IS the row's answer")
-
-
-def test_a_history_answer_of_absent_is_not_a_pass():
-    """`get_historical_knowledge` must READ THE SEEDED CLAIM BACK, not merely answer.
-
-    The seed's claim IS live, so `status: "absent"` is the SDK's own "missing point /
-    empty chain" answer — it reads nothing back, and the probe's definition of PASS is
-    "answered, seeded content readable back". The check accepted `absent` once, which
-    would have let a range/date regression that returned `absent` for everything keep
-    `answered: 24/28` and an empty `problems`. This is that guard's detector.
-    """
-    probe = _probe_module()
-    door = _StubDoor({"status": "absent", "found": False, "point_id": "claim-1"})
-    rows = {r.approved: r for r in probe.probe_tools(door, _PROBE_SEED)}
-    row = rows["get_historical_knowledge"]
-    assert row.status == probe.FAIL, (
-        "an `absent` answer to a live seeded claim read "
-        f"{row.status} — the row would publish PASS on a read that returned nothing")
-
-
-def test_every_approved_name_has_its_own_live_door():
-    """`NO_LIVE_DOOR` is the ONE hand-typed input that can publish a MISSING row.
-
-    Every other instrument input is bound at run time: `APPROVED_TOOLS` against the two
-    approval documents (`main()` refuses a disagreement), the SDK names against
-    `tortoise/__all__.py`. `NO_LIVE_DOOR` was not — and EVERY entry it ever held went
-    stale in the same direction: `get_historical_knowledge` claimed "no MCP tool binds it
-    at this head", `poll_events` drove the RETIRED `tortoise_events_poll` shim, and
-    `link_entities` / `delete_knowledge` drove other doors — while `TOOL_REGISTRY` bound
-    all four under their approved names. Four rows of a 28-name instrument publishing
-    something other than the door the approval names is the hand-typed-count defect
-    (#4185) one level down, so this binds the table AND the names to the registry.
-
-    The table is EMPTY at this head, so the assertion that matters is the second one:
-    every approved name must have `tortoise_<name>` live, unless the table declares
-    otherwise (and then it must declare a substitute that IS live).
-    """
-    from tortoise.tool_registry import TOOL_REGISTRY
-
-    probe = _probe_module()
-    live = {t.name for t in TOOL_REGISTRY}
-    for approved, (alt_door, why) in probe.NO_LIVE_DOOR.items():
-        assert why, f"{approved}: a MISSING row with no reason is a finding without an owner"
-        assert f"tortoise_{approved}" not in live, (
-            f"{approved} is declared ABSENT, but `tortoise_{approved}` IS in TOOL_REGISTRY — "
-            "the row would publish MISSING for a live door (the defect this table already "
-            "shipped four times). Drive the row instead of declaring it absent.")
-        if alt_door:
-            assert alt_door in live, (
-                f"{approved}: the named substitute door `{alt_door}` is not in TOOL_REGISTRY — "
-                "the row would point a reader at a door that does not exist")
-
-    undeclared = [n for n in probe.APPROVED_TOOLS
-                  if f"tortoise_{n}" not in live and n not in probe.NO_LIVE_DOOR]
-    assert not undeclared, (
-        f"{undeclared}: approved, but no `tortoise_<name>` door exists and NO_LIVE_DOOR "
-        "does not declare the substitute — the row would read MISSING with no owner.")

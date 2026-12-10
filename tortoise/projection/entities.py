@@ -330,7 +330,7 @@ def has_usable_mitigation_strength(payload: dict) -> bool:
     That band IS the writer's own accepted domain, and the fold mirrors it
     exactly. A ``bool`` is accepted on purpose, because the writer accepts one:
     ``mitigate_operator``'s range check passes for ``False``/``True``,
-    ``weights.mitigation_dampening_factor`` clamps it to the band edge, and the
+    ``weights.legacy_strength_grade`` clamps it to the band edge, and the
     node stores it — so refusing it here would silently drop a REAL
     mitigation's edge (measured ``w_eff`` 0.9 live -> 1.0 rebuilt for ``False``).
     Rejecting it belongs at the writer, as its own decision.
@@ -902,6 +902,11 @@ _CONNECTOR_HASH_EXCLUDED: frozenset = frozenset({
     "source", "sourceUrl",
     "embedding",
     "event_id", "ts", "initiated_by", "agent_id", "actor_user_id",
+    # #15707 axis 3: the recording-audit trailer is envelope METADATA — a
+    # re-published connector item whose harness/model changed is the SAME item,
+    # so its content digest must not move (the same rule `actor_user_id` and
+    # `ts` follow one line up). `recording_context` is its writer-side alias.
+    "recorded_by", "recording_context",
     "corrects", "_merge_run_id", "__runId",
 })
 
@@ -1950,6 +1955,15 @@ class _EntityHandlers:
         # rejects in `sdk._sanitize_props` / mcp `_SERVER_MANAGED_PROPS` are
         # where a tenant is told no.
         "contains_session",
+        # #15707 axis 3: the recording audit trail is ENVELOPE metadata (beside
+        # `actor_user_id`, which is not here because `#2600` scopes it to the
+        # event payload). It must never become a node property: a per-node copy
+        # would be a second home for one fact, would have to be folded through
+        # live/replay/record, and would drift. Owners' ruling 2026-12-09 is
+        # explicit — envelope + `audit_events.detail`, never `recordedBy` on a
+        # node.
+        "recorded_by",
+        "recording_context",
         # #10017 R2: the cache TIER is a placement declaration, never a node
         # property. Same shape as `contains_session` above — it rides a record
         # envelope, and `_persist_extra_props`' skip set is the only thing
@@ -2731,6 +2745,19 @@ class _EntityHandlers:
         # no write door and no reader: `MONEY_VALUE_FIELDS` no longer carries
         # it, `money_props` cannot emit it, and nothing in the tree reads it.
         "asOf",
+        # #14936: a mitigation's DECLARED modulator (`sdk.mitigate_operator(
+        # charge=…, magnitude=…)` → `weights.compute_operator_weight`). Both are
+        # plain scalar strings carrying the closed vocabularies
+        # `weights.MITIGATION_CHARGES` / `weights.MITIGATION_MAGNITUDES`, and
+        # they ride the `PointAdded` snapshot plus the `SET n += $props`
+        # re-mitigation write, so the open-set passthrough restores them —
+        # declared so the shared live+replay writer does not log a FALSE
+        # `"Point prop %r is not declared"` drift warning for them. Declaration
+        # is warning-suppression only here too: the passthrough persists them
+        # either way. ⛔ Losing them is NOT cosmetic — the read would fall back
+        # to the derived `mitigation_strength` projection, so a rebuilt boost
+        # would silently become a moderate dampening (the #5048 class).
+        "mitigation_charge", "mitigation_magnitude",
     }) | frozenset(MONEY_VALUE_FIELDS) | frozenset(PERCENT_VALUE_FIELDS)
     # #2782 / WS-C design (`docs/plans/2026-09-10-ws-c-numeric-normalization.md`)
     # §7.1, §7.2 step 2: a money value is a FLAT structural field
@@ -3905,7 +3932,18 @@ class _EntityHandlers:
             params["v_source"] = _src
         for prop in ("turn_count", "harness", "entity_links_attempted",
                      "entity_links_created", "capture_ok",
-                     "capture_extractor", "capture_redactions"):
+                     "capture_extractor", "capture_redactions",
+                     # #15541: the capture diagnostic (#15473), as JSON TEXT.
+                     # It is in this list for the reason the comment above gives
+                     # for `capture_redactions`: the live write is a raw graph
+                     # SET on the capture path, so without the mirror a
+                     # journal-only rebuild restores the Session with the
+                     # diagnostic absent — and a diagnostic that expires on a
+                     # rebuild is the same "read it at write time or lose it"
+                     # defect the property exists to end. The event is emitted
+                     # ONLY when a value was collected, and the live SET uses
+                     # coalesce, so replay and live agree on "not collected".
+                     "capture_diagnostics"):
             val = ev.get(prop)
             if val is not None and _annotator_value_ok(val):
                 sets.append(f"s.{prop}=$v_{prop}")
@@ -5654,7 +5692,7 @@ class _EntityHandlers:
         # attribute an encode to the writer that PERFORMS it, so a shared `_encode_document_mirror`
         # helper made this fold read as a writer that embeds OUTSIDE the gate — the `#13826` CI
         # reds in `test (b)`, `(c)` and `(e)` (`test_11641_runtime_vector_label`,
-        # `test_dod_5090_probe`, `test_embed_writer_register`).
+        # `test_dod_5090_probe`).
         # `#5008` (an identifier-only text earns no vector) and `#13224`'s `bounded=True` live inside
         # `derived_embedding.encode` / its `encode_for_row` primitive, so each arm gets the same
         # refusals by construction rather than by a second copy here.

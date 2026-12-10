@@ -124,13 +124,27 @@ byte-identical-when-unused parameter) and hands it to `mark_residency`. It is
 set-level polarity — so the default deployment is byte-identical.
 
 ⚠️ **Recorded, not hidden.** No *existing* production caller names a single node
-coordinate on this read path: `tortoise_fts_query` and `recall_state` are set
-reads, and `GET /v1/search` takes only `q`/`limit`. The node-naming read that
-will drive the per-key branch in production is `#7970`'s — the point read `record_serve.serve_point`,
-under `TORTOISE_RECORD_SERVE`, ARMED since the 2026-11-18 rescission (`STORAGE-ARCHITECTURE.md` §17.3
-states the same sentence). The
-seam and its test exist now so that path has one place to pass a coordinate and
-one router to consume it.
+coordinate on THIS read path: `tortoise_fts_query` and `recall_state` are set
+reads, and `GET /v1/search` takes only `q`/`limit`. The point read
+`record_serve.serve_point` is the node-naming read under `TORTOISE_RECORD_SERVE`
+(ARMED since the 2026-11-18 rescission, `STORAGE-ARCHITECTURE.md` §17.3), and it
+reads the MARKER directly (`record_serve.point_residency`) rather than this
+router.
+
+**✅ The router's first node-naming production caller landed with `#15546`** — and
+it is NOT that point read: it is the TRAVERSAL door. `TortoiseSDK._recall_subgraph`'s
+seed resolution routes the seed through `residency_router.route_residency`
+(marker coalesced over `record_serve.ENTITY_UNION_LABELS` by
+`residency.combine_alternative_residency` — the labels are ALTERNATIVE addresses of
+ONE node, so the seed is hot when ANY of them is covered, where the composite rule
+would read `not-hot` on any partial declaration; `sufficient` unset) and
+repairs a `fetch-record` route with `record_serve.read_node`, so a seed the cache
+cannot see comes back as a NODE with its content, labelled `residency: "faulted-in"`,
+instead of an empty subgraph. ⛔ It does not consult `TORTOISE_RECORD_SERVE`: the
+licence is the marker's `not-hot`, which already means *"ask the record"* (§17.3),
+and gating it on a second switch would make an armed marker silently stop faulting
+in. A seed naming `Event`/`Source` is not faulted in yet — parity (`#9721`) and the
+`Source` addressing residual decide that, not a loop bound.
 
 ## 6. Not a fifth status term, and not the sufficiency router
 

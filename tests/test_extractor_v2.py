@@ -111,7 +111,10 @@ class TestMasterList:
         for name, c in m["chains"].items():
             assert c["path"], f"chain {name} has an empty path"
             assert c["note"]
-        assert m["chains"]["productDelivery"]["path"][-1] == "architecture"
+        # #15643: the terminal step is `component`, not `architecture` — the
+        # latter is not a declared kind any more, and a chain that ends at a kind
+        # no pack declares has no position, so its last hop is unenforceable.
+        assert m["chains"]["productDelivery"]["path"][-1] == "component"
 
     def test_master_kind_forms(self):
         m = v2.build_master_list()
@@ -3894,7 +3897,6 @@ def _hand_built_master() -> dict:
             "core:user": "A user",
             "core:skill": "A skill",
             "core:tool": "A tool, CLI, or utility",
-            "core:agent": "An agent",
             "core:workflow": "A reusable procedural sequence",
             "core:agreement": "An agreement",
             "core:standard": "A standard, spec, or canonical reference",
@@ -3905,6 +3907,13 @@ def _hand_built_master() -> dict:
             "core:target": "A target state (commitment-state family)",
             "core:indicator": "An indicator definition — what is measured (unit, "
                               "source, cadence, owner); carries no pass/fail",
+            # #15642 (owner ruling 2026-12-09): `outcome` is a core Object kind —
+            # the REALISED end state. The hand-built master mirrors the core
+            # vocabulary, so a kind added to it belongs here too, or this golden
+            # stops being a rendering of what the product actually offers.
+            "core:outcome": "An outcome — the REALISED end state: what actually "
+                            "changed and why, as distinct from the goal it was "
+                            "intended to reach and the indicator that measures it",
         },
         "subjects": {
             "core:organization": "An organization — a company, agency, or "
@@ -3917,6 +3926,13 @@ def _hand_built_master() -> dict:
                                 "standing (company, foundation, org)",
             "core:naturalPerson": "A natural person — an individual human "
                                   "being",
+            # #15707 (owner ruling 2026-12-09, 4C): `agent` is an actor
+            # identity — a §5 SUBJECT kind, not an Object kind. Order matches
+            # `extractor_v2.SUBJECTS` (the production master's insertion order).
+            "core:agent": "An agent — a non-human actor (a software/AI agent) "
+                          "whose assertions can be attributed; not a person "
+                          "and not a tool: the identity that asserted, not "
+                          "the mechanism that ran",
         },
         "points": {
             "statement": "A durable belief, claim, or proposition — the "
@@ -4131,7 +4147,12 @@ class TestClassifyStage:
         points = {k for k, md in spec.items()
                   if md.get("section") == "points"}
         assert points == {"statement"}
-        assert "dev:risk" not in spec
+        # #15683 (owner ruling 2026-12-09): `dev:risk` moved pointKind → objectKind
+        # — it is a hazard that is MANAGED, not a belief that is weighed — so it
+        # is classifiable now. `dev:technicalDebt` stays a point kind and so stays
+        # absent from the spec, which keeps the "point-only kinds are not
+        # classifiable" half of the pin alive rather than vacuous.
+        assert spec["dev:risk"]["section"] == "objects"
         assert "dev:technicalDebt" not in spec
 
     def test_flag_off_byte_identical_no_telemetry_growth(self, monkeypatch):
@@ -4208,8 +4229,32 @@ class TestClassifyStage:
         assert any("re-typed by S4" in w for w in out["warnings"])
 
     def test_section_aware_freeze(self, monkeypatch):
-        """The kind-freeze is section-aware: an entity named 'plan' with a
-        classifier kind does NOT freeze a point with the same content."""
+        """An entity named 'plan' keeps its classifier kind and the point with
+        the same content is NOT re-stamped from it: the kind register is keyed
+        on section, so nothing re-typed the point (``restamp_overrides == 0``)
+        and its payload kind is the write path's own ``statement``.
+
+        ⛔ The named assertion here is the RE-STAMP COUNT, not the point's kind:
+        the write path repairs any point kind to ``statement`` (the only point
+        kind), so ``pointKind`` reads ``statement`` even when a section-blind
+        register DID stamp the point ``core:plan`` (measured under that mutant:
+        ``restamp_overrides`` 1, and ``minted_kinds`` gains the entry
+        "core:plan (point 'plan')", payload still ``statement``). The
+        register's key format is pinned directly by
+        ``test_kind_freeze_register_is_section_aware`` below.
+
+        ⛔ The two config preconditions were tried and REMOVED
+        (`classify_later["enabled"] is True`, `classify_later["s2"]["assigned_knn"]
+        >= 1`): the same two are already asserted in
+        `test_flag_on_happy_path_assigns_pack_kinds`, and no BEHAVIOURAL mutant
+        can redden either without first reddening `ent["kind"] == "core:plan"`
+        above (measured: forcing `classify_later = False` reds the entity-kind
+        row with `core:other`). A report-only mutant reddens either one alone —
+        `enabled` by flipping the census echo, `assigned_knn` by echoing the s2
+        stats zeroed — which is evidence about the record, not about behaviour.
+        The pass-disabled class is covered by
+        `test_kind_preservation_restamp_observable` (`assert ... >= 1` there).
+        """
         s2 = {"entities": [
             {"name": "plan", "kind": "unclassified",
              "lifecycle": "created", "supersedes": None, "note": None}],
@@ -4217,14 +4262,56 @@ class TestClassifyStage:
             "link_before_create": [],
             "points": [{"content": "plan", "pointKind": "unclassified",
                          "about_entities": []}]}
-        out = self._run(monkeypatch, s2, kind_classifier=_stub_classifier())
-        # the entity freezes to core:plan; the POINT is classified
-        # independently (statement — the only point kind) — never re-stamped
-        # as core:plan by the entity's freeze
+        # ⛔ The story must NAME `plan`: #15710's admission test grounds every
+        # entity against the raw source, so a fixture whose source never says
+        # the name is demoted `ungrounded_entity` before any of this is
+        # observable (that is the gate doing its job, not this test's subject).
+        out = self._run(monkeypatch, s2, kind_classifier=_stub_classifier(),
+                        story="We shipped the plan.")
+        # The entity's kind is not LOST, so the register — which does hold
+        # `entities:plan` — has nothing to re-stamp on this path: the count below
+        # is 0 because no kind went missing, not because nothing could be frozen
+        # (measured: making `_apply_classify_kinds` a no-op leaves `ent["kind"]`
+        # passing via the register and turns the count to 1). The point's kind is
+        # then the write path's repair of the sentinel, not the entity's kind.
         ent = out["payload"]["entities"][0]
         pt = out["payload"]["points"][0]
         assert ent["kind"] == "core:plan"
         assert pt["pointKind"] == "statement"
+        # ⛔ the discriminating assertion: a section-blind register would stamp
+        # the untyped point from the entity's kind and count 1 (measured under
+        # the both-sites mutant).
+        assert out["classify_later"]["restamp_overrides"] == 0
+
+    def test_kind_freeze_register_is_section_aware(self):
+        """The kind-freeze register keys on SECTION: a classifier kind on
+        ``entities:plan`` never re-stamps ``points:plan``.
+
+        ⛔ The end-to-end test above cannot see the REGISTER-KEY-ONLY mutant:
+        if only the register's key is unprefixed (lookup left prefixed), the
+        lookup still misses and the point is never stamped, so the integration
+        test PASSES (measured: 1 passed, and this test FAILS on the key-format
+        assertion). The both-sites mutant is caught by BOTH — the integration
+        test on ``restamp_overrides``, this one on the key format — so the two
+        are complementary, not redundant: this test is what pins the key format
+        itself, where the claim in ``_s2_kind_register``'s docstring is decided
+        (#15760).
+        """
+        s2 = {"entities": [{"name": "plan", "kind": "unclassified"}],
+              "points": [{"content": "plan", "pointKind": "unclassified"}],
+              "events": []}
+        # the classifier typed the ENTITY only; the point stayed untyped, which
+        # is exactly the state in which a section-blind key would leak the
+        # entity's kind onto it
+        assignments = {"entities:plan#0": {"kind": "core:plan"}}
+        register = v2._s2_kind_register(s2, assignments)
+        assert register == {"entities:plan": "core:plan"}
+        merged = {"entities": [{"name": "plan", "kind": "core:plan"}],
+                  "points": [{"content": "plan", "pointKind": ""}],
+                  "events": []}
+        overrides = v2._restamp_s2_kinds(merged, register, [])
+        assert merged["points"][0]["pointKind"] == ""   # never core:plan
+        assert overrides == 0
 
     def test_embedder_down_fail_open(self, monkeypatch):
         """The embedder is down → the classifier falls back to best-core
@@ -6628,14 +6715,29 @@ class TestOperatorSemantics2552:
         """op_03: a risk/concern claim is its OWN durable point (never fused
         into the action that closes it) and a mitigation is a graded
         dampener ON AN OPERATOR edge (src = action content, target_edge =
-        the dampened edge, strength 0.10-0.50, w*(1-strength) never a
-        refutation) — the shared rule block reaches both mapping stages."""
+        the dampened edge, strength 0.10-0.50 graded onto the `decrease`
+        ladder, never a refutation) — the shared rule block reaches both
+        mapping stages.
+
+        ⛔ #15666 review P2-3 — the pin FLIPPED. It used to assert the prompt
+        contained `w_eff = w * (1 - strength)`, which is #2315's arithmetic and
+        no longer the engine's (#14936 replaced it with the closed ladder: 0.30
+        prices ×0.625, not the 0.70 that formula predicts). A pin that requires
+        the stale formula keeps the prompt teaching a weight the engine does not
+        compute, so the assertion now runs the other way.
+        """
         for prompt in (v2.render_s2_prompt(), v2.render_s4_prompt("S", {}, {}),
                        v2.render_s2_prompt(core_only=True),
                        v2.render_s4_prompt("S", {}, {}, core_only=True)):
             assert "RISK/RELEVANCE CLAIMS ARE DURABLE POINTS" in prompt
             assert "MITIGATES = graded relevance dampener ON AN OPERATOR edge" in prompt
-            assert "w_eff = w * (1 - strength)" in prompt
+            assert "the engine GRADES that number" in prompt
+            assert "0.10 = ×0.80, 0.30 = ×0.625, 0.50 = ×0.50" in prompt
+            assert "1 - strength" not in prompt, (
+                "the prompt still hands the model #2315's `1 - strength` "
+                "arithmetic; the engine grades the number onto the closed "
+                "ladder, so a reader who copies it writes a weight that no "
+                "longer exists")
 
     def test_s4_prompt_carries_decision_reversal_rule_and_contract_key(self):
         """op_04: the S4 rules carry the DECISION/CLAIM REVERSAL recipe

@@ -110,17 +110,21 @@ as parity. The seam compares `answer` sets (`tokens − subject_vocab −
 ANSWER_FILLER`), because a scope already knows both sides share a subject; the door
 has no subject vocabulary and compares the FULL statements, so it is stricter.
 Measured divergence: *"Renewal is replaceable"* / *"The Acme renewal is not
-replaceable"* is `contradiction` inside a scope and `False` at the door. Two named
-recall gaps follow from that strictness, both **left open rather than papered over**:
+replaceable"* is `contradiction` inside a scope and `False` at the door. One named
+recall gap follows from that strictness, and it is **left open rather than papered
+over**:
 
 - a contest stated with extra content on one side (`…causes deadline slips in
-  checkout` / `…does not cause deadline slips`) does not localise;
-- contractions never localise, because `_TOKEN_RE` keeps the apostrophe so `can't`
-  is the token `can't` and never the cue `cant`: `stated_opposition("the battery
-  can't be replaced", "the battery can be replaced")` is `(False, frozenset())` — a
-  case the removed marker list DID catch (it carried `n't`). Fixing it means
-  changing the shared cue set, which the seam's owner measures with the `#14911`
-  eval instrument — not a drive-by in a NAND fix.
+  checkout` / `…does not cause deadline slips`) does not localise.
+
+✅ The SECOND gap this section carried — contractions — is now CLOSED, and by the fix
+this paragraph named rather than by a drive-by: `#15645` expands contractions in the
+SHARED tokeniser (`CONTRACTIONS` + the general `n't` arm, applied by `_tokenise`, which
+feeds `_content_tokens`), so `can't` is `can · not` for every cue consumer instead of
+one opaque token. Measured at that head: `stated_opposition("the battery can't be
+replaced", "the battery can be replaced")` is `(True, {'not'})` — it was
+`(False, frozenset())`. The same holds for `isn't` / `hasn't` / `didn't` (measured) and
+for the typographic apostrophe (`can’t`), which is folded to `'` before tokenising.
 
 Recall for a contradiction stated with DIFFERENT vocabulary is the model leg's, and
 it is landed off. That gap is recorded at `#14924`, and nothing here closes it.

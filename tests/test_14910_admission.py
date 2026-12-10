@@ -1,7 +1,7 @@
 """``#14910`` stage 4 — the ADMISSION TEST, measured on the eval's `T-minutiae` tier.
 
 The rule: **a mention becomes a graph entity only if it types into a kind the
-active core/pack declares.** Everything else is kept as EVIDENCE — quote, source,
+active core/pack declares.** Everything else is DEMOTED into a record — quote, source,
 and what it supports — never as a node.
 
 Run:
@@ -25,10 +25,13 @@ from tortoise.admission import (
     NIL_KINDS,
     NOT_DECLARED,
     NOT_TYPED,
+    _number_present,  # the tier-4 guard, asserted directly
     admission_test,
     admit_entities,
+    build_raw_source_index,
     classify_kind,
     declared_kind_universe,
+    verify_quote_in_source,
 )
 
 #: ``#14911``'s ``T-minutiae`` non-entities, quoted from the corpus (PR
@@ -114,7 +117,7 @@ class TestTheRule:
 
 
 class TestTheTier:
-    def test_minutiae_become_evidence_and_never_nodes(self) -> None:
+    def test_minutiae_become_demoted_and_never_nodes(self) -> None:
         """``T-minutiae``: lower is better, and the tier's measure is the share of
         its nine non-entity strings that became an entity node. Here: **zero of
         the six** the batch mentioned, because none of them typed into a declared
@@ -122,27 +125,27 @@ class TestTheTier:
         result = admit_entities(_build_log_batch(), source="session:build-812")
         admitted_names = {str(e["name"]) for e in result["entities"]}
         assert admitted_names == {"Tortoise"}
-        evidence_names = {e["name"] for e in result["evidence"]}
+        evidence_names = {e["name"] for e in result["demoted"]}
         assert evidence_names == {"build #812", "TICKET-4471", "14:32:07",
                                   "210 ms", "214 tests"}
         # The measure itself, computed the way the tier computes it.
         became_nodes = sum(1 for m in MINUTIAE if m in admitted_names)
         assert became_nodes == 0
 
-    def test_evidence_keeps_the_quote_the_source_and_what_it_supports(self) -> None:
+    def test_the_demoted_record_keeps_the_quote_the_source_and_what_it_supports(self) -> None:
         """A demoted mention is not a deletion: the quote says what was said, the
         source says where, and `supports` says which claim it appeared in."""
         result = admit_entities(_build_log_batch(), source="session:build-812")
-        row = next(e for e in result["evidence"] if e["name"] == "build #812")
+        row = next(e for e in result["demoted"] if e["name"] == "build #812")
         assert row["quote"].startswith("build #812 started 14:32:07")
         assert row["source"] == "session:build-812"
         assert row["verdict"] == NOT_TYPED
         assert row["supports"] and row["supports"][0]["section"] == "points"
         assert "build #812 started" in row["supports"][0]["content"]
 
-    def test_the_evidence_record_does_not_invent_a_source(self) -> None:
+    def test_the_demoted_record_does_not_invent_a_source(self) -> None:
         result = admit_entities(_build_log_batch(), source=None)
-        assert all(e["source"] is None for e in result["evidence"])
+        assert all(e["source"] is None for e in result["demoted"])
 
     def test_an_undeclared_typing_is_kept_apart_from_an_untyped_one(self) -> None:
         """``docs/ax/ax-principles.md`` §2: never flatten different failures into
@@ -151,7 +154,7 @@ class TestTheTier:
         batch = _build_log_batch()
         batch["entities"].append({"name": "deploy artefact", "kind": "deployAgent"})
         result = admit_entities(batch)
-        verdicts = {e["name"]: e["verdict"] for e in result["evidence"]}
+        verdicts = {e["name"]: e["verdict"] for e in result["demoted"]}
         assert verdicts["build #812"] == NOT_TYPED
         assert verdicts["deploy artefact"] == NOT_DECLARED
         assert result["stats"]["not_typed"] >= 1
@@ -175,7 +178,7 @@ class TestAbstention:
         assert result["applied"] is False
         assert [e["name"] for e in result["entities"]] == ["build #812",
                                                            "TICKET-4471"]
-        assert result["evidence"] == []
+        assert result["demoted"] == []
         assert result["stats"]["abstained"]
         assert any("abstained" in w for w in result["warnings"])
 
@@ -226,12 +229,13 @@ class TestTheRecord:
         stats = admission_test(_build_log_batch())["stats"]
         assert stats["entities"] == 6
         assert stats["admitted"] == 1
-        assert stats["demoted"] == 5
-        assert stats["not_typed"] + stats["not_declared"] == stats["demoted"]
+        assert stats["entities_demoted"] == 5
+        assert (stats["not_typed"] + stats["not_declared"]
+                == stats["entities_demoted"])
 
     def test_demotion_is_reported_on_the_warning_channel(self) -> None:
         result = admission_test(_build_log_batch())
-        assert any("kept as EVIDENCE" in w for w in result["warnings"])
+        assert any("were demoted" in w for w in result["warnings"])
 
     def test_the_result_is_deterministic(self) -> None:
         first = admit_entities(_build_log_batch(), source="s")
@@ -256,3 +260,412 @@ def test_the_layer_label_rule_does_not_admit_a_real_kind(kind: str) -> None:
     no shipped concept kind is spelled like a layer label."""
     assert kind.casefold().rpartition(":")[2] not in LAYER_LABELS
     assert classify_kind(kind, declared_kind_universe()) == DECLARED
+
+
+# ── #15710: raw-source grounding and the telemetry boundary ────────────────
+#
+# These arms are deliberately COARSE: one behaviour each (an output, not a
+# design), so a better implementation of the same behaviour keeps them green.
+
+
+def _raw(*turns: str) -> list[dict]:
+    return [{"role": "user", "text": text} for text in turns]
+
+
+def _batch(entities, points=(), events=(), operators=()):
+    return {
+        "entities": [{"name": n, "kind": k} for n, k in entities],
+        "points": [dict(p) for p in points],
+        "events": [dict(e) for e in events],
+        "operators": [dict(o) for o in operators],
+        "relations": [],
+    }
+
+
+class TestRawSourceGrounding:
+    def test_a_phantom_entity_is_demoted_and_a_real_one_kept(self) -> None:
+        """The failure the issue was filed for: an LLM hallucination typed into a
+        declared kind used to be admitted unconditionally. World-knowledge bleed,
+        an invented wrapper around a real noun, and prompt-example bleed are all
+        blocked; the entity the document actually names survives."""
+        result = admit_entities(
+            _batch([
+                ("Acme", "core:organization"),
+                ("Kubernetes", "core:organization"),       # world-knowledge
+                ("Acme Deployment Team", "core:team"),     # invented wrapper
+                ("Halcyon", "product-strategy:product"),   # prompt-example bleed
+            ]),
+            edus=_raw("Acme asked for a private deployment in their own region."))
+        assert [e["name"] for e in result["entities"]] == ["Acme"]
+        verdicts = {e["name"]: e["verdict"] for e in result["demoted"]}
+        assert verdicts == {
+            "Kubernetes": "ungrounded_entity",
+            "Acme Deployment Team": "ungrounded_entity",
+            "Halcyon": "ungrounded_entity",
+        }
+        assert result["stats"]["ungrounded_entity"] == 3
+        # ⛔ A positive grounding finding is EVIDENCE, not uncertainty: the test
+        # must not abstain to suppress it.
+        assert result["applied"] is True
+
+    def test_a_legitimate_implicit_claim_keeps_a_grounded_quote(self) -> None:
+        """Classification is ours; grounding is about raw backing. The claim's
+        CONTENT is a synthesis (past tense, inferred cause) — that is legitimate
+        and must be KEPT, because its supporting quote exists verbatim in the raw
+        source. A fabricated quote, and one that moves a number, are blocked."""
+        raw = _raw("Sarah owns the rollout.",
+                   "She said the migration slips a sprint because the schema "
+                   "froze.")
+        result = admit_entities(_batch(
+            [("Sarah", "core:naturalPerson")],
+            points=[
+                {"content": "The migration slipped a sprint because the schema "
+                            "froze.",
+                 "quote": "She said the migration slips a sprint because the "
+                          "schema froze.",
+                 "about_entities": ["Sarah"]},
+                {"content": "The board approved the acquisition.",
+                 "quote": "the board approved the acquisition",
+                 "about_entities": ["Sarah"]},
+                {"content": "Latency dropped.",
+                 "quote": "p99 latency was 120 ms after the fix.",
+                 "about_entities": ["Sarah"]},
+            ]),
+            edus=raw)
+        assert [e["name"] for e in result["entities"]] == ["Sarah"]
+        admitted = [p["content"] for p in result["admitted_points"]]
+        assert admitted == ["The migration slipped a sprint because the schema "
+                            "froze."]
+        reasons = {d["reason"] for d in result["demoted"]
+                   if d["section"] == "points"}
+        assert "ungrounded_quote" in reasons
+        assert "quote_number_mismatch" in reasons
+        assert result["stats"]["points_admitted"] == 1
+
+    def test_a_qualified_or_alias_entity_is_not_a_phantom(self) -> None:
+        """The over-block this gate could cause: a nominalised qualified phrase
+        (`one-year schema freeze` for a raw "frozen for a year") and a
+        store-canonical alias (`Acme Corp` from a raw `Acme`, recorded by Stage
+        1) are the same entity, not inventions."""
+        raw = _raw("Acme asked for a private deployment.",
+                   "They want the schema frozen for a year.")
+        result = admit_entities(
+            _batch([
+                ("one-year schema freeze", "core:Project"),
+                ("Acme Corp", "core:organization"),
+            ]),
+            edus=raw,
+            alias_origins={"acme corp": ("Acme",)})
+        assert {e["name"] for e in result["entities"]} == {
+            "one-year schema freeze", "Acme Corp"}
+        assert result["stats"]["ungrounded_entity"] == 0
+
+    def test_no_raw_source_skips_grounding_cleanly(self) -> None:
+        """⛔ The back-compat contract: a planner caller that passes no `edus`
+        gets the pre-#15710 kind-only behaviour, never a failure-by-absence."""
+        result = admit_entities(_batch([("Kubernetes", "core:organization")]))
+        assert [e["name"] for e in result["entities"]] == ["Kubernetes"]
+        assert result["stats"]["ungrounded_entity"] == 0
+
+    def test_a_session_over_the_prompt_cap_degrades_honestly(self) -> None:
+        """Over `_SOURCE_TRANSCRIPT_CAP` the transcript is omitted from the
+        prompt, so a verbatim quote cannot be expected. The paraphrase is then
+        accepted WITH a recorded reason instead of silently blocked — and the
+        phantom check still runs."""
+        raw = _raw("The team decided to migrate the EP tests to live points "
+                   "rather than change production semantics.")
+        result = admit_entities(
+            _batch([("production semantics", "core:Project")],
+                   points=[{"content": "We migrate the EP tests to live points "
+                                       "instead of changing production semantics.",
+                            "quote": "migrate the EP tests to live points rather "
+                                     "than change production semantics",
+                            "about_entities": ["production semantics"]}]),
+            edus=raw,
+            transcript_in_prompt=False)
+        assert result["stats"]["transcript_in_prompt"] is False
+        assert len(result["admitted_points"]) == 1
+        assert result["stats"]["ungrounded_quote"] == 0
+
+
+class TestStandaloneTelemetry:
+    def test_telemetry_does_not_mint_a_standalone_point(self) -> None:
+        """The owner ruling: operational minutiae is neither an entity nor a
+        `Point` unless it is the REASON something else holds. The bare status
+        line is demoted; the same telemetry cited as a reason is kept."""
+        raw = _raw("build #812 passed 214 tests at 14:32:07. We shipped v2.4 "
+                   "because build #812 passed 214 tests. build #813 failed "
+                   "because lint ok.")
+        result = admit_entities(_batch(
+            [("Tortoise", "product-strategy:product")],
+            points=[
+                {"content": "build #812 passed 214 tests at 14:32:07.",
+                 "quote": "build #812 passed 214 tests at 14:32:07.",
+                 "about_entities": ["Tortoise"]},
+                {"content": "We shipped v2.4 because build #812 passed 214 "
+                            "tests.",
+                 "quote": "We shipped v2.4 because build #812 passed 214 tests.",
+                 "about_entities": ["Tortoise"]},
+                # ⛔ a FAKE causal wrapper around pure telemetry has no
+                # non-telemetry clause, so it is still blocked.
+                {"content": "build #813 failed because lint ok.",
+                 "quote": "build #813 failed because lint ok.",
+                 "about_entities": ["Tortoise"]},
+            ]),
+            edus=raw)
+        admitted = [p["content"] for p in result["admitted_points"]]
+        assert admitted == ["We shipped v2.4 because build #812 passed 214 tests."]
+        assert result["stats"]["standalone_minutiae_points"] == 2
+        assert any(d["verdict"] == "standalone_minutiae"
+                   and d["section"] == "points" for d in result["demoted"])
+
+    def test_a_durable_value_that_looks_like_telemetry_is_kept(self) -> None:
+        """The hard-negative list: a personal best, an SLO and a real latency
+        number are business knowledge, not build noise. Blocking them would be
+        the over-correction the ruling warns about."""
+        from tortoise.admission import is_minutiae_entity, is_standalone_minutiae_point
+
+        for text in ("5K time is 27:12",
+                     "p95 latency SLO is 250 ms",
+                     "the incident degraded checkout for 12:00:00"):
+            assert not is_minutiae_entity(text), text
+        for content in ("my personal best 5K time is 27:12",
+                        "the p95 SLO is 250 ms across all paid seats",
+                        "the outage caused a 12% churn regression"):
+            assert not is_standalone_minutiae_point({"content": content}), content
+
+    def test_a_bare_telemetry_surface_is_not_an_entity(self) -> None:
+        """A timestamp or a test-count typed into a DECLARED kind is still
+        telemetry — the entity layer must not mint it."""
+        from tortoise.admission import is_minutiae_entity
+
+        for surface in ("14:32:07", "214 tests", "build #812", "TICKET-4471",
+                        "lint ok", "210 ms"):
+            assert is_minutiae_entity(surface), surface
+        assert not is_minutiae_entity("Acme Corp")
+
+    def test_a_version_designator_is_an_entity_not_telemetry(self) -> None:
+        """⛔ The telemetry heuristic must not eat the ``X-N`` ENTITY shape.
+
+        ``_SIGNAL_TICKET`` matched ``\\d{1,7}``, so a GROUNDED, declared-kind
+        ``GPT-4`` / ``Windows-11`` was demoted as a "bare telemetry surface" —
+        the exact shape this product's own domain is made of (model names,
+        standards, versions, SKUs). An issue key USUALLY carries a
+        three-or-more-digit ordinal and a version designator in this product's
+        domain usually does not, so the family is narrowed to ``\\d{3,7}``.
+
+        The standard designators are structurally indistinguishable from an
+        issue key (``ISO-27001`` IS ``letters-digits``), so they are kept by the
+        STRUCTURAL durable-subject arm instead — a designator followed by an
+        ordinal — and not by making ``ticket_ref`` supporting-only, which would
+        flip ``TICKET-4471`` to an entity and break the owner ruling.
+
+        ⛔ DELIBERATE RESIDUAL, named so nobody re-derives it as a bug: a 3+ digit
+        version designator (``Windows-2000``, ``Ubuntu-2404``, ``GPT-100``) is
+        still indistinguishable from an issue key and is still demoted, while a
+        1-2 digit issue key (``PR-42``, ``ENG-12``) is now kept. No digit shape
+        separates the two; the residual is taken because losing a `GPT-4`-shaped
+        ENTITY is the destructive direction and a leaked ticket line is not.
+        """
+        from tortoise.admission import is_minutiae_entity
+
+        for surface in ("GPT-4", "SOC-2", "Windows-11", "iPhone-15",
+                        "OAuth-2.0", "ISO-27001", "ISO-9001", "RFC-7231",
+                        "GDPR-2016", "EN-62304"):
+            assert not is_minutiae_entity(surface), surface
+
+        raw = _raw("We evaluated GPT-4 and ISO-27001 compliance, and rolled "
+                   "Windows-11 out to the fleet.")
+        result = admit_entities(_batch([
+            ("GPT-4", "product-strategy:product"),
+            ("ISO-27001", "core:Project"),
+            ("Windows-11", "product-strategy:product"),
+        ]), edus=raw)
+        # ⛔ The nodes are the product: a grounded, declared-kind name must not
+        # be lost to a free-text heuristic. This is the arm that would have
+        # caught the defect — no existing arm used an `X-N` entity.
+        assert {e["name"] for e in result["entities"]} == {
+            "GPT-4", "ISO-27001", "Windows-11"}, result["demoted"]
+        assert result["stats"]["minutiae_entity"] == 0, result["stats"]
+
+    def test_an_issue_key_is_still_bare_telemetry(self) -> None:
+        """The other half, which keeps the narrowing honest instead of a blanket
+        exemption: an issue key IS telemetry, and a grounded declared-kind
+        ``TICKET-4471`` is still demoted."""
+        from tortoise.admission import is_minutiae_entity
+
+        for surface in ("TICKET-4471", "ABC-1234", "build #812", "14:32:07",
+                        "214 tests", "lint ok", "210 ms"):
+            assert is_minutiae_entity(surface), surface
+
+        raw = _raw("Tortoise queued TICKET-4471 behind ABC-1234.")
+        result = admit_entities(_batch([
+            ("TICKET-4471", "core:Project"),
+            ("ABC-1234", "core:Project"),
+            ("Tortoise", "product-strategy:product"),
+        ]), edus=raw)
+        assert [e["name"] for e in result["entities"]] == ["Tortoise"], (
+            result["demoted"])
+        assert result["stats"]["minutiae_entity"] == 2, result["stats"]
+
+    def test_spanish_en_is_not_a_standard_designator(self) -> None:
+        """⛔ The over-block the structural arm must not create. Adding the
+        designator words to a bare-word alternation makes ``\\ben\\b`` a
+        keep-signal — and El Dato is a Spanish-language product, so every
+        telemetry sentence containing "en" would stop being demoted. The arm
+        therefore requires the designator to be JOINED to an ordinal
+        (``EN-62304``), never bare plus a space."""
+        from tortoise.admission import is_minutiae_entity
+
+        for content in ("deploy en Chile 14:32:07",
+                        "lanzamiento en Peru 214 tests",
+                        "en staging build #812",
+                        "lanzamiento en 2016, build #812",
+                        "deploy en 250 ms"):
+            assert is_minutiae_entity(content), content
+
+    def test_a_telemetry_event_is_judged_without_its_own_escape(self) -> None:
+        """⛔ Hatch (c) is an OTHER-item escape. Judging each event against the
+        list that CONTAINS it made the hatch a tautology for events: every
+        ``decision``/``approval`` event satisfied its own escape, so the event
+        arm of the telemetry boundary could never fire. And a demoted event must
+        land in its own bucket, not in the points-labelled counter."""
+        raw = _raw("build #812 passed 214 tests at 14:32:07.")
+        result = admit_entities(_batch(
+            [("Tortoise", "product-strategy:product")],
+            events=[{"content": "build #812 passed 214 tests at 14:32:07.",
+                     "quote": "build #812 passed 214 tests at 14:32:07.",
+                     "eventKind": "decision",
+                     "about_entities": ["Tortoise"]}],
+        ), edus=raw)
+        assert result["admitted_events"] == [], result["admitted_events"]
+        assert result["stats"]["standalone_minutiae_events"] == 1, result["stats"]
+        assert result["stats"]["standalone_minutiae_points"] == 0, result["stats"]
+        assert any(d["section"] == "events"
+                   and d["verdict"] == "standalone_minutiae"
+                   for d in result["demoted"]), result["demoted"]
+
+        # ⛔ …and a POINT may not be rescued by an event this same pass demotes:
+        # hatch (c) is an escape onto a SURVIVING decision Event. Excluding the
+        # event's own escape while still handing points `kept_events` would
+        # report one telemetry demotion and admit the identical telemetry as a
+        # Point — the receipt contradicting itself.
+        result = admit_entities(_batch(
+            [("Tortoise", "product-strategy:product")],
+            points=[{"content": "build #812 passed 214 tests at 14:32:07.",
+                     "quote": "build #812 passed 214 tests at 14:32:07.",
+                     "about_entities": ["Tortoise"]}],
+            events=[{"content": "build #812 passed 214 tests at 14:32:07.",
+                     "quote": "build #812 passed 214 tests at 14:32:07.",
+                     "eventKind": "decision",
+                     "about_entities": ["Tortoise"]}],
+        ), edus=raw)
+        assert result["admitted_points"] == [], result["admitted_points"]
+        assert result["stats"]["standalone_minutiae_points"] == 1, result["stats"]
+        assert result["stats"]["standalone_minutiae_events"] == 1, result["stats"]
+
+    def test_a_quote_may_not_truncate_a_number(self) -> None:
+        """⛔ Tier 4's number guard was a SUBSTRING test, so a quote that cuts a
+        number short grounded: `25 ms` matched a raw `250 ms` and the fuzzy pass
+        moved the number it promises never to move. Digits are part of the number,
+        and so are the separators ``_NUMBER_RE`` keeps inside one (``1,000``)."""
+        index = build_raw_source_index(_raw(
+            "p99 latency was 250 ms after the fix and the team was happy about "
+            "it. The nightly job scored 1,000 events."))
+        assert verify_quote_in_source(
+            "p99 latency was 25 ms after the fix ...", "p99 dropped",
+            index) == (False, "quote_number_mismatch")
+        # …the number the source actually carries still grounds…
+        assert verify_quote_in_source(
+            "p99 latency was 250 ms after the fix ...", "p99 dropped",
+            index)[0] is True
+        # …and a fragment of a comma-grouped number is not a number either.
+        assert verify_quote_in_source(
+            "the nightly job scored 000 events ...", "the job scored",
+            index) == (False, "quote_number_mismatch")
+
+        # ⛔ AND THE BOUNDARY MUST NOT OVER-BLOCK. A number the source DOES carry,
+        # followed by punctuation, is not a fragment of a longer one: refusing it
+        # demotes a legitimate claim, which is the cost this gate exists to avoid
+        # (the [VGATE] verifier measured two of these three as
+        # `quote_number_mismatch` against the first version of the guard).
+        # ⛔ THE GUARD IS ASSERTED DIRECTLY, on purpose: routed through
+        # `verify_quote_in_source` these docs are verbatim token slices, so TIER 2
+        # returns `quote_tokens` before tier 4 ever consults the number guard and
+        # the arm stays green against a guard that refuses every
+        # punctuation-following number (`#15747` re-review, P2 — measured).
+        for text in (
+            "the team raised 42000 dollars in the round",
+            "the team raised 42000, dollars in the round",
+            "the team raised 42000. The round was long",
+            "the team raised 42000: the round was long",
+        ):
+            assert _number_present("42000", text) is True, text
+        # …while a fragment of a longer number is still refused, every way round.
+        assert _number_present("25", "p99 was 250 ms") is False
+        assert _number_present("000", "scored 1,000 events") is False
+        assert _number_present("1,000", "scored 1,000,000 events") is False
+        # …and a real continuation still blocks: `1,000` inside `1,000,000`.
+        assert verify_quote_in_source(
+            "the nightly job scored 1,000 events in total ...", "the job scored",
+            build_raw_source_index(_raw(
+                "the nightly job scored 1,000,000 events in total.")),
+        ) == (False, "quote_number_mismatch")
+
+    def test_an_untyped_batch_keeps_its_entities_when_a_claim_is_demoted(
+            self) -> None:
+        """⛔ The entity layer abstains on an ABSENT PREMISE — not one entity types
+        into a declared kind — while the claim layer's decisions stand. The flag
+        that decided this was seeded from the CLAIM demotion list, so one
+        unrelated ungrounded claim turned the abstention into "every mention
+        demoted, `not_typed`" and deleted an entity layer the test had just called
+        unjudgeable. Calling `_keep_all` over every layer instead is the same
+        defect from the other side: it restores the claim this run just demoted.
+        """
+        result = admit_entities(_batch(
+            [("Acme", "Object"), ("TICKET-4471", "other")],
+            points=[{"content": "Halcyon cut the release window in half.",
+                     "quote": "Halcyon cut the release window in half.",
+                     "about_entities": ["Acme"]}],
+        ), edus=_raw("Acme ships the nightly build. build #812 passed 214 tests."))
+        assert [e["name"] for e in result["entities"]] == ["Acme",
+                                                          "TICKET-4471"]
+        assert result["stats"]["entities_demoted"] == 0, result["stats"]
+        assert result["stats"]["not_typed"] == 0, result["stats"]
+        assert "not one entity" in str(result["stats"]["abstained"])
+        # …and the claim finding was NOT suppressed by abstaining.
+        assert result["applied"] is True
+        assert [d["section"] for d in result["demoted"]] == ["points"]
+        assert result["admitted_points"] == [], result["admitted_points"]
+
+
+def test_the_measure_tool_counts_a_telemetry_point(tmp_path) -> None:
+    """⛔ ``is_standalone_minutiae_point`` reads ``content``, and a RECORDED point
+    row carries ``text``/``props``. Passed the row straight through, the function
+    normalized ``""`` and returned ``False`` at its first line, so the measure
+    tool's ``minutiae Points`` column was structurally 0 for every tier and would
+    have printed the same 0 with the boundary stubbed out (#15747 review, P2).
+    The arm drives the tool's own measurement path, so it reds if the call site
+    reverts — asserting on the adapter alone would not."""
+    import json
+
+    from tools.measure_grounding_15710 import _measure_tier
+
+    telemetry = "build #812 passed 214 tests at 14:32:07"
+    record = {
+        "tier": "T-minutiae", "profile": "core", "docs": ["d1"],
+        "entities": [],
+        "receipts": [{"result": {"points": [
+            {"id": "pt_1", "kind": "Point", "text": telemetry,
+             "props": {"quote": telemetry}},
+        ]}}],
+    }
+    path = tmp_path / "tier-core-t_minutiae.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    corpus = {"T-minutiae": {
+        "docs": {"d1": [{"role": "user", "text": telemetry + "."}]},
+        "gold_entities": [], "gold_claims": [], "non_entities": [],
+    }}
+    row = _measure_tier(path, corpus)
+    assert row["points"] == 1, row
+    assert row["standalone_minutiae_points"] == 1, row

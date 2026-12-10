@@ -8,7 +8,6 @@ OBJECTS (core)
 - core:user — A user
 - core:skill — A skill
 - core:tool — A tool, CLI, or utility
-- core:agent — An agent
 - core:workflow — A reusable procedural sequence
 - core:agreement — An agreement
 - core:standard — A standard, spec, or canonical reference
@@ -18,6 +17,7 @@ OBJECTS (core)
 - core:goal — A goal state (commitment-state family)
 - core:target — A target state (commitment-state family)
 - core:indicator — An indicator definition — what is measured (unit, source, cadence, owner); carries no pass/fail
+- core:outcome — An outcome — the REALISED end state: what actually changed and why, as distinct from the goal it was intended to reach and the indicator that measures it
 
 SUBJECTS (core)
 - core:organization — An organization — a company, agency, or other collective entity
@@ -25,6 +25,7 @@ SUBJECTS (core)
 - core:role — A role — a defined function or position held by a person or a team
 - core:legalPerson — A legal person — an entity with legal standing (company, foundation, org)
 - core:naturalPerson — A natural person — an individual human being
+- core:agent — An agent — a non-human actor (a software/AI agent) whose assertions can be attributed; not a person and not a tool: the identity that asserted, not the mechanism that ran
 
 POINTS
 - statement — A durable belief, claim, or proposition — the extraction write kind

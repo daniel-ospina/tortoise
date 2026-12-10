@@ -619,7 +619,9 @@ def test_4365_served_document_sends_chatgpt_to_a_path_that_exists():
     # "click Authorize, then pick" names an inert control. Bounded to the ChatGPT
     # NOTE: measured over the whole document, any bolded `**Authorize**` elsewhere
     # would red this with a message blaming the ChatGPT recipe (#9660 review).
-    note_at = skill.index("#1701 — ChatGPT is a 7th harness")
+    # #15607: ChatGPT is the NINTH harness now (Antigravity joined the table as
+    # the sixth config-writing row), so the anchor moves with the document.
+    note_at = skill.index("#1701 — ChatGPT is a 9th harness")
     note = skill[note_at:skill.index("installing the three reusable skills", note_at)]
     assert note.index("pick the Organization") < note.index("**Authorize**"), (
         "the served document's ChatGPT recipe must pick the Organization before "
@@ -905,8 +907,28 @@ def test_8169_onboarding_documents_the_support_direction_of_strength():
         "(`tortoise_adjust_relationship(action='mitigate')`, which absorbed "
         "`tortoise_mitigate_operator`) — a document that teaches only the "
         "retired name sends the reader through the #3883 shim")
-    assert "never >0.50" in step, (
-        "the mitigation band is #2315's ruling and must stay stated")
+    # ⚠️ RE-KEYED at #14936. This assertion used to pin `never >0.50`, which was
+    # #2315's DAMPENER rule. The owner's 2026-12-09 ruling SUPERSEDES that band
+    # with a signed modulator, so the sentence is now false by decision, and
+    # pinning it would pin the document to teach a rule the engine no longer
+    # implements. The INVARIANT is unchanged and is what is asserted: step 5
+    # must still say how far the mitigation moves the link, in BOTH directions,
+    # and must still refuse the one cell the ladder does not have.
+    for phrase in ("charge='decrease'", "charge='increase'", "×0.625", "×2.00",
+                   "refused"):
+        assert phrase in step, (
+            f"the modulator band must stay stated with its ladder — {phrase!r} "
+            "is missing from step 5")
+    # The SUPERSEDED FORMULA must not be taught as current. Naming the old rule
+    # in order to say it was replaced is fine (that is how a reader learns the
+    # change); asserting `"never >0.50" not in step` refused exactly that, which
+    # would have made the document unable to record its own history. What must
+    # not survive is the dampener ARITHMETIC, because a reader who copies it
+    # writes a weight the engine no longer computes.
+    for formula in ("(1 - strength)", "(1 − strength)", "keeps 70%"):
+        assert formula not in step, (
+            f"step 5 still teaches the superseded #2315 dampener arithmetic "
+            f"({formula!r}); #14936 replaced it with the signed modulator")
 
     # The supporting branch, sliced so a claim made elsewhere in a 900-line
     # document cannot satisfy it.
@@ -922,8 +944,9 @@ def test_8169_onboarding_documents_the_support_direction_of_strength():
     assert "annotation_factor" in rating, (
         "the rating band must name its single source in tortoise/weights.py")
     assert "#2315" in rating, (
-        "the band must separate itself from #2315's never >0.50 dampener "
-        "rule — the two multipliers are different mechanisms")
+        "the rating band must name the #2315 decision it descends from — and, "
+        "since #14936, separate itself from the MITIGATION modulator that "
+        "decision was amended by: the two are different mechanisms")
     assert "neutral (factor 1.0)" in flat, (
         "an unset rating is exactly neutral and the paragraph must SAY so — "
         "the bare `1.0` is satisfied by `(base 1.0)` in the bounds sentence, "
@@ -991,6 +1014,69 @@ def _installer_skills() -> list[str]:
     m = re.search(r"^SKILLS=\(([^)]*)\)", installer, re.M)
     assert m, "installer SKILLS=(...) array not found"
     return m.group(1).split()
+
+
+def test_every_harness_the_wizard_hands_the_installer_is_accepted():
+    """#15581: the rendered skills step runs the served script with
+    ``--harness <id>``, and the script's own ``case`` is the only thing that
+    decides whether that command works.
+
+    Hermes was made a first-class family while the script still rejected it, so
+    a real onboarding ended at ``Unknown harness: hermes (expected
+    claude|codex|cursor|pi)`` — exit 2 — and the served document told the agent
+    the skills were installed. Both suites were green, because nothing tied the
+    rendered command to the set the installer accepts. This is that tie: a
+    harness the wizard renders the skills command for must be a harness the
+    shipped script can install into.
+    """
+    installer = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
+                 / "install-tortoise-skills.sh").read_text(encoding="utf-8")
+    accepted = set(re.findall(r"^\s{2}([\w-]+)\)\s*DEST=", installer, re.M))
+    assert accepted, "installer conveys no --harness arms; parse is stale"
+
+    harnesses = (REPO_ROOT / "website" / "apps" / "dashboard" / "src"
+                 / "harnesses.js").read_text(encoding="utf-8")
+    families = set(re.findall(
+        r"Object\.freeze\(\{\s*id: '([\w-]+)',\s*name: '[^']*',\s*surfaces:",
+        harnesses))
+    assert families, "no harness families parsed; the shape changed"
+    # The three suppression lists are the ONLY reason a family renders no
+    # command (no local filesystem, or the step is inside its own prompt).
+    suppressed: set[str] = set()
+    for m in re.finditer(
+            r"^export const HARNESS_(?:SKILLLESS|SKILLS_IN_PROMPT|"
+            r"SKILLS_IN_STEPS) = \[([^\]]*)\]", harnesses, re.M):
+        suppressed |= set(re.findall(r"'([\w-]+)'", m.group(1)))
+
+    rendered = families - suppressed
+    assert rendered, "every family is suppressed; parse is stale"
+    assert rendered <= accepted, (
+        "the wizard renders `--harness <id>` for "
+        f"{sorted(rendered - accepted)}, which the served installer rejects — "
+        f"it accepts {sorted(accepted)}. Add the arm (with the harness's real "
+        "skills directory) or suppress the step; never ship a command that "
+        "exits 2.")
+
+
+def test_the_installer_closing_hint_covers_every_harness_it_installs_for():
+    """#15607: the closing "Next: restart your agent" block has its OWN
+    ``case "$HARNESS"``, separate from the ``DEST=`` case that decides where the
+    skills go — and it had no arm for Antigravity (nor for Hermes before it), so
+    those users got the cue line followed by nothing at all.
+
+    The ``DEST=`` case is the set the script accepts; the hint case must cover
+    it. Mutation: drop the ``antigravity)`` (or ``hermes)``) arm — RED.
+    """
+    installer = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
+                 / "install-tortoise-skills.sh").read_text(encoding="utf-8")
+    accepted = set(re.findall(r"^\s{2}([\w-]+)\)\s*DEST=", installer, re.M))
+    assert accepted, "installer conveys no --harness arms; parse is stale"
+    tail = installer[installer.index("Next: restart your agent"):]
+    hints = set(re.findall(r"^\s{4}([\w-]+)\)", tail[:tail.index("esac")],
+                           re.M))
+    assert accepted <= hints, (
+        "these harnesses are installed for but get an EMPTY closing cue — no "
+        f"restart/verify line: {sorted(accepted - hints)}")
 
 
 def test_m8_installer_ships_the_three_capabilities_not_onboarding():
@@ -1177,10 +1263,12 @@ def test_4365_served_connect_copy_names_three_skills_plus_the_instructions():
                 f"{label}: only {tail_forms} may follow the shipped set statement — "
                 f"got {tail[:40]!r}")
 
-    # The reach invariant: the four config-writing prompts carry the
-    # instructions inline; the two connector leaves get them in the workflows
-    # prompt, their ONLY delivery surface.
-    for label in ("pi/1", "cursor/1", "claude/1", "codex/1"):
+    # The reach invariant: EVERY config-writing prompt carries the instructions
+    # inline; the connector leaves get them in the workflows prompt, their ONLY
+    # delivery surface. ⛔ The list is the config-writing leaves, so a family
+    # added to HARNESS_SELF_INSTALL belongs here too — `hermes` is the fifth
+    # (#15545), and the JS twin of this test derives the same set.
+    for label in ("pi/1", "cursor/1", "claude/1", "codex/1", "hermes/1"):
         assert sentence in snap["prompts"][label], (
             f"prompt {label} must carry the onboarding instructions")
     assert sentence in snap["workflows"], (
@@ -1509,17 +1597,18 @@ def test_skill_decide_protocol_tools_are_registered_mcp_tools():
     # `test_m8_deploy_mirror_matches_canonical`, and a revert of BOTH copies by
     # `test_1652_served_skills_name_only_advertised_tools` — neither of those keeps the
     # protocol teaching the part/whole fan-out, which is what the arm pin below does.
-    for required in ("tortoise_check_confidence", "tortoise_link_entities"):
+    # #15763 (#15147 S9): decision ranking moved onto `tortoise_rank_options`
+    # (read-only what-if scenario over committed neighbourhood + draft options).
+    for required in ("tortoise_rank_options", "tortoise_link_entities"):
         assert required in tokens, f"decide protocol must use {required}"
     assert "`target_ids=[…]` selects the operator writer" in decide_section, (
         "the decide protocol must wire through `tortoise_link_entities`'s "
         "`target_ids=[…]` arm — that arm is the part/whole fan-out the retired "
         "`tortoise_create_operator` had (one operator over N targets), and the "
         "plain two-endpoint `link_entities` call does not reproduce it")
-    assert "check_confidence(recompute=True)" in decide_section, (
-        "the decide protocol must RANK through the confidence container's recompute "
-        "arm — the container's default answers the stored calibration view, so a "
-        "protocol naming it without the arm presents no ranking at all")
+    assert "tortoise_rank_options(decision=" in decide_section, (
+        "the decide protocol must RANK through `tortoise_rank_options(decision=...)` "
+        "(read-only scenario ranking that includes draft candidate options)")
     assert 'tortoise_graph_overview(section="health")' in decide_section, (
         "the decide protocol must verify the live connection through the "
         "container's health section — the retired `tortoise_health` name is not "

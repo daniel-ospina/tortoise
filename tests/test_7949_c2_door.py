@@ -118,6 +118,12 @@ SPARSE = REPO / "tortoise/sparse.py"
 #: module because the literal is passed to a helper as an argument — which is
 #: why the census below reads LITERALS as well as resolved reads.
 SUBJECT_BINDING = REPO / "tortoise/subject_binding.py"
+#: `#15629`: the escalate rung's own module, one call down from `extractor_v2`
+#: (`as_escalate`/`as_decider` are built there and handed to the dispatch). It reads
+#: `TORTOISE_S3_ESCALATE_MODEL`; adding it here is the one-line change the record's
+#: `read_back` says a new derived module owes, so a later lane can tell consideration
+#: from omission.
+LLM_CHOICE = REPO / "tortoise/llm_choice.py"
 PROBE = REPO / "docs/evidence/7949-capstone/probes/capstone_measure.py"
 REGISTRATION = REPO / "docs/evidence/7949-capstone/preregistration.json"
 
@@ -1417,7 +1423,13 @@ def test_the_probe_refuses_a_PINNED_ON_switch_that_reads_back_wrong(monkeypatch)
         # levers (measured: `TORTOISE_JSON_MODE=1` and `TORTOISE_S4_DELTA=1`
         # each red this test at the previous head). The value read back has to
         # be OURS, or the test asserts about the environment, not the probe.
-        dict.__setitem__(env, key, "0")   # the value it will READ BACK, not the pin
+        # ⛔ And it must be a value that is NOT the pin: this seed is what the run
+        # READS BACK when the swallowed write is the whole story, so seeding `"0"`
+        # for every key made this arm vacuous for a pin whose own value IS `"0"` —
+        # measured when `TORTOISE_S3_DISPATCH_ESCALATE` (`#15629`: pinned `"0"`
+        # because its default flipped ON) joined the tuple and this test stopped
+        # raising for it.
+        dict.__setitem__(env, key, "0" if expected != "0" else "1")
         monkeypatch.setattr(probe, "os", type(
             "os", (), {"environ": env})())
         with pytest.raises(SystemExit) as exc, probe.measured_arm():
@@ -1473,6 +1485,12 @@ def test_every_env_var_the_capture_path_reads_is_accounted_for():
             "operational retry timing between providers; it cannot select or "
             "rewrite what is extracted"),
         "TORTOISE_ASK_MODEL": "the ASK feature's model, not the extraction path",
+        "TORTOISE_S3_ESCALATE_MODEL": (
+            "`#15629`: the escalate rung's model OVERRIDE. The rung itself is "
+            "pinned OFF by the door (`TORTOISE_S3_DISPATCH_ESCALATE` in "
+            "`DOOR_PINNED_ON` at an explicit \"0\", since the rung's DEFAULT "
+            "became ON), so this key cannot move the population this door "
+            "measures: it chooses WHICH model answers, not whether a pass runs"),
         "TORTOISE_ASK_PROVIDER": "the ASK feature's provider, not the extraction path",
         "TORTOISE_SESSION_LLM_MODEL": (
             "the model spec `sdk._build_session_llm_extractor` resolves, built "
@@ -1512,7 +1530,7 @@ def test_every_env_var_the_capture_path_reads_is_accounted_for():
     #: reason, rather than leaving its reads invisible.
     path_modules = (EXTRACTOR, REFERENTIALITY, VALUE_GATE, SEAM,
                     CONTEXT_ENRICH, MODEL_ADAPTERS, CHANGE_FEED, SPARSE,
-                    SUBJECT_BINDING)
+                    SUBJECT_BINDING, LLM_CHOICE)
 
     read: set[str] = set()
     for module in path_modules:

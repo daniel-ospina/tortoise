@@ -1,4 +1,4 @@
-# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 40 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.
+# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 40 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.
 #
 # ROW SET vs APPROVAL. The `sdk:` rows are the frozen baseline of the public SDK surface
 # as it exists today (`counts.sdk_public_methods`, derived — never typed into a comment)
@@ -32,11 +32,19 @@
 # while `tools: 28` survived — a raise left with no reason attached). Authorised by
 # `docs/product/canonical-mcp-tools.md`'s "Amended 2026-12-07" (relayed by PR #15519):
 # the owner approved ONE new door, `tortoise_choices` (target 27 -> 28), which #15540
-# landed. `counts:` now derives 28, so the pin sits AT the live surface — the same
-# rule as every LOWERED line below, read in the other direction: slack ABOVE the live
-# surface is a false PASS waiting to happen, and so is a ceiling BELOW an approved door.
-# The SDK count is unchanged (39): the door is served by the private
+# landed. The SDK count is unchanged (39): the door is served by the private
 # `_choice_set_write` seam, so no 40th public method was minted.
+#
+# RAISED 28 → 29 (tools) on 2026-12-08 by #15147 S9, the batch that ADDED
+# `tortoise_rank_options` — the read-only, decision-scoped ranking. This is the SECOND
+# approved raise, and it STACKS on the one above rather than competing with it: main
+# carries `tortoise_choices` (28) and this branch adds the ranking door (29), so the pin
+# sits AT the surface this tree derives, 29. Every rule below still applies, including
+# the one this raise must not be used to relax — slack above the live surface is a
+# false PASS waiting to happen. The tool exists because the contract it serves CANNOT
+# live on `tortoise_check_confidence` (that tool persists; this one writes nothing), and
+# the owner approved the addition on #15147 (2026-12-04), recorded as the fourth entry
+# in `docs/product/canonical-mcp-tools.md`.
 #
 # LOWERED 28 → 27 (tools) on 2026-12-04 by #14919, the batch that ARCHIVED
 # `tortoise_ingest` — the LAST door outside the approved 27. The door could not leave
@@ -274,7 +282,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 949f2c298bd0cc4041c735cd9a78197986a3ac09
+cut_at_commit: b18c80e0cdbf8468016c473c738832f1d7ceb5da
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -554,9 +562,16 @@ response_fields:
     knob (`min_confidence`, `threshold`, `order_by`, `relationship_filter`, `traversal_path`) at a value other than
     its default, or the door''s own `include_retracted=True` (which the SDK forwards as `include_terminal`): those
     keep the relevance read the caller asked for, un-routed and un-reported (the router runs only for a plain question).
-    The read''s other knobs (`fusion_*`, `time_aware`, …) are SDK-only and naming one here is REFUSED, and `ended_scope=`
-    / `include_terminal=` are parameters of the SDK''s own read, NOT of this tool, which declares and forwards neither
-    (#13558). The payload''s ONE home is tortoise/state_intent.py (#14033)'
+    ⛔ AND ABSENT FOR A `search_knowledge` CALLER THAT NAMED THE POPULATION: scope="current" (the served schema''s
+    advertised `default`) suppresses the ENDED arm BY REQUEST, so for a family the ended read SERVES a fired shape
+    reports nothing — the caller already chose the read. (A family with NO lifecycle still reports its decline under
+    that word (`reason: family`): no `scope` value can give an Event an arm. The COMMITMENTS population is LIVE
+    and still routes, so its reports are unaffected.) ⛔ THE PUBLISHER OF THIS FIELD TAKES NO `scope`: hosted `GET
+    /v1/search` declares none (so it always gets the default read), and `search_knowledge` — the only entry point
+    that sets the flag — has no sink for this report; the door''s per-reply `scopeNote` is what tells that caller.
+    #15583 The read''s other knobs (`fusion_*`, `time_aware`, …) are SDK-only and naming one here is REFUSED, and
+    `ended_scope=` / `include_terminal=` are parameters of the SDK''s own read, NOT of this tool, which declares
+    and forwards neither (#13558). The payload''s ONE home is tortoise/state_intent.py (#14033)'
   unchanged_when_off: yes — no flag; the key is absent where neither a state shape nor an ending cue was seen (and
     for any knob-bearing call), so `results`, `count` and every other field stay byte-identical and the parameter
     set is unchanged
@@ -984,19 +999,17 @@ response_fields:
     — `remedy`; `kind_layer_routed`/`kind_other_layer` carry the four only, so read `entity_type`/`remedy` off a
     provenance code rather than assuming them. `no_source` fires for EVERY type — `document`, `subject`, `object`
     and `event` — because the gap it reports is real on all of them: a node nothing can walk up to its source cannot
-    be served as evidence. The REMEDY is not the same shape on all four, and the payload says which door can honour
-    it rather than advertising a shape that closes nothing: `document`/`object`/`event` take the inline `source={''url'':
-    …}`, which this door wires; a `:Subject` has NO source predicate at all (`references` is Source -> Event | Object
-    | Source, ONTOLOGY §3.4), so a subject write''s `remedy` is a `references_chain` through an `:Event` (`(Source)-[:references]->(:Event)`
-    with `(Subject)-[:performs]->(:Event)`), and its message splits with it. A shape that is wired somewhere but
-    NOT by this type carries `scope={type: point}` — the `extractedFrom` alternative on `object`/`event`, which
-    would swap this note for `extracted_from_inert` and leave the gap where it was. The inline `source=` is NOT
-    one of those: this door wires it for `document`/`object`/`event` (§3.4 `references`), and for a `:Subject` no
-    shape works at all, which is why that type''s remedy is the Event chain. The `optional` quote/span keys are
-    NOT offered on an entity door, because no entity stores a span. `extracted_from_inert` fires on ANY type when
-    an extractedFrom WAS declared but the type is not one this door wires, and its `remedy` is per-type and `kind`-tagged
-    like `no_source`''s: `inline_source` for `object`/`event` (the performable shape is the inline `source=`, not
-    the declared ref) and `references_chain` for a `:Subject`, where the inline shape mints nothing either. Two
+    be served as evidence. THE REMEDY IS ONE SHAPE ON ALL FOUR: the inline `source={''url'': …}`, which this door
+    wires for `document`/`object`/`event`/`subject` — `references` is `Source -> Event | Object | Source | Subject`
+    (ONTOLOGY §3.4 as widened by the #15707 4C ruling; the doc edit itself rides #15733), so a `:Subject` IS a
+    references target and its write mints the `:Source` like the other three. The older `references_chain` remedy
+    (an `:Event` hop, `(Source)-[:references]->(:Event)` with `(Subject)-[:performs]->(:Event)`) is RETIRED and is
+    emitted by no path. A shape that is wired somewhere but NOT by this type carries `scope={type: point}` — the
+    `extractedFrom` alternative on `subject`/`object`/`event`, which would swap this note for `extracted_from_inert`
+    and leave the gap where it was. The `optional` quote/span keys are NOT offered on an entity door, because no
+    entity stores a span. `extracted_from_inert` fires on ANY type when an extractedFrom WAS declared but the type
+    is not one this door wires, and its `remedy` is `kind`-tagged like `no_source`''s: `inline_source` for
+    `subject`/`object`/`event` (the performable shape is the inline `source=`, not the declared ref). Two
     codes from the kind↔layer partition (#9964) ride the same key: `kind_layer_routed` when the kind the write names
     is declared EXCLUSIVELY on the other entity layer — the KIND decides the LABEL, so the node is written as a
     `:Subject`/`:Object` with the kind re-declared on that layer''s canonical prop (objectKind=''core:organization''
@@ -1004,7 +1017,7 @@ response_fields:
     only on another AXIS (an Event kind at an entity door), where the write LANDS as asked and the message names
     the door that writes the declaring layer. Neither code ever blocks or refuses (#1934 warn-not-block). The routing
     authority is the classifier''s section plus the §5 Subject vocabulary — never the write-gate vocabularies, so
-    a kind only those know (`agent`) is reported and left on the layer the caller chose. ⚠️ A re-route mints a LABEL-scoped
+    a kind only those know (`tool`) is reported and left on the layer the caller chose. ⚠️ A re-route mints a LABEL-scoped
     id, so when a same-name node already exists on the label the write left, the graph holds BOTH afterwards and
     the message names both ids instead of claiming nothing was lost (#2489: no repair path)'
   unchanged_when_off: n/a — not flag-gated; the key is ABSENT on a write the door can source, so a sourced response
@@ -1303,11 +1316,11 @@ approval_principal: daniel-ospina
 approval_pr: '4120'
 approval_date: '2026-09-18'
 counts:
-  tools: 28
+  tools: 29
   sdk_public_methods: 39
   retired: 82
   keyword_distribution:
-    fetch: 5
+    fetch: 6
     create: 5
     update: 4
     delete: 2
@@ -1318,7 +1331,7 @@ counts:
     link: 3
     operate: 1
 high_water_counts:
-  tools: 28
+  tools: 29
   sdk_public_methods: 39
 retired:
 - name: tortoise_annotate_operator
@@ -1590,7 +1603,7 @@ retired:
   http_policy: false
   approval: null
 - name: tortoise_mitigate_operator
-  use_instead: tortoise_adjust_relationship(id, reason=..., strength=..., credibility=...)
+  use_instead: tortoise_adjust_relationship(id, reason=..., magnitude=..., charge=..., credibility=...)
   sdk_method: _mitigate_operator
   http_policy: true
   approval: null
@@ -1769,8 +1782,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_search_knowledge
-  served_from: tortoise/mcp_server.py:bba44a69b9045026
-  served_attributes: d4c22101ac22f5ae
+  served_from: tortoise/mcp_server.py:5a5368cf4ebc64b4
+  served_attributes: a90b64c0578875ea
   family: memory
   family_rank: 1
   served: http
@@ -1780,43 +1793,15 @@ rows:
   keyword_rank: 1
   cluster: null
   canonical: null
-  job: 'Find things by text — ONE search door (#4282 row 3). mode selects which question: hybrid (default) = meaning-ranked
-    RRF fusion of full-text + vector + structural, EP-annotated (omit query and set kind to enumerate a kind); full_text
-    = exact pointKind/property matching with NO ranking, paged over a total order and returning {results,total,hasMore}
-    (`query` refused here); tag = the Points reachable through one Tag (page sliced from a full scan — approximate
-    when walked); sessions = indexed agent sessions (agent/topics/after/before); entry_points = natural-language
-    query → matching entities; issue_insight = ''there is more in the graph'' for a would-be issue (title/body/repo),
-    call BEFORE filing. For a single known id use tortoise_get_entity. ⛔ WHICH STATE QUESTIONS ROUTE, so you can
-    predict it (#14033). An ENDING question is answered from the ended records only when the ending word IS the
-    question''s own PREDICATE — not one merely near a wh-word, nor one that only MODIFIES a noun. The four rows
-    below are the common spellings; the same rule also routes an unqualified `which <records> were <ending word>`
-    question (e.g. `which claims were withdrawn`) when the records are named by ONE plain lowercase ASCII word,
-    optionally behind one of 9 fixed determiners (`our` `the` `all` `your` `their` `its` `my` `these` `those`),
-    or `of` and one, and nothing else — so `which all-hands meetings were cancelled` and `which café plans were
-    archived` keep the relevance read. And it has to be a PLAIN question: a call carrying a retrieval knob at a
-    value other than its default (`min_confidence`, `threshold`, `order_by`, `relationship_filter`, `traversal_path`)
-    or `include_retracted=True` keeps the read it asked for — un-routed and un-reported. ⛔ `include_retracted` is
-    this door''s only switch that forwards as `include_terminal`; the read''s other knobs (`fusion_*`, `time_aware`,
-    …) are SDK-only: naming one here is REFUSED, as are `ended_scope=` and `include_terminal=`, which are parameters
-    of the SDK''s own read. ROUTES — rows from the ended population (in `mode=''hybrid''`), each carrying how it
-    ended: `has anything we relied on been withdrawn` `what ended` `is the onboarding flow retired?` `list what
-    we retired` DOES NOT ROUTE — you get relevance rows, and only the rows differ: `what has ended recently` (trailing
-    adverb; ask `what ended`) `which of our withdrawn claims affected pricing` (the ending word MODIFIES `claims`;
-    ask `which claims were withdrawn`) ⛔ SO A STATE QUESTION THAT DOES NOT ROUTE BEHAVES EXACTLY LIKE A NORMAL SEARCH.
-    No second attempt, no fallback: the matched rows may be empty or unrelated — an EMPTY ANSWER HERE IS NOT EVIDENCE
-    THAT NOTHING HAS ENDED. No argument forces the ended read; only the wording gets you there. ⛔ A ROUTED READ
-    IS NOT ANNOUNCED IN THE ROWS either — this reply is the rows alone. It is NOT reported on every surface: the
-    report rides the HOSTED `GET /v1/search` response body — a SELF-HOST `/v1/search` runs the same ended read and
-    answers with the rows alone, unreported — and the SDK''s caller-owned state-question sink (a private keyword
-    argument, so it is reachable from the SDK and not from this tool). The report''s keys, exactly: `{routed, population,
-    cue}` on every payload — `cue` is the wording that was SEEN and selected the population: the matched question
-    on a ROUTED read AND on a `reason: family` decline (a shape did fire there, so the question is what selected
-    the population), and the ending word only on a `reason: shape` decline (where none applied, and it may be one
-    that only MODIFIES a noun), so its presence is NOT proof that the route fired — plus `{shape}` on a routed read
-    (the shape that fired), or `{reason, hint}` on a declined one (`reason` is a closed token: `shape` when no shape
-    applied, `family` when a shape fired but the requested entity_type or `kind` filter has no arm for that population;
-    `hint` is the remedy). Branch on `routed`, never on the presence of `shape`. So: this MCP tool cannot report
-    the distinction, the hosted route can.'
+  job: 'Find things by text — ONE search door (#4282 row 3). mode selects: hybrid (default) = meaning-ranked RRF
+    fusion, EP-annotated (omit query + set kind to enumerate); full_text = exact pointKind/property match, NO ranking,
+    paged over a total order, returns {results,total,hasMore} (`query` refused); tag = Points reachable through
+    one Tag, sliced from a full scan — a walked page is APPROXIMATE; sessions = indexed agent sessions (agent/topics/after/before);
+    entry_points = query → entities; issue_insight = ''more in the graph'' for a would-be issue (title/body/repo);
+    call before filing. One id → tortoise_get_entity. ⛔ `scope=` names the population: `current` = live only, `history`
+    = ended records ENUMERATED (no `query`), `all` = both. Omitted, `mode=''hybrid''` still routes a history question
+    to the ended population — wordings: https://github.com/daniel-ospina/tortoise/blob/main/docs/ax/state-question-routing.md;
+    other phrasings get relevance rows: an EMPTY reply is NOT evidence nothing ended.'
   dependency: declares TortoiseSDK.search_knowledge (resolves)
   lifecycle: active
   used_by: never called, tooling, skill-docs, docs
@@ -1846,17 +1831,21 @@ rows:
     decides how much belief the set carries, so there is no charge parameter. operation (default "add"): add | retire
     | merge. add records members (re-adding one changes nothing); retire ends memberships and DELETES the couplings
     and mitigation history that set recorded for them — the reply counts both; merge retires `retire` and adds `members`
-    in one call — use it when two things became one. word: competesWith (these are rivals, pick one), options (the
-    alternatives on a decision, pick one), hasPart (the source is made of these), participants (these take part
-    in the source arena — candidates, NOT rivals), partner (these collaborate with the source), chosen (the source
-    settled on these). The same pair may be rivals in one set and partners in another: that is co-opetition, not
-    a contradiction. members accepts ids or names. source may be omitted to mean "us" (the seeded organisation)
-    — except for options/chosen, whose source is the decision. `set` addresses one set by id (the id graph_overview(section="choices")
-    prints) and is only accepted on retire. USE THIS, NOT tortoise_link_entities, for membership: a bare `hasMember`
-    edge carries no set record and is refused. USE THIS, NOT tortoise_write_question, when a decision''s options
-    must be mutually EXCLUSIVE: write_question records IMPL support edges, this records the pick-one belief. To
-    READ a landscape — our competitors, which sets a member shares with us, a decision''s options and what it settled
-    — call graph_overview(section="choices").'
+    in one call — use it when two things became one. word — THREE, one per kind of belief: mutuallyExclusive (they
+    cannot both hold, pick one: a company''s RIVALS, or a decision''s ALTERNATIVES — the source decides which reading),
+    hasPart (the source is made of these), hasMember (these are members of the source: a market''s participants,
+    or those who collaborate with it). Synonyms are accepted and normalised, and the reply echoes the word it stored:
+    competesWith and options mean mutuallyExclusive; participants and partner mean hasMember. `chosen` is NOT a
+    word — what a decision settled is its `selectedIn` edges (see tortoise_link_entities). The same pair may be
+    rivals in one set and collaborators in another: that is co-opetition, not a contradiction. members accepts ids
+    or names. source may be omitted to mean "us" (the seeded organisation) — except for options/chosen, whose source
+    is the decision. `set` addresses one set by id (the id graph_overview(section="choices") prints) and is only
+    accepted on retire. USE THIS, NOT tortoise_link_entities, for membership: a bare `hasMember` edge carries no
+    set record and is refused. USE THIS, NOT tortoise_write_question, when a decision''s options must be mutually
+    EXCLUSIVE: write_question records IMPL support edges, this records the pick-one belief. To record what a decision
+    SETTLED, use `link_entities(''selectedIn'', <option>, <decision>)` — one edge per chosen option, which also
+    concludes it. To READ a landscape — our competitors, which sets a member shares with us, a decision''s options
+    and what it settled — call graph_overview(section="choices").'
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
   used_by: never called, docs
@@ -1900,7 +1889,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_delete_knowledge
-  served_from: tortoise/mcp_server.py:9c51e3c301883933
+  served_from: tortoise/mcp_server.py:317b9e715270c5a6
   served_attributes: c5e5c4bda5ed08ed
   family: memory
   family_rank: 1
@@ -2054,7 +2043,7 @@ rows:
   class: agent-reachable
   cluster_canonical: tortoise_get_entity
 - name: tortoise_create_entity
-  served_from: tortoise/mcp_server.py:e514d7c32ab7b78b
+  served_from: tortoise/mcp_server.py:df6af7f35a91d7a5
   served_attributes: 93b456ed38374aa3
   family: graph
   family_rank: 2
@@ -2086,8 +2075,8 @@ rows:
   class: agent-reachable
   cluster_canonical: tortoise_create_entity
 - name: tortoise_adjust_relationship
-  served_from: tortoise/mcp_server.py:64e520fa73e4c15e
-  served_attributes: 9f46e051e33934f2
+  served_from: tortoise/mcp_server.py:59b2a290de3ef3d4
+  served_attributes: d2b6e0030e52e638
   family: graph
   family_rank: 2
   served: http
@@ -2097,10 +2086,11 @@ rows:
   keyword_rank: 9
   cluster: null
   canonical: null
-  job: 'Adjust an existing epistemic link. Dispatches on the ADJUSTMENT: reason=/strength=/credibility= → mitigate
-    the edge (a graded dampener, strength 0.10-0.50); bias/precision/consistency/directness → annotate its four
-    epistemic dimensions; action=mitigate|annotate keeps the legacy spelling. Annotating a link is `update_knowledge`
-    on it — this verb is the one for STRENGTH. ⛔ The mitigation arm is idempotent only for a CURRENT mitigation;
+  job: 'Adjust an existing epistemic link. Dispatches on the ADJUSTMENT: reason=/magnitude=/charge=/credibility=
+    → MODULATE how much the connection bears on the matter (relevance, signed: decrease x0.80/0.625/0.50/0.10, increase
+    x1.25/1.60/2.00, neutral exactly 1.0; no numeric magnitude); bias/precision/consistency/directness → annotate
+    its four epistemic dimensions; action=mitigate|annotate keeps the legacy spelling. Annotating a link is `update_knowledge`
+    on it — this verb is the one for RELEVANCE. ⛔ The mitigation arm is idempotent only for a CURRENT mitigation;
     once it has been withdrawn (retracted/superseded/outdated/archived) a re-assertion mints a NEW mitigation Point
     and returns its id — so a refused retry does NOT converge by repeating the call.'
   dependency: 'handler-served: no declared SDK link'
@@ -2199,6 +2189,33 @@ rows:
   recommendation: keep
   basis: observed
   reason: not called over MCP, but used by tooling, skill-docs — removing it would break that
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: agent-reachable
+  cluster_canonical: null
+- name: tortoise_rank_options
+  served_from: tortoise/mcp_server.py:cf38a49da6e139dc
+  served_attributes: 17f2b91ed85bc54e
+  family: reasoning
+  family_rank: 3
+  served: http
+  sdk_method: _rank_options
+  group_source: mapped
+  keyword: fetch
+  keyword_rank: 1
+  cluster: null
+  canonical: null
+  job: 'Rank the options a decision is weighing, against each other. Use when choosing between candidates: returns
+    a number per option plus the basis it came from. The number is a what-if for that decision, not this graph''s
+    belief — for a belief about one claim, use `tortoise_check_confidence`.'
+  dependency: declares TortoiseSDK._rank_options (resolves)
+  lifecycle: active
+  used_by: never called, tooling, docs
+  recommendation: keep
+  basis: observed
+  reason: not called over MCP, but used by tooling — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2417,7 +2434,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_record_decision
-  served_from: tortoise/mcp_server.py:5f6bd427ffd975e4
+  served_from: tortoise/mcp_server.py:3aa884257b592581
   served_attributes: bde251bf8d7cd4ae
   family: journal
   family_rank: 7
@@ -2428,10 +2445,9 @@ rows:
   keyword_rank: 2
   cluster: null
   canonical: null
-  job: 'Record that a question was resolved — a human approval of a planning artifact: an Event (eventKind humanApproval)
-    with full provenance, a decision Point carrying an EP evidence prior, and unidirectional IMPL (approvedBy) edges
-    to the approved claims so dependent claims strengthen. Returns {event_id, decision_point_id, impl_operator_ids,
-    confidence_delta}.'
+  job: 'Record that a question was resolved — the human-approval record. Use when a person approves an artifact:
+    writes the approval event and the `approvedBy` edges. The decision itself is the event; no separate decision
+    claim is created.'
   dependency: declares TortoiseSDK.record_decision (resolves)
   lifecycle: active
   used_by: never called, tooling, docs
@@ -2445,8 +2461,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_write_question
-  served_from: tortoise/mcp_server.py:35287db8a5067794
-  served_attributes: da87ff8736c0ecdc
+  served_from: tortoise/mcp_server.py:49198c1d9ccf96b9
+  served_attributes: 1021b9d28f9fcd82
   family: journal
   family_rank: 7
   served: http
@@ -2456,9 +2472,9 @@ rows:
   keyword_rank: 2
   cluster: null
   canonical: null
-  job: 'File a QUESTION with its options and the evidence behind them — not a decision. Creates the question, its
-    option Points, the evidence Points and the IMPL edges atomically. options: option descriptions; evidence: evidence
-    statements; choice: 0-indexed preferred option. Returns {decision_id, option_ids, evidence_ids}.'
+  job: 'File a question with the options it weighs, the evidence, and the outcome. Use for a low-stakes decision
+    whose answer is clear: one call records the menu, the evidence and what was chosen. Pass `option_entities` when
+    the options already exist; omit it and one work item is created per option.'
   dependency: declares TortoiseSDK.write_question (resolves)
   lifecycle: active
   used_by: never called, tooling, docs

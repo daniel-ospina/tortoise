@@ -547,7 +547,7 @@ def is_terminal_status(status, outdated: bool = False, *,
 MITIGATION_REASON_PREFIX = "[MITIGATION] "
 
 #: The strength a mitigation with NO stored ``mitigation_strength`` prices at.
-#: ``weights.mitigation_dampening_factor`` is the reader that OWNS this rule (a
+#: ``weights.legacy_strength_grade`` is the reader that OWNS this rule (a
 #: pre-convention import may omit the property) and re-exports this name; the
 #: declaration lives HERE because assertion IDENTITY has to agree with that read
 #: rule — a redelivery at the documented default must match the withdrawn node —
@@ -604,7 +604,7 @@ def same_mitigation_assertion(stored_content, stored_strength,
     STRENGTH identity follows the same read rule the dampener uses, so the two
     cannot disagree about what the graph records: a mitigation with NO stored
     ``mitigation_strength`` is priced at ``MITIGATION_STRENGTH_DEFAULT`` (0.30)
-    by ``weights.mitigation_dampening_factor``, so its assertion IS
+    by ``weights.legacy_strength_grade``, so its assertion IS
     ``(reason, 0.30)`` and a redelivery at 0.30 matches it. Reading an absent
     strength as "different" left the one hole in "a human ``retract_point`` is
     never undone by a machine redelivery": the guard fell through and
@@ -860,15 +860,14 @@ def status_as_reported(value: str | None, *, label: str | None = None) -> str:
 _EVENT_LIFECYCLE_STATE_REFUSAL = (
     "an :Event carries the lifecycle vocabulary (`draft` / `live` / "
     "`deprecated` / `superseded`) since #15147 — the reversal of #13100 / S7 — "
-    "BUT the word is never the whole state: `endedAt` and `outcome` decide it. "
-    "For an `eventKind: decision` event the five legal states are: planned, not "
-    "opened (no `endedAt`, no `outcome`, `draft`); open (no `endedAt`, no "
-    "`outcome`, `live`); concluded (`endedAt` set, an outcome — an option id or "
-    "the literal `none` — and `live`, or `superseded` once replaced); called off "
-    "(`endedAt` set, NO outcome, `deprecated`); replaced before concluding "
-    "(`endedAt` set, no outcome required, `superseded`). Every other "
-    "combination is REFUSED, not classified: a finished `live` decision must "
-    "carry an outcome, and a `deprecated` record never does. "
+    "BUT the word is never the whole state: `endedAt` decides it. "
+    "For an `eventKind: decision` event the four legal states are: planned, not "
+    "opened (no `endedAt`, `draft`); open (no `endedAt`, `live`); concluded "
+    "(`endedAt` set, `live`); ended (`endedAt` set with `deprecated` — called "
+    "off — or with `superseded` — replaced). WHAT the decision SELECTED is its "
+    "`selectedIn` edges, zero or more, not a field: a decision that concluded "
+    "without choosing is zero edges, and several chosen options is several "
+    "edges. Every other combination is REFUSED, not classified. "
     "WHAT SURVIVES FROM #13100, and it is a rule rather than a refusal: a "
     "lifecycle word is never changed by editing an earlier event — write a new "
     "event to revise the record, or write the word through its own door, "
@@ -879,7 +878,7 @@ _EVENT_LIFECYCLE_STATE_REFUSAL = (
     "second OVERRIDES line on #15147. "
     "`outdated` is still REFUSED: it names an ending without saying whether "
     "anything replaced it, so the write door cannot know which word was meant. "
-    "WHAT TO DO: pass one of the four words with the `endedAt`/`outcome` its row "
+    "WHAT TO DO: pass one of the four words with the `endedAt` its row "
     "names; for a thing that has not happened yet you may also use a PLAN "
     "(`core:plan`, `tortoise/planned_occurrence.py`), which stays the right home "
     "for a scheduled occurrence that has no deliberation attached. For ingest "
@@ -1070,20 +1069,21 @@ def label_names_an_event(value) -> bool:
 
 #: The keys whose PRESENCE means one Event write door must run the state guard.
 #: ``status``/``outdated`` are the vocabulary+flag half (#11825/#13100);
-#: ``endedAt``/``outcome`` are the DECISION TABLE's other two fields (#15147), and
-#: they must gate the guard too: a write that declares only ``outcome`` moves a
-#: decision into (or out of) the concluded row without touching the word, and a
-#: presence test bounded to ``status`` would let it past the table entirely —
-#: the same "a presence test narrower than the predicate it guards is
-#: decoration" class this function already records.
-_EVENT_STATE_GATE_KEYS = frozenset({"status", "outdated", "endedAt", "outcome"})
+#: ``endedAt`` moves a decision between rows, so it must gate the guard too — a
+#: presence test bounded to ``status`` would let an ``endedAt``-only write past
+#: the table entirely (the "a presence test narrower than the predicate it
+#: guards is decoration" class this function already records).
+#: ⛔ NOT ``outcome``: #15195 retired the field, and a key no arm reads cannot
+#: gate anything — it would only re-arm the guard for a write it then ignores.
+_EVENT_STATE_GATE_KEYS = frozenset({"status", "outdated", "endedAt"})
 
 
 def declares_event_state_key(props) -> bool:
     """True when ``props`` declares a key the Event state guard judges.
 
-    Four keys since #15147: ``status``, ``outdated`` (the original pair) and
-    ``endedAt`` / ``outcome`` (the decision table's other two fields).
+    Three keys: ``status``, ``outdated`` (the original pair) and ``endedAt``
+    (the decision table's other field). ⛔ ``outcome`` is NOT here — #15195
+    retired it, and a key no arm reads cannot gate anything.
 
     ⛔ The SDK door's presence test must gate on BOTH halves of the predicate.
     It gated on ``status`` alone, so `outdated` was dead code at
@@ -1136,7 +1136,7 @@ def _event_state_declarations(props) -> tuple[list, list]:
 
 
 def refuse_event_lifecycle_state(props, *, door: str, event_kind=None,
-                                stored=None) -> None:
+                                stored=None, selected_count: int = 0) -> None:
     """Refuse an ILLEGAL lifecycle write on an ``:Event`` (#15147 S2/S3).
 
     Write-side ONLY. Two arms, and they answer different questions:
@@ -1149,10 +1149,13 @@ def refuse_event_lifecycle_state(props, *, door: str, event_kind=None,
        to advance) as every other knowledge kind. ⛔ Before #15147 the whole key
        was refused; that is the reversal, and the four words are enough.
     2. **the STATE** — when the event is a DECISION (``eventKind: decision``),
-       the ``(endedAt, outcome, word)`` triple must be one of the five rows of
-       the design note's table (:func:`lifecycle_vocabulary.read_decision_state`).
-       A finished ``live`` decision must carry an outcome; a ``deprecated``
-       record never does. Nothing else is classified into a nearby row.
+       the ``(endedAt, word)`` pair must be one of the five rows of the design
+       note's table (:func:`lifecycle_vocabulary.read_decision_state`). What was
+       SELECTED is its ``selectedIn`` edges, not a field (#15195), so a concluded
+       decision that chose nothing is a legal row; and because the table cannot
+       see edges, the one selection-shaped refusal is the caller's
+       ``selected_count`` — a decision that CHOSE cannot be ``deprecated``.
+       Nothing else is classified into a nearby row.
 
     ⛔ **``outdated`` is still REFUSED** (``True``, on an Event): it names an
     ending without saying whether anything replaced it, and the retired word is
@@ -1166,7 +1169,7 @@ def refuse_event_lifecycle_state(props, *, door: str, event_kind=None,
 
     ``event_kind`` / ``stored`` let the STATE arm see the triple that will
     RESULT from the write rather than the delta alone: ``stored`` is the node's
-    current ``{"endedAt", "outcome", "eventKind"}`` (or ``None`` at a create
+    current ``{"endedAt", "status", "eventKind"}`` (or ``None`` at a create
     door), and the keys present in ``props`` override it — exactly the merge a
     ``SET n += $props`` performs. A door that cannot read the node passes
     ``None`` and the arm judges the declared values only, which is the correct
@@ -1300,12 +1303,26 @@ def refuse_event_lifecycle_state(props, *, door: str, event_kind=None,
         _ended_at = _stored.get("endedAt")
         if "endedAt" in _mapping:
             _ended_at = _mapping.get("endedAt")
-        _outcome = _stored.get("outcome")
-        if "outcome" in _mapping:
-            _outcome = _mapping.get("outcome")
         if not _word_declared:
             _effective_word = _stored.get("status")
-        read_decision_state(ended_at=_ended_at, outcome=_outcome,
+        # ⛔ A DECISION THAT ALREADY CHOSE CANNOT BE CALLED OFF (#15195). The
+        # selection is EDGES, so the table cannot see it; the caller passes the
+        # count. Retracting the selection is the reopen path, and its own door.
+        # ⛔ ONLY `deprecated`. A CONCLUDED decision may be SUPERSEDED — its row in
+        # the table says so — and superseding it keeps the selection it made. What
+        # cannot happen is a decision that CHOSE becoming a called-off record: that
+        # is a deliberative act undone, and the repair is to retract the choice.
+        if selected_count and _effective_word == "deprecated" \
+                and _ended_at:
+            raise ValueError(
+                f"Refused at `{door}`: this decision already SELECTED "
+                f"{selected_count} option(s), and a decision that chose cannot be "
+                "CALLED OFF (`deprecated`). WHAT TO DO: retract the selection(s) "
+                "first (each `selectedIn` edge), then mark it called off — or "
+                "leave it concluded and SUPERSEDE it, which keeps the choice.")
+        # #15195: the SELECTION is `selectedIn` edges, not a field — this gate
+        # judges the lifecycle only (see `decision_state_violation`).
+        read_decision_state(ended_at=_ended_at,
                             word=_effective_word, door=door)
     for _value in outdated_values:
         if _value is None or isinstance(_value, bool):

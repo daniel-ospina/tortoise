@@ -4,7 +4,7 @@ Produced by `uv run python tools/surface_capstone_probe.py --markdown <this file
 Regenerate rather than edit — a hand-typed count is the defect `#4185` was filed about,
 and a hand-typed status is the same defect one level down.
 
-Generated at `a71183e89e` — the `HEAD` the probe was run FROM, derived at run time
+Generated at `239b5abfd9` — the `HEAD` the probe was run FROM, derived at run time
 (`git rev-parse --short=10 HEAD`, read before this file is written), never typed. It
 cannot be the commit that carries this line: a file cannot name its own commit, so it is
 always the parent of the regeneration commit. A `-dirty` suffix means the run measured a
@@ -24,34 +24,33 @@ from this box; the mechanism is named).
 
 | # | approved tool | served door | status | latency | answer shape | note |
 |---|---|---|---|---|---|---|
-| 1 | `search_knowledge` | `tortoise_search_knowledge` | **PASS** | 564 ms | `list[5] of dict{id, content, point_kind, match_source, relationships}` |  |
-| 2 | `list_knowledge` | `tortoise_list_knowledge` | **PASS** | 49 ms | `dict{results, total, hasMore}` |  |
-| 3 | `check_confidence` | `tortoise_check_confidence` | **PASS** | 175 ms | `dict{mean, variance, alpha, beta, effective_n}` |  |
-| 4 | `get_entity` | `tortoise_get_entity` | **PASS** | 45 ms | `dict{id, content, pointKind, is_operator, status, createdAt…}` |  |
-| 5 | `get_historical_knowledge` | `tortoise_get_historical_knowledge` | **PASS** | 55 ms | `dict{point_id, at_date, current, chain, valid_point, found…}` |  |
-| 6 | `explore_connections` | `tortoise_explore_connections` | **PASS** | 52 ms | `dict{entity, connected}` |  |
-| 7 | `graph_overview` | `tortoise_graph_overview` | **PASS** | 49 ms | `list[2] of dict{kind, count, pack}` |  |
-| 8 | `review_link_candidates` | `tortoise_review_link_candidates` | **PASS** | 1140 ms | `dict{add, prune}` |  |
-| 9 | `poll_events` | `tortoise_poll_events` | **PASS** | 28 ms | `dict{events, next_cursor}` |  |
-| 10 | `create_entity` | `tortoise_create_entity` | **PASS** | 243 ms | `dict{node, identity, connections, nudges, advisories}` |  |
-| 11 | `register_source` | `tortoise_register_source` | **PASS** | 80 ms | `dict{canonicalUrl, contentHash, externalId, id, ingestedAt, sourceKind…}` |  |
-| 12 | `index_sources_from_directory` | `tortoise_index_sources_from_directory` | **REFUSED** | 11 ms | `dict{error}` | the directory argument is a caller-controlled filesystem walk on the HOST — door said: {'jsonrpc': '2.0', 'error': {'code': -32004, 'message': 'Thi… |
-| 13 | `mine_knowledge_from_session` | `tortoise_mine_knowledge_from_session` | **PASS** | 133 ms | `dict{filed, duplicates}` |  |
-| 14 | `mine_knowledge_from_directory` | `tortoise_mine_knowledge_from_directory` | **REFUSED** | 10 ms | `dict{error}` | same HOST filesystem walk as index_sources_from_directory — door said: {'jsonrpc': '2.0', 'error': {'code': -32004, 'message': 'This tool is not av… |
-| 15 | `manage_source_trust` | `tortoise_manage_source_trust` | **PASS** | 75 ms | `dict{url, credibilityTier, sourceKind}` |  |
-| 16 | `link_entities` | `tortoise_link_entities` | **PASS** | 255 ms | `dict{edge, created, nudges}` |  |
-| 17 | `write_question` | `tortoise_write_question` | **PASS** | 336 ms | `dict{decision_id, option_ids, evidence_ids}` |  |
-| 18 | `record_decision` | `tortoise_record_decision` | **PASS** | 731 ms | `dict{event_id, decision_point_id, impl_operator_ids, confidence_delta}` |  |
-| 19 | `update_knowledge` | `tortoise_update_knowledge` | **PASS** | 85 ms | `dict{confidence, content, content_hash, createdAt, ep_alpha, ep_beta…}` |  |
-| 20 | `supersede_knowledge` | `tortoise_supersede_knowledge` | **PASS** | 141 ms | `dict{invalidated, id, corrected_by, edges_transferred}` |  |
-| 21 | `delete_knowledge` | `tortoise_delete_knowledge` | **PASS** | 32 ms | `dict{deleted, id}` | preview then confirm — `deleted` is True, and the re-read no longer serves the node |
-| 22 | `adjust_relationship` | `tortoise_adjust_relationship` | **PASS** | 96 ms | `dict{id, content, pointKind, mitigation_strength, is_operator, status…}` |  |
-| 23 | `refresh_confidence` | `tortoise_refresh_confidence` | **REFUSED** | 12 ms | `dict{error}` | the refresh family reaches whole-graph EP (#329); served by REST, not the tenant MCP door — door said: {'jsonrpc': '2.0', 'error': {'code': -32004,… |
-| 24 | `approve_merge` | `tortoise_approve_merge` | **REFUSED** | 20 ms | `dict{error}` | the product refuses a non-candidate BY NAME (#2952) — the SUCCESS arm is the gap, so the refusal is the answer a caller with no ambiguity pair gets… |
-| 25 | `check_connection` | `tortoise_check_connection` | **PASS** | 17 ms | `dict{connected, graph, account, account_error, key, key_error}` |  |
-| 26 | `graph_set_recording` | `tortoise_graph_set_recording` | **PASS** | 29 ms | `dict{graph_id, recording}` |  |
-| 27 | `choices` | `tortoise_choices` | **PASS** | 61 ms | `dict{ok, receipt, set_id}` |  |
-| 28 | `manage_sources` | `tortoise_manage_sources` | **PASS** | 54 ms | `dict{sources, onboarding}` |  |
+| 1 | `search_knowledge` | `tortoise_search_knowledge` | **PASS** | 915 ms | `list[5] of dict{id, content, point_kind, match_source, relationships}` |  |
+| 2 | `list_knowledge` | `tortoise_list_knowledge` | **PASS** | 468 ms | `dict{results, total, hasMore}` |  |
+| 3 | `check_confidence` | `tortoise_check_confidence` | **PASS** | 417 ms | `dict{mean, variance, alpha, beta, effective_n}` |  |
+| 4 | `get_entity` | `tortoise_get_entity` | **PASS** | 260 ms | `dict{id, content, pointKind, is_operator, status, createdAt…}` |  |
+| 5 | `get_historical_knowledge` | `—` | **MISSING** | — | `` | NO LIVE DOOR — approved (beta row 7) and implemented on the SDK, but no MCP tool binds it at this head. Owner: #13036 (the MCP half of the 27-tool … |
+| 6 | `explore_connections` | `tortoise_explore_connections` | **PASS** | 318 ms | `dict{entity, connected}` |  |
+| 7 | `graph_overview` | `tortoise_graph_overview` | **PASS** | 128 ms | `list[2] of dict{kind, count, pack}` |  |
+| 8 | `review_link_candidates` | `tortoise_review_link_candidates` | **PASS** | 1271 ms | `dict{add, prune}` |  |
+| 9 | `poll_events` | `tortoise_events_poll` | **PASS** | 100 ms | `dict{events, next_cursor}` |  |
+| 10 | `create_entity` | `tortoise_create_entity` | **PASS** | 3779 ms | `dict{node, nudges, advisories}` |  |
+| 11 | `register_source` | `tortoise_register_source` | **PASS** | 345 ms | `dict{canonicalUrl, contentHash, externalId, id, ingestedAt, sourceKind…}` |  |
+| 12 | `index_sources_from_directory` | `tortoise_index_sources_from_directory` | **REFUSED** | 77 ms | `dict{error}` | the directory argument is a caller-controlled filesystem walk on the HOST — door said: {'jsonrpc': '2.0', 'error': {'code': -32004, 'message': 'Thi… |
+| 13 | `mine_knowledge_from_session` | `tortoise_mine_knowledge_from_session` | **PASS** | 791 ms | `dict{filed, duplicates}` |  |
+| 14 | `mine_knowledge_from_directory` | `tortoise_mine_knowledge_from_directory` | **REFUSED** | 30 ms | `dict{error}` | same HOST filesystem walk as index_sources_from_directory — door said: {'jsonrpc': '2.0', 'error': {'code': -32004, 'message': 'This tool is not av… |
+| 15 | `manage_source_trust` | `tortoise_manage_source_trust` | **PASS** | 382 ms | `dict{url, credibilityTier, sourceKind}` |  |
+| 16 | `link_entities` | `tortoise_create_edge` | **PASS** | 410 ms | `dict{edge, created, nudges}` |  |
+| 17 | `write_question` | `tortoise_write_question` | **PASS** | 2221 ms | `dict{decision_id, option_ids, evidence_ids}` |  |
+| 18 | `record_decision` | `tortoise_record_decision` | **PASS** | 2884 ms | `dict{event_id, decision_point_id, impl_operator_ids, confidence_delta}` |  |
+| 19 | `update_knowledge` | `tortoise_update_knowledge` | **PASS** | 406 ms | `dict{confidence, content, content_hash, createdAt, embedding, ep_alpha…}` |  |
+| 20 | `supersede_knowledge` | `tortoise_supersede_knowledge` | **PASS** | 760 ms | `dict{invalidated, id, corrected_by, edges_transferred}` |  |
+| 21 | `delete_knowledge` | `tortoise_delete` | **PASS** | 201 ms | `dict{deleted, id}` | preview then confirm — `deleted` is True, and the re-read no longer serves the node |
+| 22 | `adjust_relationship` | `tortoise_adjust_relationship` | **PASS** | 571 ms | `dict{id, content, pointKind, mitigation_strength, is_operator, status…}` |  |
+| 23 | `refresh_confidence` | `tortoise_refresh_confidence` | **REFUSED** | 82 ms | `dict{error}` | the refresh family reaches whole-graph EP (#329); served by REST, not the tenant MCP door — door said: {'jsonrpc': '2.0', 'error': {'code': -32004,… |
+| 24 | `approve_merge` | `tortoise_approve_merge` | **REFUSED** | 117 ms | `dict{error}` | the product refuses a non-candidate BY NAME (#2952) — the SUCCESS arm is the gap, so the refusal is the answer a caller with no ambiguity pair gets… |
+| 25 | `check_connection` | `tortoise_check_connection` | **PASS** | 104 ms | `dict{connected, graph, account, account_error, key, key_error}` |  |
+| 26 | `graph_set_recording` | `tortoise_graph_set_recording` | **PASS** | 221 ms | `dict{graph_id, recording}` |  |
+| 27 | `manage_sources` | `tortoise_manage_sources` | **PASS** | 257 ms | `dict{sources, onboarding}` |  |
 
 ## Approved SDK methods — one real call each, against a throwaway embedded store
 
@@ -59,31 +58,31 @@ from this box; the mechanism is named).
 |---|---|---|---|---|---|
 | 1 | `Tortoise` | **PASS** | 0 ms | `TortoiseSDK` | the row-1 entry point constructs and closes |
 | 2 | `close` | **PASS** | 0 ms | `none` |  |
-| 3 | `search_knowledge` | **PASS** | 163 ms | `list[1] of dict{id, content, point_kind, match_source, relationships}` |  |
-| 4 | `list_knowledge` | **PASS** | 6 ms | `dict{results, total, hasMore}` |  |
-| 5 | `check_confidence` | **PASS** | 448 ms | `dict{mean, variance, alpha, beta, effective_n}` | default `require_calibration=None` raises (CalibrationError: dream: 5 uncalibrated evidence points. First 10: ['1a2545658f3-51cac999dfed', '1a25456… |
-| 6 | `get_entity` | **PASS** | 7 ms | `dict{confidence, content, content_hash, createdAt, ep_alpha, ep_beta…}` |  |
-| 7 | `get_historical_knowledge` | **PASS** | 4 ms | `dict{point_id, at_date, current, chain, valid_point, found…}` |  |
-| 8 | `explore_connections` | **PASS** | 27 ms | `dict{entity, connected}` |  |
-| 9 | `graph_overview` | **PASS** | 2 ms | `list[6] of dict{kind, count, pack}` |  |
-| 10 | `review_link_candidates` | **PASS** | 85 ms | `dict{add, prune}` |  |
-| 11 | `poll_events` | **PASS** | 3 ms | `dict{events, next_cursor}` |  |
-| 12 | `create_entity` | **PASS** | 19 ms | `dict{node, identity, connections, nudges, advisories}` |  |
-| 13 | `write_knowledge_batch` | **PASS** | 24 ms | `dict{granularity, batch_id, created, deduped, ids, connections…}` |  |
-| 14 | `register_source` | **PASS** | 16 ms | `dict{canonicalUrl, contentHash, externalId, id, ingestedAt, sourceKind…}` |  |
-| 15 | `index_sources_from_directory` | **PASS** | 36 ms | `dict{directory, corpus_name, file_count, indexed, updated, skipped…}` |  |
-| 16 | `mine_knowledge_from_session` | **PASS** | 23 ms | `dict{filed, duplicates}` |  |
-| 17 | `mine_knowledge_from_directory` | **PASS** | 31 ms | `dict{sessions, ingested, updated, skipped, failed, entities…}` |  |
-| 18 | `manage_source_trust` | **PASS** | 5 ms | `dict{url, credibilityTier, sourceKind}` |  |
-| 19 | `link_entities` | **PASS** | 30 ms | `dict{direct_edge, from, to, created, deduped}` |  |
-| 20 | `write_question` | **PASS** | 147 ms | `dict{decision_id, option_ids, evidence_ids}` |  |
-| 21 | `record_decision` | **PASS** | 665 ms | `dict{event_id, decision_point_id, impl_operator_ids, confidence_delta}` |  |
-| 22 | `update_knowledge` | **PASS** | 13 ms | `dict{confidence, content, content_hash, createdAt, ep_alpha, ep_beta…}` |  |
-| 23 | `supersede_knowledge` | **PASS** | 50 ms | `dict{invalidated, id, corrected_by, edges_transferred}` |  |
-| 24 | `delete_knowledge` | **PASS** | 24 ms | `bool` |  |
-| 25 | `adjust_relationship` | **PASS** | 24 ms | `dict{id, is_operator, op_type, direction, direction_basis, status…}` |  |
-| 26 | `refresh_confidence` | **PASS** | 46 ms | `dict{iterations, converged, confidences, diagnostic, truncated, operators_seen…}` |  |
-| 27 | `approve_merge` | **ARM GAP** | 2 ms | `exception` | ARM GAP — the success arm needs a dedup/temporal candidate; the product refuses this one by name: ValueError: Point '1a25456363b-33c2d31fcc14' is n… |
+| 3 | `search_knowledge` | **PASS** | 547 ms | `list[10] of dict{id, content, point_kind, match_source, relationships}` |  |
+| 4 | `list_knowledge` | **PASS** | 74 ms | `dict{results, total, hasMore}` |  |
+| 5 | `check_confidence` | **PASS** | 1871 ms | `dict{mean, variance, alpha, beta, effective_n}` | default `require_calibration=None` raises (CalibrationError: dream: 5 uncalibrated evidence points. First 10: ['1a1fad0b186-d8af8bd469b8', '1a1fad0… |
+| 6 | `get_entity` | **PASS** | 7 ms | `dict{confidence, content, content_hash, createdAt, embedding, ep_alpha…}` |  |
+| 7 | `get_historical_knowledge` | **PASS** | 12 ms | `dict{point_id, at_date, current, chain, valid_point, found…}` |  |
+| 8 | `explore_connections` | **PASS** | 91 ms | `dict{entity, connected}` |  |
+| 9 | `graph_overview` | **PASS** | 3 ms | `list[6] of dict{kind, count, pack}` |  |
+| 10 | `review_link_candidates` | **PASS** | 1422 ms | `dict{add, prune}` |  |
+| 11 | `poll_events` | **PASS** | 8 ms | `dict{events, next_cursor}` |  |
+| 12 | `create_entity` | **PASS** | 304 ms | `dict{node, nudges, advisories}` |  |
+| 13 | `write_knowledge_batch` | **PASS** | 361 ms | `dict{granularity, batch_id, created, deduped, ids, nudges…}` |  |
+| 14 | `register_source` | **PASS** | 36 ms | `dict{canonicalUrl, contentHash, externalId, id, ingestedAt, sourceKind…}` |  |
+| 15 | `index_sources_from_directory` | **PASS** | 181 ms | `dict{directory, corpus_name, file_count, indexed, updated, skipped…}` |  |
+| 16 | `mine_knowledge_from_session` | **PASS** | 616 ms | `dict{filed, duplicates}` |  |
+| 17 | `mine_knowledge_from_directory` | **PASS** | 394 ms | `dict{sessions, ingested, updated, skipped, failed, entities…}` |  |
+| 18 | `manage_source_trust` | **PASS** | 66 ms | `dict{url, credibilityTier, sourceKind}` |  |
+| 19 | `link_entities` | **PASS** | 131 ms | `dict{direct_edge, from, to, created, deduped}` |  |
+| 20 | `write_question` | **PASS** | 1437 ms | `dict{decision_id, option_ids, evidence_ids}` |  |
+| 21 | `record_decision` | **PASS** | 3752 ms | `dict{event_id, decision_point_id, impl_operator_ids, confidence_delta}` |  |
+| 22 | `update_knowledge` | **PASS** | 86 ms | `dict{confidence, content, content_hash, createdAt, embedding, ep_alpha…}` |  |
+| 23 | `supersede_knowledge` | **PASS** | 212 ms | `dict{invalidated, id, corrected_by, edges_transferred}` |  |
+| 24 | `delete_knowledge` | **PASS** | 111 ms | `bool` |  |
+| 25 | `adjust_relationship` | **PASS** | 110 ms | `dict{id, is_operator, op_type, direction, direction_basis, status…}` |  |
+| 26 | `refresh_confidence` | **PASS** | 187 ms | `dict{iterations, converged, confidences, diagnostic, truncated, operators_seen…}` |  |
+| 27 | `approve_merge` | **ARM GAP** | 13 ms | `exception` | ARM GAP — the success arm needs a dedup/temporal candidate; the product refuses this one by name: ValueError: Point '1a1facfe1c1-855332cb6cdd' is n… |
 | 28 | `get_organisation_account` | **UNMEASURED** | — | `` | UNMEASURED — control plane: this method calls the Supabase control plane, which needs a hosted credential this box does not carry. Calling it again… |
 | 29 | `create_memory_graph` | **UNMEASURED** | — | `` | UNMEASURED — control plane: this method calls the Supabase control plane, which needs a hosted credential this box does not carry. Calling it again… |
 | 30 | `update_memory_graph` | **UNMEASURED** | — | `` | UNMEASURED — control plane: this method calls the Supabase control plane, which needs a hosted credential this box does not carry. Calling it again… |
@@ -96,7 +95,7 @@ from this box; the mechanism is named).
 | 37 | `add_member` | **UNMEASURED** | — | `` | UNMEASURED — control plane: this method calls the Supabase control plane, which needs a hosted credential this box does not carry. Calling it again… |
 | 38 | `list_members` | **UNMEASURED** | — | `` | UNMEASURED — control plane: this method calls the Supabase control plane, which needs a hosted credential this box does not carry. Calling it again… |
 | 39 | `remove_member` | **UNMEASURED** | — | `` | UNMEASURED — control plane: this method calls the Supabase control plane, which needs a hosted credential this box does not carry. Calling it again… |
-| 40 | `check_connection` | **PASS** | 1 ms | `dict{connected, graph, account, account_error, key, key_error}` |  |
+| 40 | `check_connection` | **PASS** | 2 ms | `dict{connected, graph, account, account_error, key, key_error}` |  |
 
 ## V3 — the retirement shim: one retired name per destination family
 
@@ -105,7 +104,7 @@ from this box; the mechanism is named).
 | `tortoise_mitigate_operator` | YES | `tortoise_adjust_relationship(id, reason=..., strength=..., credibility` | answered (previous behaviour) |
 | `tortoise_get_confidence` | YES | `tortoise_check_confidence(claim_id=...)` | answered (previous behaviour) |
 | `tortoise_create_point` | YES | `tortoise_create_entity(type="point", name=<content>, props={"pointKind` | answered (previous behaviour) |
-| `tortoise_delete_point` | YES | `tortoise_delete_knowledge(id, dry_run=True) for the preview, then tort` | answered (previous behaviour) |
+| `tortoise_delete_point` | YES | `tortoise_delete(id, dry_run=True) for the preview, then tortoise_delet` | answered (previous behaviour) |
 | `tortoise_entity_profile` | YES | `tortoise_explore_connections(node_id, hops=...)` | answered (previous behaviour) |
 | `tortoise_get` | YES | `tortoise_get_entity(id, type=...)` | answered (previous behaviour) |
 | `tortoise_health` | YES | `tortoise_graph_overview(section="health")` | answered (previous behaviour) |
@@ -115,7 +114,7 @@ from this box; the mechanism is named).
 | `tortoise_onboarding_github_index` | YES | `tortoise_manage_sources(action="enable", source="github_issues") (no p` | REFUSED (GitHub not connected. Authorise it from the dashboard (`POST /v1/onboa) |
 | `tortoise_mine_conversations` | YES | `tortoise_mine_knowledge_from_directory(directory=..., extract_entities` | REFUSED (-32004, http_policy=False by design) |
 | `tortoise_checkpoint` | YES | `tortoise_mine_knowledge_from_session(items=..., agent_name=..., thresh` | answered (previous behaviour) |
-| `tortoise_paginated_query` | YES | `tortoise_search_knowledge(mode="full_text", offset=..., limit=...)` | answered (previous behaviour) |
+| `tortoise_paginated_query` | YES | `tortoise_query(offset=..., limit=...)` | answered (previous behaviour) |
 | `tortoise_file_human_approval` | YES | `tortoise_record_decision(approver_id, artifact_id, point_ids, decision` | answered (previous behaviour) |
 | `tortoise_dream` | YES | `tortoise_refresh_confidence(scope="dirty"\|"full", ...)` | REFUSED (-32004, http_policy=False by design) |
 | `tortoise_create_source` | YES | `tortoise_register_source(url, sourceKind, tier=...)` | answered (previous behaviour) |

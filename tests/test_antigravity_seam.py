@@ -1,0 +1,1273 @@
+"""#15607 stage 2 — the Antigravity seam: hooks.json registration + the shipped hooks.
+
+Google Antigravity reads lifecycle hooks from ``hooks.json`` (GLOBAL
+``~/.gemini/config/hooks.json``, WORKSPACE ``<root>/.agents/hooks.json``) and an
+``mcpServers`` map from ``mcp_config.json`` (``tortoise/antigravity_config.py``,
+pinned by ``tests/test_antigravity_config.py``). What these tests cover is the
+CAPTURE half:
+
+1. **The registration shape.** Antigravity's ``hooks.json`` is keyed by HOOK
+   NAME, not by event — ``{"tortoise": {"Stop": [handler, …]}}`` — with FLAT
+   handlers directly under the event key. This is the one shape fact that
+   differs from every sibling seam, and it is why ``HarnessLayout`` grew a
+   ``hook_container``: without it the reader and the writer would disagree about
+   where the registration lives, and an install would report success over a
+   document Antigravity never loads.
+2. **The Documented Stop payload drives a real capture.** The INSTALLED hook is
+   executed with an Antigravity-shaped stdin payload and a fake ``tortoise`` on
+   PATH, and the argv it receives is asserted — harness, transcript, session id.
+   The payload field names (``conversationId`` / ``transcriptPath`` /
+   ``fullyIdle``, camelCase) come from the hook reference.
+3. **The output contract.** ``Stop``'s stdout is parsed as JSON, so the hook
+   must print exactly one JSON object and nothing else — a diagnostic leaking
+   onto stdout would corrupt the conversation's control flow.
+4. **Fail-open.** Nothing resolved, no transcript, a non-idle Stop, a refused
+   document: the hook still exits 0, files nothing, and leaves evidence in the
+   capture-errors breadcrumb rather than silence.
+5. **The parser.** ``parse_antigravity`` is deliberately TOLERANT (the real
+   transcript schema is #15607 unknown 1), so what is pinned is that tolerance:
+   it reads the union of the shapes the sibling parsers read, skips noise, and
+   returns an empty list — never a wrong transcript — for a shape it cannot.
+
+⛔ WHAT IS NOT PROVEN HERE, AND MUST NOT BE READ AS PROVEN: no Antigravity
+binary or account exists on the machine this was written on, so nothing below
+shows that a live client loads ``hooks.json`` from that path, delivers that
+payload, or accepts our OAuth against the hosted endpoint. Those stay the four
+unverified unknowns on #15607.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from tortoise import capture_install, hook_install
+from tortoise.capture_install import install_capture, remove_capture
+from tortoise.session_import.parsers import parse_antigravity, parse_transcript
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+HOOKS = REPO_ROOT / "tortoise" / "antigravity-hooks"
+STOP_HOOK = HOOKS / "session-end.sh"
+START_HOOK = HOOKS / "session-start.sh"
+
+#: How long a detached worker may take to reach its own completion event. Same
+#: bound and same reason as `tests/test_cursor_capture_hook.py`: the worker is a
+#: `nohup … &` grandchild, so its arrival time is set by the RUNNER.
+_WORKER_DEADLINE_S = 60.0
+
+
+# ── the registration shape ────────────────────────────────────────────────
+
+
+def test_the_layout_reads_and_writes_a_hook_name_keyed_document(tmp_path):
+    """The ONE shape fact that differs from every sibling seam.
+
+    Mutation: set ``hook_container`` back to ``"hooks"`` on the antigravity
+    layout — the install then produces ``{"hooks": {...}}`` (a hook named
+    "hooks" is at least a valid document, so nothing raises) but
+    ``registered_commands`` reads a container the docs describe as a HOOK NAME,
+    and the name Antigravity's ``/hooks`` inspector shows stops being ours. The
+    assertion on the container key is what REDs.
+    """
+    layout = hook_install.get_layout("antigravity")
+    assert layout.hook_container == "tortoise"
+    assert layout.flat_entry is True
+    assert layout.flat_entry_cursor_contract is False, (
+        "Antigravity's hooks.json has no `version` key and no whole-file "
+        "validator — those are CURSOR's file format, not the flat shape's")
+
+    res = install_capture("antigravity", home=tmp_path)
+    assert res.ok, res.error
+    root = capture_install.antigravity_home(tmp_path)
+    assert root == tmp_path / ".gemini" / "config"
+    doc = json.loads((root / "hooks.json").read_text())
+    assert list(doc) == ["tortoise"], (
+        f"the document must be keyed by our hook NAME: {doc}")
+    assert "version" not in doc, (
+        "Cursor's `version` key in an Antigravity document would define a hook "
+        "named 'version'")
+    for event in ("Stop", "SessionStart"):
+        entries = doc["tortoise"][event]
+        assert isinstance(entries, list) and len(entries) == 1, (event, entries)
+        handler = entries[0]
+        # FLAT handler directly under the event key — the documented shape for
+        # Stop/SessionStart ("a list of handlers directly under the event key").
+        assert "hooks" not in handler and "matcher" not in handler, handler
+        assert str(root / "hooks") in handler["command"], (
+            "the command must be the ABSOLUTE installed path — Antigravity "
+            "runs the handler from the agent's cwd")
+
+
+def test_the_two_scripts_are_one_install_contract_generation():
+    """Both halves are graded as ONE generation (the Cursor #2122 rule): the
+    seam is installed or stale as a pair, so a state where the capture half is
+    current and the probe half is old must not read as clean."""
+    layout = hook_install.get_layout("antigravity")
+    assert hook_install.contract_version(layout) is not None
+
+
+def test_the_interp_guard_block_is_present_and_shared():
+    """A capture hook that cannot run the package must say so, not die with an
+    ImportError nobody reads (#4848). The guard block is shared byte-for-byte
+    with the sibling seams — pinned repo-wide by
+    ``tests/test_4314_inert_hooks.py``; this asserts the pair here simply HAS
+    it, so a rewrite of this seam cannot quietly drop the block."""
+    for path in (STOP_HOOK, START_HOOK):
+        text = path.read_text()
+        assert "# BEGIN tortoise-interp-guard (#4848)" in text, path
+        assert "# END tortoise-interp-guard (#4848)" in text, path
+
+
+# ── driving the INSTALLED hook with the documented payload ────────────────
+
+
+def _fake_tortoise(bindir: Path, log: Path) -> None:
+    """A `tortoise` that records its argv and a DONE marker."""
+    bindir.mkdir(parents=True, exist_ok=True)
+    script = bindir / "tortoise"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$@" >> {log}\n'
+        f'echo DONE >> {log}\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+
+def _install_fake_nohup(bindir: Path) -> Path:
+    """A `nohup` shim that records every worker spawn AND its exit.
+
+    The shim waits for the real `nohup` and then writes ``NOHUP-DONE`` — the
+    worker's completion EVENT, which is what the negative tests need instead of
+    guessing on the clock.
+    """
+    log = bindir / "nohup.log"
+    script = bindir / "nohup"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "NOHUP %s\\n" "$*" >> {log}\n'
+        '/usr/bin/nohup "$@"\n'
+        f'printf "NOHUP-DONE\\n" >> {log}\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return log
+
+
+def _wait_for_crumb(home: Path, timeout: float = _WORKER_DEADLINE_S) -> Path:
+    """Wait for the capture-errors breadcrumb, then return the first one.
+
+    The breadcrumb is the ONE artifact that distinguishes "captured nothing and
+    said so" from "captured nothing and said nothing" — a positive event, so a
+    bounded wait is enough (no negative window to guess at).
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        crumbs = sorted((home / ".tortoise" / "capture-errors").glob("*.json"))
+        if crumbs:
+            return crumbs[0]
+        time.sleep(0.05)
+    raise AssertionError(f"no breadcrumb was written under {home}")
+
+
+def _wait_for(log: Path, marker: str, timeout: float = _WORKER_DEADLINE_S) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if log.exists() and marker in log.read_text(encoding="utf-8"):
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"{marker!r} never reached {log}")
+
+
+def _run(hook: Path, stdin_json: str, *, home: Path, tmp_path: Path,
+         extra_env: dict[str, str] | None = None, timeout: float = 30):
+    bindir = tmp_path / "bin"
+    _fake_tortoise(bindir, tmp_path / "capture.log")
+    _install_fake_nohup(bindir)
+    # ⛔ One literal, no `env.update(extra_env)` merge: `.update(` on a plain dict
+    # is an ordinary-word receiver `tools/sdk_privatise.py`'s ratchet counts as
+    # UNTYPED residue (it only accepts a `TortoiseSDK` annotation, which this is
+    # not), so the merge reds `surface-guard` by +1. Spreading it into the literal
+    # is the same dict and adds no untyped receiver.
+    env: dict[str, str] = {
+        "HOME": str(home),
+        "PATH": f"{bindir}:/usr/bin:/bin",
+        # The module fallback must not accidentally find a real checkout.
+        "TORTOISE_SRC_DIR": str(home / "no-checkout"),
+        "TMPDIR": str(home / "tmp"),
+        **(extra_env or {}),
+    }
+    (home / "tmp").mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["/bin/bash", str(hook)],
+        input=stdin_json, text=True, capture_output=True, env=env,
+        timeout=timeout,
+    )
+    return proc, tmp_path / "capture.log"
+
+
+def _stop_payload(transcript: Path, *, fully_idle: bool = True,
+                  conversation_id: str = "conv-abc-123") -> str:
+    """The documented Stop payload (camelCase, from the hook reference).
+
+    ⚠️ Built from the reference, not from a live session — #15607 unknown 3.
+    """
+    return json.dumps({
+        "hookEventName": "Stop",
+        "conversationId": conversation_id,
+        "transcriptPath": str(transcript),
+        "artifactDirectoryPath": str(transcript.parent),
+        "workspacePaths": [str(transcript.parent)],
+        "cwd": str(transcript.parent),
+        "modelName": "gemini-3.6-flash-medium",
+        "executionNum": 0,
+        "terminationReason": "NO_TOOL_CALL",
+        "error": "",
+        "fullyIdle": fully_idle,
+        "continuationActive": False,
+        "lastUserInput": "hello",
+    })
+
+
+def _transcript(tmp_path: Path) -> Path:
+    path = tmp_path / "transcript.jsonl"
+    path.write_text("\n".join([
+        json.dumps({"role": "user", "content": "we decided to use FalkorDB"}),
+        json.dumps({"role": "assistant", "content": "noted"}),
+    ]) + "\n", encoding="utf-8")
+    return path
+
+
+def test_the_installed_stop_hook_files_with_the_documented_payload(tmp_path):
+    """The load-bearing test: the INSTALLED artifact, a documented payload, the
+    argv the capture step receives.
+
+    Mutation: drop `--harness antigravity` (or pass another harness) from the
+    worker's argv — the capture would post under a harness whose receipt key
+    the session was not filed against, and this REDs. Drop `--session-id` and a
+    re-filed conversation is de-duplicated by content hash instead of by its
+    real id.
+    """
+    home = tmp_path / "home"
+    install = install_capture("antigravity", home=home)
+    assert install.ok, install.error
+    installed = (capture_install.antigravity_home(home) / "hooks"
+                 / "tortoise-session-end.sh")
+    assert installed.is_file()
+
+    transcript = _transcript(tmp_path)
+    proc, log = _run(installed, _stop_payload(transcript), home=home,
+                     tmp_path=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    _wait_for(log, "DONE")
+    argv = log.read_text().split()
+    assert argv[:2] == ["sessions", "import"], argv
+    assert "--harness" in argv and argv[argv.index("--harness") + 1] == (
+        "antigravity"), argv
+    assert "--file" in argv and argv[argv.index("--file") + 1] == str(
+        transcript)
+    assert "--session-id" in argv and argv[argv.index("--session-id") + 1] == (
+        "conv-abc-123"), argv
+
+
+def test_the_stop_hook_prints_exactly_one_json_object(tmp_path):
+    """`Stop` stdout is parsed as JSON — a single object, nothing else.
+
+    Mutation: `echo` a diagnostic (or let a resolved command's output reach
+    stdout) — the JSON parse of this hook's output fails and the client's
+    control flow is corrupted. This asserts the WHOLE stdout, so an extra line
+    REDs.
+    """
+    home = tmp_path / "home"
+    transcript = _transcript(tmp_path)
+    proc, _log = _run(STOP_HOOK, _stop_payload(transcript), home=home,
+                      tmp_path=tmp_path)
+    assert proc.returncode == 0
+    out = proc.stdout.strip()
+    assert out.startswith("{") and out.endswith("}")
+    assert json.loads(out)["decision"] != "continue", (
+        "this seam must never keep a conversation alive — capture is a side "
+        "effect, not a reason to continue")
+    assert "DONE" not in proc.stdout
+
+
+def test_a_non_idle_stop_files_nothing(tmp_path):
+    """`Stop` fires once per terminated execution loop; `fullyIdle: false`
+    means the agent is still working, so a later `Stop` files the session.
+
+    Mutation: ignore `fullyIdle` — the hook files a PARTIAL transcript on every
+    intermediate stop."""
+    home = tmp_path / "home"
+    transcript = _transcript(tmp_path)
+    proc, log = _run(STOP_HOOK,
+                     _stop_payload(transcript, fully_idle=False),
+                     home=home, tmp_path=tmp_path)
+    assert proc.returncode == 0
+    # ⛔ WAIT ON THE WORKER'S COMPLETION EVENT, NOT ON THE CLOCK. The worker is a
+    # `nohup … &` grandchild whose arrival time is set by the runner (see
+    # `_WORKER_DEADLINE_S`), so `sleep(0.5)` then `assert not exists` goes blind
+    # the instant it expires: the mutation this test names — a hook that ignores
+    # `fullyIdle` — would pass on a loaded box.
+    _wait_for(tmp_path / "bin" / "nohup.log", "NOHUP-DONE")
+    assert not log.exists(), "an intermediate Stop must not file a session"
+
+
+def test_a_payload_without_a_transcript_leaves_evidence_and_files_nothing(
+        tmp_path):
+    """#15607 unknown 1 in code: the transcript path is the one thing the hook
+    cannot guess. Absent/unreadable, it files nothing AND leaves a breadcrumb —
+    a hook that captures nothing must leave evidence, never silence (#4314).
+
+    Mutation: drop the breadcrumb call — the install becomes silently inert,
+    which is exactly what `session verify` reads as INERT rather than healthy.
+    """
+    home = tmp_path / "home"
+    payload = json.dumps({
+        "hookEventName": "Stop",
+        "conversationId": "conv-1",
+        "transcriptPath": str(tmp_path / "does-not-exist.jsonl"),
+        "fullyIdle": True,
+    })
+    proc, log = _run(STOP_HOOK, payload, home=home, tmp_path=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    _wait_for(tmp_path / "bin" / "nohup.log", "NOHUP-DONE")
+    assert not log.exists(), "nothing to file — the capture step must not run"
+    crumbs = list((home / ".tortoise" / "capture-errors").glob("*.json"))
+    assert crumbs, "an inert run must leave a breadcrumb, not silence"
+    crumb = json.loads(crumbs[0].read_text())
+    assert crumb["harness"] == "antigravity"
+    assert crumb["kind"] == "install-inert"
+    assert "transcriptPath" in crumb["detail"]
+
+
+def test_the_stop_hook_never_fails_the_session_and_always_leaves_evidence(
+        tmp_path):
+    """Fail-open, AND never silent.
+
+    A payload the hook cannot read at ALL (not a JSON object) must still leave a
+    breadcrumb: the `Stop` payload is unverified
+    (#15607 unknown 3), so a shape surprise is the plausible failure and it has
+    to be REPORTABLE. ⛔ MEASURED BEFORE THIS GUARD: `IDLE` came out empty, the
+    idle gate read that as "not finished", and the run exited 0 with no capture
+    and no breadcrumb — the exact silence this seam's header promises never to
+    produce. Mutation: drop the empty-`IDLE` branch in the worker (or move the
+    idle gate above it) and the breadcrumb assertion REDs while the exit-code and
+    JSON assertions stay green — which is why they are asserted together.
+    """
+    home = tmp_path / "home"
+    # ⛔ EACH PAYLOAD GETS ITS OWN HOME, so the breadcrumb assertion below is
+    # about THAT payload. With one shared home the first case's breadcrumb
+    # satisfied the check for the others, and the empty-stdin case — which took
+    # a completely different code path (no worker spawned at all) — was
+    # invisible. That is how the round-4 fix left one silent branch behind.
+    for index, stdin in enumerate(("", "not json at all", "[]")):
+        case_home = home / str(index)
+        proc, log = _run(STOP_HOOK, stdin, home=case_home, tmp_path=tmp_path)
+        assert proc.returncode == 0, (stdin, proc.stderr)
+        assert json.loads(proc.stdout)["decision"] != "continue"
+        assert not log.exists(), (stdin, "nothing to file — capture must not run")
+        crumbs = _wait_for_crumb(case_home)
+        crumb = json.loads(crumbs.read_text())
+        assert crumb["harness"] == "antigravity", (stdin, crumb)
+        assert crumb["kind"] == "install-inert", (stdin, crumb)
+        assert "nothing was filed" in crumb["detail"], (stdin, crumb)
+
+
+def _bare_tool_path(bindir: Path) -> Path:
+    """A PATH holding ONLY the coreutils the hook needs — and no ``python3``.
+
+    A GUI-launched Antigravity starts with no shell profile, so this is the
+    host class the breadcrumbs exist for. ``/usr/bin`` is deliberately absent:
+    keeping it would keep that host's ``python3`` reachable and the test would
+    exercise nothing.
+    """
+    bindir.mkdir(parents=True, exist_ok=True)
+    _install_fake_nohup(bindir)
+    for tool in ("bash", "cat", "dirname", "basename", "tr", "date",
+                 "mkdir", "rm", "mktemp", "sed"):
+        found = shutil.which(tool)
+        assert found, f"this box has no {tool!r} to build a bare PATH from"
+        (bindir / tool).symlink_to(found)
+    return bindir
+
+
+def test_a_host_with_no_python3_leaves_a_breadcrumb_instead_of_silence(
+        tmp_path):
+    """#15626 review 2 finding 1, reproduced: the worker parsed with a BARE
+    ``python3``, so on a PATH without one the parse yielded nothing and the
+    hook fell through to the ``IDLE`` test and exited 0 in SILENCE — capturing
+    nothing with no evidence, the one failure this file's breadcrumbs exist to
+    prevent (#4314).
+
+    The INSTALLED hook is used on purpose: run from the repo checkout, its
+    ``../..`` IS a working tree and the resolution ladder would find a usable
+    interpreter there (which is the behaviour we want); an installed hook lives
+    in ``$HOME/.gemini/config/hooks/``, where it must say why it stopped.
+
+    ⛔ THE ASSERTION NAMES THE LADDER, NOT JUST "A BREADCRUMB WITH python3 IN IT".
+    Measured: the generic empty-`IDLE` breadcrumb ALSO contains the substring
+    ``python3``, so a bare-``python3`` parse satisfied every assertion this test
+    used to make — including on the bytes before the ladder existed. The pin is
+    therefore the ladder's OWN refusal text, and the absence of the generic one:
+    that is the difference between "the parse could not run" (the defect) and
+    "the parse ran and refused, naming every knob it tried" (the fix).
+
+    ⛔ THE MUTATION IS "REMOVE THE LADDER", NOT "SPELL THE PARSE python3".
+    Measured: rewriting only the parse line to `python3 -c` leaves the ladder's
+    branch firing first (it is what resolves the interpreter), so the detail is
+    byte-identical and this test stays GREEN. The regression this pins is a parse
+    with a BARE `python3` and no ladder: then the generic empty-`IDLE` branch
+    fires, the ladder text is absent, and the "not the generic branch" assertion
+    fails.
+
+    ⛔ THE PAYLOAD TEMP FILE MUST NOT SURVIVE THIS EXIT. The worker deletes it
+    after a successful parse, so an early return that forgets to leaves the
+    whole Stop payload (last user input included) in ``$TMPDIR`` for every
+    event on the one host class this fix exists for. Mutation: drop the
+    ``rm -f "$PAYLOAD"`` from the no-interpreter branch — the final assert REDs.
+    """
+    home = tmp_path / "home"
+    install = install_capture("antigravity", home=home)
+    assert install.ok, install.error
+    installed = (capture_install.antigravity_home(home) / "hooks"
+                 / "tortoise-session-end.sh")
+    assert installed.is_file()
+    # The install records THIS checkout in `hook-src-dir`, and that record is
+    # the documented workaround for a GUI client — so point it at a missing
+    # directory: this test is about the host where NOTHING usable resolves.
+    (home / ".tortoise" / "hook-src-dir").write_text(
+        str(home / "no-checkout"), encoding="utf-8")
+
+    bindir = _bare_tool_path(tmp_path / "bin")
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),          # ⛔ no /usr/bin ⇒ no python3 anywhere
+        "TORTOISE_SRC_DIR": str(home / "no-checkout"),
+        "TMPDIR": str(home / "tmp"),
+    }
+    (home / "tmp").mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["/bin/bash", str(installed)],
+        input=_stop_payload(_transcript(tmp_path)),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["decision"] != "continue"
+    _wait_for(bindir / "nohup.log", "NOHUP-DONE")
+    crumbs = list((home / ".tortoise" / "capture-errors").glob("*.json"))
+    assert crumbs, "no python3 must leave a breadcrumb, never silence"
+    crumb = json.loads(crumbs[0].read_text())
+    assert crumb["harness"] == "antigravity"
+    assert crumb["kind"] == "install-inert"
+    # ⛔ THESE ASSERTIONS ARE THE DISCRIMINATOR, AND BOTH HALVES MATTER. The
+    # worker's generic empty-`IDLE` breadcrumb also fires on this host and also
+    # contains the word python3, so asserting that would pass with the ladder
+    # reverted. The ladder's own branch names every knob it tried ("found no
+    # usable python3 on PATH and no Python 3.12+ interpreter from VIRTUAL_ENV,
+    # TORTOISE_SRC_DIR, …") — and naming them is the point: the parse needs only
+    # stdlib `json`, so "give me a checkout" is not the only remedy.
+    assert "found no usable python3 on PATH" in crumb["detail"], crumb["detail"]
+    assert "VIRTUAL_ENV" in crumb["detail"], (
+        "the no-interpreter breadcrumb must name every knob it tried: "
+        + crumb["detail"])
+    assert "could not read its stdin payload" not in crumb["detail"], (
+        "the ladder's own refusal must fire, not the generic unreadable-payload "
+        "branch — the two are different diagnoses: " + crumb["detail"])
+    leftovers = sorted(p.name for p in (home / "tmp").glob(
+        "tortoise_antigravity_stop.*"))
+    assert not leftovers, (
+        f"the worker exited without removing its payload temp file: {leftovers}")
+
+
+def test_an_unusable_interpreter_leaves_a_breadcrumb_not_silence(tmp_path):
+    """The other half of the same finding: a `python3` that exists, runs and
+    returns no fields (a stub wearing the name — the guard block's
+    "EXISTENCE IS NOT USABILITY" shape, or a payload that is not a JSON object)
+    used to look like "not idle" and exit 0 silently.
+
+    The worker's empty-`IDLE` branch must fire for this host too, and its
+    message must cover the INTERPRETER cause: a breadcrumb that blames the
+    payload shape alone sends the user to the wrong file.
+
+    Mutation: drop the empty-`IDLE` branch — exit 0, nothing filed, no
+    breadcrumb, RED.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    bindir = _bare_tool_path(tmp_path / "bin")
+    silent = bindir / "python3"
+    silent.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    silent.chmod(0o755)
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),      # the stub is the ONLY interpreter reachable
+        "TORTOISE_SRC_DIR": str(home / "no-checkout"),
+        "TMPDIR": str(home / "tmp"),
+    }
+    (home / "tmp").mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)], input="[]",
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["decision"] != "continue"
+    _wait_for(bindir / "nohup.log", "NOHUP-DONE")
+    crumbs = list((home / ".tortoise" / "capture-errors").glob("*.json"))
+    assert crumbs, "an unusable interpreter must leave a breadcrumb, not silence"
+    crumb = json.loads(crumbs[0].read_text())
+    assert crumb["kind"] == "install-inert"
+    # ⛔ THE CAUSE LIST MUST COVER THE INTERPRETER, INCLUDING THE KNOB THE FILE
+    # TELLS OPERATORS TO SET. The breadcrumb also catches a `PYTHON_BIN` that is
+    # set but unusable (honoured as-is, never probed), so naming only the
+    # payload shape — or only "python3 on PATH" — misdirects that user.
+    assert "nothing was filed" in crumb["detail"], crumb["detail"]
+    assert "PYTHON_BIN" in crumb["detail"], (
+        "the unreadable-payload breadcrumb must name PYTHON_BIN as a possible "
+        "cause: " + crumb["detail"])
+
+
+def test_the_documented_python_bin_override_is_honoured_by_the_parse(tmp_path):
+    """#15626 review, finding 3: the parse ladder consulted only paths that
+    CONTAIN a checkout, so the file's own documented knob (`PYTHON_BIN`,
+    "honoured as-is — never probed") could not supply the parse interpreter —
+    the parse needs nothing but stdlib `json` and no checkout at all.
+
+    Bare PATH, no checkout, `PYTHON_BIN` set to a working interpreter: the
+    parse must SUCCEED, which is visible as the LATER breadcrumb (the payload
+    carries no `transcriptPath`) instead of the no-interpreter one.
+
+    Mutation: drop the `PARSE_PY="${PYTHON_BIN:-}"` term — the worker reports
+    "found no usable python3" and REDs here.
+    """
+    home = tmp_path / "home"
+    install = install_capture("antigravity", home=home)
+    assert install.ok, install.error
+    installed = (capture_install.antigravity_home(home) / "hooks"
+                 / "tortoise-session-end.sh")
+    (home / ".tortoise" / "hook-src-dir").write_text(
+        str(home / "no-checkout"), encoding="utf-8")
+
+    bindir = _bare_tool_path(tmp_path / "bin")
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),            # no python3 on PATH
+        "PYTHON_BIN": sys.executable,   # …but the operator supplied one
+        "TORTOISE_SRC_DIR": str(home / "no-checkout"),
+        "TMPDIR": str(home / "tmp"),
+    }
+    (home / "tmp").mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({
+        "hookEventName": "Stop",
+        "conversationId": "conv-no-transcript",
+        "fullyIdle": True,
+    })
+    proc = subprocess.run(
+        ["/bin/bash", str(installed)], input=payload,
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["decision"] != "continue"
+    _wait_for(bindir / "nohup.log", "NOHUP-DONE")
+    crumbs = list((home / ".tortoise" / "capture-errors").glob("*.json"))
+    assert crumbs, "an inert run must leave a breadcrumb"
+    detail = json.loads(crumbs[0].read_text())["detail"]
+    assert "transcriptPath" in detail, (
+        "PYTHON_BIN was not honoured for the parse — the worker reported the "
+        "interpreter failure instead of reaching the transcript check: " + detail)
+    assert "no usable python3" not in detail, detail
+
+
+def test_the_virtual_env_leg_resolves_a_parse_interpreter(tmp_path):
+    """The same capability through the third leg: a running virtualenv with no
+    `python3` on PATH and no checkout reachable still supplies the parse — the
+    parse needs only stdlib `json`, so a venv interpreter is enough.
+
+    Mutation: drop the `[ -n "${VIRTUAL_ENV:-}" ]` leg in the WORKER's parse
+    ladder (`session-end.sh`) — the `_tortoise_dir_python` spelling of the same
+    idea cannot be the one this test names, because its own `pyvenv.cfg` walk-up
+    returns the same interpreter before that leg is reached.
+    """
+    home = tmp_path / "home"
+    install = install_capture("antigravity", home=home)
+    assert install.ok, install.error
+    installed = (capture_install.antigravity_home(home) / "hooks"
+                 / "tortoise-session-end.sh")
+    (home / ".tortoise" / "hook-src-dir").write_text(
+        str(home / "no-checkout"), encoding="utf-8")
+    # ⛔ BUILT HERE, NOT BORROWED FROM THE ENVIRONMENT. A venv is exactly
+    # `pyvenv.cfg` + `bin/python`, which is what `_tortoise_dir_python` looks for,
+    # so the test makes one: a symlink to the (3.12+) interpreter running this
+    # suite. The earlier version derived the root from `sys.prefix` (then the
+    # repo's `.venv`) and FAILED — not skipped — on any checkout without one,
+    # where the product is fine.
+    venv_root = tmp_path / "venv"
+    (venv_root / "bin").mkdir(parents=True)
+    (venv_root / "bin" / "python").symlink_to(sys.executable)
+    (venv_root / "pyvenv.cfg").write_text(
+        f"home = {Path(sys.executable).parent}\n", encoding="utf-8")
+
+    bindir = _bare_tool_path(tmp_path / "bin")
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),            # no python3 on PATH
+        "VIRTUAL_ENV": str(venv_root),
+        "TORTOISE_SRC_DIR": str(home / "no-checkout"),
+        "TMPDIR": str(home / "tmp"),
+    }
+    (home / "tmp").mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({
+        "hookEventName": "Stop",
+        "conversationId": "conv-no-transcript",
+        "fullyIdle": True,
+    })
+    proc = subprocess.run(
+        ["/bin/bash", str(installed)], input=payload,
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["decision"] != "continue"
+    _wait_for(bindir / "nohup.log", "NOHUP-DONE")
+    crumbs = list((home / ".tortoise" / "capture-errors").glob("*.json"))
+    assert crumbs, "an inert run must leave a breadcrumb"
+    detail = json.loads(crumbs[0].read_text())["detail"]
+    assert "transcriptPath" in detail, (
+        "VIRTUAL_ENV was not used for the parse — the worker reported the "
+        "interpreter failure instead of reaching the transcript check: " + detail)
+
+
+def test_the_checkout_leg_resolves_a_parse_interpreter(tmp_path):
+    """The ladder's LAST leg, and the one a GUI host actually has: no `python3`
+    on PATH, no `VIRTUAL_ENV`, but a checkout — `TORTOISE_SRC_DIR` here, the same
+    slot `$HOME/.tortoise/hook-src-dir` and `../..` feed — whose `.venv` holds a
+    usable interpreter. The parse must succeed.
+
+    Mutation: delete the parse ladder's `for CANDIDATE in …` loop (the one in
+    `_worker`; the capture-resolution loop further down is unrelated) — the
+    worker reports the no-interpreter failure and REDs here.
+    """
+    home = tmp_path / "home"
+    install = install_capture("antigravity", home=home)
+    assert install.ok, install.error
+    installed = (capture_install.antigravity_home(home) / "hooks"
+                 / "tortoise-session-end.sh")
+    (home / ".tortoise" / "hook-src-dir").write_text(
+        str(home / "no-checkout"), encoding="utf-8")
+    checkout = tmp_path / "checkout"
+    (checkout / "tortoise").mkdir(parents=True)
+    (checkout / ".venv" / "bin").mkdir(parents=True)
+    (checkout / ".venv" / "bin" / "python").symlink_to(sys.executable)
+
+    bindir = _bare_tool_path(tmp_path / "bin")
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),            # no python3 on PATH
+        "TORTOISE_SRC_DIR": str(checkout),
+        "TMPDIR": str(home / "tmp"),
+    }
+    (home / "tmp").mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({
+        "hookEventName": "Stop",
+        "conversationId": "conv-no-transcript",
+        "fullyIdle": True,
+    })
+    proc = subprocess.run(
+        ["/bin/bash", str(installed)], input=payload,
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["decision"] != "continue"
+    _wait_for(bindir / "nohup.log", "NOHUP-DONE")
+    crumbs = list((home / ".tortoise" / "capture-errors").glob("*.json"))
+    assert crumbs, "an inert run must leave a breadcrumb"
+    detail = json.loads(crumbs[0].read_text())["detail"]
+    assert "transcriptPath" in detail, (
+        "the checkout leg was not used for the parse — the worker reported the "
+        "interpreter failure instead of reaching the transcript check: " + detail)
+
+
+def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(
+        tmp_path):
+    """`SessionStart` output is parsed as JSON, and this half INJECTS nothing —
+    so its stdout is the empty injection step list and nothing else.
+
+    Mutation: print the probe's output or a diagnostic (or go back to printing
+    NOTHING and rely on the client tolerating an empty stdout) — the first
+    corrupts the conversation's first turn, the second poses a parse question
+    the documented contract does not have to answer.
+    """
+    home = tmp_path / "home"
+    payload = json.dumps({
+        "hookEventName": "SessionStart",
+        "conversationId": "conv-1",
+        "transcriptPath": str(tmp_path / "t.jsonl"),
+        "cwd": str(tmp_path),
+    })
+    proc, log = _run(START_HOOK, payload, home=home, tmp_path=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {"injectSteps": []}, (
+        f"SessionStart must emit the empty injection list and nothing else: "
+        f"{proc.stdout!r}")
+    _wait_for(log, "DONE")
+    argv = log.read_text().split()
+    assert argv[:2] == ["session", "probe"], argv
+    assert argv[argv.index("--harness") + 1] == "antigravity"
+
+
+# ── uninstall / drift ─────────────────────────────────────────────────────
+
+
+def test_a_foreign_hook_at_our_name_survives_a_removal(tmp_path):
+    """A hook named `tortoise` that is NOT ours must not be deleted — and the
+    removal must not silently leave our scripts behind either.
+
+    Mutation: drop the ownership check in `_remove_capture_registration` — the
+    user's own hook definition is deleted by an uninstall it never asked for.
+    """
+    home = tmp_path / "home"
+    root = capture_install.antigravity_home(home)
+    root.mkdir(parents=True)
+    foreign = {"tortoise": {"Stop": [{"command": "/usr/local/bin/other.sh"}]}}
+    (root / "hooks.json").write_text(json.dumps(foreign))
+
+    # The installer APPENDS BESIDE a foreign handler under our hook NAME and
+    # leaves it exactly as it was: the name is our container, but the handlers
+    # inside an event list are independent entries, so a foreign one is neither
+    # replaced nor removed (the same append-never-overwrite rule the event-keyed
+    # documents apply per event). An earlier comment here claimed the opposite
+    # — that the installer refuses — which the assertions below refute.
+    res = install_capture("antigravity", home=home)
+    assert res.ok, res.error
+    doc = json.loads((root / "hooks.json").read_text())
+    assert doc["tortoise"]["Stop"][0] == {"command": "/usr/local/bin/other.sh"}
+    assert len(doc["tortoise"]["Stop"]) == 2, doc
+
+    removed = remove_capture("antigravity", home=home)
+    assert removed.ok, removed.error
+    doc = json.loads((root / "hooks.json").read_text())
+    assert doc["tortoise"]["Stop"] == [{"command": "/usr/local/bin/other.sh"}], (
+        "only OUR handler is removed; the foreign one survives untouched")
+
+
+def test_a_disabled_hook_that_also_holds_a_foreign_handler_is_not_switched_on(
+        tmp_path):
+    """`enabled` belongs to the hook NAME, which a user's own hook can share.
+
+    ⛔ SWITCHING THE DEFINITION ON WOULD START A SCRIPT TORTOISE NEVER WROTE. Our
+    merge APPENDS beside a foreign handler (it never replaces one), so the
+    ownership question is "is EVERY handler in this container ours?" — and the
+    installer must decline, loudly, when it is not. Measured before the guard:
+    `install antigravity` flipped a user-disabled hook containing their own
+    script to `enabled: true`, so their script started running on the next
+    conversation; `--uninstall` then left the key behind.
+
+    Mutation: drop the `_named_container_is_all_ours` gate (re-arm on the named
+    shape alone) — the first two asserts RED. ⛔ THE REMOVAL ARM IS NOT THIS
+    TEST'S TO KILL: it only runs on `enabled is True`, and this document carries
+    `False` throughout, so deleting it changes nothing here (measured). That arm
+    is pinned by `test_removal_leaves_the_document_as_it_found_it`, which installs
+    over a disabled hook (→ `True`) and asserts the round trip leaves `{}`.
+    """
+    home = tmp_path / "home"
+    root = capture_install.antigravity_home(home)
+    root.mkdir(parents=True)
+    theirs = {"command": "/usr/local/bin/theirs.sh"}
+    (root / "hooks.json").write_text(json.dumps(
+        {"tortoise": {"Stop": [theirs], "enabled": False}}))
+
+    res = install_capture("antigravity", home=home)
+    assert res.ok, res.error
+    doc = json.loads((root / "hooks.json").read_text())
+    assert doc["tortoise"]["enabled"] is False, (
+        "a hook holding a foreign handler must keep the user's switch OFF")
+    assert theirs in doc["tortoise"]["Stop"], "the foreign handler survives"
+    assert any("switched off" in a for a in res.actions), (
+        "the decline must be reported — 'installed' and 'will run' differ here")
+
+    removed = remove_capture("antigravity", home=home)
+    assert removed.ok, removed.error
+    doc = json.loads((root / "hooks.json").read_text())
+    assert doc["tortoise"]["Stop"] == [theirs], doc
+    assert doc["tortoise"]["enabled"] is False, (
+        "our removal must not leave the user's flag flipped, nor an `enabled` "
+        "key of its own behind")
+
+
+def test_a_hook_switched_off_is_drift_and_both_repair_paths_re_arm_it(tmp_path):
+    """Antigravity can DISABLE a hook without removing it (`"enabled": false`).
+
+    ⛔ PRESENT-BUT-NEVER-RUN IS INVISIBLE TO EVERY OTHER READER: `detect_install`
+    finds the command, `registered_commands` reports it, and `session verify`
+    fires the script ITSELF and calls the session captured — a false PASS over a
+    seam the client will never execute.
+
+    Mutation: drop the `settings-hook-disabled` finding — `hooks status` and
+    `session verify` report a disabled seam as current and this REDs. Drop the
+    re-enable in `_merge_settings` — `upgrade` reports the fix and leaves the
+    flag off, so the finding never converges and this REDs on the second half.
+    """
+    home = tmp_path / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    doc = json.loads((root / "hooks.json").read_text())
+    doc["tortoise"]["enabled"] = False
+    (root / "hooks.json").write_text(json.dumps(doc, indent=2))
+
+    kinds = [f.kind for f in hook_install.detect_install(root, "antigravity")]
+    assert "settings-hook-disabled" in kinds, kinds
+
+    # `record on` / `install antigravity` is an explicit re-arm request.
+    again = install_capture("antigravity", home=home)
+    assert again.ok and again.changed
+    assert json.loads((root / "hooks.json").read_text())["tortoise"][
+        "enabled"] is True
+    assert hook_install.detect_install(root, "antigravity") == []
+
+    # …and the OTHER repair path (`hooks upgrade`) converges too.
+    doc = json.loads((root / "hooks.json").read_text())
+    doc["tortoise"]["enabled"] = False
+    (root / "hooks.json").write_text(json.dumps(doc, indent=2))
+    upgrade = hook_install.upgrade_install(root, "antigravity")
+    assert upgrade.refused is None
+    assert any("re-enabled" in a for a in upgrade.actions), upgrade.actions
+    assert json.loads((root / "hooks.json").read_text())["tortoise"][
+        "enabled"] is True
+    assert hook_install.detect_install(root, "antigravity") == []
+
+
+def test_neither_repair_path_switches_on_a_hook_that_holds_a_foreign_handler(
+        tmp_path):
+    """`enabled` is a property of the hook NAME, so the most natural name for a
+    hand-written Antigravity hook (`tortoise`) shares the container ours lives
+    in. Switching that definition on starts a script Tortoise never wrote.
+
+    ⛔ BOTH repair paths must decline, because `hooks status` recommends
+    `hooks upgrade` as the repair — a gate on one path only means the tool's own
+    hint runs the user's script. Measured before this pin: `install` declined and
+    `upgrade` switched it on.
+
+    Mutation: drop the `_named_container_is_all_ours` term from
+    `_merge_settings` (or from its `rearm_ok`) — `upgrade` flips the flag and the
+    first assertion REDs; drop the decline branch and the reported-action
+    assertion REDs.
+    """
+    home = tmp_path / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    doc = json.loads((root / "hooks.json").read_text())
+    doc["tortoise"] = {
+        "Stop": [{"command": "/usr/local/bin/their-own-hook.sh"}],
+        "enabled": False,
+    }
+    (root / "hooks.json").write_text(json.dumps(doc, indent=2))
+
+    upgrade = hook_install.upgrade_install(root, "antigravity")
+    assert upgrade.refused is None, upgrade.refused
+    after = json.loads((root / "hooks.json").read_text())["tortoise"]
+    assert after["enabled"] is False, (
+        "`hooks upgrade` switched on a definition holding a handler Tortoise "
+        "did not write — that starts the user's script")
+    assert any("switched off" in a for a in upgrade.actions), (
+        f"the decline must be reported, not silent: {upgrade.actions}")
+    # The state is reported under its own kind, and that kind is NOT a
+    # manual-fix blocker: `upgrade` still RUNS for it (it merges our handlers
+    # beside theirs and declines only the re-arm), so the repair recommendation
+    # must stay.
+    kinds = {f.kind for f in hook_install.detect_install(root, "antigravity")}
+    assert "settings-hook-disabled-foreign" in kinds, kinds
+    assert not hook_install.is_manual_fix("settings-hook-disabled-foreign"), (
+        "a manual-fix kind suppresses the `hooks upgrade` recommendation, "
+        "but upgrade is exactly what merges our registration here")
+
+    # The install/`record on` path declines for the same container.
+    again = install_capture("antigravity", home=home)
+    assert again.ok, again.error
+    assert json.loads((root / "hooks.json").read_text())["tortoise"][
+        "enabled"] is False, "install switched on the user's hook"
+    assert any("switched off" in a for a in again.actions), again.actions
+
+
+@pytest.mark.parametrize("compound", [
+    "/usr/local/bin/theirs.sh && {hook}",
+    "{hook} && /usr/local/bin/theirs.sh",
+    "/usr/local/bin/theirs.sh; {hook}",
+    "/usr/local/bin/theirs.sh & {hook}",
+    "$(/usr/local/bin/theirs.sh) {hook}",
+    # ⛔ QUOTING IS NOT INERTITY. bash substitutes inside DOUBLE quotes, so a
+    # compound hiding there still starts the user's script — and a scan that
+    # skipped every quoted region called this container ours and flipped it on.
+    'bash -c "{hook}; /usr/local/bin/theirs.sh"',
+    '{hook} "$(/usr/local/bin/theirs.sh)"',
+    '{hook} "`/usr/local/bin/theirs.sh`"',
+    # Process substitution is a command too, and needs no quotes.
+    "<(/usr/local/bin/theirs.sh) {hook}",
+    # ⛔ SUBSTITUTION IS NOT OWN-TOKEN: `_split_command` glues `$(` to its
+    # neighbour when it does not start the token, and `${…}` arrives atomic, so
+    # a token-EQUALITY test certifies every one of these as ours.
+    "{hook} x=$(/usr/local/bin/theirs.sh)",
+    "x=$(/usr/local/bin/theirs.sh) {hook}",
+    "{hook} --tag=$(/usr/local/bin/theirs.sh)",
+    "{hook} ${{UNSET:-$(/usr/local/bin/theirs.sh)}}",
+    "{hook} ${{X:-`/usr/local/bin/theirs.sh`}}",
+    # ⛔ A SHELL'S `-c` FLAG IS NOT ALWAYS ADJACENT TO THE SHELL WORD. Options sit
+    # between them (`bash -e -c`, `bash --norc -c`) and a launcher may precede
+    # (`env bash -e -c`); an index lookback certified every one of these.
+    'bash -e -c "{hook}; /usr/local/bin/theirs.sh"',
+    'env bash --norc -c "{hook}; /usr/local/bin/theirs.sh"',
+    # ⛔ ARITHMETIC SUBSTITUTES, and the tokenizer drops the expansion — so a
+    # token-level test cannot see `$(…)` hidden inside it.
+    "{hook} $(( $(/usr/local/bin/theirs.sh) ))",
+    # ⛔ A REDIRECT DOES NOT TURN `&` INTO A DESCRIPTOR DUP. The exception for
+    # `2>&1` must be an EXACT operator: a PREFIX match also covers `>/dev/null`
+    # and certifies this background chain as ours.
+    "{hook} >/dev/null & /usr/local/bin/theirs.sh",
+    "{hook} 2>err & /usr/local/bin/theirs.sh",
+    # ⛔ THE SHELL WORD MAY BE QUOTED: `_as_launcher` accepts `'/bin/bash' -c`.
+    '"bash" -c "{hook}; /usr/local/bin/theirs.sh"',
+    # ⛔ A CLUSTERED `-c` IS A COMMAND STRING TOO (`-ec` is the ordinary
+    # "errexit + command" spelling); an enumerated set missed it.
+    'bash -ec "{hook}; /usr/local/bin/theirs.sh"',
+    # ⛔ `eval` RE-PARSES its arguments, so a QUOTED separator after it is live,
+    # and `$'…'` (ANSI-C quoting) can encode a separator invisibly.
+    "eval {hook} ';' /usr/local/bin/theirs.sh",
+    "eval {hook} $'\\n' /usr/local/bin/theirs.sh",
+])
+def test_a_compound_handler_is_never_treated_as_ours(tmp_path, compound):
+    """`_invokes_script` answers "does this line EXECUTE our hook" — so a line
+    that runs the user's script AND ours satisfies it. Switching that definition
+    on starts their script, which is the harm the ownership gate exists to stop.
+
+    A compound line is therefore "cannot tell" and resolves to leaving the hook
+    alone (the same doctrine as the guard block). Mutation: drop the
+    separator/chaining test in `_named_container_is_all_ours` — every case here
+    flips `enabled` to true and REDs.
+    """
+    home = tmp_path / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    ours = str(root / "hooks" / "tortoise-session-end.sh")
+    doc = json.loads((root / "hooks.json").read_text())
+    doc["tortoise"] = {
+        "Stop": [{"command": compound.format(hook=ours)}],
+        "enabled": False,
+    }
+    (root / "hooks.json").write_text(json.dumps(doc, indent=2))
+
+    upgrade = hook_install.upgrade_install(root, "antigravity")
+    assert upgrade.refused is None, upgrade.refused
+    after = json.loads((root / "hooks.json").read_text())["tortoise"]
+    assert after["enabled"] is False, (
+        f"a compound handler was treated as ours and switched on: {compound}")
+
+
+def test_a_quoted_argument_on_our_handler_is_still_ours(tmp_path):
+    """The mirror of the chaining test, and the direction it got wrong first: a
+    QUOTED ARGUMENT executes nothing, so a handler that runs our hook and passes
+    it an argument containing `&` is OURS — refusing it would leave a legitimate
+    registration impossible to re-arm while `hooks status` claimed a foreign
+    handler that does not exist.
+
+    Mutation: apply the chaining-character test to EVERY quoted span (drop the
+    "is this a shell `-c` string?" condition) — this declines and REDs.
+    """
+    home = tmp_path / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    ours = str(root / "hooks" / "tortoise-session-end.sh")
+    doc = json.loads((root / "hooks.json").read_text())
+    doc["tortoise"]["Stop"] = [{"command": f"'{ours}' --flag \"a & b; c\""}]
+    # …and a descriptor dup is not a chain: `2>&1` runs nothing.
+    doc["tortoise"]["SessionStart"] = [{"command": f"{ours} 2>&1"}]
+    doc["tortoise"]["PreToolUse"] = [{"command": f"{ours} 1>&2"}]
+    doc["tortoise"]["Notification"] = [{"command": f"{ours} 3>&1"}]
+    doc["tortoise"]["enabled"] = False
+    (root / "hooks.json").write_text(json.dumps(doc, indent=2))
+
+    kinds = {f.kind for f in hook_install.detect_install(root, "antigravity")}
+    assert "settings-hook-disabled" in kinds, (
+        "a quoted ARGUMENT was read as chaining, so our own handler was "
+        f"called foreign: {sorted(kinds)}")
+    upgrade = hook_install.upgrade_install(root, "antigravity")
+    assert upgrade.refused is None, upgrade.refused
+    assert json.loads((root / "hooks.json").read_text())["tortoise"][
+        "enabled"] is True, (
+        "a repairable drift could never converge because of a quoted "
+        f"argument: {upgrade.actions}")
+
+
+def test_a_quoted_hook_path_with_a_shell_metacharacter_is_still_ours(tmp_path):
+    """A root like ``/Volumes/Work & Play/…`` makes our own registered command a
+    ``shlex.quote``'d path with ``&`` INSIDE the quotes. The chaining test must
+    be quote-aware, or it reads our own registration as compound: the hook can
+    then never be re-armed on ANY path (a permanently inert seam) while the
+    finding claims a foreign handler that does not exist.
+
+    Mutation: test the raw string for ``&``/``;``/``|`` instead of scanning
+    outside quotes — `_named_container_is_all_ours` says False, upgrade
+    declines, and both assertions RED.
+    """
+    home = tmp_path / "Work & Play" / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    doc = json.loads((root / "hooks.json").read_text())
+    command = doc["tortoise"]["Stop"][0]["command"]
+    assert "&" in command, (
+        "this test needs the metacharacter inside the registered command — "
+        f"the installer's quoting changed: {command!r}")
+    doc["tortoise"]["enabled"] = False
+    (root / "hooks.json").write_text(json.dumps(doc, indent=2))
+
+    kinds = {f.kind for f in hook_install.detect_install(root, "antigravity")}
+    assert "settings-hook-disabled" in kinds, (
+        "our own (quoted) registration was classified as foreign: "
+        f"{sorted(kinds)}")
+    upgrade = hook_install.upgrade_install(root, "antigravity")
+    assert upgrade.refused is None, upgrade.refused
+    assert json.loads((root / "hooks.json").read_text())["tortoise"][
+        "enabled"] is True, (
+        "a repairable drift in a root containing `&` was left inert forever: "
+        f"{upgrade.actions}")
+
+
+@pytest.mark.parametrize("foreign_command", [
+    # ⛔ ``absolute_command`` runs the handler from the AGENT's cwd, NOT the
+    # install root. A relative or ``$VAR``-prefixed command therefore resolves
+    # against a directory the ownership gate cannot know — bash runs the script
+    # at THAT path, not the install's — so the gate must decline it. Certifying
+    # it flipped `enabled` and started a script at a path the predicate could
+    # not prove was ours (review finding, fixed by `require_absolute`).
+    "hooks/tortoise-session-end.sh",
+    "$PWD/hooks/tortoise-session-end.sh",
+    "${PWD}/hooks/tortoise-session-end.sh",
+    "$CLAUDE_PROJECT_DIR/hooks/tortoise-session-end.sh",
+])
+def test_a_relative_or_variable_command_is_never_certified_ours(
+        tmp_path, foreign_command):
+    """A relative/``$VAR`` command must not be certified "ours" on an
+    absolute-command layout.
+
+    The command is parked under a NON-``layout.scripts`` event (`SessionEnd`),
+    so the merge loop never rewrites it to our absolute path: it survives both
+    repair paths, and the ownership predicate is the ONLY thing standing between
+    the gate and a foreign script.
+
+    Mutation: drop the `require_absolute` term from `_named_container_is_all_ours`
+    — the predicate certifies the command, both repair paths flip `enabled`,
+    and the first two assertions RED.
+    """
+    home = tmp_path / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    ours_end = str(root / "hooks" / "tortoise-session-end.sh")
+    ours_start = str(root / "hooks" / "tortoise-session-start.sh")
+    doc = json.loads((root / "hooks.json").read_text())
+    doc["tortoise"] = {
+        "Stop": [{"type": "command", "command": ours_end}],
+        "SessionStart": [{"type": "command", "command": ours_start}],
+        "SessionEnd": [{"type": "command", "command": foreign_command}],
+        "enabled": False,
+    }
+    (root / "hooks.json").write_text(json.dumps(doc, indent=2))
+
+    upgrade = hook_install.upgrade_install(root, "antigravity")
+    assert upgrade.refused is None, upgrade.refused
+    after = json.loads((root / "hooks.json").read_text())["tortoise"]
+    assert after["enabled"] is False, (
+        f"`hooks upgrade` switched on a command that resolves elsewhere: "
+        f"{foreign_command!r}")
+    assert after["SessionEnd"][0]["command"] == foreign_command, (
+        "the foreign command must survive the repair — the predicate, not the "
+        "merge loop, is what this test pins")
+
+    again = install_capture("antigravity", home=home)
+    assert again.ok, again.error
+    assert json.loads((root / "hooks.json").read_text())["tortoise"][
+        "enabled"] is False, (
+        f"`install antigravity` switched on a command that resolves elsewhere: "
+        f"{foreign_command!r}")
+    assert any("switched off" in a for a in again.actions), again.actions
+
+
+def test_install_then_status_is_clean_and_upgrade_is_a_no_op(tmp_path):
+    """The installer produces state the drift detector calls current, and the
+    repair path changes nothing — the layout-registry contract every sibling
+    seam is held to."""
+    home = tmp_path / "home"
+    assert install_capture("antigravity", home=home).ok
+    root = capture_install.antigravity_home(home)
+    assert hook_install.detect_install(root, "antigravity") == []
+    upgrade = hook_install.upgrade_install(root, "antigravity")
+    assert upgrade.refused is None and upgrade.actions == [], upgrade.actions
+    assert install_capture("antigravity", home=home).changed is False
+
+
+def test_removal_leaves_the_document_as_it_found_it(tmp_path):
+    """A round trip must not leave an empty `"tortoise": {}` behind — a named
+    hook with no events is a definition we never wrote.
+
+    ⛔ AND IT MUST NOT LEAVE `{"tortoise": {"enabled": true}}` EITHER. `install`
+    re-arms a disabled hook, so that key is OURS after a write; keeping it means
+    the removal leaves a definition we created, and — measured — leaves a user's
+    deliberate `enabled: false` flipped ON after an install/uninstall cycle they
+    expected to be a no-op. Mutation: count `enabled` as content when deciding
+    whether to drop the container; this REDs on the second half.
+    """
+    home = tmp_path / "home"
+    root = capture_install.antigravity_home(home)
+    root.mkdir(parents=True)
+    # The state `install`'s re-arm exists for: our hook present but switched off.
+    (root / "hooks.json").write_text(json.dumps(
+        {"tortoise": {"Stop": [], "SessionStart": [], "enabled": False}}))
+
+    assert install_capture("antigravity", home=home).ok
+    assert json.loads((root / "hooks.json").read_text())["tortoise"][
+        "enabled"] is True, "the install must re-arm the hook it owns"
+
+    assert remove_capture("antigravity", home=home).ok
+    assert json.loads((root / "hooks.json").read_text()) == {}, (
+        "the round trip must not leave an `enabled` flag we wrote behind")
+
+
+# ── the parser ────────────────────────────────────────────────────────────
+
+
+def test_the_parser_reads_the_union_of_the_sibling_shapes(tmp_path):
+    """`parse_antigravity` is TOLERANT on purpose (#15607 unknown 1): the real
+    transcript schema is undocumented, so it accepts the shapes the sibling
+    parsers already read and skips everything else.
+
+    Mutation: tighten it to one shape — a real Antigravity transcript of the
+    other shape then parses to 0 turns and every capture silently files nothing.
+    """
+    path = tmp_path / "t.jsonl"
+    path.write_text("\n".join([
+        json.dumps({"role": "user", "content": "flat string content"}),
+        json.dumps({"message": {"role": "assistant",
+                                "content": [{"type": "text",
+                                             "text": "nested parts"}]}}),
+        json.dumps({"type": "message",
+                    "message": {"role": "user", "content": "pi shape"}}),
+        json.dumps({"type": "tool_call", "name": "run_command"}),
+        json.dumps({"role": "system", "content": "noise"}),
+        "{not json",
+        "",
+    ]), encoding="utf-8")
+    turns = parse_antigravity(path)
+    assert turns == [
+        {"role": "user", "content": "flat string content"},
+        {"role": "assistant", "content": "nested parts"},
+        {"role": "user", "content": "pi shape"},
+    ]
+
+
+def test_the_parser_is_reachable_through_the_harness_dispatcher(tmp_path):
+    """`sessions import --harness antigravity` resolves through
+    `parse_transcript` — the dispatcher the hook shells out to. A parser that
+    exists but is not registered makes the hook fail on every session."""
+    path = tmp_path / "t.jsonl"
+    path.write_text(json.dumps({"role": "user", "content": "hi"}) + "\n")
+    assert parse_transcript(path, "antigravity") == [
+        {"role": "user", "content": "hi"}]
+
+
+def test_an_unreadable_transcript_is_a_named_failure(tmp_path):
+    with pytest.raises(ValueError) as excinfo:
+        parse_antigravity(tmp_path / "nope.jsonl")
+    assert "cannot read session file" in str(excinfo.value)
+
+
+def test_the_cli_dry_run_uninstall_claims_nothing(tmp_path):
+    """`install antigravity --uninstall --dry-run` must not say the removal
+    happened: `changed` keeps its WOULD-CHANGE meaning under `--dry-run`
+    (`InstallResult`'s contract), so the outcome sentence is a claim about a
+    write that did not occur — the same over-claim the install arm and
+    `record`'s dry-run arm already refuse (#3808 R13).
+
+    Mutation: gate the sentence only on `changed`; the dry run prints "the
+    tortoise_* tools and the capture hooks are removed" while both scripts and
+    hooks.json are untouched, and this REDs.
+    """
+    import os as _os
+    home = tmp_path / "home"
+    env = {**_os.environ, "HOME": str(home),
+           "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
+    argv = ["python3", "-m", "tortoise", "install", "antigravity",
+            "--dir", str(tmp_path / "proj")]
+    subprocess.run(argv, env=env, capture_output=True, text=True, timeout=180,
+                   cwd=str(REPO_ROOT))
+    root = capture_install.antigravity_home(home)
+    assert (root / "hooks").exists(), "the setup install did not land"
+
+    dry = subprocess.run([*argv, "--uninstall", "--dry-run"], env=env,
+                         capture_output=True, text=True, timeout=180,
+                         cwd=str(REPO_ROOT))
+    assert dry.returncode == 0, dry.stderr
+    assert "capture hooks are removed" not in dry.stdout, (
+        f"a dry run claimed the removal: {dry.stdout}")
+    assert "dry run" in dry.stdout
+    # …and NOTHING was removed.
+    assert (root / "hooks" / "tortoise-session-end.sh").is_file()
+    assert "tortoise" in json.loads((root / "hooks.json").read_text())
+
+
+def test_the_session_verify_probe_drives_this_harness_end_to_end(tmp_path):
+    """`session_verify` grew three Antigravity branches (headless-firable, the
+    capture event, the probe payload and the probe transcript) and nothing
+    exercised them: only the generic dict-coverage invariant touched the wiring,
+    so a probe payload carrying the wrong field names — the exact shape this
+    seam's `Stop` parser reads — would have shipped silently.
+
+    ⛔ WHY THIS MATTERS MORE HERE THAN FOR THE SIBLINGS. The real `Stop` payload
+    is UNVERIFIED (#15607 unknown 3). The verifier's payload is the only
+    machine-checked statement of what we BELIEVE that payload to be; if it is
+    wrong, `tortoise session verify` fires the hook with fields Antigravity never
+    sends and reports the seam broken — or captures nothing and blames the
+    install. So the assertion is the whole chain: the verifier's payload → the
+    INSTALLED hook → the argv `sessions import` receives, including the
+    transcript the verifier wrote and the conversation id it invented.
+
+    Mutation: give `_probe_payload("antigravity")` the snake_case names the other
+    seams use (`transcript_path`) — the hook finds no `transcriptPath`, the
+    capture step never runs, and this REDs; make `_write_probe_transcript` emit
+    another seam's record shape — `parse_antigravity` returns 0 turns and the
+    parse assertion REDs.
+    """
+    import tortoise.session_verify as sv
+
+    home = tmp_path / "home"
+    install = install_capture("antigravity", home=home)
+    assert install.ok, install.error
+    root = capture_install.antigravity_home(home)
+    assert sv.HEADLESS_FIRABLE["antigravity"] is True
+    assert sv._CAPTURE_EVENT["antigravity"] == "Stop"
+
+    transcript = sv._write_probe_transcript("antigravity", tmp_path / "probe")
+    payload = sv._probe_payload("antigravity", "verify-1", transcript, root)
+    # The field names the verifier writes must be the ones the hook reads.
+    assert payload["transcriptPath"] == str(transcript)
+    assert payload["conversationId"] == "verify-1"
+    assert payload["hookEventName"] == "Stop"
+    assert payload["fullyIdle"] is True
+
+    # The verifier's transcript must parse with OUR parser, or a healthy seam
+    # would be reported as "0 turns".
+    from tortoise.session_import.parsers import parse_antigravity
+    assert len(parse_antigravity(transcript)) == 2, (
+        "the verifier's probe transcript must be a shape parse_antigravity reads")
+
+    # …and the installed hook must turn that payload into that capture call.
+    assert sv._registered_capture_command("antigravity", root), (
+        "the installed seam registers no capture command")
+    proc, log = _run(STOP_HOOK, json.dumps(payload), home=home,
+                     tmp_path=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    _wait_for(log, "DONE")
+    argv = log.read_text().split()
+    assert argv[:2] == ["sessions", "import"], argv
+    assert argv[argv.index("--file") + 1] == str(transcript), argv
+    assert argv[argv.index("--harness") + 1] == "antigravity", argv
+    assert argv[argv.index("--session-id") + 1] == "verify-1", argv

@@ -66,7 +66,7 @@ CANONICAL_OBJECT_KINDS = frozenset({
     # Core work concepts
     "Project", "WorkItem", "Problem",  # Problem: deviation from desired state — problem-family parent
     # Universal
-    "tag", "user", "skill", "tool", "agent",
+    "tag", "user", "skill", "tool",
     "workflow", "agreement", "standard", "other",
     # Commitment-state family (ONTOLOGY §5, state-centric 2026-08-12): the STATE
     # objects commitments produce (lifecycle + derived confidence). Lowercase,
@@ -75,6 +75,9 @@ CANONICAL_OBJECT_KINDS = frozenset({
     # empty (17 kinds each). `tag` was the other silent omission; both were
     # missing while the §5 doc + extractor already carried them, which is why a
     # pack could not declare `subclassOf: target`.
+    # `agent` left this set in #15707 (owner ruling 2026-12-09, 4C): it is an
+    # ACTOR identity, so it is a §5 SUBJECT kind now. A harness/tool stays an
+    # Object (`tool`) — the mechanism, not the asserting identity.
     # `document` was removed from all three by D10 (#5013, ONTOLOGY v3.15, #5022):
     # `objectKind: document` is retired — a document is a `:Source`, not a graph
     # node, so it is not a subclassable object kind. §5 dropped it first; this set
@@ -93,6 +96,22 @@ CANONICAL_OBJECT_KINDS = frozenset({
     # is refused by the #2786 collision guard below and would take the whole pack
     # with it. Owner also ruled `metric` ≡ `indicator`, so no `metric` kind exists.
     "strategy", "plan", "goal", "target", "indicator",
+    # #15642 (owner ruling 2026-12-09) — `outcome`: the REALISED end state, i.e.
+    # what actually changed and why. Genus: a state. Differentia: it is the one
+    # the work PRODUCED, so it is distinct from the three things it is confused
+    # with — `goal` (the INTENDED end, which exists before the outcome does),
+    # `indicator` (the MEASURE, a definition), and a reading of an indicator (one
+    # measurement at a time — a number, not a change). You can move an indicator
+    # without producing an outcome, which is why the business-architecture word
+    # is kept rather than folded away.
+    #
+    # ⛔ It is an OBJECT kind, not a point or an event: an outcome is a state the
+    # business HAS (with a lifecycle and derived confidence, §11), not a belief
+    # argued about and not a moment. Some packs use `outcome:` as a LIFECYCLE
+    # stage VALUE (`venture`'s `outcome: won`); that is a stage attribute and is
+    # untouched by this row — no shipped pack declares `outcome` as a KIND, so
+    # this reservation collides with nothing.
+    "outcome",
 })
 
 CANONICAL_EVENT_KINDS = frozenset({
@@ -260,7 +279,12 @@ CORE_SUBCLASSES: dict[str, tuple[str, ...]] = {
         # both list it, while §6's TABLE row omits it. That is the divergence,
         # and it is pinned exactly rather than described — see
         # test_the_subject_row_matches_s5_except_the_nil_bucket.
-        "legalPerson", "naturalPerson", "organization", "role", "team",
+        # `agent` joined this row in #15707 (owner ruling 2026-12-09, 4C): it is
+        # an ACTOR identity (PROV-O `prov:SoftwareAgent`), so it is a Subject
+        # kind, not an Object kind. It is stripped of the `core:` prefix here
+        # like the other rows — the namespaced spelling lives in
+        # `extractor_v2.SUBJECTS`.
+        "agent", "legalPerson", "naturalPerson", "organization", "role", "team",
     ),
     "Point": tuple(sorted(CANONICAL_POINT_KINDS)),
     "Event": tuple(sorted(CANONICAL_EVENT_KINDS)),
@@ -283,7 +307,8 @@ CORE_SUBCLASSES: dict[str, tuple[str, ...]] = {
 #: rows — the exact defect (#11000) this constant exists to prevent.
 #:
 #: The Subject vocabulary is only in here through ``CORE_SUBCLASSES`` —
-#: `organization`/`team`/`role`/`legalPerson`/`naturalPerson` are §5 Subject kinds
+#: `organization`/`team`/`role`/`legalPerson`/`naturalPerson`/`agent` are §5
+#: Subject kinds (`agent` joined them in #15707, owner ruling 2026-12-09, 4C)
 #: and are NOT in ``CORE_KINDS`` (which is the pack-facing reference universe plus
 #: the entity types). They are exactly the kinds `extractor_v2.SUBJECTS` spells
 #: `core:organization`, so leaving them out made `expand_kind("Subject")` unable
@@ -355,6 +380,29 @@ LEGACY_KIND_ALIASES: dict[str, tuple[str, ...]] = {
     "requirement": ("dev:requirement",),
     "product-strategy:requirement": ("dev:requirement",),
     "deployment": ("dev:deployment",),
+    # #15643 (owner ruling, #14936): `product-strategy:architecture` was replaced
+    # by `component` + `interface` — it supplied no identity criterion and took
+    # 31 % of assignments on a real document, supplying 11 of the 14 misses with
+    # a stated gold label. Rows already stored with the old label are NOT
+    # rewritten (this table is the READ path; `migrate_kinds` is an opt-in
+    # normaliser, never a read precondition — #6146). The successor is
+    # `component`: the ruling names it the chain's natural successor, and a
+    # stored row describes a part of the built solution, which is what
+    # `component` means.
+    #
+    # ⛔ BOTH stored spellings are listed under BOTH current keys, and that is
+    # load-bearing rather than tidy: a stored row carries either form, and the
+    # bare-name ↔ namespaced-name inheritance (`bare_inherits`) is built from
+    # the DECLARED kinds BEFORE this table is applied — so an alias spelling this
+    # table does not name in its own right never joins the equivalence class, and
+    # `expand_kind("architecture")` answers NARROWER than
+    # `expand_kind("product-strategy:architecture")` for one kind read two ways
+    # (measured: registering only the namespaced form reds
+    # `test_pack_registry_gaps.py::TestCoreHierarchy::
+    # test_the_two_spellings_of_one_kind_answer_a_read_the_same`).
+    "component": ("product-strategy:architecture", "architecture"),
+    "product-strategy:component": ("product-strategy:architecture",
+                                   "architecture"),
 }
 
 # kindDefs value keys (R6 §3.1/§3.5)
@@ -547,6 +595,30 @@ SEMANTICS_VALUES = frozenset({
     "hasPart", "dependsOn", "transacts", "related",
     # core structural rows (ONTOLOGY §3.6) a pack may name as a meaning
     "ownedBy", "managedBy",
+    # ── #15642 — THE PROVISIONING / USE HALF (owner ruling 2026-12-09) ──────
+    # The closed set could say what was decided and why, and NOTHING about who
+    # does what for whom: "I do this for you" and "I read your data" both
+    # collapsed into `dependsOn`, which says neither. Three values, each with a
+    # semantics the shipped set genuinely lacked — no existing value was widened
+    # or merged to make room for them.
+    #
+    #   `realises`  concrete thing → the capability/requirement it embodies.
+    #               The capability OUTLIVES the thing that implements it, which is
+    #               what distinguishes it from `produces` (which makes the target
+    #               an output, not a standing capability) and from `addresses`
+    #               (too weak — it says "aimed at", not "embodies").
+    #   `serves`    ACTIVE → ACTIVE. One doer PROVIDES something to another.
+    #               Direction is PINNED: the edge records **provider → consumer**
+    #               (see `SEMANTICS_DIRECTIONS` and `RELATION_DIRECTION_RULES`).
+    #   `access`    ACTIVE → PASSIVE, and it REQUIRES a qualifier
+    #               (`RELATION_QUALIFIER_VALUES`). The qualifier IS the point: a
+    #               read and a write are different facts about one pair, and that
+    #               is exactly the information `dependsOn` silently loses.
+    #
+    # ⛔ All three are STRUCTURAL — they say what the connection IS, not which way
+    # belief moves — so none appears in `SEMANTICS_MECHANISMS` (the same reason
+    # `related`/`transacts`/`ownedBy`/`managedBy` are absent there).
+    "realises", "serves", "access",
     # #11083 — `produces` returns as a MEANING (not a label): production is not
     # causation. Owner ruling 2026-11-05 on epic #5087, relayed to this issue in
     # comment 6667121779, and recorded as an `OVERRIDES:` on #7848
@@ -589,6 +661,145 @@ SEMANTICS_DIRECTIONS: dict[str, str] = {
     # PER-EDGE token (`live.DIRECTION_VALUES`), so the write path needed no
     # change — only this row. Pinned by `tests/test_pack_logic_census_11083.py`.
     "produces": "<-",
+    # ── #15642 (owner ruling 2026-12-09) — ALL THREE RUN `->` ────────────────
+    # `->` is source→target, and each of these words already names its own
+    # order: the concrete thing realises the capability, the PROVIDER serves the
+    # CONSUMER, the doer accesses the thing. The direction is therefore not a
+    # convention a caller may flip — it is what the verb means.
+    #
+    # ⛔ `serves` IS NOT SPELLED FROM THE OTHER END. "Y serves X" and "X
+    # dependsOn Y" state ONE fact, so writing both would count it twice in
+    # retrieval AND in belief propagation. `serves` is the one edge to write;
+    # the consumer's dependency is IMPLIED and never written (enforced in
+    # `relation_write.plan_relation_edges`, which refuses a stated `dependsOn`
+    # that is the inverse spelling of a stated `serves` over the same pair).
+    "realises": "->",
+    "serves": "->",
+    "access": "->",
+}
+
+# ── The relation QUALIFIER (#15642) — a second axis beside the meaning ────
+# A qualifier says HOW a meaning applies when the meaning alone is ambiguous,
+# and it is a CLOSED set for the same reason the meaning vocabulary is: a value
+# outside it is a typo, never a new word. Today exactly one meaning requires
+# one, and that requirement is the whole reason the set exists.
+#
+# ⛔ `access` WITHOUT a qualifier is NOT `access` — it is an unqualified "uses",
+# i.e. `dependsOn` under another name, which is the collapse #15642 exists to
+# undo. So the qualifier is REQUIRED there and its absence REFUSES the relation
+# (`validate_relation_qualifier`), rather than being written with a silent
+# default. `read-write` is its own value on purpose: "both" is a distinct fact
+# from either single direction, and guessing it from a missing value is exactly
+# the inference this vocabulary is closed to prevent.
+RELATION_QUALIFIER_VALUES: frozenset[str] = frozenset({
+    "read", "write", "read-write",
+})
+
+#: The meanings a qualifier is REQUIRED for. A superset of nothing else today:
+#: `realises` and `serves` name their own relation completely, so a qualifier on
+#: them carries no information and is refused rather than stored as decoration.
+RELATION_QUALIFIER_REQUIRED: frozenset[str] = frozenset({"access"})
+
+
+def validate_relation_qualifier(
+    predicate: str, qualifier: object,
+) -> tuple[str | None, str | None]:
+    """``(canonical_qualifier, refusal_reason)`` for one relation — #15642.
+
+    ONE home for the rule, so the extraction channel, the pack-declaration
+    validator and the narrative write leg cannot answer differently about the
+    same record. Exactly one of the two return values is not ``None``:
+
+      * ``(value, None)``   — accepted; ``value`` is the canonical spelling (an
+        accepted qualifier comes back byte-identical, so a caller may use it as
+        the write value).
+      * ``(None, None)``    — no qualifier is needed and none was supplied.
+      * ``(None, reason)``  — REFUSED, and ``reason`` says which correction to
+        make. This covers the missing case for a required meaning, an
+        out-of-vocabulary value, a non-string, AND a qualifier on a meaning that
+        does not take one (a decoration, refused rather than stored).
+
+    ⛔ The requirement is deliberately not "warn and keep": a warning on a
+    missing qualifier would write an `access` edge whose whole content is the
+    missing field, which is the `dependsOn` collapse this relation replaces.
+    """
+    name = str(predicate or "").strip()
+    required = name in RELATION_QUALIFIER_REQUIRED
+    if qualifier is None or (isinstance(qualifier, str) and not qualifier.strip()):
+        if not required:
+            return None, None
+        return None, (
+            f"'{name}' requires a qualifier and none was given — say HOW the "
+            f"doer uses the thing ({', '.join(sorted(RELATION_QUALIFIER_VALUES))}). "
+            f"An unqualified '{name}' is not a weaker fact, it is a different "
+            f"one (#15642)"
+        )
+    if not isinstance(qualifier, str):
+        return None, (
+            f"'{name}' qualifier is {type(qualifier).__name__}, not a string — "
+            f"must be one of {', '.join(sorted(RELATION_QUALIFIER_VALUES))}"
+        )
+    value = qualifier.strip()
+    if value not in RELATION_QUALIFIER_VALUES:
+        return None, (
+            f"'{name}' qualifier '{value}' is not in the closed vocabulary — "
+            f"must be one of {', '.join(sorted(RELATION_QUALIFIER_VALUES))}"
+        )
+    if not required:
+        return None, (
+            f"'{name}' takes no qualifier — the meaning names the relation "
+            f"completely, so '{value}' would be stored as decoration. Keep a "
+            f"qualifier for {', '.join(sorted(RELATION_QUALIFIER_REQUIRED))}"
+        )
+    return value, None
+
+
+# ── The ruled DIRECTION of the #15642 relations, as the fact each word states ─
+# `SEMANTICS_DIRECTIONS` above is the MACHINE value (all three run `->`); this
+# map is the ruling in words, kept beside it so the direction cannot be read as
+# an arbitrary convention that a caller may flip. Read to COMPARE, never to
+# gate — the gate is the direction row.
+RELATION_DIRECTION_RULES: dict[str, str] = {
+    "realises": "concrete thing -> the capability/requirement it embodies",
+    "serves": "PROVIDER -> CONSUMER (one edge; the consumer's dependency is "
+              "implied and never written as `dependsOn`)",
+    "access": "doer -> the thing it reads or writes",
+}
+
+# ── One-line GENUS-DIFFERENTIA gloss per closed-vocabulary value (#15642) ──
+# ONTOLOGY §8's table is the RULING and stays the long-form home; this map is
+# the vocabulary's own short definition, in the module a writer reads. It is
+# pinned equal to `SEMANTICS_VALUES` by a test, so a value cannot be added to
+# the closed set without saying what it means — the direction map's rule, one
+# layer over.
+SEMANTICS_DESCRIPTIONS: dict[str, str] = {
+    "addresses": "aimed at / applies to (scope) — one way, weak confidence",
+    "supports": "positive evidence, one way",
+    "refutes": "negative evidence, one way — the directed attack",
+    "causes": "brought the target about — untyped causation",
+    "mutuallySupportive": "each end reinforces the other",
+    "mutuallyExclusive": "they rule each other out",
+    "hasPart": "composition — the whole requires its parts",
+    # ⛔ NARROWED by #15642 (owner ruling 2026-12-09). `dependsOn` is a
+    # PREREQUISITE, not a generic "needs": the target must EXIST, or must have
+    # HAPPENED, for this to work ("the deploy cannot run until the build
+    # passes"). It is neither `serves` (the build does not PROVIDE anything to
+    # the deploy) nor `access` (the deploy does not READ the build) — it
+    # REQUIRES it. Without the narrowing this value becomes the next vague label
+    # the model reaches for because it fits everything.
+    "dependsOn": (
+        "PREREQUISITE — the target must exist or must have happened for this "
+        "to work (not a generic \"needs\": that is `serves` for provision or "
+        "`access` for use)"
+    ),
+    "transacts": "a trade or exchange — association only",
+    "related": "the deliberately ambiguous generic association",
+    "ownedBy": "accountability — the target owns the source (§3.6)",
+    "managedBy": "operational responsibility — the target runs the source (§3.6)",
+    "produces": "production — the target brought the source into existence",
+    "realises": "a concrete thing embodies the capability/requirement it realises",
+    "serves": "provision — the source PROVIDES something to the target",
+    "access": "use — the source reads or writes the target, as its qualifier says",
 }
 
 # ── Layer 1 — the MECHANISM each meaning declares (#9963) ──────────────
@@ -4570,8 +4781,9 @@ class PackRegistry:
                           CANONICAL_ACTION_KINDS):
             all_canonical.extend(kind_set)
         # R6 §6.2a (#949): core ENTITY types are subclass parents too —
-        # `architecture: Document` validated but did NOT expand because
-        # Document/Source/Subject/Point/Event were not expansion roots.
+        # `architecture: Document` (until #15643 removed that pair) validated but
+        # did NOT expand because Document/Source/Subject/Point/Event were not
+        # expansion roots.
         all_canonical.extend(CORE_ENTITY_TYPES)
         for parent in all_canonical:
             subs = self.get_subclasses(parent)
@@ -4692,11 +4904,14 @@ class PackRegistry:
         # `CANONICAL_OBJECT_KINDS` are themselves children of `Object` (the row's
         # members ARE that canonical set), so a declared pair is the chain
         # `pack kind ⊑ core child ⊑ Object`
-        # (`dev:bug ⊑ Problem ⊑ Object`) — but not EVERY pair: `Document` is a
-        # `CORE_ENTITY_TYPES` member and not an `Object` child (it has no
-        # `CORE_SUBCLASSES` row at all, by design), so
-        # `product-strategy:architecture ⊑ Document` has no `Object` in its
-        # chain. Measured at the one-hop head: 16 of the
+        # (`dev:bug ⊑ Problem ⊑ Object`) — but not EVERY pair, historically:
+        # `Document` is a `CORE_ENTITY_TYPES` member and not an `Object` child
+        # (it has no `CORE_SUBCLASSES` row at all, by design), and
+        # `product-strategy:architecture ⊑ Document` used to be the one declared
+        # pair with no `Object` in its chain (#15643 removed that row with the
+        # kind, so no shipped pack kind has a non-`Object` parent today — the
+        # measurement below is kept as the record of why the walk is written the
+        # way it is). Measured at the one-hop head: 16 of the
         # 17 declared pairs had a parent that is an `Object` child, and
         # `expand_kind("Object")` carried NONE of them — half-fixing the very
         # defect #11000 is. ⚠️ The instrument that reads `kind=` for OBJECTS is the

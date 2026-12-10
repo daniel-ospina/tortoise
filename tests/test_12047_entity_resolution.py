@@ -2103,9 +2103,22 @@ class TestThe12120ReadersOutsideTheEntityModule:
         `belief_timeline("Widget")` answered — an empty list read as "no beliefs",
         which is the exact class #12047 exists to remove."""
         sdk = sdk_factory()
-        obj = sdk._create_object("Widget", "document")["id"]
-        point = sdk._create_point("decision", "the widget ships in Q3")["id"]
-        sdk._create_edge("aboutObject", point, obj)
+        sdk._create_object("Widget", "document")
+        # #15147 S7: the timeline serves concluded decision EVENTS, so the
+        # fixture is one — the fold-resolving property this test owns is the
+        # topic coordinate, not the retired Point shape.
+        event = sdk.create_entity(
+            "event", "the widget ships in Q3", eventKind="decision",
+            startedAt="2026-12-01T00:00:00Z", endedAt="2026-12-02T00:00:00Z",
+            status="live", aboutObject="Widget")["node"]
+        did = event.get("eventId") or event.get("id")
+        assert did
+        # ⛔ A concluded decision's selection is a `selectedIn` edge (#15195), not
+        # the retired `outcome` field; without the edge the record is finished but
+        # not concluded, and the timeline would (correctly) exclude it.
+        option = sdk._create_object("widget Q3 option",
+                                    objectKind="WorkItem", status="live")["id"]
+        sdk._create_edge("selectedIn", option, did)
 
         named = sdk._belief_timeline("Widget")
         folded = sdk._belief_timeline("the widget")
@@ -2131,8 +2144,15 @@ class TestThe12120ReadersOutsideTheEntityModule:
 
         out = sdk.record_decision(
             approver_id="the acme corp", artifact_id=artifact, point_ids=[claim])
-        assert out["event_id"] and out["decision_point_id"], (
-            f"the approval was not recorded: {out}")
+        # #15147 S7: the record is the Event and there is no decision Point, so
+        # the proof that the approval landed is the Event plus the `approvedBy`
+        # endpoint — not a `decision_point_id`.
+        assert out["event_id"], f"the approval was not recorded: {out}"
+        assert out["decision_point_id"] is None, out
+        endpoints = {row[0] for row in sdk._get_proj().g.ro_query(
+            "MATCH (op:Point {label:'approvedBy'})-[:IMPL]->(c) "
+            "RETURN coalesce(c.id, c.eventId)").result_set}
+        assert out["event_id"] in endpoints, endpoints
 
 
 class TestThe12120AnchorReaderCollapsesToo:

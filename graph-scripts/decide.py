@@ -7,11 +7,15 @@ Two modes:
 
 MITIGATION SEMANTICS (TRUTH vs RELEVANCE):
   - truth_edges: NAND directly on the target finding point (it's FALSE)
-  - relevance_edges: mitigate the OPERATOR (it's TRUE but matters LESS)
-    Uses mitigate_operator with strength in [0.10, 0.50] range (clamped
-    below). Single source of the strength semantics + dampening formula
-    (w_eff = w * (1 - strength)): tortoise/weights.py module docstring
-    (#2315) — 0.50 = strongest sanctioned mitigation.
+  - relevance_edges: mitigate the OPERATOR (it's TRUE but matters LESS, or
+    — on the #14936 modulator — MORE)
+    Uses mitigate_operator with the LEGACY numeric strength in [0.10, 0.50]
+    (clamped below), which EP maps onto the `decrease` ladder's nearest step
+    (s <= 0.293 slight x0.80, <= 0.441 moderate x0.625, else strong x0.50;
+    never `decisive`). Single source of the semantics + ladder:
+    tortoise/weights.py module docstring (#2315 as amended by #14936). This
+    script's relevance edges can therefore only DAMPEN; a boost must be
+    declared with charge='increase' + magnitude.
   - Never NAND an option/criterion point for bad fit — express fit on the operator.
 
 OPTIONS ARE ENTITIES, CRITERIA AND FINDINGS ARE CLAIMS (#15147, #14910):
@@ -301,8 +305,9 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
         tgt = re["target"]
         reason = re.get("reason", "Overstated relevance")
         strength = re.get("strength", 0.30)
-        # Clamp to the sanctioned [0.10, 0.50] band (single source:
-        # tortoise/weights.py module docstring, #2315).
+        # Clamp to the legacy [0.10, 0.50] band (single source:
+        # tortoise/weights.py module docstring; #14936 keeps this numeric
+        # spelling as the `decrease` arm of the ladder).
         strength = max(0.10, min(0.50, strength))
         label = re.get("label")
         # A relevance edge is a MITIGATION, never a claim: the selection rule
@@ -468,8 +473,8 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                         counts[_role] = counts.get(_role, 0) + 1
                     print("  ✓ roles (derived): " + ", ".join(
                         f"{n} {role}" for role, n in sorted(counts.items()))
-                        + (" — outcome not in the menu"
-                           if derived["outcome_not_in_menu"] else ""))
+                        + (" — selection not in the menu"
+                           if derived["selected_not_in_menu"] else ""))
             except Exception as e:
                 print(f"  ⚠ roles {ctx}: {e}")
 

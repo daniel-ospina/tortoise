@@ -39,9 +39,8 @@ import yaml
 # probe compiles and the kind semantics below must agree with §5, and a hand-typed copy is
 # exactly how they stopped agreeing.
 sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
-from tortoise.pack_registry import (
-    CANONICAL_OBJECT_KINDS as _CANONICAL_OBJECT_KINDS,
-)
+from tortoise.pack_registry import CANONICAL_OBJECT_KINDS as _CANONICAL_OBJECT_KINDS
+from tortoise.pack_registry import CORE_SUBCLASSES as _CORE_SUBCLASSES
 
 
 def _compile_vocab(packs_dir: _Path) -> dict:
@@ -106,7 +105,12 @@ def _render_kind_semantics(vocab: dict, ns: str, kinds: list[str]) -> str:
 # paragraph rewritten to route abstract models to `core:other` — and the built-prompt leg reds
 # if EITHER is reverted (measured: restoring the paragraph alone re-fails it).
 CORE_OBJECT_KINDS = ", ".join(sorted(_CANONICAL_OBJECT_KINDS))
-CORE_SUBJECT_KINDS = "organization, team, role, legalPerson, naturalPerson, other"
+# DERIVED for the same reason the object line above is (#2786 review): a
+# hand-copied subject list went stale — it still read the pre-#15707 six,
+# missing `agent`, which had become a §5 Subject kind. §6's parentage row omits
+# the nil bucket, so `other` is added back explicitly: it IS part of ONTOLOGY
+# §5's Subject vocabulary (the catch-all the §6 row deliberately leaves out).
+CORE_SUBJECT_KINDS = ", ".join(sorted(set(_CORE_SUBCLASSES["Subject"]) | {"other"}))
 # The DESCRIBED SUBSET of the canonical set — the entries that carry the confusable-kind hints,
 # and the ONLY core kinds the prompt's menu renders. ⛔ Every key must be a canonical
 # `objectKind`: a description is an instruction ("emit this when…"), so a stale key asks the
@@ -135,7 +139,9 @@ CORE_SEMANTICS = {
 # prompt's menu) or silently added is a failing test rather than a quiet drift. Completing
 # these is rubric authoring — the calibration lane's, not a vocabulary guard's.
 UNDESCRIBED_CORE_KINDS = frozenset({
-    "Problem", "tag", "user", "skill", "agent", "agreement",
+    # `agent` left this set in #15707 (owner ruling 2026-12-09, 4C): it is a §5
+    # SUBJECT kind now, not a canonical Object kind.
+    "Problem", "tag", "user", "skill", "agreement",
     "strategy", "plan", "goal", "target",
     # #7860 step 1 promoted `indicator` to a core Object kind. The probe leaves
     # it undescribed here — writing its confusable-kind hints is rubric
@@ -143,6 +149,12 @@ UNDESCRIBED_CORE_KINDS = frozenset({
     # `CORE_SEMANTICS` carries no row would be the silent narrowing this sized
     # exception exists to prevent.
     "indicator",
+    # #15642 (owner ruling 2026-12-09) promoted `outcome` to a core Object kind.
+    # The probe leaves it undescribed here for the same reason `indicator` is —
+    # writing its confusable-kind hints is rubric authoring (the calibration
+    # lane's), and claiming it described while `CORE_SEMANTICS` carries no row
+    # would be the silent narrowing this sized exception exists to prevent.
+    "outcome",
 })
 NEAR_MISS_ENTITY_KINDS = (
     "product-strategy:useCase, product-strategy:userJourney, "
@@ -189,7 +201,7 @@ THE CLAIM GATE (iteration 6 — the corrected discriminator): glue = talk ABOUT 
 
 ## Entity axis (what entities are mentioned) — CLOSED vocab WITH semantics (criteria v1 §2)
 Type every entity mention against the kind SEMANTICS below — never name-matching, never minted kinds. Prefer the MOST SPECIFIC kind; near-miss (⚠) → the closest kind WITH the flag and the confusable sibling named; no fit or low confidence → core:other EXPLICITLY + a pack-proposal note (never forced nearest-kind).
-CONFUSABLE GUARD: product-strategy:architecture is for the DESIGN/STRUCTURE of a solution ("the four-node chain architecture") — NOT for abstract models ("the state-centric model" → core:other: §5 declares NO `concept` object kind, so an abstract model with no fitting kind is the EXPLICIT other bucket), NOT for implementation details ("Object MERGE key", "rate bucket" → dev:code or core:other), NOT for work items ("quota fix" → dev:issue is wrong — it is a work item → core:WorkItem).
+CONFUSABLE GUARD: product-strategy:component is FUNCTIONALITY BEHIND AN INTERFACE that is replaceable within its environment — identity is its JOB and its INTERFACE, NEVER its packaging, size or class count; so NOT a grouping bucket that organises features (a grouping is a relation, not a kind), NOT an implementation detail ("Object MERGE key", "rate bucket" → dev:code or core:other), and NOT the document that describes it ("the four-node chain architecture", written up → dev:architectureDoc). product-strategy:interface is the ACCESS POINT a component exposes, carries its own owner/type/specification, and is a PART OF that component, never a peer of it; a protocol style (openapi, asyncapi, graphql, grpc) is a type value ON an interface, never a second kind. `dev:api` is the older, still-DECLARED kind for that same concept (stored rows and relations name it) — do not choose it as a label here: an API is a `product-strategy:interface`. NOT for abstract models ("the state-centric model" → core:other: §5 declares NO `concept` object kind, so an abstract model with no fitting kind is the EXPLICIT other bucket), and NOT for work items ("quota fix" → dev:issue is wrong — it is a work item → core:WorkItem).
 
 CORE:
 {core_lines}

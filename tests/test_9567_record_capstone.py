@@ -1821,7 +1821,7 @@ def test_D12_a_gate_with_no_usage_reading_fails_closed(org, monkeypatch):
         m.setattr(sdk._get_proj().g._g, "query", no_reading)
         with pytest.raises(QuotaCheckError) as exc:
             enforce_org_limit(limits, "points", sdk=sdk)
-        assert "quota count failed" in str(exc.value), exc.value
+        assert "could not be counted" in str(exc.value), exc.value
 
     # The SAME write with a reading succeeds — so the refusal above came from
     # the absent reading, not from the gate refusing everything.

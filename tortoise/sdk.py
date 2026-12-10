@@ -144,6 +144,20 @@ from .live import same_mitigation_assertion  # #9962 redelivery vs re-assertion
 from .live import epistemic_label_queries  # #7853 epistemic-label id sweep
 from .live import epistemic_disjunction  # #7853 epistemic-label traversal clause
 from .search_engine import belief_value, VECTOR_LEG_BUDGET_MS  # #11702; #11691
+# #4282 owner decision 2026-12-07: `scope=` names the population. The recogniser
+# module is stdlib-only (`tortoise/state_intent.py`, imports `re`/`unicodedata`/
+# `dataclasses` and nothing from this package), so this import cannot cycle — and
+# it is module-level rather than late so the vocabulary and the refusal sentence
+# have ONE home instead of a local copy at the call site.
+from .state_intent import (
+    SCOPE_ALL,
+    SCOPE_CURRENT,
+    SCOPE_HISTORY,
+    SCOPES,
+    history_with_query_refusal,
+    include_retracted_conflict_refusal,
+    unknown_scope_refusal,
+)
 from .live import ACCEPTED_DIRECTION_VALUES  # #7852 Layer-1 four-value direction set
 from .live import canonical_direction  # #7852 legacy alias → model value
 from .live import direction_flows  # #7852 (source→target, target→source) flows
@@ -243,6 +257,7 @@ from .projection.entities import (  # #3998: the declared :Source surface
     _SOURCE_NODE_PROP_NAMES,
     filter_source_props,
     label_set_publishable,
+    publishable_payload,
 )
 # #13626: the ONE write-gate ask for the DERIVED entity vectors. It is the same helper
 # the folds use, imported rather than re-spelled: `#13610` says there is exactly one
@@ -365,8 +380,16 @@ except Exception:  # observability never denies a usable graph
 # P0 Group 3: register custom kinds for diary + checkpoint
 register_kind("diary")
 register_kind("checkpoint-item")
-register_kind("option")    # used by file_decision (#133)
-register_kind("evidence")  # used by file_decision (#133)
+register_kind("option")
+# ⛔ #15147 S6: no in-repo writer mints `option` (or `evidence`) any more — a
+# decision's options are ENTITIES and its evidence are `statement` claims
+# (#14910). The two registrations stay on purpose: `known_kinds('pointKind')` is
+# a READ vocabulary too, legacy rows carry these spellings, and
+# `DECIDE_PART_KINDS` below is what grants them the #2199 calibration baseline.
+# Removing the registrations would make every legacy row and every direct
+# `create_point` caller warn about a kind the model already retired — a
+# different change, with its own migration.
+register_kind("evidence")  # retired writer (#15147 S6); read-vocabulary only
 # #6671: `criterion` is a DECIDE_PART_KINDS member (the decide rubric's
 # criteria axis: options/criteria/findings) and was the ONE decide-part kind
 # missing from this block — so a criterion write from the decide flow
@@ -724,8 +747,8 @@ _CALIBRATION_GATED_LABELS = ("Point",)
 #: door's own docstring names. Widening this tuple is a product decision, not a config change.
 #:
 #: `(label, id-prop)` shaped so the register's constant pin can read it in BOTH directions
-#: (`tests/test_embed_writer_register.py::test_every_declared_label_re_derives_at_this_head`) —
-#: ⚠️ only the LABEL element is re-derived there; `eventId` is the label's primary identity key
+#: (the `LABEL_EVIDENCE` pin, deleted with `tests/test_embed_writer_register.py` in `#14948` wave 2)
+#: — ⚠️ only the LABEL element was re-derived there; `eventId` is the label's primary identity key
 #: (`projection._CANONICAL_ENTITY_ID_PROPS`) and is what this door's own statements match on, not a
 #: second fact the pin proves.
 _RAW_WRITE_DOOR_LABELS: tuple[tuple[str, str], ...] = (("Event", "eventId"),)
@@ -1290,7 +1313,8 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
         return None
 
 
-def _record_lexical_searcher(sdk=None, timeout_ms=None):
+def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
+                            out=None):
     """The lexical leg's RECORD searcher for THIS request — or ``None`` (#13103).
 
     The fault-in tail of :func:`search_engine.run_fts_query`. A
@@ -1321,6 +1345,12 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None):
       graph branch answers — which is CORRECT, because the payload is still in the
       graph and the graph's index still covers it. A search must never become a
       500 because a retrieval accelerator is missing.
+      ⚠️ **ON AN ARMED STORE THE GRAPH'S INDEX IS RETIRED** (`#15597`'s
+      placement), so "the graph answers instead" is only a coverage statement
+      while that index exists: a record OUTAGE or a router STAND-DOWN there is a
+      text outage on all five labels, not a fallback. That is why the stand-down
+      below is conditional on the index still being present, and why an empty /
+      declined / errored record only falls through to a graph that can answer.
 
     ⛔ ``timeout_ms`` IS THE READ'S OWN BUDGET, and it is bound at CONSTRUCTION
     rather than passed per call, for ``record_vector``'s stated reason: the
@@ -1329,14 +1359,119 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None):
     would re-open that drift in a new position. ``record_lexical.text_search``
     hands it to the door, which applies ``min(RECORD_STATEMENT_TIMEOUT_MS, it)``
     — a caller can tighten the door and never loosen it (``#11691``).
+
+    ⛔ THE RESIDENCY DECISION IS ASKED **HERE**, AND THAT IS THE WHOLE OF #15546's
+    SEARCH HALF. This leg used to be supplied whenever it could be, and the tail
+    then decided for itself whether to ask the record — from the GRAPH'S ROW
+    COUNT (``len(rows) < limit``). A count is not a residency verdict: on a
+    partial cache a query matching many resident nodes returns ``limit`` rows,
+    the tail reads that as "the window hid nothing", and a record-only node is
+    never looked for. So the route is computed on the REQUEST's thread, through
+    the SAME ``residency_router.route_residency`` seam
+    ``_fault_in_seed`` uses for a traversal seed, by
+    ``record_lexical.set_read_route`` (its docstring owns what the marker is for
+    a SET read, and why the arming flag IS this leg's declaration).
+
+    ``route.serves`` ⇒ ``None`` **while the graph still carries its index**: a
+    COMPLETE declaration says the graph's index covers everything the query can
+    match, so the record adds nothing and a declaration-complete deployment pays
+    no RECORD statement. ⛔ That premise is FALSE on an armed store, where
+    `#15597`'s placement has RETIRED the index — so the stand-down is only
+    honoured while `graph_text_index.enabled()` says the graph can answer. ⚠️ It does pay one
+    GRAPH statement: reading the declaration itself (``residency.read_declaration``,
+    a keyed ``:Meta`` lookup bounded at 500 ms) happens on this thread once per
+    armed read when ``TORTOISE_RESIDENCY`` is on. That is `_fault_in_seed`'s cost
+    one door over, and it is named here so it is not discovered as a surprise on
+    the search path.
+    ``route.fetches_record`` ⇒ the searcher, with the route's ``reason`` attached
+    to it as ``residency_reason``. ⛔ That attribute, not a fifth argument: the
+    four-argument shape above is load-bearing, and a callable carrying its own
+    provenance is how the tail names WHY the record was asked in ``leg_trace``
+    without the ordering pass learning a new parameter.
+
+    ⛔ ``out`` IS HOW A STAND-DOWN SURVIVES THE ``None`` (#15546 review). ``None`` means one
+    of several things and only ONE of them is a decision — the ``serve`` route
+    above. Without a channel for it, an armed leg a COMPLETE declaration turned
+    OFF is indistinguishable in ``leg_trace`` from a deployment that never armed
+    the leg at all: the `#13610` failure mode (built, deployed, never taken) in
+    the trace that exists to detect it. The caller-owned sink is the shape
+    ``record_lexical.set_read_route`` already takes (``out``), and the door fills
+    it with ``declined_reason`` / ``route_reason`` on the ``serve`` arm; the
+    caller writes the ``declined`` entry. ⚠️ NO CAUSE IS NAMED FOR THE OTHER ``None``
+    paths, and they are NOT all indistinguishable — which is why this sink carries
+    facts rather than a synthesized reason. An UNARMED leg returns before the route
+    is asked, so its sink stays EMPTY: nothing was assessed, and a decline entry
+    there would be a verdict on a cache nobody looked at (``residency`` §17.3). An
+    ARMED ``fetch-record`` leg with no resolvable tenant returns ``None`` with the
+    sink POPULATED by the route's own provenance and NO ``declined_reason`` — that
+    is ``record_lexical.searcher``'s tenant arm, the ``#11642`` round-2 shape, and
+    it stays unnamed in ``leg_trace`` rather than borrowing a reason. A swallowed
+    exception leaves the sink as far as it got, and the debug log is the only
+    channel that names it. Inventing a reason for any of them is the conflation
+    this leg exists to end.
     """
     try:
-        from .record_lexical import searcher
+        from .record_lexical import armed, searcher, set_read_route
     except Exception:  # noqa: BLE001, RUF100 — an unimportable accelerator is "unarmed"
         return None
     try:
-        return searcher(carried=getattr(sdk, "_record_tenant", None),
-                        timeout_ms=timeout_ms)
+        if not armed():
+            return None
+        # ⛔ WITH NO GRAPH HANDLE THERE IS NO DECLARATION TO READ, so the route is
+        # this leg's own default (the `:Meta` question is unaskable) — and the
+        # leg still answers, because arming it IS the partial-cache statement.
+        # ⚠️ WITH `TORTOISE_RESIDENCY` UNARMED (the default) THE DECLARATION IS
+        # NOT READ AT ALL, so a COMPLETE `:Meta` node does NOT turn this leg off;
+        # the off-switch in that position is `TORTOISE_RECORD_TEXT_LEG=0`. That is
+        # deliberate and it is the marker seam's own contract (`residency`: with
+        # the flag off no declaration is read anywhere, and this leg is not an
+        # exception) — stated here because three paragraphs used to promise an
+        # unconditional override that only exists in one of the two flag positions.
+        route = None
+        provenance: dict = out if out is not None else {}
+        if projection is not None:
+            route = set_read_route(projection.g, provenance)
+            # ⛔ WHICH DECLARATION PRODUCED THE VERDICT (#15546 review). The route
+            # carries the REASON, not the provenance, and the two are not the
+            # same fact: on an armed deployment with no `:Meta` node the marker
+            # comes from the operator's arming (`arming:<flag>`) rather than from
+            # a declaration anyone wrote, so a measurement keyed only on
+            # `residency-miss` cannot separate *"the cache was declared partial"*
+            # from *"the leg was armed"* — and would read ~100 % miss on every
+            # armed deployment by construction. The source is carried beside it
+            # for the same reason the reason is: a fallback is named, never
+            # silent (#4999).
+            declared_by = provenance.get("declaration_source")
+        if route is not None and not route.fetches_record:
+            # ⛔ A STAND-DOWN IS HONOURED ONLY WHILE THE GRAPH CAN STILL ANSWER
+            # (#15597 review round 3). The `serve` route's premise is *"the
+            # graph's index covers everything this query can match"* — and
+            # `#15597`'s placement RETIRES that index on exactly the store where
+            # this leg is armed. Honour the stand-down there and the leg is
+            # supplied to nobody, the graph branch issues
+            # `db.idx.fulltext.queryNodes` against a store with no index, and
+            # every text query on all five labels answers `index_missing` → []
+            # at INFO. So the stand-down is conditional on the graph index still
+            # being there, asked through the SAME predicate the placement uses so
+            # the two cannot disagree.
+            from .graph_text_index import enabled as _graph_fts_enabled
+            if _graph_fts_enabled():
+                if out is not None:
+                    # ⛔ THE DECISION, NAMED WHERE IT IS MADE. `route.route` is
+                    # `serve` here, so the reason is the route's own name rather
+                    # than a narrative: `residency-serve` reads as a residency
+                    # verdict in the same vocabulary as `residency-miss`, which
+                    # is what a trace consumer keys on.
+                    out["declined_reason"] = f"residency-{route.route}"
+                    out["route_reason"] = route.reason
+                return None
+        reader = searcher(carried=getattr(sdk, "_record_tenant", None),
+                          timeout_ms=timeout_ms)
+        if reader is not None and route is not None:
+            reader.residency_reason = route.reason
+            reader.residency_source = declared_by
+            reader.residency_declaration_read = provenance.get("declaration_read")
+        return reader
     except Exception:  # noqa: BLE001, RUF100 — never let the accelerator break a read
         _logger.debug("record lexical searcher unavailable — using the graph",
                       exc_info=True)
@@ -1378,14 +1513,17 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str]) -> dict:
         read_node,
     )
 
-    labels = {"point": "Point", "object": "Object", "subject": "Subject"}
+    labels = {"point": "Point", "object": "Object", "subject": "Subject",
+              "event": "Event", "source": "Source", "document": "Source"}
     record_label = labels.get(entity_type)
     if record_label is None:
-        # ⛔ DECLINED BY NAME, not silently: `record_lexical` serves only these
-        # three labels (its `LABEL_NOT_SERVED` says why for each of the rest), so
-        # no candidate for another label can have come from the record leg. An id
-        # the graph cannot describe on those labels is a real graph-record
-        # divergence, which is `record_reconcile`'s question and not a fault-in.
+        # ⛔ DECLINED BY NAME, not silently: `record_lexical` serves only the five
+        # fulltext labels (its `LABEL_NOT_SERVED` says why for the rest — an
+        # operator's surface is its epistemic scalars, which the record refuses as
+        # columns), so no candidate for another label can have come from the
+        # record leg. An id the graph cannot describe on those labels is a real
+        # graph-record divergence, which is `record_reconcile`'s question and not
+        # a fault-in.
         return {}
     from .record_writer import record_tenant_effective
 
@@ -1444,6 +1582,239 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str]) -> dict:
         with contextlib.suppress(Exception):
             conn.close()
     return out
+
+
+#: The labels a subgraph SEED can NAME — the same five
+#: `TortoiseSDK._resolve_subgraph_seed`'s Cypher accepts. ⛔ **TWO SPELLINGS, ON
+#: PURPOSE, and the statement must not interpolate this tuple**: §17.1's
+#: write-handle census proves that statement READ-ONLY by resolving its text
+#: through the AST, and an f-string over this value resolves to `<unresolved>` —
+#: censused as an UNDECLARED mutating write. So the Cypher carries the literal and
+#: THIS TUPLE IS ITS PYTHON-SIDE MIRROR, pinned equal by
+#: `tests/test_recall_gaps_subgraph.py::test_the_seed_query_names_its_labels_as_a_LITERAL`
+#: (which also refuses a re-introduced interpolation). ⛔ NOT the set
+#: `_fault_in_seed` may READ: a seed can name any of these five, but the record
+#: answers only the labels whose row reproduces the cache node
+#: (`record_serve.ENTITY_UNION_LABELS`) — see that function's scope note. Order is
+#: the graph query's own.
+_SUBGRAPH_SEED_LABELS: tuple[str, ...] = (
+    "Point", "Object", "Subject", "Event", "Source")
+
+
+def _fault_in_seed(sdk, g, seed: str) -> dict | None:
+    """The RESIDENCY repair for a subgraph seed the CACHE cannot see (#15546).
+
+    `tortoise/residency_router.py` was built for exactly this and had **no
+    production caller** (measured: one docstring mention in `record_serve` and a
+    test file). `_resolve_subgraph_seed` asked the GRAPH for the seed, and a
+    seed that is not resident — evicted by the window (#13989) or never projected
+    — answered `[]`, which `_recall_subgraph` turned into an EMPTY SUBGRAPH: `"no
+    such node"` for a node the record holds. That is §17.3's one wrong answer
+    that is indistinguishable from a right one.
+
+    So the decision here is the ROUTER's, not a local `if not seed in graph`:
+
+    * the marker is the COMPLETENESS MARKER's (``residency.mark_residency``),
+      read over the coordinates ``cache_projection.declared_key`` mints for each
+      served label — the seed names ONE node, which is the per-key case the
+      router exists for, and ``declared_key`` is the same mint
+      ``route_for_coordinate`` performs. A bare id does not say which label it
+      is, so the markers are coalesced by
+      ``residency.combine_alternative_residency`` — ⛔ the ALTERNATIVE rule, not
+      the composite one: the legs are the same node under different labels, at
+      most one of them can be hot (a projection writes one row per node), and
+      the composite rule would read `not-hot` on any partial declaration even
+      for a seed the declaration covers, faulting in a node the cache holds. The
+      labels are ``record_serve.ENTITY_UNION_LABELS`` (see the scope note below);
+    * ``route_residency`` turns that into ONE route. ``sufficient`` is left
+      UNSET (``None``) on purpose: residency outranks sufficiency (§17.3 rule 2),
+      so nothing here may escalate a tier on a fact nobody measured;
+    * a ``fetch-record`` route is repaired by ``record_serve.read_node`` — the
+      ``node-by-key`` anchored read (#7970), which is the ONE record fetch this
+      tree has. ⛔ No second fetch is written here; this is a second CALL SITE of
+      it, one per door, because a traversal and a search name different things.
+
+    ⛔ **Nothing changes while the marker is unarmed** — the default. With
+    ``TORTOISE_RESIDENCY`` off the declaration is never read and this returns
+    ``None`` before any query, so a default deployment's answer is byte-identical
+    (the §2.0 posture: a complete cache cannot fire the marker). A COMPLETE
+    declaration returns ``None`` too, through the router's own ``serve`` branch —
+    an armed-but-complete cache is one where a miss IS an in-store finding.
+    Returns ``{"label", "key", "props", "route"}`` or ``None``. ``None`` is
+    never an absence claim: it says only that no repair was made, and the door
+    keeps whatever answer it had.
+    """
+    from .cache_projection import declared_key
+    from .record_serve import (
+        ENTITY_UNION_LABELS,
+        FALLBACK_NOT_RESIDENT,
+        note_fallback,
+        open_record,
+        read_node,
+    )
+    from .record_writer import record_tenant_effective
+    from .residency import (
+        combine_alternative_residency,
+        mark_residency,
+        read_declaration,
+        residency_enabled,
+    )
+    from .residency_router import route_residency
+
+    if not residency_enabled():
+        # Unarmed: nothing is assessed, so the router is not asked (its
+        # `marker=None` verdict is `serve` anyway) and no declaration query is
+        # issued. This is what keeps the default deployment byte-identical.
+        return None
+    # ⛔ THE FETCH IS SCOPED TO THE LABELS THE DOOR MAY SERVE, not to every label
+    # a seed can NAME. `record_serve.ENTITY_UNION_LABELS` is that set's ONE home:
+    # the labels whose record row reproduces the cache node. `Event` and `Source`
+    # are OUT, and not because of an omission — `:Event`'s row loses the fold's
+    # `ON CREATE` defaults (`#9721`, per column), and a `Source`'s contract key is
+    # `url`, so a bare-id seed cannot address it
+    # (`record_serve.ENTITY_UNION_ADDRESS_RESIDUALS`). Wiring either here would
+    # return a node that is NOT the node the cache would have answered — the
+    # parity lie `record_serve` exists to refuse. So an `Event`/`Source` seed
+    # keeps today's answer, and the marker is coalesced over the SAME set so the
+    # route cannot say "fetch" for a label the repair cannot reach.
+    labels = tuple(ENTITY_UNION_LABELS)
+    declaration = read_declaration(g)
+    # ⛔ THE ALTERNATIVE RULE (`combine_alternative_residency`), NOT the composite
+    # one: these legs are the SAME node under alternative LABELS, not the parts
+    # of one answer. Only one of `Point:<seed>` / `Object:<seed>` /
+    # `Subject:<seed>` can be a real projection row, so a composite "miss when ANY
+    # leg missed" always reported a miss — on every PARTIAL declaration, for a
+    # seed the declaration genuinely covers — and faulted in from the record a
+    # node the cache holds. Hot when ANY leg is hot: that label's row is inside
+    # the declared hot set, so the cache could see the node.
+    marker = combine_alternative_residency(*(
+        mark_residency(declaration, hits=0, key=declared_key(label, seed))
+        for label in labels))
+    route = route_residency(
+        marker=marker,
+        # ⛔ `coordinate` is `label:key` in the ROUTER's vocabulary
+        # (`ResidencyRoute.coordinate` — "the coordinate a `fetch-record` repair
+        # must be fetched by"), and a bare seed does not say WHICH label it is:
+        # the door tries each served label in turn and the store, not this
+        # function, decides. So the ONE coordinate the route could honestly
+        # carry is not mintable here — passing `seed:<id>` would hand the next
+        # consumer a key the record cannot be fetched by. The marker above is
+        # still per-coordinate (one `declared_key` per label); only the route's
+        # single label slot is left empty, which is what it is.
+        coordinate=None)
+    if not route.fetches_record:
+        return None
+
+    tenant = record_tenant_effective(
+        carried=getattr(sdk, "_record_tenant", None))
+    if not isinstance(tenant, tuple) or len(tenant) != 2:
+        return None
+    org_id, graph_id = tenant
+    if not isinstance(org_id, str) or not isinstance(graph_id, str):
+        return None
+
+    try:
+        conn = open_record()
+    except Exception:  # noqa: BLE001, RUF100 — no record, no fault-in, no false label
+        _logger.debug("seed fault-in: the record door did not open — the seed "
+                      "stays unresolved", exc_info=True)
+        return None
+    try:
+        for label in labels:
+            try:
+                props = read_node(conn, org_id=org_id, graph_id=graph_id,
+                                  label=label, key=seed)
+            except Exception:  # noqa: BLE001, RUF100 — one label must not cost the repair
+                _logger.debug("seed fault-in: %s %r could not be read from the "
+                              "record", label, seed, exc_info=True)
+                continue
+            if not props:
+                # ⛔ `None` here is NOT an absence claim (§7952's whole rule):
+                # the record holds no row at THIS coordinate. Nothing is
+                # faulted in, and nothing is reported as missing either.
+                continue
+            # ⛔ COUNTED, not merely labelled — `fallback_counts()` is the live
+            # half of the rate the allowance ladder is sized from.
+            note_fallback(FALLBACK_NOT_RESIDENT)
+            return {"label": label, "key": seed, "props": props,
+                    "route": route}
+    finally:
+        with contextlib.suppress(Exception):
+            conn.close()
+    return None
+
+
+def _record_node_entry(label: str, key: str, props: dict) -> dict:
+    """A faulted-in node in the SUBGRAPH's node shape, plus the label.
+
+    The keys the RECORD can reproduce are the resident path's own
+    (``id``/``type``/``content``, then ``kind`` and ``status`` under the same
+    guards ``ranking.SubgraphExpander`` applies), and the record's property
+    vocabulary is the cache's (``cache_projection.node_from_row``), so the
+    content is the same text the resident node would have carried.
+
+    ⛔ **The two stores are NOT indistinguishable by shape, and this docstring
+    used to claim they were** (measured: a resident `Point` also carries
+    `ep_state`, `confidence` and, for an operator, `is_operator`). What makes an
+    answer honest is that it is TOLD which store it came from, never that the
+    key set hides it: a faulted node carries ``residency``/``servedFrom``/
+    ``fallbackReason``, and the graph-derived keys are OMITTED rather than
+    fabricated, because the record is authoritative for the ontology row and not
+    for the belief state. A caller that needs `ep_state` must ask the graph-side
+    reader, which is a different question.
+    """
+    from .live import status_as_reported
+    from .record_serve import FALLBACK_NOT_RESIDENT
+    from .residency import RESIDENCY_FAULTED_IN, RESIDENCY_FIELD
+
+    entry: dict = {
+        "id": key,
+        "type": label.lower(),
+        "content": (props.get("content") or props.get("name")
+                    or props.get("title") or props.get("url") or ""),
+    }
+    # `kind` only when the record carries one — the resident path's own guard
+    # (`ranking.py`: `if kind:`), so an empty kind does not appear on one path
+    # and not the other.
+    kind = props.get(f"{label.lower()}Kind")
+    if kind:
+        entry["kind"] = kind
+    # ⛔ THE KEY IS PRESENT EXACTLY WHEN THE RESIDENT PATH WOULD PRINT IT, and its
+    # value comes from `live.status_as_reported` — the ONE home of the rule that
+    # an ABSENT status READS `live` (#9974 R1), including the `:Event`/`:Source`
+    # carve-out that reports `""`. Mirroring `ranking.py`'s guard (drop the key
+    # when the rendered value is empty) rather than always emitting it is what
+    # keeps `status`'s PRESENCE identical on both paths — a key the two stores
+    # cannot differ by, which is NOT the retracted claim that they are
+    # indistinguishable: `_fault_in_seed` is scoped
+    # to `ENTITY_UNION_LABELS` today, so the carve-out is unreachable from here —
+    # but a parity decision that widened that set would otherwise make the record
+    # path grow a key the resident path omits, for exactly the label the carve-out
+    # covers.
+    reported_status = status_as_reported(props.get("status"), label=label)
+    if reported_status:
+        entry["status"] = reported_status
+    # ⛔ NEITHER `confidence` NOR `ep_state` IS CARRIED — not "only when the row
+    # holds one", and this branch used to try. They are the EP projection's and
+    # `is_operator` is a graph-side shape, so the record is authoritative for the
+    # ONTOLOGY ROW and not for the belief state. And the row CANNOT hold a
+    # `confidence` for the only label whose resident shape prints it: the schema
+    # refuses it as a column AND as a props key for `:Point`
+    # (`chk_point_props_no_derived`), which is why `record_serve`'s own
+    # `point-by-id` entry declares that the record answer omits it. Conversely a
+    # props `confidence` on an `:Object`/`:Subject` WOULD have been emitted here
+    # while `ranking._enrich` prints `confidence` only where it prints
+    # `ep_state` — i.e. on `:Point` — so the branch could add a key the resident
+    # path omits, and only for labels that can never legitimately carry it.
+    # Omitting both is the parity rule; emitting `ep_state: "absent"` would be a
+    # claim about a posterior nobody measured.
+    # The reason obligation #13103 carries: an answer that came from outside the
+    # window is a COMPLETE answer from the source of truth, and the caller is
+    # entitled to know it did not come from the fast tier.
+    entry[RESIDENCY_FIELD] = RESIDENCY_FAULTED_IN
+    entry["servedFrom"] = "record"
+    entry["fallbackReason"] = FALLBACK_NOT_RESIDENT
+    return entry
 
 
 def _journal_write_failure_warning(count: int) -> str:
@@ -8792,6 +9163,37 @@ _current_actor_user_id: ContextVar[str | None] = ContextVar(
     "_current_actor_user_id", default=None)
 
 
+def _recorded_by_envelope() -> dict | None:
+    """#15707 axis 3 — the recording-audit dict for THIS write, or ``None``.
+
+    Resolved from `tortoise.recording_context` (a bound MCP/REST context first,
+    then the process environment), with the `#2600` server-resolved actor folded
+    in when there is one. ``None`` is the common case and it is deliberate: a
+    write with no harness/client/model/session identity keeps the journal
+    envelope byte-identical to what shipped before this feature, so nothing
+    that never declared a recorder starts recording one.
+
+    ⛔ The value NEVER becomes an epistemic `Source`. An agent that records a
+    fact read from an external document has that document as its `Source` and
+    this dict as its recorder; collapsing the two is provenance laundering and
+    is what the parent issue exists to stop.
+
+    Lazy import on purpose: `_emit_event` is on the write path for every
+    mutation, and a module-level import here would make one broken module take
+    every write down with it (the `#9208` posture the surrounding code states).
+    """
+    try:
+        from . import recording_context
+        ctx = recording_context.resolve(
+            actor_user_id=_current_actor_user_id.get())
+    except Exception:
+        return None
+    if ctx is None:
+        return None
+    recorded = ctx.to_dict()
+    return recorded or None
+
+
 def _is_uuid_shape(value: object) -> bool:
     """UUID-shaped string gate for actor aliasing (#2600). ``created_by`` is
     NOT always a human id: production mints store literal ``"api"``,
@@ -8966,6 +9368,17 @@ _SIGNUP_TOKEN_RECOVER_LOCK = threading.Lock()
 #: author-label residual — documented).
 _RESERVED_ACTOR_PROPS = frozenset(
     {"actor_user_id", "owner", "initiated_by", "agent_id"})
+
+#: #15707 axis 3: the recording-audit names are SERVER-OWNED, exactly like the
+#: `#2600` actor keys above. A caller that supplies one is STRIPPED AND IGNORED
+#: (never a 4xx — same posture as `_RESERVED_ACTOR_PROPS`, whose strip the
+#: owner ruling extends), because an audit trail a caller can write is not an
+#: audit trail. Kept in the same frozenset as the actor keys so the MCP
+#: boundary's mirror (`mcp_server._reject_server_managed_props`) cannot drift
+#: from it.
+_RESERVED_RECORDING_PROPS = frozenset(
+    {"recorded_by", "recordedBy", "recording_context"})
+_RESERVED_ACTOR_PROPS = _RESERVED_ACTOR_PROPS | _RESERVED_RECORDING_PROPS
 
 
 from tortoise.record_projection import (  # noqa: E402
@@ -11701,8 +12114,24 @@ _NON_COUNT_GATE_KEYS = frozenset({"stats", "batch", "decisions"})
 #: grow keys later, and a pass-through would put whatever they grow onto a receipt
 #: that is serialized on the hosted lane. Everything here is a decision, a reason
 #: code, a similarity, or an id — never the candidate's or the prior's text.
+#:
+#: ``near_miss`` (#15628) is the one NESTED value, and it is admitted because it
+#: obeys the same bound while closing the gap that made #15628's own diagnosis
+#: unreadable: on ``ADD`` the row's ``overlap``/``prior_id``/``reason`` are the
+#: record's defaults, so *"no prior came close"* and *"the closest prior was
+#: refused by one gate"* serialised IDENTICALLY. ``near_miss`` is
+#: ``{"overlap": float, "refused": <closed-set code>, "priors": int}`` — two
+#: numbers and a code from ``extractor_v2._NEAR_MISS_CODES``, no text of either
+#: side. ⚠️ Each member is checked INDEPENDENTLY, so a producer that supplies only
+#: some of them forwards only those: a partial dict is a partial measurement, not
+#: a rejected one (a row carrying `{"priors": 192}` alone is admitted). ⚠️ It is
+#: also the ONE member that is shape-checked: the flat keys above
+#: are forwarded VERBATIM by the allow-list (a key filter only — their values get
+#: no type or closed-set check), while `near_miss` is projected by
+#: `_capture_near_miss`, member by member. Do not read the allow-list as a bound
+#: on the flat values; it bounds WHICH keys ride, never their shape.
 _CONSOLIDATION_ROW_KEYS = ("surface", "decision", "reason", "overlap",
-                           "prior_id")
+                           "prior_id", "near_miss")
 
 
 def _capture_query_coverage(coverage) -> dict:
@@ -11766,9 +12195,18 @@ def _capture_consolidation_witness(block) -> dict:
       question is "how many ADDed over how many priors", and a histogram answers
       it without reading every row) and the rows themselves.
 
-    Bounded per row by ``_CONSOLIDATION_ROW_KEYS``: the rows carry the decision,
-    its reason code, the overlap and the matched id. A row that is not a dict is
-    dropped rather than guessed at.
+    Bounded per row by ``_CONSOLIDATION_ROW_KEYS``: the rows carry the surface,
+    the decision, its reason code, the overlap and the matched id. A row that is
+    not a dict is dropped rather than guessed at. ⚠️ That bound is on WHICH keys
+    ride, never on their shape: the five flat keys are copied verbatim
+    (``row[key]``, no type or closed-set check — see the note on
+    ``_CONSOLIDATION_ROW_KEYS``). The one nested member, ``near_miss``
+    (#15628), is the sole member that is projected — by `_capture_near_miss`,
+    member by member — so it is the one value here whose MEMBERS cannot arrive as
+    whatever a foreign producer wrote. The projection is per member, not
+    all-or-nothing: a dict with one usable member forwards that member alone
+    (measured: `{"priors": 192}` rides), and only a dict with NO usable member
+    becomes `{}` and is dropped.
     """
     empty = {"priors": {}, "decisions": {}, "candidates": []}
     if not isinstance(block, dict):
@@ -11782,7 +12220,11 @@ def _capture_consolidation_witness(block) -> dict:
     for row in block.get("candidates") or []:
         if not isinstance(row, dict):
             continue
-        kept = {key: row[key] for key in _CONSOLIDATION_ROW_KEYS if key in row}
+        kept = {key: row[key] for key in _CONSOLIDATION_ROW_KEYS
+                if key in row and key != "near_miss"}
+        near = _capture_near_miss(row.get("near_miss"))
+        if near:
+            kept["near_miss"] = near
         if not kept:
             continue
         candidates.append(kept)
@@ -11793,6 +12235,52 @@ def _capture_consolidation_witness(block) -> dict:
         return empty
     return {"priors": priors, "decisions": decisions,
             "candidates": candidates}
+
+
+#: Longest ``refused`` code ``_capture_near_miss`` will forward.
+_NEAR_MISS_CODE_CAP = 40
+
+
+def _capture_near_miss(value) -> dict:
+    """The ADD path's near-miss (#15628), projected onto three bounded members.
+
+    ``near_miss`` answers the question the flat row CANNOT on ``ADD``: *did the
+    prior set contain a claim that came close, and which gate refused it?* —
+    because ``overlap``/``prior_id``/``reason`` are the record's defaults there,
+    so "no prior came close" and "the closest prior scored 0.90 and was refused"
+    used to serialise IDENTICALLY (#15628's own diagnosis read the first when the
+    measurement could not tell them apart).
+
+    Types are checked HERE, per member, rather than trusting the allow-list: the
+    ``_CONSOLIDATION_ROW_KEYS`` list bounds WHICH keys ride, and this bounds what
+    each may hold — a number, a number, and a code that must be a MEMBER of the
+    producer's closed set (`extractor_v2._NEAR_MISS_CODES`), not merely a short
+    string. Membership is the bound that matters: a length cap alone would let a
+    stub extractor forward any 40-character prose of its choosing under a name a
+    reader treats as a refusal code. An UNIMPORTABLE producer therefore drops the
+    member instead of falling back to the cap — fail-closed on a diagnostic is
+    always the safe direction. A value that is not a dict (or whose members are
+    all unusable) becomes ``{}``, which the caller drops entirely, so a foreign
+    shape never appears as a near-miss that was never measured.
+    """
+    if not isinstance(value, dict):
+        return {}
+    out: dict = {}
+    overlap = value.get("overlap")
+    if isinstance(overlap, (int, float)) and not isinstance(overlap, bool):
+        out["overlap"] = round(float(overlap), 3)
+    priors = value.get("priors")
+    if isinstance(priors, int) and not isinstance(priors, bool) and priors >= 0:
+        out["priors"] = priors
+    refused = value.get("refused")
+    if isinstance(refused, str) and refused:
+        try:
+            from tortoise.extractor_v2 import _NEAR_MISS_CODES  # lazy: read at call time
+        except Exception:
+            _NEAR_MISS_CODES = frozenset()
+        if refused in _NEAR_MISS_CODES and len(refused) <= _NEAR_MISS_CODE_CAP:
+            out["refused"] = refused
+    return out
 
 
 def _capture_step_witness(out: dict, *, committed: int) -> dict:
@@ -11936,6 +12424,84 @@ def _capture_stats_with_step_witness(out: dict, committed: int) -> dict:
     stats = dict(out.get("stats") or {})
     stats[_STEP_WITNESS_KEY] = _capture_step_witness(out, committed=committed)
     return stats
+
+
+#: The receipt/read key the #15473 capture diagnostic rides under (#15541).
+#:
+#: ⛔ NOT ``diagnostics``. That key predates #15473 (#2335 WI-2) and means the RAW
+#: EXTRACTION ERROR strings on BOTH capture receipts — `_capture_resp_error_split`,
+#: which the sdk and hosted receipts each call for it. Serving the #15473 block
+#: under the same word would leave one key meaning two different things on two
+#: surfaces, i.e. the exact opposite of what #15541 asks for (a reader must not
+#: be able to tell which surface a `diagnostics` object came from). So the
+#: diagnostic gets its OWN key, on both surfaces.
+_CAPTURE_DIAGNOSTICS_KEY = "capture_diagnostics"
+
+
+def _capture_diagnostics(step_witness) -> dict | None:
+    """The #15473 diagnostic, as ONE object every surface serves identically.
+
+    #15541: the receipt's ``stats.step_witness`` answers *"why did this capture
+    not relate two contradictory claims?"* — the prior set the classifier was
+    handed (``consolidation``: prior counts, the per-decision histogram and one
+    row per adjudicated candidate) beside the retrieval that fed it (``search``:
+    ``mode``/``queries_run``/``hits``/``query_coverage``). Both are #15473's.
+    They existed only on the HTTP response, so an investigator who notices a
+    silent pair LATER had nothing to read.
+
+    This is the projection from the ONE witness dict to the ONE object:
+    ``capture_diagnostics`` is derived here and nowhere else, so the write-time
+    receipt and the after-the-fact read cannot drift into two shapes.
+
+    ``None`` — never a fabricated ``{}`` — when there is no witness at all: a
+    replay, the M2 lane, a keyless store-only capture, a stub extractor. The
+    read surfaces publish ``null`` for it and the receipts OMIT the key, so
+    "not collected" stays distinguishable from "collected and empty" (the
+    latter is the witness's own empty block: ``consolidation.priors == {}``).
+    """
+    if not isinstance(step_witness, dict):
+        return None
+    consolidation = step_witness.get("consolidation")
+    search = step_witness.get("search")
+    if not isinstance(consolidation, dict) and not isinstance(search, dict):
+        return None
+    return {
+        "search": search if isinstance(search, dict) else {},
+        "consolidation": consolidation if isinstance(consolidation, dict) else {},
+    }
+
+
+def _capture_diagnostics_stored(value) -> str | None:
+    """``capture_diagnostics`` as the JSON TEXT a graph property holds.
+
+    A FalkorDB property is a scalar (or a flat array), so the object is stored
+    as its JSON text under ``:Session.capture_diagnostics``.
+    ``sort_keys`` keeps the stored text deterministic, which is what lets a pin
+    compare the persisted bytes rather than a re-serialisation of them.
+    ``None`` stays ``None``: the capture's ``SET`` of a null property DELETES it
+    (FalkorDB semantics, the same mechanism #14232's phase clear relies on), so
+    "not collected" is an absent property and never an empty object.
+    """
+    if value is None:
+        return None
+    return _json.dumps(value, sort_keys=True)
+
+
+def _capture_diagnostics_read(raw) -> dict | None:
+    """The stored JSON text back to an object — ``None`` for anything unreadable.
+
+    Fail-soft by design: a pre-#15541 session has no property, and a value this
+    cannot parse is a session whose diagnostic is NOT readable. Both report
+    ``None`` (absent) rather than a fabricated ``{}``, which is the distinction
+    #15541's acceptance turns on.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = _json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _emit_capture_observation(*, session_id: str, lane: str, mode: str,
@@ -14232,8 +14798,20 @@ def _drop_vector_props(row: dict) -> dict:
     return {k: v for k, v in row.items() if k not in _ROW_VECTOR_PROPS}
 
 
-def _ledger_record(label: str, rows: list[dict], *, kind: str | None = None,
-                   seed: str | None = None) -> None:
+#: `read_ledger.ENTITY_TYPE_TO_LABEL` mirrored for the two aliases that are not
+#: `type.capitalize()` — see `_ledger_label_for_type` for why the mirror exists
+#: (the ledger module is not imported when the ledger is off).
+_LEDGER_ENTITY_TYPE_TO_LABEL: dict[str, str] = {
+    "document": "Source",
+    "operator": "Point",
+}
+
+
+def _ledger_record(label: str | None, rows: list[dict], *,
+                   kind: str | None = None,
+                   seed: str | None = None,
+                   rows_by_type: dict[str, list[dict]] | None = None,
+                   returned: int | None = None) -> None:
     """#7983/#13084: feed the READ LEDGER (the instrument for `f` and the mix).
 
     Called from EVERY caller-facing row-returning read path that has a known
@@ -14265,24 +14843,66 @@ def _ledger_record(label: str, rows: list[dict], *, kind: str | None = None,
     well, INCLUDING when the call returned nothing (the mix counts calls; a hit
     distribution is a different, flattering question).
 
+    ``label`` may be ``None`` for a CALL that named no node and resolved none —
+    the subgraph door's unresolvable seed (#15546): there is no coordinate to
+    key it by, and inventing one would put a label on a population the ledger
+    never observed. ``rows`` must then be empty; the query event is still
+    recorded, because the mix counts QUESTIONS ASKED.
+
     ⛔ ``seed`` IS THE DOOR'S OWN START KEY, passed by the caller that HAS one —
-    and NOTHING is synthesised when it does not. The two doors wired with
-    ``kind="traversal"`` today (``recall_state``, ``recall_gaps``) are filtered
-    and ranked retrieval over a pool, not seeded walks: they have no start key,
-    so they record none and land in the report's ``unseeded`` holes. Substituting
-    the rank-0 RETURNED row instead would answer a different question — "was the
-    first row I handed back already read", which for ``recall_gaps`` is close to
-    the COMPLEMENT of whether the traversal's origin was resident — and a hook
-    that answers a flattering question in the metric's own name is the failure
-    mode this instrument exists to avoid. A door with a real seed
-    (``recall_subgraph(seed=…)``) passes it once #8877 turns that leg on.
+    and NOTHING is synthesised when it does not. ``recall_state`` and
+    ``recall_gaps`` are filtered and ranked retrieval over a pool, not seeded
+    walks: they have no start key, so they record none and land in the report's
+    ``unseeded`` holes. Substituting the rank-0 RETURNED row instead would answer
+    a different question — "was the first row I handed back already read", which
+    for ``recall_gaps`` is close to the COMPLEMENT of whether the traversal's
+    origin was resident — and a hook that answers a flattering question in the
+    metric's own name is the failure mode this instrument exists to avoid.
+    ``recall_subgraph`` is the one traversal with a REAL start key, and it passes
+    it since #15546 (both for a resolved seed and for a seed the record repaired,
+    where the key is the node that was fetched).
 
     OFF by default and never imported when off: one env lookup (the #4097 truthy
     contract), and a ledger failure is swallowed inside the module (a measurement
     may not break the thing it measures).
+
+    ⛔ ``rows_by_type`` IS FOR A BATCH THAT SPANS LABELS — the subgraph door's
+    answer, where every node carries its OWN label in ``type``
+    (``ranking.SubgraphExpander`` writes ``node["type"] = label.lower()``).
+    ``read_ledger.row_key`` applies the ONE label it is handed to EVERY row, so
+    handing it the seed's label for the whole batch writes
+    ``("Point", <object id>)`` for the ``:Object`` nodes a Point seed's answer
+    always carries — a coordinate no stock line can ever join — while the
+    ``(Object, id)`` read that really happened is never recorded, leaving `f`'s
+    numerator SHORT (the flattering direction `row_key`'s own docstring names).
+    ⛔ A label whose CONTRACT key the served node shape does not carry stays an
+    UNRESOLVED read, and that is deliberate rather than repaired: a subgraph node
+    carries `id`/`type`/`content` and nothing else, while
+    `read_ledger.KEY_FIELDS` keys `Source` on `url` and `Event` on `eventId` — so
+    those rows are recorded under their OWN label as the module's counted
+    `unresolved` holes (`fold().unresolved_reads`, printed by the census), never
+    under a fabricated coordinate. Writing `url = id` here would be right today
+    (`register_source`: the URL is a Source's identity) and wrong the moment the
+    two diverge, and a wrong coordinate reads as a READ of a stock key — the
+    direction that inflates `f`. Keys are the ``entity_type`` spelling of a label
+    and are mapped by :func:`_ledger_label_for_type`, a MIRROR of
+    `read_ledger.label_for_entity_type` pinned equal to it by
+    `tests/test_recall_gaps_subgraph.py` (the ledger module itself is only
+    imported inside the gate below). ``label`` still names the QUESTION for the
+    query event (the door's seed label) and may be given with empty ``rows``.
+
+    ⛔ ``returned`` IS FOR AN ANSWER SERVED BUT NOT A CACHE READ — the subgraph
+    door's faulted-in seed. The row must not be recorded as a `read` (a `read`
+    event means the CACHE served that coordinate, and this one came from the
+    record, so recording it made a repeated cold seed read `hot`), while the call
+    did serve one node, so `returned=1` keeps the mix honest rather than
+    reporting "asked, served nothing". Defaults to the rows recorded, which is
+    what every other caller means.
     """
     rows = rows or []
-    if not rows and kind is None:
+    by_type = {t: list(group) for t, group in (rows_by_type or {}).items()
+               if group}
+    if not rows and not by_type and kind is None:
         return
     # #14011: the SAME served-row event feeds the window-local usage counter, into
     # ITS OWN artifact (`SEARCH-ARCHITECTURE.md` §7: the ledger is a measurement
@@ -14291,6 +14911,10 @@ def _ledger_record(label: str, rows: list[dict], *, kind: str | None = None,
     # two flags arm independently, so an instance may want a residency signal
     # without a measurement ledger, or the reverse.
     _usage_record(label, rows)
+    for _type, group in by_type.items():
+        _usage_record(_ledger_label_for_type(_type), group)
+    total_rows = (len(rows) + sum(len(group) for group in by_type.values())
+                  if returned is None else returned)
     if not is_truthy(os.environ.get("TORTOISE_READ_LEDGER")):
         return
     try:
@@ -14298,11 +14922,35 @@ def _ledger_record(label: str, rows: list[dict], *, kind: str | None = None,
     except Exception:  # pragma: no cover — a broken install must not break a read
         return
 
+    # ⛔ THE QUESTION IS RECORDED BEFORE THE ROWS IT SERVED, and the order is a
+    # MEASUREMENT rather than tidiness: `read_ledger.fold` answers "was the seed
+    # already resident" from the reads ABOVE the query line in file order, and a
+    # traversal's seed is always among the rows it served (`SubgraphExpander`
+    # seeds the node set with the START key). Recording the rows first therefore
+    # made the seed count ITSELF and reported a 100 % seed hit rate for every
+    # seeded traversal — a rate that cannot say anything about residency, in the
+    # one figure this instrument exists to produce.
+    if kind is not None:
+        read_ledger.record_query(kind, label=label, returned=total_rows,
+                                 seed=seed)
     if rows:
         read_ledger.record_rows(label, rows)
-    if kind is not None:
-        read_ledger.record_query(kind, label=label, returned=len(rows),
-                                 seed=seed)
+    for _type, group in by_type.items():
+        read_ledger.record_rows(_ledger_label_for_type(_type), group)
+
+def _ledger_label_for_type(node_type: str) -> str | None:
+    """The graph LABEL a subgraph node's ``type`` names, without the import.
+
+    ⛔ A MIRROR, and deliberately so: `read_ledger.label_for_entity_type` is
+    that map's home, but the ledger module is only imported INSIDE
+    `_ledger_record`'s own gate ("never imported when off" — the module's own
+    contract), and this label is also needed for the usage counter, which arms on
+    a different flag. `tests/test_recall_gaps_subgraph.py` pins this function
+    EQUAL to `read_ledger.label_for_entity_type` over every type it accepts, so
+    the mirror cannot drift.
+    """
+    return _LEDGER_ENTITY_TYPE_TO_LABEL.get(node_type,
+                                            node_type.capitalize()) or None
 
 
 #: ``entity_type`` values that resolve to a ``:Point`` read — the only rows
@@ -16827,6 +17475,12 @@ class TortoiseSDK:
         that passes the parameter explicitly AND a prop named ``ts`` keeps the
         old ``event.update(extra)`` precedence.
         """
+        # #15707 axis 3 — ONE resolution for BOTH journals. This is the
+        # `#9078` lesson, and calling `_recorded_by_envelope()` once per branch
+        # was the shape that would have re-created the divergence it closes: the
+        # graph payload and the JSONL envelope are two copies of one fact, so
+        # they must be two copies of one READ.
+        _recorded_by = _recorded_by_envelope()
         # ── Graph event store (#432) ──────────────────────────────
         # #2353: `PointRevised` (content/validity/status revisions) is a
         # JSONL-only record by default — the store carries claim TRANSITIONS,
@@ -16857,6 +17511,14 @@ class TortoiseSDK:
                     graph_payload = {}
             if actor is not None:
                 graph_payload["actor_user_id"] = actor
+            # #15707 axis 3: the recording audit trail, LAST (beside the
+            # `#2600` actor write above, as the owner ruling specifies) and
+            # ONLY when a context actually resolves. `RecordingContext.resolve`
+            # deliberately returns None for "nothing but an actor", so a
+            # write with no harness/client/model/session identity keeps the
+            # envelope byte-identical to what shipped before this.
+            if _recorded_by is not None:
+                graph_payload["recorded_by"] = _recorded_by
             # #9208: bound BEFORE the try so the handler below cannot raise
             # `NameError` on the one path where `_get_proj()` (or the import)
             # is itself what failed — an exception in an exception handler
@@ -17049,6 +17711,10 @@ class TortoiseSDK:
         # (after event.update(extra)), matching the graph branch order.
         if _jsonl_actor is not None:
             event["actor_user_id"] = _jsonl_actor
+        # #15707 axis 3: the same LAST write on the JSONL envelope, from the
+        # ONE resolution taken at the head of this method.
+        if _recorded_by is not None:
+            event["recorded_by"] = _recorded_by
         # #13331 — ONE CHOKEPOINT (epic #7879 surface S2). The append, the
         # record projection and the cache fold are now ONE call, so this door
         # cannot order them differently from the SDK's or the miner's. The
@@ -20071,7 +20737,9 @@ class TortoiseSDK:
     @_declares_apply_first_write_lane("_stamp_capture_attempt_state")
     def _stamp_capture_attempt_state(self, proj, session_id: str, *,
                                      capture_ok: bool,
-                                     capture_extractor: str) -> None:
+                                     capture_extractor: str,
+                                     capture_diagnostics: dict | None = None
+                                     ) -> None:
         """Record the #2335 WI-2b attempt outcome on the `:Session`, then journal it.
 
         ⛔ WHY THIS IS ITS OWN DOOR (#9206 review). Same shape as
@@ -20089,20 +20757,48 @@ class TortoiseSDK:
         ONLY after the live SET succeeded, so live and replay stay in lockstep
         (that null was consumed by the TRUE-retry gate above — a session whose
         capture FAILED silently stopped retrying).
+
+        #15541: the same statement carries ``capture_diagnostics`` — the #15473
+        diagnostic block, as JSON TEXT (a FalkorDB property is a scalar) —
+        because THIS is the one moment it exists and the one place the attempt's
+        outcome is recorded. Writing it beside ``capture_ok`` rather than in a
+        second round trip is what keeps the diagnostic from being a field a
+        crash between two writes can lose, and it is why the persisted value is
+        the SAME object the receipt returns (both come from
+        `_capture_diagnostics`). ``None`` deletes the property on FalkorDB, so a
+        keyless/store-only capture leaves it absent — never ``{}``.
         """
+        _diag_text = _capture_diagnostics_stored(capture_diagnostics)
         self._graph_write_with_retry(
             lambda: proj.g.query(
                 "MATCH (s:Session {id:$sid}) "
                 "SET s.capture_ok=$ok, "
-                "    s.capture_extractor=$extractor",
+                "    s.capture_extractor=$extractor, "
+                # ⛔ coalesce, NOT a plain assignment (#15541): an attempt that
+                # collected no diagnostic (a keyless store-only capture, an
+                # extractor that returned before its witness) must not ERASE the
+                # one an earlier attempt of the same session persisted — the
+                # diagnostic describes the session, and the receipt publishes
+                # the same "collected now, else persisted" rule. A session that
+                # never had one stays absent (`SET null` deletes on FalkorDB).
+                "    s.capture_diagnostics=coalesce($diag, s.capture_diagnostics)",
                 params={"sid": session_id, "ok": capture_ok,
-                        "extractor": capture_extractor}),
+                        "extractor": capture_extractor,
+                        "diag": _diag_text}),
             what="capture attempt-outcome stamp",
         )
         self._emit_event(
             "SessionRecorded", id=session_id,
             capture_ok=capture_ok,
-            capture_extractor=capture_extractor)
+            capture_extractor=capture_extractor,
+            # ⛔ The trailing record is the property's ONLY journal carrier
+            # (#4911/#3664's rule: a raw graph SET on the capture path MUST
+            # emit one under the same gate as the write, or a journal-only
+            # rebuild restores the Session without it and live/replay diverge).
+            # ``_fold_session_recorded`` carries it. Omitted — not nulled —
+            # when nothing was collected, matching the live SET's delete.
+            **({"capture_diagnostics": _diag_text}
+               if _diag_text is not None else {}))
 
     # ⛔ #4282 (owner ruling 2026-10-27) deleted the PUBLIC name
     # `TortoiseSDK.capture_session`; the surface was 124 methods then and is 119 today
@@ -20360,7 +21056,14 @@ class TortoiseSDK:
         session_row = proj.g.query(
             "OPTIONAL MATCH (s:Session {id:$sid}) "
             "RETURN count(s) AS n, s.capture_ok AS ok, "
-            "s.capture_extractor AS extractor",
+            "s.capture_extractor AS extractor, "
+            # #15541: APPENDED at the END — the "not collected" state of a
+            # pre-#15541 / keyless / replayed session, read from the SAME probe
+            # that already answers the replay gate (no second round trip). The
+            # receipt below publishes it so a REPLAY of a session that HAS a
+            # persisted diagnostic answers with that diagnostic rather than
+            # `null` — the session's answer, which is what both surfaces promise.
+            "s.capture_diagnostics AS diag",
             params={"sid": session_id},
         ).result_set[0]
         session_existed = bool(session_row[0])
@@ -20386,6 +21089,11 @@ class TortoiseSDK:
         # request runs v2 (env != m2) — otherwise replay.
         prior_capture_ok = session_row[1]
         prior_capture_extractor = session_row[2]
+        # #15541: the diagnostic a PREVIOUS capture persisted, if any. Held for
+        # the receipt (a replay reports the session's answer, not this
+        # request's) and never written back by an attempt that collected none —
+        # see the stamp below.
+        prior_capture_diagnostics = _capture_diagnostics_read(session_row[3])
         # #3892: a keyless capture records lane "none" (no lane ran), and a
         # FAILED prior attempt is re-attempted (#2335 TRUE retry) — that is
         # how a session captured without a key gets its memory points once a
@@ -21007,6 +21715,18 @@ class TortoiseSDK:
         _record_session_state = (
             (not session_existed) if no_provider
             else (not session_existed or retry_failed_capture))
+        # #15541: the diagnostic block THIS attempt collected, if any. It is the
+        # SAME object the receipt returns (both from `_capture_diagnostics`), so
+        # "read it now" and "read it later" cannot drift. On a replay or a
+        # keyless/store-only capture there is no witness — `_capture_diagnostics`
+        # yields None and the surface publishes the session's PERSISTED value
+        # (`prior_capture_diagnostics`), so both surfaces answer about the
+        # SESSION rather than about the request.
+        _diagnostics_collected = _capture_diagnostics(
+            (meta.get("stats") or {}).get(_STEP_WITNESS_KEY))
+        _diagnostics_out = (_diagnostics_collected
+                            if _diagnostics_collected is not None
+                            else prior_capture_diagnostics)
         if _record_session_state:
             # #2335 WI-2b: the attempt outcome is recorded ONLY on a genuine
             # attempt (fresh OR retry) — a replay performs NO Session write
@@ -21039,7 +21759,8 @@ class TortoiseSDK:
                 self._stamp_capture_attempt_state(
                     proj, session_id,
                     capture_ok=_capture_ok_record,
-                    capture_extractor=_capture_extractor_record)
+                    capture_extractor=_capture_extractor_record,
+                    capture_diagnostics=_diagnostics_collected)
             except Exception as exc:  # pragma: no cover - graph hiccup
                 extraction_warnings.append(
                     f"capture_ok state write failed: {type(exc).__name__}")
@@ -21108,6 +21829,17 @@ class TortoiseSDK:
             # capture, {"unattributed": N} on an M2 capture that reached the
             # provider, #3824). Additive.
             "stats": meta.get("stats") or {},
+            # #15541: the #15473 diagnostic — the prior set the classifier was
+            # handed, the retrieval that fed it, and one row per adjudicated
+            # candidate — under its OWN key, the SAME object
+            # `GET /v1/sessions/<id>` serves for this session. ADDITIVE like the
+            # other receipt-only blocks (`relation_write`,
+            # `source_change_notices`): omitted, never `null`/`{}`, when nothing
+            # was collected — so "not collected" and "collected and empty" are
+            # different receipts. (The session VIEW publishes `null` for the
+            # same state: its key set is a pinned projection.)
+            **({_CAPTURE_DIAGNOSTICS_KEY: _diagnostics_out}
+               if _diagnostics_out is not None else {}),
             # #4911: how many credential-shaped spans this capture redacted
             # before the turn text was persisted. Always present (0 when
             # nothing matched) so "we checked and found nothing" is
@@ -23518,6 +24250,11 @@ class TortoiseSDK:
         # operators, the edges and the journal rows must go while the node that
         # identifies them still exists.
         try:
+            # ⛔ RESET FIRST: a delete that removes no set membership must report NO
+            # receipt, never the previous delete's. (Measured shape: the attribute
+            # is the seam the MCP door reads, so a stale value would attribute one
+            # entity's destroyed couplings to another's delete.)
+            self.last_choice_set_receipt = None
             _cascade_receipt = self._choice_set_delete_cascade(id)
         except Exception:  # noqa: BLE001, RUF100 — best-effort, like every
             # journal half: a set bookkeeping failure must not turn a requested
@@ -23528,12 +24265,10 @@ class TortoiseSDK:
         else:
             if _cascade_receipt:
                 # ⛔ THE RECEIPT IS PUBLISHED, NOT ONLY LOGGED (§6.3/§9 want it in the
-                # REPLY). `delete_knowledge` returns a BOOL, so putting text in its
-                # reply is a surface change this lane has no approval for. The
-                # additive seam is an instance attribute the MCP/REST layer reads
-                # and attaches once that approval exists — so the count is
-                # reachable by a caller today instead of living in a log line
-                # nobody sees.
+                # REPLY). The SDK's `delete_knowledge` contract is a bool, so the
+                # MCP door attaches this attribute as an ADDITIVE `choice_sets` key
+                # (owner-approved 2026-12-08) — the loss is reported, and the two
+                # keys the reply always had are unchanged.
                 self.last_choice_set_receipt = _cascade_receipt
                 _logger.info("delete %r: choice sets — %s", id, _cascade_receipt)
         if resolved[0]["label"] == "Point":
@@ -23978,8 +24713,134 @@ class TortoiseSDK:
                 return {**_res, **_echo}
             return _res
 
+        # ── #15195: the decision SELECTION ──────────────────────────
+        # `selectedIn` is the selection counterpart of the `consideredIn` menu.
+        # Three things happen here that the generic edge write must not skip:
+        # the MENU edge is self-healed (a selected option was necessarily
+        # weighed), the decision is CONCLUDED (an unset `endedAt` is stamped, and
+        # the reply says so), and a call on a decision that was called off or
+        # replaced is refused. See `decide_wiring.participation_roles` for the
+        # derivation these three facts feed.
+        _selection_echo: dict = {}
+        if rel == "selectedIn":
+            _proj_sel = self._get_proj()
+            _found = _proj_sel.g.ro_query(
+                "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
+                "RETURN d.eventKind, d.status, d.endedAt LIMIT 1",
+                params={"did": to_id},
+            ).result_set
+            if not _found:
+                raise ValueError(
+                    f"Refused: `selectedIn` points at an :Event, and {to_id!r} "
+                    "is not one. WHAT TO DO: link the selection to the decision "
+                    "Event (`eventKind: decision`) that chose it.")
+            _sel_kind, _sel_status, _sel_ended = _found[0]
+            if (_sel_kind or "") != "decision":
+                raise ValueError(
+                    f"Refused: {to_id!r} is an :Event of kind {_sel_kind!r}, and "
+                    "only a decision records a selection. WHAT TO DO: link to "
+                    "the `eventKind: decision` event, or record this as a plain "
+                    "`consideredIn` menu edge if it was only weighed.")
+            if _sel_status in ("deprecated", "superseded"):
+                raise ValueError(
+                    f"Refused: the decision {to_id!r} is {_sel_status!r} — it "
+                    "was called off or replaced, so it cannot select anything. "
+                    "WHAT TO DO: reopen it (a `live` decision with no `endedAt`), "
+                    "then record the selection.")
+            if not _sel_ended:
+                # A selection IS the act of concluding (ADR practice: the
+                # decision date is the moment it is recorded). The stamp is
+                # ECHOED — AX rule 1: supplying a meaning is never silent — and
+                # an explicit `endedAt` passed by the caller wins over it.
+                # ⛔ FULL PRECISION, `_now_iso()` — see `_file_decision` step 2:
+                # `startedAt` is microsecond-precise, so a second-precision end
+                # simultaneously inverted the window (Z < .) and, once the start
+                # was truncated to match, would have collapsed two same-second
+                # decisions onto one ordering key (`decision_lifecycle`).
+                _stamp = _now_iso()
+                self.update_knowledge(to_id, endedAt=_stamp, status="live")
+                _selection_echo["concluded"] = {
+                    "endedAt": _stamp,
+                    "basis": ("a selection concludes the decision; the decision "
+                              "date is the moment it was recorded"),
+                }
+            # MENU SELF-HEAL: selecting X entails weighing X, so a missing menu
+            # edge is SUPPLIED rather than refused (AX rule 1) and echoed.
+            _in_menu = _proj_sel.g.ro_query(
+                "MATCH (s)-[:consideredIn]->(d:Event) "
+                "WHERE s.id = $sid "
+                "AND (d.id = $did OR d.eventId = $did) RETURN 1 LIMIT 1",
+                params={"sid": from_id, "did": to_id},
+            ).result_set
+            if not _in_menu:
+                # ⛔ ECHO ONLY WHAT WAS WRITTEN. `create_edge` returns
+                # `created: False` (no raise) when it cannot resolve an
+                # endpoint, and its resolver is WIDER than the `s.id = $sid`
+                # probe above (`id|eventId|url` for the source) — so an
+                # unconditional echo could report `added_to_menu` beside
+                # `edge.created: False`, a supplied meaning that is a fiction
+                # (AX rule 1).
+                _supplied = self._create_edge("consideredIn", from_id, to_id)
+                if _supplied.get("created"):
+                    _selection_echo["added_to_menu"] = {
+                        "relation": "consideredIn",
+                        "basis": "a selected option was necessarily weighed",
+                    }
         _res = _dispatch(
             "create_edge", lambda: self._create_edge(rel, from_id, to_id))
+        # ── #15147 S10: the CLOSE READING, written at the close ────────────
+        # The numbers the ranking saw are recorded as ordinary measurements
+        # (`tortoise.decision_readings`), because a concluded decision owes its
+        # close record (design §6) and this door is the ONE place a decision
+        # becomes concluded (#15195). It runs AFTER the edge lands, so a refused
+        # selection writes no numbers, and it is IDEMPOTENT by an existence test
+        # (a re-issued selection must not append a second close record).
+        # ⛔ BEST-EFFORT, AND ECHOED — never raised and never silent (AX Rule 1).
+        # The selection is the RECORD of the decision; the reading is its audit.
+        # Losing the record because the audit failed would be the worse failure,
+        # and a swallowed failure would be the false PASS this repo's guards
+        # exist to remove — so a failure lands in the reply as
+        # `close_readings.error` and in the log, and the repair is one call:
+        # `decision_readings.close_readings(sdk, <decision id>)`.
+        if rel == "selectedIn" and isinstance(_res, dict):
+            try:
+                from .decision_readings import close_readings as _close_readings
+
+                # Since #15671's review the flag's default IS this arm
+                # (`if_absent=True` is the idempotent one), so the door says so
+                # explicitly rather than leaning on a default it does not own.
+                _close = _close_readings(self, to_id, if_absent=True)
+                _selection_echo["close_readings"] = {
+                    "written": len(_close.get("written") or []),
+                    "skipped": _close.get("skipped") or [],
+                    "as_of": _close.get("as_of"),
+                    "reason": _close.get("reason"),
+                    "unlinked": _close.get("unlinked") or [],
+                    "provenance_unlinked":
+                        _close.get("provenance_unlinked") or [],
+                }
+            except Exception as _close_exc:  # the decision stands regardless
+                _logger.warning(
+                    "close readings NOT written for decision %s: %s", to_id,
+                    _close_exc)
+                # ⛔ `written` is UNKNOWN, not 0: the failure can land mid-loop,
+                # and reporting zero beside a stored reading is the false
+                # negative this echo exists to avoid. The retry COMPLETES the
+                # record (presence is tested per option), so the count is never
+                # the thing the caller has to reconstruct.
+                _selection_echo["close_readings"] = {
+                    "written": None,
+                    "error": str(_close_exc),
+                    "basis": ("the selection was recorded; the close reading "
+                              "is a separate write and failed part-way — some "
+                              "readings may exist. Retry it with "
+                              "tortoise.decision_readings.close_readings(sdk, "
+                              "<decision id>), which COMPLETES the record rather "
+                              "than duplicating it (`if_absent` defaults to "
+                              "True, the idempotent arm)"),
+                }
+        if _selection_echo and isinstance(_res, dict):
+            _res = {**_res, **_selection_echo}
         if _inferred and isinstance(_res, dict):
             # A verb the caller did not state was supplied from the declarations,
             # so it is ECHOED (AX Rule 1: supplying a meaning is never silent).
@@ -26127,7 +26988,7 @@ class TortoiseSDK:
             raise ValueError(
                 f"Point {point_id!r} carries the :Event label — {method} "
                 f"cannot terminalize it: an :Event's lifecycle is the DECISION "
-                f"state table (`status`/`endedAt`/`outcome`), so a Point-lane "
+                f"state table (`status`/`endedAt`), so a Point-lane "
                 f"terminal word is a value no reader names (#11825/#15147)")
         if kind == "operator" and not allow_operator:
             raise ValueError(
@@ -29288,34 +30149,50 @@ class TortoiseSDK:
     # ── Temporal belief timeline (W-4, #786, DE2E-6) ───────────────
 
     def _belief_timeline(self, topic: str, limit: int = 50) -> list[dict]:
-        """Dated, ordered belief chain for a topic (plan §6.1, J-4, DE2E-6).
+        """Dated, ordered chain of DECISIONS about a topic (plan §6.1, J-4, DE2E-6).
 
-        Returns decision Points aboutObject-connected to the topic entity,
-        ordered by validFrom ascending, each shaped as
-        {content, pointKind, validFrom, status, linked_by, related} where
-        linked_by is the temporal edge (NAND via an operator, or CORRECTS via
-        supersede_point) to the NEXT point in the chain, and related holds
-        the linked point ids.
+        ⛔ #15147 S7 — IT SERVES DECISION **EVENTS**, NOT DECISION POINTS. A
+        decision is an ``:Event {eventKind: decision}`` with a lifecycle
+        (``docs/plans/2026-12-03-decision-process-and-options.md`` §1), so a read
+        whose whole population was "Decision Points" stopped matching every
+        decision written after #15147 — a surface that keeps answering, correctly,
+        about nothing.
 
-        An undated point (absent ``validFrom`` ⇒ open/unbounded start, §4.7)
-        sorts FIRST — before every dated entry — never as the newest belief
-        (#3654).
+        Returns the CONCLUDED decisions (``endedAt`` set AND at least one
+        ``selectedIn`` edge — ``decision_lifecycle.concluded_decisions``'s rule,
+        keyed on the EDGES and never on the word) aboutObject-connected to the topic
+        entity, oldest first, each shaped as
+        ``{decision_id, content, eventKind, endedAt, status, selected}``.
 
-        ``limit`` is a NEWEST-END window: it returns at most the newest
-        ``limit`` entries of the chain — the current belief is the last of
-        them — never the oldest (#7293).
+        ⛔ ``selected`` IS A LIST, and ``outcome`` is GONE (#15195). The old row
+        carried a single ``outcome`` string, which could only ever hold one chosen
+        option — so a decision that ratified a POOL of them would have had to drop
+        its other selections. The record's selection is its ``selectedIn`` edges,
+        so the read serves ALL of them; a caller that wants "which one" reads the
+        single-element list, and "chose several" is ordinary rather than
+        unrepresentable.
+
+        A decision that ENDED WITHOUT an outcome — called off (``deprecated``) or
+        replaced before concluding (``superseded``) — is not in this chain: it did
+        not conclude. ``status`` is still per-row, so a concluded-then-replaced
+        decision stays readable in it AS replaced (design §1.1's second OVERRIDES),
+        which is how "which superseded which" is answered: the word on the earlier
+        record plus its position in the chain.
+
+        ``limit`` is a NEWEST-END window: it returns at most the newest ``limit``
+        entries of the chain — the current decision is the last of them — never the
+        oldest (#7293).
 
         ``topic`` is an id or a NAME coordinate, resolved through
         ``entity_identity.resolve_entity_id`` (#5509). A name is a mutable
         natural key: under #3590 D2 two live Objects may hold it, so the read
         must resolve to EXACTLY ONE live Object and never union both carriers'
-        decision Points into one chain (measured: renaming an unrelated
-        company to a topic's name appended its decisions to that topic's
-        timeline). Two or more live carriers REFUSES
-        (:class:`AmbiguousEntityName`, the non-folded entry already recorded by
-        the resolver); no live holder (absent, or held only by terminal
-        carriers — D2's ``single_terminal_holder_reference``) yields ``[]`` and
-        records the refusal, so it is distinguishable from a union.
+        decisions into one chain (measured: renaming an unrelated company to a
+        topic's name appended its decisions to that topic's timeline). Two or more
+        live carriers REFUSES (:class:`AmbiguousEntityName`, the non-folded entry
+        already recorded by the resolver); no live holder (absent, or held only by
+        terminal carriers — D2's ``single_terminal_holder_reference``) yields
+        ``[]`` and records the refusal, so it is distinguishable from a union.
 
         ``canonical_name`` is matched by the resolver's name arm, not by this
         read: it is a second spelling of the same natural key, so it takes the
@@ -29375,90 +30252,64 @@ class TortoiseSDK:
         else:
             entity_predicate = "o.id = $oid"
             _space_params = {}
-        # The DB window MUST be taken from the NEWEST end (#7293). The former
-        # `ORDER BY p.validFrom LIMIT` was ASCENDING, so it truncated to the
-        # OLDEST rows and the `entries[-limit:]` tail below could only re-take
-        # the tail of an already-oldest set — `limit=1` returned the earliest
-        # belief, not the current one.
+        # The WINDOW must land on the NEWEST end (#7293): `limit=1` returns the
+        # CURRENT decision, never the earliest one. The concluded test is
+        # `decision_lifecycle`'s own pair of coalesced predicates (an absent
+        # field, a null and the projection's empty string are the same absence),
+        # so this read cannot answer differently from the module that owns the
+        # rule; the KIND test is `names_a_decision` in Python below, for the
+        # reasons `_KIND_PREFILTER` records (namespaces, case, padding).
         #
-        # FalkorDB orders NULL LAST ascending and FIRST descending (measured
-        # on four points, #7293): a bare `validFrom DESC` would pull an undated
-        # row — the OLDEST belief per §4.7 — into a small window and could
-        # evict the genuinely newest dated point. `(p.validFrom IS NULL)` sorts
-        # `false` (dated) before `true` (undated), so this DESC window is
-        # newest-dated first, undated last, matching the Python global sort.
-        rows = proj.g.query(
-            "MATCH (p:Point {pointKind:'decision'})-[:aboutObject]->"
-            "(o:Object) "
-            "WHERE (p.is_operator IS NULL OR p.is_operator = false) "
-            f"AND {entity_predicate} "
-            "RETURN p.id, p.content, p.validFrom, p.status, p.outdated "
-            "ORDER BY (p.validFrom IS NULL), p.validFrom DESC LIMIT $limit",
-            params={"oid": entity_id, "limit": limit, **_space_params},
+        # ⛔ THE KIND FILTER COMES BEFORE THE WINDOW, and the window is therefore
+        # NOT a Cypher `LIMIT` — the same order `decision_lifecycle._decision_rows`
+        # takes, for the reason recorded there: `CONTAINS 'decision'` is a
+        # SUPERSET of `names_a_decision` (it admits `indecision`, `decision_x`), so
+        # a Cypher `LIMIT` caps the SUPERSET and lets rows the predicate REJECTS
+        # consume the window. That is under-returning, not a rounding error:
+        # measured, two concluded decisions plus two NEWER non-decision events
+        # returned `[]` at `limit=2` — a chain that says "no decisions" about a
+        # topic that has them, which is the exact failure S7 exists to end.
+        from .lifecycle_vocabulary import DECISION_EVENT_KIND, names_a_decision
+        # ⛔ THE SELECTION IS A JOIN, NOT A FIELD (#15195). `MATCH (s)-[:selectedIn]->
+        # (e)` IS the concluded test — a decision that ended without choosing has
+        # zero such edges and lands in no row — so the retired `outcome` test is
+        # replaced by the edge that carries the same fact with no single-value cap.
+        # It is the same shape `decision_lifecycle.concluded_decisions` takes, and
+        # that module remains the owner of the rule; this read only adds the topic
+        # scope and the newest-end window.
+        #
+        # ⛔ `ro_query`, never `query`: this is a READ, and GRAPH.QUERY CREATES the
+        # graph it does not find. §17.1's census reds a read that reaches the write
+        # handle with no declared lane, and it is right to — the write handle is how
+        # a read becomes an undeclared write.
+        rows = proj.g.ro_query(
+            "MATCH (s)-[:selectedIn]->(e:Event)-[:aboutObject]->(o:Object) "
+            f"WHERE {entity_predicate} "
+            "  AND coalesce(e.endedAt, '') <> '' "
+            f"  AND toLower(coalesce(e.eventKind, '')) CONTAINS '{DECISION_EVENT_KIND}' "
+            "RETURN coalesce(e.id, e.eventId), e.name, e.eventKind, "
+            "       e.endedAt, e.status, "
+            "       collect(DISTINCT coalesce(s.id, s.eventId)) "
+            "ORDER BY e.endedAt DESC",
+            params={"oid": entity_id, **_space_params},
         ).result_set
-        entries = [list(r) for r in rows]
-        # Superseded priors dropped out of the topic query (supersede_point
-        # transferred their aboutObject edges) — re-attach them via the
-        # CORRECTS chain so the timeline keeps the outdated belief (#1080).
-        if entries:
-            topic_ids = [r[0] for r in entries]
-            old_rows = proj.g.query(
-                "MATCH (cur:Point)-[:CORRECTS]->(old:Point {pointKind:'decision'}) "
-                "WHERE cur.id IN $ids "
-                "RETURN old.id, old.content, old.validFrom, old.status, "
-                "       old.outdated ORDER BY old.validFrom",
-                params={"ids": topic_ids},
-            ).result_set
-            known = {r[0] for r in entries}
-            for r in old_rows:
-                if r[0] not in known:
-                    entries.append(list(r))
-            # Globally ordered by validFrom (superseded priors appended).
-            # `not is None` puts an absent validFrom (open start, §4.7) FIRST
-            # — undated is the oldest, never the newest (#3654): the old
-            # `is None` key sorted them last, and the `[-limit:]` tail then
-            # presented an undated point as the current belief.
-            entries.sort(key=lambda e: (e[2] is not None, e[2] or ""))
-        out = []
-        ids = [e[0] for e in entries]
-        for pid, content, vf, status, outdated in entries[-limit:]:
-            # Temporal link to the NEXT point in the chain.
-            linked_by = None
-            related = []
-            for other_id in ids:
-                if other_id == pid:
-                    continue
-                nand = proj.g.query(
-                    "MATCH (op:Point {is_operator:true})-[:NAND]->"
-                    "(:Point {id:$a}), "
-                    "(op)-[:NAND]->(:Point {id:$b}) RETURN count(op)",
-                    params={"a": pid, "b": other_id},
-                ).result_set
-                if nand and nand[0][0] > 0:
-                    linked_by = "NAND"
-                    related.append(other_id)
-                    break
-                corr = proj.g.query(
-                    "MATCH (:Point {id:$a})-[:CORRECTS]->(:Point {id:$b}) "
-                    "RETURN count(*)",
-                    params={"a": pid, "b": other_id},
-                ).result_set
-                if corr and corr[0][0] > 0:
-                    linked_by = "CORRECTS"
-                    related.append(other_id)
-                    break
-            entry = {
-                "content": content,
-                "pointKind": "decision",
-                "validFrom": vf,
+        # Filter first, THEN take the newest-end window, THEN order oldest-first.
+        entries = [list(r) for r in rows
+                   if names_a_decision(r[2])][:limit]
+        # Oldest first, the way §7's reads and the AX copy describe the chain.
+        entries.reverse()
+        return [
+            {
+                "decision_id": did,
+                "content": name,
+                "eventKind": kind,
+                "endedAt": ended_at,
                 "status": status,
-                "linked_by": linked_by,
-                "related": related,
+                "selected": [i for i in (selected or [])
+                             if isinstance(i, str) and i],
             }
-            if outdated:
-                entry["outdated"] = True
-            out.append(entry)
-        return out
+            for did, name, kind, ended_at, status, selected in entries
+        ]
 
     # ── Content dedup queue (W-2, #784) ─────────────────────────────
     # Content candidates are DRAFT decision Points flagged by the two-tier
@@ -30127,8 +30978,12 @@ class TortoiseSDK:
         """
         # #4937 (F1 ruling on #2552, 2026-09-23): MITIGATES is NOT an operator
         # kind — a mitigation damps the operator bridge it attacks
-        # ((op:Point {is_operator:true})-[:mitigated_by]->(m:Point),
-        # w_eff = w × (1 − strength), weights.py::compute_operator_weight). It
+        # ((op:Point {is_operator:true})-[:mitigated_by]->(m:Point); the
+        # `strength` it carries is the LEGACY #2315 number, GRADED onto the
+        # closed `decrease` ladder of the signed modulator (#14936): 0.10 ⇒
+        # ×0.80, 0.30 ⇒ ×0.625, 0.50 ⇒ ×0.50 at full premise confidence. ⛔ the
+        # superseded `w_eff = w × (1 − strength)` is exact only at 0.20 / 0.375 /
+        # 0.50, so it is not the arithmetic to reason from). It
         # has no op_type and no bridge, so it cannot be spelled as an operator
         # here. Refuse loudly and NAME the correct path — a bare
         # "invalid op_type" leaves the caller with no route to the mechanism.
@@ -31066,26 +31921,48 @@ class TortoiseSDK:
             annotator_consistency=consistency, annotator_directness=directness)
 
     def _mitigate_operator(self, id: str, reason: str, strength: float = 0.5,
-                          credibility: str | int | float | None = None) -> dict:
+                          credibility: str | int | float | None = None,
+                          *, charge: str | None = None,
+                          magnitude: str | None = None) -> dict:
         """Create a mitigation Point that modulates an operator's edge strength.
 
-        MITIGATION STRENGTH SEMANTICS — single source of truth is the
-        tortoise/weights.py module docstring (#2315; product decision
-        2026-09-07: mitigation is a GRADED DAMPENER, not a refutation).
-        Sanctioned band: **[0.10, 0.50]** — 0.10 minor caveat (weakest),
-        0.30 significant limitation, 0.50 major counter-evidence
-        (STRONGEST; never >0.50 — that would invert the claim, use NAND).
-        Formula: ``w_eff = w * (1 - strength)`` — EP reads
-        ``mitigation_strength`` via ``compute_operator_weight`` and reduces
-        the operator's effective weight (weights.py applies the multiply;
-        a 0.50 mitigation keeps 50% of the weight, so the operator is
-        dampened, never refuted). Strength is NOT how true the reason is
-        and is NOT fused into the mitigation point's Beta prior (#2199
-        knock-on decision 3 — the number modulates the OPERATOR's weight;
-        the mitigation point's own prior stays a calibrated live evidence
-        point). This SDK range-checks strength to 0-1 for legacy
-        writers; the decide layer clamps to the band and weights.py clamps
-        defensively on read.
+        MITIGATION SEMANTICS — single source of truth is the tortoise/weights.py
+        module docstring (#2315 as AMENDED by the #14936 owner ruling of
+        2026-12-09: a mitigation is a signed MODULATOR of the link's RELEVANCE,
+        neutral exactly 1.0 — not a one-way dampener).
+
+        ``charge``/``magnitude`` (the preferred spelling, and the only one the
+        MCP door accepts) declare the effect directly on the geometric ladder:
+        ``decrease`` ×0.80/0.625/0.50/0.10 or ``increase`` ×1.25/1.60/2.00 for
+        ``slight``/``moderate``/``strong``/``decisive``. ``increase × decisive``
+        is REFUSED here (``ValueError``), not silently evaluated: that pair has
+        no valid cell, so any number the formula returned would be a
+        down-shift handed to a caller who asked for up. The declared pair is
+        stored as ``mitigation_charge``/``mitigation_magnitude`` and EP reads it
+        in ``compute_operator_weight``.
+
+        ``strength`` is the LEGACY #2315 spelling and is still accepted — the
+        ingest connection contract (``INGEST_CONTRACT`` §3.2 key 6 declares a
+        numeric ``strength``) and the pre-#14936 SDK callers depend on it. It
+        is range-checked to 0-1 for legacy writers and stored as
+        ``mitigation_strength``; EP maps it onto the ``decrease`` ladder
+        (``s ≤ 0.293 ⇒ slight``, ``≤ 0.441 ⇒ moderate``, else ``strong``; never
+        ``decisive``) through ``weights.legacy_strength_grade``. A call that
+        declares a charge+pair ALSO stores the derived down-only projection of
+        it as ``mitigation_strength``, so the strength-only readers (this
+        method's own redelivery comparison, ``live.same_mitigation_assertion``,
+        the replay edge gate) keep getting a truthful answer. A ``strength=``
+        re-assertion RETRACTS a previously declared pair (the two spellings are
+        one declaration, and the later write governs — #15666 review P1): the
+        call stores the number, clears ``mitigation_charge``/``_magnitude``, and
+        the weight the caller asked for is the weight EP prices.
+
+        The declaration is NOT how true the reason is and is NOT fused into the
+        mitigation point's Beta prior (#2199 knock-on decision 3 — the
+        declaration modulates the OPERATOR's weight; the mitigation point's own
+        prior stays a calibrated live evidence point, and its confidence is read
+        ONLY as the attenuation scale ε on the declared effect — the mitigation
+        sends no EP message of its own, ONTOLOGY §2).
 
         SCHEMA RULE (ontology §3.9): the ``mitigated_by`` edge can ONLY
         originate from an ``is_operator:true`` Point — this method is the
@@ -31094,10 +31971,10 @@ class TortoiseSDK:
 
         Args:
             id: Operator Point ID to mitigate.
-            reason: Why the edge is weaker than it appears.
-            strength: dampening strength in [0.10, 0.50] (0.50 = strong;
-                see weights.py module docstring) — clamped to the band by
-                the decide layer and by EP's read path.
+            reason: Why the edge is weaker (or, on ``increase``, stronger)
+                than it appears.
+            strength: LEGACY dampening strength in [0.10, 0.50]; ignored when
+                ``charge``/``magnitude`` are given (see above).
             credibility: optional plain-language starting belief for the
                 mitigation reason itself (gold/high/medium/low/unverified,
                 T0-T4 form, or numeric 0-4) — a VALIDATED LABEL, stamped
@@ -31110,6 +31987,13 @@ class TortoiseSDK:
                 ('medium', Beta(3,1), provenance 'system-default') so the
                 mitigation point is a calibrated live evidence point and the
                 decide flow ranks on the first try (no CalibrationError).
+            charge: ``'decrease'`` (lower the link's relevance) or
+                ``'increase'`` (raise it). Absent → the legacy ``strength``
+                path when no ``magnitude`` is given either.
+            magnitude: ``'slight'`` / ``'moderate'`` / ``'strong'`` /
+                ``'decisive'``. Absent → weights.MITIGATION_MAGNITUDE_DEFAULT.
+                Never a free number.
+
 
         Raises ``ValueError`` if id not found, not an operator, strength out of
         [0, 1], or credibility outside the ladder — AND
@@ -31152,6 +32036,34 @@ class TortoiseSDK:
         _reject_unrepresentable_number("strength", strength)
         if not 0 <= strength <= 1:
             raise ValueError(f"strength must be 0-1, got {strength}")
+        # #14936: the DECLARED modulator, when the caller gave one. Validated
+        # BEFORE any read or write, so `increase × decisive` (the one absent
+        # cell) and an unknown grade both fail with nothing written — the door
+        # refuses rather than letting the formula answer a question it has no
+        # cell for. `weights.mitigation_multiplier` is the one place the ladder
+        # is spelled, so the refusal cannot drift from the read path.
+        declared = charge is not None or magnitude is not None
+        if declared:
+            from .weights import (
+                MITIGATION_CHARGE_DEFAULT,
+                MITIGATION_MAGNITUDE_DEFAULT,
+                derived_legacy_strength,
+                mitigation_multiplier,
+            )
+            charge = MITIGATION_CHARGE_DEFAULT if charge is None else charge
+            magnitude = (MITIGATION_MAGNITUDE_DEFAULT if magnitude is None
+                         else magnitude)
+            try:
+                mitigation_multiplier(charge, magnitude)
+            except ValueError as exc:
+                raise ValueError(f"mitigate_operator: {exc}") from None
+            # The legacy readers (this method's own redelivery comparison,
+            # `live.same_mitigation_assertion`, the replay edge gate) all key
+            # on `mitigation_strength`, so a declared pair stores its DERIVED
+            # down-only projection there. Derived on EVERY write, never left
+            # over from a previous declaration: a stale strength beside a fresh
+            # pair would answer those readers with a number nobody declared.
+            strength = derived_legacy_strength(charge, magnitude)
         point = self._get_point(id)
         if not point:
             raise ValueError(f"Operator {id!r} not found")
@@ -31247,8 +32159,24 @@ class TortoiseSDK:
                     "mitigation Point an id, or drop that unaddressable "
                     "mitigation and call mitigate_operator again to mint an "
                     "addressable one (#9754).")
+            # #14936: the DECLARED pair rides the same `SET n += $props` write
+            # as the (always-derived) legacy strength, so a re-assertion can
+            # never leave a previous declaration's charge on the node beside a
+            # fresh magnitude — the two move together or not at all.
+            # ⛔ #15666 review P1: on a LEGACY `strength=` call both keys are
+            # `None`, which `SET n += $props` applies as a REMOVAL — and they are
+            # sent rather than omitted on purpose. Omitting them left a previous
+            # declaration in place, where `mitigation_modulator_for_row` prefers
+            # the pair over `mitigation_strength` and IGNORED the number: measured
+            # on an `increase x strong` mitigation re-asserted with
+            # `strength=0.5`, the write stored and echoed 0.5 while EP still
+            # priced the old x2.0 boost. The last write wins on BOTH spellings,
+            # and the removal replays through the `PointRevised` fold (which
+            # treats an explicit `None` as the documented clear).
+            _decl = {"mitigation_charge": charge,
+                     "mitigation_magnitude": magnitude}
             self._update_point(mid, content=f"[MITIGATION] {reason}",
-                              mitigation_strength=strength)
+                              mitigation_strength=strength, **_decl)
             # An explicit belief on the idempotent-update path re-baselines
             # (never silently ignored). No credibility → keep whatever the
             # mitigation already carries — EXCEPT a legacy pre-#2199
@@ -31332,6 +32260,22 @@ class TortoiseSDK:
             ),
             what="mitigate_operator CREATE(:Point)",
         )
+        # #14936: a declared modulator is stamped by its own write, keyed by the
+        # same minted id, so both props land on the node BEFORE the PointAdded /
+        # OperatorAdded snapshots below and therefore ride the journal (a prop
+        # written after the snapshot is live-only and vanishes on rebuild — the
+        # #5048 class). It is a separate statement rather than extra CREATE
+        # parameters so the legacy path keeps its exact single-statement shape
+        # (and its `retryable_aborted_write` classification).
+        if declared:
+            self._graph_write_with_retry(
+                lambda: proj.g.query(
+                    "MATCH (m:Point {id:$id}) "
+                    "SET m.mitigation_charge=$c, m.mitigation_magnitude=$g",
+                    params={"id": mid, "c": charge, "g": magnitude},
+                ),
+                what="mitigate_operator SET modulation",
+            )
         # Bidirectional link: mitigation Point -[:IMPL]-> operator, operator <-[:mitigated_by]- mitigation
         # #7405: one statement, two fixed endpoints, abort ⇒ neither edge
         # landed, so a re-issue cannot double the pair.
@@ -31969,7 +32913,7 @@ class TortoiseSDK:
         "hybrid": frozenset({
             "query", "kind", "entity_type", "min_confidence", "order_by",
             "threshold", "relationship_filter", "traversal_path",
-            "include_retracted",
+            "include_retracted", "scope",
         }),
         "full_text": frozenset({"kind", "offset", "include_retracted", "filters"}),
         "tag": frozenset({"tag", "offset", "include_retracted"}),
@@ -31987,6 +32931,7 @@ class TortoiseSDK:
                          limit: int | None = None,
                          offset: int = 0,
                          include_retracted: bool = False,
+                         scope: str | None = None,
                          min_confidence: float = 0.0,
                          order_by: str = "relevance",
                          threshold: float = 0.0,
@@ -32038,6 +32983,55 @@ class TortoiseSDK:
           issue_insight — the "there is more in the graph" read for a would-be
               issue (``title``, ``body``, ``repo``); call it BEFORE filing.
 
+        ``scope`` names the POPULATION (owner decision 2026-12-07, #4282):
+
+          None (default) — the read an existing caller already gets, including the
+              state router: a history-shaped question ("what ended") is answered
+              from the ended population (#13557/#13558).
+          current — the LIVE graph, and no routing of the ENDED population. Naming
+              the word is how a caller forces a live read; it is the one spelling
+              that suppresses the ended route (the LIVE commitment population still
+              routes — it is live, and `main` served it for both spellings).
+              It is also the schema's advertised ``default``, so it is SERVED on
+              every arm: the arms without a population switch of their own have no
+              word to name, so ``current`` names what they mean (and this PR made
+              that true where it was not — ``issue_insight``'s inner search and
+              ``entry_points``' two stages answered the ended population until the
+              word was threaded into them), and refusing the word a client
+              materialises from the default would break a call that works today.
+          history — the ENDED records, ENUMERATED (``ended_scope``). It is a state
+              enumeration, not a relevance read, so it cannot carry a ``query``;
+              one passed anyway is REFUSED naming ``scope='all'``.
+          all — both populations, the live read widened to include the ended rows
+              (``include_terminal``). This is the value that answers a TEXT question
+              across both, and what the deprecated ``include_retracted=True``
+              forwards as.
+
+        An unknown value is refused with all three parts (#10183 Rule 2), and the
+        sentence is shared with the MCP door so the two cannot disagree.
+        ``include_retracted=True`` is the DEPRECATED spelling of ``scope='all'`` for
+        a deprecation window; naming a DIFFERENT population beside it is refused
+        rather than silently resolved to one of the two. ⛔ The advertised default is
+        not "different": ``include_retracted=True`` beside ``scope='current'`` — the
+        pair every client that materialises the schema's ``default`` sends — resolves
+        to ``all``, exactly as ``main`` did (#15563 review, P1).
+
+        ⛔ A call carrying a history-shaped query may also be handed a
+        ``scopeNote`` in the reply (the MCP door adds it), and the LINE DIFFERS by
+        spelling (#15563/#15583 review, P1): an OMITTED ``scope`` gets
+        :data:`state_intent.SCOPE_OMITTED_LINE`, an EXPLICIT ``scope='current'`` gets
+        :data:`state_intent.SCOPE_CURRENT_LINE` — because naming the word suppresses
+        the ended route, so it must say so rather than claim the word was not given.
+        Either line names ``scope='all'`` for a text search and ``scope='history'``
+        for the enumeration.
+        It is added ONLY on the arm that applies ``scope``, ONLY for a family
+        ``scope='history'`` serves, and NOT beside ``include_retracted`` (which
+        already resolves to ``all``, so both lines would describe a read the caller
+        does not have) — on any of those paths there is no silence to close, and the
+        prescription would be refused there. It is a NOTICE, never
+        a report that the read was routed — branch on the rows, and on the hosted
+        route's ``state_question`` where it exists.
+
         ``mode='full_text'`` is a DELEGATION to :meth:`list_knowledge` — the two
         approved documents disagree about which container owns the exact claim
         list (`docs/product/bridge-table.md` §D4 records it, and resolving it is
@@ -32067,6 +33061,143 @@ class TortoiseSDK:
             raise ValueError(
                 f"search_knowledge: unknown mode {mode!r}. Valid modes: "
                 f"{', '.join(self.SEARCH_KNOWLEDGE_MODES)}")
+        # ── `scope=` — the caller-named population (owner decision 2026-12-07) ──
+        #
+        # ONE word names what the router used to GUESS: `current` (the live graph),
+        # `history` (the ended records, enumerated) and `all` (both). The router stays
+        # as a safety net for a caller who omits it; this is the contract. #4282's
+        # block was about two NAMES on the MCP surface, and this is one defaulted
+        # PARAMETER — the approval and its OVERRIDES line are on #4282's comment.
+        #
+        # ⛔ THE DEFAULT IS `None`, NOT `"current"`, AND THAT IS THE FEATURE
+        # (#15563 review, P2). `None` means "the caller never named a word", which is
+        # exactly today's read: the router still fires on a history-shaped question
+        # (#13557/#13558). An EXPLICIT `"current"` means what the served help
+        # advertises — the LIVE graph, no routing of the ENDED population — so a caller who names the word to
+        # force a live read gets one instead of being routed anyway. With `"current"`
+        # in the signature the two cases were indistinguishable, so the advert was
+        # false for the explicit spelling.
+        #
+        # ⛔ VALIDATED BEFORE the arm guard below, so an unknown value gets the
+        # three-part `scope` refusal (#10183 Rule 2) rather than whichever arm's
+        # "this arm cannot apply scope" sentence — the value being wrong is the more
+        # actionable fact, and it is wrong on every arm.
+        #
+        # ⛔ NOT-SET SPELLINGS STAY SERVED: `None`/`""` are how a migrated caller
+        # whose argument list carries a default spells "absent" — the same rule as
+        # every named argument in the guard below.
+        # ⛔ BUT A NON-STRING IS NOT A NOT-SET SPELLING (#15563 review, P2 — measured).
+        # `isinstance(scope, str) and bool(scope.strip())` collapsed EVERY non-str to
+        # "never named", so `scope=123` / `True` / `['current']` were served as the
+        # default read with nothing said — where `origin/main` refused them with the
+        # three-part sentence. That is #10183 Rule 2's silence class, on the one value
+        # no enum can describe. A sent-but-empty STRING is still absent; anything sent
+        # that is not a string is refused below.
+        _scope_given = not (scope is None or (isinstance(scope, str)
+                                             and not scope.strip()))
+        if _scope_given and not isinstance(scope, str):
+            raise ValueError(unknown_scope_refusal(scope))
+        scope_word = scope.strip().lower() if _scope_given else SCOPE_CURRENT
+        #: What the CALLER named, before `include_retracted` rewrites `scope_word` to
+        #: `all`. The arm guard reads THIS, so a materialised advertised default is not
+        #: reported as a dropped `scope` (#15583 review, P2 — measured).
+        _scope_named = scope_word
+        if scope_word not in SCOPES:
+            raise ValueError(unknown_scope_refusal(scope))
+        # ⛔ `history` IS AN ENUMERATION AND CANNOT CARRY A `query` (#15563 review,
+        # P1 — measured: the first cut let this reach the arm, where `ended_scope`
+        # refused it with a sentence naming a parameter this door does not expose and
+        # never mentioning `scope`). Refused HERE, through the shared three-part
+        # sentence, so the caller is told about the word they passed and what to pass
+        # instead.
+        #
+        # ⛔ `query is not None`, not truthiness: `""` was SENT, and `_retrieval_knobs`
+        # counts it as sent, so a truthy gate let `query=""` reach the arm and meet
+        # the `ended_scope` sentence naming a parameter this method does not expose
+        # (#15563 review, P2).
+        #
+        # ⛔ AND ONLY WHERE `scope` IS APPLIED (#15563 review, P2 — measured). This
+        # guard sits ABOVE the arm guard, so on `sessions`/`entry_points`/
+        # `issue_insight` it pre-empted the one sentence a caller can act on: its own
+        # remedy (`scope='all'`) is refused on those arms too, making a TWO-hop repair
+        # where `main` gave one. There the arm guard below speaks instead, and it names
+        # the mode.
+        # ⛔ AND ONLY FOR A FAMILY THE ENDED READ SERVES (#15583 review, P2 — measured):
+        # `history` maps to `enumerate_ended`, which REFUSES a family with no lifecycle,
+        # so for `entity_type='event'` this sentence's remedy ("keep `scope='history'`,
+        # omit `query`") is a call the arm rejects. There the family refusal below is
+        # the one-hop answer; here it must not be pre-empted.
+        from .ended import FAMILIES as _ENDED_FAMILIES
+        # ⛔ TYPED BEFORE IT HASHES (#15583 review, P2 — measured): `in` on a dict hashes
+        # its operand, so `entity_type=['point']` raised `TypeError: unhashable type` here
+        # and through the door became a refusal naming nothing — where `main` reached the
+        # arm's own `entity_type must be 'point', …` sentence. A non-str names no family.
+        if (scope_word == SCOPE_HISTORY and query is not None
+                and "scope" in self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())
+                and isinstance(entity_type, str)
+                and entity_type in _ENDED_FAMILIES):
+            raise ValueError(history_with_query_refusal(
+                include_retracted=bool(include_retracted)))
+        # `include_retracted=True` is the DEPRECATED spelling of `scope='all'` and the
+        # schema help says so (owner decision 2026-12-07, condition 2). It stays
+        # honoured for the deprecation window, so an existing call keeps its read.
+        # ⛔ A caller who ALSO named a DIFFERENT population has asked for two things at
+        # once; picking one silently is the wrong-answer class this door refuses
+        # elsewhere. `history` is that case and is refused, through ONE sentence.
+        #
+        # ⛔ `history` IS THE ONLY REACHABLE CONFLICT, so the guard names that value
+        # (#15583 review, P2): an OMITTED word IS `SCOPE_CURRENT` and `all` agrees with
+        # the alias, so `not in (all, current)` was two conjuncts saying what one value
+        # says — a reader could not tell which of them was the rule.
+        #
+        # ⛔ BUT `current` IS NOT A "DIFFERENT POPULATION" (#15563 review, P1 —
+        # measured). It is the schema's advertised `default`, so a client that
+        # MATERIALISES that default sends `current` beside `include_retracted=True`,
+        # having named nothing of its own — and `main` SERVED that call (resolving it to
+        # `all`). Refusing it made the advertised default error on a call that worked,
+        # which is condition 2 inverted: the deprecated spelling must keep an existing
+        # call's read. So the advertised default resolves to `all` exactly as it always
+        # did, and only a NAMED population `include_retracted` cannot widen (`history`)
+        # conflicts.
+        # ⛔ AND ONLY WHERE `scope` IS APPLIED, for the same reason as the sibling guard
+        # above (#15563 review, P2 — measured): on an arm that refuses `scope`, this
+        # sentence's remedy (`scope='all'`) is refused too, while the arm's own "cannot
+        # be applied on mode" sentence is the one-hop repair. (`full_text`/`tag` DO apply
+        # `include_retracted` but not `scope`, so "the arm refuses both anyway" is NOT the
+        # reason — the arm guard names `scope=`'s own mode, which is the honest answer.)
+        if (include_retracted and scope_word == SCOPE_HISTORY
+                and "scope" in self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())):
+            raise ValueError(include_retracted_conflict_refusal(
+                scope, history_served=(isinstance(entity_type, str)
+                                       and entity_type in _ENDED_FAMILIES)))
+        if include_retracted:
+            scope_word = SCOPE_ALL
+        # ⛔ `SCOPE_CURRENT` IS NOT A REFUSABLE WORD (#15563 review, P2 — measured).
+        # It is the schema's advertised `default`, and it means "the live graph",
+        # which is exactly what an arm WITHOUT `scope` already answers — so there is
+        # nothing for such an arm to drop. Refusing it made `main`'s working calls
+        # (`full_text`, `tag`, `sessions`, `entry_points`, `issue_insight` with
+        # `scope="current"`) error, i.e. the ONE spelling every client that
+        # materialises the advertised default sends. The other two values are still
+        # refused there, because serving them would answer as if they had applied.
+        #
+        # ⛔ READ FROM THE WORD THE CALLER NAMED, NOT FROM THE REWRITTEN ONE (#15583
+        # review, P2 — measured). `include_retracted` floors `scope_word` to `all` one
+        # line up, so computing this AFTER that rewrite reported a materialised
+        # `scope='current'` as a dropped `scope` on `full_text`/`tag` — arms that APPLY
+        # `include_retracted` but not `scope`, and that `main` SERVED for this exact
+        # call. Same class as the advertised-default fix above, one arm over.
+        #
+        # ⛔ THE RULE IS "A VALUE THAT NORMALISES TO `current`", and that is DELIBERATELY
+        # wider than `main`'s literal comparison (#15583 review, P2 — `main`'s tuple was
+        # `("scope", scope, "current")`, so a padded `" CURRENT "` was refused on those
+        # arms). The wider rule is the right one because the SDK NORMALISES the word
+        # before it means anything (§`scope_word` above): `" CURRENT "` is not a different
+        # population, it is the same one spelled untidily, and refusing it would refuse
+        # the spelling the SDK's own `.strip().lower()` fold — and, on the MCP path, the
+        # door's — accepts, while the guard's job is only to refuse a population the arm
+        # cannot apply.
+        _scope_as_guard = None if _scope_named == SCOPE_CURRENT else scope
         # ⛔ #12500 / #12372 / #12455 / #15429 — THE ARM-ARGUMENT GUARD.
         #
         # Carried from the archived `tortoise_query` (#11609 lane P12): an argument
@@ -32107,6 +33238,7 @@ class TortoiseSDK:
                 ("entity_type", entity_type, "point"),
                 ("offset", offset, 0),
                 ("include_retracted", include_retracted, False),
+                ("scope", _scope_as_guard, None),
                 ("min_confidence", min_confidence, 0.0),
                 ("order_by", order_by, "relevance"),
                 ("threshold", threshold, 0.0),
@@ -32184,18 +33316,30 @@ class TortoiseSDK:
                 f"keyword (`status=\"live\"`), never as `filters=`; "
                 f"`agent=`/`topics=`/`after=`/`before=` -> "
                 f"`mode='sessions'`; `title=`/`body=`/`repo=` -> `mode='issue_insight'`; "
-                f"`include_retracted=` -> `full_text`/`tag`/`hybrid`; `tag=` -> `mode='tag'`; `kind=` -> `hybrid`/`full_text`/`entry_points`; `offset=` -> "
+                f"`include_retracted=` -> `full_text`/`tag`/`hybrid`; `scope=` -> "
+                f"`mode='hybrid'` (it names a POPULATION, and only the hybrid arm has "
+                f"one); `tag=` -> `mode='tag'`; `kind=` -> `hybrid`/`full_text`/`entry_points`; `offset=` -> "
                 f"`full_text`/`tag`/`sessions` (`hybrid` takes no offset); `page=` -> `offset=`."
                 + (f" The filter key(s) this arm cannot apply: "
                    f"{', '.join(unapplied_filters)}." if unapplied_filters else ""))
         if mode == "hybrid":
+            # ⛔ `scope=` and the deprecated `include_retracted` are the SAME two
+            # read switches (`ended_scope` / `include_terminal`), resolved ONCE
+            # here so the door cannot apply one and honour the other. `history`
+            # REPLACES the read with the ended population (`ended_scope`), `all`
+            # WIDENS it to include the ended rows (`include_terminal`) — the two are
+            # not interchangeable, which is why `ended_scope`'s own docstring warns
+            # that self-healing one into the other changes which question is answered.
             return self._tortoise_fts_query(
                 query=query, kind=kind, entity_type=entity_type,
                 min_confidence=min_confidence, order_by=order_by,
                 limit=10 if limit is None else limit, threshold=threshold,
                 relationship_filter=relationship_filter,
                 traversal_path=traversal_path,
-                include_terminal=include_retracted)
+                include_terminal=(include_retracted or scope_word == SCOPE_ALL),
+                ended_scope=(scope_word == SCOPE_HISTORY),
+                suppress_ended_route=_scope_given,
+                _scope_word=_scope_named if _scope_given else None)
         if mode == "full_text":
             return self.list_knowledge(
                 "claim", point_kind=kind, limit=20 if limit is None else limit,
@@ -32261,16 +33405,33 @@ class TortoiseSDK:
                 raise ValueError(
                     "search_knowledge(mode='entry_points') requires query= — "
                     "entity resolution is text-driven")
+            # ⛔ A NAMED `scope='current'` REACHES THIS ARM TOO (#15583 review, P1 —
+            # measured): `_suggest_entry_points` runs its own substring query AND an
+            # embedding fallback that reaches the state router, so the word must decide
+            # both — otherwise `current` answered from the ended population (whose rows
+            # carry no `scores`, so the read returned an authoritative EMPTY page) or
+            # matched a retracted claim by name. `_scope_given` is exactly "the caller
+            # named a word": `history`/`all` are refused by the arm guard above, so the
+            # only word that arrives here is `current`.
             return self._suggest_entry_points(
-                query, limit=5 if limit is None else limit, kind_filter=kind)
+                query, limit=5 if limit is None else limit, kind_filter=kind,
+                live_only=_scope_given)
         # mode == "issue_insight"
         subject = title or query
         if not subject:
             raise ValueError(
                 "search_knowledge(mode='issue_insight') requires title= (or "
                 "query=) — the insight is matched against a would-be issue")
+        # ⛔ `scope='current'` MUST REACH THIS ARM'S INNER SEARCH TOO (#15583 review, P1 —
+        # measured). `_issue_insight` runs a hybrid search of its own, so the state router
+        # fires there: a history-shaped title/body could be answered from the ENDED
+        # population and pass the relevance gate, i.e. a caller who named `current` to
+        # force a live read was served a RETRACTED claim as "prior knowledge" — the
+        # wrong-population class this whole parameter removes, and the reason the served
+        # help's "`current` = the live graph only" is true only when the flag is threaded.
         return self._issue_insight(
-            subject, body=body, repo=repo, limit=2 if limit is None else limit)
+            subject, body=body, repo=repo, limit=2 if limit is None else limit,
+            suppress_ended_route=_scope_given)
 
     #: The `kind=` values :meth:`list_knowledge` dispatches on.
     LIST_KNOWLEDGE_KINDS = (
@@ -34851,7 +36012,7 @@ class TortoiseSDK:
         # in step 3 AFTER the point items have committed. Since #15147 the door
         # ACCEPTS the four lifecycle words (the reversal of #13100) and refuses
         # instead (a) a value outside them and (b) — for a `decision` event — an
-        # `(endedAt, outcome, word)` triple with no row in the state table, so
+        # `(endedAt, word)` pair with no row in the state table, so
         # this arm asks exactly those two questions. `outdated` needs no arm
         # here: the loop above already refuses it bundle-wide on ANY point or
         # entity item.
@@ -34943,7 +36104,7 @@ class TortoiseSDK:
             # is not a violation (review cycle 5, P2).
             _status_values = [v for v in _status_values if v is not None]
             # ⛔ A DECISION CAN BREAK THE TABLE WITHOUT DECLARING A WORD AT ALL:
-            # `(endedAt, outcome)` with no word is one of the refused shapes
+            # `(endedAt)` with no word is one of the refused shapes
             # (`lifecycle_vocabulary.decision_state_violation`'s `word is None`
             # branch), and the door raises it. Returning here on an empty word
             # list — which is what this arm did until the #15147 review — made
@@ -34956,8 +36117,8 @@ class TortoiseSDK:
             # ⛔ EXACT PARITY WITH THE DOOR, and since #15147 that is TWO
             # questions, not one (the reversal of #13100): the door now ACCEPTS
             # the four lifecycle words and refuses (a) a value that is not one of
-            # them and (b) for a `decision` event, an `(endedAt, outcome, word)`
-            # triple with no row in the design note's table
+            # them and (b) for a `decision` event, an `(endedAt, word)` pair
+            # with no row in the state table
             # (`live.refuse_event_lifecycle_state`). Phase 1 must ask BOTH, or it
             # calls a bundle clean that step 3 raises on AFTER the point items
             # committed — the #2422/#7925 partial-mutation class this arm exists
@@ -34977,9 +36138,10 @@ class TortoiseSDK:
                     continue
             if not _faults and names_a_decision(
                     _merged.get("eventKind") or _merged.get("event_kind")):
+                # #15195: the selection is `selectedIn` edges; this validator
+                # judges the lifecycle fields only.
                 _fault = decision_state_violation(
                     _merged.get("endedAt", _merged.get("ended_at")),
-                    _merged.get("outcome"),
                     _stored_word,
                 )
                 if _fault is not None:
@@ -34989,7 +36151,7 @@ class TortoiseSDK:
             _declares = (
                 f"declares status {', '.join(repr(v) for v in _status_values)}"
                 if _status_values else
-                "declares `endedAt`/`outcome` with no lifecycle word"
+                "declares `endedAt` with no lifecycle word"
             )
             violations.append({
                 "section": "entities", "index": i,
@@ -34999,7 +36161,7 @@ class TortoiseSDK:
                            + " ".join(_faults)
                            + " WHAT TO DO: pass one of the four lifecycle words "
                            "(`draft` / `live` / `deprecated` / `superseded`) with "
-                           "the `endedAt`/`outcome` its row names; for a thing "
+                           "the `endedAt` its row names; for a thing "
                            "that has not happened yet you may also use a plan "
                            "(`core:plan`); for ingest bookkeeping use "
                            "`eventStatus` (`pending` -> `indexed`); to clear a "
@@ -39263,7 +40425,8 @@ class TortoiseSDK:
         )
 
     def write_question(self, options: list[str], evidence: list[str],
-                       choice: int) -> dict:
+                       choice: int,
+                       option_entities: list[str] | None = None) -> dict:
         """File a QUESTION with its options and the evidence behind them (#4282 row 20).
 
         ``beta-sdk-surface.md`` row 20: *"**File a question with its options and the
@@ -39272,73 +40435,263 @@ class TortoiseSDK:
         calling it a decision (row 20's own note: "It was filing a question and
         calling it a decision").
 
-        What it writes is unchanged, because the body is unchanged: a question Point,
-        one Point per option, one per evidence statement, and the IMPL edges between
-        them — atomically, under the same batch caps.
+        ⛔ #15147 S6 — WHAT IT WRITES IS THE DECISION MODEL, not the retired one.
+        A decision is an ``:Event {eventKind: decision}`` carrying a lifecycle, and
+        its SELECTION is a ``selectedIn`` edge per chosen option
+        (`docs/plans/2026-12-03-decision-process-and-options.md` §1; #15195
+        replaced the single-valued ``outcome`` slot with those edges); an option is
+        an ordinary ENTITY playing that role, never a `pointKind: option` Point
+        (#14910). So the call writes:
+
+          * the decision **Event**, created OPEN — the table's row 2, ``status
+            'live'`` and NO ``endedAt`` — and CONCLUDED by the ``selectedIn`` write
+            below, which stamps ``endedAt`` (row 3). ⛔ The end is left to that
+            door, not stamped at creation: an exception anywhere between the two
+            used to leave an ended decision with no selection, which
+            ``participation_roles`` reads as *weighed and passed over* for every
+            option — a decision recorded as having rejected its whole menu, minted
+            by a failure (#15147 S10 review cycle 2);
+          * one ``consideredIn`` participation edge per option → the decision
+            (the declared predicate S4 landed; the ROLE is derived from the
+            ``selectedIn`` edges and never stored);
+          * one ``selectedIn`` edge, chosen option → the decision (#15195's
+            selection predicate — the ONE write door for a selection, which also
+            self-heals the menu edge and stamps ``endedAt``);
+          * one entity per option description — a **``WorkItem``** — or, when
+            ``option_entities`` is passed, NOTHING new: those existing ids are the
+            options;
+          * one ``statement`` Point per evidence string, with an IMPL edge to the
+            chosen option — reasons hang off the OPTION, never off the decision
+            (``ONTOLOGY.md`` §2; design §4).
+
+        The selected option is promoted ``draft`` → ``live`` (design §3: *selection
+        is a trigger at close*). Everything else keeps its own word, and nothing is
+        deprecated on loss.
 
         Args:
-            options: list of option descriptions (e.g. ["JSON", "YAML"])
+            options: list of option descriptions (e.g. ["JSON", "YAML"]). When
+                ``option_entities`` is also given these are its LABELS and the two
+                lists must be the same length; they may be omitted, and then the
+                entities' own names label the decision.
             evidence: list of evidence statements behind the choice
-            choice: 0-indexed index into options (the preferred option)
+            choice: 0-indexed index into the options (the preferred option)
+            option_entities: ids of EXISTING entities to use as the options. Use
+                this to decide between things the graph already knows; omit it and
+                one draft ``WorkItem`` is minted per description.
 
-        Returns {decision_id, option_ids: [...], evidence_ids: [...]}.
+        Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...]} —
+        ``decision_id`` is the decision **Event**'s id, ``option_ids`` names the
+        option ENTITIES, and ``outcome`` is the reply ECHO of the selected option's
+        id. ⛔ The echo is not a stored field: since #15195 the record's selection
+        IS the ``selectedIn`` edge, and ``outcome`` survives in this reply only as
+        the answer to "which one did you choose" (removing the key would be a
+        breaking contract change for no benefit).
+
+        ⛔ #15147 S10 adds two ADDITIVE keys — ``close_readings`` (the numbers the
+        ranking saw, written at the close: ``{written, skipped, as_of, reason,
+        unlinked, provenance_unlinked}``, or ``{written: None, error, basis}`` if
+        that separate write failed part-way) and, when the door supplied them,
+        ``concluded`` / ``added_to_menu``. They are echoes of what the selection
+        DOOR did, propagated rather than discarded: a failed close write used to
+        be invisible from this door, which is the one every caller uses.
         """
-        return self._file_decision(options, evidence, choice)
+        return self._file_decision(options, evidence, choice,
+                                   option_entities=option_entities)
 
     def _file_decision(self, options: list[str], evidence: list[str],
-                       choice: int) -> dict:
+                       choice: int,
+                       option_entities: list[str] | None = None) -> dict:
         """File a simple decision directly to the graph — no EP, no calibration,
-        no research cycles. Creates decision + options + evidence + IMPL edges
-        atomically. For low-stakes decisions where the answer is clear (#133).
+        no research cycles. For low-stakes decisions where the answer is clear
+        (#133). The body of :meth:`write_question`; see its docstring for the
+        model (#15147 S6).
 
         Args:
-            options: list of option descriptions (e.g. ["JSON", "YAML"])
+            options: list of option descriptions (labels when ``option_entities``
+                is given; the created descriptions otherwise)
             evidence: list of evidence statements supporting the choice
-            choice: 0-indexed index into options (the chosen option)
+            choice: 0-indexed index into the options (the chosen option)
+            option_entities: ids of existing entities to use as the options
 
-        Returns {decision_id, option_ids: [...], evidence_ids: [...]}.
+        Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...]},
+        plus — ADDITIVE, when the selection door supplied them — ``close_readings``
+        (the numbers the ranking saw at the close) and ``concluded`` /
+        ``added_to_menu`` from that door's echo. The first four keys are
+        unchanged, so a caller reading the documented contract is unaffected.
         """
-        if not options:
-            raise ValueError("At least one option required")
-        if choice < 0 or choice >= len(options):
-            raise ValueError(f"choice={choice} out of range [0, {len(options)-1}]")
+        # Local import: `decide_wiring` is a leaf module (no imports of its own) and
+        # is the declared home of the predicate and of the default option kind — the
+        # same constants S5's writers use, never a second spelling here.
+        from .decide_wiring import DEFAULT_OPTION_KIND, PARTICIPATION_PREDICATE
 
-        # 1. Create decision point
-        decision = self._create_point(
-            "decision",
-            f"Decision: {options[choice]}",
+        proj = self._get_proj()
+        if option_entities is not None:
+            option_ids = [str(oid) for oid in option_entities]
+            if not option_ids:
+                raise ValueError(
+                    "option_entities was given but is empty: pass the ids of the "
+                    "existing option entities, or omit it and one work item is "
+                    "created per option description")
+            if options and len(options) != len(option_ids):
+                raise ValueError(
+                    f"options has {len(options)} entries but option_entities has "
+                    f"{len(option_ids)}: the lists are read POSITIONALLY (choice "
+                    "indexes both), so a misalignment would record the wrong "
+                    "outcome. Pass one label per entity, or omit options")
+            # `option_entities` names EXISTING entities — never re-minted, never
+            # re-labelled (design §2). A missing id is refused rather than skipped:
+            # a silently shorter menu would make "what did we weigh" wrong.
+            found = {row[0] for row in proj.g.ro_query(
+                "MATCH (n) WHERE (n:Point OR n:Subject OR n:Object OR n:Event) "
+                "AND coalesce(n.id, n.eventId) IN $ids "
+                "RETURN coalesce(n.id, n.eventId)",
+                params={"ids": option_ids},
+            ).result_set}
+            missing = [oid for oid in option_ids if oid not in found]
+            if missing:
+                raise ValueError(
+                    f"option_entities names entities that do not exist: {missing}. "
+                    "It takes EXISTING ids (an option is any entity playing that "
+                    "role) — omit it and one draft WorkItem is created per "
+                    "description instead")
+            if options:
+                labels = list(options)
+            else:
+                named = {row[0]: (row[1] or "") for row in proj.g.ro_query(
+                    "MATCH (n) WHERE coalesce(n.id, n.eventId) IN $ids "
+                    "RETURN coalesce(n.id, n.eventId), "
+                    "       coalesce(n.name, n.content, '')",
+                    params={"ids": option_ids},
+                ).result_set}
+                labels = [named.get(oid) or oid for oid in option_ids]
+        else:
+            if not options:
+                raise ValueError("At least one option required")
+            labels = list(options)
+        if choice < 0 or choice >= len(labels):
+            raise ValueError(f"choice={choice} out of range [0, {len(labels)-1}]")
+
+        # 1. The OPTION entities. A not-yet-real candidate is a `draft` entity —
+        #    what makes "considered and never committed" a state rather than a
+        #    cleanup problem (design §2). An existing option is left exactly as it
+        #    already is.
+        if option_entities is None:
+            option_ids = []
+            for label in labels:
+                node = self._create_object(
+                    label, objectKind=DEFAULT_OPTION_KIND, status="draft")
+                option_ids.append(node["id"])
+        chosen_id = option_ids[choice]
+
+        # 2. The DECISION — one Event for the whole deliberation (§1). ⛔ NO
+        #    `endedAt` YET: the decision opens here and is CONCLUDED by the
+        #    selection below, which is the door that stamps the end (#15195).
+        #    That is not cosmetic — it is the failure surface. Stamping the end
+        #    at creation meant any later step that raised (the evidence write, an
+        #    `IMPL` operator) left an `:Event` with `endedAt` set and NO
+        #    `selectedIn` edge, which `participation_roles` reads as *weighed and
+        #    passed over* for every option: a decision recorded as having
+        #    rejected everything it weighed, minted by an exception. With the
+        #    stamp left to the selection, the same failure leaves the decision
+        #    OPEN — which says exactly what happened (#15147 S10 review cycle 2).
+        #    ⛔ No `outcome` property either: since #15195 the selection is a
+        #    `selectedIn` EDGE (below), because a field could only ever hold one
+        #    chosen option. There is no decision Point: a claim cannot be the
+        #    process (#15147 S1/S2).
+        #    ⛔ ONE CLOCK, ONE SPELLING, FOR BOTH ENDS. `startedAt` carries
+        #    `_now_iso()`'s microsecond precision, and so must `endedAt` — the door
+        #    that stamps it used to truncate to whole seconds, so the end landed
+        #    BEFORE the start on essentially every call (`…T12:00:00Z` <
+        #    `…T12:00:00.123456+00:00`) and the record said the deliberation
+        #    concluded before it opened. ⚠️ Truncating the START to match instead
+        #    would have fixed the inversion and cost `decision_lifecycle`'s two
+        #    reads (`ORDER BY e.startedAt DESC`, no tiebreak) the only key that
+        #    ordered two decisions filed in the same second — so the door moved to
+        #    full precision rather than the record losing its resolution.
+        now = _now_iso()
+        decision = self._create_event(
+            f"Decision: {labels[choice]}",
+            eventKind="decision",
+            startedAt=now,
             status="live",
         )
-        decision_id = decision["id"]
+        decision_id = decision.get("eventId") or decision["id"]
 
-        # 2. Create option points + IMPL edges from decision
-        option_ids = []
-        for i, opt in enumerate(options):
-            opt_point = self._create_point(
-                "option",
-                f"Option {i+1}: {opt}",
-                status="live",  # options are targets, not sources — explicit live
-            )
-            option_ids.append(opt_point["id"])
-            # IMPL edge: decision -> option ("decision considers option")
-            self._create_operator("IMPL", decision_id, [opt_point["id"]])
+        # 3. The MENU — one participation edge per option (the predicate S4
+        #    declared and classified as record-carried, so it replays). Its role is
+        #    derived from the `selectedIn` edges by
+        #    `decide_wiring.participation_roles`.
+        for oid in option_ids:
+            self._create_edge(PARTICIPATION_PREDICATE, oid, decision_id)
 
-        # 3. Create evidence points + IMPL edges to the chosen option
+        # 4. SELECTION IS A TRIGGER AT CLOSE (design §3): the chosen option becomes
+        #    `live` if it was only a draft. Nothing else is touched — ⛔ never
+        #    deprecate on loss, so the options this decision passed over keep their
+        #    own word.
+        #
+        # ⛔ #15147 S10 — STEP 4 AND STEP 5 RUN BEFORE THE SELECTION, and that order
+        # is load-bearing. The selection is the act that CONCLUDES the decision, and
+        # concluding it writes the close readings (`decision_readings`): the numbers
+        # the ranking saw. Running the selection first froze the record at a
+        # half-built decision — the readings were taken over a menu whose evidence
+        # statements did not exist yet (every option still had no factor, so every
+        # number was the committed 0.5 fallback, marked `scenario-committed`), and
+        # over an `ep_version` captured before `_create_point` advanced it. That is
+        # a stale basis in the one direction the basis exists to prevent: the
+        # discount (design §6 / §10.1) is for a graph that moved AFTER the close, not
+        # before it. Reordering costs nothing — neither step reads the selection —
+        # and it makes "the number on screen" the number for the record as filed.
+        stored = proj.g.ro_query(
+            "MATCH (n) WHERE coalesce(n.id, n.eventId) = $i "
+            "RETURN n.status LIMIT 1",
+            params={"i": chosen_id},
+        ).result_set
+        if stored and stored[0][0] == "draft":
+            self.update_knowledge(chosen_id, status="live")
+
+        # 5. Evidence statements, IMPL'd to the CHOSEN OPTION — reasons attach to
+        #    the option (a state), never to the decision (`ONTOLOGY.md` §2, design
+        #    §4). `statement` is the claim kind a finding is; `evidence` was never a
+        #    kind (#14910).
         evidence_ids = []
-        chosen_id = option_ids[choice]
         for ev in evidence:
-            ev_point = self._create_point(
-                "evidence",
-                ev,
-            )
+            ev_point = self._create_point("statement", ev)
             evidence_ids.append(ev_point["id"])
-            # IMPL edge: evidence -> chosen option ("evidence supports choice")
             self._create_operator("IMPL", ev_point["id"], [chosen_id])
+
+        # 6. The SELECTION — `(chosen)-[:selectedIn]->(decision)`, #15195's
+        #    predicate. ⛔ WRITTEN THROUGH THE DOOR (`link_entities`), not through
+        #    the private `_create_edge`: the `selectedIn` semantics — the concluded
+        #    stamp, the menu self-heal, the refusal on a `deprecated` /
+        #    `superseded` decision, and the CLOSE READING (#15147 S10) — live in
+        #    that door and nowhere else. On THIS path the menu is already written
+        #    (step 3) and the record is fresh, so the door's remaining work is the
+        #    concluded stamp and the close reading; routing through it keeps ONE
+        #    owner so a later variant that selects into an EXISTING decision
+        #    cannot silently skip the refusal.
+        #
+        #    ⛔ ITS REPLY IS PROPAGATED (`close_readings`, `concluded`,
+        #    `added_to_menu`). The door echoes what it supplied or could not
+        #    write (AX rule 1), and this caller used to DISCARD the return — so a
+        #    close write that failed part-way was invisible from the one surface
+        #    everyone actually uses (`tortoise_write_question`), while the door's
+        #    own comment promised it reached the reply (#15147 S10 review cycle 2).
+        #    Additive keys only: the reply's existing four keys are unchanged.
+        from .decide_wiring import SELECTION_PREDICATE
+        _selection = self.link_entities(SELECTION_PREDICATE, chosen_id,
+                                        decision_id)
+        _selection_echo = ({
+            key: _selection[key]
+            for key in ("close_readings", "concluded", "added_to_menu")
+            if isinstance(_selection, dict) and key in _selection
+        })
 
         return {
             "decision_id": decision_id,
+            "outcome": chosen_id,
             "option_ids": option_ids,
             "evidence_ids": evidence_ids,
+            **_selection_echo,
         }
 
     def record_decision(self, approver_id: str, artifact_id: str,
@@ -39350,12 +40703,19 @@ class TortoiseSDK:
         this choice, at this time"*. The approved MCP row's absorber is this verb, so
         ``file_human_approval`` retires into it.
 
-        The body is unchanged (`_file_human_approval`): an Event
-        (``eventKind: humanApproval``) carrying full provenance, a decision Point
-        (``pointKind: humanApproval``) that seeds grounding and receives an EP
-        evidence prior, and unidirectional IMPL (``approvedBy``) edges to the
-        approved claims. Returns
-        ``{event_id, decision_point_id, impl_operator_ids, confidence_delta}``.
+        The body is ``_file_human_approval``: an Event
+        (``eventKind: humanApproval``) carrying full provenance, and unidirectional
+        IMPL (``approvedBy``) edges to the approved claims, so dependent claims
+        strengthen. Returns
+        ``{event_id, decision_point_id, impl_operator_ids, confidence_delta}``,
+        where ``decision_point_id`` is always ``None``.
+
+        ⛔ #15147 S7 — THERE IS NO DECISION POINT ANY MORE. A decision is an
+        ``:Event`` (``docs/plans/2026-12-03-decision-process-and-options.md`` §1),
+        so the approval's own record is the Event and a second claim-shaped copy of
+        it is the retired model. The key stays in the return as ``None`` rather than
+        being removed: a removal is a breaking contract change for no benefit, and a
+        ``None`` tells a caller the truth.
 
         Args:
             approver_id: Subject id (or name) of the human approving.
@@ -39363,8 +40723,8 @@ class TortoiseSDK:
                 artifact approved (D10: a document is a ``:Source``, not a
                 ``:Document`` node).
             point_ids: claim Point ids the approval covers (non-operator).
-            decision_content: optional content override for the decision Point
-                (default ``"Approved: <artifact>"``).
+            decision_content: optional content override for the approval record
+                (default ``"human approval of <artifact>"``).
 
         ⛔ THE ``Args`` BLOCK IS PART OF THE CONTRACT, not decoration (#12915
         review F5). #5121/#5316 fixed the D10 wording *on the public verb* and
@@ -39388,13 +40748,30 @@ class TortoiseSDK:
 
         Canonical approval pattern (research #421): an Event
         (eventKind: ``humanApproval``) records the occurrence with full
-        provenance — approver Subject, artifact, approved claim Points — while
-        a decision Point (pointKind: ``humanApproval``) carries the epistemic
-        weight: it seeds the grounding a-vector and receives an EP evidence
-        prior so dependent claims strengthen. Unidirectional IMPL fan-out
-        (label ``approvedBy``) links the approval Point to each approved claim
-        Point — deliberately unidirectional so EP never propagates claim
+        provenance — approver Subject, artifact, approved claim Points — and
+        carries the epistemic weight as an EP evidence prior. Unidirectional IMPL
+        fan-out (label ``approvedBy``) links the approval EVENT to each approved
+        claim Point — deliberately unidirectional so EP never propagates claim
         weakness back into the approval.
+
+        ⛔ #15147 S7 — NO DECISION POINT. The approval used to also write a
+        ``pointKind: humanApproval`` Point that carried the prior and the grounding
+        seed. A decision is an ``:Event`` now (design §1), so that Point was a
+        second, claim-shaped copy of one record — the model #14910 retires. The
+        approval IS the Event, and the Beta(10,1) evidence prior is applied to the
+        EVENT's id: measured, an IMPL from an Event to a claim propagates exactly as
+        from a Point (#15147's surface suite asserts the claim's confidence rises).
+
+        ⛔ `docs/ONTOLOGY.md` STILL PRINTS THE RETIRED POINT — §3.5's `produces`
+        row (`produces → :Point {pointKind:"humanApproval"}`) and §3.8's `#531`
+        block, which says that Point seeds the grounding a-vector and takes the
+        prior. §2 is NOT the stale one: it already says decisions are not
+        first-class Points and lists `humanApproval` as a LEGACY write kind, which
+        is this model. The file is owner-gated (`CRITICAL RULE`), and no approved
+        hunk covers §3.5/§3.8, so the departure is recorded as an `OVERRIDES`
+        comment on #15147 and the stale text is knowingly left alone — see the S7
+        note in the body below for what is and is not still true there. Do not
+        re-implement the Point to make the doc true.
 
         Deliberately NOT stored: no ``approved`` status flag on the artifact —
         approval is derived from the event stream at query time (ONTOLOGY §2).
@@ -39405,11 +40782,13 @@ class TortoiseSDK:
                 artifact approved (D10: a document is a ``:Source``, not a
                 ``:Document`` node).
             point_ids: claim Point ids the approval covers (non-operator).
-            decision_content: optional content override for the decision Point
-                (default ``"Approved: <artifact>"``).
+            decision_content: optional content override for the approval record
+                (default ``"human approval of <artifact>"``).
 
         Returns {event_id, decision_point_id, impl_operator_ids,
-                 confidence_delta} where confidence_delta maps each approved
+                 confidence_delta} where ``decision_point_id`` is always ``None``
+        (#15147 S7: the key is kept so a caller's unpacking does not break, and
+        ``None`` is the truthful answer), and confidence_delta maps each approved
         claim id to its confidence change after the EP run — ``None`` for a
         claim whose belief did not exist on either side of the run (#11702: a
         delta against a fabricated 0.5 baseline reported movement that never
@@ -39474,42 +40853,34 @@ class TortoiseSDK:
 
         now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
 
-        # 4. Decision Point (pointKind humanApproval) — epistemic weight carrier
-        content = decision_content or f"Approved: {artifact_ref}"
-        decision = self._create_point(
-            "humanApproval",
-            content,
-            status="live",
-            authoredBy=approver_id,
-        )
-        decision_id = decision["id"]
-
-        # 5. Event (eventKind humanApproval) — the occurrence record
+        # 4. Event (eventKind humanApproval) — the occurrence AND the record.
+        #    #15147 S7: there is no decision Point. One record, one id.
         event = self._create_event(
-            name=f"human approval of {artifact_ref}",
+            name=decision_content or f"human approval of {artifact_ref}",
             eventKind="humanApproval",
             startedAt=now,
             eventStatus="indexed",
         )
         event_id = event["eventId"]
         # Wire provenance: approver performs; uses artifact; aboutPoint each
-        # approved claim; produces the decision Point (design #421).
+        # approved claim (design #421).
         proj.create_edge(approver_id, event_id, "performs")
         proj.create_edge(event_id, artifact_id, "uses")
         for pid in point_ids:
             proj.create_about_edge(event_id, pid, "aboutPoint")
-        proj.create_edge(event_id, decision_id, "produces")
 
-        # 6. Unidirectional IMPL fan-out: approval → each approved claim.
+        # 5. Unidirectional IMPL fan-out: approval → each approved claim.
         #    create_operator defaults to bidirectional — direction must be
         #    explicit so EP never back-propagates claim weakness into the
-        #    approval point.
+        #    approval record. The SOURCE is the approval Event (#15147 S7: it used
+        #    to be the decision Point); EP admits all four epistemic labels, so an
+        #    Event endpoint propagates exactly as a Point one does.
         op = self._create_operator(
-            "IMPL", decision_id, point_ids,
+            "IMPL", event_id, point_ids,
             label="approvedBy", direction="unidirectional",
         )
 
-        # 7. EP with evidence prior on the approval Point: Beta(10,1) is a
+        # 6. EP with evidence prior on the approval RECORD: Beta(10,1) is a
         #    strong positive prior — dependents strengthen (issue #531).
         # #11702: both endpoints come from the SHARED belief reader
         # (`annotate_ep_batch`, the same value `search`/`recall`/`why` report),
@@ -39528,10 +40899,10 @@ class TortoiseSDK:
         # graph-wide), and this call still passes no anchors/factors — but the
         # opt-out stands on its own reason, not on the old scope: this run's
         # epistemic content is fully carried by the Beta(10,1) evidence prior
-        # on the decision Point, so there is no uncalibrated evidence input to
+        # on the approval record, so there is no uncalibrated evidence input to
         # demand. Deliberate, never a silent swallow, and it does not relax the
         # gate for any other caller: each one opts out explicitly or not at all.
-        self._compute_confidence(evidence={decision_id: (10, 1)},
+        self._compute_confidence(evidence={event_id: (10, 1)},
                                 require_calibration=False)
         after = {
             bd_id: bd.confidence_mean
@@ -39548,15 +40919,204 @@ class TortoiseSDK:
             deltas[pid] = (round(now - was, 4)
                            if now is not None and was is not None else None)
 
-        # 8. Approval seeds the grounding a-vector — re-compute (api.py pattern)
+        # 7. Recompute the grounding a-vector over the claims that exist (api.py
+        #    pattern). ⚠️ #15147 S7 consequence, stated rather than implied: the
+        #    a-vector seeds `humanApproval` POINTS (#531,
+        #    `projection/grounding.py`), and the approval is an Event now, so the
+        #    approval no longer seeds grounding. The mechanism that carries an
+        #    approval into its dependents' belief is the Beta(10,1) prior + the
+        #    IMPL fan-out above — unchanged and asserted by the suite.
+        #    ⛔ `docs/ONTOLOGY.md` still prints the RETIRED shape, in TWO places:
+        #    §3.5's `produces` row and §3.8's `#531` block (which says the Point
+        #    seeds that a-vector and takes the prior). §2 is already consistent —
+        #    it says decisions are not first-class Points and lists
+        #    `humanApproval` as a LEGACY write kind. The file is OWNER-GATED
+        #    (`CRITICAL RULE`: explicit approval of the exact changes) and has no
+        #    approved hunk for those two sections, so they are KNOWINGLY stale:
+        #    the departure is recorded as an `OVERRIDES` comment on #15147 (where
+        #    the model itself was reversed) rather than minted here. Do NOT
+        #    re-implement the Point to make the doc true — a decision IS the Event
+        #    (#15147 §1), and the Point is what this method stopped writing.
         if hasattr(proj, "compute_grounding"):
             proj.compute_grounding()
 
         return {
             "event_id": event_id,
-            "decision_point_id": decision_id,
+            # #15147 S7: no decision Point exists. The KEY stays, because removing
+            # it is a breaking contract change for no benefit, and `None` is the
+            # truthful answer a caller can branch on.
+            "decision_point_id": None,
             "impl_operator_ids": [op["id"]],
             "confidence_delta": deltas,
+        }
+
+    def _rank_options(self, decision: str) -> dict:
+        """Rank ONE decision's options — a read-only what-if (#15147 S9).
+
+        ⛔ PRIVATE ON PURPOSE: the owner's approval (#15147, 2026-12-04) covers the
+        TOOL `tortoise_rank_options`, and the SDK surface is separately gated
+        (AGENTS.md HARD RULE — no method added without Daniel). This is the body the
+        MCP row binds (`sdk_method="_rank_options"`, the `_belief_timeline`
+        precedent), so the served tool exists and the public SDK surface does not
+        grow.
+
+        A number per option, and a **mandatory ``basis`` marker on every row** so a
+        what-if number can never be read as this graph's belief. The number comes
+        from :meth:`TortoiseEP.scenario` (the non-persisting arm, #15147 S8) over the
+        decision's committed neighbourhood **plus that decision's drafts**, boundary
+        held still: everything outside the scope keeps the belief the graph already
+        commits for it.
+
+        ⛔ WHY THIS IS NOT AN ARM OF ``check_confidence``: that tool PERSISTS
+        (``recompute=True`` writes posteriors and edge messages), and a non-writing
+        contract cannot live on a writing tool — the caller could not tell which mode
+        it was in, and the one that looked identical would be the one that mutated
+        belief (design §10.2, the S9 approval).
+
+        **Writes nothing.** No node posterior, no edge message, no journal record, and
+        no ``ep_dirty`` flag: the calculation runs on a throwaway engine with no
+        emitter. A ranking never appears in ``n.confidence``; committed confidence is
+        what the calculation starts from.
+
+        Args:
+            decision: a decision **Event** id (``id`` or ``eventId``). Anything that
+                is not ``eventKind: decision`` is REFUSED — a legacy
+                ``pointKind: decision`` Point is the retired shape and is refused by
+                name, not silently ranked.
+
+        Returns ``{decision_id, selected, options, menu, basis, boundary, scope,
+        non_participating, unresolved}`` where each row in ``options`` is
+        ``{option_id, rank, confidence, role, basis}``:
+
+          * ``confidence`` is ``None`` for an option the scenario could not compute
+            (an id it could not resolve, or a claim ENDED on either axis) — it is
+            reported, never dropped, and never fabricated;
+          * ``role`` is the design's DERIVED word for this decision
+            (``considered`` / ``selected`` / ``rejected``) — read from
+            ``decide_wiring.participation_roles``, never stored;
+          * ``basis`` is REQUIRED on every row and says the number came from a
+            ``scenario``, which per-node basis it stood on (``scenario`` = the value
+            was derived; ``scenario-committed`` = no factor reached it, so the graph's
+            committed belief is reported), and the ``ep_version`` it stood on.
+
+        ``basis`` at the top level is the scenario's own audit record (boundary mode,
+        the declared approximation, ``scope_key``, seed, limits, ``ep_version``
+        before/after and its invalidation limits). ``scope`` is the exact interior the
+        calculation answered for, so the result is reproducible from the record.
+        """
+        from .decide_wiring import participation_roles
+        from .lifecycle_vocabulary import names_a_decision
+
+        proj = self._get_proj()
+        found = proj.g.ro_query(
+            "MATCH (e:Event) WHERE e.id = $d OR e.eventId = $d "
+            "RETURN coalesce(e.id, e.eventId), e.eventKind LIMIT 1",
+            params={"d": decision},
+        ).result_set
+        if not found:
+            # Distinguish "no such node" from "this is a decision written under
+            # the RETIRED shape": both are refusals, but only one of them tells a
+            # caller to migrate rather than to re-check the id.
+            retired = proj.g.ro_query(
+                "MATCH (p:Point {pointKind:'decision'}) WHERE p.id = $d "
+                "RETURN count(p)",
+                params={"d": decision},
+            ).result_set
+            if retired and retired[0][0]:
+                raise ValueError(
+                    f"rank_options: {decision!r} is a decision POINT — the retired "
+                    "shape. A decision is an :Event {eventKind: 'decision'} since "
+                    "#15147 (#14910: `option`/`decision` are not Point kinds), and "
+                    "an Event's SELECTION is its `selectedIn` edges — which is what "
+                    "the ranking is scoped to (#15195 retired the `outcome` field)")
+            raise ValueError(
+                f"rank_options: {decision!r} names no Event. It takes a decision's "
+                "id (or eventId) — use tortoise_belief_timeline to find one")
+        decision_id, event_kind = found[0]
+        if not names_a_decision(event_kind):
+            raise ValueError(
+                f"rank_options: {decision!r} is an Event but not a decision "
+                f"(eventKind={event_kind!r}). Only a decision has options to rank; "
+                "for a claim's confidence use tortoise_check_confidence")
+
+        # The menu and the derived roles, from the S4 reader — the ONE place the
+        # role words exist (they are never stored on an edge).
+        roles_result = participation_roles(self, decision_id)
+        menu = list(roles_result["roles"])
+
+        # The INTERIOR: the menu, plus every claim wired to a menu member by an
+        # IMPL/NAND operator (one hop). Nothing is expanded beyond that — the
+        # scenario clamps everything outside its scope to the belief the graph
+        # already commits, which is exactly "hold the boundary still".
+        interior = list(dict.fromkeys(menu))
+        if menu:
+            for row in proj.g.ro_query(
+                "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(x) "
+                "WHERE x.id IN $ids "
+                "MATCH (op)-[:IMPL|NAND]->(c) "
+                "WHERE coalesce(c.is_operator, false) = false "
+                "RETURN DISTINCT c.id",
+                params={"ids": menu},
+            ).result_set:
+                if row[0] and row[0] not in interior:
+                    interior.append(row[0])
+
+        scenario = self._get_ep().scenario(interior)
+        nodes = scenario.get("nodes") or {}
+        scenario_basis = scenario.get("basis") or {}
+        ep_version = scenario_basis.get("ep_version")
+
+        options = []
+        for option_id in menu:
+            node = nodes.get(option_id)
+            computed = isinstance(node, dict)
+            options.append({
+                "option_id": option_id,
+                "rank": None,
+                "confidence": node.get("confidence") if computed else None,
+                "role": roles_result["roles"].get(option_id),
+                # ⛔ MANDATORY, never optional: a number with no marker is a number
+                # a caller may read as stored belief. `basis.kind` says it came from
+                # a scenario, `basis.node` says which state the per-node number
+                # stood on, and `basis.ep_version` names the graph epoch.
+                "basis": {
+                    "kind": "scenario",
+                    "node": node.get("basis") if computed else "not-computed",
+                    "ep_version": ep_version,
+                },
+            })
+
+        # Highest number first; ties broken by id so the order is reproducible from
+        # the record. An option the scenario could not compute sorts last and keeps
+        # `rank: None` — ordering it would assert a comparison that was not made.
+        options.sort(key=lambda row: (
+            row["confidence"] is None,
+            -(row["confidence"] or 0.0),
+            row["option_id"],
+        ))
+        rank = 0
+        for row in options:
+            if row["confidence"] is None:
+                continue
+            rank += 1
+            row["rank"] = rank
+
+        return {
+            "decision_id": decision_id,
+            # ⛔ ``selected`` IS A LIST (#15195): the selection is one ``selectedIn``
+            # edge per chosen option, so a decision that ratified a pool reports
+            # all of them. The old single ``outcome`` string could not.
+            "selected": list(roles_result["selected"]),
+            "options": options,
+            "menu": {
+                "size": len(menu),
+                "selected_not_in_menu": roles_result["selected_not_in_menu"],
+            },
+            "basis": scenario_basis,
+            "boundary": scenario.get("boundary"),
+            "scope": scenario.get("scope"),
+            "non_participating": scenario.get("non_participating"),
+            "unresolved": scenario.get("unresolved"),
         }
 
     # ── Lifecycle ─────────────────────────────────────────────────
@@ -39661,13 +41221,71 @@ class TortoiseSDK:
         return raw_entry(rows[0][0], source_id=(rows[0][0] or {}).get("url"))
 
     def _provenance(self, point_id: str) -> dict:
-        """Provenance chain — "Who decided this?" Point → Subject → delegation."""
+        """Provenance chain — "Who decided this?" Point → Subject → delegation.
+
+        ⛔ BOTH ARMS PUBLISH FROM A FILTERED VIEW (#14630, closed here at the
+        callee; the #15707 decision relay 2026-12-09 item 1 is the owner ruling:
+        *"Fetch `labels(p)` alongside `properties(p)` and route BOTH `point` and
+        every `delegation` neighbour through `publishable_payload(props,
+        labels)`"*).
+
+        The POINT arm was the half that survived every earlier attempt. The
+        defect, measured by the owner on #14630 and reproduced on this tree:
+        one response withheld `content` from `entity` and published it under
+        `evidence.provenance.point` — because `_get_point` returns EVERY stored
+        property and this arm copied `content` out of it unconditionally. For a
+        hybrid `(:Point:Source)` (a shape the repo treats as production-real:
+        `hosted_backup`'s "add a SERVED label" remedy, an SDK/direct-edge write)
+        `content`/`text` are undeclared on the `:Source` half, so the
+        deny-by-default rule withholds them — in the OTHER arm of the same
+        response. One of the two arms had to move, and the ruling moved this one.
+
+        For a PLAIN `:Point` (every product writer) `label_set_publishable` is
+        true, `publishable_payload` returns the map unchanged, and this arm is
+        byte-identical to what it published before — `content` is a Point's own
+        body and stays published.
+        """
         point = self._get_point(point_id)
         if not point:
             return {"error": f"Point {point_id} not found"}
         author = point.get("authoredBy", "")
-        chain = {"point": {"id": point_id, "content": (point.get("content") or "")[:200],
-                           "authoredBy": author}}
+        proj = self._get_proj()
+        # The label SET, never the single branch label: a `:Point` that also
+        # carries `:Source` must be graded on both, and `labels()` order is
+        # allocation-dependent so a one-label rule cannot be right.
+        # ⛔ `ro_query`, the vendor's PUBLIC read verb (`proj.g._query` is the
+        # private one the guard map calls an escape lane, and the privatisation
+        # ratchet counts neither, so the choice is the guarded spelling). It
+        # carries the same four pre-dispatch refusals as `query` — §17.1
+        # authority, the #3595 `=~` refusal, and the #8479 numeric-domain pair.
+        _labels_rows = proj.g.ro_query(
+            "MATCH (p:Point {id:$pid}) RETURN labels(p)",
+            params={"pid": point_id},
+        ).result_set
+        # ⛔ AN ABSENT LABEL READ IS *NOT* PUBLISHABLE — `label_set_publishable`
+        # denies an empty set on purpose ("DENY BY DEFAULT INCLUDES ABSENCE"),
+        # and a `["Point"]` default here would be the one branch that fails
+        # OPEN: if the node vanished between `_get_point` and this read (a
+        # concurrent delete; a stale replica if one is ever configured), the
+        # assumed label would publish the stored body this PR exists to
+        # withhold. `[]` grades to not-publishable, so the arm withholds
+        # instead of disclosing.
+        _point_labels = (list(_labels_rows[0][0] or []) if _labels_rows else [])
+        _point_view = publishable_payload(point, _point_labels)
+        _point_entry: dict = {"id": point_id,
+                              "content": (_point_view.get("content") or "")[:200]}
+        # ⛔ NEVER PUBLISH ``authoredBy: ""`` OVER A NAMED AUTHOR (#15744 review
+        # P3). On the non-publishable arm the filter drops ``authoredBy`` (it is
+        # undeclared on the ``:Source`` half) while the SAME response still
+        # resolves the author and names it in ``subject`` — an empty string
+        # there would ASSERT "no author" beside a named one, a meaning the data
+        # does not support. So the key is OMITTED on that arm. On a PUBLISHABLE
+        # arm it keeps its documented value (``""`` when the node stores none —
+        # ``tests/test_p1_differentiators.py`` pins that), because there the map
+        # IS the node's own published record and the key is not a denial.
+        if label_set_publishable(_point_labels):
+            _point_entry["authoredBy"] = _point_view.get("authoredBy", "")
+        chain = {"point": _point_entry}
         # #3998 (D30): the raw is OPTIONAL. Attach the source's index entry —
         # including the absent-raw state — so a memory whose raw was deleted is
         # still readable AND SAYABLE. `offline`/`access_revoked` are conditions
@@ -39683,7 +41301,6 @@ class TortoiseSDK:
             chain["raw"] = _raw
         if not author:
             return chain
-        proj = self._get_proj()
         # #3633 route-then-refuse: `authoredBy` is written as a resolved
         # Subject ID by `file_human_approval`, but older Points (and direct
         # `create_point(authoredBy=<name>)` callers) carry a NAME, and the
@@ -39738,11 +41355,35 @@ class TortoiseSDK:
             "RETURN type(r), labels(n), properties(n)",
             params={"sid": sub["id"]},
         ).result_set
+        # ⛔ #14630 — THE NEIGHBOUR'S MAP IS PUBLISHED, NOT COPIED. This arm
+        # selected `properties(n)` verbatim, so a `references` edge from the
+        # author to a `:Source` returned that Source's whole stored map — its raw
+        # `text`/`content`/`body` document body — inside a reply to a caller that
+        # only asked "who decided this?". `tortoise_provenance` and
+        # `tortoise_check_confidence(include_provenance=True)` are the same chain,
+        # so the leak was reachable through the MCP door, not only the REST route
+        # (`hosted_api._filter_delegation_payloads` had been filtering its own
+        # copy since #14593).
+        #
+        # The fix is at the CALLEE because this is the ONE place the chain is
+        # built: a per-door filter has to be re-remembered by every future door,
+        # which is how this arm stayed unfiltered while its siblings filtered
+        # (#14593 review P1 recorded the same omission on the list routes).
+        # `publishable_payload` is the composition of the ONE decision
+        # (`label_set_publishable` grades the WHOLE label set, so a hybrid
+        # `(:Subject:Source)` cannot answer a publishable first label and ride
+        # through) and the ONE filter (`_SOURCE_NODE_PROPS`) — called, never
+        # re-spelled here.
+        #
+        # Approval: the callee shape was contested on #14630 as an MCP surface
+        # change owned by Daniel, and the #15707 decision relay (2026-12-09, 4C)
+        # IS that owner ruling — "Callee-side `publishable_payload(props, labels)`
+        # across `_provenance`, `_entity_provenance`, ...".
         chain["delegation"] = [
             {"via": r[0],
              "node_type": (r[1][0] if r[1] else None),
              "labels": list(r[1] or []),
-             "props": r[2]}
+             "props": publishable_payload(r[2] or {}, r[1] or [])}
             for r in rels]
         return chain
 
@@ -41775,7 +43416,7 @@ class TortoiseSDK:
         # `_prune_nonexistent_dirty_roots` all anchor `MATCH (n:Point)`).
         rows = proj.g.query(
             "MATCH (n:Point) WHERE n.id IN $ids "
-            "RETURN n.id, (n.is_operator = true OR n.op_type IS NOT NULL)",
+            f"RETURN n.id, {self._OPERATOR_ISH.format(a='n')}",
             params={"ids": ids},
         ).result_set
         points = {r[0] for r in rows}
@@ -41802,9 +43443,9 @@ class TortoiseSDK:
         op_input_rows = proj.g.query(
             "MATCH (o:Point)-[:IMPL|NAND]->(n:Point) "
             "WHERE n.id IN $ids "
-            "AND (o.is_operator = true OR o.op_type IS NOT NULL) "
+            f"AND {self._OPERATOR_ISH.format(a='o')} "
             "RETURN DISTINCT n.id, "
-            "(n.is_operator IS NOT NULL AND n.is_operator <> false)",
+            f"{self._OPERATOR_SHAPED.format(a='n')}",
             params={"ids": ids},
         ).result_set
         participants |= {r[0] for r in op_input_rows}
@@ -41825,8 +43466,7 @@ class TortoiseSDK:
             "MATCH (n:Point)-[:IMPL|NAND]-(d) "
             f"WHERE n.id IN $ids AND {epistemic_disjunction('d')} "
             "RETURN DISTINCT n.id, "
-            "((d.is_operator IS NULL OR d.is_operator = false) "
-            "AND d.op_type IS NULL) AS d_plain",
+            f"{self._PLAIN_CLAIM.format(a='d')} AS d_plain",
             params={"ids": ids},
         ).result_set
         edge_bearing = {r[0] for r in edge_rows}
@@ -41959,6 +43599,347 @@ class TortoiseSDK:
                 what="_advance_ep_version MERGE(:EpMeta)",
             )
         return int(rows[0][0]) if rows else 1
+
+    def _belief_point_ids(self, landed: list[tuple[str, str, str]]) -> list[str]:
+        """The Point ids a landed props-door write leaves BELIEF-stale (#15691).
+
+        ``landed`` carries one ``(label, matched_key_prop, key_value)`` per label
+        whose write APPLIED at least one property — it matched a row AND the bag
+        it applied was non-empty. An empty bag is NOT a landing: ``SET n += {}``
+        still returns ``count(n)`` = 1, so a call with no props at all — or only
+        reserved ACTOR keys the intake strips (#2600) — is dropped by
+        ``_update_entity``'s landing gate (#15768 review P2-1). What travels is
+        the SAME address the write used, so the resolution is anchored on the
+        statement it is accounting for rather than on a second guess at identity.
+
+        Two sources, and nothing else:
+
+        * a ``:Point`` write is the CLAIM ITSELF — exactly the marking the
+          sibling ``update_point`` performs for every property mutation;
+        * AND, for every landed label (a ``:Point`` included — a claim can be
+          ABOUT a claim — the legacy Point→Point arrow, ``(p2)-[:aboutAction]->
+          (p1)``; `aboutPoint` is Event→Point), every claim joined to the
+          written node through ``session_link.ENTITY_LINKED_RELS`` (ONTOLOGY
+          §3.2's about* vocabulary — IMPORTED, never re-typed: that tuple already
+          has one home and a drift pin, and a third copy is the "second
+          mechanism" that silently misses the next predicate). Those claims are
+          what the record SUPPORTS, so a correction to the record is what §4.5's
+          "marks the belief network for recalculation" means at that door.
+
+        ⛔ NEVER the raw entity id. ``_mark_dirty`` is ``:Point``-anchored: a
+        non-Point id is persisted nowhere and retained as a delete ZOMBIE
+        (``zombies = non_persisted - existing``), the never-clearable-root class
+        #2422 forbids — it pins ``_auto_dream_mode`` to 'local' until pruned. An
+        EMPTY answer is a real answer — no about*-linked ``:Point`` claim
+        depends on that record — and the caller then marks nothing, which is why
+        this returns ids the graph just confirmed are ``:Point`` nodes.
+        ⛔ AND ``:Point``-ANCHORED RESOLUTION IS NOT THE SAME AS PARTICIPATION: a
+        non-``:Point`` record EP DOES read (all four epistemic labels are factor
+        participants, #7853) cannot be resolved here at all, so its write is
+        missed by the epoch — the #7927 gap, stated as limb (i) of
+        ``ep.SCENARIO_DOES_NOT_INVALIDATE_ON`` rather than papered over here.
+
+        ⛔ AND NEVER A ROOT ``_sweep_dirty_roots`` WILL RETAIN FOREVER.
+        ``_unsweepable_dirty_roots`` keeps some roots across every pass by
+        DESIGN (it may not have run that factor, and ``affected`` is not a
+        witness), so such a root is permanent: the flag never clears,
+        ``stale_backlog`` never drains and ``_auto_dream_mode`` returns 'local'
+        forever — the #2422 class. ``_claims_only`` removes exactly that class
+        and keeps everything the sweep CAN clear (#15691 review cycles 1-2: an
+        operator-shaped node that is another operator's INPUT is swept BY
+        CLASSIFICATION, #9269, so dropping it would restore the pre-fix no-op).
+        """
+        proj = self._get_proj()
+        from .session_link import ENTITY_LINKED_RELS  # no cycle: that module imports none
+        rels = "|".join(sorted(ENTITY_LINKED_RELS))
+        ids: list[str] = []
+        seen: set[str] = set()
+        for label, key_prop, key_value in landed:
+            # `label`/`key_prop` come from the module's own identity table (the
+            # same pair the write statement interpolates), never from a caller.
+            #
+            # ⛔ THE SELF-MARK KEYS ON THE NODE, NOT ON THE LOOP ARM (#15768
+            # review): `label` is which arm of the door matched the ADDRESS, and
+            # a `:Point:Event` addressed by `eventId` (or a `:Point:Source` by
+            # `url`) takes the non-`:Point` arm while still being a Point — so
+            # gating on `label == "Point"` silently skipped the claim that was
+            # just written, contradicting the contract stated two paragraphs up
+            # ("a ``:Point`` write is the CLAIM ITSELF"). The first UNION arm
+            # asks that question of the NODE; the second resolves the claims
+            # JOINED to it through ``session_link.ENTITY_LINKED_RELS``
+            # (ONTOLOGY §3.2's about* vocabulary — IMPORTED, never re-typed).
+            rows = proj.g.query(
+                f"MATCH (n:{label} {{{key_prop}:$id}}) WHERE n:Point "
+                "RETURN n.id AS id "
+                "UNION "
+                f"MATCH (n:{label} {{{key_prop}:$id}}) "
+                f"MATCH (p:Point)-[:{rels}]-(n) "
+                "RETURN p.id AS id",
+                params={"id": key_value},
+            ).result_set
+            for row in rows:
+                if row[0] is not None and row[0] not in seen:
+                    seen.add(row[0])
+                    ids.append(row[0])
+        return self._claims_only(proj, ids)
+
+    #: The predicates a root is classified with, all SHARED with the sites they
+    #: mirror so this door cannot drift from them (#15691):
+    #: `_OPERATOR_ISH` is `_unsweepable_dirty_roots`'s PARTICIPANT spelling (the
+    #: sweep interpolates this very constant, #15768 review P2-4),
+    #: `_OPERATOR_SHAPED` its #9269 shaped spelling (also interpolated there), and
+    #: `_PLAIN_CLAIM` its `d_plain` (also interpolated there). `_NON_OPERATOR` is
+    #: NOT re-typed here: EP's claim predicate has one home, and `_claims_only`
+    #: imports `ep._non_operator` (#15768 review P2).
+    #: ⛔ They were COPIES at first (predicate-for-predicate; only the grouping
+    #: parens on `_OPERATOR_ISH` differed) while the sweep spelled all of them
+    #: inline — the day one side changed, the door graded a different population,
+    #: in the failure direction this PR exists to remove: dropping a root the
+    #: sweep would clear, or keeping one it retains.
+    #: The substitution's targets are chosen with `ep._non_operator`, not the
+    #: sweep's stricter `d_plain`: an operator whose targets are `op_type` hybrids
+    #: is substitutable, because EP admits those as claims.
+    _OPERATOR_ISH = "(({a}.is_operator = true) OR {a}.op_type IS NOT NULL)"
+    _OPERATOR_SHAPED = "({a}.is_operator IS NOT NULL AND {a}.is_operator <> false)"
+    _PLAIN_CLAIM = "(({a}.is_operator IS NULL OR {a}.is_operator = false) " \
+                   "AND {a}.op_type IS NULL)"
+
+    def _claims_only(self, proj, ids: list[str]) -> list[str]:
+        """Replace the roots ``_sweep_dirty_roots`` does not clear (#15691).
+
+        The sweep clears ``affected ∪ _unsweepable_dirty_roots``; everything else
+        is RETAINED until some pass happens to affect it, and an OPERATOR is never
+        affected at all (EP excludes it by ``ep._non_operator``). So an operator
+        root is permanent: the flag never clears, ``stale_backlog`` never drains
+        and ``_auto_dream_mode()`` returns 'local' forever — the #2422 class.
+        ``mitigate_operator`` already encodes the rule (it stops MAKING the
+        operator a root). Here the operator is replaced by its ``IMPL|NAND``
+        TARGETS, so ``_mark_dirty``'s reverse-BFS still re-reaches it and its
+        factor still recomputes.
+
+        What stays a root is every id a converged pass can clear by ``affected``
+        OR by classification: the claims (``ep._non_operator`` admits them), the
+        #9269 OPERATOR-SHAPED nodes an operator FEEDS (the sweep clears those by
+        classification), and the nodes a REAL, LIVE operator (``is_operator =
+        true`` AND ``_live_only`` — EP's own seed criterion) feeds, so a pass
+        affects them WHEN the operator is one EP actually SELECTS. ⛔ NOT
+        unconditionally: selection also requires DERIVED liveness (``live_conn >=
+        2`` live PLAIN neighbours), so a real, live operator whose neighbours are
+        all operator-ish is never seeded and its input is never ``affected`` —
+        the #15798 residual stated under RESIDUALS below, which this summary must
+        not claim away. The
+        substitution also reads only real operators, for the same reason:
+        marking a legacy operator's targets could never reach its factor.
+        ⛔ Because a root no pass can clear is PERMANENT, the EP-inert classes
+        below are dropped HERE rather than left to strand.
+
+        ⚠️ ONE RESIDUAL is NOT filtered here: a claim whose factor has fewer
+        than two participating live inputs (a terminal or draft factor-mate) is
+        retained by the sweep and never cleared — pre-existing, reproduced on an
+        API-built graph BEFORE any correction, filed as #15799. This door neither
+        widens nor closes it.
+
+        ⛔ EP-INERT ROOTS ARE DROPPED (below): a claim EP never selects — a
+        ``draft`` claim, or one whose every ``IMPL|NAND`` feeder is an
+        operator-ish node EP never selects (a draft operator, #780, or a legacy
+        ``op_type``-only one) — is one no converged pass can AFFECT, so a flag on
+        it never clears. Measured (#15768 review P2): both shapes survived two
+        converged local passes AND a full pass, pinning ``_auto_dream_mode()`` to
+        'local'.
+
+        ⚠️ RESIDUALS, stated rather than papered over:
+
+        * a claim whose every ``IMPL|NAND`` feeder is a REAL (``is_operator =
+          true``, live) but DERIVED-INERT operator is RETAINED and strands:
+          EP's selection also requires derived liveness (``live_conn >= 2`` live
+          plain neighbours, ``analyze.py``'s ``_derived_live_operators``), so
+          that operator's factor is never seeded. Measured at ``c6749d1e9b``:
+          ``epoch 0→1``, the flag survives two converged local passes AND a full
+          pass, ``_auto_dream_mode()`` 'local'. PRE-EXISTING (the same fixture
+          strands through the sibling ``_update_point``, which this door does
+          not touch) and FILED as #15798 — closing it means REUSING EP's
+          selector here rather than re-typing its liveness rule in the door (a
+          fourth copy is the drift #15768 review P2-4 removed);
+        * the substitution reads ``(o)-[:IMPL|NAND]->(c:Point)``, while
+          ``_reverse_bfs_neighbors`` reads an operator's inputs across EVERY
+          epistemic label. An operator whose whole factor is non-``:Point``
+          (``:Subject``/``:Object`` inputs) therefore resolves to NOTHING and
+          marks nothing — the pre-existing ``:Point``-anchored root gap
+          (#7927), neither widened nor closed here. Marking the non-``:Point`` id
+          would only add an in-memory-only root (``_mark_dirty``'s persist is
+          ``MATCH (n:Point …)``) that the sweep drops WITHOUT recomputing the
+          factor;
+        * a LEGACY ``op_type``-only operator (no ``is_operator``) is outside EP's
+          selection altogether — no pass will ever run its factor — so a write on
+          a record about one marks NOTHING here. Marking its targets would strand
+          them permanently (measured), and the correction could not change a
+          belief EP never computes. Same class, same reason.
+        """
+        if not ids:
+            return ids
+        trapped = self._never_clearable_roots(proj, ids)
+        out = [pid for pid in ids if pid not in trapped]
+        seen = set(out)
+        from .ep import _non_operator  # ONE spelling: EP decides what a CLAIM is
+        # `o.is_operator = true` AND live — a REAL, LIVE operator, which is EP's
+        # own seed criterion. A legacy `op_type`-only feeder never reaches EP's
+        # factor selection, nor does a draft one, so their targets would be roots
+        # no pass clears (measured: three local passes AND one full pass left
+        # them).
+        for row in (proj.g.query(
+                "UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->(c:Point) "
+                f"WHERE coalesce(o.is_operator = true, false) "
+                f"AND {_live_only('o.status')} "
+                f"AND {_non_operator('c')} "
+                "RETURN DISTINCT c.id",
+                params={"ops": sorted(trapped, key=str)}).result_set
+                if trapped else ()):
+            if row[0] is not None and row[0] not in seen:
+                seen.add(row[0])
+                out.append(row[0])
+        # ── EP-INERT ROOTS: dropped, because no converged pass can clear them ──
+        # `_mark_dirty`'s persist already excludes TERMINAL points (a flag on one
+        # could never clear — EP never re-includes terminal nodes, #2422). The
+        # same argument covers every id EP cannot AFFECT, and this door must not
+        # create such a root at all:
+        #
+        #   * a DRAFT claim — EP's selection is `_live_only`, which admits only a
+        #     live (or absent) status;
+        #   * a claim whose EVERY `IMPL|NAND` feeder is an operator-ish node EP
+        #     never selects — a draft operator (#780) or a legacy `op_type`-only
+        #     one (EP seeds factors only from `is_operator = true`). Measured
+        #     (#15768 review P2): both persisted a root that survived two
+        #     converged local passes AND a full pass, pinning
+        #     `_auto_dream_mode()` to 'local' — the #2422 class.
+        # ⛔ Dropping the marking is not losing it: `_promote_point` marks the
+        # promoted claim and its operator neighbourhood on the status→live
+        # transition, which is the first moment EP can compute it — and that is
+        # why a `run(include_draft=True)` escape-hatch pass reading a stale draft
+        # is the accepted cost of never stranding one.
+        batch = sorted(out, key=str)
+        inert = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            f"WHERE NOT {_live_only('n.status')} RETURN DISTINCT n.id",
+            params={"ids": batch},
+        ).result_set}
+        # ⛔ NULL-SAFE SPELLINGS. `o.is_operator` is ABSENT on a legacy
+        # `op_type`-only operator, and in Cypher `absent = true` is NULL — so
+        # `NOT (o.is_operator = true AND <live>)` is NULL for exactly the shape
+        # this filter exists to catch, the row is dropped from WHERE, and the
+        # legacy claim strands (measured: the first cut of this filter kept it).
+        # `coalesce(…, false)` on both conjuncts makes the predicate total.
+        op_ish = f"coalesce({self._OPERATOR_ISH.format(a='o')}, false)"
+        live_real_op = (
+            f"(coalesce(o.is_operator = true, false) "
+            f"AND {_live_only('o.status')})")
+        # ⛔ THE FEEDER IS (a) ANY EPISTEMIC LABEL and (b) READ UNDIRECTED —
+        # both halves are load-bearing, and each was a measured defect (#15768
+        # review P2 then P1).
+        # (a) `:Subject`/`:Object`/`:Event` are epistemic too (#7902/#7853, and
+        # ``epistemic_disjunction`` says so), so a `:Point`-only pattern made a
+        # live non-``:Point`` feeder INVISIBLE TO BOTH queries: it could not
+        # rescue the claim from the inert drop, so the door DROPPED the marking
+        # while the sweep (whose ``edge_rows`` reads ``MATCH (n:Point)-[:IMPL|NAND]-
+        # (d)`` with ``epistemic_disjunction(d)``) classifies that very claim a
+        # PARTICIPANT, and a converged pass CLEARS it. Measured (embedded, clean
+        # slate): a claim whose only ``:Point`` feeder is a ``draft`` operator,
+        # plus one live ``:Subject`` IMPL feeder, took ``epoch 0→0`` and
+        # ``dirty=set()``.
+        # (b) The operator-less DIRECT-EDGE factor is shared by BOTH endpoints
+        # (`ep._affected_claims` reads `MATCH (a)-[:IMPL|NAND]-(b)`, and so does
+        # the sweep's own `edge_rows`), so an OUTGOING plain edge makes the claim
+        # affectable. A directed `(o)->(n)` version graded such a claim inert and
+        # dropped a marking the pass WOULD have cleared (measured: unmarked in
+        # that shape, while the same fixture with the edge flipped marked and
+        # drained).
+        # The spelling below is the sweep's own, so the two read the SAME set.
+        inert_feeder = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            "MATCH (o)-[:IMPL|NAND]-(n) "
+            f"WHERE {epistemic_disjunction('o')} "
+            f"AND {op_ish} AND NOT {live_real_op} "
+            "RETURN DISTINCT n.id",
+            params={"ids": batch},
+        ).result_set}
+        live_feeder = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            "MATCH (o)-[:IMPL|NAND]-(n) "
+            f"WHERE {epistemic_disjunction('o')} "
+            f"AND NOT ({op_ish} AND NOT {live_real_op}) "
+            "RETURN DISTINCT n.id",
+            params={"ids": batch},
+        ).result_set}
+        inert |= inert_feeder - live_feeder
+        return [pid for pid in out if pid not in inert]
+
+    def _never_clearable_roots(self, proj, ids: list[str]) -> set[str]:
+        """The subset of ``ids`` that no converged pass can clear (#15691).
+
+        ``_sweep_dirty_roots`` clears ``affected ∪ _unsweepable_dirty_roots``, so
+        a root survives unless a pass AFFECTS it or the sweep classifies it as
+        never-affectable. A surviving root is PERMANENT: its flag never clears,
+        ``stale_backlog`` never drains and ``_auto_dream_mode()`` returns 'local'
+        forever.
+
+        For an OPERATOR-ish id that means:
+
+            trapped = OPERATOR_ISH(ids) − {operator-ish nodes a converged pass
+                                           can clear}
+
+        A pass clears an operator-ish node only two ways, and both are measured:
+
+        * ``ep._non_operator`` admits it as a CLAIM **and** a REAL, LIVE
+          operator (``is_operator = true`` AND ``_live_only(o.status)`` — EP's
+          own seed criterion) feeds it, so the pass AFFECTS it. This is the
+          ``create_point(op_type=…)`` hybrid used as a factor input;
+        * it is the #9269 OPERATOR-SHAPED class **fed by an operator-ish node** —
+          the sweep's own ``shaped_inputs`` rule, and the feeder half is
+          load-bearing: ``_unsweepable_dirty_roots`` subtracts ``shaped_inputs``
+          from ``participants`` only where the FEEDER is operator-ish, so a
+          shaped node reached from a PLAIN source (the ``(m)-[:IMPL]->(op)`` edge
+          ``mitigate_operator`` writes) is a participant the sweep RETAINS, and
+          grading it clearable here persisted it as a root no pass clears
+          (#15768 review P1, measured: a mitigated operator stayed dirty through
+          three local passes and one full pass, ``stale_backlog`` = 1,
+          ``_auto_dream_mode()`` 'local').
+
+        Every OTHER operator-ish node — a top-level operator, a legacy
+        ``op_type``-only operator (EP seeds nothing from it, and its inputs are
+        still counted as participants, so nothing clears them), an edge-less
+        operator-shaped node (#3139) — is a root no converged pass can clear, so
+        it is never persisted.
+        """
+        if not ids:
+            return set()
+        batch = sorted(ids, key=str)  # `key=str`: ids are not necessarily str
+        op_ish = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            f"WHERE {self._OPERATOR_ISH.format(a='n')} RETURN DISTINCT n.id",
+            params={"ids": batch},
+        ).result_set}
+        if not op_ish:
+            return set()
+        # ⛔ "A pass AFFECTS it" is EP's SEED criterion, not the flag: EP seeds a
+        # factor only from `is_operator = true` AND `_live_only(o.status)`
+        # (`ep.py`'s `live_o`). `is_operator = true` alone graded a claim fed by
+        # a DRAFT operator clearable — and a pass never runs that factor, so the
+        # root stranded (#15768 review P1, measured: a hybrid fed by a draft
+        # operator plus one live plain input survived three converged local
+        # passes AND a full pass). This is the SAME criterion the inert filter
+        # below spells; it is spelled with `coalesce` because `is_operator` is
+        # ABSENT on a legacy operator (`absent = true` is NULL in Cypher).
+        live_real_op = (
+            f"(coalesce(o.is_operator = true, false) "
+            f"AND {_live_only('o.status')})")
+        clearable = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (o:Point)-[:IMPL|NAND]->(n:Point {id: pid}) "
+            f"WHERE {live_real_op} "
+            f"OR ({self._OPERATOR_ISH.format(a='o')} "
+            f"AND {self._OPERATOR_SHAPED.format(a='n')}) "
+            "RETURN DISTINCT n.id",
+            params={"ids": sorted(op_ish, key=str)},
+        ).result_set}
+        return op_ish - clearable
 
     def _mark_dirty(self, point_ids: list[str], *, ep_version: int | None = None,
                     pre_stamped: set[str] | None = None) -> None:
@@ -46732,7 +48713,8 @@ class TortoiseSDK:
 
     def _suggest_entry_points(self, query: str, *, limit: int = 5,
                              kind_filter: str | None = None,
-                             graph_ranker=None) -> list[dict]:
+                             graph_ranker=None,
+                             live_only: bool = False) -> list[dict]:
         """Entity resolution — NL query → matching entities from the graph.
 
         String match on content (Cypher CONTAINS) + embedding fallback.
@@ -46748,6 +48730,15 @@ class TortoiseSDK:
         graph_ranker: optional GraphRanker (tortoise.ranking) to rerank the
         results with graph signals (persisted EP confidence, connectivity,
         recency) — #25. Off by default for backward compatibility.
+        live_only (#15583 review, P1 — measured): the caller NAMED
+        `scope='current'`, so the page is the LIVE graph on both stages. The
+        string arm had NO currency filter (its Cypher is a bare CONTAINS), so a
+        retracted Point matched by name was returned as an entity match — and the
+        embedding fallback reaches the state router, so a history-shaped query was
+        answered from the ENDED population, whose rows carry no `scores`, which
+        made `max_rrf` 0 and returned an authoritative EMPTY page. Naming the word
+        now excludes terminal rows and suppresses that route; an OMITTED word keeps
+        today's read, which is the owner's condition 1.
         """
         if limit < 1:
             raise ValueError(f"limit must be >= 1, got {limit}")
@@ -46758,6 +48749,12 @@ class TortoiseSDK:
         proj = self._get_proj()
         clauses = ["n.is_operator = false",
                    "toLower(n.content) CONTAINS toLower($q)"]
+        if live_only:
+            # ⛔ THE SHARED PREDICATE, not a hand-written status list (#15583 review,
+            # P2 — measured): this arm's Cypher had NO currency filter at all, so a
+            # caller who named `scope='current'` could be handed a RETRACTED claim as
+            # an entity match.
+            clauses.append(_terminal_excluded("n.status"))
         params = {"q": q}
         if kind_filter:
             clauses.append("n.pointKind = $kf")
@@ -46792,12 +48789,15 @@ class TortoiseSDK:
 
         results.sort(key=lambda r: r["confidence"], reverse=True)
         results = results[:limit]
-        # #14853 (the #14721 remainder): this arm has NO status filter (the
-        # clauses above match on content only) and its score is match DENSITY
+        # #14853 (the #14721 remainder): on the DEFAULT read this arm has NO status
+        # filter (the clauses match on content only) and its score is match DENSITY
         # (`0.5 + 0.5 * len(q)/len(content)` above), so a SHORTER replaced claim
         # is the tighter match and LEADS — on the current view too, not just the
         # complete one. Its rows are built four-key and carry no carrier, so the
         # ordering call at the return would be inert here until one is attached.
+        # ⛔ A CALLER-NAMED `scope='current'` IS THE EXCEPTION (#15583 review, P2): that
+        # path adds `_terminal_excluded("n.status")` above, so a replaced claim cannot
+        # be on the page at all.
         #
         # ONE bounded read of the SERVED page (<= ``limit`` ids), from the same
         # producer ``_tortoise_fts_query`` uses — the incoming CORRECTS edge, not
@@ -46853,7 +48853,11 @@ class TortoiseSDK:
                 # band below, so this is another candidate pool whose order the
                 # caller re-owns.
                 _valid_time_rerank=False,
-                _rerank_candidates=False)  # #12297: same re-owned order
+                _rerank_candidates=False,  # #12297: same re-owned order
+                # #15583 review P1: a named `scope='current'` must not be routed to
+                # the ended population here either — the ended rows carry no `scores`,
+                # so `max_rrf` is 0 and the caller receives an authoritative EMPTY page.
+                suppress_ended_route=live_only)
             results = []
             max_rrf = max(
                 (r.get("scores", {}).get("rrf", 0.0) for r in fts_results),
@@ -46976,7 +48980,8 @@ class TortoiseSDK:
     _ISSUE_INSIGHT_TOKEN_RE = re.compile(r"[a-z0-9']+")
 
     def _issue_insight(self, title: str, body: str | None = None,
-                      repo: str | None = None, limit: int = 2) -> dict:
+                      repo: str | None = None, limit: int = 2,
+                      suppress_ended_route: bool = False) -> dict:
         """Return a compact 'there's more in the graph' insight for a would-be issue.
 
         Surface (b) of #1196: called by the creating agent at issue-creation time
@@ -47091,6 +49096,10 @@ class TortoiseSDK:
             pool_limit = max(limit * 5, 20)
             semantic_hits = self._tortoise_fts_query(
                 text, entity_type="point", limit=pool_limit,
+                # #15583 review P1: an explicit `scope='current'` on the door must not
+                # be routed to the ended population here either — a retracted claim
+                # passing this stage's relevance gate IS the wrong-population answer.
+                suppress_ended_route=suppress_ended_route,
                 _record_reads=False,  # #7983: a candidate pool
                 _valid_time_rerank=False,  # #8487: caller re-owns the order
                 _rerank_candidates=False,  # #12297: same re-owned order
@@ -47566,6 +49575,20 @@ class TortoiseSDK:
         # ``exclude_status``. Default None = byte-identical to pre-#4509.
         exclude_turn_echo_session: str | None = None,
         include_terminal: bool = False,
+        # #15563 review P2: an EXPLICIT `scope='current'` must mean the LIVE graph,
+        # which is what the served help advertises. `False` (the caller never named a
+        # word — the door forwards `None` as `False` here) keeps today's behaviour,
+        # router included. This is a read-path internal, not a caller-facing knob.
+        #
+        # ⛔ IT SUPPRESSES THE *ENDED* POPULATION ONLY (#15583 review, P1 — measured).
+        # The router serves TWO populations and only one of them is not "the live
+        # graph": `COMMITMENTS` is `enumerate_live_commitments`, i.e. LIVE rows. Gating
+        # the whole router here meant the ONE spelling every client that materialises
+        # the served `default: "current"` sends lost the commitment population — and
+        # got relevance rows instead, with nothing said (the door's notice covers the
+        # ended route only). `main` served it for both spellings, and the served help
+        # says the word stops a HISTORY-shaped question being routed, not a live one.
+        suppress_ended_route: bool = False,
         # #13302: the ENDED SCOPE — the read whose QUESTION is "what ended, and
         # how?". Default False = the current-picture read it has always been, WITH
         # ONE ADDITION (#13558): a plain question about endings reaches this same
@@ -47742,6 +49765,22 @@ class TortoiseSDK:
         # those keep the read, no route, no report. NOT flag-gated (#8447: a default-off marker preserves
         # its defect); ``state_intent.py`` owns `state_question`; default None = not computed.
         _state_question_out: dict | None = None,
+        # #15583 review P1: PRIVATE — the `scope` WORD the caller named, for the
+        # REFUSAL's wording only. `search_knowledge` maps `scope='history'` onto
+        # `ended_scope=True`, so without this the ended-knob refusal tells a caller to
+        # "drop ended_scope" — a parameter neither the door nor that caller used. None
+        # = nobody named a word (an `ended_scope=`/`include_terminal=` caller, or the
+        # router itself), which keeps the `ended_scope` wording that IS theirs.
+        # ⛔ AN OMISSION IS `None` HERE, NOT `current` (#15583 review, P2 — measured):
+        # `search_knowledge` resolves an omitted word to `SCOPE_CURRENT`, so a caller
+        # who never named one would arrive carrying the resolved word — and "did the
+        # caller NAME one" is the distinction this parameter exists to record.
+        # ⛔ NO READER OBSERVES THE DIFFERENCE TODAY, so this is a CONTRACT, not a
+        # behaviour change, and it is written down rather than left to be guessed:
+        # both consumers compare `== SCOPE_HISTORY` (the family refusal and the knob
+        # refusal), so `None` and `SCOPE_CURRENT` take the same branch and every
+        # sentence a caller sees is identical. Only `history` changes a sentence.
+        _scope_word: str | None = None,
     ) -> list[dict]:
         """Hybrid search with RRF fusion + EP annotation.
 
@@ -48227,6 +50266,11 @@ class TortoiseSDK:
             _state_question_out.pop("state_question", None)
         _scope_from_question: str | None = None
         _commitment_scope = False
+        # ⛔ `suppress_ended_route` IS NOT ON THIS GATE (#15583 review, P1 — measured).
+        # It used to be, which suppressed the COMMITMENTS arm as well — a LIVE
+        # population — so an explicit `scope='current'` (the served schema's advertised
+        # default) answered a commitment question with relevance rows and said nothing.
+        # The flag now gates the ENDED arm alone, below.
         if (query is not None and not ended_scope and not include_terminal
                 and not [k for k in _retrieval_knobs() if k != "query"]):
             from .state_intent import (
@@ -48239,14 +50283,47 @@ class TortoiseSDK:
                 state_cue,
             )
             _state_q = detect_state_question(query)
+            # ⛔ A SUPPRESSED ENDED QUESTION IS NOT A "MISSED ROUTE" (#15583 review, P1 —
+            # measured): the caller named `scope='current'`, so the ended population was
+            # not served BY THEIR CHOICE, and the `missed_route` sentence below ("a
+            # strong ENDING cue was seen … but no state-question shape applied") would
+            # name a cause that is not the reason. The door's `SCOPE_CURRENT_LINE` is
+            # what tells that caller, and it names the read they forced.
+            #
+            # ⛔ BUT A FAMILY DECLINE IS STILL REPORTED UNDER SUPPRESSION (#15583
+            # review, P2 — measured). No `scope` word can give an Event an ended arm,
+            # so that cause is true whatever the caller named — and with `event` the
+            # door says nothing either (its note is gated on the same family table),
+            # which left the caller with silence where the unsuppressed read gives an
+            # actionable decline. (The suppression itself lives on the ENDED branch
+            # below: the generic "no shape applied" decline is never reached for a
+            # suppressed question, because the ENDED branch has already handled it.)
+            from .ended import FAMILIES as _ENDED_FAMILIES
+
             if _state_q.population == ENDED:
                 # The ended population exists for the families with a lifecycle
                 # (an Event has none — design §8). For any other family the
                 # question keeps the relevance read rather than being answered
                 # with a population that does not exist for it.
-                from .ended import FAMILIES as _ENDED_FAMILIES
-
-                if entity_type in _ENDED_FAMILIES:
+                # ⛔ TYPED BEFORE IT HASHES (#15583 review, P2 — pre-existing here, measured:
+                # `entity_type=['point']` raised `TypeError: unhashable type` out of this
+                # router, so the caller never reached the arm's own `entity_type must be
+                # …` sentence. A non-str names no family.)
+                if not isinstance(entity_type, str) or entity_type not in _ENDED_FAMILIES:
+                    if _state_question_out is not None:
+                        # #14033: a shape DID fire and the family refusal below is what
+                        # declined it. That is a different remedy from "no shape
+                        # applied" (the caller already asked a recognised question, so
+                        # telling them to ask one would be a runaround), which is why
+                        # the reason is its own closed token rather than the generic
+                        # hint — and it is reported whether or not the route was
+                        # suppressed, because no `scope` word gives an Event an arm.
+                        _state_question_out["state_question"] = missed_route_payload(
+                            _state_q.cue or "", "family")
+                # ⛔ `suppress_ended_route` IS THE WHOLE TEST here: this branch has already
+                # established `population == ENDED` and a served family, so naming the
+                # variable `_ended_suppressed` would only restate the flag.
+                elif not suppress_ended_route:
                     ended_scope = True
                     _scope_from_question = query
                     # #14033: a ROUTED read says so. The population is served, and a
@@ -48254,14 +50331,6 @@ class TortoiseSDK:
                     # to know the words selected a population rather than ranked them.
                     if _state_question_out is not None:
                         _state_question_out["state_question"] = routed_payload(_state_q)
-                elif _state_question_out is not None:
-                    # #14033: a shape DID fire and the family refusal below is what
-                    # declined it. That is a different remedy from "no shape applied"
-                    # (the caller already asked a recognised question, so telling them
-                    # to ask one would be a runaround), which is why the reason is its
-                    # own closed token rather than the generic hint.
-                    _state_question_out["state_question"] = missed_route_payload(
-                        _state_q.cue or "", "family")
             elif _state_q.population == COMMITMENTS:
                 # The commitment kinds are OBJECT kinds (ONTOLOGY §5), and the
                 # arm below intersects them with the caller's own `kind` — so a
@@ -48307,6 +50376,22 @@ class TortoiseSDK:
                         _cue, "shape")
 
         if ended_scope:
+            from .ended import FAMILIES as _SERVED_FAMILIES
+            # ⛔ THE FAMILY REFUSAL IS WORDED WITH THE CALLER'S WORD (#15583 review, P2 —
+            # measured). `enumerate_ended`'s own sentence begins "ended_scope answers for
+            # the knowledge kinds that have a lifecycle", and `scope='history'` puts that
+            # parameter on a surface that does not expose it. A caller who passed
+            # `ended_scope=` (or was routed) keeps the read's wording, which IS theirs.
+            # ⛔ IT SITS ABOVE THE KNOB REFUSAL because fixing the family is what makes
+            # the knob question matter — and that sentence's remedy ("keep
+            # `scope='history'`") is refused for a family the ended read does not serve.
+            if (isinstance(entity_type, str)
+                    and entity_type not in _SERVED_FAMILIES
+                    and _scope_word == SCOPE_HISTORY):
+                from .state_intent import (
+                    history_with_family_refusal as _family_refusal,
+                )
+                raise ValueError(_family_refusal(entity_type, _SERVED_FAMILIES))
             _refused_ended = _retrieval_knobs()
             # ⛔ A `query` is refused beside an EXPLICIT scope and NOT when this
             # read derived the scope from it: in the second case the text was
@@ -48315,7 +50400,30 @@ class TortoiseSDK:
             # caller's special words is not a read surface.
             if _scope_from_question is not None:
                 _refused_ended = [k for k in _refused_ended if k != "query"]
-            if _refused_ended:
+            # ⛔ A FAMILY THE ENDED READ DOES NOT SERVE IS REFUSED BY THE READ ITSELF
+            # (#15583 review, P2 — measured). `enumerate_ended` raises for
+            # `event`/`operator`/`source` and NAMES the families it does answer, which is
+            # the one-hop repair. Refusing here instead names this internal parameter,
+            # and for an explicit `scope='history'` it would prescribe "omit query" — a
+            # call the read then rejects for the family anyway. Falling through is not a
+            # silent drop: the arm below raises.
+            from .ended import FAMILIES as _ENDED_FAMILIES
+            # ⛔ TYPED BEFORE IT HASHES (#15583 review, P2 — measured: `entity_type=['point']`
+            # raised `TypeError: unhashable type: 'list'` HERE, one block below the guard
+            # this round type-guarded — so the door funnelled a refusal naming nothing).
+            if (_refused_ended and isinstance(entity_type, str)
+                    and entity_type in _ENDED_FAMILIES):
+                # ⛔ NAME THE WORD THE CALLER PASSED (#15583 review, P1 — measured).
+                # `ended_scope` is an internal parameter, and `scope='history'` puts
+                # this refusal on a surface that does not expose it: a caller who sent
+                # `scope='history'` + `min_confidence=0.5` was told to "drop
+                # ended_scope", a word they never used. The shared sentence names
+                # `scope`, so the two doors cannot disagree.
+                if _scope_word == SCOPE_HISTORY:
+                    from .state_intent import (
+                        history_with_knobs_refusal as _knob_refusal,
+                    )
+                    raise ValueError(_knob_refusal(_refused_ended))
                 raise ValueError(
                     f"ended_scope is a STATE enumeration, not a relevance read, "
                     f"so it cannot apply {', '.join(_refused_ended)}. It answers "
@@ -48499,14 +50607,28 @@ class TortoiseSDK:
                     reached=True)
                 if _residency is not None:
                     # §17.3: a `not-hot` read may not be reported as `empty` —
-                    # a partial store cannot establish "nothing matched". The
-                    # truth store was NOT consulted on this path (the residency
-                    # router is not wired here yet — #7970), so a zero-hit read
-                    # of a declared-partial store is `degraded`, never `empty`.
+                    # a partial store cannot establish "nothing matched" — UNLESS
+                    # the record was consulted and held nothing too, in which case
+                    # the read really is `empty`.
+                    # ⛔ THE SIGNAL IS DERIVED FROM THE TRACE, not guessed
+                    # (#15597 review round 3). `search_engine._record_primary`
+                    # writes `reason="record_text"` when the record answered with
+                    # rows and `reason="empty_results"` when it answered with
+                    # NONE — both with `provenance="record_lexical"` — so
+                    # "asked and held nothing" is observable here, which is exactly
+                    # what `#15546` recorded as missing when the tail emitted no
+                    # entry for a zero-row answer. A read that requested no trace
+                    # (`status_trace is None`) finds nothing and keeps the
+                    # conservative `degraded`, unchanged.
+                    _record_answered = any(
+                        _entry.get("provenance") == "record_lexical"
+                        and _entry.get("reason") in ("record_text",
+                                                     "empty_results")
+                        for _entry in (status_trace or ()))
                     marker = _mark_residency(
                         _residency, hits=len(rows), key=_residency_key)
                     status = _apply_residency(
-                        status, marker, record_consulted=False)
+                        status, marker, record_consulted=_record_answered)
                     read_status_out[_RESIDENCY_FIELD] = marker
                 read_status_out["status"] = status
                 # #13674: DECLARE THE LEG THE READ ACTUALLY USED.
@@ -49193,7 +51315,27 @@ class TortoiseSDK:
         # the read for the graph branch after a cancellation. Derived with the
         # identical expression degradation_chain uses (`int(elevated or
         # VECTOR_LEG_BUDGET_MS)`) rather than a second guess at it.
+        # ⛔ "WAS THIS LEG ASKED" — ONE definition, TWO consumers (#15546 review).
+        # It gates the record leg's STAND-DOWN entry (written a few lines below)
+        # AND the `#8447` truncation proof (`_lost_leg_owners`), so a second
+        # spelling of it could drift from the first and let a leg that was never
+        # asked carry an entry that says it stood down. Same predicate
+        # ``degradation_chain`` submits on: a leg is asked only when its strategy
+        # is enabled AND it has a question (the dense leg needs a query VECTOR).
+        # A leg never asked is a DECLARED capability gap — no embedder installed,
+        # say — not a drop from a set this read matched.
+        _asked_legs = {
+            "fts": bool(strategies.get("fts") and query),
+            "vector": bool(strategies.get("vector") and query_vec),
+            "structural": bool(strategies.get("structural")),
+        }
         _leg_budget_ms = int(_elevated_timeout_ms or VECTOR_LEG_BUDGET_MS)
+        # ⛔ THE ROUTE'S STAND-DOWN IS CARRIED OUT OF THE DOOR, because `None` is
+        # not a verdict (#15546 review). Hoisted above the call so the sink is in
+        # scope where the trace entry is written, below.
+        _text_route: dict = {}
+        _pg_text = _record_lexical_searcher(
+            self, timeout_ms=_leg_budget_ms, projection=proj, out=_text_route)
         raw_results = degradation_chain(
             graph, query, struct_kind, query_vec, strategies,
             entity_type=entity_type, limit=str_limit,
@@ -49253,8 +51395,34 @@ class TortoiseSDK:
             # DSN, no tenant) keeps the graph branch byte-identically, which is
             # correct: the payload is still in the graph and its index still
             # covers it.
-            pg_text=_record_lexical_searcher(self, timeout_ms=_leg_budget_ms),
+            pg_text=_pg_text,
         )
+
+        # ⛔ AND ONLY WHEN THE LEG WAS ASKED (#15546 review). A `query=None` full
+        # scan activates `structural` alone (`classify_query`) and asks no text leg,
+        # so there is nothing to stand down — and an `fts` entry on that trace
+        # DEFEATS the `#12382` hatch that lets a structural-only read out of
+        # `declared_degraded_read` (the filter removes non-LEG entries only, and
+        # this one names a real leg slot). Measured shape: a correct 3-row full
+        # scan with the record leg armed and a COMPLETE `:Meta` node WOULD declare
+        # `degraded_read: True, vector_leg_unavailable: True, reason="leg_absent"`
+        # — blaming an embedder the read never consulted (the reviewer exercised the
+        # two predicates over both traces). Same predicate `_asked_legs` publishes,
+        # taken from the single definition above, because this entry is written first.
+        if (status_trace is not None and _asked_legs["fts"]
+                and _text_route.get("declined_reason")):
+            # ⛔ AN ARMED LEG STOOD DOWN IS NOT AN UNARMED DEPLOYMENT, and the
+            # difference has a different repair: the first is a residency
+            # declaration to revisit, the second is `TORTOISE_RECORD_TEXT_LEG`.
+            # The shipped behaviour wrote NOTHING here, so a COMPLETE `:Meta`
+            # declaration read exactly like a leg nobody ever armed.
+            status_trace.append(_trace_entry(
+                "fts", ran=False, degraded=False,
+                reason=_text_route["declined_reason"], count=0, declined=True,
+                provenance="record_lexical",
+                residency=_text_route.get("route_reason"),
+                residency_source=_text_route.get("declaration_source"),
+                residency_declaration_read=_text_route.get("declaration_read")))
 
         if _bm25_lexical and "vector" not in _floored_legs:
             # #8488: re-score the lexical slot in-process. Bounded by
@@ -49323,29 +51491,18 @@ class TortoiseSDK:
         # circuit breaker was invisible — its rows were never read and are
         # unreachable, exactly like rows behind the cap. Ask the trace.
         #
-        # ``_asked_legs`` mirrors ``degradation_chain``'s own submit predicate (a
-        # leg is only asked when the strategy is enabled AND it has a question:
-        # the sparse/structural legs need a query, the dense leg needs a query
-        # VECTOR). A leg that was never asked is a DECLARED capability gap — no
-        # embedder installed, say — not a drop from a set this read matched;
-        # ``status: degraded`` is the field that reports it, and marking every
-        # read on a keyword-only deployment truncated would be the false positive
-        # that trains readers to ignore this marker.
-        #
-        # ⛔ COMPUTED HERE, BEFORE the first early return below. The fold used to
-        # sit with the exactness proof, ~700 lines further down, so the two
-        # returns that leave this block (the #4028 floored vector leg, and
-        # ``no_fallback_applicable``) shipped ``truncated: false`` over a read
-        # whose sparse leg never answered — 0 rows marked COMPLETE over a store
-        # that was only half read. Every return after this point consults it.
+        # ``_asked_legs`` is computed ABOVE the chain (#15546 review: it gates
+        # the record leg's stand-down entry too, so it has one definition). It
+        # mirrors ``degradation_chain``'s own submit predicate, and it must be
+        # complete BEFORE the first early return below: the fold used to sit with
+        # the exactness proof, ~700 lines further down, so the two returns that
+        # leave this block (the #4028 floored vector leg, and
+        # ``no_fallback_applicable``) shipped ``truncated: false`` over a read whose
+        # sparse leg never answered — 0 rows marked COMPLETE over a store that was
+        # only half read. Every return after this point consults it.
         #
         # ``skip_from`` is the BM25 arm's provenance (see the call site): its
         # entries are appended after the chain and describe the ARM.
-        _asked_legs = {
-            "fts": bool(strategies.get("fts") and query),
-            "vector": bool(strategies.get("vector") and query_vec),
-            "structural": bool(strategies.get("structural")),
-        }
         from .truncation import lost_leg_owners as _lost_leg_owners
         _lost_legs = _lost_leg_owners(
             _asked_legs, status_trace, skip_from=_bm25_trace_start)
@@ -53168,6 +55325,16 @@ class TortoiseSDK:
             edges: [{source, type, target}] — every edge with BOTH endpoints
                 in the node set (the subgraph is closed over its edges).
             stats: {node_count, edge_count, depth, seed_count, truncated}.
+
+        #15546 — a seed the CACHE cannot see is the RECORD's answer, not an
+        empty subgraph. The seed is routed through `residency_router` (armed by
+        the completeness marker; §17.3) and, on a `fetch-record` route, read by
+        `record_serve.read_node`. A faulted-in answer is ONE node with its
+        content, `edges: []` (this unit does not serve `anchored-neighbours`) and
+        `stats` carrying the five classic keys PLUS `residency: "faulted-in"`.
+        The node additionally carries `servedFrom: "record"` and
+        `fallbackReason: "record-not-resident"`, so the two stores are
+        distinguishable at the answer and not only by shape.
         """
         from .ranking import SubgraphExpander
 
@@ -53182,38 +55349,186 @@ class TortoiseSDK:
         if max_nodes < 10 or max_nodes > 5000:
             raise ValueError(f"max_nodes must be 10-5000, got {max_nodes}")
 
-        seeds = self._resolve_subgraph_seed(seed)
-        if not seeds:
+        proj = self._get_proj()
+        # ⛔ THE EXACT LEG ONLY — the topic leg is asked BELOW, after the record
+        # has declined. That order is the door's, not the resolver's, so a
+        # key-shaped seed is never "rescued" by nearest text (see the repair).
+        seeds, exact = self._resolve_subgraph_seed(seed, exact_only=True)
+        if not exact:
+            # §17.3's RESIDENCY repair, through the router (not a local check):
+            # the seed resolved by NEITHER id nor url, so it may name a node the
+            # CACHE cannot see — and then the answer is the RECORD's, never an
+            # empty subgraph (which is what "no such node" looks like).
+            # ⛔ ASKED BEFORE THE TOPIC LEG, and that order is load-bearing: the
+            # topic leg answers nearest TEXT, so for a key-shaped seed it can
+            # "rescue" the request with nodes that are unrelated to it — and on
+            # a no-match query it answers a whole population (measured: a
+            # threshold-0 TF-IDF last resort). Repairing first makes the record
+            # the answer for a key-shaped seed, and leaves the topic leg to do
+            # what it is for. It is also what a cold seed does not pay for: the
+            # retrieval is not issued until the record has declined, so a seed
+            # the record CAN answer costs no search — and a retrieval that
+            # raises cannot cost the repair.
+            faulted = _fault_in_seed(self, proj.g, seed.strip())
+            if faulted is not None:
+                node = _record_node_entry(faulted["label"], faulted["key"],
+                                          faulted["props"])
+                # A REAL start key: the node the answer was fetched by. ⛔ AND THE
+                # QUESTION ONLY — the node is NOT recorded as a READ. A `read`
+                # event means the CACHE served that `(label, key)`, and this node
+                # came from the RECORD because the cache could not see it: the
+                # fold answers "was the seed already resident" from the reads ABOVE
+                # the query line, so a read line here made a REPEATED cold seed
+                # read `hot` (measured: trials 1/hot 0, then trials 2/hot 1) and
+                # counted the node into `f`'s touched share for a traversal the
+                # cache had just proved it cannot answer. `returned` still says 1:
+                # the call served one node, and the mix counts what was served.
+                _ledger_record(faulted["label"], [], kind="traversal",
+                               seed=faulted["key"], returned=1)
+                from .residency import RESIDENCY_FAULTED_IN, RESIDENCY_FIELD
+
+                return {
+                    "nodes": [node],
+                    # No edges: the record answers NODES, and this unit does not
+                    # serve `anchored-neighbours` (`record_serve.ANCHORED_READS`
+                    # marks it not-served BY NAME). An empty edge list here is a
+                    # statement about what was read, not a claim that the node
+                    # has no edges.
+                    "edges": [],
+                    # ⚠️ `depth` COUNTS GRAPH HOPS, and this answer walked none:
+                    # the record answered one node, so 0 is the honest value and
+                    # `residency` — not `depth` — is the field that says where it
+                    # came from. A consumer must therefore not read `depth == 0`
+                    # as "the seed did not resolve" on a faulted answer; that
+                    # inference held only while the unresolved answer was the
+                    # ONLY thing this door could return with no walk.
+                    "stats": {"node_count": 1, "edge_count": 0, "depth": 0,
+                              "seed_count": 1, "truncated": False,
+                              RESIDENCY_FIELD: RESIDENCY_FAULTED_IN},
+                }
+            # The record declined — it holds no row at this seed's coordinates,
+            # or no repair was licensed — so NOW the topic leg, which is the
+            # guess of last resort: it answers nearest text, and a traversal
+            # over a guessed start set says so (`exact=False` → no start key).
+            seeds = self._subgraph_topic_seeds(seed)
+            # No seed resolved AND no repair was made: this traversal has no START
+            # key, so it records NONE (a named hole, never a substituted one) —
+            # and it names no label, because it observed no node.
+            if not seeds:
+                _ledger_record(None, [], kind="traversal")
+                return {
+                    "nodes": [], "edges": [],
+                    "stats": {"node_count": 0, "edge_count": 0,
+                               "depth": 0, "seed_count": 0,
+                               "truncated": False},
+                }
+        if not seeds:  # an EXACT resolve that yielded no key (defensive)
+            _ledger_record(None, [], kind="traversal")
             return {
                 "nodes": [], "edges": [],
                 "stats": {"node_count": 0, "edge_count": 0,
                            "depth": 0, "seed_count": 0,
                            "truncated": False},
             }
-        expander = SubgraphExpander(self._get_proj())
-        return expander.expand(seeds, depth=depth, completeness=completeness,
-                               max_nodes=max_nodes)
+        expander = SubgraphExpander(proj)
+        answer = expander.expand([key for _label, key in seeds], depth=depth,
+                                 completeness=completeness,
+                                 max_nodes=max_nodes)
+        # Recorded AFTER the expansion, not before it: `returned` is the number of
+        # rows this call actually SERVED, and recording at the top would report 0
+        # for every successful traversal — a mix that says "asked, served
+        # nothing", which is the flattering/metric-blunting error §17.4.6 exists
+        # to prevent.
+        # ⛔ `seed` ONLY WHEN THE SEED RESOLVED EXACTLY. A topic-text seed has NO
+        # start key: `seeds[0]` is the rank-0 row the retrieval RETURNED, and
+        # recording it would answer "was the first row I handed back already
+        # read" — for a seeded walk that is close to the COMPLEMENT of "was the
+        # walk's origin resident", which is the substitution this ledger's own
+        # docstring forbids. So a topic-derived traversal records NONE and lands
+        # in the report's `unseeded` holes, named rather than flattered.
+        # ⛔ EVERY ROW IS RECORDED UNDER THE LABEL IT CARRIES, not the SEED's
+        # (`rows_by_type`): a `Point` seed's answer always contains the `:Object`
+        # / `:Source` nodes the expansion reached (`tests/test_recall_gaps_subgraph`
+        # asserts one), and `read_ledger.row_key` applies the ONE label it is
+        # given to EVERY row — so the seed's label for the whole batch would
+        # write `("Point", <object id>)`, a coordinate no `--record-stock` line
+        # can ever join, while the `(Object, id)` read that DID happen goes
+        # unrecorded and `f`'s numerator reads short. The QUERY event keeps the
+        # seed's own label and start key: it names the question asked.
+        by_type: dict[str, list[dict]] = {}
+        for node in answer.get("nodes") or []:
+            by_type.setdefault(str(node.get("type") or ""), []).append(node)
+        _ledger_record(seeds[0][0], [], kind="traversal",
+                       seed=seeds[0][1] if exact else None,
+                       rows_by_type=by_type)
+        return answer
 
-    def _resolve_subgraph_seed(self, seed: str) -> list[str]:
+    def _resolve_subgraph_seed(
+            self, seed: str, *,
+            exact_only: bool = False) -> tuple[list[tuple[str, str]], bool]:
         """Resolve a subgraph seed: exact node id/url match first, then topic
-        text via hybrid retrieval (top 5 points). Returns a list of node ids
-        (empty when nothing resolves)."""
+        text via hybrid retrieval (top 5 points).
+
+        Returns ``(seeds, exact)``. ``seeds`` is the seed set as the record's own
+        ``(label, key)`` coordinate — what the ledger's seed question joins on
+        and what #15546's fault-in is addressed by — and is empty when nothing
+        resolves.
+
+        ⛔ ``exact`` is NOT decoration: it separates a seed the caller NAMED (an
+        id or url the graph answered for) from one the retrieval GUESSED. Two
+        decisions depend on the difference and neither is a matter of taste —
+        the residency repair is owed only to the first (§17.3: a named key the
+        cache cannot see), and the ledger records a start key only for the first
+        (a guessed rank-0 row is not the walk's origin). A topic-derived set is
+        returned with ``exact=False``.
+
+        ``exact_only`` — the DOOR's own call (#15546). `_recall_subgraph` must
+        ask the RECORD before it asks the topic leg (see that door), so it takes
+        the exact leg ALONE and runs :meth:`_subgraph_topic_seeds` itself once
+        the router has declined to repair. The default (``False``) keeps this
+        method's own contract — id/url, then topic text — in one call.
+        """
         if not seed or not seed.strip():
             raise ValueError("recall_subgraph requires a seed "
                              "(node id or topic text)")
         proj = self._get_proj()
+        # The label is part of the coordinate (§17.4.6): two labels may share a
+        # key string, so a key-only seed set would collapse them.
+        # ⛔ THE LABELS ARE SPELLED INTO THE STATEMENT, NOT INTERPOLATED, and the
+        # reason is a GATE rather than taste: `tests/test_9124_declared_live_doors`
+        # proves this statement READ-ONLY by resolving its text through the AST,
+        # and an f-string with a runtime-formatted value resolves to
+        # `<unresolved>` — which that census then counts as a MUTATING write with
+        # no declared lane and no inventory entry, i.e. it reds §17.1 on a change
+        # that cannot write. `_SUBGRAPH_SEED_LABELS` stays the ONE Python-side
+        # spelling of the five, and `tests/test_recall_gaps_subgraph.py` pins this
+        # literal EQUAL to it so the two cannot drift.
         rows = proj.g.query(
             "MATCH (n) WHERE (n.id = $seed OR n.url = $seed) "
-            "AND labels(n)[0] IN ['Point', 'Object', 'Subject', 'Event', "
-            "                      'Source'] "
-            "RETURN n.id",
+            "AND labels(n)[0] IN ['Point', 'Object', 'Subject', 'Event', 'Source'] "
+            "RETURN labels(n)[0], coalesce(n.id, n.url)",
             params={"seed": seed.strip()},
         ).result_set
         if rows:
-            return [row[0] for row in rows]
-        # Topic text → hybrid retrieval (points about the topic are the seeds;
-        # the expansion pulls in the entities they touch).
-        return [r["id"] for r in self._tortoise_fts_query(
+            return ([(str(row[0]), str(row[1])) for row in rows if row[1]], True)
+        if exact_only:
+            # ⛔ NOT the topic guess: the caller asks the RECORD first, and a
+            # topic-derived set here would be the retrieval the door has not
+            # decided it may use yet.
+            return ([], False)
+        return (self._subgraph_topic_seeds(seed), False)
+
+    def _subgraph_topic_seeds(self, seed: str) -> list[tuple[str, str]]:
+        """Topic text → hybrid retrieval: the points about the topic are the
+        seeds, and the expansion pulls in the entities they touch.
+
+        Split out of `_resolve_subgraph_seed` for ONE ordering decision
+        (#15546): the record is asked BEFORE this leg, so a key-shaped seed the
+        cache cannot see is repaired from the record instead of being "rescued"
+        by nearest text — and a cold seed does not pay a retrieval it cannot
+        use, nor lose the repair to a retrieval that raises.
+        """
+        return [("Point", r["id"]) for r in self._tortoise_fts_query(
             seed.strip(), entity_type="point", limit=5,
             _record_reads=False,  # #7983: a seed lookup, not a caller read
             # #8487 (review round 6, P2): these ids are an expansion SEED SET
@@ -57481,23 +59796,29 @@ class TortoiseSDK:
         # a few blocks above) — one form for one question, so the two cannot
         # disagree about which nodes are Events.
         if declares_event_state_key(props):
-            # #15147: the STORED half of the triple. The decision table is decided
-            # by `(endedAt, outcome, word)` and a write may supply only one of
-            # them, so the door reads the node's current values and lets the
-            # caller's keys override them — the merge `SET n += $props` performs.
+            # #15147: the STORED half of the table. The decision table is decided
+            # by `(endedAt, word)` and a write may supply only one of them, so the
+            # door reads the node's current values and lets the caller's keys
+            # override them — the merge `SET n += $props` performs.
             # ⛔ TWO indexed reads, not one, and the trade is deliberate (#15179):
             # the probe above answers "is this node an Event"; the helper answers
             # "what does it currently carry". ONE spelling of the stored triple is
             # worth more than a merged query — this door and the two state-op
             # doors must judge the same fields, and it was this door's own copy
             # that omitted `status` and FALSELY refused a word-less delta below.
-            from .decision_lifecycle import stored_event_lifecycle
+            from .decision_lifecycle import (
+                selected_count as _selected_count,
+            )
+            from .decision_lifecycle import (
+                stored_event_lifecycle,
+            )
             _stored = stored_event_lifecycle(proj.g, id_val)
             if _stored is not None:
                 refuse_event_lifecycle_state(
-                    props, door="update_entity", stored=_stored)
+                    props, door="update_entity", stored=_stored,
+                    selected_count=_selected_count(proj.g, id_val))
             # (`stored` carries the WORD too: a delta declaring only
-            # `outcome`/`endedAt` is judged against the node's real status.)
+            # `endedAt` is judged against the node's real status.)
         # ⛔ No `props` surgery here on purpose. The word arm accepts the four
         # lifecycle words and returns only for a CLEAR (`status=None`, the
         # documented un-mark route for a legacy row); the decision arm judges the
@@ -57552,6 +59873,26 @@ class TortoiseSDK:
         # instrument still answers terminality; only the wording is local. The
         # `except` cannot catch an absent/operator verdict — `missing_ok=True` and
         # `allow_operator=True` leave terminality as the guard's only raise.
+        # ── #15691: this door is a BELIEF-write seam ──
+        # `update_knowledge(id, **props)` lands here, and a content CORRECTION
+        # (an :Event's payload, a :Point's `content`) changes what a claim was
+        # built from. Until #15691 this method applied `SET n += $props`, emitted
+        # its record and marked nothing, so `ep_dirty`/`ep_version` were
+        # untouched and the next recompute read the pre-correction graph. One
+        # entry per label whose write LANDED; the ids are resolved AFTER the
+        # loop (`_belief_point_ids`), because which node was hit is known only
+        # then (and a re-key moves its address).
+        # ⛔ NOT the lifecycle (`status`) arm **for `:Point`**, where it writes in
+        # its own pre-loop statement and then strips the key, so it is not a
+        # `props` landing at all — while a non-`:Point` `status` RIDES the props
+        # bag and lands like any other property (its own gap, #15792's class). Recording it here would mark a claim the write may be
+        # TERMINALIZING, and the STRAND is one hop out — measured: the flipped
+        # claim's OWN flag is cleared by `_mark_dirty`'s terminal classification,
+        # but the reverse-BFS ALSO flags its LIVE factor-mates, whose factor goes
+        # degenerate once the terminal input is stripped, and THOSE roots survive
+        # a converged local pass AND a full pass (the #2422 class this PR exists
+        # to remove). That gap is FILED, not absorbed — #15792 (#15768 review;
+        # see ep.py's `SCENARIO_DOES_NOT_INVALIDATE_ON`).
         _lifecycle_rendered = lifecycle_props_by_rendering(
             props, _GUARDED_LIFECYCLE_PROPS)
         _lifecycle_fields = sorted(_lifecycle_rendered)
@@ -58819,6 +61160,7 @@ class TortoiseSDK:
         # return through it (the re-key guard is kept general and defensively
         # covers `eventId` should that ban ever be lifted).
         post_write_id = id_val
+        _landed: list[tuple[str, str, str]] = []
         # ── #3590 / #3377: a rename is a JOURNALED mutation on the stable id ──
         # The graph write below applies `name` like any other prop, and the
         # `EntityMutated` record now carries it (the classifier returns `op=rename`
@@ -59165,6 +61507,25 @@ class TortoiseSDK:
                     if res.result_set and res.result_set[0][0]:
                         _warn_point_name_not_lexically_indexed(
                             point_props, door="update_entity")
+                        # #15691: the write LANDED on this Point — record the
+                        # POST-write key (a re-key moves the address, and the
+                        # resolution below runs post-write).
+                        # ⛔ "LANDED" IS "APPLIED SOMETHING", not "the MATCH
+                        # hit" (#15768 review P2-1): `SET n += $p RETURN
+                        # count(n)` returns 1 for an EMPTY `$p`, so the bare
+                        # gate above also admitted a call that wrote nothing —
+                        # no props at all, or only reserved ACTOR keys the
+                        # intake strips (#2600). That cost an epoch advance
+                        # (which invalidates epoch-keyed reuse graph-wide), a
+                        # recompute over the re-flagged roots, and the live
+                        # `_fb_store.invalidate` above it, for a write with no
+                        # content. The non-Point branch already continues on an
+                        # empty key set (`not keys`); this is the SAME rule on
+                        # the Point branch, not a weaker one.
+                        if point_props:
+                            _landed.append(
+                                (label, match_prop,
+                                 point_props.get(match_prop) or id_val))
                     # Post-apply, per matched label — the `_delete_entity`
                     # emitter's ordering contract (a failed/no-op write never
                     # leaves a phantom record).
@@ -59218,6 +61579,18 @@ class TortoiseSDK:
                         # Same re-key case as the `id`-addressed branch above: the
                         # matched key is one this write rewrote.
                         post_write_id = props[match_prop]
+                    # #15691: the write LANDED on this label, at the address THIS
+                    # label's statement used. ⛔ NOT `post_write_id`: that is the
+                    # call-wide re-key accumulator, so on a call that re-keyed an
+                    # EARLIER label it still names that label's address, and
+                    # `_belief_point_ids` would resolve `MATCH (n:<this label> …)`
+                    # against a value this label never carried — marking nothing
+                    # (#15768 review P2, measured: a `:Source` url re-key beside a
+                    # same-valued `:Event` landed on both and marked neither).
+                    _landed.append((
+                        label, match_prop,
+                        props[match_prop]
+                        if isinstance(props.get(match_prop), str) else id_val))
                     vals = list(res.result_set[0][0])
                     if len(vals) != len(keys):
                         # Impossible by construction — `[k IN $keys | ...]` is
@@ -59232,6 +61605,22 @@ class TortoiseSDK:
                         label, id_val, classify_entity_mutation_op(props),
                         state=dict(zip(keys, vals, strict=False)),
                     )
+        # ── #15691: mark the belief network, through the ONE mechanism ──
+        # `_mark_dirty` (ep_dirty + the graph-wide epoch) is what every sibling
+        # mutation path uses; this door was the gap. RUNS LAST, on the resolved
+        # CLAIM ids only — see `_belief_point_ids` for why never the raw entity
+        # id — and marks NOTHING when no claim depends on the record, so an
+        # entity that is not part of the belief network costs no epoch advance.
+        #
+        # WHY EVERY LANDED WRITE, not a content-bearing field allowlist: the
+        # codebase has no such distinction to reuse — the sibling `update_point`
+        # marks on every landing property mutation ("property mutations can
+        # affect confidence"), and a per-field list here would be a SECOND
+        # mechanism that silently misses the next content field (as
+        # `lastDreamedAt`/`embedding` already would). The boundary that does
+        # exist is DEPENDENTS, and it is the one asserted in the tests.
+        if _landed:
+            self._mark_dirty(self._belief_point_ids(_landed))
         return self._get_entity(post_write_id)
 
     @_declares_apply_first_write_lane("_delete_entity")
@@ -60001,7 +62390,7 @@ class TortoiseSDK:
         # domain of Point -> Source (§3.3), and §4.6 says of these very
         # classes: "Derived Events and Objects reach their source through their
         # own links rather than `extractedFrom`". Their declared predicate is
-        # `references` (Source -> Event/Object/Source), written by
+        # `references` (Source -> Event/Object/Subject/Source), written by
         # `link_source_to_entity`. Routing subject/object/event through
         # `_link_source` would invent an edge domain the ontology does not
         # declare.
@@ -60114,12 +62503,16 @@ class TortoiseSDK:
         # ⛔ SILENCE IS EARNED BY A LINK, NOT BY A SPEC (#15163 review F7). This
         # used to read `{} if _source_spec or _source_gap` — suppressing the
         # advisory whenever the caller had PASSED a source, before anything was
-        # wired. So a write whose spec could not be attached (a Subject, whose
-        # label `references` has no target for) returned with no advisory at all:
-        # the caller who followed the advertised remedy got a silent reply and no
-        # provenance. Keyed on the MEASUREMENT now — the advisory is withheld
-        # only when a link was actually written, or when an unaddressable spec
-        # already produced its own `provenance_gaps` record.
+        # wired. So a write whose spec could not be attached (a blank url, or a
+        # door with no provenance writer for the type) returned with no advisory
+        # at all: the caller who followed the advertised remedy got a silent
+        # reply and no provenance. ⛔ `:Subject` used to be the named example
+        # here — it is not one any more (#15707 / 4C admitted it to the
+        # `references` target set), so the sentence names the shapes that CAN
+        # still fail rather than a type that no longer does. Keyed on the
+        # MEASUREMENT now — the advisory is withheld only when a link was
+        # actually written, or when an unaddressable spec already produced its
+        # own `provenance_gaps` record.
         _wired = bool(_provenance and _provenance.get("linked"))
         return {
             "node": node,
@@ -60156,15 +62549,13 @@ class TortoiseSDK:
 
     #: The ONE `no_source` sentence — one home, so the entity doors and the
     #: claim door cannot drift into advising different fixes (#8171).
-    #: ⛔ ``#15144`` armed this on every type because the write doors now accept
-    #: ``source={'url': …}`` inline. ⛔ BUT NOT FOR A ``Subject`` (#15163 review
-    #: F7, MEASURED): ``references`` is declared ``Source -> Event | Object |
-    #: Source`` (ONTOLOGY §3.4), so the inline spec CANNOT be attached to a
-    #: Subject write — it lands, no ``:Source`` is minted, and the promise this
-    #: sentence makes would be false. ``_no_source_advisory`` therefore swaps BOTH
-    #: halves for that ONE type — the structured ``remedy`` AND the sentence (its own
-    #: ``_NO_SOURCE_SUBJECT_MESSAGE``) — to the chain the model DOES allow; this
-    #: sentence keeps the shape the other three types honour.
+    #: ``#15144`` armed this on every type because the write doors now accept
+    #: ``source={'url': …}`` inline. ⛔ ``#15707`` made it TRUE for the last type
+    #: it was false for: ``:Subject`` joined the ``references`` target set
+    #: (owner ruling 2026-12-09, 4C), so the sentence's "an entity gets a
+    #: references link" is performable there too — the swapped sentence variant
+    #: and its ``references_chain`` remedy were DELETED rather than left as advice
+    #: that no longer closes a gap.
     _NO_SOURCE_MESSAGE: ClassVar[str] = (
         "No source and no provenance on this write, so it cannot be served as "
         "evidence: nothing can walk from this node up to what it was read "
@@ -60172,30 +62563,6 @@ class TortoiseSDK:
         "source={'url': '<the document/transcript url>', 'quote': '<the "
         "verbatim span>'} — and this door mints/merges the :Source and wires "
         "it (a Point gets extractedFrom; an entity gets a references link). "
-        "If the claim is something YOU are asserting, extractedFrom="
-        "'session:<session_id>' on a Point sources it from the session "
-        "(sourceKind=agentSession)."
-    )
-
-    #: The same note for the ONE type the sentence above would be FALSE for (#15163
-    #: review F7 residual, MEASURED). ``references`` is declared ``Source ->
-    #: Event | Object | Source`` (ONTOLOGY §3.4), so an inline ``source`` on a
-    #: ``:Subject`` mints no ``:Source`` at all — the sentence's "an entity gets a
-    #: references link" is unperformable there, and a human/LLM reader acts on the
-    #: PROSE, not on the structured ``remedy`` beside it. Swapping only the
-    #: ``remedy`` left the two halves of one payload disagreeing, which is why this
-    #: variant exists: the type that cannot be sourced inline gets the chain the
-    #: model DOES allow, in the sentence itself.
-    _NO_SOURCE_SUBJECT_MESSAGE: ClassVar[str] = (
-        "No source and no provenance on this write, so it cannot be served as "
-        "evidence: nothing can walk from this node up to what it was read "
-        "from (S6). ⛔ An inline `source` CANNOT be attached to a :Subject — "
-        "`references` is declared Source -> Event | Object | Source (ONTOLOGY "
-        "3.4), so a subject write mints no :Source and wires nothing. The "
-        "traversable chain is through an Event: create the Event this subject "
-        "took part in with subject='<this name>' and "
-        "source={'url': '<the document/transcript url>'}, which wires "
-        "(Source)-[:references]->(Event) and (Subject)-[:performs]->(Event). "
         "If the claim is something YOU are asserting, extractedFrom="
         "'session:<session_id>' on a Point sources it from the session "
         "(sourceKind=agentSession)."
@@ -60288,10 +62655,9 @@ class TortoiseSDK:
         honest answer was an advisory saying there was nothing to do. This makes
         attaching a source the EASY DEFAULT: one argument on the write, wired by
         the door, for every type the model allows a ``references`` link to reach
-        — Event, Object and Source/document (ONTOLOGY §3.4). ⛔ NOT a Subject:
-        ``references`` has no ``Subject`` target, so that one type gets the
-        ``Source -> Event <- Subject`` chain in its gap instead of a promise
-        this door cannot keep (#15163 review F7, measured).
+        — Subject, Event, Object and Source/document (ONTOLOGY §3.4's declared
+        set, widened to subjects by #15707's 4C ruling; the doc edit itself
+        rides #15733).
 
         ``source`` accepts a bare string (the URL — a re-spelling, folded
         silently) or a mapping. The URL is what makes it addressable; a mapping
@@ -60436,41 +62802,14 @@ class TortoiseSDK:
                 "message": (f"this door has no provenance writer for "
                             f"type={entity_type!r}; the source was not attached"),
             }}
-        if label == "Subject":
-            # ⛔ A MODEL CONSTRAINT, not a writer failure (#15163 review F7,
-            # MEASURED). `references` is declared `Source -> Event | Object |
-            # Source` (ONTOLOGY §3.4), so there is no predicate from a `:Source`
-            # to a `:Subject` and the projection's validator refuses the label
-            # BY DESIGN. Routing this through the `except` below was the defect:
-            # the caller got "the :Source link could not be written (ValueError:
-            # Invalid entity_label: Subject…)" — a stack-trace fragment naming no
-            # route forward, for a shape that can never work however often it is
-            # retried. The gap names the chain the model DOES allow, and both
-            # halves of it are written by served code: this door wires
-            # `(Source)-[:references]->(Event)`, and `_upsert_event` wires
-            # `(Subject)-[:performs]->(Event)` from `event.subject`
-            # (projection/entities.py).
-            return {"linked": None, "gap": {
-                "code": "source_unwired",
-                "message": (
-                    "`references` is declared Source -> Event | Object | Source "
-                    "(ONTOLOGY §3.4), so a :Source cannot be attached to a "
-                    ":Subject — the node landed and its provenance is MISSING, "
-                    "not absent-by-design. The traversable chain is through an "
-                    "Event: (Source)-[:references]->(Event) with "
-                    "(Subject)-[:performs]->(Event)."),
-                "remedy": {
-                    "kind": "references_chain",
-                    "call": "create_entity",
-                    "argument": "source",
-                    "shape": {"type": "event",
-                              "subject": "<subject name>",
-                              "name": "<event name>",
-                              "source": {"url": "<url>"}},
-                    "chain": ["(:Source {url}) -[:references]-> (:Event)",
-                              "(:Subject) -[:performs]-> (:Event)"],
-                },
-            }}
+        # ⛔ THE SUBJECT REFUSAL IS DELETED, NOT REPLACED (#15707, owner ruling
+        # 2026-12-09 / 4C). It stood here because `references` was declared
+        # `Source -> Event | Object | Source`, so a :Subject could not be a
+        # target however often the caller retried. `link_source_to_entity` now
+        # admits `Subject` (the backfill has been writing those edges for
+        # longer than the validator allowed them), so the same bare
+        # `MERGE`-without-anchor an Object link takes is what this branch takes
+        # — one code path, no per-type special case.
         try:
             self._link_source_to_entity(
                 spec["url"], node_id, label,
@@ -60523,50 +62862,25 @@ class TortoiseSDK:
             # `span_stored: False` for every entity, so the quote/span keys are
             # not offered where they cannot land (#15163 F7 residual).
             _remedy.pop("optional", None)
-        if entity_type in ("object", "event"):
+        if entity_type in ("object", "event", "subject"):
             # ⛔ `extractedFrom` IS WIRED ONLY ON A POINT (and on a document via
-            # `_ENTITY_SOURCE_LABELS`). On an object or an event the alternative
+            # `_ENTITY_SOURCE_LABELS`). On a subject/object/event the alternative
             # below would swap this note for `extracted_from_inert` and leave the
             # gap where it was, so it is SCOPE-MARKED rather than advertised as
-            # available on this type (#15163 F7 residual).
+            # available on this type (#15163 F7 residual). ``subject`` joined this
+            # set in #15707: an inline `source` now wires a Subject, but
+            # `extractedFrom` still does not.
             _remedy["alternative"]["scope"] = {"type": "point"}
-        if entity_type == "subject":
-            # ⛔ THE REMEDY MUST BE ONE THIS DOOR CAN HONOUR (#15163 review F7,
-            # MEASURED). `references` is declared `Source -> Event | Object |
-            # Source` (ONTOLOGY §3.4) — there is no edge from a `:Source` to a
-            # `:Subject`, so `source={'url': …}` on a subject write mints no
-            # `:Source` and wires nothing. Naming it here would be the exact
-            # noise the pre-#15144 silence refused to add, one layer up. The
-            # chain below is the one the model DOES allow and the projection
-            # writers DO perform: `_upsert_event` wires `(Subject)-[:performs]
-            # ->(Event)` from `event.subject` (projection/entities.py) and this
-            # door wires `(Source)-[:references]->(Event)`.
-            _remedy = {
-                "kind": "references_chain",
-                "call": "create_entity",
-                "argument": "source",
-                "shape": {"type": "event", "subject": "<subject name>",
-                          "name": "<event name>",
-                          "source": {"url": "<url>"}},
-                "why": (
-                    "`references` is Source -> Event | Object | Source "
-                    "(ONTOLOGY §3.4), so a :Source cannot be attached to a "
-                    ":Subject directly; the traversable chain is Source -> "
-                    "Event <- Subject"),
-                "chain": ["(:Source {url}) -[:references]-> (:Event)",
-                          "(:Subject) -[:performs]-> (:Event)"],
-            }
         return {"advisories": [{
             "code": "no_source",
             "node_id": node_id,
             "entity_type": entity_type,
-            # ⛔ The PROSE splits with the remedy (#15163 review F7 residual): a
-            # payload whose `remedy` says `references_chain` while its `message`
-            # tells the caller to pass `source={'url': …}` describes two
-            # different fixes, and readers act on the sentence.
-            "message": ((self._NO_SOURCE_SUBJECT_MESSAGE
-                         if entity_type == "subject" else
-                         self._NO_SOURCE_MESSAGE) + hint),
+            # ⛔ ONE SENTENCE, ONE REMEDY. The `references_chain` swap that stood
+            # here existed only because a :Subject could not be a `references`
+            # target; #15707 (4C) made it one, so the ordinary `inline_source`
+            # remedy IS performable on every type this advisory fires for and the
+            # two-part payload can no longer disagree.
+            "message": self._NO_SOURCE_MESSAGE + hint,
             "remedy": _remedy,
             "advisory": True,
         }]}
@@ -60599,14 +62913,10 @@ class TortoiseSDK:
         corrected its remedy). ``extractedFrom`` is the only source the point
         door materialises and only a document write wires it — but the entity
         doors now take ``source={'url': …}`` inline and mint the ``:Source``
-        themselves, so the note is no longer inert advice for an ``object``, an
-        ``event`` or a ``document``. ⛔ For a ``subject`` it IS still inert: no
-        ``:Source``-ward predicate reaches a Subject (``references`` is
-        ``Source -> Event | Object | Source``, ONTOLOGY §3.4), so
-        ``_no_source_advisory`` swaps that type's remedy to the ``Source ->
-        Event <- Subject`` chain the model does allow rather than promise an
-        attachment this door cannot make. A declared-but-inert ref is reported
-        by the ``extracted_from_inert`` branch below, unchanged.
+        themselves, so the note is not inert advice for an ``object``, an
+        ``event``, a ``document`` or — since #15707 (4C) admitted ``Subject`` to
+        the ``references`` target set — a ``subject``. A declared-but-inert ref
+        is reported by the ``extracted_from_inert`` branch below, unchanged.
         """
         _ref = props.get("extractedFrom")
         _source_label = self._ENTITY_SOURCE_LABELS.get(entity_type or "")
@@ -60620,44 +62930,20 @@ class TortoiseSDK:
                 "ref is stored as a plain property and NO :Source is "
                 "created, so the provenance cannot be traversed. "
                 "`extractedFrom` is declared Point -> Source (ONTOLOGY 3.3); a "
-                "derived Event or Object reaches its source through its own "
+                "derived Event, Object or Subject reaches its source through its own "
                 "`references` link (link_source_to_entity, 3.4). ")
             # ⛔ THE REMEDY AND THE SENTENCE SPLIT TOGETHER, PER TYPE, and both
             # follow `_wire_inline_source` — the ONE place that knows which
-            # shapes this door writes (#15163 review round 8, MEASURED). Naming
-            # the inline `source=` for a `:Subject` was the F7 defect one screen
-            # up, left standing here: that branch returns `source_unwired` for a
-            # subject (no Source->Subject predicate exists, ONTOLOGY §3.4), so
-            # the advice closed nothing. The remedy also carried no `kind`,
-            # while `no_source`'s does and consumers branch on that key — a
-            # structured half nobody can branch on is prose with extra steps.
+            # shapes this door writes (#15163 review round 8, MEASURED). The
+            # remedy also carried no `kind`, while `no_source`'s does and
+            # consumers branch on that key — a structured half nobody can branch
+            # on is prose with extra steps. ⛔ ``subject`` now takes the SAME
+            # `inline_source` remedy as the other entity types: #15707 (4C) made
+            # a Subject a `references` target, so the advice is performable.
             _remedy: dict | None
-            if entity_type == "subject":
-                _message += (
-                    "No entity door wires a DECLARED ref, and an inline "
-                    "`source=` mints nothing for a :Subject either "
-                    "(`references` is Source -> Event | Object | Source, "
-                    "ONTOLOGY §3.4). The traversable chain is through an "
-                    "Event: (Source)-[:references]->(Event) with "
-                    "(Subject)-[:performs]->(Event).")
-                _remedy = {
-                    "kind": "references_chain",
-                    "call": "create_entity",
-                    "argument": "source",
-                    "shape": {"type": "event", "subject": "<subject name>",
-                              "name": "<event name>",
-                              "source": {"url": "<url>"}},
-                    "why": (
-                        "`references` is Source -> Event | Object | Source "
-                        "(ONTOLOGY §3.4), so a :Source cannot be attached to "
-                        "a :Subject directly; the traversable chain is Source "
-                        "-> Event <- Subject"),
-                    "chain": ["(:Source {url}) -[:references]-> (:Event)",
-                              "(:Subject) -[:performs]-> (:Event)"],
-                }
-            elif entity_type in ("object", "event", "document"):
-                # The `_ENTITY_SOURCE_LABELS` types: `_wire_inline_source`
-                # writes `(Source)-[:references]->(node)` for these.
+            if entity_type in ("subject", "object", "event", "document"):
+                # The `_ENTITY_SOURCE_LABELS` types plus `subject`: `_wire_inline_
+                # source` writes `(Source)-[:references]->(node)` for these.
                 _message += (
                     "No entity door wires a DECLARED ref — pass it inline as "
                     "source={'url': …} instead, which does wire this node, or "
@@ -60689,12 +62975,10 @@ class TortoiseSDK:
         # #15144 armed the note on every type because the doors now take
         # `source={'url': …}` inline. #15163 review F7 MEASURED that the promise
         # was still false for ONE type: `references` is Source -> Event | Object
-        # | Source (ONTOLOGY §3.4), so a subject write mints no :Source and
-        # wires nothing. The answer is not to go silent again (the gap is real
-        # and a node nothing can walk up from cannot be served as evidence, §S6)
-        # — it is to name, ON THAT TYPE, the chain the model DOES allow. That
-        # swap lives in `_no_source_advisory`, so the one sentence stays one
-        # sentence and the exception stays one place.
+        # | Source (ONTOLOGY §3.4), so a subject write minted no :Source and
+        # wired nothing. #15707 (4C) closed the CAUSE instead of the sentence:
+        # `Subject` is a `references` target now, so the note is true on every
+        # type it is given for and the per-type prose swap is gone.
         #
         # NOTE: no analogous hint for `sourceKind`. It IS still present in
         # `props` here, but it is not materializable — the WRITE's passthrough
@@ -61644,7 +63928,12 @@ class TortoiseSDK:
             # phase pair. Appended LAST for the reason this projection's header
             # gives: `list_sessions` and this read build dicts POSITIONALLY, so a
             # column inserted earlier silently re-binds every column after it.
-            "s.capture_extraction_phase, s.capture_extraction_phase_at",
+            # #15541: APPENDED AFTER the pair (sess[15]) — the persisted #15473
+            # capture diagnostic, as JSON text. Not served raw: the payload
+            # below parses it, so this read and the hosted detail endpoint serve
+            # the SAME object rather than two renderings of one column.
+            "s.capture_extraction_phase, s.capture_extraction_phase_at, "
+            "s.capture_diagnostics",
             params={"sid": session_id},
         ).result_set
         if not rows:
@@ -61825,6 +64114,13 @@ class TortoiseSDK:
             "turn_points": turn_points,
             "extracted_points": extracted_points,
             "source": source,
+            # #15541: the #15473 capture diagnostic, parsed from the Session's
+            # own property — `null` when this session has none (never `{}`), so
+            # "not collected" and "collected and empty" stay distinguishable.
+            # The hosted detail endpoint derives this from the same column, so
+            # one session reads the same on both doors (#3557's parity
+            # contract).
+            _CAPTURE_DIAGNOSTICS_KEY: _capture_diagnostics_read(sess[15]),
         }
 
     def _record_turn_answer(self, session_id: str, *,
@@ -65502,7 +67798,7 @@ class TortoiseSDK:
         ``consideredIn`` (#15147 S4) is the decision menu —
         ``(any entity)-[:consideredIn]->(:Event)``, one edge per weighed option,
         no properties. Its role (selected / rejected / considered) is DERIVED
-        from the decision's ``outcome`` slot, never stored
+        from the decision's ``selectedIn`` / ``consideredIn`` edges, never stored
         (``decide_wiring.participation_roles``).
 
         Returns {edge: {relation, from, to}, created: bool, nudges: [...]} — plus
@@ -65742,8 +68038,9 @@ class TortoiseSDK:
 
         Args:
             source_url: the Source node's url (auto-created if missing)
-            entity_id: the Source/Event/Object node id the source references
-            entity_label: the entity label (Source|Event|Object) for the MATCH.
+            entity_id: the Source/Event/Object/Subject node id the source references
+            entity_label: the entity label (Source|Event|Object|Subject) for the
+                MATCH.
                 The retired ``"Document"`` is accepted as a DEPRECATED ALIAS and
                 resolved to ``Source`` (D10, ONTOLOGY v3.15 §4.4).
                 ⚠️ The alias is NOT equivalent to ``"Source"`` for the caller:
@@ -65754,19 +68051,27 @@ class TortoiseSDK:
                 "this target was read from that source".
             source_kind: sourceKind to set on auto-created Source (default: "document")
 
+        ⛔ ``Subject`` joined the target set in #15707 (owner ruling 2026-12-09,
+        4C). The write doors had been REFUSING it with a `references_chain`
+        remedy that routed callers through an Event, while the backfill
+        (`tests/test_references_edge.py`) had been writing
+        ``(Source)-[:references]->(:Subject)`` all along — so the model gated a
+        link the tree already stores. ``docs/ONTOLOGY.md`` §3.4's widening rides
+        #15733.
+
         Anchor (#5199): a DERIVATION link (``Event`` | ``Document``) records the
         source version its target was read from as an optional ``sourceVersion``,
         read HERE from the source's own ``contentHash`` so no caller passes it and
         this signature is unchanged. Written ``ON CREATE`` only. ``Object``
-        (identity/mention) and ``Source`` (containment) links carry no
-        ``sourceVersion`` — the ruling scopes the claim to the ANCHOR, not to a
-        general emptiness claim on those edges, so do not restate it as "these
-        links are property-free". See ``docs/architecture/STORAGE-ARCHITECTURE.md``
-        §9.6.
+        (identity/mention), ``Subject`` (identity, same class) and ``Source``
+        (containment) links carry no ``sourceVersion`` — the ruling scopes the
+        claim to the ANCHOR, not to a general emptiness claim on those edges, so
+        do not restate it as "these links are property-free". See
+        ``docs/architecture/STORAGE-ARCHITECTURE.md`` §9.6.
 
         Raises:
-            ValueError: if entity_label is not one of Source, Event, Object
-                (Action was dissolved in Ontology v3.0).
+            ValueError: if entity_label is not one of Source, Event, Object,
+                Subject (Action was dissolved in Ontology v3.0).
 
         A ``Source`` target that resolves to the SAME node as ``source_url``
         writes NO ``references`` self-loop (#5151): since D10 a document is a
@@ -66239,6 +68544,40 @@ class TortoiseSDK:
         from .choice_sets import rederive_for_currency
 
         return rederive_for_currency(self, node_id, verb)
+
+    # ⛔ PRIVATE ON PURPOSE, exactly like the choice-set doors above: a public SDK
+    # method is a surface change (`tools/sdk_surface.py` + `config/surface-manifest.json`)
+    # and an MCP tool is a second one, and #15389's lane has approval for neither.
+    # The engine is `tortoise.deprecation_cascade`; these two doors are the SDK's
+    # way in. APPEND-ONLY at the END of the class body for the same reason the
+    # block above records: a `tortoise/sdk.py:NNNNN` citation is a line anchor.
+
+    def _deprecation_cascade_preview(self, entity: str, *,
+                                     word: str | None = None,
+                                     max_depth: int | None = None,
+                                     successor: str | None = None,
+                                     successors: dict | None = None) -> dict:
+        """#15389's PREVIEW — writes nothing, returns the tree plus a token."""
+        from .deprecation_cascade import DEFAULT_MAX_DEPTH, preview_cascade
+
+        return preview_cascade(
+            self, entity, word=word,
+            max_depth=DEFAULT_MAX_DEPTH if max_depth is None else max_depth,
+            successor=successor, successors=successors)
+
+    def _deprecation_cascade_apply(self, entity: str, *,
+                                   word: str | None = None,
+                                   confirmation: str | None = None,
+                                   max_depth: int | None = None,
+                                   successor: str | None = None,
+                                   successors: dict | None = None) -> dict:
+        """#15389's CONFIRMED call — performs exactly the previewed set."""
+        from .deprecation_cascade import DEFAULT_MAX_DEPTH, apply_cascade
+
+        return apply_cascade(
+            self, entity, word=word, confirmation=confirmation,
+            max_depth=DEFAULT_MAX_DEPTH if max_depth is None else max_depth,
+            successor=successor, successors=successors)
 
 
 class _V2SessionMock:

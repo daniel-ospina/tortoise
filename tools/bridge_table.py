@@ -92,11 +92,20 @@ TARGET_MCP = [
     # one deliberate exception to "tenancy is not on the MCP" - and the reason it
     # needs a `team:manage`-scoped key.
     "graph_set_recording",
+    # #15147 S9 (owner-approved 2026-12-04): the read-only, decision-scoped
+    # ranking. It is on the target for the reason it cannot be a MODE of an
+    # existing target: `check_confidence` PERSISTS (its `recompute` arm writes
+    # posteriors), so a contract that writes nothing cannot live on it. This is
+    # the one name added since #3540.
+    "rank_options",
     # #15195 (owner-approved 2026-12-07, PR #15519): the 28th door. It is on the
     # target for the reason the amendment in `docs/product/canonical-mcp-tools.md`
     # states — the target GREW 27 -> 28 — and because it is a CONTAINER by the
     # #4282 shape (one door per question), not an arm of `link_entities`: that
     # door now REFUSES a bare `hasMember`, so membership has exactly one writer.
+    # ⛔ KEPT ALONGSIDE `rank_options`: these are two separately approved doors
+    # from two branches, not two spellings of one, so the merged target carries
+    # both (28 on main + the ranking door = 29).
     "choices",
 ]
 
@@ -129,6 +138,8 @@ DESTINATION = {
     "tortoise_refresh_confidence": "refresh_confidence",
     "tortoise_write_question": "write_question",
     "tortoise_record_decision": "record_decision",
+    # ── Decision ranking → rank_options (#15147 S9) ──────────────────
+    "tortoise_rank_options": "rank_options",
     # ── #15195 — the CHOICE-SET door (owner-approved 2026-12-07) ──────
     # Like the containers above: it is a REGISTRY tool, so the map owes it a row,
     # and its destination is its own target name.
@@ -341,7 +352,10 @@ DISCRIMINATORS = {
     "delete_knowledge": "*(node or link)*",
     "update_knowledge": "*(which fields — incl. the retract fields)*",
     "link_entities": "*(relation kind)*",
-    "adjust_relationship": "*(strength)*",
+    # #14936: the mitigate arm's closed `magnitude`/`charge` pair replaced the
+    # free numeric `strength` on THIS destination, so the discriminator names
+    # the arm (`mitigate` vs `annotate`), which is what still separates the two.
+    "adjust_relationship": "`action=` / `magnitude=` / `bias=`",
     "supersede_knowledge": "*(link policy)*",
 }
 

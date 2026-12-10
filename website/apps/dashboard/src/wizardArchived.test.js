@@ -1747,6 +1747,16 @@ const COPY_READ_CENSUS = Object.freeze({
   // Claude Web call Tortoise yet", permanently, about a connector that works), so
   // that gate moved to the whole strip and replaces the control's.
   HARNESS_RECORDER: [5, 0],
+  // #15545 review: 0 → 1 live read. The connect page's two-block handshake used to
+  // be a RETYPED literal (`['pi','cursor','claude','codex']`), so a harness added
+  // to every table in harnesses.js — hermes — fell out of the page and rendered a
+  // numbered heading with nothing under it, unreachable from the prompt the same
+  // change wrote. The list is now DERIVED from this one (the leaves the agent
+  // installs for you, which is exactly the set that takes the handshake;
+  // `codexDesktop` is absent from it in both readings, by construction). The
+  // pre-existing zero-read note above was about the block-4 GATE, which still
+  // belongs to `HARNESS_RECORDER`.
+  HARNESS_SELF_INSTALL: [1, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
   HARNESS_SKILLS_IN_PROMPT: [0, 2],
@@ -1777,7 +1787,11 @@ const COPY_READ_CENSUS = Object.freeze({
   // `DECIDE_PROMPT` (the end page's copyable block) and `COPY_PROMPT_LABEL` (the
   // one control that copies it). Both are live reads of a rendered string — the
   // #3802 reason this census exists.
-  DECIDE_PROMPT: [1, 0],
+  // #15763 (amending #14907 wave 3): Step 5 renders the 3-option starter prompt
+  // switcher (`DECIDE_PROMPT_OPTIONS`, defaulting to `DECIDE_PROMPT`) and the
+  // 1-line payoff note (`DECIDE_PAYOFF_NOTE`).
+  DECIDE_PROMPT_OPTIONS: [3, 0],
+  DECIDE_PAYOFF_NOTE: [1, 0],
   // #14907 wave 3 adds the advance warning's diagnosis prompt: ALSO a live read of
   // a rendered string (the second copyable block), and also harness-agnostic.
   HARNESS_DIAGNOSTIC_PROMPT: [1, 0],

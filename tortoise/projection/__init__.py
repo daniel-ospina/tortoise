@@ -52,6 +52,10 @@ from tortoise.cypher_guard import (  # #3595 `=~` guard — the ONE seam
     tolerates_altered_numbers,  # #7174/#5011: the replay/apply exemption
 )
 from tortoise.env_truthy import FALSY, env_flag  # #4097: the declared truthy contract
+from tortoise.graph_text_index import (  # #15597: index placement / retirement
+    REFUSED_MARKER_KEY,
+    RETIRED_MARKER_KEY,
+)
 from tortoise.retry import (  # #9532: ONE ownership authority; #7357: ONE "reached" rule
     MEMORY_CEILING_OWNERSHIP_CONSTRAINT,
     ceiling_reading_drift,
@@ -7405,6 +7409,44 @@ _FULLTEXT_INDEX_LABEL_FIELDS: tuple[tuple[str, list[str]], ...] = (
     # `summary`.
 )
 
+# #15597 review P1 — a fulltext DROP can fail for two OPPOSITE reasons, and
+# conflating them is how a registered procedure name never got tried.
+#
+#   * the INDEX is not on this store (benign: nothing to drop, answer `absent`);
+#   * the PROCEDURE is not registered on this engine, or rejects its arguments
+#     (`db.idx.fulltext.drop` on server v4.16.7, `dropIndex` on some builds): the
+#     NEXT form must be tried — the whole reason the helper knows two names.
+#
+# ⚠️ "not found" appears in BOTH shapes (`Procedure … not found`, `Index … not
+# found`), so the test is on the SUBJECT of the message, never on the word.
+_INDEX_ABSENT_SIGNATURES: tuple[str, ...] = (
+    "no such index",         # FalkorDB/RediSearch: `ERR no such index`
+    "index not found",
+    "index does not exist",
+)
+
+
+def _drop_refusal(message: str) -> str:
+    """``"index"`` (benign — already gone) or ``"procedure"`` (try the next form).
+
+    ⛔ THE SUBJECT IS CHECKED FIRST, BEFORE ANY WORD TEST. The second drop name is
+    ``db.idx.fulltext.dropIndex`` — it CONTAINS "index" — so a PROCEDURE refusal
+    about it (``Procedure `db.idx.fulltext.dropIndex` not found``) also matches
+    `"index" in msg and "not found" in msg`, and was read as "the index is
+    already gone": all five labels logged "already absent", no WARNING was
+    emitted, and the one-shot marker was minted with every index still on the
+    store. The subject is the only field that separates the two shapes.
+    """
+    msg = message.lower()
+    if "procedure" in msg:
+        return "procedure"
+    if any(sig in msg for sig in _INDEX_ABSENT_SIGNATURES):
+        return "index"
+    if "index" in msg and ("not found" in msg or "does not exist" in msg):
+        return "index"
+    return "procedure"
+
+
 # #2981 — a FalkorDB/Redis server that has reached `maxmemory` with
 # `noeviction` REFUSES WRITES while the graph is perfectly intact. The reply
 # text is the only signal that separates "full" from "corrupt", so it is
@@ -10637,6 +10679,19 @@ def _apply_one(points: dict[str, dict], ev: dict,
             _ms = ev.get("mitigation_strength")
             if "mitigation_strength" in ev and _annotator_value_ok(_ms):
                 p["mitigation_strength"] = _ms
+            # #14936: the same clause for the mitigation's DECLARED modulator.
+            # `_update_point(mid, mitigation_charge=…, mitigation_magnitude=…)`
+            # is the idempotent re-mitigation write, and its `PointRevised`
+            # extras reach the GRAPH through `_persist_extra_props` (open-set)
+            # but reached this fold ONLY by being named — so without this a
+            # rebuild kept the FIRST declaration while the live node held the
+            # revised one, and `check_consistency` (whose reference view this
+            # fold is) red a faithful graph with advice that could not clear it.
+            # The #5048/#2897/#11239 class, on the two props that decide whether
+            # a mitigation boosts or dampens. Presence-conditional, same gate.
+            for _mk in ("mitigation_charge", "mitigation_magnitude"):
+                if _mk in ev and _annotator_value_ok(ev[_mk]):
+                    p[_mk] = ev[_mk]
             # #2897: fold a `tags` EDIT — parity with `_revise_point` (the
             # graph fold) and with the live `update_point`. `tags` is COMPARED
             # by `check_consistency` (it is no longer in
@@ -21849,7 +21904,16 @@ class FalkorProjection(
                     present.add((label, str(prop), str(kind).upper()))
         required = set(self._REQUIRED_RANGE_INDEXES)
         _ver = getattr(self, "_falkordb_version", None)
-        fts_required = _ver is None or _ver[0] >= 4
+        # #15597: the in-graph fulltext indexes are NO LONGER a required index on
+        # a store that answers text search from the record. Requiring them would
+        # make every retired graph read "not current" and take the full sweep on
+        # every construction — the churn `#4465` exists to prevent — and the
+        # sweep would then find nothing to create, because the placement says so.
+        # ⚠️ `fts_required` also gates the array-fixup below: that fixup exists to
+        # flatten `search_keys` INTO the fulltext index, so on a store with no
+        # index it is a label scan that buys nothing.
+        from tortoise.graph_text_index import enabled as _fts_placement
+        fts_required = (_ver is None or _ver[0] >= 4) and _fts_placement()
         if fts_required:
             required |= set(self._REQUIRED_FULLTEXT_INDEXES)
         # The FIELD SET proves the indexes EXIST, not that the one-time DATA
@@ -22103,14 +22167,7 @@ class FalkorProjection(
             if self._array_valued_fts_prop_exists():
                 return
 
-            for drop_proc in ("db.idx.fulltext.drop",
-                              "db.idx.fulltext.dropIndex"):
-                try:
-                    self.g.query(f"CALL {drop_proc}('Point')")
-                    dropped = True
-                    break
-                except Exception:
-                    continue
+            dropped = self._drop_fulltext_index("Point")
             # #H05: the recreate used the historical procedure only, which
             # FalkorDB 6.0.0 REJECTS -- so this migration could never complete
             # on that engine, and the failure was swallowed. The helper tries
@@ -22123,7 +22180,7 @@ class FalkorProjection(
             self._create_fulltext_index(
                 "Point", list(self._POINT_FTS_TARGET_FIELDS))
             created = True
-            self.g.query("MERGE (m:Meta {key:'point_fts_v2'}) SET m.v = true")
+            self._set_fts_flag("point_fts_v2")
         except Exception as e:
             # #H05: was a bare `pass`. How LOUDLY to report depends on which
             # step got through, which is what _classify_fts_migration_failure
@@ -22133,6 +22190,256 @@ class FalkorProjection(
                 "Point", created, dropped, e
             )
             logger.log(_level, _msg)
+
+    def _fts_flag(self, key: str) -> bool:
+        """Is this fulltext migration/retirement watermark SET on this graph?
+
+        ONE seam for the `:Meta{key:…}` idiom the FTS migrations use, so the
+        five call sites that used to spell the Cypher themselves are one row.
+        `#15597` folded the retirement marker into the same idiom.
+        """
+        return bool(self.g.query(
+            "MATCH (m:Meta {key:$k}) RETURN m.v AS v", params={"k": key},
+        ).result_set)
+
+    def _set_fts_flag(self, key: str) -> None:
+        """Mint one fulltext watermark. See :meth:`_fts_flag` for the seam."""
+        self.g.query("MERGE (m:Meta {key:$k}) SET m.v = true",
+                     params={"k": key})
+
+    def _clear_fts_flag(self, key: str) -> None:
+        """Retract one fulltext watermark. See :meth:`_fts_flag` for the seam.
+
+        A watermark records a STATE, and a state can stop being true: the
+        retirement's REFUSAL is cleared when a later probe shows the indexes it
+        describes are gone, and its RETIRED mark is cleared by a pass that
+        REFUSES — so exactly one of the two can stand at a time.
+        """
+        self.g.query("MATCH (m:Meta {key:$k}) DELETE m", params={"k": key})
+
+    def _graph_fulltext_labels(self) -> set[str] | None:
+        """Which labels carry a graph FULLTEXT index — or ``None`` if unanswerable.
+
+        The probe :meth:`_retire_fulltext_indexes` uses to RE-VALIDATE its own
+        one-shot marker instead of trusting a past state: a marker is stale the
+        moment something re-creates the index, and a stale marker made the next
+        armed setup skip the drop forever while `describe()` reported the index
+        DISABLED (`#15597` review round 2).
+
+        ``None`` is "this engine cannot answer", which is NOT "nothing is there":
+        the caller honours the marker in that case rather than turning an
+        unanswerable probe into five WARNINGs on every setup.
+        """
+        try:
+            rows = self.g.query("CALL db.indexes()").result_set
+        except Exception:  # noqa: BLE001, RUF100 — unanswerable, see above
+            return None
+        labels: set[str] = set()
+        for row in rows or ():
+            try:
+                label, types = row[0], row[2]
+            except (IndexError, TypeError):
+                return None
+            if not isinstance(types, dict):
+                return None
+            if any(str(kind).upper() == "FULLTEXT"
+                   for kinds in types.values()
+                   for kind in (kinds if isinstance(kinds, (list, tuple))
+                                else (kinds,))):
+                labels.add(str(label))
+        return labels
+
+    def _drop_fulltext_index_verdict(self, label: str) -> str:
+        """Drop ``label``'s fulltext index: ``"dropped"`` | ``"absent"`` | ``"refused"``.
+        ⛔ TWO REFUSALS, TWO VERDICTS — conflating them was the #15597 review P1.
+        The procedure name varies by engine (`db.idx.fulltext.drop` on server
+        v4.16.7, `dropIndex` on some builds), which is why both are tried. On a
+        build registering only the SECOND, the first call fails with an
+        unknown-PROCEDURE error — and the previous version matched the word
+        "unknown" and returned `False` before the registered name was ever tried.
+        That broke this retirement pass AND the two `#H05` migrations that had
+        always retried past it (their comments still say the helper tries both).
+
+        So: an INDEX refusal (`no such index`) is the benign `"absent"`; any other
+        failure is a PROCEDURE refusal and `continue`s to the next form;
+        `"refused"` means no form was accepted and the index is still there — the
+        one verdict the operator must see (`_retire_fulltext_indexes` logs it at
+        WARNING rather than as "already absent").
+        """
+        for drop_proc in ("db.idx.fulltext.drop", "db.idx.fulltext.dropIndex"):
+            try:
+                self.g.query(f"CALL {drop_proc}('{label}')")
+                return "dropped"
+            except Exception as exc:  # noqa: BLE001, RUF100
+                if _drop_refusal(str(exc)) == "index":
+                    return "absent"
+                continue
+        return "refused"
+
+    def _drop_fulltext_index(self, label: str) -> bool:
+        """Drop ``label``'s fulltext index; True iff a form was accepted.
+
+        The boolean the three call sites already speak (two `#H05` migrations and
+        the retirement pass). An engine that registers neither name (embedded
+        FalkorDBLite) answers False and the caller decides how loud that is —
+        never fatal, because an engine that cannot hold FTS must still open. See
+        :meth:`_drop_fulltext_index_verdict` for the verdict behind it.
+        """
+        return self._drop_fulltext_index_verdict(label) == "dropped"
+
+    def _retire_fulltext_indexes(self) -> None:
+        """Drop this store's graph fulltext indexes, once (#15597).
+
+        WHY A DROP AND NOT MERELY "STOP CREATING THEM". An existing graph keeps
+        the index it already built, and a graph-key restore re-emits the indexes
+        it carries (`tortoise/graph_key_restore.py`) — so a deployment that never
+        drops the index keeps paying the instance-wide restore block `#12766`
+        measured (1.585 s at 90 k nodes, bystander `PING` tracking it). The only
+        way to stop rebuilding it is to stop carrying it.
+
+        ⛔ ONE-SHOT, MARKED IN THE GRAPH — AND THE MARKER IS RE-VALIDATED, NOT
+        TRUSTED. `Meta{key: 'graph_fts_retired_15597'}` means "this store's graph
+        fulltext indexes were retired", so a store that CARRIES them is evidence
+        the marker is stale: an unarmed boot rebuilds all five (the sweep creates
+        them whenever ``graph_text_index.enabled()``), and a pre-fix deployment
+        could mint the marker under a weaker placement predicate. Trusting the
+        marker alone then skipped every drop forever while the operator log said
+        the index was gone — the restore block `#12766` measured still paid, and
+        nothing red anywhere (the #15597 review round 2). So the probe asks the
+        STORE first: if it carries a fulltext index, the retirement runs whatever
+        the marker says, and re-mints it after.
+
+        A drop that answers "no such index" is BENIGN (an engine that never had
+        one) and logged at INFO; a drop NO form accepted is a genuine failure,
+        logged at WARNING with the labels named — it leaves the index (and the
+        restore block) in place. ⛔ AND A REFUSED PASS IS MARKED TOO
+        (`REFUSED_MARKER_KEY`), because this function is reached from the hosted
+        per-request path: without that mark the re-validation would re-issue five
+        failing drops AND a WARNING on every request, forever. The mark records
+        `this engine cannot drop this index`; an operator who upgrades the engine
+        clears it (the WARNING says how), and the NEXT setup retries.
+
+        ⛔ BEST-EFFORT BY DESIGN. An engine that cannot answer the drop (embedded
+        FalkorDBLite on some builds) must not fail a store open — the same posture
+        the creation path's ``_report_fulltext_index_failure`` takes.
+
+        COST, since this runs on every projection construction: ONE
+        ``CALL db.indexes()`` probe plus up to TWO keyed ``:Meta`` reads, and
+        **no write unless a marker actually changes** — the retired mark is minted
+        only when it is absent (`One row, written once per graph`), which is what
+        keeps the steady state of an armed deployment read-only.
+        """
+        logger = logging.getLogger(__name__)
+        # ⛔ THE PROBE ASKS ABOUT THE FIVE DECLARED LABELS, never the whole
+        # catalogue (#15597 review round 3): `CALL db.indexes()` also lists any
+        # OTHER label an operator indexed, and counting one of those as "the
+        # marker is stale" would re-run this pass on every setup forever.
+        declared = {label for label, _fields in _FULLTEXT_INDEX_LABEL_FIELDS}
+        present = self._graph_fulltext_labels()
+        ours = None if present is None else (present & declared)
+
+        def _flag(key: str) -> bool:
+            # A marker this store cannot answer for is "not set": the pass is
+            # best-effort and never fails a store open.
+            try:
+                return self._fts_flag(key)
+            except Exception:  # noqa: BLE001, RUF100
+                return False
+
+        # ⛔ THE REFUSAL IS CHECKED **FIRST** (#15597 review round 4). It is the
+        # only mark that means "do not try again", so the stale-marker re-cut
+        # below must not print "retiring again" over a store this engine has
+        # already refused to drop — a false INFO on the very path whose rule is
+        # that no line may claim a retirement that did not run.
+        marked_retired = _flag(RETIRED_MARKER_KEY)
+        if _flag(REFUSED_MARKER_KEY):
+            # ⛔ `ours is None` IS NOT EVIDENCE OF ABSENCE (#15597 review round 5).
+            # It means `CALL db.indexes()` could not answer — exactly the engine
+            # family whose drops are refused — so there is no positive evidence
+            # that the indexes are gone and the refusal must stand. A truthiness
+            # test here cleared the mark on every setup, re-issued ten failing
+            # drop calls and a fresh WARNING each time: the per-request churn the
+            # mark exists to prevent.
+            if ours is None or ours:
+                # ⛔ AND A REFUSAL MAKES THE RETIRED MARK FALSE (#15597 review
+                # round 6). A store can carry BOTH — this lane's own previous head
+                # could mint them together, and any suppressed marker write can.
+                # When `ours` is non-empty the store is positive evidence that it
+                # is NOT retired, so retract that mark before returning: the two
+                # marks are exclusive as a property of the STORE, not merely of
+                # the paths this code takes. Gated on `marked_retired`, so the
+                # steady state stays write-free.
+                if marked_retired:
+                    with contextlib.suppress(Exception):
+                        self._clear_fts_flag(RETIRED_MARKER_KEY)
+                return
+            # The indexes ARE gone (the probe answered, and answered empty), so
+            # the refusal no longer describes the store: retract it and let the
+            # retired bookkeeping below take over.
+            with contextlib.suppress(Exception):
+                self._clear_fts_flag(REFUSED_MARKER_KEY)
+        if ours is not None and not ours:
+            # Nothing of OURS is on the store. `One row, written once per graph`:
+            # mint the mark only when it is ABSENT — this method runs on every
+            # projection construction, and a `MERGE` per setup would be a write at
+            # request rate for a fact that has not changed.
+            if not marked_retired:
+                with contextlib.suppress(Exception):
+                    self._set_fts_flag(RETIRED_MARKER_KEY)
+            return
+        if marked_retired:
+            if ours is None:
+                # The engine cannot answer `CALL db.indexes()`; honour the marker
+                # rather than turn an unanswerable probe into five WARNINGs on
+                # every setup.
+                return
+            logger.info(
+                "the retirement marker says this store's fulltext indexes are "
+                "gone but it still carries %s — retiring again (#15597)",
+                ", ".join(sorted(ours)))
+        dropped_any = False
+        refused: list[str] = []
+        for label in sorted(declared):
+            try:
+                verdict = self._drop_fulltext_index_verdict(label)
+            except Exception:  # noqa: BLE001, RUF100 — never fail a store open
+                verdict = "refused"
+            if verdict == "dropped":
+                dropped_any = True
+            elif verdict == "absent":
+                logger.info(
+                    "the %s fulltext index was already absent (#15597)", label)
+            else:
+                refused.append(label)
+        if refused:
+            # WARNING, not INFO: the index is STILL THERE, so the instance-wide
+            # restore block #12766 measured has not been removed. Silence here was
+            # the review's complaint — the docstring promised a WARNING and both
+            # outcomes arrived on the same INFO line.
+            logger.warning(
+                "could not drop the %s fulltext index(es) (#15597): no drop form "
+                "was accepted, so this store still carries them and still pays "
+                "the restore block #12766 measured. Marked %s so this is logged "
+                "ONCE rather than retried on every setup — clear that marker "
+                "after an engine upgrade to retry",
+                ", ".join(refused), REFUSED_MARKER_KEY)
+        else:
+            # ⛔ GATED ON `not refused`: the terminal line says the indexes are
+            # gone, so it may not print over a pass where they are not.
+            logger.info(
+                "graph fulltext indexes retired (#15597)%s — text search answers "
+                "from the record", " and dropped" if dropped_any else "")
+        with contextlib.suppress(Exception):  # a missing marker costs one re-scan
+            self._set_fts_flag(
+                REFUSED_MARKER_KEY if refused else RETIRED_MARKER_KEY)
+        if refused:
+            # ⛔ THE TWO MARKS ARE MUTUALLY EXCLUSIVE, and this is the line that
+            # makes it true (#15597 review round 5): a pass that REFUSED proves
+            # the store still carries the indexes, so the RETIRED mark is the
+            # false one and is retracted with it. Without this, a store could hold
+            # both — and `retired` would be asserted about a store that is not.
+            with contextlib.suppress(Exception):
+                self._clear_fts_flag(RETIRED_MARKER_KEY)
 
     def _create_fulltext_index(self, label: str, fields: list[str]) -> None:
         """Create a FULLTEXT index over ``fields`` on ``label``.
@@ -22374,6 +22681,15 @@ class FalkorProjection(
         takes the full sweep exactly as before. The bootstrap is never
         skipped, only the repeat of work already done.
         """
+        # #15597: THE RETIREMENT RUNS ON THE STEADY STATE TOO — the same reason
+        # `#11642`'s vector retirement does. A graph that already carries the
+        # fulltext indexes IS the schema-current fast path, so a retirement placed
+        # only in the create branch below would never reach the graphs that need
+        # it. `_retire_fulltext_indexes` is one-shot (a graph marker), so this is
+        # a single probe on every later setup.
+        from tortoise.graph_text_index import enabled as _fts_placement
+        if not _fts_placement():
+            self._retire_fulltext_indexes()
         if self._schema_is_current():
             # #4465 fast path. Everything the sweep would do is already true
             # of this graph; only the vector-index API handle has to be
@@ -22575,8 +22891,18 @@ class FalkorProjection(
         # ── Full-text & vector indexes require FalkorDB 4.x+ (#7779) ──
         _ver = getattr(self, '_falkordb_version', None)
         if _ver is None or _ver[0] >= 4:
-            # ── Full-text indexes ──
+            # #15597: WHERE text search lives is a placement decision, and this
+            # is the only place the graph-side index is built. `graph_text_index`
+            # is its one home: a graph WITH a record answers from Postgres and
+            # keeps no index (a restore then rebuilds nothing — `#12766` measured
+            # 1.585 s of instance-wide block at 90 k nodes with it, 0.032 s
+            # without); a graph with NO record keeps it, because it has nowhere
+            # else to answer from. `TORTOISE_GRAPH_FULLTEXT_INDEX` pins either
+            # way for a measurement. The retirement already ran above.
+            _build_graph_fts = _fts_placement()
             for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:
+                if not _build_graph_fts:
+                    break
                 try:
                     # #H05: the creation FORM is version-dependent -- the
                     # historical multi-field procedure is rejected by FalkorDB
@@ -22605,9 +22931,7 @@ class FalkorProjection(
                             self._fix_point_array_fts_props()
                         else:
                             try:  # noqa: SIM105
-                                self.g.query(
-                                    "MERGE (m:Meta {key:'point_fts_v2'}) SET m.v = true"
-                                )
+                                self._set_fts_flag("point_fts_v2")
                             except Exception:
                                 pass
                 except Exception as e:
@@ -22662,9 +22986,7 @@ class FalkorProjection(
                             created = False
                             dropped = False
                             try:
-                                done = self.g.query(
-                                    "MATCH (m:Meta {key:'event_fts_v2'}) RETURN 1"
-                                ).result_set
+                                done = self._fts_flag("event_fts_v2")
                                 if not done:
                                     # #5440: the marker is ALSO absent on a
                                     # graph whose index is ALREADY
@@ -22691,25 +23013,13 @@ class FalkorProjection(
                                         # the single hardcoded name could
                                         # never migrate on a build
                                         # registering only the other.
-                                        for drop_proc in (
-                                            "db.idx.fulltext.drop",
-                                            "db.idx.fulltext.dropIndex",
-                                        ):
-                                            try:
-                                                self.g.query(
-                                                    f"CALL {drop_proc}('Event')"
-                                                )
-                                                dropped = True
-                                                break
-                                            except Exception:
-                                                continue
+                                        dropped = self._drop_fulltext_index(
+                                            "Event")
                                         self._create_fulltext_index(
                                             "Event", list(self._EVENT_FTS_TARGET_FIELDS)
                                         )
                                         created = True
-                                    self.g.query(
-                                        "MERGE (m:Meta {key:'event_fts_v2'}) SET m.v = true"
-                                    )
+                                    self._set_fts_flag("event_fts_v2")
                             except Exception as e:
                                 # #H05: was a bare `pass` -- same pure level
                                 # decision as the Point branch.
@@ -23741,6 +24051,20 @@ class FalkorProjection(
             set_clauses.append(
                 "n.mitigation_strength = $mitigation_strength")
             params["mitigation_strength"] = ev["mitigation_strength"]
+        # #14936: the same clause for the mitigation's DECLARED modulator, and
+        # for the same reason one order of magnitude worse. The re-mitigation
+        # calls `update_point(mid, mitigation_charge=…, mitigation_magnitude=…)`;
+        # with no clause here the rebuild fell back to the DERIVED
+        # `mitigation_strength` projection, so a re-declared BOOST came back as a
+        # ~0.80 `decrease` — `derived = replay(journal)` disagreeing with the
+        # live graph on the one property that decides the DIRECTION (measured on
+        # `test_a_RE_mitigation_declaration_replays`: 2.0 -> 0.8). Each key is
+        # presence-conditional and goes through the SAME writability gate, so a
+        # live clear still folds as absent rather than being resurrected.
+        for _mk in ("mitigation_charge", "mitigation_magnitude"):
+            if _mk in ev and _annotator_value_ok(ev[_mk]):
+                set_clauses.append(f"n.{_mk} = ${_mk}")
+                params[_mk] = ev[_mk]
         # #2897 (OD-4 disposition #3856 — ADOPT): fold a `tags` EDIT. The
         # PointRevised payload carries the NEW list (`update_point(tags=…)`,
         # whose live write is `SET n += $props`), and pass 1a has already

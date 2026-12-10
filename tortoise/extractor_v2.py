@@ -234,6 +234,17 @@ SUBJECTS = {
     "core:role": "A role — a defined function or position held by a person or a team",
     "core:legalPerson": "A legal person — an entity with legal standing (company, foundation, org)",
     "core:naturalPerson": "A natural person — an individual human being",
+    # #15707 (owner ruling 2026-12-09, 4C): `agent` is a SUBJECT identity — the
+    # non-human actor an assertion can be `authoredBy`, alongside the human
+    # `naturalPerson`. It moved here from the Object axis: an authority question
+    # ("whose claim is this, and what weight does it carry?") is about an actor,
+    # and `:Subject` is the actor layer. A HARNESS or a tool remains an `Object`
+    # (`core:tool`) — the mechanism that ran, not the identity that asserted.
+    # Aligned with W3C PROV-O `prov:SoftwareAgent`, which types a software agent
+    # as an Agent, not an Entity.
+    "core:agent": "An agent — a non-human actor (a software/AI agent) whose "
+                  "assertions can be attributed; not a person and not a "
+                  "tool: the identity that asserted, not the mechanism that ran",
 }
 
 POINTS = {
@@ -254,11 +265,18 @@ EVENTS = {
 # "jobToBeDone" is the design doc's JTBD (product-strategy:jobToBeDone).
 CHAINS = {
     "productDelivery": {
+        # #15643: the terminal step is `component`. It was `architecture` — a kind
+        # that supplied no identity criterion (it took 31 % of assignments on a real
+        # document and produced 11 of the 14 misses with a stated gold label) and
+        # was replaced by `component` + `interface`. This table is the chain's
+        # CANONICAL home in the engine and `packs/product-strategy/manifest.yaml`
+        # declares the same path; a chain whose two homes disagree is silently
+        # mis-enforced, so both carry `component`.
         "path": ["jobToBeDone", "useCase", "feature", "userJourney",
-                 "workflow", "requirement", "architecture"],
+                 "workflow", "requirement", "component"],
         "note": ("Customer value flows toward delivery: customers connect to "
-                 "JTBDs/use cases, not directly to architecture. A customer "
-                 "mapped straight to an architecture requirement re-maps to "
+                 "JTBDs/use cases, not directly to components. A customer "
+                 "mapped straight to a component re-maps to "
                  "the nearest chain position."),
     },
     "epicToCode": {
@@ -494,9 +512,16 @@ VALUE_FIDELITY_RULE = (
 #
 # What is DECIDED, and must not be re-litigated (these are the adopted
 # product semantics, recorded in ``docs/ONTOLOGY.md`` §3.9 / §3.1 and the
-# #2315 product decision of 2026-09-07): a mitigation attacks the OPERATOR
-# (the connection) as a graded dampener (w_eff = w * (1 - strength)), never a
-# refutation; a same-session decision reversal is state/validity semantics;
+# #2315 product decision of 2026-09-07, AMENDED by the #14936 owner ruling of
+# 2026-12-09): a mitigation attacks the OPERATOR (the connection) as a signed
+# graded modulator — neutral exactly ×1.00, and the legacy numeric ``strength``
+# is GRADED onto the ``decrease`` arm of the closed ladder (0.10 ⇒ ×0.80,
+# 0.30 ⇒ ×0.625, 0.50 ⇒ ×0.50 at full premise confidence), never a
+# refutation. ⛔ The old ``w_eff = w * (1 - strength)`` arithmetic is NOT the
+# engine's any more: it is exact only at 0.20 / 0.375 / 0.50 of the legacy
+# scale, so a stated 0.30 prices ×0.625 and not the 0.70 that formula predicts
+# (#15666 review P2-3). It is a graded dampener; a same-session decision
+# reversal is state/validity semantics;
 # a CROSS-SESSION point correction is a CORRECTS supersession — point-level
 # "supersedes" refs resolve against the S3 search results, so they are
 # cross-session by construction.
@@ -537,7 +562,10 @@ OPERATOR_SEMANTICS_RULE = (
     "  its OWN point and emit MITIGATES with src = the action point's exact\n"
     "  content, dst = the risk point's exact content, target_edge = the\n"
     "  operator edge whose relevance the action dampens, strength 0.10-0.50\n"
-    "  (w_eff = w * (1 - strength) — a graded dampener, NEVER a refutation.\n"
+    "  — the engine GRADES that number to the `decrease` ladder's nearest step,\n"
+    "  which prices 0.10 = ×0.80, 0.30 = ×0.625, 0.50 = ×0.50 at full premise\n"
+    "  confidence (a graded dampener, NEVER a refutation, and no boost is\n"
+    "  expressible through this number).\n"
     "  A direct point-to-point refutation is NAND territory (a separate\n"
     "  operator), not a stronger MITIGATES).\n"
     "- ONE MITIGATES PER PAIR (#8503): the graph holds each claim as its OWN\n"
@@ -703,7 +731,7 @@ def _pack_hints_text(master: dict | None) -> str:
 
 CORE_OBJECT_KEYS = (
     "core:Project", "core:WorkItem", "core:Problem", "core:tag",
-    "core:user", "core:skill", "core:tool", "core:agent",
+    "core:user", "core:skill", "core:tool",
     "core:workflow", "core:agreement", "core:standard", "core:other",
     "core:strategy", "core:plan", "core:goal", "core:target",
     # #7860 step 1: `indicator` is a core Object kind — the DEFINITION a goal is
@@ -712,6 +740,13 @@ CORE_OBJECT_KEYS = (
     # name; its description lives in ``value_extractor`` (a kind in the master
     # with an EMPTY description is a prompt instruction with no instruction).
     "core:indicator",
+    # #15642 (owner ruling 2026-12-09): `outcome` is a core Object kind — the
+    # REALISED end state (what actually changed, and why), distinct from the
+    # `goal` it was intended to reach and the `indicator` that measures it. It is
+    # in the master for the same reason `indicator` is: an outcome is an entity
+    # the extractor can name, and ONTOLOGY §5, this tuple and
+    # ``CANONICAL_OBJECT_KINDS`` are held to a three-way diff.
+    "core:outcome",
 )
 
 
@@ -759,7 +794,16 @@ def _build_master_from_brief(brief: dict,
     prompt's "core kinds are in-context".
 
     Loop semantics preserved: the ``memory_granularity`` skip comes first,
-    and pack_kinds keeps the brief's insertion order (prompt-visible)."""
+    and pack_kinds keeps the brief's insertion order (prompt-visible).
+
+    #14936: the brief's reserved ``pack_document_kinds`` section names the
+    kinds an installed pack declares on the ``documentKinds`` axis. Those are
+    MOVED out of ``pack_kinds`` into ``document_kinds`` — they label whole
+    documents (:Source), not a single remembered item, so offering them in the
+    claim/entity chooser is a category error the model cannot resolve (measured:
+    5 of 45 gold CLAIMS labelled ``dev:architectureDoc``). They remain kinds:
+    ``master_kind_forms`` reads the new section, so the minted-kind gate is
+    unchanged in width."""
     objects = {k: _desc(brief, k) for k in CORE_OBJECT_KEYS}
     pack_kinds = {}
     # #2818: the per-kind value-field declarations, kept in a SEPARATE section
@@ -786,12 +830,41 @@ def _build_master_from_brief(brief: dict,
                 and isinstance(entry.get("values"), list)
                 and entry["values"]):
             pack_values[k] = list(entry["values"])
+    # #14936: the pack-declared DOCUMENT kinds leave the chooser. Popped after the
+    # loop (not skipped inside it) so a document kind still reaches
+    # ``pack_values`` above if it declares value fields — the declaration stays
+    # true, it is only the CLAIM MENU it must not appear in.
+    document_kinds: dict[str, str] = {}
+    for k in (brief.get("pack_document_kinds") or ()):
+        desc = pack_kinds.pop(k, None)
+        if desc is not None:
+            document_kinds[k] = desc
     master = {
         "objects": objects,
         "subjects": dict(SUBJECTS),
         "points": dict(POINTS),
         "events": dict(EVENTS),
         "pack_kinds": pack_kinds,
+        # #14936: the pack's DOCUMENT kinds, in their own section and OUT of
+        # ``pack_kinds``.
+        #
+        # The owner ruling this implements: a document kind labels a WHOLE
+        # document (a ``:Source``); the item kinds label a single remembered
+        # thing. Offering both in ONE list is a category error the model cannot
+        # resolve — measured on a 45-row gold, it labelled 5 CLAIMS with
+        # ``dev:architectureDoc``, a document kind. ``pack_registry.KIND_FIELDS``
+        # already separates the axes and ``compile_value_brief`` now carries that
+        # separation (``pack_document_kinds``), so nothing is re-derived here.
+        #
+        # Both renders of the master (verbose + compact) and the classifier's
+        # widened tail menu read ``pack_kinds``, so they all lose the document
+        # kinds from the chooser at once, and NO section is rendered for them:
+        # the extraction pipeline has no document/Source output leg — a document
+        # kind is written by ``create_source(documentKind=…)``, which validates
+        # against the registry and the write gates, not against this prompt.
+        # They stay REGISTERED: ``master_kind_forms`` includes the section, so the
+        # S5 minted-kind gate is exactly as wide as before.
+        "document_kinds": document_kinds,
         # #2818: per-kind value-field declarations (only kinds that declare
         # one appear). A SEPARATE section so ``pack_kinds``' description
         # strings keep their meaning for every existing reader. Since #9663 the
@@ -892,9 +965,16 @@ def build_master_list(sdk=None) -> dict:
 
 def master_kind_forms(master: dict) -> set[str]:
     """Namespaced + bare + case-folded forms of every kind in the master list
-    (the closed-vocab check set — S5's minted-kind gate)."""
+    (the closed-vocab check set — S5's minted-kind gate).
+
+    ``document_kinds`` is INCLUDED (#14936): a pack's document kinds left
+    ``pack_kinds`` — the claim/entity chooser — but they are still kinds, still
+    declared by an installed pack, and still written (``create_source(
+    documentKind=…)``). Excluding the section here would silently narrow the
+    minted-kind gate and refuse a document kind the registry validates."""
     kinds: set[str] = set()
-    for section in ("objects", "subjects", "points", "events", "pack_kinds"):
+    for section in ("objects", "subjects", "points", "events", "pack_kinds",
+                    "document_kinds"):
         for key in master.get(section, {}):
             ns, _, kind = key.rpartition(":")
             kinds.add(key)
@@ -1182,10 +1262,15 @@ def _s3_dispatch_jev_enabled() -> bool:
     wire: the ambiguous band's rung is a JEV closed ``choice`` through
     ``s2_decision_seam.classify_decider`` (the ladder's ``jev`` rung — 3 rounds,
     2-of-3 via ``batch_normalise.closed_choice``), and that is a NETWORK call on
-    the capture path for every ambiguous parent/predicate decision. Unarmed, the
-    dispatch is BAND-ONLY: the easy majority is decided deterministically and an
-    ambiguous decision is ``held`` (reported, never guessed) — which is the same
-    shape the eval measured, where no JEV credential resolved at all.
+    the capture path for every ambiguous parent/predicate decision. ⛔ Unarmed here
+    does NOT mean band-only: since #15629 the ESCALATE rung
+    (``TORTOISE_S3_DISPATCH_ESCALATE``) is ON by default and answers those pairs
+    with the box's own chat model. Only with THIS flag and
+    ``TORTOISE_S3_DISPATCH_ESCALATE=0`` together is the dispatch BAND-ONLY — the
+    easy majority decided deterministically, an ambiguous decision ``held``
+    (reported, never guessed). An earlier cut of this sentence read "unarmed, the
+    dispatch is BAND-ONLY" unconditionally, which stopped being true the moment the
+    escalate rung existed and again when it became the default.
 
     ⛔ Callers must be able to tell which shape ran, so the rung that answered is
     on every decision record (``connection_dispatch.stats.bands``) rather than
@@ -1194,6 +1279,76 @@ def _s3_dispatch_jev_enabled() -> bool:
     decision stays ``held``.
     """
     return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_JEV"))
+
+
+def _s3_dispatch_escalate_enabled() -> bool:
+    """``#15629``: arm the dispatch's ``escalate`` rung — the caller's own model.
+
+    ⛔ **DEFAULT ON.** This rung ships armed (owner decision, ``#14924`` option B,
+    executed on ``#15629``): the ambiguous band is where the traffic on a real
+    capture is, and unarmed the dispatch writes nothing from it. Resolved through
+    :func:`env_flag` (#4097, the declared tristate contract) — unset/blank → **ON**;
+    an explicit falsy spelling (``0`` / ``false`` / ``no`` / ``off``) → OFF; an
+    explicit truthy spelling → ON; garbage → the default, never coerced. The
+    explicit ``=0`` IS the escape hatch, and it restores the pre-``#15629``
+    behaviour exactly: no rung constructed, no call made, every ambiguous pair
+    ``held``, writes nothing.
+
+    It is a SEPARATE flag from ``TORTOISE_S3_DISPATCH_JEV`` on purpose, and THAT one
+    stays OPT-IN: a Jev credential is not guaranteed on a customer box, this rung
+    needs only the box's ordinary chat model, and Jev buys nothing over it on the
+    eval corpus (both 16/17 caught, both 2 false alarms). Arming the decider must
+    never happen as a side effect of arming this slot.
+
+    Armed, the dispatch is handed a second rung: the pairs the cheap checks
+    cannot settle are put to the box's own chat model
+    (``llm_choice.as_escalate``) instead of being ``held``. ⛔ **WITH THIS FLAG
+    ALONE that is EVERY ambiguous pair, not only the ones a closed-choice rung
+    declined** — ``connection_dispatch._ask`` calls ``escalate`` whenever it is
+    supplied, and in this configuration no decider exists to decline first. So
+    escalate-only is the MAXIMUM-network shape: one paid call per ambiguous pair.
+    (With ``TORTOISE_S3_DISPATCH_JEV=1`` as well it does become the rung the
+    decider declines to.) An earlier cut of this sentence said "the pairs the
+    cheap checks cannot settle AND the closed-choice rung declines", which read as
+    though escalate-only were the rarer shape; it is the opposite.
+
+    ⛔ **THE EVIDENCE IS THE ``llm-escalate`` ROW, and this slot is now the DEFAULT
+    rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus:
+    **15–16 of 17 disagreements caught, 10 of 10 replacements, 2 false alarms of 56,
+    $0.00049 for 24 calls, ~19 s** — the same catch rate as the Jev decider at a
+    third of the ``llm`` row's cost, and BOTH false alarms are the aesthetic pairs
+    (``subjective-003/004``), which the ``#14924`` ruling says ARE correctly
+    recorded as disagreements. The two catch figures are two runs of the same
+    command (``15/17`` at this head, ``16/17`` on the authoring lane), not a range
+    invented to cover a miss: the slot asks ONCE per pair, so a non-answer falls
+    closed to ``held``. ⚠️ An earlier cut of this docstring quoted stale figures for
+    this rung ("8–9 of 11 caught with 3 false alarms", "29 calls,
+    $0.00060"); those were measured on the 41-case corpus, a DIFFERENT population,
+    and they are replaced here rather than carried. The row is ±1 case between runs
+    because the slot asks ONCE per pair and the provider is not deterministic — a
+    missing answer falls closed to ``held``, so it can never turn into a wrong
+    write.
+
+    Arming it on a box with no chat-model key fails CLOSED at call time
+    (``llm_choice.ask`` returns ``None``) and the pair stays ``held``, which writes
+    nothing.
+
+    ⛔ The two flags are independent and BOTH are needed for the full ladder
+    (decider then escalate). ⛔ **This slot is NOT the ``llm`` row
+    ``evals/claim-relations`` reports**, which an earlier cut of this docstring
+    claimed. That row puts the chat model in the DECIDER slot
+    (``llm_choice.as_decider`` — 3 rounds, 2-of-3 agreement, ``rung: "jev"``), a
+    slot NO production flag wires at all: the only decider the capture path
+    constructs is ``s2_decision_seam.classify_decider``. The escalate slot is ALSO
+    the ``jev+llm`` row's second leg, and that corpus never reaches it because Jev
+    answers every pair it is asked — so ``jev+llm`` is not this flag's evidence
+    either. What is additionally measured for the wiring is
+    ``tests/test_15629_eval_mechanism_param.py``: the slot is supplied when armed,
+    the explicit ``=0`` supplies neither rung, an arming failure reaches the
+    capture's warnings, the rung's spend reaches the dispatch receipt, and an armed
+    capture on a box with no chat-model key writes nothing.
+    """
+    return env_flag("TORTOISE_S3_DISPATCH_ESCALATE", True)
 
 
 def _s4_delta_enabled() -> bool:
@@ -1255,8 +1410,16 @@ def _default_kind_classifier(model, installed_namespaces=None):
     ``installed_namespaces`` (#5163) is the graph's installed-pack gate
     threaded into the kind index — ``None`` = no gate (the catalog union)."""
     from tortoise.kind_classifier import KindClassifier
+    # #14936: give the tail the pack's own definitions and the full declared menu,
+    # and route a confident GENERIC answer to it -- measured, that is the case the
+    # kNN shortlist could not escape.
+    _master = build_master_list()
+    _desc = {k: v for k, v in (_master.get("pack_kinds") or {}).items() if isinstance(v, str)}
+    _desc.update({k: v for k, v in (_master.get("points") or {}).items() if isinstance(v, str)})
     return KindClassifier(model=model, installed_namespaces=installed_namespaces,
-                          tail_decider=_s2_seam_tail_decider())
+                          tail_decider=_s2_seam_tail_decider(),
+                          descriptions=_desc, widen_tail=True,
+                          adjudicate_when_top1_in=frozenset({"statement"}))
 
 
 def _render_master(master: dict, story: str | None = None, *,
@@ -1480,9 +1643,12 @@ RESTATE, DON'T REINVENT: if the conversation states a root cause or a fact,
 preserve it exactly. Do NOT invent a "We believed X" opening unless the input
 supports it.
 
-The narrative should read like: "We believed X. The session revealed Y, which
-changed our approach to Z. The reasoning: A supports it, B undermines it, C
-tempers how much it matters."
+The narrative should read like: "The team decided Y because A; B undermines
+it and C tempers how much it matters." Restate what the session ACTUALLY said
+— never invent a prior belief, a reveal, or meta-commentary the input does not
+state. Every factual element (name, decision, cause, number) must be traceable
+to the input, because a downstream stage verifies each claim's quote against the
+raw source text.
 
 Granularity: the level of a decision (its resulting change in state, the
 tradeoffs and reasons behind) worth remembering in six months, per the
@@ -1795,9 +1961,70 @@ def compile_stories(stories: list[str]) -> str:
 
 # ── S2: MAP TO EMBED — the draft prompt (owner-in-the-loop v1) ─────────────
 
+# ── #15642: the NARROWED relations, at the door that CHOOSES one ──────
+#
+# ⛔ WHY THIS EXISTS. ``pack_registry.SEMANTICS_DESCRIPTIONS`` holds the owner's
+# narrowing — ``dependsOn`` is a PREREQUISITE, not a generic "needs" — and a map
+# with no product consumer is a comment: a reviewer measured that nothing the
+# model reads carried the distinction, so the vocabulary change could not move
+# a single emission (#15666 review P1-D). This sentence is BUILT FROM that map,
+# so the prompt and the vocabulary cannot drift, and it rides BOTH contract
+# variants because ``OUTPUT_CONTRACT_CORE_ONLY`` is derived from this constant by
+# ``.replace``. It sits AFTER the JSON block on purpose: it is guidance for
+# choosing ``semantics``, not a field.
+#
+# Fail-OPEN on an unreadable registry (the same direction the qualifier import
+# below documents): an import failure leaves the prompt as it was rather than
+# aborting extractor import over a sentence.
+try:
+    from tortoise import pack_registry as _pack_registry
+except Exception:
+    _pack_registry = None
+
+
+#: The meanings the sentence names, and therefore the ones it must be able to
+#: read. A missing one degrades the whole sentence rather than raising: this runs
+#: at IMPORT (it builds ``OUTPUT_CONTRACT``), so a ``KeyError`` here would take
+#: out every importer of this module over a prompt sentence.
+_NARROWED_MEANINGS = ("dependsOn", "serves", "access")
+
+
+def _relation_narrowing_sentence() -> str:
+    """The three #15642 meanings a chooser actually confuses, in their own words.
+
+    Built from ``pack_registry.SEMANTICS_DESCRIPTIONS`` *and*
+    ``RELATION_QUALIFIER_VALUES`` / ``RELATION_QUALIFIER_REQUIRED`` rather than
+    retyped: a gloss or a qualifier list duplicated here would drift from the one
+    the writer validates against, which is the failure this sentence exists to
+    close (#15666 review C).
+    """
+    if _pack_registry is None:
+        return ""
+    gloss = getattr(_pack_registry, "SEMANTICS_DESCRIPTIONS", None) or {}
+    if not gloss or any(not gloss.get(k) for k in _NARROWED_MEANINGS):
+        return ""
+    values = "|".join(sorted(getattr(_pack_registry, "RELATION_QUALIFIER_VALUES", ()) or ()))
+    required = sorted(getattr(_pack_registry, "RELATION_QUALIFIER_REQUIRED", ()) or ())
+    qualifier_note = ""
+    if values and required:
+        qualifier_note = (
+            f" — and {', '.join(required)} REQUIRES a qualifier ({values}): an "
+            "unqualified one is a different fact, not a weaker one.\n"
+        )
+    else:
+        qualifier_note = "\n"
+    return (
+        "\nRELATION CHOICE — pick the meaning by its own definition, not by "
+        "what sounds closest (#15642):\n"
+        f"  dependsOn = {gloss['dependsOn']}\n"
+        f"  serves = {gloss['serves']}\n"
+        f"  access = {gloss['access']}{qualifier_note}"
+    )
+
+
 OUTPUT_CONTRACT = """{
   "entities": [{"name": str, "kind": str, "lifecycle": "created|changed|unchanged|superseded", "supersedes": "existing-id|null", "note": str|null}],
-  "events": [{"content": str, "eventKind": str, "about_entities": [str], "startedAt": "YYYY-MM-DD|YYYY-MM-DDThh:mm:ss|null", "slots": {"subject": [{"name": str, "kind": str, "confidence": float}], "object": [{"name": str, "kind": str, "confidence": float}], "event": [{"name": str, "kind": str, "confidence": float}]}}],
+  "events": [{"content": str, "eventKind": str, "about_entities": [str], "quote": str|null, "startedAt": "YYYY-MM-DD|YYYY-MM-DDThh:mm:ss|null", "slots": {"subject": [{"name": str, "kind": str, "confidence": float}], "object": [{"name": str, "kind": str, "confidence": float}], "event": [{"name": str, "kind": str, "confidence": float}]}}],  # "quote": VERBATIM source text (<=200 chars) from the SOURCE TRANSCRIPT (#15710) — consumed by the Stage-4 grounding check; never forwarded onto the Layer-1 payload
   "points": [{"content": str, "pointKind": "statement", "about_entities": [str], "when": "YYYY-MM-DD|null",
               "slots": {"subject": [...], "object": [...], "event": [...]},
               "tier": "A|B",            # Tier-A state-value marker (E2); omit = Tier-B
@@ -1816,11 +2043,11 @@ OUTPUT_CONTRACT = """{
     {"src": str, "dst": str, "op_type": "IMPL|NAND|coherence"},
     {"src": str, "dst": str, "op_type": "MITIGATES", "target_edge": {"src": str, "dst": str, "op_type": "IMPL"}, "strength": 0.1|0.3|0.5}
   ],
-  "relations": [{"src": str, "dst": str, "predicate": "IMPL|NAND|addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy", "semantics": "addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|null"}],  # S5 Job 1 (#10999): an ENTITY↔ENTITY relation the NARRATIVE itself states (e.g. "the retry storm causes the deadline slip"). src/dst are entity NAMES that must ALSO appear in entities[] above — spell one exactly as emitted (a case/whitespace/Unicode-fold-only variant resolves to the emitted spelling); an endpoint is never invented here, and one this emission does not produce is DROPPED. `predicate` is an ALLOWLIST spelled out in full above: those verbs are accepted verbatim, plus any verb a loaded pack declares as a relation. An invented verb is DROPPED. `semantics` is the optional Layer-2 meaning (ONTOLOGY §8) — same vocabulary; a token outside it is dropped from the RECORD (the relation survives). Emit only what the story asserts: a per-item aggregate of coincidences is not a relation.
+  "relations": [{"src": str, "dst": str, "predicate": "IMPL|NAND|addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|realises|serves|access", "semantics": "addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|realises|serves|access|null", "qualifier": "read|write|read-write|null"}],  # S5 Job 1 (#10999): an ENTITY↔ENTITY relation the NARRATIVE itself states (e.g. "the retry storm causes the deadline slip"). src/dst are entity NAMES that must ALSO appear in entities[] above — spell one exactly as emitted (a case/whitespace/Unicode-fold-only variant resolves to the emitted spelling); an endpoint is never invented here, and one this emission does not produce is DROPPED. `predicate` is an ALLOWLIST spelled out in full above: those verbs are accepted verbatim, plus any verb a loaded pack declares as a relation. An invented verb is DROPPED. `semantics` is the optional Layer-2 meaning (ONTOLOGY §8) — same vocabulary; a token outside it is dropped from the RECORD (the relation survives). `qualifier` is REQUIRED for `access` (say HOW the doer uses the thing) and takes no other value; an `access` without one is DROPPED (#15642). Emit only what the story asserts: a per-item aggregate of coincidences is not a relation.
   "chain_notes": [{"chain": str, "finding": str, "action": "repaired|warned", "note": str}],
   "link_before_create": [{"searched_for": str, "found": bool, "note": str}],
   "retractions": [{"content": str}|"id": str]  # E7: explicit withdrawals — emit when the conversation RETRACTS a previously-stated fact (additive; omit when nothing is withdrawn)
-}"""
+}""" + _relation_narrowing_sentence()
 
 
 # #1695 Task 5: the flag-on OUTPUT_CONTRACT — the base contract plus the
@@ -2124,7 +2351,8 @@ these, the VALUE is the fact and must survive verbatim:
 - content = the fact WITH the exact value ("my personal best 5K time is
   27:12", NOT "user has a personal best 5K time").
 - quote = the verbatim source sentence carrying the value (copy exactly,
-  <=200 chars, from the story — S1 preserves facts exactly).
+  <=200 chars, from the SOURCE TRANSCRIPT — never paraphrased from the S1
+  story, whose wording is not the source).
 - pointKind stays "statement". tier is a hint only — no special kind, no
   special retrieval, no per-tier pipeline.
 All other statement Points are tier:"B" (or omit tier).
@@ -2135,9 +2363,14 @@ a concrete value ("27:12", "6pm") into a label ("the value"); the verbatim
 value must be findable in the content or the point's `quote`.
 
 SOURCE ATTRIBUTION (E3): for every point emit `quote` = the EXACT
-conversation text the claim came from (verbatim, <=200 chars) and
-`source_turn_id` = the {index}: marker from the SOURCE TRANSCRIPT that
-asserted it. NEVER emit a speaker/role on the point — speaker is derived
+conversation text the claim came from, COPIED VERBATIM from the SOURCE
+TRANSCRIPT below (not from the S1 story, which is a summary) — <=200 chars,
+verbatim. `source_turn_id` = the {index}: marker from the SOURCE TRANSCRIPT
+that asserted it. ⛔ A downstream verifier checks the quote against the raw
+source text and DROPS the point when it is not there, so a paraphrase is a
+lost claim. Name in `about_entities` only entities the SOURCE TRANSCRIPT
+actually mentions — never a company, team, service or product from general
+knowledge. NEVER emit a speaker/role on the point — speaker is derived
 at read time from the source turn's existing speaker/[role].
 
 SEARCH KEYS (E3): emit 2-4 `search_keys` — paraphrases/synonyms a
@@ -4568,10 +4801,14 @@ Rules:
   a concrete value ("27:12", "6pm") into a label ("the value"); the verbatim
   value must be findable in the content or the point's `quote`.
 - SOURCE ATTRIBUTION (E3): for every point emit `quote` = the EXACT
-  conversation text the claim came from (verbatim, <=200 chars) and
-  `source_turn_id` = the {index}: marker from the SOURCE TRANSCRIPT that
-  asserted it. NEVER emit a speaker/role on the point — speaker is derived
-  at read time from the source turn's existing speaker/[role].
+  conversation text the claim came from, COPIED VERBATIM from the SOURCE
+  TRANSCRIPT (not the S1 story) — <=200 chars, verbatim. `source_turn_id` =
+  the {index}: marker from the SOURCE TRANSCRIPT that asserted it. ⛔ A
+  downstream verifier checks the quote against the raw source text and DROPS
+  the point when it is absent; a paraphrase is a lost claim. Name in
+  `about_entities` only entities the SOURCE TRANSCRIPT mentions — never one
+  from general knowledge. NEVER emit a speaker/role on the point — speaker is
+  derived at read time from the source turn's existing speaker/[role].
 - SEARCH KEYS (E3): emit 2-4 `search_keys` — paraphrases/synonyms a
   questioner might use, plus the verbatim value tokens ("27:12",
   "five-K time"). The fact is findable when asked with different words.
@@ -8066,21 +8303,37 @@ class DecisionRecord:
     survivor instead of dropping one side's. ``union_entities`` is that union
     — the whole set the survivor must carry after the fusion, empty on every
     other decision.
+
+    ``near_miss`` (#15628) is the ADD path's own evidence, and it is NOT a
+    decision. On ``ADD``, ``overlap``/``prior_id``/``reason`` are the record's
+    DEFAULTS (``0.0`` / ``""`` / ``""``), so before this slot an ``ADD``
+    receipt could not tell *"no prior was anywhere near this claim"* from
+    *"the closest prior scored 0.90 and one gate declined it"* — both read
+    ``overlap=0.0, prior_id="", reason=""``. That is the same
+    retrieval-vs-decision ambiguity #15428 closed one level up, and it is the
+    measurement #15628's own diagnosis rests on. ``near_miss`` is
+    ``{"overlap": float, "refused": <code>, "priors": int}`` — the
+    length-guarded overlap of the BEST prior the set offered, the closed-set
+    code naming the first gate that refused it, and how many priors were
+    compared — or ``None`` when no prior was compared at all. It carries no
+    candidate or prior text (the #15428 receipt bound).
     """
 
-    __slots__ = ("decision", "evidence", "overlap", "prior_id", "reason",
-                 "union_entities")
+    __slots__ = ("decision", "evidence", "near_miss", "overlap", "prior_id",
+                 "reason", "union_entities")
 
     def __init__(self, decision: str, prior_id: str = "",
                  overlap: float = 0.0, reason: str = "",
                  evidence: str = "",
-                 union_entities: tuple[str, ...] = ()) -> None:
+                 union_entities: tuple[str, ...] = (),
+                 near_miss: dict | None = None) -> None:
         self.decision = decision
         self.prior_id = prior_id
         self.overlap = overlap
         self.reason = reason
         self.evidence = evidence
         self.union_entities = tuple(union_entities)
+        self.near_miss = near_miss
 
 
 _NUMBER_WORDS = {
@@ -10150,6 +10403,119 @@ def _attachments_preserved(prior: dict, candidate: dict) -> bool:
     return cand_ids <= prior_ids
 
 
+#: The CLOSED set of codes `_near_miss_code` may return (#15628). It names the
+#: first rung of `classify_consolidation`'s ladder that refused the candidate's
+#: best-overlapping prior — i.e. WHY a claim that came close is `ADD` instead of
+#: `UPDATE` (or, for the three FOLD-rung codes `value_difference`,
+#: `attachments`, `below_noop_band`, instead of `NOOP`).
+#:
+#: ⚠️ ONE rung is reported, not the whole chain: `no_entity`, `no_attribute`,
+#: `identity`, `not_later` and `band` are UPDATE-rung refusals, and on those
+#: pairs the NOOP rung refused too — unreported. A reader must therefore not read
+#: `not_later` as "only the date blocked it": moving the date promotes nothing on
+#: a pair whose overlap sits below `NOOP_MIN_OVERLAP` (measured — a 0.167-overlap
+#: pair reads `not_later` with the prior dated later, `band` with it dated
+#: earlier, and is `ADD` both ways). Reporting which rung was operative is a
+#: follow-up, not a claim this record can support today.
+#:
+#: It is a diagnostic, never a decision: no branch of the classifier BRANCHES on
+#: it (the ADD return only publishes it), and it exists so a silent contradiction
+#: pair is answerable from the receipt (#15628's own measurement could not tell
+#: "the comparison saw 190 rows it declined" from "the comparison saw nothing").
+#:
+#: ⛔ NO `value_same`: a prior whose value did not differ is not REFUSED by that
+#: fact — it is a FOLD candidate, so what refused it is the NOOP rung (the #5006
+#: attachment guard, the fold bands). Naming `value_same` there told a reader the
+#: VALUE was the problem when the refusal was evidence-loss — the same "the
+#: receipt points somewhere else" defect this record exists to remove (review of
+#: #15632, P2).
+#:
+#: ⚠️ MEASURED REACHABILITY, stated rather than claimed whole: `no_entity`,
+#: `no_attribute`, `identity`, `not_later`, `band` and `attachments` are each
+#: produced by a case in `tests/test_15428_capture_consolidation_diagnostic.py`.
+#: `value_difference` and `below_noop_band` are the FOLD rung's own refusals —
+#: the branches exist and mirror `classify_consolidation`, but this PR does not
+#: establish that a capture can reach them, so a reader must not treat them as
+#: observed. That gap is measured, not hidden; closing it is a follow-up.
+_NEAR_MISS_CODES = frozenset({
+    "no_entity",         # `_entity_gate` — the prior does not mention the entity
+    "no_attribute",      # `_attribute_gate` — search_keys do not intersect
+    "identity",          # `_boundary` — an identity difference blocks UPDATE (#5080)
+    "not_later",         # `_date_is_later_or_undated` — the candidate is older
+    "band",              # below REVISES_MIN_OVERLAP with no fact-value contradiction
+    "value_difference",  # `_boundary`'s non-identity difference blocks the FOLD
+    "attachments",       # `_attachments_preserved` — a fold would drop entities (#5006)
+    "below_noop_band",   # neither fold arm admits it; below NOOP_MIN_OVERLAP
+})
+
+
+def _near_miss_code(*, point: dict, prior: dict, content: str,
+                    mentions: list[str], overlap: float, entity_ok: bool,
+                    attribute_ok: bool, tier_a: bool, gate: bool,
+                    identity: Any, difference: Any, later: bool,
+                    value_differs: bool, sig_equal: bool,
+                    current_date: str | None) -> str:
+    """Which rung of the ladder refused this prior — a code from
+    ``_NEAR_MISS_CODES``, never a decision.
+
+    Two stages, in the ladder's own order. **UPDATE's guards first**: the
+    entity/attribute gates, the #5080 identity boundary, the later-date guard,
+    then — only when the value DID differ — the revision band. **Then the NOOP
+    rung**, which is what refused the pair when UPDATE did not fire:
+    `_boundary`'s non-identity `difference`, then #5006's
+    `_attachments_preserved`, then the two fold arms.
+
+    ⛔ `value_differs is False` FALLS THROUGH to the NOOP rung; it does not return
+    a code of its own (review of #15632, P2 — the earlier version returned
+    `value_same` here, so a #5006 attachment refusal — the same claim re-asserted
+    with a wider entity set — reported `value_same`, and four members of the set
+    were unreachable because any prior that could reach the NOOP rung would have
+    fired UPDATE and published no near-miss at all). A prior whose value did not
+    differ is a FOLD candidate, so the operative refusal is whatever stopped the
+    fold.
+
+    It reads only values the caller already computed, but it is not cost-free:
+    it may COMPUTE two things, each bounded by the same rule — it is asked for
+    at most ONE CALL PER SUCCESSIVE OVERLAP MAXIMUM (an intermediate code is
+    discarded when a later prior overlaps more), so a set given in
+    increasing-overlap order costs `len(priors)` calls of each, not one per
+    candidate.
+
+    ⚠️ Neither is free of repetition, and both are stated rather than denied:
+    the 'band' arm calls `_fact_value_contradiction` for a row the caller's own
+    UPDATE rung calls it for again in the same iteration — TWO calls for a band
+    row. `_attachments_preserved` is paid for more often: the caller's step-1
+    exact-content arm calls it before this helper is reached at all, so the
+    attachments refusal the #5006 case pins pays THREE times (step-1 arm, this
+    NOOP rung, then the paraphrase fold) — measured, not inferred.
+    """
+    # ── the UPDATE rung's guards, in the ladder's order ──
+    if not entity_ok:
+        return "no_entity"
+    if not attribute_ok:
+        return "no_attribute"
+    if identity:
+        return "identity"
+    if not later:
+        return "not_later"
+    if value_differs and overlap < REVISES_MIN_OVERLAP \
+            and not _fact_value_contradiction(content, mentions, prior,
+                                              when=current_date):
+        return "band"
+    # ── UPDATE did not fire. The NOOP rung is what refused the pair now ──
+    if difference is not None:
+        return "value_difference"
+    if not _attachments_preserved(prior, point):
+        return "attachments"
+    if not ((sig_equal and (tier_a or bool(mentions)) and gate)
+            or overlap >= NOOP_MIN_OVERLAP):
+        return "below_noop_band"
+    # Unreachable while the fold arms above mirror the classifier's: a pair that
+    # clears both is a NOOP, and a NOOP publishes no near-miss. Kept as the total
+    # fall-through rather than a tenth code, so the set stays producible.
+    return "below_noop_band"
+
+
 def classify_consolidation(point: dict, priors: list[dict], *,
                            entity_mentions: list[str] | None = None,
                            current_date: str | None = None,
@@ -10195,7 +10561,13 @@ def classify_consolidation(point: dict, priors: list[dict], *,
                               is exactly what makes the fold lossless. A
                               `MERGE` carries `union_entities` — the whole
                               set the survivor must carry afterwards;
-      5. ADD                — no prior match.
+      5. ADD                — no prior match. ⛔ "No prior MATCH" is not "no
+                              prior came close", and the two may not read
+                              alike (#15628): ``evidence`` says which one it
+                              is, and ``near_miss`` carries the closest prior's
+                              overlap plus the code of the gate that refused it.
+                              The code is RECORDED, never decided — no outcome
+                              in this ladder moves because of it.
 
     ``merge_flagged`` is the S2.2b VET verdict for THIS candidate (D12: the
     arbiter answers *"are these the same claim?"*, the mechanical guard only
@@ -10255,12 +10627,25 @@ def classify_consolidation(point: dict, priors: list[dict], *,
     best_update: tuple[float, dict] | None = None
     best_noop: tuple[float, dict, str] | None = None   # (overlap, prior, mode)
     best_merge: tuple[float, dict, Any] | None = None  # (overlap, prior, plan)
+    # #15628: the ADD path's own evidence (see `DecisionRecord.near_miss`).
+    # ``None`` until at least one id-bearing prior is compared, so an empty
+    # prior set stays distinguishable from a set that was scanned and missed.
+    near_ov: float | None = None
+    near_code = ""
+    priors_scanned = 0
     for p in priors:
         if not str(p.get("id") or ""):
             continue
         old_content = str(p.get("content") or "")
         ov = _token_overlap(old_content, content)
-        gate = _entity_gate(p, mentions) and _attribute_gate(point, p)
+        # #15628: the two gates are evaluated separately so a near-miss can NAME
+        # which one refused it. Both are pure (`_entity_gate`/`_attribute_gate`
+        # read only their arguments), so evaluating the attribute gate on a row
+        # the entity gate already refused changes no decision — it only makes
+        # the refusal reportable. `gate` is the same AND it always was.
+        entity_ok = _entity_gate(p, mentions)
+        attribute_ok = _attribute_gate(point, p)
+        gate = entity_ok and attribute_ok
         sig_new = _value_signature(content)
         sig_old = _value_signature(old_content)
         both_sigs = bool(sig_new and sig_old)
@@ -10276,6 +10661,27 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         # of identity differences, so a value difference elsewhere in the
         # claim cannot mask one of them.
         difference, identity = _boundary(old_content, content)
+        # ── #15628: the NEAR-MISS trail — recorded, never decided ──
+        # `classify_consolidation` scans the WHOLE prior set per candidate and
+        # keeps only the winner, so on ADD every comparison it made was thrown
+        # away — and `ADD` reports `overlap=0.0, prior_id="", reason=""` by
+        # construction. A caller therefore could not answer the ONE question
+        # #15628 turns on: was the conflicting prior ABSENT from the set
+        # (retrieval — the S3 leg's problem) or PRESENT and refused (decision —
+        # this ladder's)? Keep the best-overlapping prior's number and the code
+        # of the gate that refused it. Nothing below DECIDES on these values:
+        # the ADD return publishes them (`evidence` and `near_miss`) and nothing
+        # else reads them, so recording them cannot move the outcome.
+        if near_ov is None or ov > near_ov:
+            near_ov = ov
+            near_code = _near_miss_code(
+                point=point, prior=p, content=content, mentions=mentions,
+                overlap=ov, entity_ok=entity_ok, attribute_ok=attribute_ok,
+                tier_a=tier_a, gate=gate, identity=identity,
+                difference=difference, later=later,
+                value_differs=value_differs, sig_equal=sig_equal,
+                current_date=current_date)
+        priors_scanned += 1
         # 2) UPDATE — priority over NOOP
         if gate and later and value_differs and not identity:
             band_ok = ov >= REVISES_MIN_OVERLAP
@@ -10338,7 +10744,26 @@ def classify_consolidation(point: dict, priors: list[dict], *,
             "MERGE", prior_id=str(p.get("id") or ""), overlap=round(ov, 3),
             reason="near_dup_merge", evidence=plan.evidence,
             union_entities=plan.union_entities)
-    return DecisionRecord("ADD", evidence="no prior match")
+    return DecisionRecord(
+        "ADD",
+        # #15628: "no prior match" was a FALSE claim whenever a prior matched
+        # strongly and a gate declined it. It is now reserved for the ONE case
+        # it is true of — no prior was compared at all — and every other ADD
+        # names the closest prior it did compare. ⚠️ This string is READABLE but
+        # an ADD publishes it NOWHERE: `noops`/`merges`/`deletions` are appended
+        # only inside their own branches, so an ADD's evidence is visible solely
+        # to a direct caller of this classifier. The diagnostic a capture
+        # actually carries is `near_miss`, on the consolidation row; the string
+        # also never reaches `link_before_create` (built from `failure_policy`,
+        # which takes no evidence).
+        evidence=("no prior match" if near_ov is None
+                  else f"closest prior refused ({near_code}) "
+                       f"at overlap {near_ov:.2f} of {priors_scanned} scanned"),
+        near_miss=(({"overlap": round(near_ov, 3),
+                     "refused": near_code,
+                     "priors": priors_scanned})
+                   if near_ov is not None else None),
+    )
 
 
 def _prior_row_content(priors: list[dict], prior_id: str, fallback: str) -> str:
@@ -10402,8 +10827,8 @@ def validate_chains(embed_list: dict, master: dict | None = None) -> list[dict]:
 
     Checks entity co-mentions in about_entities: when two kinds belong to the
     SAME chain and the pair is listed in reverse chain order, that is a
-    direct-edge violation (e.g. a customer connected straight to an
-    architecture requirement). When the nearest intermediate kind already
+    direct-edge violation (e.g. a customer connected straight to a
+    component). When the nearest intermediate kind already
     exists in the embed list's entities, the fix is possible → action
     'repaired' (connect via the intermediate); otherwise 'warned'.
     """
@@ -11623,9 +12048,27 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
     # EMPTY set must never be read as "nothing is valid" — that would drop
     # every meaning on an import failure, which is the destructive direction.
     try:
-        from tortoise.pack_registry import SEMANTICS_TRANSITION, SEMANTICS_VALUES
+        from tortoise.pack_registry import (
+            RELATION_QUALIFIER_REQUIRED,
+            SEMANTICS_TRANSITION,
+            SEMANTICS_VALUES,
+            validate_relation_qualifier,
+        )
     except Exception:
         SEMANTICS_TRANSITION, SEMANTICS_VALUES = {}, frozenset()
+        # #15642 — an IMPORT FAILURE must not silently REFUSE every `access`
+        # relation. The qualifier set unreadable means "nothing was checked",
+        # which is the fail-OPEN direction the `semantics` arm below documents:
+        # the required-set is empty (so the require arm cannot fire), and the
+        # validator returns the value bounded rather than judged.
+        RELATION_QUALIFIER_REQUIRED = frozenset()
+
+        def validate_relation_qualifier(predicate, qualifier):
+            if qualifier is None:
+                return None, None
+            if not isinstance(qualifier, str):
+                return None, None
+            return (qualifier.strip() or None), None
     # Both Layer-2 maps are consulted folded, for the same reason as the
     # predicate gate: a case variant is the same word to every other stage.
     folded_transition: dict[str, str] = {}
@@ -11745,7 +12188,30 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         # returns the emitted name), so folding them adds nothing for a true
         # duplicate and silently merges two DISTINCT entities whose names
         # differ only in case — a collapse reported as `dropped == 0`.
-        key = (r_src, r_dst, predicate.casefold())
+        # ── #15642 — the QUALIFIER axis, validated BEFORE the dedup key ──────
+        # It is part of the relation's IDENTITY, not decoration beside it: an
+        # `access` that reads a thing and an `access` that writes it are TWO
+        # facts about one pair, so a key without the qualifier would collapse
+        # them and report `dropped == 0` while losing one.
+        # ⛔ REQUIRED for a meaning that declares it, and its absence REFUSES the
+        # relation rather than keeping it unqualified: an unqualified `access`
+        # stores no more than `dependsOn` did, which is the collapse #15642
+        # exists to undo. A qualifier on a meaning that takes none is dropped
+        # from the RECORD and the relation is kept — the same accounting rule the
+        # `semantics` arm below uses (that verb is still the story's assertion).
+        qualifier = item.get("qualifier")
+        _qual_value, _qual_refusal = validate_relation_qualifier(
+            predicate, qualifier)
+        if _qual_refusal is not None:
+            if predicate in RELATION_QUALIFIER_REQUIRED:
+                warnings.append(
+                    f"relations[{i}] {_qual_refusal} — dropped (#15642)")
+                dropped += 1
+                continue
+            warnings.append(
+                f"relations[{i}] {_qual_refusal} — ignored, the relation is "
+                "kept")
+        key = (r_src, r_dst, predicate.casefold(), _qual_value or "")
         if key in seen:
             continue
         seen.add(key)
@@ -11761,6 +12227,8 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                     "endpoint is ambiguous until the write leg carries kind"
                 )
         rel = {"src": r_src, "dst": r_dst, "predicate": predicate}
+        if _qual_value is not None:
+            rel["qualifier"] = _qual_value
         semantics = item.get("semantics")
         if semantics is not None and not isinstance(semantics, str):
             # The optional field's wrong TYPE failed silently, while its
@@ -12582,6 +13050,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             "reason": decision.reason,
             "overlap": round(float(decision.overlap or 0.0), 3),
             "prior_id": decision.prior_id or "",
+            # #15628: the ADD path's near-miss, present ONLY when the ladder
+            # compared at least one prior and still said ADD. On every other
+            # decision the fields above already say what was matched, so the
+            # key is omitted rather than nulled — an absent key reads "nothing
+            # to report", a null one reads "reported as nothing".
+            **({"near_miss": decision.near_miss} if decision.near_miss else {}),
         })
         pid = _content_id("pt", content)
         if decision.decision == "NOOP":
@@ -13032,6 +13506,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             "reason": _decision.reason,
             "overlap": round(float(_decision.overlap or 0.0), 3),
             "prior_id": _decision.prior_id or "",
+            **({"near_miss": _decision.near_miss} if _decision.near_miss else {}),
         })
         if _decision.decision == "NOOP":
             pid = _decision.prior_id or _content_id("pt", content)
@@ -15351,6 +15826,35 @@ def _prune_held_operators(operators: object,
     return kept, dropped
 
 
+def _prune_held_relations(relations: object,
+                          held_surfaces: set[str]) -> tuple[list, int]:
+    """Drop every entity↔entity RELATION that names a held surface.
+
+    ``#15710``: a demoted entity is not materialised, and a relation whose
+    ``src``/``dst`` is that entity is an edge to a node this capture will not
+    write. ``_strip_carriers`` and ``_prune_held_operators`` already cover the
+    claim and operator halves of the same hold; without this third half the
+    relation survives to the write path and dangles (#10999).
+    """
+    if not isinstance(relations, list):
+        return [], 0
+    held = {_norm(h) for h in held_surfaces if str(h or "").strip()}
+    if not held:
+        return list(relations), 0
+    kept: list = []
+    dropped = 0
+    for rel in relations:
+        if not isinstance(rel, dict):
+            kept.append(rel)
+            continue
+        endpoints = [str(rel.get(k) or "").strip() for k in ("src", "dst")]
+        if any(_norm(e) in held for e in endpoints if e):
+            dropped += 1
+            continue
+        kept.append(rel)
+    return kept, dropped
+
+
 def _mention_ref(claim: dict) -> str:
     """The claim's identity **as the write keeps it** — one window, one home.
 
@@ -17029,9 +17533,16 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # merged list is the shape the E4 union guard accepts (a `{**complete_list,
     # ...}` rebind is the shape it reds, by design).
     complete_list = dict(complete_list)
-    admission: dict = {"stats": {}, "evidence": [], "warnings": [],
+    admission: dict = {"stats": {}, "demoted": [], "admitted_points": [],
+                      "admitted_events": [], "warnings": [],
                       "applied": False}
-    if complete_list and (complete_list.get("entities") or []):
+    # #15710: the gate now also covers the CLAIM and EVENT layers, so it must run
+    # when the batch named no entities at all (an all-telemetry build log is
+    # exactly that shape). Triggering on `entities` alone was how `T-minutiae`
+    # kept minting standalone `Point`s: `admission_applied: false` on the one
+    # corpus that measures it.
+    if complete_list and any(complete_list.get(_k) for _k in
+                             ("entities", "points", "events")):
         try:
             from tortoise.admission import admit_entities, declared_kind_universe
 
@@ -17040,12 +17551,70 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 from tortoise.pack_state import graph_installed_namespaces
 
                 _installed = graph_installed_namespaces(sdk)
+            # Stage 1 may have renamed an entity to its store-canonical spelling
+            # BEFORE this stage runs, so grounding must also test the surface the
+            # batch arrived with — otherwise a legitimate store-reused alias is
+            # rejected as a phantom (`#15710` plan §1.2, validated).
+            _alias_origins: dict[str, tuple[str, ...]] = {}
+            for _cluster in (batch_norm.get("clusters") or ()):
+                if not isinstance(_cluster, dict):
+                    continue
+                _canon = str(_cluster.get("canonical") or "").strip()
+                if not _canon:
+                    continue
+                _alias_origins[_canon.casefold()] = tuple(
+                    _n for _n in (_cluster.get("names") or ())
+                    if isinstance(_n, str) and _n.strip())
+            # ⛔ Read the SAME cap the prompt renderer reads, never `len(edus)`:
+            # over `_SOURCE_TRANSCRIPT_CAP` the transcript is OMITTED from the
+            # prompt, so a verbatim quote cannot be expected and grounding must
+            # degrade honestly instead of blocking every claim in a long session.
+            _transcript_in_prompt = bool(edus) and bool(
+                _render_source_transcript(edus))
             _adm = admit_entities(
                 complete_list,
                 universe=declared_kind_universe(active=_installed),
-                source=f"session:{session_id}")
+                source=f"session:{session_id}",
+                edus=edus,
+                alias_origins=_alias_origins,
+                transcript_in_prompt=_transcript_in_prompt)
             admission = {k: _adm.get(k) for k in
-                         ("stats", "evidence", "warnings", "applied")}
+                         ("stats", "demoted", "admitted_points",
+                          "admitted_events", "warnings", "applied")}
+            if _adm.get("applied"):
+                # ── CLAIM / EVENT LAYER (#15710) ──
+                # Grounding and the telemetry boundary are decided per ITEM, so
+                # the section is replaced with exactly what survived — item
+                # assignment on the merged list, never a rebind (the E4 union
+                # guard reds a rebind, see below). A blocked point/event's
+                # content is collected so any operator endpoint naming it is
+                # pruned: `execute_embed`'s #2552 mint pass materialises an
+                # unresolvable endpoint as a fabricated statement Point.
+                _blocked_contents: set[str] = set()
+                for _item in (_adm.get("demoted") or ()):
+                    if not isinstance(_item, dict):
+                        continue
+                    # ⛔ CLAIM/EVENT ROWS ONLY. A demoted ENTITY row carries
+                    # `_full_content` = its NAME (`admission._demoted_entity`),
+                    # and an entity that is RESTORED below is a node this capture
+                    # WRITES — listing its name here would prune every operator
+                    # and relation that names it, i.e. re-break the hold the
+                    # `_materialised_names` filter above exists to keep open, for
+                    # exactly the rows that filter rescued (`#15747` review, P1:
+                    # `_strip_names` came out empty while `_blocked_contents`
+                    # still held the restored name). The entity half of the hold is
+                    # `_strip_names`, which already excludes materialised names;
+                    # this set is for the BLOCKED CLAIM TEXTS their operators can
+                    # name.
+                    if _item.get("section") == "entities":
+                        continue
+                    _full = str(_item.get("_full_content") or "").strip()
+                    if _full:
+                        _blocked_contents.add(_full)
+                if isinstance(complete_list.get("points"), list):
+                    complete_list["points"] = list(_adm["admitted_points"])
+                if isinstance(complete_list.get("events"), list):
+                    complete_list["events"] = list(_adm["admitted_events"])
             if _adm.get("applied"):
                 # ONE list, so the demoted mentions cannot leak back in through
                 # a later stage that reads `complete_list["entities"]`.
@@ -17081,8 +17650,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 #   emptying the reference silently turned an admissible MERGE
                 #   into a NOOP (`stats["merges"]` 1 → 0) — the write path losing
                 #   a verdict nobody asked it to reconsider.
-                _demoted_rows = [e for e in (_adm.get("evidence") or [])
-                                 if isinstance(e, dict)]
+                _demoted_rows = [e for e in (_adm.get("demoted") or [])
+                                 if isinstance(e, dict)
+                                 and e.get("section") == "entities"]
                 _entities_now = [x for x in (complete_list.get("entities") or [])
                                  if isinstance(x, dict)]
 
@@ -17153,15 +17723,25 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     # row of a different kind that WAS stripped keeps its evidence
                     # (and its quote), or the strip warning below would point at a
                     # record that no longer exists.
-                    admission["evidence"] = [
-                        e for e in _demoted_rows if _row_key(e) not in _restored_keys]
+                    # ⛔ Only the ENTITY rows are re-cut. `admission["demoted"]`
+                    # also carries the CLAIM/EVENT demotions from grounding and the
+                    # telemetry gate (#15710), and those are a different fact: an
+                    # entity restore neither unblocks a claim nor un-demotes one, so
+                    # rebuilding the list from `_demoted_rows` (entities only) would
+                    # silently delete every point/event demotion from the receipt.
+                    admission["demoted"] = [
+                        e for e in (admission.get("demoted") or [])
+                        if not (isinstance(e, dict)
+                                and e.get("section") == "entities"
+                                and _row_key(e) in _restored_keys)]
                     _restored_names = sorted(k[0] for k in _restored_keys)
                     _adm_stats_r = admission.setdefault("stats", {})
                     _adm_stats_r["restored_referenced"] = len(_restored_keys)
                     _adm_stats_r["admitted"] = (
                         int(_adm_stats_r.get("admitted") or 0) + len(_restored_keys))
-                    _adm_stats_r["demoted"] = max(
-                        0, int(_adm_stats_r.get("demoted") or 0) - len(_restored_keys))
+                    _adm_stats_r["entities_demoted"] = max(
+                        0, int(_adm_stats_r.get("entities_demoted") or 0)
+                        - len(_restored_keys))
                     _adm_stats_r["not_declared"] = max(
                         0, int(_adm_stats_r.get("not_declared") or 0)
                         - len(_restored_keys))
@@ -17172,27 +17752,32 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         "(Layer-1: `about_entities ⊆ entities`; dropping them "
                         "would 422 the session or silently rewrite the S5 fusion "
                         "decision): " + ", ".join(_restored_names[:8]))
-                    # ⛔ AND ADMISSION'S OWN WARNING IS RE-CUT. It lists the mentions
-                    # "kept as EVIDENCE, not nodes", and the restore just removed
-                    # rows from `evidence` — left alone it asserts a demotion this
-                    # stage reversed and points at records that no longer exist
-                    # (measured: warnings named `Tortoise` as EVIDENCE while
-                    # `evidence` was empty and `Tortoise` was a written node).
+                    # ⛔ AND ADMISSION'S OWN ENTITY WARNING IS RE-CUT. It lists the
+                    # mentions "demoted and kept in `demoted`, not as nodes", and the
+                    # restore just removed rows from that list — left alone it asserts
+                    # a demotion this stage reversed and points at records that no
+                    # longer exist (measured: warnings named `Tortoise` as demoted
+                    # while `demoted` was empty and `Tortoise` was a written node).
+                    # ⛔ THE MATCH IS THE ENTITY WARNING'S OWN PHRASE: the
+                    # claim/event warnings say "point(s) demoted", and a looser
+                    # match would delete those still-true warnings with it.
                     _remaining = [str(e.get("name") or "").strip()
-                                  for e in (admission.get("evidence") or [])
-                                  if str(e.get("name") or "").strip()]
+                                  for e in (admission.get("demoted") or [])
+                                  if isinstance(e, dict)
+                                  and e.get("section") == "entities"
+                                  and str(e.get("name") or "").strip()]
                     admission["warnings"] = [
                         w for w in (admission.get("warnings") or [])
                         if not (isinstance(w, str)
-                                and "kept as EVIDENCE, not nodes" in w)]
+                                and "mention(s) were demoted" in w)]
                     if _remaining:
                         admission["warnings"].append(
                             f"admission test: {len(_remaining)} of "
                             f"{(admission.get('stats') or {}).get('entities', len(_remaining))}"
-                            " mention(s) typed into no declared kind and were "
-                            "kept as EVIDENCE, not nodes: "
+                            " mention(s) were demoted and kept in `demoted`, "
+                            "not as nodes: "
                             + ", ".join(sorted(_remaining)[:8]))
-                if _strip_names:
+                if _strip_names or _blocked_contents:
                     # ⛔ BOTH halves, and all-or-nothing: `_strip_carriers` and
                     # `_prune_held_operators` are the two helpers EVERY hold in
                     # this module uses (#11021 `route_mentions`, #11653
@@ -17203,37 +17788,36 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         complete_list.get("points"), _strip_names)
                     _kept_evs, _n_evs = _strip_carriers(
                         complete_list.get("events"), _strip_names)
+                    # The operator/relation hold covers the BLOCKED CLAIM contents
+                    # too: a demoted point's text can be an operator endpoint (an
+                    # unresolvable one is minted as a fabricated statement Point by
+                    # `execute_embed`'s #2552 pass), and a relation whose endpoint
+                    # is a stripped entity dangles at the write path.
+                    _held_all = set(_strip_names) | set(_blocked_contents)
                     _kept_ops, _n_ops = _prune_held_operators(
-                        complete_list.get("operators"), _strip_names)
-                    # ⛔ THE OPERATOR HALF IS NOT OPTIONAL. `execute_embed`'s
-                    # mint-before-wire pass (#2552) materialises an unresolvable
-                    # operator endpoint as a fabricated statement Point, and its
-                    # entity guard reads `emitted_entity_names` — built from the
-                    # ADMITTED payload entities. Demoting a mention therefore
-                    # DISARMS the guard that refused to mint it, and an operator
-                    # naming that mention comes back as a claim node: the stage
-                    # whose whole purpose is "this mention never becomes a node"
-                    # would manufacture one out of it (measured: a demoted
-                    # `build #812` operator endpoint minted as a statement Point
-                    # under a resolved lookup; the embedded backend's #10997 S3
-                    # hold masks it, which is why no test reds).
+                        complete_list.get("operators"), _held_all)
+                    _kept_rels, _n_rels = _prune_held_relations(
+                        complete_list.get("relations"), _held_all)
                     for _sec, _kept in (("points", _kept_pts),
                                         ("events", _kept_evs),
-                                        ("operators", _kept_ops)):
+                                        ("operators", _kept_ops),
+                                        ("relations", _kept_rels)):
                         if isinstance(complete_list.get(_sec), list):
                             complete_list[_sec] = _kept
                     _adm_stats = admission.setdefault("stats", {})
                     _adm_stats["points_refs_stripped"] = _n_pts
                     _adm_stats["events_refs_stripped"] = _n_evs
                     _adm_stats["operators_dropped"] = _n_ops
-                    if _n_pts or _n_evs or _n_ops:
+                    _adm_stats["relations_dropped"] = _n_rels
+                    if _n_pts or _n_evs or _n_ops or _n_rels:
                         admission.setdefault("warnings", []).append(
-                            "admission test: a NOT-TYPED demotion owes both "
-                            "Layer-1 reference sets and the operator mint guard "
-                            f"(`about_entities ⊆ entities`) — stripped {_n_pts} "
-                            f"point(s) / {_n_evs} event(s) and dropped {_n_ops} "
-                            "operator(s) that named one; each mention is in "
-                            "`evidence` with the quote it came from")
+                            "admission test: a demotion owes both Layer-1 "
+                            "reference sets and the operator/relation mint "
+                            "guard (`about_entities ⊆ entities`) — stripped "
+                            f"{_n_pts} point(s) / {_n_evs} event(s) and dropped "
+                            f"{_n_ops} operator(s) / {_n_rels} relation(s) that "
+                            "named one; each demoted mention is in `demoted` "
+                            "with the quote it came from")
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
             errors.append(
                 f"admission test failed: {type(e).__name__}: {e} — every "
@@ -17257,14 +17841,25 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     connection_dispatch: dict = {"stats": {}, "decisions": [], "nand": [],
                                  "warnings": []}
     if complete_list and (complete_list.get("entities") or []):
+        # ⛔ ARMING FAILURES GET THEIR OWN LIST, NOT `connection_dispatch` (#15633
+        # review). The dict above is REBOUND from `_cd` a few lines below, so a
+        # warning appended to it was discarded — measured: with `as_escalate` patched
+        # to raise, the capture reported `connection_dispatch.warnings: []` and the
+        # operator holding the armed flag was told nothing. The pre-existing Jev arm
+        # had the identical flaw; both now write here and this list is merged into
+        # the result.
+        _arm_warnings: list[str] = []
         try:
             from tortoise.connection_dispatch import dispatch_connections
 
-            # The ladder's model rung is ARMED only when the flag is set (see
-            # `_s3_dispatch_jev_enabled`): unarmed, the dispatch is band-only and
-            # an ambiguous decision is `held`. The decider is constructed here and
-            # called inside the dispatch, so an absent credential fails closed
-            # (`classify_tail` counts `unavailable` and assigns nothing).
+            # The ladder's CLOSED-CHOICE rung is armed only when `TORTOISE_S3_DISPATCH_JEV`
+            # is set (see `_s3_dispatch_jev_enabled`). ⛔ Leaving it unset does NOT make
+            # the dispatch band-only: the ESCALATE rung below is ON by default (#15629),
+            # so an ambiguous decision goes to the box's chat model and is `held` only
+            # when that rung cannot answer. Band-only needs BOTH flags off. The decider
+            # is constructed here and called inside the dispatch, so an absent
+            # credential fails closed (`classify_tail` counts `unavailable` and assigns
+            # nothing).
             _s3_decider = None
             if _s3_dispatch_jev_enabled():
                 try:
@@ -17272,16 +17867,56 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
 
                     _s3_decider = classify_decider()
                 except Exception as _dec_exc:
-                    connection_dispatch.setdefault("warnings", []).append(
+                    _arm_warnings.append(
                         "connection dispatch: the jev rung could not be armed "
                         f"({type(_dec_exc).__name__}: {_dec_exc}) — every "
                         "ambiguous decision stays held")
-            _cd = dispatch_connections(complete_list, decider=_s3_decider)
+            # `#15629`: the ESCALATE rung — the caller's own chat model, behind its
+            # own flag (`_s3_dispatch_escalate_enabled`). ⛔ ARMED BY DEFAULT since the
+            # owner's #14924 option-B decision, with an explicit `=0` as the escape
+            # hatch that restores the pre-#15629 behaviour exactly: no rung
+            # constructed, every ambiguous pair `held`. The rung list on every
+            # decision record still says which rung answered, so a reader can tell the
+            # two shapes apart without this flag being inferred.
+            #
+            # ⛔ The rung gets a caller-owned ``stats`` dict and its spend is folded
+            # into ``connection_dispatch["stats"]`` below, because the ``escalate``
+            # contract returns only the ANSWER — unlike ``decider``, which returns
+            # ``(assignments, stats)`` and is folded by the dispatch itself. Without
+            # this the rung's calls, tokens and charge appeared in NO receipt at all.
+            #
+            # ⛔ SCOPE OF THAT FIX, stated precisely because an earlier cut of this
+            # comment overclaimed it: the fold makes the spend visible in the
+            # DISPATCH RECEIPT (``result["connection_dispatch"]["stats"]``), NOT in
+            # the session's own ``stats["llm"]`` roll-up — no ``_rollup_llm`` call
+            # takes the dispatch stats. That is true of the ``decider`` rung too, so
+            # it is a gap in the dispatch seam rather than one this flag introduces;
+            # tracked as `#15635` and not claimed as repaired here.
+            _s3_escalate = None
+            _s3_escalate_stats: dict = {}
+            if _s3_dispatch_escalate_enabled():
+                try:
+                    from tortoise.llm_choice import as_escalate
+
+                    _s3_escalate = as_escalate(stats=_s3_escalate_stats)
+                except Exception as _esc_exc:
+                    _arm_warnings.append(
+                        "connection dispatch: the escalate rung could not be armed "
+                        f"({type(_esc_exc).__name__}: {_esc_exc}) — every "
+                        "ambiguous decision the closed-choice rung declines stays held")
+            _cd = dispatch_connections(complete_list, decider=_s3_decider,
+                                       escalate=_s3_escalate)
+            if _s3_escalate_stats:
+                _cd_stats = _cd.setdefault("stats", {})
+                _cd_stats["cost_usd"] = (
+                    float(_cd_stats.get("cost_usd") or 0.0)
+                    + float(_s3_escalate_stats.get("cost_usd") or 0.0))
+                _cd_stats["escalate"] = dict(_s3_escalate_stats)
             connection_dispatch = {
                 "stats": _cd.get("stats") or {},
                 "decisions": _cd.get("decisions") or [],
                 "nand": _cd.get("nand") or [],
-                "warnings": _cd.get("warnings") or [],
+                "warnings": _arm_warnings + list(_cd.get("warnings") or ()),
             }
             _new_rel = list(_cd.get("relations") or [])
             if _new_rel:
@@ -17674,9 +18309,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # one bound to an existing id and by WHICH rung, so "the batch normalised"
     # is a record rather than a claim.
     result["batch_normalisation"] = batch_norm
-    # #14910 stages 3+4: the ADMISSION record (what was kept as evidence instead
-    # of becoming a node, with its quote and source) and the CONNECTION record
-    # (each connection with the band and rung that decided it, plus the NAND
+    # #14910 stages 3+4 / #15710: the ADMISSION record (what was demoted instead
+    # of becoming a node, with its verdict, quote and source) and the CONNECTION
+    # record (each connection with the band and rung that decided it, plus the NAND
     # triage beside its cosine baseline). Both additive, both always present, so
     # "the mechanism acted" is a record rather than a claim.
     result["admission"] = admission
@@ -17688,8 +18323,32 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     if isinstance(result.get("stats"), dict):
         _adm_stats = admission.get("stats") or {}
         result["stats"]["admission_admitted"] = _adm_stats.get("admitted", 0)
-        result["stats"]["admission_demoted"] = _adm_stats.get("demoted", 0)
+        # ⛔ `admission_demoted` is the SIZE OF THE RECEIPT — entity, point AND
+        # event rows, because that is what `admission["demoted"]` holds. It used
+        # to publish the ENTITY count under a name that reads as the total, so a
+        # capture that dropped a claim reported a number excluding it (`#15747`
+        # review, P2: 3 receipt rows, `admission_demoted == 2`). The entity count
+        # keeps its own name beside `admission_points_demoted` /
+        # `admission_events_demoted`.
+        result["stats"]["admission_demoted"] = len(admission.get("demoted") or ())
+        result["stats"]["admission_entities_demoted"] = _adm_stats.get(
+            "entities_demoted", 0)
         result["stats"]["admission_applied"] = bool(admission.get("applied"))
+        # #15710 additive buckets: each grounding/telemetry failure gets its own
+        # name so an operator cannot read a demotion spike as one cause.
+        result["stats"]["admission_ungrounded_entities"] = _adm_stats.get(
+            "ungrounded_entity", 0)
+        result["stats"]["admission_ungrounded_quotes"] = (
+            int(_adm_stats.get("ungrounded_quote") or 0)
+            + int(_adm_stats.get("ungrounded_event_quote") or 0))
+        result["stats"]["admission_minutiae_blocked"] = (
+            int(_adm_stats.get("minutiae_entity") or 0)
+            + int(_adm_stats.get("standalone_minutiae_points") or 0)
+            + int(_adm_stats.get("standalone_minutiae_events") or 0))
+        result["stats"]["admission_points_demoted"] = _adm_stats.get(
+            "points_demoted", 0)
+        result["stats"]["admission_events_demoted"] = _adm_stats.get(
+            "events_demoted", 0)
         _cd_stats = connection_dispatch.get("stats") or {}
         for _k in ("nand", "families"):
             if _k == "families":

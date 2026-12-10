@@ -38,7 +38,8 @@ from tortoise.pack_registry import CORE_KINDS as _CORE_KINDS
 #: declarations name — foreign AND same-namespace partners, since a namespace
 #: can be selected partially — pack-authored data, so it rides the brief too,
 #: and it must never read as a pack namespace either.
-RESERVED_BRIEF_KEYS = frozenset({"memory_granularity", "pack_hints", "pack_refs"})
+RESERVED_BRIEF_KEYS = frozenset({"memory_granularity", "pack_hints", "pack_refs",
+                                "pack_document_kinds"})
 
 
 def _relation_endpoint_refs(raw: object, namespace: str | None = None) \
@@ -349,11 +350,28 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         if d.get("namespace"):
             ns_files[d["namespace"]] = mf
     kinds = {}
+    #: #14936: the pack-DECLARED ``documentKinds`` axis, per namespace — the ONE
+    #: declaration that says a kind labels a whole DOCUMENT (:Source) rather than a
+    #: single remembered item. It is carried on the brief (as a RESERVED section,
+    #: like ``pack_hints``/``pack_refs``) because the brief is the single
+    #: pack→extractor seam and the master must not re-read the manifests to learn
+    #: it: ``_build_master_from_brief`` routes these kinds OUT of ``pack_kinds``
+    #: (the claim/entity chooser) into their own master section, which keeps them
+    #: REGISTERED (``master_kind_forms`` still admits them at the minted-kind gate)
+    #: and out of the menu the model labels an item from. `pack_registry.KIND_FIELDS`
+    #: owns the axis; this carries it, it does not invent one.
+    document_axis: dict[str, set[str]] = {}
     for ns, _ in reg.packs.items():
         if _gate is not None and ns not in _gate:
             continue
         raw = yaml.safe_load(ns_files[ns].read_text()) or {}
-        kd = (raw.get("ontology") or {}).get("kindDefs") or {}
+        onto = raw.get("ontology") or {}
+        # A kind declared on BOTH axes is not document-only (no shipped pack does
+        # it) — it keeps today's behaviour and stays in ``pack_kinds``; the
+        # subtraction is the fail-safe direction for a future manifest.
+        _obj = {str(k) for k in (onto.get("objectKinds") or [])}
+        document_axis[ns] = {str(k) for k in (onto.get("documentKinds") or [])} - _obj
+        kd = onto.get("kindDefs") or {}
         for k, spec in kd.items():
             kinds[f"{ns}:{k}"] = {
                 "description": spec.get("description", ""),
@@ -368,9 +386,12 @@ def compile_value_brief(packs_dir: Path | str | None = None,
     # T12 (#1272): the core objectKind set is aligned to ONTOLOGY §5 Object
     # Kind Vocabulary (17 kinds — Problem added by the #2238 problem-family
     # salvage landing, 2026-09-05; `indicator` added by #7860 step 1,
-    # 2026-12-03) — the prior brief
+    # 2026-12-03; `outcome` added by #15642, owner ruling 2026-12-09; `agent`
+    # REMOVED by #15707, owner ruling 2026-12-09 — it is a §5 SUBJECT kind now,
+    # an actor identity rather than an Object) — the prior brief
     # (concept/standard/document/tool/workflow/WorkItem/other)
-    # missed project/tag/user/skill/agent/agreement + strategy/plan/goal/
+    # missed project/tag/user/skill/agreement (and `agent`, an Object kind until
+    # #15707 moved it to the Subject axis) + strategy/plan/goal/
     # target and added concept (not in §5). `concept` is mapped to core:other.
     granularity = {}
     #: #1026 / #4894: the SAME namespace gate and the SAME loop as the kinds and
@@ -431,6 +452,11 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                     for k in (onto.get(attr) or []):
                         if isinstance(k, str):
                             declared.add(k)
+                # #14936: the tenant overlay carries the same axis, gated and
+                # subtracted exactly like the catalog loop above.
+                _tobjs = {str(k) for k in (onto.get("objectKinds") or [])}
+                _tdocs = {str(k) for k in (onto.get("documentKinds") or [])}
+                document_axis[ns] = {k for k in _tdocs if isinstance(k, str)} - _tobjs
                 for k, spec in kd.items():
                     spec = spec if isinstance(spec, dict) else {}
                     kinds[f"{ns}:{k}"] = {
@@ -471,7 +497,6 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         "core:user": "A user",
         "core:skill": "A skill",
         "core:tool": "A tool, CLI, or utility",
-        "core:agent": "An agent",
         "core:workflow": "A reusable procedural sequence",
         "core:agreement": "An agreement",
         "core:standard": "A standard, spec, or canonical reference",
@@ -487,6 +512,12 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         # kind names WHAT is measured, never a number and never a verdict.
         "core:indicator": "An indicator definition — what is measured (unit, "
                           "source, cadence, owner); carries no pass/fail",
+        # #15642 (owner ruling 2026-12-09). The REALISED end state — what
+        # actually changed and why — which is what separates it from
+        # `core:goal` (the INTENDED end) and `core:indicator` (the MEASURE).
+        "core:outcome": "An outcome — the REALISED end state: what actually "
+                        "changed and why, as distinct from the goal it was "
+                        "intended to reach and the indicator that measures it",
     }
     # #10519 CI flake, root cause: ``pack_refs`` rows were built by extending a
     # list per contributing pack in ``packs_dir.glob("*/manifest.yaml")`` order
@@ -516,7 +547,18 @@ def compile_value_brief(packs_dir: Path | str | None = None,
     # this is defense-in-depth). This also preserves the pre-#2031 brief key
     # ORDER (core kinds first — the default path's brief is byte-identical,
     # key order included).
+    # #14936: only the document kinds that are IN the brief (i.e. carry a kindDef)
+    # need naming here — they are exactly the ones that would otherwise be folded
+    # into ``pack_kinds`` and offered as a claim label. A declared-but-kindDefs-less
+    # document kind is already absent from ``pack_kinds`` and reaches the write gate
+    # through ``_PACK_OBJECT_FORMS``. Intersecting keeps ``master_kind_forms`` (the
+    # minted-kind gate) EXACTLY as wide as before: each kind moves section, it does
+    # not leave the closed vocabulary.
+    pack_document_kinds = sorted(
+        k for ns, dk in document_axis.items() for k in
+        (f"{ns}:{d}" for d in dk) if k in kinds)
     return {**core, **{k: v for k, v in kinds.items() if k not in core},
+            "pack_document_kinds": pack_document_kinds,
             "memory_granularity": granularity,
             # #1026/#4894: the pack's value-brief slots, carried by the brief so
             # the SINGLE documented pack→extractor seam stays single. RESERVED —

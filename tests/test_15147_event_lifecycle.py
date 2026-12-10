@@ -103,20 +103,25 @@ class TestTheWritePath:
         sdk.update_knowledge(eid, status="live")
         assert _event_props(sdk, eid)["status"] == "live"
 
-        sdk.update_knowledge(eid, endedAt=_DECIDED_AT, outcome="opt-postgres",
-                          status="live")
+        # ⛔ #15195: a decision concludes by SELECTING an option, which writes a
+        # `selectedIn` edge (and stamps `endedAt` when unset). There is no
+        # `outcome` field any more — it could not hold more than one choice.
+        option = sdk._create_object("postgres", objectKind="WorkItem")["id"]
+        sdk.link_entities("consideredIn", option, eid)
+        sdk.link_entities("selectedIn", option, eid)
         stored = _event_props(sdk, eid)
         assert stored["status"] == "live"
-        assert stored["endedAt"] == _DECIDED_AT
-        assert stored["outcome"] == "opt-postgres"
+        assert stored["endedAt"], "a selection concludes the decision"
+        assert "outcome" not in stored, (
+            "the `outcome` field is gone; the selection is the edge")
 
-        # Supersession writes the word on the EARLIER event — the second
-        # OVERRIDES line — and touches nothing else it recorded.
+        # Supersession writes the word on the EARLIER event and touches nothing
+        # else it recorded — the selected option must survive it.
+        from tortoise.decide_wiring import participation_roles
         sdk.update_knowledge(eid, status="superseded")
         stored = _event_props(sdk, eid)
         assert stored["status"] == "superseded"
-        assert stored["outcome"] == "opt-postgres"
-        assert stored["endedAt"] == _DECIDED_AT
+        assert participation_roles(sdk, eid)["selected"] == [option]
 
     def test_the_create_door_carries_a_lifecycle_word(self, sdk):
         """`create_entity(type='event')` — the door that relays from every
@@ -126,12 +131,13 @@ class TestTheWritePath:
         eid = node.get("eventId") or node.get("id")
         assert _event_props(sdk, eid)["status"] == "draft"
 
-    def test_a_called_off_decision_records_no_outcome(self, sdk):
+    def test_a_called_off_decision_records_no_selection(self, sdk):
         eid = _decision(sdk, status="live")
         sdk.update_knowledge(eid, endedAt=_DECIDED_AT, status="deprecated")
         stored = _event_props(sdk, eid)
         assert stored["status"] == "deprecated"
-        assert "outcome" not in stored or stored["outcome"] is None
+        from tortoise.decide_wiring import participation_roles
+        assert participation_roles(sdk, eid)["selected"] == []
 
     def test_the_update_door_refuses_a_call_off_that_kept_its_winner(self, sdk):
         """The table is enforced at the MERGE point, not on the delta alone.
@@ -140,7 +146,9 @@ class TestTheWritePath:
         word must be judged against what the node will hold afterwards.
         """
         eid = _decision(sdk, status="live")
-        sdk.update_knowledge(eid, endedAt=_DECIDED_AT, outcome="opt-a", status="live")
+        option = sdk._create_object("opt-a", objectKind="WorkItem")["id"]
+        sdk.link_entities("consideredIn", option, eid)
+        sdk.link_entities("selectedIn", option, eid)
         with pytest.raises(ValueError) as info:
             sdk.update_knowledge(eid, status="deprecated")
         assert "deprecated" in str(info.value)
@@ -228,20 +236,26 @@ class TestTheReads:
         assert [row.get("eventId") for row in served] == [eid]
         assert served[0]["status"] == "deprecated"
 
-    def test_the_concluded_read_returns_exactly_the_outcome_records(self, sdk):
+    def test_the_concluded_read_returns_exactly_the_SELECTION_records(self, sdk):
+        """⛔ #15195: concluded = ended AND at least one `selectedIn` edge.
+
+        "Chose nothing" is zero edges, so it is EXCLUDED from `concluded` — the
+        old `outcome: "none"` sentinel used to make it look concluded.
+        """
         concluded = _decision(sdk, name="A", status="live")
-        sdk.update_knowledge(concluded, endedAt=_DECIDED_AT, outcome="opt-a",
-                          status="live")
+        option = sdk._create_object("opt-a", objectKind="WorkItem")["id"]
+        sdk.link_entities("consideredIn", option, concluded)
+        sdk.link_entities("selectedIn", option, concluded)
         chose_nothing = _decision(sdk, name="B", status="live")
-        sdk.update_knowledge(chose_nothing, endedAt=_DECIDED_AT,
-                          outcome="none", status="live")
+        sdk.update_knowledge(chose_nothing, endedAt=_DECIDED_AT, status="live")
         called_off = _decision(sdk, name="C", status="live")
         sdk.update_knowledge(called_off, endedAt=_DECIDED_AT, status="deprecated")
         still_open = _decision(sdk, name="D", status="live")
 
         ids = {row["eventId"] for row in concluded_decisions(sdk._get_proj().g)}
-        assert ids == {concluded, chose_nothing}
-        assert called_off not in ids      # ended without an outcome
+        assert ids == {concluded}
+        assert chose_nothing not in ids   # ended WITHOUT choosing — zero edges
+        assert called_off not in ids      # ended without a selection
         assert still_open not in ids      # not ended
 
         ended = {row["eventId"] for row in finished_decisions(sdk._get_proj().g)}
@@ -410,33 +424,50 @@ class TestTheStateOpDoor:
         api.emit_belief("EntityMutated", id=eid, label="Event", op="restatus",
                         state=state)
 
-    def test_a_call_off_cannot_land_on_a_concluded_decision(self, sdk):
-        """The row the table says NEVER exists, through a shipped public door."""
+    def test_a_call_off_cannot_land_on_a_decision_that_SELECTED(self, sdk):
+        """⛔ The rule the TABLE cannot express, because a selection is EDGES.
+
+        `deprecated` + `endedAt` is a legal row on its own, so only the selection
+        count separates "we chose, then called it off" — impossible without
+        retracting the choice — from "we called off an open deliberation".
+        """
         eid = _decision(sdk, status="live")
-        sdk.update_knowledge(eid, endedAt=_DECIDED_AT, outcome="opt-a",
-                             status="live")
+        option = sdk._create_object("opt-a", objectKind="WorkItem")["id"]
+        sdk.link_entities("consideredIn", option, eid)
+        sdk.link_entities("selectedIn", option, eid)
         before = _event_props(sdk, eid)
-        with pytest.raises(ValueError, match="NEVER carries an outcome"):
+        with pytest.raises(ValueError, match="already SELECTED"):
             self._restatus(self._api(sdk), eid, status="deprecated")
         assert _event_props(sdk, eid) == before, (
             "the refusal must precede the write (the atomicity rule every guard "
             "beside this one states)")
 
-    def test_the_word_alone_cannot_end_a_called_off_decision(self, sdk):
-        """`live` + `endedAt` + no outcome is the ambiguity the outcome slot removes."""
+    def test_a_called_off_decision_can_be_REOPENED_as_live(self, sdk):
+        """⛔ The #15195 change, stated as a test.
+
+        Under the removed `outcome` field, `live` + `endedAt` was AMBIGUOUS —
+        concluded, or a called-off record wrongly restated? — so the door refused
+        it. With the selection in edges the ambiguity is gone: `live` + `endedAt`
+        is *concluded with zero selection edges*, which is exactly what reopening
+        a called-off decision produces. The read is no longer a guess.
+        """
         eid = _decision(sdk, status="live")
         sdk.update_knowledge(eid, endedAt=_DECIDED_AT, status="deprecated")
-        before = _event_props(sdk, eid)
-        with pytest.raises(ValueError, match="must record an outcome"):
-            self._restatus(self._api(sdk), eid, status="live")
-        assert _event_props(sdk, eid) == before
+        # the reopen: the same end time, the word back to `live`
+        self._restatus(self._api(sdk), eid, status="live")
+        after = _event_props(sdk, eid)
+        assert after["status"] == "live"
+        from tortoise.decide_wiring import participation_roles
+        assert participation_roles(sdk, eid)["selected"] == [], (
+            "reopened with nothing chosen — zero selection edges, not a sentinel")
 
     def test_the_emit_chokepoint_refuses_the_same_row(self, sdk):
         """`_emit` is reachable too, so the refusal cannot live on one door."""
         eid = _decision(sdk, status="live")
-        sdk.update_knowledge(eid, endedAt=_DECIDED_AT, outcome="opt-a",
-                             status="live")
-        with pytest.raises(ValueError, match="NEVER carries an outcome"):
+        option = sdk._create_object("opt-a", objectKind="WorkItem")["id"]
+        sdk.link_entities("consideredIn", option, eid)
+        sdk.link_entities("selectedIn", option, eid)
+        with pytest.raises(ValueError, match="already SELECTED"):
             self._api(sdk)._emit(
                 "EntityMutated", {"id": eid, "label": "Event",
                                   "op": "restatus",
@@ -446,16 +477,16 @@ class TestTheStateOpDoor:
         """The SAME root cause, one arm over: `EventRecorded` on an existing id.
 
         `_upsert_event` MERGEs by `id`/`eventId`, so a re-record is an UPDATE of
-        the node's declared keys — and with the declared half judged alone the
-        caller's `deprecated` + `endedAt` looked like the legal "called off" row
-        while the node kept its `outcome`. Measured at this branch's own head
-        before the fix: the node ended `deprecated` WITH the outcome.
+        the node's declared keys — and judged on the declared half alone the
+        caller's `deprecated` looks like the legal "called off" row while the node
+        still carries its selection edges.
         """
         eid = _decision(sdk, status="live")
-        sdk.update_knowledge(eid, endedAt=_DECIDED_AT, outcome="opt-a",
-                             status="live")
+        option = sdk._create_object("opt-a", objectKind="WorkItem")["id"]
+        sdk.link_entities("consideredIn", option, eid)
+        sdk.link_entities("selectedIn", option, eid)
         before = _event_props(sdk, eid)
-        with pytest.raises(ValueError, match="NEVER carries an outcome"):
+        with pytest.raises(ValueError, match="already SELECTED"):
             self._api(sdk).emit_belief(
                 "EventRecorded", id=eid, eventKind="decision",
                 status="deprecated", endedAt=_DECIDED_AT,
@@ -606,8 +637,15 @@ class TestTheStoredHalf:
             eid = f"kind-scope-{idx}"
             g.query(
                 "CREATE (e:Event {eventId:$id, eventKind:$k, status:'live', "
-                "endedAt:$t, outcome:'opt-1', startedAt:$t})",
+                "endedAt:$t, startedAt:$t})",
                 params={"id": eid, "k": kind, "t": _DECIDED_AT})
+            # A `selectedIn` edge, because `concluded` now means "chose something"
+            # (#15195) — the walk is about the KIND scope, not about selection.
+            g.query(
+                "MATCH (e:Event {eventId:$id}) "
+                "CREATE (o:Object {id:$oid, objectKind:'ps:feature'})"
+                "-[:selectedIn]->(e)",
+                params={"id": eid, "oid": f"opt-{idx}"})
             ids[kind] = eid
 
         # `limit` is explicit and generous: the default is 50, and this walk

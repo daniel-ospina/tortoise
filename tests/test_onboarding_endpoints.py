@@ -20,6 +20,20 @@ from tortoise.hosted_api import app, _make_sdk
 from tortoise.sdk import TortoiseSDK
 
 
+def _detail_sentence(detail: object) -> str:
+    """The refusal's human SENTENCE, whichever envelope it arrives in (#14700).
+
+    A typed refusal carries ``{"code": …, "message": …}``; a legacy one carries a
+    bare string. Reading the copy claims off ``detail`` directly would make
+    ``"disabled" in detail`` a mapping-KEY test on the typed body — ``False``
+    rather than an error, the silent-vacuity shape that hides a broken guard.
+    """
+    if isinstance(detail, dict):
+        message = detail.get("message")
+        return message if isinstance(message, str) else ""
+    return detail if isinstance(detail, str) else ""
+
+
 def _close_keepalive_anchors(anchors: dict) -> None:
     """Deterministically close every keepalive anchor (SHUTDOWN SAVE).
 
@@ -533,7 +547,7 @@ def test_off_switch_patch_stops_capture_409(client, monkeypatch):
     assert r2.status_code == 200, r2.text
     r3 = client.post("/v1/sessions", json={"conversation": conv})
     assert r3.status_code == 409, r3.text
-    assert "disabled" in r3.json()["detail"]
+    assert "disabled" in _detail_sentence(r3.json()["detail"])
     # negative side-effects: 409 must NOT write a NEW Session node or a receipt
     st = r3.json()
     assert "session_id" not in st
@@ -809,6 +823,12 @@ _STATE_KEY_TABLE: dict[str, tuple[str, object]] = {
     # — its derived server-owned keys need a PATCH field or the 403 refusal for
     # them can never be asserted (the coverage guard below is what reds).
     "session_capture_receipt_hermes": ("session_capture_receipt_hermes", "2026-08-25T00:00:00Z"),
+    # #15607: Antigravity joins the vocabulary — its derived receipt/last-error
+    # pair and its install probe need PATCH fields here for the same reason as
+    # OpenClaw's and Hermes' above (the coverage guard below is what reds).
+    "session_capture_receipt_antigravity": ("session_capture_receipt_antigravity", "2026-08-25T00:00:00Z"),
+    "session_capture_last_error_antigravity": ("session_capture_last_error_antigravity", "2026-08-25T00:00:00Z"),
+    "install_probe_antigravity": ("install_probe_antigravity", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_claude": ("session_capture_last_error_claude", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_claude-desktop": ("session_capture_last_error_claude_desktop", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_claude-web": ("session_capture_last_error_claude_web", "2026-08-25T00:00:00Z"),
@@ -1302,7 +1322,7 @@ def test_install_probe_not_gated_by_off_switch(client):
                      json={"conversation": [
                          {"role": "user", "content": "hello"}]})
     assert r2.status_code == 409, r2.text
-    assert "disabled" in r2.json()["detail"]
+    assert "disabled" in _detail_sentence(r2.json()["detail"])
 
 
 def test_cross_surface_harness_vocab_contract():
@@ -1330,18 +1350,25 @@ def test_cross_surface_harness_vocab_contract():
     # 1. server-side subset contract (analytics ⊆ SessionRequest Literal).
     assert _HARNESS_ANALYTICS_VALUES <= _SESSION_HARNESS_VALUES
     # The analytics vocabulary is the DASHBOARD copy-attribution beacon's set —
-    # it must stay exactly the wizard's leaf population (asserted below), so it
-    # is unchanged.  The SessionRequest vocabulary is a SUPERSET: #2120 added
-    # OpenClaw and #2121 added Hermes, neither of which ships a live dashboard
-    # copy row (both install through `tortoise sessions import`, and no
-    # HARNESS_INSTALL entry is rendered for them), so there is no copy to
-    # attribute and no leaf to add.
+    # it must stay exactly the wizard's leaf population (asserted below).  The
+    # SessionRequest vocabulary is a SUPERSET: #2120 added OpenClaw (which ships
+    # no live dashboard copy row — it installs through `tortoise sessions
+    # import`, and no HARNESS_INSTALL entry is rendered for it), and #2121 added
+    # Hermes.  #15545 stage 3 then made Hermes a LIVE chooser leaf, so it gained
+    # a copy row and joined the analytics set too — the analytics enum is not
+    # the receipt-key set, and `hermes` was already a session member.
     assert set(_HARNESS_ANALYTICS_VALUES) == {
         "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
+        "hermes",
+        # #15607 stage 3: Antigravity is a LIVE chooser leaf, so its copy
+        # beacons must be attributable. It is also a SUCCESS-seam member, so
+        # #1701's "one value set" reading holds: no new receipt key is minted
+        # beyond the one its session membership already derives.
+        "antigravity",
     }
     assert frozenset({
         "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
-        "openclaw", "hermes",
+        "openclaw", "hermes", "antigravity",
     }) == _SESSION_HARNESS_VALUES
 
     # 2. the WIZARD contract (#2936). The client declares only the EXCEPTIONS
@@ -1374,7 +1401,7 @@ def test_cross_surface_harness_vocab_contract():
     # EXCLUSION, not the #1701 vocabulary decision (see 2b, unchanged).
     assert chooser_leaves == {
         "claude", "claude-desktop", "claude-web", "codex", "codexDesktop",
-        "cursor", "pi", "chatgpt",
+        "cursor", "pi", "hermes", "chatgpt", "antigravity",
     }, ("the chooser leaf population moved — re-check the analytics bridge "
         "(HARNESS_ANALYTICS_ALIASES) for the new leaf; #2936")
 

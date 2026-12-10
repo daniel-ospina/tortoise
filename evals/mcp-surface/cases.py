@@ -1,15 +1,14 @@
 """The MCP surface eval — one line per live tool, asserting the ANSWER, not a status.
 
 The product surface is settled at 28 tools — 23 proposed at the owner's 2026-09-18
-approval (`pr=4120`), a target of 26 at the 2026-09-22 amendment, 27 since the
-2026-10-17 `#3540` amendment, and 28 since the 2026-12-07 `#15195` amendment
-(`docs/product/canonical-mcp-tools.md:22` states the
+approval (`pr=4120`), a target of 26 at the 2026-09-22 amendment, and 27 since the
+2026-10-17 `#3540` amendment (`docs/product/canonical-mcp-tools.md:22` states the
 27/26 pair and owns the change; its `:32` records that "the **23** is this list's own
 proposal count; the **MCP target was 26 at that ruling**", i.e. at the 09-22 amendment,
 not at the 09-18 approval).
 `tests/test_mcp_surface_eval.py` drives every line here over the authenticated
 transport against the existing seeded fixture and asserts the `expect` fields;
-a tool with no line fails that suite, so a 28th tool cannot arrive unmeasured.
+a tool with no line fails that suite, so a 29th tool cannot arrive unmeasured.
 
 `args` is a VALID request. `@name@` is a placeholder for a seeded value — the
 fixture's own ids, so the expectation pins the thing the seed wrote rather than
@@ -98,21 +97,54 @@ CASES = [
     },
     {
         "tool": "tortoise_search_knowledge",
-        "args": {"query": "The capstone retrieval window ships in Q3.", "mode": "hybrid"},
-        "expect": {"0.content": "The capstone retrieval window ships in Q3.", "0.point_kind": "decision"},
-        "why": "the best hit is the seeded decision the query restates — VERBATIM, so the lexical and vector legs agree and the top-1 cannot flip per box (`#13886` r8). ⛔ The echo objection is answered by the SECOND assertion, not by the wording: an echo of the query has no `point_kind`, so it cannot satisfy `0.point_kind='decision'`; a paraphrase here would buy nothing and would put the top-1 at the mercy of how the two legs fuse on a box that carries an embedding model.",
+        "args": {"query": "A calibrated seeded claim for the confidence arm.", "mode": "hybrid"},
+        "expect": {"0.id": "@calibrated@", "0.point_kind": "statement"},
+        "why": (
+            "the best hit is the seeded CLAIM the query restates — VERBATIM, so the lexical "
+            "and vector legs agree and the top-1 cannot flip per box (`#13886` r8). ⛔ The "
+            "echo objection is answered by the SECOND assertion, not by the wording: an echo "
+            "of the query has no `point_kind`, so it cannot satisfy `0.point_kind='statement'`. "
+            "⛔ THIS CASE USED TO QUERY THE SEEDED DECISION, because a decision was a "
+            "`pointKind: 'decision'` Point; #15147 S7 made it an Event, and this read walks "
+            "`:Point` only — so the row is gone from the index and a query that still named it "
+            "would be asserting a hit the product cannot serve — decision Events are not "
+            "reachable from this read at all, which is filed as #15525. Any unique, "
+            "verbatim-matching Point serves the property this line owns."
+        ),
     },
     {
         "tool": "tortoise_list_knowledge",
         "args": {"kind": "source"},
-        "expect": {"0.url": "@source@", "0.sourceKind": "web"},
-        "why": "the source collection returns the seeded source with its kind — the query kept its WHERE.",
+        "expect": {"?url=@source@.sourceKind": "web"},
+        "why": (
+            "the source collection returns the seeded source with its kind — the query kept "
+            "its WHERE. ⛔ SELECTED BY IDENTITY, NEVER BY ORDINAL: #15147 S10 writes one "
+            "`decision:` :Source of provenance per stored reading (`SOURCE_URL_PREFIX`), so "
+            "this collection legitimately carries reading sources alongside the seeded one, "
+            "and `_list_sources` orders by `points DESC` — two rows tied at 0 points come "
+            "back in whatever order the engine chooses. This line used to pin `0.url`, which "
+            "graded that order and reded the moment a reading source existed (#15717). The "
+            "selector is keyed on the row's IDENTITY (`url`), and `_lookup` refuses BOTH an "
+            "absent match and an ambiguous one — so this line can never fall back to a "
+            "position, and `sourceKind == 'web'` is still asserted."
+        ),
     },
     {
         "tool": "tortoise_check_confidence",
         "args": {"topic": "@topic@"},
-        "expect": {"0.content": "The capstone retrieval window ships in Q3.", "0.pointKind": "decision"},
-        "why": "a topic resolves as an ENTITY and walks `aboutObject` to the seeded decision.",
+        "expect": {
+            "0.content": "The capstone retrieval window ships in Q3.",
+            "0.eventKind": "decision",
+            "0.selected.#": 1,
+        },
+        "why": (
+            "a topic resolves as an ENTITY and walks `aboutObject` to the seeded decision — "
+            "which is a concluded decision EVENT (#15147 S7): `eventKind` names it as a "
+            "decision and `selected` carries the selection §1 requires — a LIST of the chosen "
+            "options (#15195 replaced the single-valued `outcome` with `selectedIn` edges) — "
+            "while the retired `pointKind` key is gone. The seeded id is minted, so the line "
+            "asserts the selection's LENGTH; `test_15147_surface.py` asserts its identity."
+        ),
     },
     {
         "tool": "tortoise_explore_connections",
@@ -160,8 +192,12 @@ CASES = [
     },
     {
         "tool": "tortoise_adjust_relationship",
-        "args": {"id": "@operator@", "reason": "surface eval", "strength": 0.25},
-        "expect": {"content": "[MITIGATION] surface eval", "mitigation_strength": 0.25,
+        "args": {"id": "@operator@", "reason": "surface eval",
+                 "magnitude": "strong", "charge": "decrease"},
+        # #14936: the closed pair replaces the free numeric magnitude on this
+        # (the LIVE) door. `strong` projects exactly onto the old 0.50, so the
+        # derived `mitigation_strength` this case reads back is unchanged.
+        "expect": {"content": "[MITIGATION] surface eval", "mitigation_strength": 0.50,
                    "pointKind": "statement", "baseline_set": True,
                    "baseline_source": "system-default"},
         "why": "the mitigation arm files a MITIGATION node carrying the stated reason and strength — and the answer carries the EP BASELINE the write froze (`baseline_set: True`, `baseline_source: 'system-default'`), which are the graph's own values, not the request's; `content`/`mitigation_strength`/`pointKind` alone are request-shaped and a stub can answer them. LIMIT: the mitigation node is not read back here; V2's `test_adjust_relationship_requires_reason_then_writes_a_mitigation` grades the write.",
@@ -176,7 +212,25 @@ CASES = [
         "tool": "tortoise_write_question",
         "args": {"options": ["JSON", "YAML"], "evidence": ["JSON is already parsed here"], "choice": 0},
         "expect": {"option_ids.#": 2, "evidence_ids.#": 1},
-        "why": "one option Point per option and one per evidence statement. ⛔ LIMIT — these are the REQUEST's own counts (`len(options)`, `len(evidence)`), so a handler that minted nothing and counted the arguments satisfies them (MEASURED with a request-shaped stub). The answer also carries `decision_id` and minted `option_ids`, but a minted id is not a value that can be stated ahead of the call — the LIMIT is real, not a wording choice — and one line cannot chain the read-back that would resolve it, so V2 owns the write.",
+        "why": "one ENTITY per option and one `statement` Point per evidence statement (#15147 S6). ⛔ LIMIT — `outcome` is new in this reply and it is the id of the option the caller CHOSE, but a minted id cannot be stated ahead of the call, so the `selected, not merely first` half is asserted in `tests/test_15147_surface.py` (choice=1 there) rather than here. LIMIT — these are the REQUEST's own counts (`len(options)`, `len(evidence)`), so a handler that minted nothing and counted the arguments satisfies them (MEASURED with a request-shaped stub). The answer also carries `decision_id` and minted `option_ids`, but a minted id is not a value that can be stated ahead of the call — the LIMIT is real, not a wording choice — and one line cannot chain the read-back that would resolve it, so V2 owns the write.",
+    },
+    {
+        "tool": "tortoise_rank_options",
+        "args": {"decision": "@rank_decision@"},
+        "expect": {
+            "decision_id": "@rank_decision@",
+            "options.#": 2,
+            "basis.kind": "scenario",
+        },
+        "why": (
+            "the ranking is scoped to THAT decision's menu (two seeded options, no others), "
+            "and every answer carries the `basis` marker that says the numbers came from a "
+            "scenario rather than from stored belief — the one misreading the tool exists to "
+            "prevent. ⛔ LIMIT — `options.#` is the seed's own count and `basis.kind` is a "
+            "constant; the per-option `confidence` is a what-if this table cannot state ahead "
+            "of the call, and the write-nothing property is a DIFFERENTIAL (a snapshot before "
+            "and after), which one line cannot express. `tests/test_15147_surface.py` owns both."
+        ),
     },
     {
         "tool": "tortoise_record_decision",

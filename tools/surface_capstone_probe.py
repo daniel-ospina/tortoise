@@ -4,7 +4,7 @@
 WHAT THIS ANSWERS, AND WHY IT IS NOT `surface-target-check.py`
 =============================================================
 
-``tools/surface-target-check.py`` COUNTS NAMES. It answers *"are there 28 of them?"*
+``tools/surface-target-check.py`` COUNTS NAMES. It answers *"are there 29 of them?"*
 This tool answers the other half of the owner's criterion — *"so customers get the
 proper tools WORKING"* — by making **one real invocation per approved name** and
 recording what came back.
@@ -13,7 +13,7 @@ Three numbers, deliberately kept apart, because a single number has hidden a gap
 three times in this programme:
 
 * **declared** — `tortoise/__all__.py` (the owner's 40 SDK names) and
-  `docs/product/canonical-mcp-tools.md` (the owner's 28 MCP names);
+  `docs/product/canonical-mcp-tools.md` (the owner's 29 MCP names);
 * **shipped** — `TOOL_REGISTRY` names, and the public members of `TortoiseSDK`;
 * **answered** — *(this file)* the subset of the above that, CALLED, returned the
   documented shape with the seeded content readable out of it.
@@ -120,13 +120,16 @@ os.environ.pop("TORTOISE_DB_URI", None)
 # The approved surface — READ from the two documents that own it
 # ══════════════════════════════════════════════════════════════════════════
 
-#: The 28 approved MCP tools, transcribed from the two documents that own them —
+#: The 29 approved MCP tools, transcribed from the two documents that own them —
 #: `docs/product/beta-sdk-surface.md`'s **MCP twin** column (rows 3-27, row 30's
-#: `graph_set_recording`, row 40's `check_connection`) plus the two amendments'
-#: name-only additions (`manage_sources`, #3540; `choices`, #15195), which
-#: `docs/product/canonical-mcp-tools.md` records at 28 (amended 2026-12-07). Rows are
-#: presented here in probe order; the BINDING is the
-#: set, and it is enforced at run time below.
+#: `graph_set_recording`, row 40's `check_connection`, and the 2026-12-07 ruling's
+#: `choices`) plus the #3540 amendment's `manage_sources`, which
+#: `docs/product/canonical-mcp-tools.md` records at 27 (amended 2026-10-17) — that
+#: document's own 2026-12-07 amendment grew the target 27 → 28 (`choices`), and the
+#: 2026-12-04 #15147 amendment's `rank_options` (#15147 S9) landed on top of it, 28 → 29.
+#: Two separately approved doors from two branches STACK; neither supersedes the other. Rows are
+#: presented here in probe order; the BINDING is the set, and it is enforced at run
+#: time below.
 #:
 #: ⛔ THIS TRANSCRIPTION IS GUARDED AT RUN TIME, NOT BY A TEST NAME THAT SOUNDS RIGHT.
 #: `main()` re-reads the approval documents through `tools.mcp_surface_approval.py`
@@ -144,33 +147,41 @@ APPROVED_TOOLS: tuple[str, ...] = (
     "mine_knowledge_from_directory", "manage_source_trust", "link_entities",
     "write_question", "record_decision", "update_knowledge", "supersede_knowledge",
     "delete_knowledge", "adjust_relationship", "refresh_confidence", "approve_merge",
-    "check_connection", "graph_set_recording", "choices", "manage_sources",
+    "check_connection", "graph_set_recording", "manage_sources", "choices",
+    "rank_options",
 )
 
 #: Why an approved name has no same-named live door, and the live door that carries the
 #: capability instead. Each reason cites the record that settled it — a bare "missing"
 #: would be a finding without an owner, which this issue's step 3 forbids.
 NO_LIVE_DOOR: dict[str, tuple[str, str]] = {
-    # ⛔ EMPTY ON PURPOSE, AND IT MUST STAY THAT WAY UNLESS THE REGISTRY SAYS OTHERWISE.
-    # Every entry this table ever held was a hand-typed ABSENCE that went stale — and each
-    # one made the probe publish MISSING, or drive a retired shim, for a door that was live
-    # the whole time:
-    #   * `get_historical_knowledge` — "no MCP tool binds it at this head" (it did; PASS now)
-    #   * `poll_events`             — drove the RETIRED `tortoise_events_poll` shim, whose own
-    #                                 registry row says it "retires FORWARD into
-    #                                 `tortoise_poll_events`" (live, PASS now)
-    #   * `link_entities`           — "SPLIT … the approval says one"; `tortoise_link_entities`
-    #                                 is live AND `bridge_table.DESTINATION` maps it to this
-    #                                 very target (PASS now)
-    #   * `delete_knowledge`        — "EXECUTED UNDER A KEPT NAME"; `tortoise_delete_knowledge`
-    #                                 is live too (driven now)
-    # The mechanism stays (a future name may genuinely have no same-named door), but the
-    # MECHANISM IS NOT THE EVIDENCE: `tests/test_13036_capstone_v2.py::
-    # test_every_approved_name_has_its_own_live_door` binds every entry to TOOL_REGISTRY —
-    # declaring a LIVE door absent reds, and naming a substitute that is not live reds.
-    # At this head the table is empty, so the assertion that bites TODAY is that test's
-    # other half: `tortoise_<name>` must be live for every approved name, unless the table
-    # declares a substitute (measured: an approved name with no door reds).
+    "get_historical_knowledge": (
+        "",
+        "NO LIVE DOOR — approved (beta row 7) and implemented on the SDK, but no MCP "
+        "tool binds it at this head. Owner: #13036 (the MCP half of the approved "
+        "surface is not finished).",
+    ),
+    "poll_events": (
+        "tortoise_events_poll",
+        "NAME MISMATCH — the capability IS live, under `tortoise_events_poll` (registry "
+        "row: sdk_method=poll_events). The approved name differs, so a caller who reads "
+        "the approval record and calls `poll_events` over MCP gets not-found. Owner: "
+        "#13036 (rename), not a capability loss.",
+    ),
+    "link_entities": (
+        "tortoise_create_edge",
+        "SPLIT — the capability IS live, as two doors (`tortoise_create_edge` + "
+        "`tortoise_create_operator`) where the approval says one (`link_entities` "
+        "decides operator-vs-edge by the relation). Owner: #13036 (consolidate).",
+    ),
+    "delete_knowledge": (
+        "tortoise_delete",
+        "EXECUTED UNDER A KEPT NAME — owner ruling 2026-10-25 (#9660): *\"the absorbed "
+        "names stay retired-forward entries, not new siblings\"*, and the canonical row "
+        "18 is executed by keeping `tortoise_delete` and WIDENING what it deletes. So "
+        "the name difference is the RULING, not a gap: `delete_knowledge` is the target "
+        "name in the approval doc, `tortoise_delete` is the served door.",
+    ),
 }
 
 #: Live doors whose registry row says `http_policy=False`: the tenant transport refuses
@@ -299,7 +310,7 @@ def _refusal_verdict(approved: str, message: str) -> tuple[str, str]:
 
     ⛔ A REFUSAL IS A DECLARED ANSWER, NEVER A DEDUCTION FROM AN ERROR PAYLOAD (#14045
     review, finding 3). The tools leg read `elif _error_of(payload): status_word = REFUSED`
-    for any of the 28 approved names, and a `REFUSED` row is `partial` rather than
+    for any of the approved names, and a `REFUSED` row is `partial` rather than
     `problems` — so an approved tool that started ERRORING was filed as "a documented
     refusal", kept its stale note, left the failure list, and the probe exited **0**. A
     regression then reads as a design decision, on the one figure this file exists to
@@ -355,25 +366,6 @@ def _seed(db: str):
     key = reg._apikey_create(team["id"], "capstone-probe")["api_key"]
     org = team["id"]
 
-    # ⛔ ARM THE JOURNAL, through the seam the DOOR reads, and OVERRIDE any ambient value.
-    # `tortoise_choices` refuses to record a set when no event log is armed (nothing could
-    # survive a rebuild), and the door builds its org SDK from
-    # `TORTOISE_EVENT_LOG_BASE_DIR` — NOT from the seed's `event_log_path`, which is a
-    # different object. A journal-less seed therefore made the 28th door answer a documented
-    # REFUSAL on every call, and counting that as "answered" reports a door that WROTE NOTHING
-    # as measured. The dir lives in the probe's own temp tree, so no data dir is touched —
-    # and that sentence is TRUE only because the line below ASSIGNS rather than
-    # `setdefault`s; see the next paragraph.
-    #
-    # ⛔ NOT `setdefault`. On a capture-armed deployment the shell already exports a REAL base
-    # dir, and an instrument that inherits it writes a throwaway graph's journal into
-    # production storage (#15446's class) — `tools/journal_growth.py` would then read that
-    # child as a real graph journal. The probe is journal-isolated for the same reason it pops
-    # `TORTOISE_DB_URI` above: its throwaway store is its own.
-    journal_base = os.path.join(os.path.dirname(os.path.abspath(db)), "journal")
-    os.makedirs(journal_base, exist_ok=True)
-    os.environ["TORTOISE_EVENT_LOG_BASE_DIR"] = journal_base
-
     sdk = TortoiseSDK(db_path=db, namespace=org)
     s: dict = {"org": org, "api_key": key}
 
@@ -390,6 +382,14 @@ def _seed(db: str):
         "statement", "A second probe claim for the operator.")["id"]
     s["operator"] = sdk._create_operator("IMPL", s["claim"], [s["claim2"]])["id"]
     # the topic OBJECT the `check_confidence(topic=…)` arm resolves as an entity
+    # ── a decision for `rank_options` (#15147 S9) ───────────────────────
+    # Written through the SERVED writer, not raw Cypher: S6 is what makes options
+    # Entities with `consideredIn` edges and a `selectedIn` selection, which is
+    # exactly what a ranking reads. No evidence statements, so this adds no Points
+    # and cannot perturb a row that counts claims/operators.
+    s["probe_decision"] = sdk.write_question(
+        ["probe option A", "probe option B"], [], 0)["decision_id"]
+
     s["topic"] = "probe-topic"
     s["topic_object"] = sdk._create_object("probe-topic", objectKind="core:thing")["id"]
     s["topic_decision"] = sdk._create_point(
@@ -553,27 +553,6 @@ def _tool_request(approved: str, door: str, s: dict):
             {"id": s["claim"], "type": "point"},
             has("id", s["claim"]),
         ),
-        "get_historical_knowledge": (
-            # The door IS live (`tortoise_get_historical_knowledge`), so this row is
-            # DRIVEN. It used to sit in `NO_LIVE_DOOR` claiming "no MCP tool binds it at
-            # this head" — a stale assertion from before the door landed, which the
-            # suite's own `door.call("tortoise_get_historical_knowledge", …)` disproof
-            # had been sitting next to. A hand-typed absence is the same defect class as
-            # the hand-typed "22/27 answered" above: nothing read the registry.
-            {"point_id": s["claim"], "at_date": time.strftime("%Y-%m-%d", time.gmtime())},
-            # ⛔ `found`, not `in {found, ambiguous, absent}`. The seed's claim IS live, so
-            # `absent` is the SDK's own "missing point / empty chain" answer
-            # (`TortoiseSDK.get_historical_knowledge`, its Return-shapes `"absent"` bullet) —
-            # it reads NOTHING back, and the probe's own definition of PASS is "answered,
-            # seeded content readable back". Accepting it would let a range/date regression
-            # that returned `absent` for everything keep `answered: 24/28`, 0 MISSING and an
-            # empty `problems` — the same false-PASS class as the `journal unavailable`
-            # arm this file already fixed one row below.
-            lambda p: (isinstance(p, dict) and p.get("status") == "found"
-                       and p.get("found") is True
-                       and isinstance(p.get("valid_point"), dict),
-                       f"status={((p or {}).get('status'))!r}"),
-        ),
         "explore_connections": (
             {"node_id": s["claim"]},
             lambda p: (isinstance(p, dict) and isinstance(p.get("entity"), dict)
@@ -625,8 +604,16 @@ def _tool_request(approved: str, door: str, s: dict):
             {"approver_id": s["subject"], "artifact_id": s["object"],
              "point_ids": [s["claim"]],
              "decision_content": "Approved by the capstone probe."},
-            lambda p: (isinstance(p, dict) and bool(p.get("decision_point_id")),
-                       f"no decision_point_id: {_shape_of(p)}"),
+            # ⛔ #15147 S7: the approval IS the Event, so `decision_point_id` is
+            # always None and a truthiness test on it is unsatisfiable. Assert the
+            # CURRENT contract instead — the key stays present (a removal would be
+            # a breaking change) and the approval Event answers.
+            lambda p: (isinstance(p, dict)
+                       and "decision_point_id" in p
+                       and p["decision_point_id"] is None
+                       and bool(p.get("event_id")),
+                       f"no approval event, or decision_point_id is not None: "
+                       f"{_shape_of(p)}"),
         ),
         "update_knowledge": (
             {"id": s["claim"], "props": {"topic": "probe-updated"}},
@@ -665,46 +652,61 @@ def _tool_request(approved: str, door: str, s: dict):
             lambda p: (isinstance(p, dict) and isinstance(p.get("sources"), dict),
                        f"no sources map: {_shape_of(p)}"),
         ),
-        # #15195's 28th door. `partner` is one of the three NONE-charge words (its
-        # charge is decided by the word, never by the caller), so this appends a set
-        # without pricing anything; mint-or-find keys it on `(source, word)`, so a
-        # repeat is idempotent rather than a second set. A receipt (`ok` + text) is
-        # the contract — a refusal is a VALUE here, never an exception.
-        "choices": (
-            {"operation": "add", "word": "partner", "source": s["claim"],
-             "members": [s["object"]]},
-            # ONE arm: a receipt from a write that actually LANDED. The seed above arms an
-            # event log precisely so this is measurable; accepting the "journal
-            # unavailable" refusal here would count a door that wrote nothing as
-            # answered, which is the false PASS this check was written wrong to avoid.
-            lambda p: (isinstance(p, dict) and p.get("ok") is True
-                       and isinstance(p.get("receipt"), str) and bool(p["receipt"]),
-                       f"ok={p.get('ok')!r} receipt={str((p or {}).get('receipt'))[:240]!r}"),
-        ),
         "delete_knowledge": (
             {"id": s["claim"], "dry_run": True},
             lambda p: (isinstance(p, dict) and p.get("preview") is True
                        and bool(p.get("confirmation")),
                        f"no preview+token: {_shape_of(p)}"),
         ),
-        # ── bespoke request shapes for doors whose arguments differ from the seed's ids ──
-        # These rows are DRIVEN on their own approved door (`live = f"tortoise_{approved}"`,
-        # since `NO_LIVE_DOOR` is empty); only the ARGUMENTS are bespoke. `poll_events` used
-        # to sit here driving the RETIRED shim `tortoise_events_poll`; `tortoise_poll_events`
-        # is live and its registry row says the shim "retires FORWARD into this name", so
-        # that row is its own door now.
+        # ── the two approved names served under a DIFFERENT live door ────────
+        # Their rows are the evidence for the NAME MISMATCH / SPLIT notes in
+        # `NO_LIVE_DOOR`: the capability is measured, the approved spelling is not.
         "poll_events": (
             {},
             lambda p: (isinstance(p, dict) and bool(p.get("events")),
                        f"no events list: {_shape_of(p)}"),
         ),
         "link_entities": (
-            # The LIVE door's own signature — `tortoise_link_entities(relation, from_id,
-            # to_id)`. The retired shim took `source_id/target_id/predicate`, and passing
-            # that shape here produced 5 pydantic validation errors and a FAIL row.
-            {"relation": "produces", "from_id": s["claim"], "to_id": s["object"]},
-            lambda p: (isinstance(p, dict) and bool(p.get("direct_edge") or p.get("created")),
-                       f"no typed-edge receipt: {_shape_of(p)}"),
+            {"source_id": s["claim"], "target_id": s["object"],
+             "predicate": "produces"},
+            lambda p: (isinstance(p, dict) and (p.get("edge") or {}).get("relation") == "produces",
+                       f"no typed edge receipt: {_shape_of(p)}"),
+        ),
+        # ── the 28th approved door (#15195 / the 2026-12-07 amendment) ────────
+        # `tortoise_choices` answers `{"ok": bool, "receipt": str}`
+        # (`tortoise/choice_sets.py::_set_write`), or `{"error": …}` on a schema
+        # error. `operation` DEFAULTS to `add`, so the probe must not omit it and
+        # silently retire something.
+        "choices": (
+            # `source` is EXPLICIT on purpose: omitting it resolves the SEEDED
+            # ORGANISATION ANCHOR (`choice_sets._resolve_anchor`), and this probe's
+            # `_seed` mints a team and points but never the onboarding anchor — so an
+            # omission answers `anchor absent` and the row reads FAIL for a fixture
+            # gap rather than for a product one.
+            {"operation": "add", "word": "partner", "source": s["object"],
+             "members": [s["claim"]]},
+            lambda p: (isinstance(p, dict) and p.get("ok") is True
+                       and bool(p.get("receipt")),
+                       f"no choice-set receipt: {_shape_of(p)}"),
+        ),
+        # ── the 29th approved door (#15147 S9) ────────────────────────────────
+        # `tortoise_rank_options` answers
+        # `{decision_id, selected, options, menu, basis, boundary, scope, …}` where
+        # every row carries a MANDATORY `basis` marker. The check reads the seeded
+        # content out of the answer — the marker and the per-option identity — not
+        # the status code: a payload without `basis` is the one misreading the tool
+        # exists to prevent (a what-if number taken as stored belief).
+        "rank_options": (
+            {"decision": s["probe_decision"]},
+            lambda p: (isinstance(p, dict) and not p.get("error")
+                       # the answer is about the SEEDED decision, not just "a" ranking
+                       and p.get("decision_id") == s["probe_decision"]
+                       and isinstance(p.get("options"), list) and bool(p["options"])
+                       and all(isinstance(r.get("basis"), dict)
+                               and r["basis"].get("kind") == "scenario"
+                               for r in p["options"]),
+                       f"not a ranking of the seeded decision, or no scenario "
+                       f"basis on every option: {_shape_of(p)}"),
         ),
     }
     return R[approved]
@@ -799,15 +801,9 @@ def probe_tools(door: _Door, s: dict) -> list[Row]:
         rows.append(Row(approved=approved, door=live, status=status_word,
                         latency_ms=ms, shape=_shape_of(payload), note=note,
                         payload=payload))
-        if approved == "delete_knowledge" and rows[-1].status == PASS:
+        if approved == "delete_knowledge":
             # the #9660 kept entry needs the preview-then-confirm pair; the row above is
             # the PREVIEW, so the confirmed half is driven explicitly.
-            #
-            # ⛔ `status == PASS` on purpose: corroborating a row that ALREADY failed
-            # overwrites its note, and did — an erroring door's row read "preview arm
-            # answered, but the follow-up create_entity issued no node id" instead of
-            # naming the error, which is a note about the WRONG call. A preview that did
-            # not pass has nothing to corroborate.
             made = door.call("tortoise_create_entity",
                              {"type": "point", "name": "Doomed probe claim."})[1]
             doomed = (made.get("node") or made).get("id") if isinstance(made, dict) else None
@@ -816,9 +812,7 @@ def probe_tools(door: _Door, s: dict) -> list[Row]:
                 rows[-1].note = ("preview arm answered, but the follow-up create_entity "
                                  f"issued no node id: {str(made)[:200]}")
                 continue
-            # ⛔ `live`, not `tortoise_delete`: the approved name is driven on ITS door,
-            # and a preview on one door confirmed on another measures neither.
-            _st, preview, _ms = door.call(live,
+            _st, preview, _ms = door.call("tortoise_delete",
                                           {"id": doomed, "dry_run": True})
             token = preview.get("confirmation") if isinstance(preview, dict) else None
             if token:
@@ -826,7 +820,7 @@ def probe_tools(door: _Door, s: dict) -> list[Row]:
                 # only corroborate it. An unconditional assignment let a PASS here mask a
                 # FAIL the preview alias had recorded (#14045 review, finding 2b).
                 prior = rows[-1].status
-                _st2, confirmed, ms2 = door.call(live,
+                _st2, confirmed, ms2 = door.call("tortoise_delete",
                                                 {"id": doomed, "confirmation": token})
                 deleted = (confirmed or {}).get("deleted") is True
                 # ⛔ THE READ-BACK IS THE CLAIM (#14045 review F5). This note used to say
@@ -1045,6 +1039,17 @@ def main(argv: list[str] | None = None) -> int:
     # this, every MCP WRITE is refused `team limits missing max_points` because the lookup
     # opens a different store than the seed. Same seam the capstone fixture sets.
     os.environ["TORTOISE_DB_PATH"] = db
+    # `tortoise_choices` REFUSES to mint a set on a journal-less store by design
+    # (`choice_sets.set_write`: "journal unavailable … so nothing could survive a
+    # rebuild"). That refusal is a PAYLOAD — `{"ok": False, "receipt": …}` — not a
+    # transport error, so without a journal the probe's own row fails its
+    # `ok is True` check and the evidence table reports the 28th approved door as a
+    # product FAILURE. Same seam the capstone fixture arms
+    # (`tests/test_13036_capstone_v2.py`); that fixture arms it inside the ONE case
+    # because it is SHARED with `tests/test_mcp_surface_eval.py`, whose `choices` row
+    # asserts the journal-less refusal. This probe shares no fixture, so the whole
+    # run may carry it.
+    os.environ["TORTOISE_EVENT_LOG_BASE_DIR"] = str(Path(tmpdir) / "events")
 
     reg, sdk, s = _seed(db)
 

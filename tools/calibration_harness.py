@@ -203,17 +203,50 @@ EVK = {"decision", "occurrence", "deployment", "review", "extraction",
 # `tests/test_kind_vocabulary_consistency.py`
 # ::test_calibration_harness_core_vocabulary_is_the_canonical_set.
 CORE_VOCAB = {f"core:{k}" for k in CANONICAL_OBJECT_KINDS}
+# The pack half is hand-typed, and the same false green applies one axis over (#15643):
+# `product-strategy:architecture` was retired by the owner ruling while this set still carried it
+# and neither replacement — so an extractor correctly emitting `component`/`interface` (the two
+# labels the menu now offers) scored `minted`, and an extractor emitting the RETIRED label scored
+# clean. Two guard legs now share this set (`tests/test_kind_vocabulary_consistency.py`):
+#   ::test_calibration_harness_pack_vocabulary_names_no_retired_pack_kind — nothing here may name
+#     a kind no shipped pack declares (the direction a RETIREMENT travels), and
+#   ::test_calibration_harness_pack_vocabulary_covers_every_kind_the_prompt_names — every
+#     namespaced kind the BUILT extraction prompt names must be scoreable here, because
+#     `minted`/`validate_stream` otherwise penalise the very emission the prompt asked for
+#     (measured at `aefc9953bf`: 20 labels — 18 once the two replacements above are counted in).
+# The retired spelling is deliberately NOT kept readable here: it must score `minted`, exactly as
+# `core:document` and `core:concept` do above (a legacy spelling stored on a row is read through
+# `pack_registry.LEGACY_KIND_ALIASES`, which is a read path and not this measurement). The
+# coverage leg below is what added `product-strategy:capability`: `#15684` declared it on `main`
+# after this set was written, and the leg caught the gap at the merge rather than shipping a
+# prompt label that scored `minted`. Entries
+# below that the extraction prompt does not name (`dev:database`, `dev:software`,
+# `dev:infrastructure`, `marketing:competitorContent`, `marketing:keyword`, `pm:kanbanBoard`) are
+# declared kinds with no `kindDef` — stored rows and relation endpoints name them. (`dev:api` is
+# the seventh such kind and the one exception: the prompt names it ONCE, in the CONFUSABLE GUARD,
+# as a label NOT to choose — never as its own offered label — so the coverage leg sees it and it
+# stays scoreable for the stored rows that carry it. ⛔ Not via `interface`'s description: that text
+# names the bare type word `api` (never the namespaced `dev:api`), and the coverage leg matches
+# `ns:kind` only, so the guard line is what keeps this entry.)
 VOCAB = CORE_VOCAB | {
          "product-strategy:product", "product-strategy:feature",
          "product-strategy:customer", "product-strategy:competitor",
          "product-strategy:customerSegment", "product-strategy:market",
-         "product-strategy:requirement", "product-strategy:architecture",
+         "product-strategy:requirement", "product-strategy:component",
+         "product-strategy:interface", "product-strategy:capability",
+         "product-strategy:customerProblem",
+         "product-strategy:jobToBeDone", "product-strategy:useCase",
+         "product-strategy:userJourney", "product-strategy:valueProposition",
+         "product-strategy:workflow",
          "dev:epic", "dev:issue", "dev:code", "dev:api", "dev:database",
-         "dev:software", "dev:infrastructure",
+         "dev:software", "dev:infrastructure", "dev:architectureDoc",
+         "dev:bug", "dev:incident", "dev:pullRequest", "dev:risk", "dev:runbook",
+         "dev:technicalDebt", "dev:theme",
          "dev:doraMetric", "marketing:campaign", "marketing:content",
          "marketing:channel", "marketing:audience", "marketing:keyword",
-         "marketing:competitorContent", "pm:issue", "pm:sprint",
-         "pm:kanbanBoard", "pm:card"}
+         "marketing:competitorContent", "marketing:contentBrief",
+         "marketing:contentPerformance", "pm:issue", "pm:sprint",
+         "pm:kanbanBoard", "pm:card", "pm:estimate", "pm:retrospective"}
 
 
 def metrics(d: dict) -> dict:

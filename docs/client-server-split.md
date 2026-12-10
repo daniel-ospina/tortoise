@@ -322,11 +322,42 @@ the same class reached by a variable-name mismatch).
    Server text is quoted as evidence, but a credential VALUE echoed back by the
    server is redacted before it reaches the harness's transcript or logs.
 
-   One operational knob: `TORTOISE_MCP_BRIDGE_TIMEOUT` is the seconds allowed per
-   forwarded request (default 120, declared in `.env.example`). It is generous on
-   purpose because a `tortoise_search` carries the server's own wait budget; a
-   legitimately slow call is answered by raising it, not by reading the resulting
-   timeout as an outage. A malformed value falls back to the default.
+   Two operational knobs, because the CLIENT does not use one budget per kind
+   (#15535): `TORTOISE_MCP_BRIDGE_TIMEOUT` governs `tools/call` ONLY — every other
+   method, `tools/list` included, takes the short leg — and
+   `TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT` governs everything
+   that is not one — `initialize`, `tools/list`, `notifications/*`, `ping`,
+   `resources/*`, `prompts/*` (defaults 3580 s and 40 s, both declared in
+   `.env.example`). Each default is DERIVED from the client's own number for that
+   kind rather than chosen: the harness passes 3 600 000 ms for `callTool` and
+   60 000 ms for `initialize`/`tools/list`, and each leg subtracts the same 20 s
+   diagnostic margin. The call budget therefore covers what the client is still
+   waiting for — a `tortoise_search` carries the server's own wait budget — and it
+   is the wall time the bridge will spend on a call, so a hung call is answered
+   with a named error instead of silencing the rest of the session. ⛔ It was 120 s
+   before #15535, which was NOT a wall clock but httpx's per-read bound (reset
+   forever by the endpoint's 15 s keepalive), so the old bridge did not truncate
+   long calls; making the leg a clock at 120 s would have created that truncation. The
+   handshake budget is deliberately BELOW the harness's own per-request budget
+   (60 000 ms for `initialize` and for `tools/list`, which takes the MCP SDK's
+   `DEFAULT_REQUEST_TIMEOUT_MSEC` rather than the entry's `timeoutMs`), so the
+   bridge writes its own named timeout before the client abandons the request — a
+   bridge budget above the client's makes its diagnosis unreachable. It is a
+   WALL-CLOCK budget rather than an idle one because the endpoint keeps the
+   response stream alive with a keepalive comment every 15 s, and an idle bound
+   never fires on a stream that is open but not answering; the clock is evaluated
+   when bytes arrive, so detection is the next keepalive after the deadline —
+   40 s + 15 s = 55 s while the pings keep coming, and 40 s + 20 s = 60 s, the
+   client's own budget, if the stream also goes silent, since the read bound is
+   capped at that same 20 s margin. That cap is a SILENCE bound on the handshake
+   leg only — a gap longer than the margin with no bytes is reported as a timeout
+   even inside the budget, which is deliberate, while the `tools/call` leg is left
+   uncapped so a legitimately quiet hour-long call is never truncated. Neither knob
+   raises the connect/write/pool phases, which are each capped at 10 s: those bound
+   the wait before a request is handed over, not the wait for a reply, and a longer
+   connect is reported as unreachable rather than waited out. Both resolved
+   values are printed at startup beside the credential line, and a malformed value
+   falls back to its default.
 
 **WHICH SOURCE IS ACTUALLY LIVE — stated, because "reads the live environment" is
 too generous.** The bridge is a CHILD process, so its environment is a snapshot

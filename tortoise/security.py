@@ -89,6 +89,14 @@ KNOWN_REL_TYPES: frozenset[str] = frozenset({
     "performs", "produces", "uses", "authoredBy", "ownedBy", "managedBy",
     "hasMember", "holdsRole", "memberOf", "reportsTo", "participatesIn",
     "related", "dependsOn",
+    # #15642 (owner ruling 2026-12-09): the operating-model relations, added to
+    # `_VALID_EDGE_PREDICATES` in the same change. This row is the OTHER half of
+    # that pair, and `tests/test_security.py`
+    # ::test_known_rel_types_covers_the_writable_structural_vocabulary is what
+    # holds them together: the structural mint interpolates its type, so the
+    # inventory scan above cannot see it, and a missing row means live write
+    # succeeds while `rebuild_all` RAISES on the journal carrying the edge.
+    "realises", "serves", "access",
     # #15147 S4: the decision menu (`(entity)-[:consideredIn]->(:Event)`).
     # ⛔ THIS ROW IS LOAD-BEARING AND IS NOT CAUGHT BY THE INVENTORY SCAN BELOW.
     # The scan greps literal `-[:TYPE]` spellings, and `create_edge` interpolates
@@ -100,6 +108,10 @@ KNOWN_REL_TYPES: frozenset[str] = frozenset({
     # row was added. `tests/test_security.py` now asserts the writable set is a
     # SUBSET of this allowlist, which is the half the inventory scan cannot see.
     "consideredIn",
+    # #15195: the decision SELECTION. Must be here or it is live-only: the live
+    # write would succeed and `rebuild_all` would RAISE on the journal it is
+    # supposed to restore (the shape this list's comment above records).
+    "selectedIn",
     # Organisational / registry / session
     "BELONGS_TO", "FOR_TEAM", "CONTAINS", "SUPPORTS",
     "INFORMED_BY", "PRODUCES",

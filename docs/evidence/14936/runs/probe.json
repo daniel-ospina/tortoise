@@ -1,0 +1,475 @@
+{
+  "narrative": {
+    "threshold": 0.45,
+    "emitted_points": 31,
+    "emitted_entities": 36,
+    "emitted_operators": 7,
+    "gated": {
+      "total": 25,
+      "matched": 8,
+      "kind_match": 0,
+      "linked": 8,
+      "matched_and_linked": 8
+    },
+    "all": {
+      "total": 45,
+      "matched": 15,
+      "kind_match": 0,
+      "linked": 15,
+      "matched_and_linked": 15
+    },
+    "items": [
+      {
+        "id": 1,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.2174,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 2,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": true,
+        "overlap": 0.625,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 3,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": true,
+        "overlap": 0.8,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 4,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": true,
+        "overlap": 0.9412,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 5,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.2727,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 6,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": true,
+        "overlap": 0.5,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 7,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.3571,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 8,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.1875,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 9,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.2667,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 10,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.3333,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 11,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.2727,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 12,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.1111,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 13,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": true,
+        "overlap": 0.625,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 14,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.1905,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 15,
+        "lane": "A",
+        "gold_kind": "`core:decision`",
+        "matched": true,
+        "overlap": 0.6667,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 16,
+        "lane": "A",
+        "gold_kind": "`core:target`",
+        "matched": true,
+        "overlap": 0.75,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 17,
+        "lane": "A",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.2308,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 18,
+        "lane": "B",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.4118,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 19,
+        "lane": "B",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.2857,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 20,
+        "lane": "B",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.2222,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 21,
+        "lane": "B",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.3333,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 22,
+        "lane": "B",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.4375,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 23,
+        "lane": "B",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": true,
+        "overlap": 0.6,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 24,
+        "lane": "B",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.3571,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 25,
+        "lane": "B",
+        "gold_kind": "`core:decision`",
+        "matched": false,
+        "overlap": 0.0909,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 26,
+        "lane": "C",
+        "gold_kind": "`core:statement`",
+        "matched": true,
+        "overlap": 0.7857,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 27,
+        "lane": "C",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": true,
+        "overlap": 0.5455,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 28,
+        "lane": "C",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.4,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 29,
+        "lane": "C",
+        "gold_kind": "`dev:risk`",
+        "matched": true,
+        "overlap": 0.6316,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 30,
+        "lane": "C",
+        "gold_kind": "\u2014",
+        "matched": false,
+        "overlap": 0.2857,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 31,
+        "lane": "C",
+        "gold_kind": "\u2014",
+        "matched": false,
+        "overlap": 0.1667,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 32,
+        "lane": "C",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": false,
+        "overlap": 0.0833,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 33,
+        "lane": "C",
+        "gold_kind": "\u2014",
+        "matched": false,
+        "overlap": 0.3333,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 34,
+        "lane": "C",
+        "gold_kind": "\u2014",
+        "matched": false,
+        "overlap": 0.25,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 35,
+        "lane": "C",
+        "gold_kind": "`dev:risk`",
+        "matched": false,
+        "overlap": 0.1,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 36,
+        "lane": "C",
+        "gold_kind": "`core:target`",
+        "matched": true,
+        "overlap": 0.7692,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 37,
+        "lane": "C",
+        "gold_kind": "`core:decision`",
+        "matched": false,
+        "overlap": 0.1429,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 38,
+        "lane": "C",
+        "gold_kind": "`agent-ops:rule`",
+        "matched": true,
+        "overlap": 0.5,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 39,
+        "lane": "D",
+        "gold_kind": "\u2014",
+        "matched": false,
+        "overlap": 0.2,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 40,
+        "lane": "D",
+        "gold_kind": "\u2014",
+        "matched": true,
+        "overlap": 0.5,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 41,
+        "lane": "D",
+        "gold_kind": "\u2014",
+        "matched": true,
+        "overlap": 0.6667,
+        "kind_match": false,
+        "linked": true,
+        "emitted_kind": "unclassified"
+      },
+      {
+        "id": 42,
+        "lane": "D",
+        "gold_kind": "\u2014",
+        "matched": false,
+        "overlap": 0.2727,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 43,
+        "lane": "E",
+        "gold_kind": "\u2014",
+        "matched": false,
+        "overlap": 0.0,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 44,
+        "lane": "E",
+        "gold_kind": "\u2014",
+        "matched": false,
+        "overlap": 0.0,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      },
+      {
+        "id": 45,
+        "lane": "E",
+        "gold_kind": "\u2014",
+        "matched": false,
+        "overlap": 0.1667,
+        "kind_match": false,
+        "linked": false,
+        "emitted_kind": ""
+      }
+    ],
+    "arm": "narrative"
+  }
+}

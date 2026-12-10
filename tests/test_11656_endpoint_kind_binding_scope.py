@@ -16,7 +16,10 @@ produced the same way: asserted from a partial reading instead of re-measured.
     not rebuild).
   * "a `create_edge`-only pin leaves 31 untested" — 3 declarations also bind the structural path
     (`hasPart`, `dependsOn`, and `ownedBy` since `#11001`), so 37
-    (this line read "31 → 30" before `main` added three). ⛔ The kind-bearing POPULATION is not restated
+    (this line read "31 → 30" before `main` added three). That was the population the review counted;
+    a FOURTH joining later — `realises`, once `#15666`'s relations ruling made it a predicate the
+    structural writer accepts and this repo's `product-strategy` pack declared it over two kinds —
+    is the change the routing guard below reds on. ⛔ The kind-bearing POPULATION is not restated
     here: it moves with every pack declaration (#15195 moved it again) and the census artifact is its
     graded home.
 
@@ -329,7 +332,7 @@ class TestTheInventoryTheScopeCites:
     (#15195's charged-set decision moved it again), and a remembered one is what reddened
     `main`. What IS graded is the SHAPE of the inventory — the routing, the mechanism set, the
     kind/axis map, and the per-declaration IDENTITY of which predicates and which universes are
-    involved (that identity IS the shape, so `test_the_repeated_predicates_are_addresses_contains_targets`
+    involved (that identity IS the shape, so `test_every_repeated_predicate_carries_kinds_on_distinct_pairs`
     and `test_the_declarations_a_naive_binding_test_would_disable_are_fourteen` are shape assertions,
     not remembered totals) — while the aggregate figures
     live in the census artifact
@@ -354,34 +357,50 @@ class TestTheInventoryTheScopeCites:
 
         ⚠️ **Not the same population as §1.1's direct-shape split.** That one excludes the ONE
         Point-involved row (`agent-ops:groundedIn`); this one is the **operator-path-only** population
-        (its complement is `hasPart`/`dependsOn`/`ownedBy`, which ALSO bind the structural path). The two
-        sets differ, so citing one where the other is meant sends a lane building pin 14's fixture to the
+        (its complement is `hasPart`/`dependsOn`/`ownedBy`/`realises`, which ALSO bind the structural
+        path). The two sets differ, so citing one where the other is meant sends a lane building pin 14's
+        fixture to the
         wrong set — and omits exactly the one Point-bearing row (`agent-ops:groundedIn`, `Object→Point`)
         §1.1's own paragraph requires that arm to cover.
 
         `relation_write_paths()` is the real routing predicate — the `mechanism` counts above are only a
         proxy for it. ⛔ NO COUNTS are restated here: they move with every pack declaration (#15195's
         charged-set decision removed one), and a remembered population is what reddened `main`. What is
-        graded is the ROUTING: every kind-bearing declaration binds the OPERATOR path, and exactly three
-        (`hasPart`, `dependsOn`, `ownedBy`) ALSO bind the structural path. A change to `CORE_PREDICATES` or
-        to `relation_write_paths` itself must red here rather than leave the scope silently wrong.
+        graded is the ROUTING: every kind-bearing declaration binds the OPERATOR path, and exactly four
+        (`hasPart`, `dependsOn`, `ownedBy`, `realises`) ALSO bind the structural path. ⛔ That identity set
+        is the SHAPE this guard exists to grade, not a remembered population: `realises` joined it when
+        `#15666` put the predicate in the structural writer's accepted set, so the row this repo declares
+        over `feature → capability` writes a real direct edge instead of an operator bridge. A change to
+        `CORE_PREDICATES` or to `relation_write_paths` itself must red here rather than leave the scope
+        silently wrong.
         """
         from tortoise.pack_registry import relation_write_paths
 
         bearing = _kind_bearing(_declared_relations())
         structural = [r["predicate"] for r in bearing if "structural" in relation_write_paths(r)]
-        assert sorted(structural) == ["dependsOn", "hasPart", "ownedBy"], sorted(structural)
+        # The SET, not the multiset: the SHAPE this guard grades is WHICH predicates
+        # bind the structural path, and a new ROW on one of them (declaring
+        # `hasPart` a second time — as `#15643` does for
+        # `component → interface`) must not red here with the routing intact.
+        assert set(structural) == {"dependsOn", "hasPart", "ownedBy", "realises"}, sorted(set(structural))
         assert all("operator" in relation_write_paths(r) for r in bearing), "every one rides the operator path"
 
-    def test_haspart_is_declared_exactly_once(self):
+    def test_haspart_is_declared_as_a_predicate_not_only_as_a_semantics_value(self):
         """⛔ The review's P1: revision 1 claimed "4 packs, 4 different pairs".
 
-        `hasPart` appears as a *predicate* once. The four rows revision 1 counted carry `semantics: hasPart`
-        on four different predicates — a meaning, not a declaration.
+        `hasPart` appears as a declared *predicate* on two rows at this head — `dev:theme → dev:epic`
+        (the one #11656 measured) and `product-strategy:component → product-strategy:interface`, added
+        by `#15643`'s part-of row. The number is not the invariant: what reds here is a row that
+        states its meaning through `semantics: hasPart` while declaring a DIFFERENT predicate, which
+        is the miscount revision 1 made (`semantics` read as `predicate`).
         """
         haspart = [r for r in _declared_relations() if r.get("predicate") == "hasPart"]
-        assert len(haspart) == 1, [(r["_ns"], r.get("fromKind"), r.get("toKind")) for r in haspart]
-        assert (haspart[0]["fromKind"], haspart[0]["toKind"]) == ("dev:theme", "dev:epic")
+        pairs = {(r["_ns"], r["fromKind"], r["toKind"]) for r in haspart}
+        assert ("dev", "dev:theme", "dev:epic") in pairs, sorted(pairs)
+        assert len(pairs) == len(haspart), (
+            "a `hasPart` predicate row is declared twice over the same pair "
+            f"— a duplicate declaration, not a second connection: {sorted(pairs)}"
+        )
 
         # The miscount's source: `semantics: hasPart` rides SEVERAL DIFFERENT predicates — **five** rows over
         # **four** distinct predicates at this head (`decomposesInto`, `contains` ×2, `partOf`,
@@ -460,17 +479,37 @@ class TestTheInventoryTheScopeCites:
                 axis,
             )
 
-    def test_the_repeated_predicates_are_addresses_contains_targets(self):
-        """D3's evidence, on the correct rows (the corrected §1.3 / brief §4.4)."""
+    def test_every_repeated_predicate_carries_kinds_on_distinct_pairs(self):
+        """D3's evidence, on the correct rows (the corrected §1.3 / brief §4.4).
+
+        A predicate declared on more than one row is a MULTIPLICITY case only if the rows name
+        DIFFERENT pairs: two declarations of one pair is a duplicate declaration, which is the
+        miscount revision 1 made (`semantics: hasPart` read as `predicate: hasPart`). The counts
+        are a SNAPSHOT and move with every pack declaration (`#15643` added `hasPart` and
+        `realises` a second time each), so the population is pinned as a figure while the
+        distinctness is asserted for EVERY repeated predicate — the name says what it grades.
+        """
         bearing = _kind_bearing(_declared_relations())
         counts = Counter(r.get("predicate") for r in bearing)
         repeated = {p: n for p, n in counts.items() if n > 1}
+        # `hasPart` and `realises` became multiplicity cases at `#15643`'s second rows
+        # (`component → interface`, `component → capability`); the figures below are the
+        # population at this head.
         assert repeated == {"addresses": 8, "contains": 2, "targets": 2, "assignedTo": 2,
-                            "hasTarget": 2}, repeated
+                            "hasTarget": 2, "hasPart": 2, "realises": 2}, repeated
+
+        # ⛔ The part the NAME promises, for every repeated predicate: each one's rows name
+        # DISTINCT pairs. Without this leg the count assertion alone would pass over a
+        # duplicate declaration over the same pair — the exact shape this test exists to
+        # falsify — so `hasPart`/`hasTarget`/`contains`/… are covered as well as `addresses`.
+        for predicate, count in repeated.items():
+            rows = [r for r in bearing if r.get("predicate") == predicate]
+            pairs = {(r["fromKind"], r["toKind"]) for r in rows}
+            assert len(pairs) == count, (
+                f"`{predicate}` is declared {count}× over only {len(pairs)} distinct "
+                f"pair(s) — a duplicate declaration, not a multiplicity case: {sorted(pairs)}")
 
         addresses = [r for r in bearing if r.get("predicate") == "addresses"]
-        pairs = {(r["fromKind"], r["toKind"]) for r in addresses}
-        assert len(pairs) == 8, "8 declarations over 8 DISTINCT pairs — not 8 uses of one pair"
         assert len([r for r in addresses if r["_ns"] == "product-strategy"]) == 4
 
     def test_the_declarations_a_naive_binding_test_would_disable_are_fourteen(self):

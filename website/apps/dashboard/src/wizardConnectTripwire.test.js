@@ -27,7 +27,7 @@ import { dirname, join } from 'node:path'
 import { ONBOARDING_INSTRUCTIONS, WIZARD_CAPTIONS, WIZARD_STEP2_TEXT, wizardPromptText } from './wizardPrompts.js'
 // #3232: the restart cue names the harness from the SAME vocabulary the step-3
 // caption uses, so the rendered cue and the caption cannot drift.
-import { HARNESS_NAMES } from './harnesses.js'
+import { HARNESS_NAMES, HARNESS_SELF_INSTALL } from './harnesses.js'
 // #4637: the pin below asserts against the SHARED quote-aware stripper rather
 // than the local `stripBlockAndWholeLineComments` above, which does not remove
 // inline/trailing `//` — a trailing comment carrying the pinned text kept that
@@ -374,9 +374,18 @@ test('#2756/#2912: the Codex Desktop surface hides the key-mode pills AND the se
   // shared `keyModeToggleable`/`keyRowVisible` derivations (the old per-surface
   // boolean toggle is gone — the surface IS the leaf harness now).
   const owner = ownerBranch()
+  // ⛔ #15545 review: this used to PIN the retyped literal, which is what let a
+  // harness added to every table in harnesses.js (hermes) fall out of the page
+  // with the suite green. The list is DERIVED from `HARNESS_SELF_INSTALL` now —
+  // "the leaves the agent installs for you" — so the pin is on the derivation,
+  // and the coverage assertion below reds if a self-install leaf resolves no
+  // procedure.
   assert.match(owner,
-    /const keyModeToggleable = \['pi', 'cursor', 'claude', 'codex'\]\.includes\(leaf\)/,
-    'the mode pills are offered only to the four agent-driven leaves')
+    /const agentDriven2Step = HARNESS_SELF_INSTALL/,
+    'the agent-driven leaves are the self-install table, not a list retyped here')
+  assert.match(owner,
+    /const keyModeToggleable = agentDriven2Step\.includes\(leaf\)/,
+    'the mode pills are offered to exactly the agent-driven leaves')
   assert.match(owner,
     /const keyRowVisible = harnessKey && leaf !== 'codexDesktop'[\s\S]{0,90}?wizardKeyMode === 'separate' \|\| !keyModeToggleable/,
     'the separate key row never renders on the key-embedding Desktop surface, and manual surfaces always show it')
@@ -561,9 +570,9 @@ test('#2936: every shipped WizardPromptCard reports its copy through the one bea
   // by a count: a per-harness card silently losing its beacon cannot hide among
   // them, and the list is an allow-list of the harness-AGNOSTIC prompts.
   const unattributed = cards.filter((card) => !card.includes('onCopied='))
-  const AGNOSTIC = ['DECIDE_PROMPT', 'HARNESS_DIAGNOSTIC_PROMPT']
+  const AGNOSTIC = ['activeDecide.text', 'HARNESS_DIAGNOSTIC_PROMPT']
   for (const card of unattributed) {
-    const ident = (card.match(/text=\{(\w+)\}/) || [])[1]
+    const ident = (card.match(/text=\{([\w.]+)\}/) || [])[1]
     assert.ok(AGNOSTIC.includes(ident),
       `an unattributed prompt card may only be a harness-agnostic one (${AGNOSTIC.join('/')}), got ${ident}: ${card}`)
   }
@@ -669,8 +678,19 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
   // #3232: the four config-writing leaves (Claude Code, Codex, Cursor, Pi) all
   // render the two-block handshake; Codex Desktop is the ONE leaf that keeps the
   // single-block procedure (a human TOML paste with no agent-facing verify).
-  assert.match(owner, /const agentDriven2Step = \['pi', 'cursor', 'claude', 'codex'\]/,
-    'the four config-writing leaves render the two-block procedure')
+  assert.match(owner, /const agentDriven2Step = HARNESS_SELF_INSTALL/,
+    'every config-writing leaf renders the two-block procedure, derived from the table')
+  // ⛔ #15545 review: the derivation is only worth having if it COVERS. Assert the
+  // source's own invariant — every leaf in the self-install table is a leaf the
+  // two-step arm handles — so a harness can never again be in the tables and out
+  // of this page: hermes was, and rendered a numbered heading with nothing under
+  // it, unreachable from the prompt the same change wrote.
+  assert.ok(HARNESS_SELF_INSTALL.length >= 5,
+    'the derived list must be non-trivial (a shrunk table would pass a vacuous check)')
+  assert.ok(HARNESS_SELF_INSTALL.includes('hermes'),
+    'hermes is a config-writing harness: it must take the two-block handshake, not '
+    + 'fall through to the keyed arm where `procedure` is null and the numbered step '
+    + 'heading renders with nothing under it (#15545 review)')
   assert.match(owner, /\} else if \(leaf === 'codexDesktop'\) \{/,
     'Codex Desktop is the one leaf that keeps the single-block procedure')
   // the derivation is now an identity — the old parallel boolean is gone.
@@ -1157,9 +1177,14 @@ test('#14907 w3: the done screen is a SUCCESS SCREEN — it reports no connectio
   const done = src.slice(i, end)
   assert.match(done, /\{isBuildFork \? \(/,
     'the done step still branches on the fork — the BUILD arm keeps its report (it has no harness step)')
-  // The SELF arm: the prompt, and nothing that reports state.
-  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{DECIDE_PROMPT\}/,
-    "the self fork's whole body is the owner's prompt")
+  // The SELF arm (#15763 amending #14907 wave 3): the 3-chip starter prompt
+  // switcher, the active prompt block, and the 1-line payoff note (no state reports).
+  assert.match(done, /DECIDE_PROMPT_OPTIONS/,
+    'the self fork renders the starter decision prompt switcher')
+  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{activeDecide\.text\}/,
+    'the self fork renders the selected starter prompt')
+  assert.match(done, /\{DECIDE_PAYOFF_NOTE\}/,
+    'the self fork renders the persistent-memory payoff note')
   // The ONE surviving `serverHarnessConnected ? (` is the BUILD arm's own report.
   assert.equal((done.match(/serverHarnessConnected \? \(/g) || []).length, 1,
     'the connection report survives on the BUILD arm only (it has no harness step to move it to)')
@@ -1724,9 +1749,13 @@ test('#3428/#2937 (cycle 8 item 9): the not-connected bodies pin their substanti
     'the page must not presuppose nothing has been filed (a captured session can have written points)')
   assert.doesNotMatch(done, /hasn't filed anything/,
     'nor assert any graph fact the projection cannot establish')
-  // what the self arm says instead, from the one constant:
-  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{DECIDE_PROMPT\}/,
-    'the self arm renders the owner\'s prompt and nothing else')
+  // what the self arm says instead (#15763 amending #14907 wave 3):
+  assert.match(done, /DECIDE_PROMPT_OPTIONS/,
+    'the self arm renders the starter decision options')
+  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{activeDecide\.text\}/,
+    'the self arm renders the selected starter prompt')
+  assert.match(done, /\{DECIDE_PAYOFF_NOTE\}/,
+    'the self arm renders the persistent-memory payoff note')
 })
 
 test('#3428/#2937 (cycle 8 item 5): the stall flag is cleared when the done step is LEFT, not only on re-entry', () => {
@@ -1932,7 +1961,8 @@ test('#3218: the prompt-card labels describe the prompt, never a rival step numb
 // #3218 (item 4): the agent is told to install the skills BEFORE it is told to
 // restart — the old order (restart, then install) made an agent that acted on
 // the cue load the skills directory before the skills existed.
-// #3232: the same ordering applies to ALL FOUR config-writing leaves. Claude
+// #3232: the same ordering applies to EVERY config-writing leaf (the loop below
+// is derived from HARNESS_SELF_INSTALL, so a new family is covered on arrival). Claude
 // Code and Codex used to be excluded because their single prompt carried the
 // verify in-session; they now render the two-block shape, so the invariant is
 // asserted over the whole self-install set — a new leaf cannot join without
@@ -1943,7 +1973,7 @@ test('#3218/#3232: every config-writing step-1 prompt installs the skills before
   // the agent actually receives. The former source-shape read could not
   // distinguish a reordered interpolation from a rendered reorder, and that
   // mechanism is what produced five false greens (#4880).
-  for (const h of ['pi', 'cursor', 'claude', 'codex']) {
+  for (const h of HARNESS_SELF_INSTALL) {
     const p = wizardPromptText(h, 1, 'tk_test', 'included')
     // the rendered body reads "Then install the Tortoise skills (…)" — the
     // capitalised form belongs to the universal command's claim line.
@@ -1998,7 +2028,7 @@ test('#3232: every config-writing prompt crosses the MCP session boundary before
     /cannot reload/i, /can't reload/i, /won't see it until/i,
     /must restart for the client/i, /only at next session start/i,
   ]
-  for (const h of ['pi', 'cursor', 'claude', 'codex']) {
+  for (const h of HARNESS_SELF_INSTALL) {
     const step1 = wizardPromptText(h, 1, 'tk_test', 'included')
     const step2 = wizardPromptText(h, 2, 'tk_test', 'included')
     // (a) the cue block (step 1) carries NEITHER server-dependent call — the
