@@ -30,6 +30,43 @@ from tools import measure_reingest_dedup as baseline
 REQUIRED_AXES = ("exact_reingest", "paraphrase_reingest", "never_across",
                  "authored_parity")
 
+#: The graded metrics the axes emit as BOOLEANS (the rest are counts).
+_BOOLEAN_METRICS = frozenset({
+    "paraphrase_narrow_folded",
+    "authored_exact_folded",
+    "authored_paraphrase_folded",
+    "authored_bypass_minted",
+})
+
+
+def _clean_metrics(**over: object) -> dict[str, object]:
+    """A metric surface in which EVERY graded metric is at its good value.
+
+    ⛔ The good value is not "0" for the whole surface: a `higher` metric at 0
+    means the good thing did not happen, and `compare()` grades an UNCHANGED
+    red metric unsafe on either direction. A fixture of all-zeros is therefore
+    a FAILING receipt, and asserting `safe is True` on it pinned the very
+    false PASS review found (an unchanged failing `higher` metric read clean).
+    `zero` -> 0, `higher` -> 1 (`True` for the four booleans the axes emit, so
+    the fixture has the same TYPES as a real receipt); callers override what
+    they test.
+    """
+    clean: dict[str, object] = {
+        name: (0 if direction == "zero" else 1)
+        for name, direction in baseline.METRIC_DIRECTIONS.items()
+    }
+    for name in _BOOLEAN_METRICS:
+        clean[name] = True
+    clean.update(over)
+    return clean
+
+
+def _red_value(metric: str) -> object:
+    """The failing value of a graded metric, in its own direction."""
+    if baseline.METRIC_DIRECTIONS[metric] == "zero":
+        return 3
+    return False if metric in _BOOLEAN_METRICS else 0
+
 
 @pytest.fixture(scope="module")
 def receipt():
@@ -253,9 +290,7 @@ def test_the_verdict_names_every_failing_graded_metric(receipt):
     with crafted metric dicts, so nothing a Work Unit must MOVE is pinned — the
     live receipt is used only to prove the two agree at this head.
     """
-    base = {name: 0 for name in baseline.METRIC_DIRECTIONS}
-    base.update({"paraphrase_narrow_folded": True,
-                 "authored_paraphrase_folded": True})
+    base = _clean_metrics()
     clean = baseline._verdict(base)
     assert clean["baseline_failures"] == []
     assert clean["precision_clean"] is True and clean["recall_clean"] is True
@@ -263,10 +298,28 @@ def test_the_verdict_names_every_failing_graded_metric(receipt):
     for metric, label in (("exact_minted_id_skipped_folds",
                            "exact_minted_witness_lost"),
                           ("paraphrase_skipped_folds",
-                           "paraphrase_witness_lost")):
-        verdict = baseline._verdict(dict(base, **{metric: 3}))
+                           "paraphrase_witness_lost"),
+                          ("paraphrase_narrow_folded",
+                           "paraphrase_narrow_not_folded"),
+                          ("authored_exact_folded",
+                           "authored_exact_not_folded"),
+                          ("authored_bypass_minted",
+                           "authored_bypass_not_minted")):
+        verdict = baseline._verdict(dict(base, **{metric: _red_value(metric)}))
         assert label in verdict["baseline_failures"], metric
-        assert verdict["recall_clean"] is False, metric
+        if metric in ("exact_minted_id_skipped_folds", "paraphrase_skipped_folds"):
+            assert verdict["recall_clean"] is False, metric
+
+    # ⛔ The CLASS, not the three instances: every graded metric reddened on its
+    # own must reach the machine-readable summary. Measured in review, the three
+    # above were read by NO field — `authored_exact_folded` and
+    # `authored_bypass_minted` by none at all, so a receipt whose authored exact
+    # repeat started duplicating printed `baseline_failures=none` with both
+    # `*_clean` flags True.
+    unread = [metric for metric in baseline.METRIC_DIRECTIONS
+              if not baseline._verdict(
+                  dict(base, **{metric: _red_value(metric)}))["baseline_failures"]]
+    assert unread == [], f"graded metric(s) no verdict field names: {unread}"
 
     # The live receipt agrees: whatever its own numbers are, a red minted leg can
     # only appear in the verdict if the verdict reads the metric.
@@ -382,9 +435,7 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     """
 
     def _receipt(**over):
-        base = {name: 0 for name in baseline.METRIC_DIRECTIONS}
-        base.update({"authored_exact_folded": True,
-                     "authored_bypass_minted": True})
+        base = _clean_metrics()
         base.update(over)
         return {"mode": "offline", "head": {"commit": "test"}, "metrics": base}
 
@@ -508,6 +559,27 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     assert any("not gradable" in problem
                for problem in structured["comparisons_refused"])
 
+    # ⛔ An UNCHANGED *failing* `higher` metric is the same false PASS on the
+    # other half of the surface. Measured in review: an AFTER receipt whose own
+    # verdict said `recall_clean=False` (the paraphrase folds through neither the
+    # narrow pair nor the authored door) graded `safe=True`, exit 0, because the
+    # "unchanged is not permission" arm was gated on `direction == "zero"` — so
+    # a metric that never moved and is still red was indistinguishable from one
+    # that is clean and unchanged.
+    stuck = baseline.compare(_receipt(paraphrase_narrow_folded=False),
+                             _receipt(paraphrase_narrow_folded=False))
+    assert [r["status"] for r in stuck["rows"]
+            if r["metric"] == "paraphrase_narrow_folded"] == ["unchanged"]
+    assert stuck["still_failing"] == ["paraphrase_narrow_folded"]
+    assert stuck["safe"] is False
+    # …and the same for an unchanged failing `zero`-adjacent `higher` NUMBER
+    # (0 means the source was never attached).
+    unattached = baseline.compare(
+        _receipt(paraphrase_source_attachments=0),
+        _receipt(paraphrase_source_attachments=0))
+    assert unattached["still_failing"] == ["paraphrase_source_attachments"]
+    assert unattached["safe"] is False
+
     # Two receipts from different instruments are not a before/after at all.
     other_mode = _receipt()
     other_mode["mode"] = "container"
@@ -549,13 +621,10 @@ def test_the_compare_cli_returns_the_documented_grading_verdict(tmp_path, capsys
     """
 
     def _write(name, **metrics):
-        base = {n: 0 for n in baseline.METRIC_DIRECTIONS}
-        base.update({"authored_exact_folded": True,
-                     "authored_bypass_minted": True})
-        base.update(metrics)
         payload = {"tool": baseline.TOOL, "mode": "offline",
                    "schema_version": baseline.SCHEMA_VERSION,
-                   "head": {"commit": "test"}, "metrics": base}
+                   "head": {"commit": "test"},
+                   "metrics": _clean_metrics(**metrics)}
         path = tmp_path / name
         path.write_text(json.dumps(payload), encoding="utf-8")
         return str(path)

@@ -1201,14 +1201,56 @@ def _verdict(metrics: dict[str, Any]) -> dict[str, Any]:
             and metrics["authored_paraphrase_folded"]
         ),
         "authored_door_symmetric": metrics["authored_paraphrase_folded"],
+        # ⛔ EVERY graded metric is named here when it is red — the list is the
+        # machine-readable summary of a receipt, so a graded metric that no
+        # entry and no `*_clean` flag ever reads is a number the summary is
+        # silent about. Measured in review: `authored_exact_folded` and
+        # `authored_bypass_minted` were read by NO field, so a receipt in which
+        # the authored exact repeat started duplicating, or the `dedup=False`
+        # bypass stopped minting, printed `baseline_failures=none` +
+        # `precision_clean=True recall_clean=True`; and `paraphrase_narrow_folded`
+        # reddened `recall_clean` but never appeared in the list. The class is
+        # closed here rather than at each instance: the table covers
+        # `METRIC_DIRECTIONS` entry for entry (`zero` red = moved off 0,
+        # `higher` red = the good thing did not happen), and the test drives a
+        # counterexample per metric.
         "baseline_failures": [
             name for name, value in (
+                # `zero` — any move off 0 is the failure.
+                ("exact_same_url_duplicate",
+                 metrics["exact_same_url_point_delta"]),
+                ("exact_same_url_source_link_lost",
+                 metrics["exact_same_url_source_link_delta"]),
+                ("exact_different_url_duplicate",
+                 metrics["exact_different_url_point_delta"]),
+                ("exact_minted_id_duplicate",
+                 metrics["exact_minted_id_point_delta"]),
                 ("paraphrase_not_folded", metrics["paraphrase_duplicate_points"]),
                 ("paraphrase_witness_lost", metrics["paraphrase_skipped_folds"]),
                 ("exact_minted_witness_lost",
                  metrics["exact_minted_id_skipped_folds"]),
+                ("unsafe_fold", metrics["never_across_unsafe_folds"]),
+                ("hostile_unsafe_fold",
+                 metrics["never_across_hostile_unsafe_folds"]),
+                ("contradiction_collapsed",
+                 metrics["never_across_contradictions_collapsed"]),
+                ("rival_closed_by_a_word",
+                 metrics["never_across_rivals_closed"]),
+                # `higher` — 0/False means the good thing did not happen.
+                ("exact_different_url_source_not_attached",
+                 not metrics["exact_different_url_source_link_delta"]),
+                ("exact_minted_id_source_not_attached",
+                 not metrics["exact_minted_id_source_link_delta"]),
+                ("paraphrase_source_not_attached",
+                 not metrics["paraphrase_source_attachments"]),
+                ("paraphrase_narrow_not_folded",
+                 not metrics["paraphrase_narrow_folded"]),
+                ("authored_exact_not_folded",
+                 not metrics["authored_exact_folded"]),
                 ("authored_paraphrase_not_folded",
                  not metrics["authored_paraphrase_folded"]),
+                ("authored_bypass_not_minted",
+                 not metrics["authored_bypass_minted"]),
             ) if value
         ],
     }
@@ -1484,13 +1526,15 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     assumed to improve — the failure mode a "score went up" summary hides.
 
     ``safe`` is the only field a merge gate should read, and it is FALSE while
-    any ``zero`` metric is still non-zero in the AFTER receipt — under ANY
-    status name: ``regressed``, ``improved-but-failing`` (progress that has not
-    arrived), and ``unchanged`` (a metric that never moved but is still red).
-    A partial improvement on a precision metric is REPORTED as
-    ``improved-but-failing`` and is never permission: the receipt whose own
-    verdict says ``precision_clean=False`` cannot be certified by a comparison
-    that watched the number fall — or by one that watched it stand still.
+    ANY graded metric is still red in the AFTER receipt — under ANY status name:
+    ``regressed``, ``improved-but-failing`` (progress that has not arrived), and
+    ``unchanged`` (a metric that never moved but is still red). Red is read in
+    the metric's own direction: a ``zero`` metric off 0, a ``higher`` metric at
+    0/False (the good thing did not happen). A partial improvement on a
+    precision metric is REPORTED as ``improved-but-failing`` and is never
+    permission: the receipt whose own verdict says ``precision_clean=False``
+    cannot be certified by a comparison that watched the number fall — or by one
+    that watched it stand still, on either half of the surface.
     """
     b = before.get("metrics") or {}
     a = after.get("metrics") or {}
@@ -1546,17 +1590,28 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
                 ungraded_orderable.append(name)
                 warnings.append(f"{name}: value is not a number")
             else:
-                # ⛔ "Unchanged" on a `zero` metric is NOT permission. The AFTER
-                # receipt still carries the failing value, so its OWN verdict
-                # says `precision_clean=False`; certifying that comparison
-                # `safe` is the same false PASS the no-baseline branch below
-                # closes, reached by the quietest route (a Work Unit that
-                # touches nothing). The status stays honest about the delta —
-                # nothing moved — while `safe` refuses to bless an instrument
-                # that is still red.
+                # ⛔ "Unchanged" is NOT permission — on EITHER direction. The
+                # AFTER receipt still carries the failing value, so its OWN
+                # verdict says it is red; certifying that comparison `safe` is
+                # the same false PASS the no-baseline branch below closes,
+                # reached by the quietest route (a Work Unit that touches
+                # nothing). The status stays honest about the delta — nothing
+                # moved — while `safe` refuses to bless an instrument that is
+                # still red.
+                # ⛔ This arm used to read `direction == "zero"`, so an
+                # UNCHANGED *failing* `higher` metric was indistinguishable
+                # from a clean one: measured in review, an AFTER receipt whose
+                # own verdict said `recall_clean=False` (paraphrase never
+                # folds, through the narrow pair AND the authored door) graded
+                # `safe=True`, exit 0 — the exact false PASS this branch exists
+                # to refuse, on the other half of the surface. `zero` is red
+                # when it moved off 0; `higher` is red when the good thing has
+                # not happened (0/False) — the same predicate `_verdict` uses.
                 status = "unchanged"
-                if direction == "zero" and now != 0:
-                    still_failing.append(name)
+                if direction in ("zero", "higher"):
+                    red = (now != 0) if direction == "zero" else not now
+                    if red:
+                        still_failing.append(name)
         elif isinstance(was, (int, float)) and isinstance(now, (int, float)) \
                 and not isinstance(was, bool) and not isinstance(now, bool):
             # Numeric promotion (int -> float) is not a regression; only a
@@ -1670,8 +1725,9 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
         "rows": rows,
         "improvements": improvements,
         "regressions": regressions,
-        # Progress on a `zero` metric that has NOT reached 0: reported, never
-        # counted as an improvement that may ship.
+        # A `zero` metric that has NOT reached 0, and a `higher` metric whose
+        # good thing did not happen, that this comparison did not fix: reported,
+        # and never counted as an improvement that may ship.
         "still_failing": still_failing,
         "warnings": warnings,
         "comparable": not problems,
