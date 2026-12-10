@@ -1388,10 +1388,14 @@ def _parsed_refusal_code(detail: str) -> str | None:
         # what saves the graph-layer arm, and this reader is the defence for a body
         # the ceiling still cuts (a typed body past 8192) or for a narrower bound
         # reappearing downstream. The sizes are kept because they are why a flat 500
-        # was wrong: on the WIRE (starlette's compact separators, the form the client
-        # receives) it is 486 chars / 488 B for `default`, 497 / 499 for a
-        # `g_<16hex>` id, and 515 / 517 for a UUID-shaped one — so 500 cut exactly ONE
-        # arm, the one a control-plane graph row carries, MID-JSON. Without this
+        # was wrong: on the WIRE (starlette's compact separators, the `{"detail": …}`
+        # envelope the client receives) it is 486 chars / 488 B for `default`,
+        # 497 / 499 for the `g_<16hex>` id `sdk._graph_create`/`supabase_control`
+        # mint — which FITS — and 507 / 509 for the `g_<26hex>` id
+        # `_provision_graph` mints through `_short_id()`. So 500 cut the arm a
+        # per-graph override on a PROVISIONED graph produces, MID-JSON. (Both are
+        # what `graph_identity` calls "the shape every mint produces"; a UUID-shaped
+        # id is not a graph id in this product and no row carries one.) Without this
         # fallback that body was named `capture_state_conflict` and retried on the
         # capacity cadence: #14700's defect, on the refusal a per-graph override
         # actually produces.
@@ -1431,12 +1435,13 @@ def _parsed_refusal_message(detail: str) -> str | None:
     quote, e.g. a LATER field was the one cut. The reader requires the closing
     quote (a half sentence printed as the server's own copy is worse than none), so
     a cut INSIDE the message still answers ``None`` and the caller's generic copy
-    stands. Measured on the UUID-shaped graph-layer body (515 chars): the message's
-    closing quote is the character at index 512, so this reader answers only for cuts
-    of 513 chars or more — the old 500-char cap could never reach it, which is why
-    the sentence and the code disagree about THAT cut unless a later field was what
-    got cut. The case it exists for is exactly that one, and the Pi twin recovers
-    both through one function on both legs.
+    stands. Measured on the graph-layer body carrying the `g_<26hex>` id
+    `_provision_graph` mints (507 chars on the wire): the message's closing quote is
+    the character at index 504, so this reader answers only for cuts of 505 chars or
+    more — the old 500-char cap could never reach it, which is why the sentence and
+    the code disagree about THAT cut unless a later field was what got cut. The case
+    it exists for is exactly that one, and the Pi twin recovers both through one
+    function on both legs.
     """
     if not detail:
         return None

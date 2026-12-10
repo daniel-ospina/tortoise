@@ -9848,9 +9848,14 @@ def _bounded_error_body(body: str) -> str:
     Measured (#14700 review) on the WIRE — starlette's `JSONResponse.render`
     (`ensure_ascii=False`, `separators=(",", ":")`, the `{"detail": …}` envelope a
     client actually receives): the graph-layer "recording is disabled" `409` is
-    `486` chars / `488` B for `default`, `497` / `499` for a `g_<16hex>` id, and
-    `515` / `517` for a UUID-shaped one — the id a control-plane graph row carries.
-    So the old unconditional ``[:500]`` slice cut exactly that last arm MID-JSON.
+    `486` chars / `488` B for `default`, `497` / `499` for the `g_<16hex>` id that
+    `sdk._graph_create` and `supabase_control` mint (it FITS under 500), and
+    `507` / `509` for the `g_<26hex>` id `_provision_graph` mints through
+    `_short_id()` — so the old unconditional ``[:500]`` slice cut the arm a
+    per-graph override on a provisioned graph actually produces.
+    ⛔ The ids are the ones this control plane MINTS (`graph_identity`:
+    `g_[0-9a-f]{8,32}`, "every mint"); a UUID-shaped id is not a graph id here and
+    no row carries one, so it is not the fixture this bound was measured against.
     What it cost was the `message` (the sentence), and BEFORE the client grew its
     prefix reader (`capture_spool._refusal_field_prefix`, this stack)
     `_parsed_refusal_code` answered ``None`` too, so the policy refusal fell back to

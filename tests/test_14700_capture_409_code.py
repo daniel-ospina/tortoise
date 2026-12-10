@@ -817,8 +817,8 @@ def test_a_LONG_typed_body_keeps_its_CODE_through_the_drain_transport() -> None:
 
     MEASURED DEFECT THIS PINS: `tortoise._session_post` handed the spool
     `detail=body[:500]`. The TEAM-layer typed body fits (`264` B on the wire), but
-    the GRAPH-layer one is `515` chars / `517` B with a UUID-shaped id — so the
-    slice cut the JSON mid-`message`, `_parsed_refusal_code` answered `None`, and
+    the GRAPH-layer one is `507` chars / `509` B with the `g_<26hex>` id
+    `_provision_graph` mints — so the slice cut the JSON mid-`message`, `_parsed_refusal_code` answered `None`, and
     the POLICY `409` was classified `capture_state_conflict`: retried forever,
     labelled as an untyped conflict, and given a DIFFERENT disposition from the Pi
     leg (which parses the untruncated body) on ONE shared spool.
@@ -1543,16 +1543,24 @@ def test_an_unhashable_recorded_reason_does_not_SKIP_the_durable_write(
 def _graph_layer_policy_body() -> str:
     """The GRAPH-layer `409` body, whole — the LONGEST refusal on this route.
 
-    It interpolates the graph id, which is what pushes it past the transport cap.
-    On the wire (compact separators): 486 chars / 488 B for `default`, 497 / 499
-    for a `g_<16hex>` id, 515 / 517 for a UUID-shaped one — so the old 500 cap cut
-    EXACTLY the UUID arm, which is what a control-plane graph row carries.
+    It interpolates the graph id, which is what pushes it past the old transport cap.
+    On the wire (starlette's compact separators, the `{"detail": …}` envelope):
+    486 chars / 488 B for `default`, 497 / 499 for a `g_<16hex>` id (what
+    `sdk._graph_create` and `supabase_control` mint — that one FITS), and 507 / 509
+    for the `g_<26hex>` id `hosted_api._provision_graph` mints through `_short_id()`.
+
+    ⛔ THE 26-HEX SHAPE IS THE FIXTURE, and the arm is chosen from the tree rather
+    than invented: `graph_identity.GRAPH_ID_PATTERN` is `g_[0-9a-f]{8,32}` and its
+    comment names exactly these two mints ("the shape every mint produces"). A
+    UUID-shaped id is NOT a control-plane graph id — `is_graph_id_shaped` answers
+    False for one and no row carries it — so a fixture built on one would measure a
+    shape this product never produces.
     """
     import json as _json
 
     from tortoise import hosted_api as ha
 
-    gid = "8f14e45f-ea5a-4b3c-9b1d-2a3e5f6a7b8c"
+    gid = "g_a1b2c3d4e5f60718293a4b5c6d"   # 26 hex — `_short_id()`, `_provision_graph`
     sentence = (
         "Session recording is disabled for this graph (override). "
         "Enable it via PATCH /v1/graphs/" + gid + " with "
@@ -1576,8 +1584,9 @@ def _graph_layer_policy_body() -> str:
 def test_a_TRUNCATED_typed_body_still_names_its_code() -> None:
     """The transport caps the response body; the refusal must survive the cap.
 
-    At the pre-#14700 cap of 500 the GRAPH-layer body (515 chars / 517 B on the wire
-    with a UUID-shaped graph id) was cut MID-JSON, `json.loads` raised, and the
+    At the pre-#14700 cap of 500 the GRAPH-layer body (507 chars / 509 B on the wire
+    with the `g_<26hex>` id `_provision_graph` mints) was cut MID-JSON,
+    `json.loads` raised, and the
     client fell back to `capture_state_conflict` — so the policy refusal was retried
     on the capacity cadence and then dropped. That is #14700's defect, on the arm a
     per-graph override actually produces.
@@ -1645,8 +1654,9 @@ def test_the_transport_hands_the_truncated_body_ON_to_the_client(
     nothing to do with the claim") was simply false: a real `urllib.error.HTTPError`
     carrying the body is the exact shape the handler is written for.
 
-    The body is the UUID-shaped GRAPH-layer refusal, cut at 500 — the one arm the
-    old cap actually truncated (515 chars on the wire). The chain asserted end to
+    The body is the GRAPH-layer refusal carrying the `g_<26hex>` id
+    `_provision_graph` mints, whole at 507 chars on the wire — the arm the old 500
+    cap actually truncated. The chain asserted end to
     end: the transport keeps the bytes, `conflict_refusal` names the code, and the
     refusal is TERMINAL rather than a capacity retry.
 
@@ -1672,8 +1682,8 @@ def test_the_transport_hands_the_truncated_body_ON_to_the_client(
     assert outcome.ok is False
     assert outcome.status == 409
     assert len(outcome.detail) > 500, (
-        "the transport cut the body again — only a UUID-shaped graph id exceeded the "
-        f"old 500 cap, and it must survive it: {len(outcome.detail)}")
+        "the transport cut the body again — a `g_<26hex>` id exceeds the old 500 cap "
+        f"and it must survive it: {len(outcome.detail)}")
     named = conflict_refusal(outcome)
     assert named["code"] == CAPTURE_RECORDING_DISABLED_CODE, outcome.detail
     assert named["terminal"] is True
