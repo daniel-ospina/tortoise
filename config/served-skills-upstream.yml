@@ -19,13 +19,13 @@ version: 1
 upstream:
   repo: daniel-ospina/tortoise-skills-and-integrations
   branch: main
-  commit: d4932a8bad9f3619af33d5cf6f5361be8ba0efb9
+  commit: 7742b592f0fe2b172a163517fe9a50a40d58a074
 skills:
   how-to-use-tortoise:
     upstream_path: skills/how-to-use-tortoise/SKILL.md
     served_path: website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md
-    sha256: 29d6ce6a37c64788a3aa45ab685fa8b70ce510befaddd5071db7ae1724210b04
-    bytes: 43852
+    sha256: 150162e6d430f048794df51c28b3b22d618f9f0818297b61207183df56948410
+    bytes: 44162
   tortoise-decide:
     upstream_path: skills/tortoise-decide/SKILL.md
     served_path: website/apps/dashboard/public/skills/tortoise-decide/SKILL.md
