@@ -6207,17 +6207,11 @@ def test_the_relays_a_sibling_test_file_makes_land_on_what_they_name():
             "docs/ops/ci-runner-x64.md",
             r"`test \(i\)` \(\*\*the canary\*\*\) was taken by `pi-runner-vm-5` \(ARM64\) and killed at 32 m 12 s",
         ),
-        (
-            # the /docs guard's import of the schema types the citing paragraph names (#9607).
-            # Cited by SYMBOL for the reason the runbook row above gives, measured a second time
-            # and harder: no edit by THIS branch was needed for the number to go stale — another
-            # merge (#11623) inserted ONE import line at the top of that file and the cited line
-            # started pointing at a sibling import. The sentinel is the import statement itself,
-            # so the relay reds if the guard stops importing the types its paragraph names.
-            _CITING_TEST_FILE,
-            "tests/test_website_docs_consistency.py",
-            r"from tortoise\.commit_schema import Point, point_content_id",
-        ),
+        # ⛔ the /docs guard's import anchor that stood here is GONE with its target:
+        # `#14948` (wave 2) deleted `tests/test_website_docs_consistency.py` as a page-COPY
+        # pin, so the relay has nothing left to resolve. The contract that guard imported
+        # (`Point.source_ref`) is held by `tests/test_commit_schema.py`, which this test file
+        # does not cite.
     ]
 
     ref = re.compile(r"((?:tests/[A-Za-z0-9_/]+\.py)|(?:docs/ops/ci-runner-x64\.md)):(\d+)")
