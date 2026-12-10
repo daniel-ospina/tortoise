@@ -183,8 +183,11 @@ def test_render_refuses_a_summary_without_the_population_split():
 def test_a_bundle_only_diff_selects_this_suite():
     """⛔ THE GUARD MUST RUN ON ITS OWN SUBJECT (#15629 review, advisory A1).
 
-    This file's subject is the committed bundle — `replay.py`, `replay-result.json`
-    and the README's tables. `docs/` is a flat `NON_PYTHON_PREFIXES` entry, so before
+    This file's subject is the committed bundle — `replay.py` and `replay-result.json`.
+    ⛔ NOT the README's tables: it QUOTES the figures those two artifacts produce, and no
+    arm in this file reads its prose — `README.md` appears in the walk below only as a
+    MEMBERSHIP claim (the prefix must reach it), so a hand-edited figure in the prose
+    still merges green. `docs/` is a flat `NON_PYTHON_PREFIXES` entry, so before
     the `CORE_ALSO` row every one of those diffs selected NO surface. MEASURED on the
     pre-fix manifest:
     `--changed-files docs/evidence/15629-armed-capture/replay.py` -> `surfaces: []`
@@ -224,3 +227,15 @@ def test_a_bundle_only_diff_selects_this_suite():
     assert not blind, (
         "a diff to these bundle files selects no surface, so this file's falsifiers "
         f"never run on their own subject: {blind}")
+    # ⛔ THE ROW MUST STAY A CLAIM ABOUT THIS BUNDLE, not about `docs/evidence/15629-*`.
+    # `CORE_ALSO` matching is `path.startswith()`, so the trailing `/` is what keeps the
+    # row off the siblings — and the loop above cannot see that: it walks only the real
+    # bundle, which still selects `core` after the slash is dropped. Measured, with the
+    # `/` removed: both siblings below select `['core']` and every other arm stays green.
+    # Precedent for the arm: `test_14691_structure_evidence.py`,
+    # "the row must stay a CLAIM about this bundle, not about `docs/`".
+    for sibling in ("docs/evidence/15629-armed-capture-extra/x.json",
+                    "docs/evidence/15629-armed-captureX/replay.py"):
+        assert ci_selection.select([sibling], "pull_request",
+                                   manifest)["surfaces"] == [], (
+            f"the 15629 CORE_ALSO row widened to a sibling bundle: {sibling}")

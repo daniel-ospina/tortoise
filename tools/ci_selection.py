@@ -4015,10 +4015,15 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              "tools/record_tenant_count.py",
              # #15629: the armed-capture probe's own BUNDLE, for the same reason as the
              # #14691 entry above. `tests/test_15629_armed_capture_probe.py` (registered
-             # `core` in `config/ci-surfaces.yml`) pins `replay.py`, the committed
-             # `replay-result.json` and the README's tables — so the diffs that can
-             # re-stale every number it pins are BUNDLE edits, and `docs/` is a flat
-             # `NON_PYTHON_PREFIXES` entry. MEASURED before this entry, on this head:
+             # `core` in `config/ci-surfaces.yml`) pins `replay.py` and the committed
+             # `replay-result.json` — so the diffs that can re-stale every number it pins
+             # are BUNDLE edits, and `docs/` is a flat `NON_PYTHON_PREFIXES` entry.
+             # ⛔ NOT the README's tables: the README QUOTES the figures those two
+             # artifacts produce, and NO ARM READS ITS PROSE. The bundle prefix still
+             # selects this suite on a README-only diff — that is deliberate, the
+             # falsifiers should be awake — but the coverage this row buys is over the
+             # two artifacts, and saying the prose is pinned too is the "claim of
+             # coverage the pin does not have" class. MEASURED before this entry, on this head:
              # `--changed-files docs/evidence/15629-armed-capture/replay.py` ->
              # `surfaces: []` with the probe ABSENT from `test_files` (the same for
              # `replay-result.json` and `README.md`), so all three arms ran when someone
