@@ -7996,6 +7996,89 @@ test("#14700: a mixed pass keeps the BOX cause — the legs do not disagree", as
   assert.equal(recorded?.status, 402);
 });
 
+test("#14700: the RECORD does not depend on queue order (policy, then in-flight)", async () => {
+  // `summary.conflict` is last-wins, so a record derived from it kept the
+  // in-flight code and wrote NOTHING when a policy 409 came first — losing a
+  // standing block because of spool order. `conflictRecord` is a separate slot.
+  //
+  // MUTATION THAT REDS THIS: derive the record from `summary.conflict` (with a
+  // boolean beside it) instead of `summary.conflictRecord`.
+  for (const order of [["policy", "racing"], ["racing", "policy"]]) {
+    const spool = tmpSpool();
+    for (const sid of order) writeSpoolEntry(spool, snapshot(`sess-${sid}`));
+    const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+      if (String(body.session_id).endsWith("policy")) {
+        return {
+          ok: false,
+          status: 409,
+          json: async () => ({ detail: "Session recording is disabled for this team/graph" }),
+        };
+      }
+      return { ok: false, status: 409, json: async () => ({ detail: IN_FLIGHT_409 }) };
+    };
+    await sessionStartLines(spool, fetchImpl);
+    const recorded = readCaptureStatus(spool);
+    assert.equal(recorded?.state, "blocked", `order ${order.join(">")}`);
+    assert.equal(recorded?.reason, CAPTURE_STATE_CONFLICT_CODE, `order ${order.join(">")}`);
+  }
+});
+
+test("#14700: a pre-#14704 in-flight 409 is recognised by its HEADER wait", async () => {
+  // The legacy server sends `Retry-After` as a HEADER over a bare prose body, so
+  // the in-flight race has no `code` and no body `retry_after`. `post()` now keeps
+  // the header on `PostResult.retry_after_s`, so the race is recognised WITHOUT
+  // prose-matching the sentence (#4614).
+  //
+  // MUTATION THAT REDS THIS: drop the header read in `post()`/`conflictRefusal` →
+  // the normal race is recorded as a standing `capture: BLOCKED`.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-legacy"));
+  const fetchImpl = async () => ({
+    ok: false,
+    status: 409,
+    headers: { get: (name: string) => (name.toLowerCase() === "retry-after" ? "30" : null) },
+    json: async () => ({
+      detail: "a capture for this session_id is already in flight — retry shortly",
+    }),
+  });
+  await sessionStartLines(spool, fetchImpl as never);
+  const recorded = readCaptureStatus(spool);
+  assert.notEqual(recorded?.state, "blocked", "the race is not a box state");
+});
+
+test("#14700: the conflict counts are CONFLICT-scoped, not the pass totals", async () => {
+  // One policy 409 (deferred on its own clock) plus an unrelated 503 (also
+  // deferred): the PASS total is 2, the conflict's is 1. The report line reads
+  // `conflictDeferred`/`conflictSkipped`; printing `summary.deferred` reported the
+  // 503 as the conflict's (review finding, both legs).
+  //
+  // MUTATION THAT REDS THIS: print `summary.deferred` (or `refusals - deferred`)
+  // instead of the conflict-scoped counters.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-policy"));
+  writeSpoolEntry(spool, snapshot("sess-flaky"));
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+    if (body.session_id === "sess-policy") {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: "Session recording is disabled for this team/graph" }),
+      };
+    }
+    return { ok: false, status: 503, json: async () => ({ detail: "upstream is down" }) };
+  };
+  const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl: fetchImpl as never, now: 1 });
+  assert.equal(summary.conflictRefusals, 1);
+  assert.equal(summary.conflictDeferred ?? 0, 1, "the conflict's own deferral");
+  assert.equal(summary.conflictSkipped ?? 0, 0);
+  assert.equal(summary.deferred, 2, "the PASS total also carries the 503's deferral");
+  // `flushSpool` does not write `status.json` (the extension's `recordOutcome`
+  // does); the record itself is pinned by the durable-record rows above.
+  assert.equal(summary.conflictRecord?.code, CAPTURE_STATE_CONFLICT_CODE);
+});
+
 test("#14350: an EXPIRED lease is never RESURRECTED by its own holder", async () => {
   // `renew` is a read-then-`rename` with no compare, so when OUR claim has
   // expired but a peer has not yet taken it over, every check `renew` can make

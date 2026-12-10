@@ -153,14 +153,13 @@ _REFUSAL_CODES = (QUOTA_EXCEEDED_CODE, COHORT_COST_CAP_CODE)
 #: so it names the category rather than matching prose, and the Pi leg names the
 #: same string.
 #:
-#: ⛔ Why a CAPACITY refusal is special at all. It is the one refusal in this
-#: module that is charged to NOBODY: every other refusal (a malformed harness, an
-#: org out of quota, the network, a 409) is a verdict about the ENTRY and so is
-#: charged to its ``attempts``. ⚠️ "Charged to the entry" does NOT mean "not
-#: recorded on the box" — the two questions are independent, and
-#: ``_record_capture_status``'s docstring is their ONE home (quota is charged AND
-#: recorded; capacity is recorded and charged to nobody; an in-flight 409 is
-#: charged and not recorded).
+#: ⛔ Why a CAPACITY refusal is special at all. It is the one RETRIED refusal in
+#: this module that is charged to NOBODY: every other refusal the spool retries is
+#: a verdict about the ENTRY and so is charged to its ``attempts``. (A PERMANENT
+#: refusal is neither charged nor deferred — it is quarantined; #7708.) ⚠️ "Charged
+#: to the entry" also does NOT mean "not recorded on the box": the two questions are
+#: INDEPENDENT, and ``_record_capture_status``'s docstring is their one home — its
+#: axes list is the rule, not this comment.
 #: A capacity refusal is a verdict about the BOX, in the same instant, for every
 #: entry: the server is simply running ``_CAPTURE_MAX_IN_FLIGHT`` captures right
 #: now. Charging it to the entry is what turned a 908-entry backlog into
@@ -423,12 +422,27 @@ class Snapshot:
 
 @dataclass
 class PostOutcome:
-    """What one upload attempt observed. ``body`` is the parsed 2xx body."""
+    """What one upload attempt observed. ``body`` is the parsed 2xx body.
+
+    ``retry_after_s`` is the wait the server ADVERTISED on the ``Retry-After``
+    HEADER, in seconds (#14700) — unclamped, ``None`` when it advertised none.
+
+    ⛔ Why a header field exists at all, when every other field is body-derived:
+    ``POST /v1/sessions`` answers two ``409``s whose distinction is the WAIT. The
+    typed one (#14704) repeats it in the body; the PRE-#14704 one carries it only
+    in this header over a bare prose body. Without this field the client cannot
+    tell "another writer has it, wait 30 s" from "this org has recording switched
+    off, no retry clears it" on those deployments — and guessing produced a
+    false ``capture: BLOCKED`` on the normal race (review finding). Reading the
+    header is not prose-matching (#4614 forbids that, and the header is
+    machine-readable).
+    """
 
     ok: bool
     status: int | None = None
     detail: str = ""
     body: dict = field(default_factory=dict)
+    retry_after_s: float | None = None
 
 
 #: The key a 2xx body (and the spool meta of the entry it filed) uses to say the
@@ -1214,7 +1228,13 @@ def conflict_refusal(outcome: PostOutcome) -> dict | None:
         "status": 409,
         "code": _parsed_refusal_code(detail) or CAPTURE_STATE_CONFLICT_CODE,
     }
+    # The WAIT is the discriminator: the body's when the server typed it (#14704
+    # repeats it there), else the ``Retry-After`` header — which is the ONLY place
+    # a pre-#14704 server puts it (review finding: without this fallback the
+    # normal race on such a deployment was recorded as a standing block).
     retry_after = _retry_after_seconds(detail)
+    if retry_after is None:
+        retry_after = getattr(outcome, "retry_after_s", None)
     if retry_after is not None:
         refusal["retry_after"] = retry_after
     if detail:
@@ -1420,10 +1440,11 @@ def _is_recordable_conflict(refusal: dict) -> bool:
 
     * ``capture_session_in_flight`` — the server typed it: two producers raced one
       session and the winner finishes in ~30 s. NOT the box's state.
-    * a ``409`` carrying an advertised wait (``retry_after``) — the same race on a
-      pre-#14704 server, which sends ``Retry-After`` with no ``code``. NOT recorded.
-    * a ``409`` with NO wait — the org-policy refusal, "session recording is
-      disabled for this team/graph". ``blocked``.
+    * a ``409`` whose BODY advertises a wait (``retry_after``) with no ``code`` — a
+      proxy that drops the code, a partially-typed build. NOT recorded: a wait in
+      the body is the race's signature.
+    * a ``409`` with NO wait and no code — the org-policy refusal, "session
+      recording is disabled for this team/graph". ``blocked``.
 
     ⛔ Not a code check alone: keying on the code was the review finding that made
     this function necessary. An untyped 409 is named ``capture_state_conflict`` by
@@ -1431,14 +1452,23 @@ def _is_recordable_conflict(refusal: dict) -> bool:
     in-flight race — the normal, ~35%-of-sessions case — into
     ``capture: BLOCKED``, which ``tortoise doctor`` maps to a non-zero exit.
 
-    ⚠️ TWO RESIDUALS, both stated because this client reads the BODY only
-    (:class:`PostOutcome` carries no headers):
+    ⛔ THE WAIT IS READ FROM BOTH PLACES, which is why :class:`PostOutcome` carries
+    ``retry_after_s``: the body's when the server typed it (#14704 repeats it
+    there), else the ``Retry-After`` HEADER — the only place a pre-#14704 server
+    puts it, over a bare PROSE body. Reading the header is what keeps the normal
+    race on such a deployment out of the record WITHOUT prose-matching (#4614): the
+    header is machine-readable, the sentence is not.
 
-    * a proxy that STRIPS ``retry_after`` from an in-flight 409 is recorded as a
-      standing block;
-    * a PRE-#14704 server sends the wait in the ``Retry-After`` HEADER and a bare
-      prose body, so its in-flight race is indistinguishable from the policy one
-      and IS recorded.
+    ⚠️ THE ONE RESIDUAL: a ``409`` with NEITHER a ``code`` NOR a wait, anywhere (a
+    proxy that rewrites the body AND strips the header, or a server that sends
+    neither). It is recorded, because it is indistinguishable from the policy
+    refusal — and a policy block that no retry clears is the error that matters. The
+    false-warning direction is bounded: the record supersedes itself as soon as a
+    pass FILES something (the ``attempted > 0`` arm is gated on that for a
+    conflict-derived record).
+
+    (A typed body that merely loses its ``retry_after`` is still excluded — the code
+    gate runs first, which is why that is not a residual.)
 
     Both are false warnings in the fail-closed direction — each supersedes itself
     on the next pass that files anything (the ``attempted > 0`` arm) — and the
@@ -1450,6 +1480,32 @@ def _is_recordable_conflict(refusal: dict) -> bool:
     if refusal.get("code") == CAPTURE_IN_FLIGHT_CODE:
         return False
     return refusal.get("retry_after") is None
+
+
+def header_retry_after(raw: object) -> float | None:
+    """Seconds from a ``Retry-After`` HEADER value, or ``None`` (#14700).
+
+    TOTAL over every shape, like :func:`_retry_after_seconds`: absent, empty,
+    non-string, a delta-seconds value, an HTTP-date already past (0), a negative
+    or non-finite number each answer ``None`` or a sane non-negative float —
+    never a raise, because this runs inside the drain's per-entry path.
+
+    Only the form Tortoise (and every proxy in front of it) sends is needed:
+    delta-seconds. An HTTP-date answers ``None`` — the client's own backoff then
+    applies, which is bounded and identical on a date it could not read.
+    """
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return value
 
 
 def backoff_delay(attempts: int) -> int:
@@ -4667,8 +4723,11 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
                            held_claim: bool = False) -> None:
     """Persist what this flush OBSERVED (agent-infra#2100).
 
-    The record is the LAST refusal a leg saw, never a permanent verdict, so only
-    three things are written:
+    The record is the refusal that defines the box's END state, never a permanent
+    verdict — for quota and capacity that is the LAST one seen, and for a ``409``
+    it is the first RECORDABLE one (``summary.conflict`` is last-wins, and a
+    record that depended on queue order would name the wrong cause: see
+    ``_is_recordable_conflict``). Only three things are written:
 
     * a QUOTA refusal turns the box ``blocked`` (durable, so the NEXT process —
       every lane is one — does not have to re-POST to learn why),
@@ -4686,19 +4745,21 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     it, because three restatements had already drifted into two different
     placements for quota (a review finding):
 
-    ==========================  ==================  ==================
-    refusal                     charged to attempts  recorded as the box's
-                                                    last refusal
-    ==========================  ==================  ==================
-    402 quota                   yes                 yes (the org's state)
-    429 capacity                no (box-level)      yes
-    409 in-flight / any 409     yes                 no — it clears itself,
-    with an advertised wait                         and it is the ENTRY's
-    class                                           business (``attempts``)
-    409 untyped, no wait        yes                 yes (a policy no retry
-                                                    clears)
-    5xx / transport / 408 etc.  yes                 no
-    ==========================  ==================  ==================
+    The two axes, per refusal class (one line each, so this block is readable as
+    RST and as plain text — a grid table here was rejected by docutils because a
+    first-column cell wrapped):
+
+    * ``402 quota`` — charged to ``attempts``: YES; recorded: YES (the org's state).
+    * ``429 capacity`` — charged: NO (box-level, #14350); recorded: YES.
+    * ``409`` in-flight, or a body advertising a wait — charged: YES; recorded: NO
+      (it clears itself, and it is the ENTRY's business — ``attempts``).
+    * ``409`` untyped with no wait — charged: YES; recorded: YES (a policy no
+      retry clears).
+    * ``5xx`` / transport / ``408`` / ``3xx`` — charged: YES; recorded: NO.
+    * a PERMANENT refusal (``422``/``400``/…) — charged: NO and not deferred at
+      all: ``_flush_one`` QUARANTINES it before any of the arms above
+      (``_quarantine_entry``, terminal, kept — #7708). It therefore appears in
+      neither column, which is why the class is named here rather than omitted.
 
     So "charged to attempts" does NOT imply "not recorded", and "recorded" does
     not imply "box-level charging" — the two questions are answered separately,
@@ -4791,7 +4852,22 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
             record["detail"] = detail[:500]
 
     elif summary.attempted > 0:
-        record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
+        # ⛔ A CONFLICT BLOCK IS NOT ERASED BY A PASS THAT FILED NOTHING. This arm
+        # is broader than "the next pass that files anything": a pass that merely
+        # ATTEMPTED an unrelated entry and was refused (a 503, a transport error)
+        # also lands here, and clearing a standing policy block on that evidence
+        # made `tortoise doctor` pass while the recording policy was still off —
+        # newly reachable because a 409 can now write `blocked` at all (review
+        # finding). Any other stale cause IS superseded here, unchanged.
+        prior = read_capture_status(root)
+        prior_reason = (prior or {}).get("reason")
+        prior_is_conflict = prior_reason in (CAPTURE_STATE_CONFLICT_CODE,
+                                             CAPTURE_IN_FLIGHT_CODE)
+        if prior_is_conflict and summary.filed == 0:
+            record = dict(prior)
+            record["updated_at"] = _now_iso()
+        else:
+            record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
 
     # ⛔ ONLY A PASS THAT **HELD** THE CLAIM MAY CLEAR THE FACT — every other write
     # CARRIES IT FORWARD. The rule was written as "a pass that holds the claim
@@ -5631,16 +5707,15 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
     # ⛔ AND THE CLASS IS DECIDED STRUCTURALLY, never by prose (#4614). Two members
     # of this route are indistinguishable by status alone, and only one of them is
     # the box's problem:
-    #   * the IN-FLIGHT race — always carries the server's wait (`retry_after: 30`,
-    #     #14704's typed body, and `Retry-After` on the pre-#14704 one too);
-    #   * an UNTYPED `409` with NO wait — on this route that is the org's
+    #   * the IN-FLIGHT race — always advertises a wait, in the body (`retry_after:
+    #     30`, #14704's typed body) or in the `Retry-After` header (the pre-#14704
+    #     shape, which `PostOutcome.retry_after_s` carries for exactly this);
+    #   * an UNTYPED `409` with NO wait anywhere — on this route that is the org's
     #     "recording is disabled" policy, which no retry clears.
-    # So: record a conflict only when the code is not the in-flight class AND the
-    # server advertised no wait. Residual, stated: a proxy that STRIPS `Retry-After`
-    # from an in-flight 409 would be recorded as a standing block — a loud,
-    # self-healing warning (the next pass that files anything supersedes it), which
-    # is the fail-closed direction; the reverse (a policy 409 carrying a wait) is
-    # not a shape the server produces.
+    # So: record a conflict only when the code is not the in-flight class AND
+    # neither body nor header advertised a wait. The residual (a `409` with neither
+    # a code nor a wait anywhere) is stated in `_is_recordable_conflict`'s docstring,
+    # with the reason it is the fail-closed direction.
     if conflict is not None:
         summary.conflict_deferred += 1
         if summary.conflict_record is None and _is_recordable_conflict(conflict):
