@@ -547,3 +547,162 @@ def test_the_conflict_counts_are_conflict_scoped_not_pass_wide(tmp_path):
     assert summary.conflict_skipped == 1
     assert summary.conflict_deferred == 0
     assert summary.deferred == 1, "the 503's deferral is the pass total, not the conflict's"
+
+
+# ── (6) The CLI LINES the manifest registers this file to guard ────────────
+#
+# `config/ci-surfaces.yml` registers this file on the `api` surface with the
+# rationale that it pins the three operator-facing lines `#14700` added to
+# `tortoise/__main__.py`:
+#
+#   * `spool drain: capture conflict (…)`      — `_cmd_session_drain`
+#   * `capture deferred: … will retry (…)`     — `_cmd_session_capture`
+#   * `a retry is waiting on the backoff window (last: …)` — `_cmd_sessions_import`
+#
+# An `api` match REPLACES the `core` fallback in `select()` (`ci-surfaces.yml`),
+# so for a `__main__.py`-only diff THIS FILE is the only guard selected. Sections
+# (1)–(4) all drive the MECHANISM (`capture_spool`) and never touch stderr, so
+# before this section a PR deleting any of the three labels above ran green and
+# the manifest asserted the contract was guarded.
+#
+# ⛔ These assert the RENDERED line, not the formatter: `refusal_label` has its
+# own rows in (4). What is unguarded without them is that the CLI actually
+# CALLS it — the difference between the label existing and the label being
+# printed, which is the whole contract.
+
+
+def _cli_spool(tmp_path, monkeypatch) -> "object":
+    """A throwaway spool, a consented capture gate, and a HOME-scoped identity.
+
+    The identity half is not tidiness: `sessions import` resolves the upload host
+    from the USER-GLOBAL config only (`~/.tortoise/credentials.json` or
+    `TORTOISE_API_KEY`) — a repo-local `./.tortoise` never chooses it (#3660) —
+    so without it the CLI returns before it ever reaches the refusal.
+    """
+    import json
+    from pathlib import Path
+
+    root = Path(tmp_path) / "spool"
+    home = Path(tmp_path) / "home"
+    (home / ".tortoise").mkdir(parents=True, exist_ok=True)
+    (home / ".tortoise" / "credentials.json").write_text(
+        json.dumps({"api_key": "tt_test_key", "api_url": "https://api.example"}),
+        encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(root))
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    return root
+
+
+def test_the_drain_CLI_prints_the_conflict_label(tmp_path, monkeypatch, capsys):
+    """MUTATION THAT REDS THIS: delete the `spool drain: capture conflict` line,
+    or drop `({refusal_label(...)})` from it → the drain reports a 409 as an
+    anonymous deferral again, which is the shape `#14700` measured."""
+    from tortoise import __main__ as main
+
+    root = _cli_spool(tmp_path, monkeypatch)
+    write_spool_entry(root, _snapshot("racing"))
+    server = _Server("racing", PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY))
+    monkeypatch.setattr(main, "_session_post", lambda api_key, api_url: server.post)
+
+    assert main._cmd_session_drain("tt_test_key", "https://api.example") == 0
+
+    err = capsys.readouterr().err
+    line = next((ln for ln in err.splitlines()
+                 if ln.startswith("spool drain: capture conflict")), None)
+    assert line is not None, f"the conflict line never printed:\n{err}"
+    assert "HTTP 409 code=capture_session_in_flight retry_after=30s" in line, line
+
+
+def test_the_capture_CLI_prints_the_deferred_label(tmp_path, monkeypatch, capsys):
+    """The hook-driven capture path prints the refusal's CODE, not a bare status.
+
+    MUTATION THAT REDS THIS: print `capture deferred: … will retry` without
+    `({refusal_label(...)})` — the exact unlabelled shape `#14700` measured
+    (`HTTP 409 retry_after=30s` and no code)."""
+    from tortoise import __main__ as main
+    from tests._capture_504 import text_transcript
+
+    _cli_spool(tmp_path, monkeypatch)
+    transcript = text_transcript(tmp_path)
+    monkeypatch.setattr(
+        main, "_session_post",
+        lambda api_key, api_url: (
+            lambda payload: PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY)))
+
+    rc = main._cmd_session_capture(
+        main.argparse.Namespace(file=str(transcript), harness="pi",
+                                session_id="cap-14700", transcript_path=None,
+                                model=None),
+        "tt_test_key", "https://api.example")
+
+    assert rc == 0, "a retryable 409 is a deferral, not a failure"
+    err = capsys.readouterr().err
+    line = next((ln for ln in err.splitlines()
+                 if ln.startswith("capture deferred: session cap-14700")), None)
+    assert line is not None, f"no deferred line for the refused capture:\n{err}"
+    assert "HTTP 409 code=capture_session_in_flight retry_after=30s" in line, line
+
+
+def test_the_import_CLI_prints_the_retry_label_inside_the_backoff_window(
+        tmp_path, monkeypatch, capsys):
+    """The third registered line: a re-import that refuses while the entry is
+    still on its backoff clock names the cause instead of leaving the operator
+    to guess whether a drain would help.
+
+    Driven through the REAL two-step shape — a drain that arms the window, then
+    an import that races it — because the window is `write_spool_entry`'s
+    carried-forward field, not something this test may hand-write.
+
+    MUTATION THAT REDS THIS: drop `(last: {refusal_label(...)})` from the
+    sentence → the line reads as a generic "wait", which is what the issue
+    measured."""
+    import io
+    import json
+    import urllib.error
+
+    from tortoise import __main__ as main
+
+    root = _cli_spool(tmp_path, monkeypatch)
+    # The `pi` SHAPE — `sessions import` parses the harness transcript itself
+    # (unlike `session capture`, whose reader takes the `User:`/`Assistant:`
+    # text form), so a plain-text transcript parses to zero turns here.
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text("\n".join(json.dumps({
+        "type": "message",
+        "message": {"role": "user" if i % 2 == 0 else "assistant",
+                    "content": f"saved turn {i} with content"},
+    }) for i in range(4)) + "\n", encoding="utf-8")
+    args = main.argparse.Namespace(file=str(transcript), harness="pi",
+                                   session_id="imp-14700", transcript_path=None,
+                                   model=None)
+
+    # 1. The real import call is what SPOOLS the entry (a 409 on `sessions
+    #    import` is a deferral, not a loss); the first pass reports the generic
+    #    "run a drain" advice, so its stderr is discarded.
+    body = IN_FLIGHT_BODY.encode()
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda req, timeout=None: (_ for _ in ()).throw(urllib.error.HTTPError(
+            getattr(req, "full_url", "https://api.example/v1/sessions"), 409,
+            "Conflict", {"Content-Type": "application/json"}, io.BytesIO(body))))
+    monkeypatch.setenv("TORTOISE_TEST_MODE", "1")
+    main._cmd_sessions_import(args)
+    capsys.readouterr()
+
+    # 2. A drain refuses it again — THIS is what arms `attempts` and
+    #    `next_attempt_at_ms` (RETRY_BASE_SECONDS = 30 s).
+    flush_spool(root, _Server(
+        "imp-14700",
+        PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY)).post)
+    assert (read_spool_meta(root, "imp-14700") or {}).get("attempts") == 1
+
+    # 3. A re-import inside that window must say WHICH refusal it is and that a
+    #    later drain will file it, rather than re-offering the same advice.
+    main._cmd_sessions_import(args)
+
+    err = capsys.readouterr().err
+    line = next((ln for ln in err.splitlines()
+                 if "a retry is waiting on the backoff window (last:" in ln), None)
+    assert line is not None, f"the retry line never printed:\n{err}"
+    assert "HTTP 409 code=capture_session_in_flight retry_after=30s" in line, line
