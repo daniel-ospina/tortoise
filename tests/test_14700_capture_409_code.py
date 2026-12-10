@@ -1695,3 +1695,70 @@ def test_the_Pi_leg_treats_an_UNREADABLE_scan_as_UNKNOWN_not_zero(
     assert out["unreadable"] == "undefined", (
         "an unreadable scan answered a NUMBER, so the Pi leg will release the "
         f"standing block on a read refusal: {out}")
+
+
+# ── The standing-reason set is hashed without a type guard ────────────────
+
+
+def test_an_unhashable_recorded_reason_does_not_crash_the_health_line(
+        tmp_path: Path) -> None:
+    """`status.json` is SHARED and unvalidated: the reason may be any JSON value.
+
+    A bare set MEMBERSHIP on it raises `TypeError: unhashable type` out of
+    :func:`capture_health_line` — measured: the pinned line printed nothing and
+    `doctor` degraded to "check unavailable" on one hand-written record, so the
+    health surface #14700 exists to make truthful went blind instead. The Pi twin
+    cannot raise on the same file (`STANDING_REFUSAL_REASONS.has(recorded.reason ??
+    "")` — `Set.has` is total and answers false for a non-string), so this leg was
+    the only one that could fail, and the two legs must read ONE shared file the
+    same way.
+
+    MUTATION THAT REDS THIS: `recorded.get("reason") in _STANDING_REFUSAL_REASONS`
+    at the self-heal site instead of `_is_standing_refusal(recorded.get("reason"))`.
+    """
+    from tortoise.capture_spool import capture_health_line, write_capture_status
+
+    for reason in ({"code": CAPTURE_RECORDING_DISABLED_CODE}, ["a", "b"], 409):
+        write_capture_status(tmp_path, {
+            "version": 1, "state": "blocked", "reason": reason,
+            "status": 409, "queued": 0, "updated_at": "2026-11-25T00:00:00Z",
+        })
+        health = capture_health_line(tmp_path, api_key="tt_test")
+        assert health.state != "unreadable", (reason, health)
+
+
+def test_an_unhashable_recorded_reason_does_not_SKIP_the_durable_write(
+        tmp_path: Path) -> None:
+    """The site whose raise nobody sees.
+
+    `_record_capture_status`'s standing carry reads the same shared, unvalidated
+    `status.json`, and its only caller (`_flush_claimed`) wraps it in
+    `contextlib.suppress(Exception)`. So the same `TypeError: unhashable type` that
+    went blind on the health line did not raise here — it SKIPPED the durable record
+    write, silently: the box kept whatever the previous pass had claimed, and this
+    pass's own cause (`quota_exceeded` below) never reached disk.
+
+    MUTATION THAT REDS THIS: `prior_reason in _STANDING_REFUSAL_REASONS` instead of
+    `_is_standing_refusal(prior_reason)` — the call raises and the record stays the
+    one seeded below.
+    """
+    from tortoise.capture_spool import (
+        FlushSummary,
+        _record_capture_status,
+        read_capture_status,
+        write_capture_status,
+    )
+
+    write_capture_status(tmp_path, {
+        "version": 1, "state": "ok",
+        "reason": {"code": CAPTURE_RECORDING_DISABLED_CODE},
+        "updated_at": "2026-11-25T00:00:00Z",
+    })
+    _record_capture_status(tmp_path, FlushSummary(
+        quota={"code": "quota_exceeded", "status": 402, "detail": "monthly cap"},
+        policy_parked=1,
+    ))
+    after = read_capture_status(tmp_path)
+    assert after is not None, "the pass wrote nothing at all"
+    assert after.get("state") == "blocked", after
+    assert after.get("reason") == "quota_exceeded", after
