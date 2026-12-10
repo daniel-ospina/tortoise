@@ -1998,15 +1998,14 @@ def test_the_real_machine_record_agrees_with_the_pins():
     drift cannot be the one place drift goes unwatched, so its
     `capstone_measure.py` cites are pinned here EXACTLY - the entry line, and the
     census range's own opening and closing lines - never as a window a shift can
-    slide inside. The field also carries FOUR cites to files other than the probe. The
-    ONLY one of those four that this file ever graded was the `extractor_v2.py` read of
-    the same switch, and that arm is GONE (#15510): it was a `file:line` citation
-    check, the species that reddens on any unrelated insert above the cited line and
-    whose only repair is re-pinning. It had already re-staled — the record still cites
-    `extractor_v2.py:12905` while the read is at `:12912` — and that number is now
-    navigational prose rather than a claim anything grades; #15511 owns the sweep that
-    past-tenses it. The other three (`sparse.py:226`, `projection/entities.py:1480`,
-    `subject_binding.py:189`) were never pinned at all. Kept inside THIS test rather than added as a new test in
+    slide inside. The field also carries cites to files other than the probe. The ONLY
+    one this file ever graded was the `extractor_v2.py` read of the same switch, and that
+    arm is GONE (#15510): it was a `file:line` citation check, the species that reddens
+    on any unrelated insert above the cited line and whose only repair is re-pinning. It
+    had already re-staled — the record's `extractor_v2.py` cite no longer matched the
+    read — and that cite is now navigational prose rather than a claim anything grades;
+    #15511 owns the sweep that past-tenses the rest. The other files' cite numbers were
+    never pinned at all. Kept inside THIS test rather than added as a new test in
     `tests/test_7949_capstone_measure.py`, because the thing pinned is THIS
     file's own subject (`check.check_machine_record` over the machine record),
     and THIS file's durations row states no case count, so a pin here moves no

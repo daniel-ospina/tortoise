@@ -44,9 +44,9 @@ successor of this note's recorded `none` — and it still owes §6's close readi
 never carries a selection; a `superseded` record carries none when it was replaced before concluding — and a
 `superseded` record with zero edges cannot be told from *replaced before concluding* vs *concluded without
 choosing, then replaced* (the fields are identical; recorded, not hidden). §1's table
-rows are **replaced, not preserved**: the row names and the `endedAt`/`word` columns still read, and §5's
+is **superseded as authority and kept as the record**: the row names and the `endedAt`/`word` columns still read, and §5's
 `concluded` row is the authority (`live`, or `superseded` once replaced — concluded-then-replaced only; a
-`superseded` record with zero edges is the undecidable shape noted above); the `outcome` column does not.
+`superseded` record with zero edges is the undecidable shape noted above); the `outcome` column is replaced.
 
 ⚠️ **The table rows govern; the prose beside them is stale.** `docs/ONTOLOGY.md` §4.5's sentence after its table
 still says *concluded when it is finished and `live`*, and that *`deprecated` and `superseded` records never carry
