@@ -3692,7 +3692,13 @@ surfaces:
   # the unlabelled shape #14700 exists to remove could come back silently. The
   # `core` row below is the other half; BOTH are required.
   - test_14700_capture_409_conflict_label.py
-  # its SessionStart hook live in `tortoise/__main__.py`, an EXACT `api`
+  # #14700's OTHER half, dual-registered for the SAME reason: the TERMINAL routing
+  # lives in `capture_spool.py` (`core`), while the lines it changes — the drain's
+  # `deferred N (code=…)` parenthetical and the `— TERMINAL: kept on disk` clause
+  # — are printed in `tortoise/__main__.py`, an EXACT `api` SOURCE_PATTERN that
+  # REPLACES the `core` fallback. A new test file is also required in `core` by
+  # `tools/ci_selection.py --integrity`. BOTH rows are required.
+  - test_14700_capture_409_code.py
   # SOURCE_PATTERNS match. A match REPLACES the `core` fallback in `select()`, so
   # a `__main__.py`-only diff selected `api` and NOT this guard — the #1349/#2938
   # silent-drop class, in the direction where a PR reverting the hook wiring runs
@@ -4071,6 +4077,7 @@ surfaces:
   # the seven cases that need a real graph are `skipif`-guarded on redislite.
   - test_13989_eviction_arming.py
   - test_14700_capture_409_conflict_label.py
+  - test_14700_capture_409_code.py
   - test_14853_search_door.py
   # #14858: the e2e org teardown. DUAL-REGISTERED with `api` below, and BOTH rows
   # are needed — the subject is `tortoise/hosted_api.py`'s org doors (`/v1/register`'s
