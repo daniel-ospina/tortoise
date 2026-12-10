@@ -189,7 +189,12 @@ def test_the_capture_records_what_the_two_stages_decided(sdk, monkeypatch):
     for key in ("admission", "connection_dispatch"):
         assert key in res, key
     assert res["stats"]["admission_admitted"] == 1
-    assert res["stats"]["admission_demoted"] == 1
+    # ⛔ The receipt holds TWO rows — the `other`-typed entity and the point the
+    # telemetry boundary dropped — so `admission_demoted` is 2. It published the
+    # ENTITY count under that name until #15747's review: a capture that dropped a
+    # claim reported 1, i.e. the number excluded the claim it had just dropped.
+    assert res["stats"]["admission_demoted"] == 2
+    assert res["stats"]["admission_entities_demoted"] == 1
     assert res["stats"]["admission_applied"] is True
     # Every decision type is reported, even the ones that found nothing.
     assert set(res["connection_dispatch"]["stats"]["bands"]) == {
@@ -261,14 +266,29 @@ def test_a_restored_entity_does_not_delete_the_claim_demotions(sdk, monkeypatch)
              "about_entities": ["Tortoise"],
              "quote": "build #812 passed 214 tests."},
         ],
-        "operators": [], "chain_notes": [], "link_before_create": [],
-        "relations": [],
+        # ⛔ The restored entity is a NODE this capture WRITES, so the hold must
+        # not prune what names it. A demoted ENTITY row carries its own NAME as
+        # `_full_content`, so building the claim-side block from every row put
+        # `deploy artefact` in the held set and silently dropped the edges below —
+        # the entity half of the hold is `_strip_names`, which excludes it.
+        "operators": [{"src": "deploy artefact", "dst": "Tortoise",
+                       "op_type": "IMPL"}],
+        "chain_notes": [], "link_before_create": [],
+        "relations": [{"src": "deploy artefact", "dst": "Tortoise",
+                       "predicate": "hasPart"}],
     }
     res = _capture_with(sdk, monkeypatch, embed,
                         [{"role": "user", "content": raw}])
     assert res.get("errors") == [], res.get("errors")
     admission = res["admission"]
     assert admission["applied"] is True
+    assert admission["stats"]["operators_dropped"] == 0, admission["stats"]
+    assert admission["stats"]["relations_dropped"] == 0, admission["stats"]
+    # ⛔ `admission_demoted` is the size of the RECEIPT (entity, point and event
+    # rows); the entity count has its own name. Publishing the entity count under
+    # the total's name reported a capture that dropped a claim as if it had not.
+    assert res["stats"]["admission_demoted"] == 1, res["stats"]
+    assert res["stats"]["admission_entities_demoted"] == 0, res["stats"]
     # the referenced named-kind entity is a NODE, not a demotion
     proj = sdk._get_proj()
     names = {r[0] for r in proj.g.ro_query(

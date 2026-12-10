@@ -17558,6 +17558,20 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 for _item in (_adm.get("demoted") or ()):
                     if not isinstance(_item, dict):
                         continue
+                    # ⛔ CLAIM/EVENT ROWS ONLY. A demoted ENTITY row carries
+                    # `_full_content` = its NAME (`admission._demoted_entity`),
+                    # and an entity that is RESTORED below is a node this capture
+                    # WRITES — listing its name here would prune every operator
+                    # and relation that names it, i.e. re-break the hold the
+                    # `_materialised_names` filter above exists to keep open, for
+                    # exactly the rows that filter rescued (`#15747` review, P1:
+                    # `_strip_names` came out empty while `_blocked_contents`
+                    # still held the restored name). The entity half of the hold is
+                    # `_strip_names`, which already excludes materialised names;
+                    # this set is for the BLOCKED CLAIM TEXTS their operators can
+                    # name.
+                    if _item.get("section") == "entities":
+                        continue
                     _full = str(_item.get("_full_content") or "").strip()
                     if _full:
                         _blocked_contents.add(_full)
@@ -17689,8 +17703,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     _adm_stats_r["restored_referenced"] = len(_restored_keys)
                     _adm_stats_r["admitted"] = (
                         int(_adm_stats_r.get("admitted") or 0) + len(_restored_keys))
-                    _adm_stats_r["demoted"] = max(
-                        0, int(_adm_stats_r.get("demoted") or 0) - len(_restored_keys))
+                    _adm_stats_r["entities_demoted"] = max(
+                        0, int(_adm_stats_r.get("entities_demoted") or 0)
+                        - len(_restored_keys))
                     _adm_stats_r["not_declared"] = max(
                         0, int(_adm_stats_r.get("not_declared") or 0)
                         - len(_restored_keys))
@@ -18267,7 +18282,16 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     if isinstance(result.get("stats"), dict):
         _adm_stats = admission.get("stats") or {}
         result["stats"]["admission_admitted"] = _adm_stats.get("admitted", 0)
-        result["stats"]["admission_demoted"] = _adm_stats.get("demoted", 0)
+        # ⛔ `admission_demoted` is the SIZE OF THE RECEIPT — entity, point AND
+        # event rows, because that is what `admission["demoted"]` holds. It used
+        # to publish the ENTITY count under a name that reads as the total, so a
+        # capture that dropped a claim reported a number excluding it (`#15747`
+        # review, P2: 3 receipt rows, `admission_demoted == 2`). The entity count
+        # keeps its own name beside `admission_points_demoted` /
+        # `admission_events_demoted`.
+        result["stats"]["admission_demoted"] = len(admission.get("demoted") or ())
+        result["stats"]["admission_entities_demoted"] = _adm_stats.get(
+            "entities_demoted", 0)
         result["stats"]["admission_applied"] = bool(admission.get("applied"))
         # #15710 additive buckets: each grounding/telemetry failure gets its own
         # name so an operator cannot read a demotion spike as one cause.

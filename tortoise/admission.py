@@ -70,11 +70,15 @@ spelled rather than implied):
 The admission test runs on a premise: that the declarations were readable and
 that *something* in the batch WAS typed. If the declarations cannot be read, or
 if NOT ONE entity in the batch carries a declared concept kind, then the premise
-is absent and the test says nothing — it returns every entity unchanged, records
-``applied: False`` and the reason, and the capture lands as it would have. That
-is the fail-open direction every gate in this repo takes, and here it is also the
-non-destructive one: a gate that cannot distinguish "untyped garbage" from "this
-box's kind vocabulary did not load" must not delete the graph.
+is absent and the test says nothing about the ENTITY layer — it returns every
+entity unchanged, records ``applied: False`` and the reason, and the capture
+lands as it would have. That is the fail-open direction every gate in this repo
+takes, and here it is also the non-destructive one: a gate that cannot
+distinguish "untyped garbage" from "this box's kind vocabulary did not load"
+must not delete the graph. ⛔ The abstention is scoped to the entity layer on
+that arm: the claim/event layer was judged against a raw source that IS present,
+so its decisions stand — abstaining over every layer there would RESTORE the
+claims this run just demoted, which is the same defect from the other side.
 
 ⛔ **Scoped abstention (``#15710``).** Abstention is scoped to the DECLARED-KIND
 leg only. A positive grounding or telemetry failure is EVIDENCE, not uncertainty,
@@ -139,19 +143,18 @@ NOT_TYPED = "not_typed"
 NOT_DECLARED = "not_declared"
 ADMITTED = DECLARED
 
-#: The two grounding/telemetry verdicts. They are NOT kind verdicts: a mention can
-#: be correctly typed and still fail them, which is the whole ``#15710`` gap.
+#: The grounding/telemetry verdicts. They are NOT kind verdicts: a mention can be
+#: correctly typed and still fail them, which is the whole ``#15710`` gap. These
+#: three are exactly the verdicts :func:`admission_test` can emit as a POSITIVE
+#: finding — the scoped abstention never suppresses them (see the module
+#: docstring). An ABSENT quote is deliberately NOT one of them: it is reported on
+#: the `points_missing_quote` / `events_missing_quote` counters and the claim is
+#: KEPT (a prompt-contract gap, never a demotion), so declaring an
+#: `ungrounded_missing_quote` verdict would assert the reverse of the rule the
+#: verifier implements.
 UNGROUNDED_ENTITY = "ungrounded_entity"
 UNGROUNDED_QUOTE = "ungrounded_quote"
-UNGROUNDED_MISSING_QUOTE = "ungrounded_missing_quote"
 STANDALONE_MINUTIAE = "standalone_minutiae"
-
-#: Verdicts that are a POSITIVE finding, not an absence of one. The scoped
-#: abstention never suppresses these (see the module docstring).
-GROUNDING_VERDICTS: frozenset[str] = frozenset({
-    UNGROUNDED_ENTITY, UNGROUNDED_QUOTE, UNGROUNDED_MISSING_QUOTE,
-    STANDALONE_MINUTIAE,
-})
 
 #: Which TABLE a row lives in — never a kind. See the module docstring.
 LAYER_LABELS: frozenset[str] = frozenset({
@@ -485,6 +488,29 @@ def _numbers(value: str) -> list[str]:
     return _NUMBER_RE.findall(value)
 
 
+def _number_present(number: str, text: str) -> bool:
+    """Does ``number`` occur in ``text`` as a WHOLE number, not as a fragment?
+
+    ⛔ ``number in text`` is a SUBSTRING test, so a quote that TRUNCATES a number
+    grounds: ``25 ms`` against a raw ``250 ms`` passed tier 4 while the same
+    quote with ``2500`` was correctly refused (`#15747` review, P1). The fuzzy
+    tier's whole job is "refuses to move a number", so a fragment is not the
+    number: ``25`` must not match inside ``250``, and ``000`` must not match
+    inside ``1,000`` (``_NUMBER_RE`` keeps ``,``/``.``/``:`` inside a number).
+
+    ⛔ AND THE BOUNDARY IS THE NUMBER'S OWN GRAMMAR, not "no separator either
+    side": ``42000`` in "raised 42000, dollars" / "raised 42000. The round" IS the
+    number the source carries, and refusing it demotes a legitimate claim — the
+    over-block this gate exists to avoid (measured by the [VGATE] verifier on this
+    very change: two of three punctuation cases came back
+    ``quote_number_mismatch``). A separator only continues the number when a
+    DIGIT sits on its far side.
+    """
+    return re.search(
+        rf"(?<!\d)(?<!\d[.,:]){re.escape(number)}(?!\d)(?![.,:]\d)",
+        text) is not None
+
+
 def verify_quote_in_source(
     quote: object,
     content: object,
@@ -511,8 +537,9 @@ def verify_quote_in_source(
     3. ``quote_ellipsis`` — ``...``/``…`` segments, each of ≥2 tokens, matching in
        ascending order (an elided quote is still a quote).
     4. ``quote_fuzzy`` — LENGTH-GATED (≥20 chars, ≥4 tokens), and it first
-       requires **100% of the quote's numeric tokens** to exist in the raw text;
-       then a localized window at ``len(q) ± 2`` tokens must reach a
+       requires **100% of the quote's numeric tokens** to exist in the raw text,
+       as WHOLE numbers (``25`` does not ground against a source that only says
+       ``250``); then a localized window at ``len(q) ± 2`` tokens must reach a
        ``SequenceMatcher`` ratio ≥ 0.88 with distinctive-word recall ≥ 0.85.
 
     Over-cap degradation: when the raw transcript was NOT shown in the prompt
@@ -574,7 +601,8 @@ def verify_quote_in_source(
     # Tier 4 — length-gated localized fuzzy, numbers preserved exactly.
     if len(norm_quote) >= _FUZZY_MIN_CHARS and len(qtoks) >= _FUZZY_MIN_TOKENS:
         q_numbers = _numbers(norm_quote)
-        if q_numbers and not all(n in index["doc"] for n in q_numbers):
+        if q_numbers and not all(_number_present(n, index["doc"])
+                                 for n in q_numbers):
             return False, "quote_number_mismatch"
         distinct_quote = _distinctive(qtoks)
         for turn in index["turns"]:
@@ -593,8 +621,9 @@ def verify_quote_in_source(
                     window = turn_tokens[start:start + width]
                     if not window:
                         continue
-                    if q_numbers and not all(n in " ".join(window)
-                                             for n in q_numbers):
+                    if q_numbers and not all(
+                            _number_present(n, " ".join(window))
+                            for n in q_numbers):
                         continue
                     ratio = difflib.SequenceMatcher(
                         None, qtoks, window, autojunk=False).ratio()
@@ -611,7 +640,8 @@ def verify_quote_in_source(
         # expected failure mode; degrade honestly and record it.
         norm_content = _norm_grounding_text(content)
         numbers = _numbers(norm_quote) + _numbers(norm_content)
-        if numbers and not all(n in index["doc"] for n in numbers):
+        if numbers and not all(_number_present(n, index["doc"])
+                               for n in numbers):
             return False, "quote_over_cap_number_mismatch"
         blended = _distinctive(qtoks + _TOKEN_RE.findall(norm_content))
         if blended:
@@ -1014,7 +1044,7 @@ _KEEP_ALL = "keep_all"
 
 def _stats_skeleton(rows: int, points: int, events: int) -> dict:
     return {
-        "entities": rows, "admitted": 0, "demoted": 0,
+        "entities": rows, "admitted": 0, "entities_demoted": 0,
         "not_typed": 0, "not_declared": 0, "abstained": None,
         # #15710 additive buckets — each a distinct failure, never flattened
         # into `demoted`'s total without its own name.
@@ -1216,7 +1246,7 @@ def admission_test(
           "admitted_events": [ event rows that survived ],
           "demoted":         [ {section, name, kind, verdict, reason, quote,
                                 source, supports, _full_content} ],
-          "stats":           {entities, admitted, demoted, not_typed,
+          "stats":           {entities, admitted, entities_demoted, not_typed,
                               not_declared, ungrounded_entity, minutiae_entity,
                               points, points_admitted, points_demoted,
                               ungrounded_quote, standalone_minutiae_points,
@@ -1233,9 +1263,11 @@ def admission_test(
     callers get exactly the pre-``#15710`` kind-only admission. When ``edus`` is
     supplied (the real capture path always supplies it), grounding ALWAYS runs.
 
-    ⛔ **Scoped abstention.** An unreadable universe, an unreadable pack catalog,
-    or a batch where NOT ONE entity types into a declared kind → the premise is
-    absent, so every layer is kept and ``applied`` is ``False``. But a positive
+    ⛔ **Scoped abstention.** An unreadable universe or an unreadable pack catalog
+    → the premise is absent, so every layer is kept and ``applied`` is ``False``.
+    A batch where NOT ONE entity types into a declared kind → the ENTITY layer is
+    kept (no entity demotions) while the claim/event decisions already taken
+    STAND; ``applied`` is ``False`` only when there were none. But a positive
     grounding/telemetry finding is evidence, not uncertainty: the test never
     abstains to suppress ``ungrounded_entity`` / ``ungrounded_quote`` /
     ``standalone_minutiae``.
@@ -1291,7 +1323,6 @@ def admission_test(
     admitted: list[Mapping] = []
     demoted_entities: list[tuple[Mapping, str, str]] = []
     declared_count = 0
-    grounding_fired = bool(demoted_items)
     for entity in rows:
         kind_verdict = classify_kind(entity.get("kind"), universe)
         if kind_verdict != DECLARED:
@@ -1305,15 +1336,43 @@ def admission_test(
             if not grounded:
                 demoted_entities.append((entity, UNGROUNDED_ENTITY, reason))
                 stats["ungrounded_entity"] += 1
-                grounding_fired = True
                 continue
             if is_minutiae_entity(name):
                 demoted_entities.append((entity, STANDALONE_MINUTIAE,
                                          "bare operational telemetry"))
                 stats["minutiae_entity"] += 1
-                grounding_fired = True
                 continue
         admitted.append(entity)
+
+    if declared_count == 0:
+        # ⛔ THE PREMISE IS ABSENT FOR THE ENTITY LAYER: not one entity in this
+        # batch types into a declared kind. Either the vocabulary did not load
+        # or the whole batch is untyped, and from here the two are
+        # indistinguishable — so the ENTITY layer is kept whole instead of being
+        # deleted.
+        # ⛔ ENTITY LAYER ONLY, and the flag that used to decide this was the
+        # bug: it was seeded from the CLAIM demotion list, so ONE unrelated
+        # ungrounded claim turned this abstention into "every mention demoted,
+        # `not_typed`" and deleted an entity layer the test had just called
+        # unjudgeable (`#15747` review, P1). Calling `_keep_all` over every layer
+        # instead would be the same defect from the other side: it restores the
+        # claims this run just demoted, i.e. it suppresses a positive
+        # grounding/telemetry finding by abstaining — which the module docstring
+        # forbids. The claim/event decisions were taken against a raw source that
+        # IS present, so they stand.
+        stats["abstained"] = (
+            "not one entity in this batch types into a declared kind")
+        warnings.append(
+            "admission test abstained: no entity in this batch carried a "
+            "declared concept kind, which is indistinguishable from an "
+            "unreadable kind vocabulary — every entity was kept (the claim/"
+            "event layer's own decisions stand, they were judged against a "
+            "present source)")
+        if not demoted_items:
+            return _keep_all(rows, raw_points, raw_events, stats,
+                             abstained=stats["abstained"], warnings=warnings)
+        admitted = list(rows)
+        demoted_entities = []
 
     for _entity, verdict, _reason in demoted_entities:
         if verdict == NOT_TYPED:
@@ -1321,28 +1380,13 @@ def admission_test(
         elif verdict == NOT_DECLARED:
             stats["not_declared"] += 1
 
-    if declared_count == 0 and not grounding_fired:
-        # ⛔ THE PREMISE IS ABSENT: not one entity in this batch types into a
-        # declared kind. Either the vocabulary did not load or the whole batch is
-        # untyped, and from here the two are indistinguishable — so the test
-        # ABSTAINS (keeps everything, says why) instead of deleting a capture.
-        stats["abstained"] = (
-            "not one entity in this batch types into a declared kind")
-        warnings.append(
-            "admission test abstained: no entity in this batch carried a "
-            "declared concept kind, which is indistinguishable from an "
-            "unreadable kind vocabulary — every entity was kept and the "
-            "demotion share is reported")
-        return _keep_all(rows, raw_points, raw_events, stats,
-                         abstained=stats["abstained"], warnings=warnings)
-
     demoted = [
         _demoted_entity(entity, verdict, reason, embed_list, source)
         for entity, verdict, reason in demoted_entities
     ] + demoted_items
 
     stats["admitted"] = len(admitted)
-    stats["demoted"] = len(demoted_entities)
+    stats["entities_demoted"] = len(demoted_entities)
     if demoted_entities:
         by_kind = ", ".join(sorted({v for _e, v, _r in demoted_entities}))
         warnings.append(

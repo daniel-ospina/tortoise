@@ -27,8 +27,10 @@ from tortoise.admission import (
     NOT_TYPED,
     admission_test,
     admit_entities,
+    build_raw_source_index,
     classify_kind,
     declared_kind_universe,
+    verify_quote_in_source,
 )
 
 #: ``#14911``'s ``T-minutiae`` non-entities, quoted from the corpus (PR
@@ -226,8 +228,9 @@ class TestTheRecord:
         stats = admission_test(_build_log_batch())["stats"]
         assert stats["entities"] == 6
         assert stats["admitted"] == 1
-        assert stats["demoted"] == 5
-        assert stats["not_typed"] + stats["not_declared"] == stats["demoted"]
+        assert stats["entities_demoted"] == 5
+        assert (stats["not_typed"] + stats["not_declared"]
+                == stats["entities_demoted"])
 
     def test_demotion_is_reported_on_the_warning_channel(self) -> None:
         result = admission_test(_build_log_batch())
@@ -559,3 +562,108 @@ class TestStandaloneTelemetry:
         assert result["admitted_points"] == [], result["admitted_points"]
         assert result["stats"]["standalone_minutiae_points"] == 1, result["stats"]
         assert result["stats"]["standalone_minutiae_events"] == 1, result["stats"]
+
+    def test_a_quote_may_not_truncate_a_number(self) -> None:
+        """⛔ Tier 4's number guard was a SUBSTRING test, so a quote that cuts a
+        number short grounded: `25 ms` matched a raw `250 ms` and the fuzzy pass
+        moved the number it promises never to move. Digits are part of the number,
+        and so are the separators ``_NUMBER_RE`` keeps inside one (``1,000``)."""
+        index = build_raw_source_index(_raw(
+            "p99 latency was 250 ms after the fix and the team was happy about "
+            "it. The nightly job scored 1,000 events."))
+        assert verify_quote_in_source(
+            "p99 latency was 25 ms after the fix ...", "p99 dropped",
+            index) == (False, "quote_number_mismatch")
+        # …the number the source actually carries still grounds…
+        assert verify_quote_in_source(
+            "p99 latency was 250 ms after the fix ...", "p99 dropped",
+            index)[0] is True
+        # …and a fragment of a comma-grouped number is not a number either.
+        assert verify_quote_in_source(
+            "the nightly job scored 000 events ...", "the job scored",
+            index) == (False, "quote_number_mismatch")
+
+        # ⛔ AND THE BOUNDARY MUST NOT OVER-BLOCK. A number the source DOES carry,
+        # followed by punctuation, is not a fragment of a longer one: refusing it
+        # demotes a legitimate claim, which is the cost this gate exists to avoid
+        # (the [VGATE] verifier measured two of these three as
+        # `quote_number_mismatch` against the first version of the guard). The
+        # assertion is on the NUMBER verdict, so a paraphrase that legitimately
+        # fails the fuzzy window is not mistaken for an over-block.
+        quote = ("The team raised 42000 dollars in the round and hired three "
+                 "engineers before the quarter ended")
+        for doc in (
+            "The team raised 42000 dollars in the round and hired three "
+            "engineers before the quarter ended.",
+            "The team raised 42000, dollars in the round and hired three "
+            "engineers before the quarter ended.",
+            "The team raised 42000. Dollars in the round and hired three "
+            "engineers before the quarter ended.",
+        ):
+            _ok, reason = verify_quote_in_source(
+                quote, "", build_raw_source_index(_raw(doc)))
+            assert reason != "quote_number_mismatch", (doc, reason)
+        # …and a real continuation still blocks: `1,000` inside `1,000,000`.
+        assert verify_quote_in_source(
+            "the nightly job scored 1,000 events in total ...", "the job scored",
+            build_raw_source_index(_raw(
+                "the nightly job scored 1,000,000 events in total.")),
+        ) == (False, "quote_number_mismatch")
+
+    def test_an_untyped_batch_keeps_its_entities_when_a_claim_is_demoted(
+            self) -> None:
+        """⛔ The entity layer abstains on an ABSENT PREMISE — not one entity types
+        into a declared kind — while the claim layer's decisions stand. The flag
+        that decided this was seeded from the CLAIM demotion list, so one
+        unrelated ungrounded claim turned the abstention into "every mention
+        demoted, `not_typed`" and deleted an entity layer the test had just called
+        unjudgeable. Calling `_keep_all` over every layer instead is the same
+        defect from the other side: it restores the claim this run just demoted.
+        """
+        result = admit_entities(_batch(
+            [("Acme", "Object"), ("TICKET-4471", "other")],
+            points=[{"content": "Halcyon cut the release window in half.",
+                     "quote": "Halcyon cut the release window in half.",
+                     "about_entities": ["Acme"]}],
+        ), edus=_raw("Acme ships the nightly build. build #812 passed 214 tests."))
+        assert [e["name"] for e in result["entities"]] == ["Acme",
+                                                          "TICKET-4471"]
+        assert result["stats"]["entities_demoted"] == 0, result["stats"]
+        assert result["stats"]["not_typed"] == 0, result["stats"]
+        assert "not one entity" in str(result["stats"]["abstained"])
+        # …and the claim finding was NOT suppressed by abstaining.
+        assert result["applied"] is True
+        assert [d["section"] for d in result["demoted"]] == ["points"]
+        assert result["admitted_points"] == [], result["admitted_points"]
+
+
+def test_the_measure_tool_counts_a_telemetry_point(tmp_path) -> None:
+    """⛔ ``is_standalone_minutiae_point`` reads ``content``, and a RECORDED point
+    row carries ``text``/``props``. Passed the row straight through, the function
+    normalized ``""`` and returned ``False`` at its first line, so the measure
+    tool's ``minutiae Points`` column was structurally 0 for every tier and would
+    have printed the same 0 with the boundary stubbed out (#15747 review, P2).
+    The arm drives the tool's own measurement path, so it reds if the call site
+    reverts — asserting on the adapter alone would not."""
+    import json
+
+    from tools.measure_grounding_15710 import _measure_tier
+
+    telemetry = "build #812 passed 214 tests at 14:32:07"
+    record = {
+        "tier": "T-minutiae", "profile": "core", "docs": ["d1"],
+        "entities": [],
+        "receipts": [{"result": {"points": [
+            {"id": "pt_1", "kind": "Point", "text": telemetry,
+             "props": {"quote": telemetry}},
+        ]}}],
+    }
+    path = tmp_path / "tier-core-t_minutiae.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    corpus = {"T-minutiae": {
+        "docs": {"d1": [{"role": "user", "text": telemetry + "."}]},
+        "gold_entities": [], "gold_claims": [], "non_entities": [],
+    }}
+    row = _measure_tier(path, corpus)
+    assert row["points"] == 1, row
+    assert row["standalone_minutiae_points"] == 1, row

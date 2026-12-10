@@ -26,7 +26,10 @@ Quote grounding is measured the same way: each recorded point's ``quote`` is
 verified against its tier's raw text, and ``quote_admitted_after`` is what
 survives. ``minutiae_leak`` names the corpus's own ``non_entities`` strings that
 did land as nodes, and ``standalone_minutiae_points`` counts recorded points the
-telemetry boundary would now demote.
+telemetry boundary would now demote — judged on each point's own TEXT and entity
+mentions, with no operator/event context (the recording holds what was WRITTEN,
+not the survivors that escaped the gate), so this column is an UPPER BOUND on
+that boundary.
 
 The claim layer is where the measured effect is largest (144→53 quotes), and the
 ``T-cross-*`` tiers — the tiers the issue's second target ("0% loss of legitimate
@@ -137,6 +140,28 @@ def _raw_index_for(docs: dict[str, list[dict]], doc_ids: list[str]):
     return build_raw_source_index(edus)
 
 
+def _as_admission_point(content: object, props: dict, row: dict) -> dict:
+    """The RECORDED point row, in the shape ``is_standalone_minutiae_point`` reads.
+
+    ⛔ A recorded point carries ``id``/``kind``/``text``/``props`` — NOT
+    ``content``/``name``, which is what the boundary reads. Passed the row as-is,
+    the function normalizes ``""`` and returns ``False`` at its first line, so the
+    ``minutiae Points`` column was structurally 0 for every tier and would print
+    the same 0 with the boundary stubbed out (`#15747` review, P2).
+
+    ⛔ NO operator/event context is passed: the recording holds what was WRITTEN,
+    not the survivors that escaped the gate, so each point is judged ALONE. Hatch
+    (a) and hatch (c) can only ever turn a ``True`` into a ``False``, so this
+    column is an UPPER BOUND on standalone telemetry — the pipeline demotes no
+    more than this, and may demote less.
+    """
+    about = props.get("about_entities") if isinstance(props, dict) else None
+    return {
+        "content": str(content or ""),
+        "about_entities": list(about or (row.get("about_entities") or ())),
+    }
+
+
 def _measure_tier(path: Path, corpus: dict[str, dict]) -> dict:
     tier_record = json.loads(path.read_text(encoding="utf-8"))
     tier = str(tier_record.get("tier") or "")
@@ -190,7 +215,8 @@ def _measure_tier(path: Path, corpus: dict[str, dict]) -> dict:
             quote_rejected_pairs.append({
                 "text": str(content or "")[:160],
                 "quote": str(quote or "")[:240]})
-        if is_standalone_minutiae_point(point):
+        if is_standalone_minutiae_point(
+                _as_admission_point(content, props, point)):
             standalone_minutiae_points += 1
 
     n_entities = len(entity_names)
