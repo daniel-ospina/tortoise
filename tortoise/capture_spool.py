@@ -4866,7 +4866,7 @@ def _spool_health_line(
     # carries them, and no second walk over `entries/` is needed.
     unrecorded = tuple(_unrecorded_from_metas(scan_metas))
     if (queued == 0 and recorded is not None and recorded.get("state") != "ok"
-            and recorded.get("reason") not in _STANDING_REFUSAL_REASONS):
+            and not _is_standing_refusal(recorded.get("reason"))):
         # Self-healing: the block is over (or the other leg filed everything).
         # Never keep a stale verdict on disk that no evidence supports.
         #
@@ -4908,7 +4908,7 @@ def _spool_health_line(
     # recorded 402 printed INACTIVE and never BLOCKED — the docstring above
     # stated an order the code did not implement (capture-loss review, #10479).
     if blocked_status is not None and (queued > 0
-                                       or recorded.get("reason") in _STANDING_REFUSAL_REASONS):
+                                       or _is_standing_refusal(recorded.get("reason"))):
         # #14700: `queued > 0` is the ordinary condition (there is a backlog the
         # refusal is holding). A STANDING refusal renders at ZERO queued too,
         # because that zero is what the refusal produced — the entry is TERMINAL and
@@ -4991,6 +4991,27 @@ def _with_store_sync_terms(base: CaptureHealth, root: Path) -> CaptureHealth:
 #: or a plan change clears it) and self-healing it on an empty queue is correct. The
 #: Pi leg keeps the same set (`STANDING_REFUSAL_REASONS`) — one shared `status.json`.
 _STANDING_REFUSAL_REASONS = frozenset({CAPTURE_RECORDING_DISABLED_CODE})
+
+
+def _is_standing_refusal(reason: object) -> bool:
+    """Whether a RECORDED ``reason`` names a standing refusal (#14700).
+
+    ⛔ THE ``isinstance`` IS NOT DECORATION: `_STANDING_REFUSAL_REASONS` is a
+    ``frozenset``, so a membership test HASHES its operand, and ``reason`` comes
+    from the SHARED ``status.json`` — a file a foreign producer or an operator can
+    write. Measured at the reviewed head: a ``reason`` that is a dict or a list
+    raised ``TypeError: unhashable type`` straight out of `capture_health_line`,
+    turning the one surface #14700 exists to make truthful from a line into
+    "check unavailable"; on the write path (`_record_capture_status`) the same
+    raise sat inside ``contextlib.suppress(Exception)``, so it silently skipped
+    the WHOLE record write, standing carry included.
+
+    A NON-STRING REASON IS NOT STANDING, and that is parity, not tolerance: the Pi
+    leg asks ``STANDING_REFUSAL_REASONS.has(recorded.reason ?? "")``, where a
+    non-string is simply ``false`` and never throws. The two legs read ONE shared
+    ``status.json``; they must answer the same question the same way.
+    """
+    return isinstance(reason, str) and reason in _STANDING_REFUSAL_REASONS
 
 
 def _record_capture_status(root: Path, summary: FlushSummary, *,
@@ -5088,7 +5109,7 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # `contextlib.suppress(Exception)` on the first draft of this fix, i.e. it
     # silently did nothing.
     prior_is_standing = (prior is not None
-                         and prior_reason in _STANDING_REFUSAL_REASONS)
+                         and _is_standing_refusal(prior_reason))
     # ⛔ AND THE EVIDENCE IS ASKED FOR AT RECORD TIME, not taken from the pass
     # summary (review finding, P1). `summary.policy_parked` is the PASS-START view
     # the RE-ARM needs (a pass must not re-arm the entries it just parked); the
