@@ -24,7 +24,7 @@ measurement, so the claim cannot re-stale silently. The files it reads are the s
 pre-registration, the landed E1/E2 log, the log the probe itself wrote, the six
 documents `_BUNDLE_DOCS` registers — read WHOLE by the E2 content check (`README.md`,
 `E1-E5-PROOFS.md`, both probes, `docs/00_index.md`, `EXTRACTOR-V4-ARCHITECTURE.md`) —
-and (until #15510's cut) the source the per-surface CAUSE pins derived their line numbers from (`extractor_v2.py`).
+and (until this 2026-12-10 cut, under #15510's decision) the source the per-surface CAUSE pins derived their line numbers from (`extractor_v2.py`).
 It also reads `sdk.py` as TEXT, for the seam-cause pin (`SDK_SOURCE`).
 ⛔ `projection/edges.py` was read here until 2026-12-06, when the bundle's cite
 sweep was deleted with the rest of the `file:line` pins — and the

@@ -1977,7 +1977,7 @@ def _materialise(tmp_path: Path, record) -> Path:
 
 
 def test_the_real_machine_record_agrees_with_the_pins():
-    """The record pins its document; its cites to files OTHER than the probe are prose, not graded (#15510).
+    """The record pins its document; its cites to files OTHER than the probe are prose, not graded (deleted 2026-12-10, per #15510).
 
     Round-14 review: this PR added two comment lines inside `DOOR_PINNED_ON`,
     which moved the `TORTOISE_STATE_VALUE_VERBATIM` entry `:504` -> `:506` (`:518` once
@@ -2000,7 +2000,7 @@ def test_the_real_machine_record_agrees_with_the_pins():
     census range's own opening and closing lines - never as a window a shift can
     slide inside. The field also carries cites to files other than the probe. The ONLY
     one this file ever graded was the `extractor_v2.py` read of the same switch, and that
-    arm is GONE (#15510): it was a `file:line` citation check, the species that reddens
+    arm is GONE (this 2026-12-10 cut, per #15510): it was a `file:line` citation check, the species that reddens
     on any unrelated insert above the cited line and whose only repair is re-pinning. It
     had already re-staled — the record's `extractor_v2.py` cite no longer matched the
     read — and that cite is now navigational prose rather than a claim anything grades;
@@ -2041,7 +2041,7 @@ def test_the_real_machine_record_agrees_with_the_pins():
     # citing `:527` — left this arm GREEN with both statements false (#11706 review,
     # measured). ⛔ And EVERY binding is checked, not the first: `re.search` was measured
     # GREEN on a field that carried a swapped (false) pair AND an appended correct pair,
-    # which is the same first-match hole this test's `extractor_v2` arm documents further
+    # which is the same first-match hole the deleted `extractor_v2` arm documented further
     # down. Each symbol may be named more than once (a legitimate second citation), so the
     # requirement is that no binding of it points anywhere but its own line.
     for symbol, expected_line, entry in (
@@ -2085,8 +2085,8 @@ def test_the_real_machine_record_agrees_with_the_pins():
             f"{probe[expected_line - 1].strip()!r}, not the pinned entry")
 
     # ⛔ NO `extractor_v2.py:NNNN` ARM. The arm that graded the record's
-    # `extractor_v2.py:<line>` cite against the tree lived here and was DELETED under
-    # #15510 (`#15487`/`#15498`/`#15499` were its specimens): it was a `file:line`
+    # `extractor_v2.py:<line>` cite against the tree lived here and was DELETED in this
+    # 2026-12-10 cut, per #15510's decision (`#15487`/`#15498`/`#15499` were its specimens): it was a `file:line`
     # citation check — a pass/fail that depends on WHERE something is written rather
     # than on what the product produces — so it reddened on any unrelated insert above
     # the cited line and its only repair was re-pinning (owner ruling in AGENTS.md:

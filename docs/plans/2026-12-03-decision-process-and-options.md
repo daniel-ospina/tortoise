@@ -34,7 +34,8 @@ Priority is out of scope (§9).
 selection is one `(option)-[:selectedIn]->(:Event)` edge per chosen option, paired with the menu's
 `(option)-[:consideredIn]->(:Event)` edges, and the role is **derived** from those edges **plus `endedAt`**,
 never stored. (The decision is an `:Event` carrying `eventKind: decision`, not a `:decision` node —
-`ONTOLOGY.md` §5 spells it `(any entity)-[:selectedIn]->(:Event)`.)
+`ONTOLOGY.md` §5 declares `decision` an `eventKind` on `:Event`, and §3.9 spells the edge
+`(any entity)-[:selectedIn]->(:Event)`.)
 
 **The shipped state rule, which replaces §1's three-field reading.** A decision is **concluded** when `endedAt` is
 set and its status is `live`, or when it is `superseded` after concluding (superseding a concluded decision keeps
