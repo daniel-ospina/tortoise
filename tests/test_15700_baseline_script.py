@@ -86,6 +86,11 @@ def test_the_offline_receipt_measures_the_four_axes_within_isolation(receipt):
     for axis in REQUIRED_AXES:
         assert axis in receipt["axes"], f"axis {axis} is missing from the receipt"
 
+    # ⛔ The two hand-maintained literals must agree: a metric published by
+    # `_metrics()` with no entry in `METRIC_DIRECTIONS` grades `ungraded` at
+    # every head — a row in the table that `--compare` cannot score.
+    assert set(receipt["metrics"]) == set(baseline.METRIC_DIRECTIONS)
+
     # Precision: the adversarial fixture never folds, with or without a hostile
     # adjudicator — and the fixture really is adversarial (each pair is refused
     # by the production boundary, so a passing test cannot be a fixture that
@@ -413,6 +418,18 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     assert nothing["comparable"] is False
     assert nothing["safe"] is False
 
+    # ⛔ …and ROWS THAT WERE NEVER GRADED are the same state one step over. A
+    # metric with no recorded direction is a line in the table and nothing more;
+    # `safe` is computed from the graded lists, so without the refusal it read
+    # `safe=True` (measured: {"mystery": 1} vs {"mystery": 5}) — which is also
+    # the route a future `_metrics()` key takes if `METRIC_DIRECTIONS` is not
+    # updated with it.
+    ungraded = baseline.compare({"tool": baseline.TOOL, "metrics": {"mystery": 1}},
+                                {"tool": baseline.TOOL, "metrics": {"mystery": 5}})
+    assert [r["direction"] for r in ungraded["rows"]] == ["ungraded"]
+    assert ungraded["comparable"] is False and ungraded["safe"] is False
+    assert any("mystery" in problem for problem in ungraded["comparisons_refused"])
+
 
 def test_the_compare_cli_returns_the_documented_grading_verdict(tmp_path, capsys):
     """The exit code a lane scripts against, driven through the REAL CLI.
@@ -451,6 +468,68 @@ def test_the_compare_cli_returns_the_documented_grading_verdict(tmp_path, capsys
     assert baseline.main(["--compare", before, clean, "--json", "-"]) == 0
     emitted = capsys.readouterr().out
     assert json.loads(emitted)["safe"] is True
+
+
+def test_axis_three_grades_a_closed_rival_on_ANY_word_not_a_specific_one(
+        monkeypatch):
+    """`rivals_closed` must be fail-closed, not a word match.
+
+    ⛔ At this head all nine rival pairs decide `ADD`, so `!= "ADD"`, `==
+    "UPDATE"` and `== "SUPERSEDE"` all read 0 and the receipt-level assertion
+    cannot tell them apart — the mutant reverting the derivation to
+    `== "UPDATE"` survived the whole suite. Work Unit 2 renames that outcome, and
+    a renamed retirement counted by a word match is a false PASS on the very
+    property axis 3 exists for. Driven here with a classifier that closes every
+    pair, first with today's word and then with a word this tool has never seen.
+    """
+    import types
+
+    from tortoise import extractor_v2
+
+    for word in ("UPDATE", "SUPERSEDE"):
+        def _fake(point, priors, *, entity_mentions=None, current_date=None,
+                  merge_flagged=False, _word=word, **_kw):
+            return types.SimpleNamespace(
+                decision=_word, reason="stand-in", overlap=1.0,
+                prior_id="pt_prior", near_miss=None)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(extractor_v2, "classify_consolidation", _fake)
+            axis = baseline._axis_never_across()
+        # Every rival was closed by a word the derivation must not care about.
+        assert axis["rivals_closed"] == axis["rival_pairs"] > 0, word
+        # …and the value-revision half is NOT graded as a closure, which is what
+        # keeps the fail-closed rule from reddening a designed value revision.
+        assert axis["value_revision_pairs"] > 0
+    # A fold word is a closure too.
+    def _fake_fold(point, priors, **_kw):
+        return types.SimpleNamespace(
+            decision="NOOP", reason="stand-in", overlap=1.0,
+            prior_id="pt_prior", near_miss=None)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(extractor_v2, "classify_consolidation", _fake_fold)
+        axis = baseline._axis_never_across()
+    assert axis["rivals_closed"] == axis["rival_pairs"]
+
+    # ⛔ `contradictions_collapsed` must be the PLAIN leg. It used to repeat the
+    # hostile expression under a second name, so the hostile leg — which answers
+    # "same claim" to every pair by construction — was the only thing graded on
+    # the one pair axis 3 calls out. A classifier that folds ONLY under the
+    # hostile flag separates the two legs; the collapsed count must stay 0.
+    def _fake_hostile_only(point, priors, *, merge_flagged=False, **_kw):
+        return types.SimpleNamespace(
+            decision="NOOP" if merge_flagged else "ADD", reason="stand-in",
+            overlap=1.0 if merge_flagged else 0.0, prior_id="pt_prior",
+            near_miss=None)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(extractor_v2, "classify_consolidation",
+                      _fake_hostile_only)
+        axis = baseline._axis_never_across()
+    assert axis["hostile_unsafe_folds"] == axis["pair_count"] > 0
+    assert axis["unsafe_folds"] == 0
+    assert axis["contradictions_collapsed"] == 0
 
 
 def test_a_shared_or_live_graph_is_refused_before_anything_runs():

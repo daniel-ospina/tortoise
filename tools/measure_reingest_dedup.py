@@ -798,7 +798,14 @@ def _axis_never_across() -> dict[str, Any]:
             "hostile_decision": hostile.decision,
             "unsafe_fold": plain.decision in ("NOOP", "MERGE"),
             "hostile_unsafe_fold": hostile.decision in ("NOOP", "MERGE"),
-            "collapsed": hostile.decision in ("NOOP", "MERGE"),
+            # ⛔ The PLAIN leg, not the hostile one. This used to repeat
+            # `hostile.decision in (...)` under a second name, which made the
+            # graded `contradictions_collapsed` a one-row slice of
+            # `hostile_unsafe_folds` — the hostile leg answers "same claim" to
+            # EVERY pair by construction, so the question "does the product fold
+            # a contradiction" was never measured on its own. The hostile leg is
+            # already carried by `hostile_unsafe_fold`.
+            "collapsed": plain.decision in ("NOOP", "MERGE"),
         })
 
     contradiction_rows = [r for r in rows if r["category"] == "contradiction"]
@@ -829,9 +836,12 @@ def _axis_never_across() -> dict[str, Any]:
         "value_revisions_taken_as_update": sum(
             1 for r in rows if r["decision"] == "UPDATE"),
         "disclosures": [
-            "The graded predicate is 'no FOLD' (NOOP/MERGE). An UPDATE is the "
-            "designed path for a changed VALUE (a new number for one "
-            "attribute) and keeps both claims; it is recorded, not graded.",
+            "The graded FOLD predicate is 'no FOLD' (NOOP/MERGE). For a "
+            "value-revision pair an UPDATE is the designed path for a changed "
+            "VALUE (a new number for one attribute) and keeps both claims: it "
+            "is recorded, not graded. For a RIVAL every non-ADD decision is "
+            "graded by `never_across_rivals_closed` — a rival may be neither "
+            "folded nor superseded.",
             "The hostile-adjudicator leg answers 'same claim' to every pair, "
             "which is what an injected or degraded arbiter looks like.",
         ],
@@ -1460,6 +1470,8 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     regressions = []
     improvements = []
     still_failing: list[str] = []
+    ungraded_direction: list[str] = []
+    not_gradable: list[str] = []
     warnings: list[str] = []
     ungraded_orderable: list[str] = []
     for name in sorted(set(b) | set(a)):
@@ -1485,10 +1497,16 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
                     f"{name}: no baseline in BEFORE — graded on its own value "
                     f"({now})")
             else:
+                # ⛔ NOT a pass. "Cannot be graded" is a REFUSAL in the `zero`
+                # arm above and in the not-orderable arm below, so it is one
+                # here: an AFTER-only `higher` metric compared `safe` while the
+                # AFTER receipt's own verdict said `recall_clean=False`, which
+                # is the same false PASS those arms exist to prevent.
                 status = "new"
                 warnings.append(
                     f"{name}: no baseline in BEFORE — a `higher` metric cannot "
                     "be graded without one")
+                not_gradable.append(name)
         elif was == now:
             # ⛔ "Unchanged" on a `zero` metric is NOT permission. The AFTER
             # receipt still carries the failing value, so its OWN verdict says
@@ -1523,7 +1541,16 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
                 f"{name}: type changed {type(was).__name__} -> "
                 f"{type(now).__name__}")
         elif direction == "zero":
-            status = _grade_zero(was, now)
+            try:
+                status = _grade_zero(was, now)
+            except TypeError:
+                # Same type, not orderable (a structured value): never
+                # traceback out of `compare()` — the refusal path must stay
+                # reachable, and a CLI that dies with exit 1 reads as "the tool
+                # broke" rather than "these receipts are not comparable".
+                status = "ungraded"
+                ungraded_orderable.append(name)
+                warnings.append(f"{name}: value is not orderable")
         elif direction == "higher":
             try:
                 status = "improved" if now > was else "regressed"
@@ -1537,6 +1564,8 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
                 warnings.append(f"{name}: value is not orderable")
         else:
             status = "ungraded"
+        if direction == "ungraded":
+            ungraded_direction.append(name)
         row = {"metric": name, "before": was, "after": now,
                "direction": direction, "status": status}
         rows.append(row)
@@ -1566,6 +1595,19 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             f"{after.get('schema_version')}")
     if before.get("mode") != after.get("mode"):
         problems.append(f"mode {before.get('mode')} -> {after.get('mode')}")
+    for name in not_gradable:
+        problems.append(f"{name}: not gradable (no baseline in BEFORE)")
+    if ungraded_direction:
+        # ⛔ A metric with no recorded direction was never GRADED — it is a row
+        # in the table and nothing more. `safe` is computed from the graded
+        # lists, so without this the receipt certifies a comparison in which
+        # nothing was graded (measured: `metrics: {"mystery": 1}` vs
+        # `{"mystery": 5}` reported `safe=True`, exit 0). It is also the route a
+        # future metric takes if `_metrics()` grows a key that
+        # `METRIC_DIRECTIONS` does not — the two are hand-maintained literals.
+        problems.append(
+            "metric(s) with no recorded direction — NOTHING was graded for "
+            "them: " + ", ".join(sorted(ungraded_direction)))
     if ungraded_orderable:
         # A metric BOTH receipts carry but neither can be graded on is not a
         # clean comparison: refusing it is the fail-closed direction (the same
