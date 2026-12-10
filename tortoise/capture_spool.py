@@ -1277,6 +1277,19 @@ def conflict_refusal(outcome: PostOutcome) -> dict | None:
     return refusal
 
 
+#: A truncated typed body's ``"code": "…"`` — the transport caps the response body,
+#: and a refusal that survives only as a PREFIX must still be nameable (#14700).
+_REFUSAL_CODE_PREFIX = re.compile(r'"code"\s*:\s*"([^"]{1,80})"')
+
+
+def _refusal_code_prefix(detail: str) -> str | None:
+    """``"code": "…"`` out of a body that is not valid JSON (a cut-off prefix)."""
+    if not detail or '"code"' not in detail:
+        return None
+    match = _REFUSAL_CODE_PREFIX.search(detail)
+    return match.group(1) if match else None
+
+
 def _parsed_refusal_code(detail: str) -> str | None:
     """The server's machine-readable ``detail.code``, or ``None``.
 
@@ -1290,7 +1303,14 @@ def _parsed_refusal_code(detail: str) -> str | None:
     try:
         parsed = json.loads(detail)
     except (ValueError, TypeError):
-        return None
+        # ⛔ A TRUNCATED body still yields its code (#14700). The transport caps the
+        # response body (`__main__._session_post`), and the GRAPH-layer `409`
+        # sentence interpolates the graph id — 490 B for `default`, 501 B for a
+        # `g_<16hex>` id, 519 B for a UUID-shaped one — so the typed envelope can be
+        # cut MID-JSON. Without this fallback that arm was named
+        # `capture_state_conflict` and retried on the capacity cadence: #14700's
+        # defect, on the refusal a per-graph override actually produces (measured).
+        return _refusal_code_prefix(detail)
     node: object = parsed
     # ⛔ TWO hops, and the comment states the shapes actually REACHED: depth 0
     # (``{"code": …}``, a bare detail body) and depth 1
@@ -4720,7 +4740,7 @@ def _spool_health_line(
     # carries them, and no second walk over `entries/` is needed.
     unrecorded = tuple(_unrecorded_from_metas(scan_metas))
     if (queued == 0 and recorded is not None and recorded.get("state") != "ok"
-            and recorded.get("reason") not in _STANDING_REFUSAL_REASONS):
+            and not _is_standing_refusal(recorded.get("reason"))):
         # Self-healing: the block is over (or the other leg filed everything).
         # Never keep a stale verdict on disk that no evidence supports.
         #
@@ -4762,7 +4782,7 @@ def _spool_health_line(
     # recorded 402 printed INACTIVE and never BLOCKED — the docstring above
     # stated an order the code did not implement (capture-loss review, #10479).
     if blocked_status is not None and (queued > 0
-                                       or recorded.get("reason") in _STANDING_REFUSAL_REASONS):
+                                       or _is_standing_refusal(recorded.get("reason"))):
         # #14700: `queued > 0` is the ordinary condition (there is a backlog the
         # refusal is holding). A STANDING refusal renders at ZERO queued too,
         # because that zero is what the refusal produced — the entry is TERMINAL and
@@ -4845,6 +4865,20 @@ def _with_store_sync_terms(base: CaptureHealth, root: Path) -> CaptureHealth:
 #: or a plan change clears it) and self-healing it on an empty queue is correct. The
 #: Pi leg keeps the same set (`STANDING_REFUSAL_REASONS`) — one shared `status.json`.
 _STANDING_REFUSAL_REASONS = frozenset({CAPTURE_RECORDING_DISABLED_CODE})
+
+
+def _is_standing_refusal(reason: object) -> bool:
+    """Is this recorded `reason` a standing state? TOTAL over any JSON value.
+
+    ⛔ `status.json` is SHARED and unvalidated, so `reason` can be anything a
+    hand-edit or a future writer puts there. A bare set membership on it raises
+    `TypeError: unhashable type: 'dict'` out of :func:`capture_health_line` —
+    measured: the pinned line printed nothing and `doctor` degraded to "check
+    unavailable" on one record. The Pi twin already guards
+    (`typeof recorded?.reason === "string"`), and the two legs must read ONE file
+    the same way.
+    """
+    return isinstance(reason, str) and reason in _STANDING_REFUSAL_REASONS
 
 
 def _record_capture_status(root: Path, summary: FlushSummary, *,

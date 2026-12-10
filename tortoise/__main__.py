@@ -9969,7 +9969,22 @@ def _session_post(api_key: str, api_url: str):
             except Exception:
                 advertised = None
             return _refused(PostOutcome(ok=False, status=e.code,
-                                        detail=body[:500],
+                                        # #14700: 4096, NOT 500. The typed refusal
+                                        # envelope has to survive the transport or the
+                                        # client cannot branch on it — and the
+                                        # GRAPH-layer `409` sentence interpolates the
+                                        # graph id, so the body measures 490 B for
+                                        # `default`, 501 B for a `g_<16hex>` id and
+                                        # 519 B for a UUID-shaped one. At 500 the last
+                                        # two were cut MID-JSON: `json.loads` raised,
+                                        # the refusal was named
+                                        # `capture_state_conflict` and retried on the
+                                        # capacity cadence, then dropped — #14700's
+                                        # defect on the arm a per-graph override
+                                        # actually produces (and the Pi leg never
+                                        # truncates, so the two legs disagreed about
+                                        # one body).
+                                        detail=body[:4096],
                                         retry_after_s=advertised))
         except URLError as e:
             return _refused(PostOutcome(ok=False, status=None,

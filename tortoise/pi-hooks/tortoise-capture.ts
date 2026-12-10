@@ -5739,7 +5739,14 @@ function serverRefusalField(detail: string, key: string): string | undefined {
   try {
     node = JSON.parse(detail.slice(start));
   } catch {
-    return undefined;
+    // ⛔ A TRUNCATED body still yields its field (#14700). The Python transport
+    // caps the response body, and the GRAPH-layer `409` sentence interpolates the
+    // graph id, so the typed envelope can be cut MID-JSON — and both legs must name
+    // the SAME refusal from the SAME bytes. Without this the field read as absent,
+    // the refusal was labelled `capture_state_conflict` and retried on the capacity
+    // cadence: #14700's defect, on the arm a per-graph override actually produces.
+    const match = new RegExp(`"${key}"\\s*:\\s*"([^"]{1,200})"`).exec(detail);
+    return match ? match[1] : undefined;
   }
   for (let depth = 0; depth < 2; depth += 1) {
     if (!node || typeof node !== "object" || Array.isArray(node)) return undefined;

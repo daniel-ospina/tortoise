@@ -614,3 +614,110 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
     assert any("(code=capture_session_in_flight" in row for row in flushes), flushes
     assert all("(no refusals)" not in row
                for row in flushes if "deferred 1" in row), flushes
+
+
+# ── Round 3: the two ways the arm above could still be defeated ───────────
+
+
+def test_an_unhashable_recorded_reason_does_not_crash_the_health_line(
+        tmp_path: Path) -> None:
+    """`status.json` is SHARED and unvalidated: the reason may be any JSON value.
+
+    A bare set MEMBERSHIP on it raises `TypeError: unhashable type` out of
+    :func:`capture_health_line` — measured: the pinned line printed nothing and
+    `doctor` degraded to "check unavailable" on one hand-written record, i.e. the
+    health surface that #14700 exists to make truthful went blind instead. The Pi
+    twin already guards (`typeof recorded?.reason === "string"`), so the two legs
+    must agree on the one file they share.
+
+    MUTATION THAT REDS THIS: call the set directly on the recorded value
+    (`recorded.get("reason") in _STANDING_REFUSAL_REASONS`) instead of going
+    through `_is_standing_refusal`.
+    """
+    from tortoise.capture_spool import capture_health_line, write_capture_status
+
+    for reason in ({"code": CAPTURE_RECORDING_DISABLED_CODE}, ["a", "b"], 409):
+        write_capture_status(tmp_path, {
+            "version": 1, "state": "blocked", "reason": reason,
+            "status": 409, "queued": 0, "updated_at": "2026-11-25T00:00:00Z",
+        })
+        health = capture_health_line(tmp_path, api_key="tt_test")
+        assert health.state != "unreadable", (reason, health)
+
+
+def _graph_layer_policy_body() -> str:
+    """The GRAPH-layer `409` body, whole — the LONGEST refusal on this route.
+
+    It interpolates the graph id, which is what pushes it past the transport cap:
+    490 B for `default`, 501 B for a `g_<16hex>` id, 519 B for a UUID-shaped one.
+    """
+    import json as _json
+
+    from tortoise import hosted_api as ha
+
+    gid = "8f14e45f-ea5a-4b3c-9b1d-2a3e5f6a7b8c"
+    sentence = (
+        "Session recording is disabled for this graph (override). "
+        "Enable it via PATCH /v1/graphs/" + gid + " with "
+        "{recording: true} (or {recording: null} to inherit the "
+        "team default), or via the tortoise_graph_set_recording "
+        "MCP tool — both need management authority (a team:manage "
+        "scope, or the legacy full-access team key); otherwise ask "
+        "your team owner or admin, who can switch recording on for "
+        "this graph in the dashboard's Graphs tab."
+    )
+    return _json.dumps(
+        {"detail": ha._capture_recording_disabled_body(sentence)},
+        ensure_ascii=False)
+
+
+def test_a_TRUNCATED_typed_body_still_names_its_code() -> None:
+    """The transport caps the response body; the refusal must survive the cap.
+
+    At the pre-#14700 cap of 500 the GRAPH-layer body (519 B with a UUID-shaped
+    graph id) was cut MID-JSON, `json.loads` raised, and the client fell back to
+    `capture_state_conflict` — so the policy refusal was retried on the capacity
+    cadence and then dropped. That is #14700's defect, on the arm a per-graph
+    override actually produces.
+
+    MUTATION THAT REDS THIS: drop the `_refusal_code_prefix` fallback from
+    `_parsed_refusal_code`'s `except` arm.
+    """
+    from tortoise.capture_spool import conflict_refusal
+
+    body = _graph_layer_policy_body()
+    assert len(body) > 500, (
+        "this fixture must exceed the cap it is about, or the row proves nothing")
+    truncated = body[:500]
+    assert not truncated.rstrip().endswith("}")
+    named = conflict_refusal(PostOutcome(ok=False, status=409, detail=truncated))
+    assert named["code"] == CAPTURE_RECORDING_DISABLED_CODE, truncated
+    assert named["terminal"] is True
+    # …and the whole body is honoured too, so the fallback is not the only path.
+    whole = conflict_refusal(PostOutcome(ok=False, status=409, detail=body))
+    assert whole["code"] == CAPTURE_RECORDING_DISABLED_CODE
+
+
+def test_the_transport_cap_is_wider_than_a_real_refusal() -> None:
+    """The response-body cap, pinned at its CALL SITE (a WIRING pin, not behaviour).
+
+    `_session_post` hands the refusal body on as `detail`, and the client parses the
+    `code` out of it. At 500 bytes the graph-layer body above was cut mid-JSON. The
+    behavioural row above is the property; this one exists because that row's
+    prefix fallback keeps it green even with the cap restored — and a cap that only
+    works because of a downstream repair is a latent regression for every future
+    consumer of `detail`.
+
+    ⛔ THIS IS A SOURCE PIN: the handler is inside a `try/except HTTPError` around a
+    real `urllib` call, and driving it would need a stubbed response object whose
+    shape has nothing to do with the claim. Read as "the cap is not 500 again".
+    """
+    import inspect
+
+    import tortoise.__main__ as cli
+
+    src = inspect.getsource(cli._session_post)
+    assert "detail=body[:4096]" in src, (
+        "the transport cap is back under a real refusal body — the typed envelope "
+        "can be cut mid-JSON and the client then cannot name the 409 (#14700)")
+    assert "body[:500]" not in src, src
