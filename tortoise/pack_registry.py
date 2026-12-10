@@ -762,13 +762,28 @@ def qualifier_subject(declared_meaning: object, predicate: object) -> str:
     clean — the "declared and inert" shape the load-time check exists to close.
 
     ⛔ Only the legs that can see BOTH layers use this (the pack-declaration
-    validator and the relation writer). A generic DOOR has only the verb it was
-    handed, and keeps :func:`bare_edge_refusal`, whose subject IS that verb.
+    validator, the relation writer and the extractor's record arm). A generic
+    DOOR has only the verb it was handed, and keeps
+    :func:`bare_edge_refusal`, whose subject IS that verb.
+
+    ⛔ DIVERGENCE IS CONSERVATIVE — a qualifier is REQUIRED when **either**
+    layer requires it (#15737 review P2). Answering with the meaning alone let
+    ``predicate: access`` (which REQUIRES one) be excused by a stated
+    ``semantics: hasPart`` (which takes none), so ONE ``semantics:`` line
+    un-armed the load-time gate ONTOLOGY §8 counts on. The two mistakes are not
+    symmetric: refusing a declaration that was in fact valid is a false block a
+    reader can see and argue with, while accepting a bare ``access`` is the
+    ruling violation this whole rule exists to prevent — so the tie goes to
+    REFUSE.
     """
     meaning = _canonical_meaning(declared_meaning, caller="qualifier_subject")
+    verb = str(predicate or "").strip()
+    for layer in (verb, meaning):
+        if layer in RELATION_QUALIFIER_REQUIRED:
+            return layer
     if meaning in SEMANTICS_VALUES:
         return meaning
-    return str(predicate or "").strip()
+    return verb
 
 
 def bare_edge_refusal(predicate: object) -> str | None:

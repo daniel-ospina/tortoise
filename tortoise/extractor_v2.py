@@ -12059,6 +12059,7 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
             RELATION_QUALIFIER_REQUIRED,
             SEMANTICS_TRANSITION,
             SEMANTICS_VALUES,
+            qualifier_subject,
             validate_relation_qualifier,
         )
     except Exception:
@@ -12069,6 +12070,12 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         # the required-set is empty (so the require arm cannot fire), and the
         # validator returns the value bounded rather than judged.
         RELATION_QUALIFIER_REQUIRED = frozenset()
+
+        def qualifier_subject(declared_meaning, predicate):
+            # Unreadable vocabulary: the subject is the verb this arm asked
+            # before #15737, and nothing is judged either way — the require set
+            # is empty, so neither refusal can fire.
+            return str(predicate or "").strip()
 
         def validate_relation_qualifier(predicate, qualifier):
             if qualifier is None:
@@ -12207,10 +12214,22 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         # from the RECORD and the relation is kept — the same accounting rule the
         # `semantics` arm below uses (that verb is still the story's assertion).
         qualifier = item.get("qualifier")
+        # ⛔ THE SUBJECT IS THE MEANING, not the verb (#15737 review P2). This
+        # arm asked about `predicate` while `plan_relation_edges` asks about the
+        # record's declared MEANING — two legs of ONE rule answering different
+        # questions. A record the model correctly qualified on a DIVERGENT verb
+        # (`predicate: hasPart`, `semantics: access`, `qualifier: read`) had its
+        # qualifier STRIPPED here and was then REFUSED one line later for
+        # lacking the qualifier it had emitted: the relation vanished between
+        # the two arms, and neither warning named the real cause.
+        _declared_meaning = item.get("semantics")
+        if isinstance(_declared_meaning, str):
+            _declared_meaning = _declared_meaning.strip()
+        _qual_subject = qualifier_subject(_declared_meaning, predicate)
         _qual_value, _qual_refusal = validate_relation_qualifier(
-            predicate, qualifier)
+            _qual_subject, qualifier)
         if _qual_refusal is not None:
-            if predicate in RELATION_QUALIFIER_REQUIRED:
+            if _qual_subject in RELATION_QUALIFIER_REQUIRED:
                 warnings.append(
                     f"relations[{i}] {_qual_refusal} — dropped (#15642)")
                 dropped += 1

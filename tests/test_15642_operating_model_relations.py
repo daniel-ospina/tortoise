@@ -273,6 +273,41 @@ def test_each_new_relation_round_trips_through_the_relation_record(relation):
         [(relation, "id-a", "id-b")]
 
 
+def test_the_record_channel_asks_the_MEANING_for_the_qualifier():
+    """A qualifier the MEANING requires is CARRIED, not stripped (#15737 P2).
+
+    `_assemble_relations` and `plan_relation_edges` are two legs of ONE rule, and
+    the rule is declared over Layer-2 MEANINGS. Keying the record arm on the VERB
+    stripped a qualifier the meaning requires — `predicate: hasPart` (which takes
+    none) with `semantics: access` (which requires one) and `qualifier: read`
+    LOST the `read` here, and the plan then refused the stripped record for
+    having no qualifier: the relation vanished between two arms that both claim to
+    agree, and neither warning named the real cause.
+    """
+    a, b = "Reader", "Store"
+    entities = [{"name": a, "kind": "core:workflow"},
+                {"name": b, "kind": "core:workflow"}]
+    warnings: list[str] = []
+    kept, dropped = v2._assemble_relations(
+        {"relations": [{"src": a, "dst": b, "predicate": "hasPart",
+                        "semantics": "access", "qualifier": "read"}]},
+        entities, warnings)
+    assert dropped == 0, warnings
+    assert kept == [{"src": a, "dst": b, "predicate": "hasPart",
+                     "qualifier": "read", "semantics": "access"}], kept
+
+    # And the require arm reads the SAME subject: the meaning requires a
+    # qualifier, so a record that omits it is dropped HERE with that reason —
+    # not stripped and then refused downstream for the missing qualifier.
+    warnings = []
+    kept, dropped = v2._assemble_relations(
+        {"relations": [{"src": a, "dst": b, "predicate": "hasPart",
+                        "semantics": "access"}]},
+        entities, warnings)
+    assert (kept, dropped) == ([], 1), (kept, dropped, warnings)
+    assert any("requires a qualifier" in w for w in warnings), warnings
+
+
 # ── 2. `access` and its qualifier ──────────────────────────────────────────
 
 def test_bare_edge_refusal_is_the_ONE_rule_every_generic_door_calls():
@@ -405,14 +440,14 @@ def test_the_pack_qualifier_rule_is_keyed_on_the_MEANING_not_the_verb():
     """
     from tortoise.pack_registry import PackRegistry
 
-    def _errors(extra):
+    def _errors(extra, predicate="reads"):
         return PackRegistry("/tmp/nonexistent")._validate({
             "namespace": "dev", "name": "Dev",
             "ontology": {
                 "extends": "core",
                 "objectKinds": ["issue", "code"],
                 "relations": [{
-                    "predicate": "reads",
+                    "predicate": predicate,
                     "fromKind": "dev:issue",
                     "toKind": "dev:code",
                     "mechanism": "IMPL",
@@ -430,15 +465,32 @@ def test_the_pack_qualifier_rule_is_keyed_on_the_MEANING_not_the_verb():
     # refuses a decoration, whichever verb the row happens to state.
     decoration = _errors({"semantics": "hasPart", "qualifier": "read"})
     assert any("takes no qualifier" in e for e in decoration), decoration
+    # ⛔ DIVERGENCE IS CONSERVATIVE (#15737 review P2). A VERB that requires a
+    # qualifier is not excused by a stated MEANING that takes none: answering
+    # with the meaning alone let ONE `semantics:` line un-arm the load-time gate
+    # ONTOLOGY §8 counts on, and the bare `access` loaded clean.
+    divergent = _errors({"semantics": "hasPart"}, predicate="access")
+    assert any("requires a qualifier" in e for e in divergent), (
+        "a `semantics: hasPart` gloss excused a `predicate: access` that "
+        f"requires a qualifier — the load gate is defeatable: {divergent}")
 
 
 def test_the_writer_qualifier_rule_is_keyed_on_the_MEANING_not_the_verb():
-    """The relation-RECORD leg reads the same subject as the load check.
+    """The PLAN leg reads the same subject as the load check.
 
     #15737 review P2. `plan_relation_edges` validates the qualifier for the
     RECORD channel, and it answers about the MEANING when the record states one —
-    otherwise the load check would accept a declaration the writer still refuses,
+    otherwise the load check would accept a declaration this leg still refuses,
     which is exactly the disagreement ONE rule exists to prevent.
+
+    ⛔ PLANNED IS NOT WRITTEN, and this row says both (#15737 review P2). The
+    WRITE arm keeps its own, DELIBERATE subject — the VERB, not the meaning —
+    because minting `hasPart` for a record whose meaning is `access` would write
+    a structural-containment fact the statement never made; that refusal is
+    measured end-to-end at
+    `test_a_REPREDICATED_qualifier_is_REFUSED_not_written_without_it`. Asserting
+    the plan alone would certify a claim the pipeline does not honour, so the
+    write half is asserted HERE too.
     """
     index = {"Reader": [("id-r", "workflow")],
              "Store": [("id-s", "workflow")]}
@@ -457,6 +509,27 @@ def test_the_writer_qualifier_rule_is_keyed_on_the_MEANING_not_the_verb():
     assert not qual_drops, [d.reason for d in qual_drops]
     assert [(e.predicate, e.qualifier) for e in edges] == [("hasPart", "read")], (
         edges)
+
+    # The write half: PLANNED does not mean WRITTEN. The re-predicated verb takes
+    # no qualifier, so the writer refuses rather than mint `hasPart` while the
+    # qualifier silently falls off the edge.
+    calls: list[str] = []
+
+    class _Sdk:
+        def link_entities(self, *args, **kwargs):
+            calls.append("link")
+            return {"created": True}
+
+        def _create_edge(self, *args, **kwargs):
+            calls.append("mint")
+            return {"created": True}
+
+    receipt = apply_relation_edges(
+        _Sdk(), [dict(stated, qualifier="read")], index)
+    assert calls == [], f"the planned edge reached a writer: {calls}"
+    assert receipt["written"] == 0, receipt
+    assert receipt["dropped"] == 1, receipt
+    assert "no rule declares" in receipt["drops"][0]["reason"], receipt["drops"]
 
 
 @pytest.mark.parametrize("qualifier", sorted(RELATION_QUALIFIER_VALUES))
