@@ -22200,6 +22200,18 @@ def test_the_required_aggregate_cannot_be_silenced():
         "`changes` must stay on a GitHub-hosted runner — a stub shell there emits empty selector "
         "outputs, which the required aggregate reads as legs it may skip: "
         f"{jobs['changes'].get('runs-on')!r}")
+    # ⛔ THE OTHER SILENCING KEY ON THIS SAME JOB — the arm the #15731 reduction dropped. main graded
+    # `continue-on-error` on `gate_job_id`, and `gate_job_id` WAS `changes` (it was the job carrying
+    # the deleted #9075 step); the step went, the JOB did not, and this key silences the same three
+    # legs by a different route: a failed emitter becomes a `success` conclusion carrying the same
+    # EMPTY outputs, which the aggregate reads as a leg declined-and-skipped, which its own table
+    # passes (#5219). MEASURED at this head BEFORE the arm was restored: mutating `changes` to
+    # `continue-on-error: true` left this test green (`1 passed, 506 deselected`), so the dropped arm
+    # was the only thing that redded it. Re-measured after: this assertion is the row that reds.
+    assert not jobs["changes"].get("continue-on-error"), (
+        "`changes` must not be continue-on-error — a failed emitter would report SUCCESS with empty "
+        "selector outputs, and the required aggregate reads a leg declined by an empty selector as "
+        f"skipped, which its own table passes (#5219): {jobs['changes'].get('continue-on-error')!r}")
     assert aggregate.get("steps") and len(aggregate["steps"]) == 1, (
         "the required aggregate must stay ONE step (the `len(gate['steps']) == 1` arm lives in "
         f"`test_no_required_check_names_a_fast_leg`): {[s.get('name') for s in aggregate.get('steps') or []]}")
