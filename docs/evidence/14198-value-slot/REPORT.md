@@ -1109,8 +1109,12 @@ is the BOUNDARY's reader and is deliberately not part of this arm.)
     question — *what* the predicate attaches to, which a lexical read does not
     recover. The pair stays a POSITIVE in `SHAPES`, so any future narrowing has to
     red it and argue with this item rather than ship quietly.
-26. **A value swapped INSIDE a subordinate clause no longer closes the main claim —
-    the arm REFUSES it, and this is the fix rather than a residual.** Measured at
+26. **A value swapped INSIDE a DECLARED subordinate clause no longer closes the main
+    claim — the arm REFUSES it, and this is the fix rather than a residual. ⛔ The
+    scope is the DECLARED marker set (`_CONDITION_MARKERS`, `_SUBORDINATOR_MARKERS`
+    and `_CONDITION_PHRASES`), and the UNDECLARED half is still a false close — see
+    the ⛔ paragraph at the end of this item, which is the part a reader must not
+    skip.** Measured at
     `3100b540595d` before the guard, each of these returned
     `('substitution', {'substituted_content'})` and closed as `UPDATE`, stamping an
     un-supersedeable `CORRECTS` — item 25's direction, one mechanism wider:
@@ -1158,7 +1162,32 @@ is the BOUNDARY's reader and is deliberately not part of this arm.)
     so a future narrowing of the boundary reds it and has to argue with this item. Measured: deleting the five guard lines leaves the whole suite
     green (929 passed) on the FIRST cut of this fix, which is exactly the
     green-suite-is-not-evidence defect cycle 2 of this PR already recorded; with the
-    rows above, the same deletion reds four `ISOLATING` rows. Nothing in the suite
+    rows above, the same deletion reds FOUR CARRIERS PLUS THE FRONTED RESIDUAL (five
+    `ISOLATING` rows, measured). Nothing in the suite
     depended on the subordinate-clause closure, so it was a FALSE CLOSE that would
     have shipped unopposed — which is why it is fixed here and not recorded as an
     accepted cost.
+
+    ⛔ **THE UNDECLARED HALF IS STILL A FALSE CLOSE, and it is stated here rather
+    than left to be discovered.** The boundary is a marker TABLE, so a subordinator
+    the table does not list is not seen and the pair still closes. Measured at
+    `53fd9017648b` — each of these reads `('substitution', {'substituted_content'})`,
+    `_boundary` explains the identity completely, and `classify_consolidation`
+    returns `UPDATE`, i.e. an un-supersedeable `CORRECTS` for two claims that are
+    true of one system at once:
+    `every time`, `each time`, `the moment`, `the minute`, `by the time`,
+    `now that`, `in order that`, `whereby`, `lest` — nine of nine measured
+    (`"the alert fires <marker> the cache is enabled"` / `"… disabled"`).
+
+    ⛔ **NOT fixed by extending the list, and the reason is not convenience.** A
+    phrase table cannot be closed over natural language: the module already records
+    this shape of ruling for `_MODAL_OPERATORS` ("a changed vocabulary is the wrong
+    lever") and for item 8's clause scope. Extending `_CONDITION_PHRASES` would also
+    widen the NEGATION arm, whose carriers item 14 pins, so it is a decision about
+    both arms and not a repair to make at the end of a review cycle. The class is
+    relayed to **tortoise#15723**, which already carries this arm's wrong-close
+    classes (§1 relative clause, §2 quantified subset, §3 habitual deploy), so it is
+    tracked in the one place a lane reads rather than in a document comment only.
+    Like item 25, nothing here narrows the arm silently: the phrase table is the
+    declared surface, and a future narrowing has to red a carrier and argue with
+    this item.
