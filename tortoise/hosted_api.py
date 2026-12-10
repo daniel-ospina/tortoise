@@ -544,11 +544,12 @@ def _capture_session_in_flight_body() -> dict:
     """The TYPED body of the in-flight 409 (#14700).
 
     The same shape as the capacity 429 (`code` + `message` + `retry_after`), so
-    ONE client rule covers BOTH TYPED refusals on this route — this one and the
-    capacity `429` — so branch on `code`, honour `retry_after`, never prose-match. The
-    route's OTHER `409` is typed too, by `_capture_recording_disabled_body`: same
-    `code` + `message` pair with NO `retry_after` — an org policy no retry clears,
-    and now nameable from a log line instead of inferable from a missing field.
+    ONE client rule covers the two TYPED RETRYABLE refusals on this route — this
+    one and the capacity `429` — branch on `code`, honour `retry_after`, never
+    prose-match. The route's OTHER `409` is typed too, by
+    `_capture_recording_disabled_body`: same `code` + `message` pair with NO
+    `retry_after` — an org policy no retry clears, and now nameable from a log
+    line instead of inferable from a missing field.
     """
     return {
         "code": _CAPTURE_SESSION_IN_FLIGHT_CODE,
@@ -1876,8 +1877,10 @@ def _reserve_capture_slot(session_key: str | None = None) -> _CaptureSlot:
     TYPED condition since #14700 too — ``detail.code`` =
     ``capture_session_in_flight`` + ``detail.retry_after``, with the
     ``Retry-After`` header retained — the same envelope as the capacity 429
-    below, so ONE client rule covers both TYPED refusals on this route (this `409`
-    and the capacity `429`); the policy `409` carries no `code` at all. It is NOT
+    below, so ONE client rule covers the two TYPED RETRYABLE refusals on this
+    route (this `409` and the capacity `429`); the policy `409` carries
+    ``detail.code`` = ``capture_recording_disabled`` and NO ``retry_after``, so
+    `code` ALONE is the retry-vs-escalate branch. It is NOT
     counted in ``_CAPTURE_CAPACITY_REFUSED_TOTAL``: a concurrent writer is a
     different class from saturation (#12992/#14700).
 
