@@ -163,21 +163,42 @@ def test_the_receipt_keeps_precision_separate_from_recall(receipt):
     for name in ("paraphrase_duplicate_points", "paraphrase_source_attachments"):
         assert isinstance(metrics[name], int), name
 
-    # The model-call count is REPORTED, never graded: 0 is what today's ladder
-    # costs AND the defect, so a `zero` direction would call the fix a
-    # regression. It must be visible, and it must be outside `metrics`.
+    # The model-call count is NOT MEASURED offline and is therefore NOT
+    # published as a number: the ladder takes the arbiter's verdict as an
+    # ARGUMENT and consults no model, so a `0` here would be a literal that
+    # reads 0 after every Work Unit too (measured in review: the field was
+    # initialised, read twice and never incremented). The counted figure is the
+    # container capture block's, and the blind spot must be DECLARED.
     assert receipt["cost"]["graded"] is False
-    assert isinstance(receipt["cost"]["offline_adjudication_calls"], int)
+    assert receipt["cost"]["offline_adjudication_calls"] is None
+    assert any("RE-INGEST ADJUDICATION CALLS" in entry
+               for entry in receipt["coverage"]["does_not_measure"]), (
+                   "an unmeasured figure must be declared in coverage")
     assert not any(k in metrics for k in ("reingest_llm_calls", "capture_llm_calls"))
 
-    # ⛔ A fold the shipped handler SKIPPED links nothing. Recounted here from the
-    # rows so a regression in the tool's own bookkeeping cannot pass: the recall
-    # metric must never improve on a witness-loss state.
+    # ⛔ `source_attachments` and `folded` are two facts, not one expression
+    # under two names. The attachment count is recounted here from the LEDGER's
+    # own graph delta — a derivation independent of the tool's bookkeeping, which
+    # reads the shipped stage-2 word: a row attached iff it linked a source to a
+    # Point that already existed. `folded` is the DECISION count and cannot be
+    # derived from the graph alone (a skipped fold and an idempotent same-source
+    # re-read both leave the links untouched), so it is re-asserted from the row
+    # flags — a consistency check, not an independent one. The SPLIT itself is
+    # graded where the ledger really folds, in
+    # `test_the_claim_ledger_still_separates_same_from_different`: on this corpus
+    # pair both second-pass rows are ADDs at this head, so the three assertions
+    # below are true-but-vacuous and guard only the aggregate arithmetic.
     corpus = receipt["axes"]["paraphrase_reingest"]["corpus_pair"]
-    attachable = sum(1 for r in corpus["second_ingest"]
-                     if not r["minted"] and not r["skipped_fold"])
-    assert corpus["source_attachments"] == attachable
-    assert corpus["folded"] == attachable
+    second = corpus["second_ingest"]
+    attached = sum(1 for r in second
+                   if not r["minted"] and r["source_link_delta"] == 1)
+    folded = sum(1 for r in second
+                 if not r["minted"] and not r["skipped_fold"])
+    assert corpus["source_attachments"] == attached
+    assert corpus["folded"] == folded
+    # Separately derived, so they are ALLOWED to differ — and a fold that
+    # skipped links nothing, so it can never count as an attachment.
+    assert corpus["source_attachments"] <= corpus["folded"]
 
     # The two id spellings answer different questions and are both reported:
     # the shipped handler gates the fold on the surviving Point's `pt_` prefix,
@@ -241,12 +262,30 @@ def test_the_claim_ledger_still_separates_same_from_different():
     ledger = baseline._ClaimLedger()
     first = ledger.ingest(baseline.PARAPHRASE_A, "session:doc-02")
     repeat = ledger.ingest(baseline.PARAPHRASE_A, "session:doc-03")
-    unrelated = ledger.ingest(
-        "Priya Nair owns account onboarding.", "session:doc-04")
 
     assert first["minted"]
     assert repeat["minted"] is None, "identical content must not mint a Point"
     assert repeat["source_link_delta"] == 1
+    # ⛔ The WRITE half of the split, graded where the ledger actually folds: a
+    # new source on a known fact attaches. `corpus_pair.second_ingest` is all
+    # ADDs at this head, so the receipt-level aggregate cannot be the only place
+    # this is asserted — a `attached` that never becomes True would pass there.
+    assert repeat["attached"] is True
+    assert repeat["same_source_noop"] is False
+
+    # …and a re-read of the SAME source folds (decision) yet attaches NOTHING
+    # (write): the two published counts exist to disagree, and this is the case
+    # they disagree on. Before the fix both were one expression and this row
+    # counted as an attachment while the graph gained no link.
+    same_source = ledger.ingest(baseline.PARAPHRASE_A, "session:doc-03")
+    assert same_source["minted"] is None
+    assert same_source["attached"] is False
+    assert same_source["same_source_noop"] is True
+    assert same_source["source_link_delta"] == 0
+
+    unrelated = ledger.ingest(
+        "Priya Nair owns account onboarding.", "session:doc-04")
+
     assert unrelated["minted"], "an unrelated claim must never fold into it"
     assert ledger.point_count() == 2
 
@@ -291,6 +330,38 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     # …and with a clean value it is not a regression either.
     assert baseline.compare(
         no_baseline, _receipt())["safe"] is True
+
+    # ⛔ A PARTIAL fix of a `zero` metric is progress, NOT a regression — and it
+    # is still not permission: `3 -> 1` must be distinguishable from `3 -> 4` in
+    # both directions, while neither may report the run safe.
+    partial = baseline.compare(_receipt(never_across_unsafe_folds=3),
+                               _receipt(never_across_unsafe_folds=1))
+    assert [r["status"] for r in partial["rows"]
+            if r["metric"] == "never_across_unsafe_folds"] == [
+                "improved-but-failing"]
+    assert partial["still_failing"] == ["never_across_unsafe_folds"]
+    assert partial["regressions"] == []
+    assert partial["safe"] is False
+    worse = baseline.compare(_receipt(never_across_unsafe_folds=3),
+                             _receipt(never_across_unsafe_folds=4))
+    assert worse["regressions"] == ["never_across_unsafe_folds"]
+    assert worse["still_failing"] == []
+    assert worse["safe"] is False
+    # …and the fully-fixed move is the only one that counts as an improvement.
+    fixed = baseline.compare(_receipt(never_across_unsafe_folds=3),
+                             _receipt(never_across_unsafe_folds=0))
+    assert fixed["improvements"] == ["never_across_unsafe_folds"]
+    assert fixed["safe"] is True
+
+    # ⛔ A `zero` metric that did NOT move is not permission either: `3 -> 3`
+    # means the AFTER receipt still reds its own precision verdict, so the
+    # comparison may not certify it — the quietest route to a false PASS.
+    unmoved = baseline.compare(_receipt(never_across_unsafe_folds=3),
+                               _receipt(never_across_unsafe_folds=3))
+    assert [r["status"] for r in unmoved["rows"]
+            if r["metric"] == "never_across_unsafe_folds"] == ["unchanged"]
+    assert unmoved["still_failing"] == ["never_across_unsafe_folds"]
+    assert unmoved["safe"] is False
 
     # A metric that VANISHES is a regression, not "ungraded": a refactor that
     # renames a recall metric must not pass the gate silently.

@@ -43,8 +43,9 @@ THE THREE MODES, AND WHY THEY ARE THREE
     metrics. (Real SDK-minted node ids vary by construction and nothing grades
     them; the ``minted`` id STYLE is reproduced with a stable surrogate.)
 
-    ⛔ Two disclosures make the numbers honest rather than convenient, and both
-    ride the receipt (``axes.*.disclosures``) as well as this docstring:
+    ⛔ Three disclosures make the numbers honest rather than convenient, and
+    they ride the receipt (``axes.*.disclosures``, ``coverage``) as well as this
+    docstring:
 
     * ``retrieval: oracle`` — the ledger offers EVERY prior to the classifier.
       The shipped extraction path retrieves a bounded window instead
@@ -53,10 +54,18 @@ THE THREE MODES, AND WHY THEY ARE THREE
       failure, never a retrieval miss. Deliberate — Work Unit 3 fixes both
       layers and this tool must be able to say which one moved.
     * ``extraction: given`` — claims enter as data. The extractor is not
-      measured (it is #14691's subject) and therefore the ``llm_calls`` figure
-      counts the ADJUDICATION calls the dedup decision made: 0 on the current
-      deterministic ladder, which is the defect (a paraphrase never reaches a
-      semantic adjudicator at all).
+      measured (it is #14691's subject).
+    * ``adjudication: NOT MEASURED offline`` — the offline ladder performs no
+      adjudication call to count: ``extractor_v2.classify_consolidation`` is a
+      pure function that TAKES the arbiter's verdict (``merge_flagged``) as an
+      argument, and ``dedup_classify.exact_hit_id`` consults no model either.
+      There is no model seam on this path to wrap, so this receipt publishes
+      the figure as ``None`` rather than as a literal ``0`` that would read the
+      same on today's code and after every Work Unit (#15700's subject). The
+      COUNTED figure is ``--container``'s capture block, which drives the real
+      ``mine_knowledge_from_session`` with a counted model seam.
+      ⛔ 0 calls IS the defect #15700 names, but it is a fact about the ladder
+      (readable in the code), not a number this run measured.
 
 ``--container``
     The same four axes against this worktree's own throwaway FalkorDB
@@ -105,11 +114,14 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-#: 2 — the metric surface changed (2026-12-10: `never_across_rivals_superseded`
-#: added, `reingest_llm_calls` moved out of the graded set). A comparison across
-#: a version change is refused by :func:`compare` rather than graded, because a
-#: metric that did not exist cannot have "improved".
-SCHEMA_VERSION = 2
+#: 3 — the metric surface changed (2026-12-10: `never_across_rivals_superseded`
+#: added, `reingest_llm_calls` moved out of the graded set; then the per-axis
+#: `llm_calls` fields were DELETED and `cost.offline_adjudication_calls` became
+#: `None` — the offline ladder has no adjudication seam, so it cannot be
+#: counted). A comparison across a version change is refused by
+#: :func:`compare` rather than graded, because a metric that did not exist
+#: cannot have "improved".
+SCHEMA_VERSION = 3
 ISSUE = "15700"
 TOOL = "measure_reingest_dedup"
 
@@ -435,10 +447,15 @@ class _ClaimLedger:
         self._by_hash: dict[str, str] = {}
         self.skipped_folds = 0
         self.same_source_noops = 0
-        #: Model calls the DEDUP DECISION made. A real counter (not a literal),
-        #: so a later Work Unit that wires `adjudicate_paraphrase_batch` into
-        #: this path moves the number instead of reading a constant 0.
-        self.model_calls = 0
+        # ⛔ NO adjudication counter here, deliberately. This ledger calls the
+        # PRODUCTION `classify_consolidation` / `exact_hit_id`, and neither
+        # consults a model: the arbiter's verdict (`merge_flagged`) is an
+        # ARGUMENT to the classifier, not a call it makes. A `self.model_calls`
+        # field could therefore only ever read the literal 0 it was initialised
+        # to — it would read 0 after Work Units 1-5 as well, however the ladder
+        # is rewired, which is a self-report dressed as a measurement. The
+        # counted figure is `_capture_block`'s (`--container`), which wraps the
+        # real model seam; `coverage.does_not_measure` carries the disclosure.
 
     # -- read side ---------------------------------------------------------
     def point_count(self) -> int:
@@ -483,7 +500,6 @@ class _ClaimLedger:
 
         before_points = self.point_count()
         before_links = self.source_link_count()
-        before_calls = self.model_calls
 
         exact_id = dedup.exact_hit_id(self._by_hash, content)
         if exact_id is not None:
@@ -505,6 +521,7 @@ class _ClaimLedger:
         minted: str | None = None
         skipped_fold = False
         same_source_noop = False
+        attached = False
         outcome = decision["decision"]
         if outcome in ("NOOP", "MERGE"):
             prior = self.points.get(prior_id) if prior_id else None
@@ -544,16 +561,35 @@ class _ClaimLedger:
                 outcome == "NOOP" and decision["reason"] == "identical"
                 and prior_id.startswith("pt_") and prior is not None
                 and prior["event_id"])
+            stage2_outcome = (stage2 or {}).get("outcome")
             if not gate_admits:
                 skipped_fold = True
                 self.skipped_folds += 1
-            elif stage2 is not None and stage2.get("source_state") == "present":
-                # The gate admits it and the source is ALREADY linked: nothing
-                # happens, and nothing is lost — a re-read of the SAME document.
+            elif stage2_outcome == "attach_source":
+                # ── the SHIPPED word decides, not a local re-derivation ──
+                # `identity_outcome` said ATTACH_SOURCE: same fact, new source.
+                # `attached` records that this row really linked one, so the
+                # receipt's attachment count can differ from its fold count (an
+                # idempotent same-source re-read folds and attaches NOTHING).
+                prior["sources"].append(source_url)
+                attached = True
+            elif stage2_outcome == "noop":
+                # The gate admits it and the prior ALREADY carries this source:
+                # nothing happens, and nothing is lost — a re-read of the SAME
+                # document. It folded; it attached nothing.
                 same_source_noop = True
                 self.same_source_noops += 1
             else:
-                prior["sources"].append(source_url)
+                # ⛔ FAIL-CLOSED VOCABULARY GUARD, not a reachable state today.
+                # With the gate admitting, `prior` is non-None and
+                # `prior_sources == {prior_id: tuple(prior["sources"])}` is never
+                # empty, so `identity_outcome` returns ATTACH_SOURCE or NOOP and
+                # nothing else. If that vocabulary ever grows a third word, this
+                # fold would otherwise be counted as folded-but-attached-nothing
+                # SILENTLY; instead it surfaces as a skipped fold (the
+                # witness-loss state this ledger exists to report).
+                skipped_fold = True
+                self.skipped_folds += 1
         else:
             # ADD, and UPDATE (a SUPERSEDE in the service's vocabulary: the
             # successor is a new Point and the prior survives as its history).
@@ -572,9 +608,9 @@ class _ClaimLedger:
             "minted": minted,
             "skipped_fold": skipped_fold,
             "same_source_noop": same_source_noop,
+            "attached": attached,
             "point_delta": self.point_count() - before_points,
             "source_link_delta": self.source_link_count() - before_links,
-            "llm_calls": self.model_calls - before_calls,
         }
 
 
@@ -585,9 +621,9 @@ def _ingest_pass(ledger: _ClaimLedger, url: str) -> dict[str, Any]:
         "rows": rows,
         "point_delta": sum(r["point_delta"] for r in rows),
         "source_link_delta": sum(r["source_link_delta"] for r in rows),
-        "llm_calls": sum(r["llm_calls"] for r in rows),
         "minted": sum(1 for r in rows if r["minted"]),
         "folded": sum(1 for r in rows if not r["minted"] and not r["skipped_fold"]),
+        "attached": sum(1 for r in rows if r["attached"]),
         "skipped_folds": sum(1 for r in rows if r["skipped_fold"]),
         "same_source_noops": sum(1 for r in rows if r["same_source_noop"]),
     }
@@ -617,7 +653,6 @@ def _axis_exact_reingest() -> dict[str, Any]:
                 "point_delta": same_second["point_delta"],
                 "source_link_delta": same_second["source_link_delta"],
                 "skipped_folds": same_second["skipped_folds"],
-                "llm_calls": same_second["llm_calls"],
                 "points_total": same.point_count(),
             },
             "different_url": {
@@ -626,7 +661,6 @@ def _axis_exact_reingest() -> dict[str, Any]:
                 "point_delta": cross_second["point_delta"],
                 "source_link_delta": cross_second["source_link_delta"],
                 "skipped_folds": cross_second["skipped_folds"],
-                "llm_calls": cross_second["llm_calls"],
                 "points_total": cross.point_count(),
             },
         }
@@ -643,7 +677,10 @@ def _axis_exact_reingest() -> dict[str, Any]:
             "an ADD here is a DECISION miss, never a retrieval miss "
             "(search_graph's max_queries=15 is Work Unit 3's subject).",
             "extraction: given — claims enter as data (#14691 measures the "
-            "extractor); llm_calls counts ADJUDICATION calls only.",
+            "extractor). Adjudication CALLS are not counted on this path: "
+            "`classify_consolidation` takes the arbiter's verdict as an "
+            "argument and consults no model, so there is no seam to wrap "
+            "(see receipt.coverage.does_not_measure).",
             "The fold is gated on the surviving Point's `pt_` prefix in "
             "sdk._extract_session_v2; `by_id_style` measures both spellings "
             "rather than assuming one, because a skipped fold LOSES the "
@@ -672,17 +709,22 @@ def _axis_paraphrase_reingest() -> dict[str, Any]:
             "first_ingest": first,
             "second_ingest": second,
             "duplicate_points": sum(1 for r in second if r["minted"]),
-            # ⛔ A fold the shipped handler SKIPPED links nothing: counting it as
-            # an attachment would improve a `higher` metric on exactly the
-            # witness-loss state this axis exists to catch.
-            "source_attachments": sum(
-                1 for r in second if not r["minted"] and not r["skipped_fold"]),
+            # ── two facts, two names, two derivations ──
+            # `source_attachments` is the WRITE count: rows whose shipped
+            # stage-2 outcome was ATTACH_SOURCE, i.e. the ones that really
+            # linked this document to the surviving Point. `folded` is the
+            # DECISION count: the gate admitted the fold, whether that fold
+            # attached a new source or was an idempotent same-source re-read.
+            # ⛔ They used to be one expression under two names, which made the
+            # receipt publish two fields that could never disagree — and made
+            # a fold the shipped handler SKIPPED, or a NOOP that linked
+            # nothing, read as an attachment on a `higher` metric.
+            "source_attachments": sum(1 for r in second if r["attached"]),
             "folded": sum(
                 1 for r in second if not r["minted"] and not r["skipped_fold"]),
             "skipped_folds": sum(1 for r in second if r["skipped_fold"]),
             "canonical_content_mutated": bool(
                 canonical - {p["content"] for p in ledger.points.values()}),
-            "llm_calls": sum(r["llm_calls"] for r in second),
         },
         "narrow_pair": {
             "wording_a": PARAPHRASE_A,
@@ -956,6 +998,14 @@ COVERAGE: dict[str, Any] = {
         "count, extraction mode and the model calls it actually made",
     ],
     "does_not_measure": [
+        "RE-INGEST ADJUDICATION CALLS on the offline axes (1-2): the ladder "
+        "consults no adjudicator — `extractor_v2.classify_consolidation` is a "
+        "PURE function that takes the arbiter's verdict (`merge_flagged`) as an "
+        "argument, and `dedup_classify.exact_hit_id` consults no model — so "
+        "there is no model seam here to count and the receipt publishes "
+        "`cost.offline_adjudication_calls: None` rather than a literal 0 that "
+        "would read 0 after every Work Unit. The COUNTED figure is "
+        "`cost.capture_*` (mode `--container`), which wraps the real model seam.",
         "RETRIEVAL: axes 1-2 are fed every prior (oracle). `search_graph`'s "
         "shared `max_queries=15`, the missing dense leg and per-leg budgets "
         "(Work Unit 3.2) are invisible here — the prior-recall instrument for "
@@ -1020,16 +1070,20 @@ def _cost(receipt: dict[str, Any]) -> dict[str, Any]:
     ⛔ A metric that can only ever be 0 or a regression is not a measurement, it
     is a trap: 0 is what the current deterministic ladder costs, and it is also
     the defect #15700 exists to fix (a paraphrase never reaches an adjudicator).
-    So the count is published here, and `--compare` does not score it. The
-    `--container` figure is the only one that is a real count of a real
-    pipeline; the offline one is the ledger's own adjudication counter.
+    So the counts are published here, and `--compare` does not score them. The
+    `--container` figures are the only ones that are a real count of a real
+    pipeline.
     """
     axes = receipt["axes"]
     capture = axes.get("capture") or {}
     return {
-        "offline_adjudication_calls": (
-            axes["exact_reingest"]["same_url"]["llm_calls"]
-            + axes["paraphrase_reingest"]["corpus_pair"]["llm_calls"]),
+        # ⛔ `None`, NOT 0. The offline axes call pure production functions that
+        # take an arbiter's verdict as an ARGUMENT, so this path performs no
+        # adjudication call at all and there is no seam to count. Publishing 0
+        # would be a self-report: it reads 0 today, 0 after Work Units 1-5, and
+        # 0 on a mutant that wires adjudication in — exactly the inert figure
+        # this lane was asked to fix. See `coverage.does_not_measure`.
+        "offline_adjudication_calls": None,
         "capture_llm_calls": capture.get("llm_calls_total"),
         "capture_first": (capture.get("first_capture") or {}).get("llm_calls"),
         "capture_replay": (capture.get("same_url_replay") or {}).get("llm_calls"),
@@ -1037,9 +1091,11 @@ def _cost(receipt: dict[str, Any]) -> dict[str, Any]:
             (capture.get("different_url_reingest") or {}).get("llm_calls")),
         "graded": False,
         "why": (
-            "0 is the DEFECT on the offline ladder (no adjudicator is consulted),"
-            " so a `zero` direction would call the fix a regression and 0->0 can"
-            " never be an improvement. Read it; do not grade it."),
+            "0 is the DEFECT on the offline ladder (no adjudicator is consulted,"
+            " so the figure is not measurable there and is published as None),"
+            " and a `zero` direction would call the fix a regression while 0->0"
+            " can never be an improvement. Read the capture counts; do not"
+            " grade them."),
     }
 
 
@@ -1105,7 +1161,8 @@ def _run_offline_body(removed: list[str]) -> dict[str, Any]:
         environment={
             "extraction": "given (claims enter as data; see axes.*.disclosures)",
             "store": "in-process claim ledger + embedded-temp for axis 4",
-            "model_calls_made": 0,
+            "model_calls_made": (
+                "not measured — no model seam is driven on the offline axes"),
             "deterministic": "metrics and decisions (real node ids vary)",
         },
         isolation={
@@ -1318,17 +1375,44 @@ def _down_lane_container(*, keep: bool) -> str:
 
 # ── --compare ───────────────────────────────────────────────────────────────
 
+def _grade_zero(was: Any, now: Any) -> str:
+    """Grade a ``zero``-direction metric: fully fixed, progress, or worse.
+
+    ⛔ ``now == 0`` ALONE is the wrong test. A ``zero`` metric accepts only its
+    fully-fixed value, so grading ``3 -> 1`` on the same word as ``3 -> 4``
+    (``regressed``) hides the progress the before/after exists to show and calls
+    a Work Unit's partial fix a regression — while grading both as
+    ``improved`` would let a still-failing metric read as a fix. The two states
+    are kept distinguishable, and only the first is progress that may ship.
+    """
+    if now == 0:
+        return "improved"
+    if now < was:
+        return "improved-but-failing"
+    return "regressed"
+
+
 def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     """Grade ``after`` against ``before``, per metric, in its own direction.
 
     A metric with no recorded direction is reported ``ungraded`` rather than
     assumed to improve — the failure mode a "score went up" summary hides.
+
+    ``safe`` is the only field a merge gate should read, and it is FALSE while
+    any ``zero`` metric is still non-zero in the AFTER receipt — under ANY
+    status name: ``regressed``, ``improved-but-failing`` (progress that has not
+    arrived), and ``unchanged`` (a metric that never moved but is still red).
+    A partial improvement on a precision metric is REPORTED as
+    ``improved-but-failing`` and is never permission: the receipt whose own
+    verdict says ``precision_clean=False`` cannot be certified by a comparison
+    that watched the number fall — or by one that watched it stand still.
     """
     b = before.get("metrics") or {}
     a = after.get("metrics") or {}
     rows = []
     regressions = []
     improvements = []
+    still_failing: list[str] = []
     warnings: list[str] = []
     ungraded_orderable: list[str] = []
     for name in sorted(set(b) | set(a)):
@@ -1359,14 +1443,23 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
                     f"{name}: no baseline in BEFORE — a `higher` metric cannot "
                     "be graded without one")
         elif was == now:
+            # ⛔ "Unchanged" on a `zero` metric is NOT permission. The AFTER
+            # receipt still carries the failing value, so its OWN verdict says
+            # `precision_clean=False`; certifying that comparison `safe` is the
+            # same false PASS the no-baseline branch below closes, reached by
+            # the quietest route (a Work Unit that touches nothing). The status
+            # stays honest about the delta — nothing moved — while `safe`
+            # refuses to bless an instrument that is still red.
             status = "unchanged"
+            if direction == "zero" and now != 0:
+                still_failing.append(name)
         elif isinstance(was, (int, float)) and isinstance(now, (int, float)) \
                 and not isinstance(was, bool) and not isinstance(now, bool):
             # Numeric promotion (int -> float) is not a regression; only a
             # NON-numeric type change is, because it means the same key now
             # measures something else.
             if direction == "zero":
-                status = "improved" if now == 0 else "regressed"
+                status = _grade_zero(was, now)
             elif direction == "higher":
                 try:
                     status = "improved" if now > was else "regressed"
@@ -1383,7 +1476,7 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
                 f"{name}: type changed {type(was).__name__} -> "
                 f"{type(now).__name__}")
         elif direction == "zero":
-            status = "improved" if now == 0 else "regressed"
+            status = _grade_zero(was, now)
         elif direction == "higher":
             try:
                 status = "improved" if now > was else "regressed"
@@ -1404,6 +1497,8 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             regressions.append(name)
         elif status == "improved":
             improvements.append(name)
+        elif status == "improved-but-failing":
+            still_failing.append(name)
     # ── comparability: two receipts from different instruments are not a
     # before/after, however clean the table looks. A mismatch makes `safe`
     # FALSE (the one direction that cannot be a false PASS) and says why.
@@ -1448,10 +1543,13 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
         "rows": rows,
         "improvements": improvements,
         "regressions": regressions,
+        # Progress on a `zero` metric that has NOT reached 0: reported, never
+        # counted as an improvement that may ship.
+        "still_failing": still_failing,
         "warnings": warnings,
         "comparable": not problems,
         "comparisons_refused": problems,
-        "safe": not regressions and not problems,
+        "safe": not regressions and not still_failing and not problems,
     }
 
 
@@ -1461,6 +1559,7 @@ def render_summary(receipt: dict[str, Any]) -> str:
     m = receipt["metrics"]
     v = receipt["verdict"]
     head = receipt.get("head") or {}
+    offline_calls = receipt["cost"]["offline_adjudication_calls"]
     lines = [
         f"#15700 WU0 — re-ingest dedup baseline · mode={receipt['mode']} · "
         f"head={(head.get('commit') or '?')[:12]}"
@@ -1495,7 +1594,7 @@ def render_summary(receipt: dict[str, Any]) -> str:
         f"| 4 authored | dedup=False minted | {m['authored_bypass_minted']} |",
         "",
         f"cost (ungraded): adjudication calls "
-        f"{receipt['cost']['offline_adjudication_calls']}"
+        f"{offline_calls if offline_calls is not None else 'not measured (no seam on the offline axes)'}"
         f"{' · capture calls ' + str(receipt['cost']['capture_llm_calls']) if receipt['cost']['capture_llm_calls'] is not None else ''}",
         f"blind spots: {len(receipt['coverage']['does_not_measure'])} — "
         "see receipt.coverage",
@@ -1539,6 +1638,7 @@ def render_comparison(result: dict[str, Any]) -> str:
         "",
         f"safe={result['safe']}  comparable={result['comparable']}  "
         f"improvements={len(result['improvements'])}  "
+        f"still_failing={result.get('still_failing') or 'none'}  "
         f"regressions={result['regressions'] or 'none'}",
     ]
     for problem in result.get("comparisons_refused") or []:
