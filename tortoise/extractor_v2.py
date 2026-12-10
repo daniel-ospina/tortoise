@@ -17986,13 +17986,18 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             batch_norm.get("entity_aliases") or batch_norm.get("reuse_aliases")):
         from tortoise.alias_policy import normalize_entity_aliases as _norm_aliases
 
-        _demoted_folds = {_n.casefold() for _n in _demoted_entity_names}
+        # ⛔ `_norm`, not `.casefold()`: `_norm` is this module's HOLD identity
+        # (case, inner whitespace and stray punctuation folds) and the re-key
+        # block below uses it. Keying the prune on a weaker fold let a demoted
+        # spelling differing only in inner whitespace (`"Acme  Corp"`) survive as
+        # a durable alias — the outcome this block exists to prevent.
+        _demoted_folds = {_norm(_n) for _n in _demoted_entity_names}
         _kept: dict[str, list[str]] = {}
         for _canon, _variants in (batch_norm.get("entity_aliases") or {}).items():
-            if str(_canon).casefold() in _demoted_folds:
+            if _norm(str(_canon)) in _demoted_folds:
                 continue
             _survivors = [v for v in (_variants or ())
-                          if str(v).casefold() not in _demoted_folds]
+                          if _norm(str(v)) not in _demoted_folds]
             _admitted = _norm_aliases(_survivors, canonical_name=_canon)
             if _admitted:
                 _kept[_canon] = _admitted
@@ -18000,12 +18005,12 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         batch_norm["reuse_aliases"] = [
             {**_r, "aliases": _norm_aliases(
                 [a for a in (_r.get("aliases") or ())
-                 if str(a).casefold() not in _demoted_folds],
+                 if _norm(str(a)) not in _demoted_folds],
                 canonical_name=_r.get("name"))}
             for _r in (batch_norm.get("reuse_aliases") or [])
             if _norm_aliases(
                 [a for a in (_r.get("aliases") or ())
-                 if str(a).casefold() not in _demoted_folds],
+                 if _norm(str(a)) not in _demoted_folds],
                 canonical_name=_r.get("name"))]
 
     # ── entity resolution (D3): deterministic-first, bounded LLM fallback.

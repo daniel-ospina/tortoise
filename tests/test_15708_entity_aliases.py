@@ -24,6 +24,7 @@ number of queries. Those are design, and the code is the design.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 
@@ -145,17 +146,26 @@ def test_a_folded_variant_is_persisted_indexed_and_addressable(sdk_factory):
         variant, "core:organization")
     assert (hit or {}).get("id") == survivor, (hit, mode)
 
-    # And it is findable lexically: the alias text is in the corpus the BM25 leg
-    # scores, so a search for the merged-away name is not a dead end.
-    reset_circuit_breakers()
-    try:
-        hits = dict(run_bm25_query(
-            sdk._get_proj().g, "Acme Corp", entity_type="subject"))
-    finally:
-        reset_circuit_breakers()
-    # `subject` is refused by the leg on purpose; the point content of this call
-    # is only that the corpus read does not raise on the new column.
-    assert isinstance(hits, dict)
+    # And the alias is INDEXED — asserted against the DECLARATIONS the two text
+    # legs read, because that is where the capability lives for an entity label
+    # (the BM25 leg serves only point/document/source, so asking it about a
+    # `subject` would return `[]` before any read and prove nothing — an earlier
+    # draft of this test did exactly that and was vacuous).
+    from tortoise.projection import (
+        _FULLTEXT_INDEX_LABEL_FIELDS,
+        FalkorProjection,
+    )
+
+    for label in ("Object", "Subject"):
+        assert "_aliasText" in dict(_FULLTEXT_INDEX_LABEL_FIELDS)[label], label
+        # The REQUIRED literal is the one `_schema_is_current` derives from, so
+        # naming the field only in the declared tuple would leave every existing
+        # graph reading current and the migration would never run.
+        assert (label, "_aliasText", "FULLTEXT") in \
+            FalkorProjection._REQUIRED_FULLTEXT_INDEXES, label
+        # And the migration's target is the SAME list the sweep creates.
+        assert "_aliasText" in \
+            FalkorProjection._entity_fts_target_fields(label), label
 
 
 def test_the_alias_boundary_refuses_descriptions_roles_and_conflicts():
@@ -193,6 +203,52 @@ def test_the_alias_boundary_refuses_descriptions_roles_and_conflicts():
         "Acme Corp", canonical_name="Acme") == ["Acme Corp"]
     assert alias_policy.derive_alias_text("Acme Corp") == "Acme Corp"
     assert alias_policy.derive_alias_text([]) is None
+
+
+def test_a_confirmed_merge_never_deletes_a_stored_alias(sdk_factory):
+    """A merge ADDS; it must never re-judge what the survivor already answers to.
+
+    The generic-description rule is an AUTOMATIC-CAPTURE admission rule. Stored
+    state has already passed whatever gate applied when it was written, and one
+    of those stored spellings can be load-bearing: `#12296`'s alias escape reads
+    the survivor's `aliases[]` to stand the `group_join` veto down. Running the
+    capture rule over that array during a merge deletes it silently — no warning,
+    no record, and a merge that SUBTRACTED.
+    """
+    sdk = sdk_factory()
+    survivor = _node_id(sdk.create_entity("object", "Acme Holdings",
+                                          objectKind="core:project",
+                                          aliases=["the team"]))
+    candidate = _node_id(sdk.create_entity("object", "Acme Holdings Inc.",
+                                           objectKind="core:project"))
+    assert survivor and candidate
+    sdk.approve_merge(candidate, "merge")
+    assert "the team" in {a.casefold() for a in _aliases_of(sdk, survivor)}, (
+        "a confirmed merge dropped a stored alias — the capture-time generic "
+        "rule must not run over state the tree already accepted")
+
+
+def test_the_record_text_leg_indexes_a_captured_alias() -> None:
+    """A captured alias must be SEARCHABLE on the leg that answers.
+
+    Since `#15597` the graph's fulltext index is retired on a record-backed
+    store and `record_lexical.LABEL_SERVED` answers from `props->>'_aliasText'`.
+    A record carrying `aliases` and no mirror is therefore an alias the record
+    leg cannot see — the `T-alias` defect one layer down. The mirror is derived
+    at the record seam, in Python, so live and replay derive it identically.
+    """
+    from tortoise import record_projection as rp
+
+    plan = rp.replay_plan(
+        [{"type": "ObjectRegistered", "id": "o-alias", "name": "Acme",
+          "aliases": ["Acme Corp"]}],
+        org_id="o", graph_id="g")
+    statements = getattr(plan, "statements", plan)
+    rendered = json.dumps([getattr(st, "params", ()) for st in statements],
+                          default=str)
+    assert "_aliasText" in rendered, (
+        "the record's snapshot arm did not derive `_aliasText`, so the record "
+        f"text leg indexes nothing for this alias; plan={rendered}")
 
 
 def test_a_demoted_mention_never_becomes_a_durable_alias(sdk_factory):

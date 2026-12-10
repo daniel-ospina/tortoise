@@ -1519,6 +1519,36 @@ def stated_json_record_prop(payload, key: str) -> tuple[str, object]:
     return "skip", None
 
 
+def stated_point_aliases(payload: dict) -> tuple[list[str], str | None]:
+    """The Point alias array a payload actually WRITES, and its derived mirror.
+
+    ``(#15708)`` ONE reader for ``_upsert_point_props`` (the writer) and
+    ``projection._apply_one`` (the journal view's carry-forward). They must agree
+    on "is an alias array STATED?", and spelling the rule twice is how a
+    carry-forward manufactures an unclearable ``check_consistency`` divergence:
+    a payload stating ``aliases: [""]`` is non-empty (so a naive gate calls it
+    stated) while the writer drops the blank entry and writes nothing — the fold
+    view then keeps a value the node never had, and the checker's advice ("replay
+    the journal") reproduces the graph it already reported as divergent (the
+    ``#8317`` class, whose fix was ``_stated_tags`` for exactly this reason).
+
+    Returns ``([], None)`` when the payload states nothing this writer would
+    write. The mirror is DERIVED, never read back from the payload: ``_aliasText``
+    is a single function of the array (``alias_policy.derive_alias_text``), and a
+    payload carrying its own value would let a record's ordering disagree with
+    every other derivation of the same array.
+    """
+    value = payload.get("aliases")
+    if not isinstance(value, (list, tuple)):
+        return [], None
+    aliases = [a for a in value if isinstance(a, str) and a.strip()]
+    if not aliases:
+        return [], None
+    from tortoise.alias_policy import derive_alias_text
+
+    return aliases, derive_alias_text(aliases)
+
+
 def flatten_search_keys_prop(props: dict) -> None:
     """R2 (#1541) D3 — THE ONE HOME of the flatten rule for
     ``_POINT_FLATTEN_LIST_PROPS`` keys (today: ``search_keys`` and, since
@@ -3325,16 +3355,13 @@ class _EntityHandlers:
         # revise), which is how the forced merge journals the value in the first
         # place. An automatic capture's Point snapshot carries no `aliases`, so
         # this clause writes nothing and the claim stays free of paraphrase bloat.
-        if isinstance(p.get("aliases"), (list, tuple)) and p.get("aliases"):
-            from tortoise.alias_policy import derive_alias_text
-            _aliases = [a for a in p["aliases"] if isinstance(a, str) and a.strip()]
-            if _aliases:
-                set_clauses.append("n.aliases=$aliases")
-                params["aliases"] = _aliases
-                _alias_text = p.get("_aliasText") or derive_alias_text(_aliases)
-                if _alias_text:
-                    set_clauses.append("n._aliasText=$alias_text")
-                    params["alias_text"] = _alias_text
+        _aliases, _alias_text = stated_point_aliases(p)
+        if _aliases:
+            set_clauses.append("n.aliases=$aliases")
+            params["aliases"] = _aliases
+            if _alias_text:
+                set_clauses.append("n._aliasText=$alias_text")
+                params["alias_text"] = _alias_text
         # Phase 2 #49: context removed — never written
         # #4457/#4520: the shared clear-then-set seam (`tortoise/vector_write.py`)
         # clears the property FIRST, in the same atomic query, so the

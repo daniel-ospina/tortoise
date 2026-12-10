@@ -30693,8 +30693,6 @@ class TortoiseSDK:
                 f"Point {candidate_id!r} is a temporal candidate — its pair is "
                 "wired at promotion and cannot take a forced target_id "
                 "(#15708); use the dedup/entity surface for a forced merge")
-        #: #15708 — the EXPLICIT survivor, which overrides the queue's pair.
-        forced = target_id is not None
         if is_temporal:
             # Temporal candidates: mark reviewed; the wire/supersede happens
             # at promotion (live-prior rule — never draft→live wiring).
@@ -30724,8 +30722,14 @@ class TortoiseSDK:
                     "deferred_to_promotion": action == "merge",
                     "target_id": props.get("temporal_target_id")}
         target_id = target_id or props.get("dedup_target_id")
-        if action == "merge" and forced:
-            # ── #15708: the forced survivor must be a MERGEABLE Point ──
+        if action == "merge" and target_id:
+            # ── #15708: the survivor must be a MERGEABLE Point ──
+            # ⛔ GATED ON `target_id`, NOT on `forced` (review P2): the alias
+            # write below runs on BOTH merge doors — a reviewer confirming a
+            # queued dedup candidate is the same act as a forced merge — so a
+            # validation that covered only the forced door left the other one
+            # writing preserved wording onto an operator or a terminal claim,
+            # i.e. onto a node no read surface serves.
             # A merge into an operator would make a claim into a logical
             # connective's home (an operator's slots are the belief model's
             # input), and a merge into a TERMINAL claim would park preserved
@@ -30805,6 +30809,23 @@ class TortoiseSDK:
                 "target_id": target_id,
                 **({"aliases": preserved} if preserved else {})}
 
+    @staticmethod
+    def _aliases_decoration(row) -> dict:
+        """``{"aliases": [...]}`` for an entity hit row whose last column is it.
+
+        ``(#15708)`` Additive and absent-when-empty, the same rule the capture
+        receipt uses. Never char-splits a bare-string array: a pre-#15708 graph
+        may hold one (``aliases`` is undeclared-but-writable), and iterating it
+        would return ``["T", "h", "e", …]`` to a caller.
+        """
+        if len(row) <= 5 or not row[5]:
+            return {}
+        stored = row[5]
+        if isinstance(stored, str):
+            stored = [stored]
+        aliases = [a for a in stored if isinstance(a, str) and a]
+        return {"aliases": aliases} if aliases else {}
+
     def _preserve_point_merge_alias(self, survivor_id: str,
                                     candidate_props: dict) -> list[str]:
         """Union a merged-away claim's text into the survivor's ``aliases[]``.
@@ -30849,9 +30870,20 @@ class TortoiseSDK:
             params={"id": survivor_id, "aliases": new_aliases,
                     "alias_text": alias_text},
         )
-        self._journal_entity_mutation(
-            "Point", survivor_id, "revise",
-            state={"aliases": new_aliases, "_aliasText": alias_text})
+        # APPLY-FIRST, DECLARED: the cache write above, then this record (the
+        # lane `approve_merge` carries, and `_preserve_point_merge_alias` is
+        # inventoried in `tests/test_9124_declared_live_doors.py`). ⛔ The
+        # append's OUTCOME is not ignored (#15708 review P2): a failed append
+        # leaves the alias LIVE-ONLY, so the next `rebuild_all` drops the wording
+        # the user merged away — named here rather than left to `_emit_event`'s
+        # generic warning, because THIS is the row a reader would need to know
+        # about.
+        if self._journal_entity_mutation(
+                "Point", survivor_id, "revise",
+                state={"aliases": new_aliases, "_aliasText": alias_text}) is False:
+            _logger.warning(
+                "the preserved alias on Point %r could not be journalled — it is "
+                "LIVE-ONLY and a rebuild will drop it (#15708)", survivor_id)
         return new_aliases
 
     def _approve_entity_merge(self, candidate_id: str, action: str,
@@ -31001,15 +31033,23 @@ class TortoiseSDK:
             _cand_labels = {str(x) for x in (_labels or ())}
             _trow = None
             _tlabel = None
-            for _label in ("Object", "Subject"):
+            # ⛔ TWO LITERAL STATEMENTS, never one f-string with the label
+            # interpolated: `#9124`'s §17.1 classifier cannot prove an f-string
+            # statement read-only, so a label-formatted PROBE was graded a WRITE
+            # reached with no declared lane (measured: the census redded on this
+            # line). The label set is closed and stated here, which is the same
+            # reason the sibling probes above spell both.
+            _trow = proj.g.query(
+                "MATCH (n:Object {id: $id}) RETURN labels(n), properties(n)",
+                params={"id": str(target_id)},
+            ).result_set
+            _tlabel = "Object" if _trow else None
+            if not _trow:
                 _trow = proj.g.query(
-                    f"MATCH (n:{_label} {{id: $id}}) RETURN labels(n), "
-                    "properties(n)",
+                    "MATCH (n:Subject {id: $id}) RETURN labels(n), properties(n)",
                     params={"id": str(target_id)},
                 ).result_set
-                if _trow:
-                    _tlabel = _label
-                    break
+                _tlabel = "Subject" if _trow else None
             if not _trow:
                 raise ValueError(
                     f"No entity {target_id!r} to merge {candidate_id!r} into "
@@ -31074,11 +31114,16 @@ class TortoiseSDK:
         result = apply_entity_merge(
             self, candidate_id, pair["survivor_id"],
             method=pair["method"], similarity=pair["similarity"],
-            # ⛔ A FORCED merge preserves the wording the user named, so the
-            # generic-description filter (an AUTOMATIC-capture rule) is off. The
-            # queued/reviewer-confirmed arm keeps the default: it is a confirmed
-            # merge too, and `apply_entity_merge`'s own default already says so.
-            filter_generic=not forced,)
+            # ⛔ `filter_generic=False` on BOTH doors, and it is not a preference:
+            # the generic-description rule is an AUTOMATIC-CAPTURE admission rule
+            # (`#15708`'s boundary), and a merge — forced or reviewer-confirmed —
+            # is a decision that has already been made. `union_entity_aliases`
+            # re-normalises the side it is given, so passing `True` for the queued
+            # arm did not "keep the default": it re-judged the SURVIVOR'S STORED
+            # aliases and silently DELETED one the tree had already accepted
+            # (`the team`, written by a prior merge and load-bearing for
+            # `#12296`'s alias escape). A merge must add, never subtract.
+            filter_generic=False,)
         return {"candidate_id": candidate_id, "action": "merge",
                 "candidate_type": "entity", "wired": True,
                 "deferred_to_promotion": False,
@@ -53206,9 +53251,7 @@ class TortoiseSDK:
                         # without a second exact-lookup round trip. Additive:
                         # absent (not `[]`) when there are none, which is the
                         # same rule the capture receipt uses.
-                        **({"aliases": [a for a in (row[5] or ())
-                                        if isinstance(a, str)]}
-                           if len(row) > 5 and row[5] else {}),
+                        **self._aliases_decoration(row),
                         # #14853 (the SUBJECT arm): the SAME epistemic
                         # decoration the object arm below carries (`:49898`), and
                         # for the same two reasons. `_supersede_entity` writes
@@ -53264,9 +53307,7 @@ class TortoiseSDK:
                         "content": row[1] or "",
                         "kind": row[2] or "",
                         # #15708: the Subject arm's alias decoration, verbatim.
-                        **({"aliases": [a for a in (row[5] or ())
-                                        if isinstance(a, str)]}
-                           if len(row) > 5 and row[5] else {}),
+                        **self._aliases_decoration(row),
                         # #1350: projection-owned status + successor (Object
                         # status fold). #9974 R1: the field is a LIVENESS
                         # decoration, so an absent stored status renders live
@@ -53972,7 +54013,14 @@ class TortoiseSDK:
             if name:
                 aliases.append(name)
             # The anchor's recorded aliases (see the RETURN above).
-            for stored in (row[3] or ()) if len(row) > 3 else ():
+            # ⛔ `aliases` is undeclared-but-writable, so a pre-#15708 graph can
+            # hold a BARE STRING (`update_entity(id, aliases="foo")` is
+            # reachable — `entity_resolver`'s own reader guards this). Iterating
+            # it would feed `T`, `h`, `e`, … into the expansion query as aliases.
+            _stored_aliases = row[3] if len(row) > 3 else None
+            if isinstance(_stored_aliases, str):
+                _stored_aliases = [_stored_aliases]
+            for stored in (_stored_aliases or ()):
                 if isinstance(stored, str) and stored.strip():
                     aliases.append(stored.strip())
             # Bound per-anchor fan-out client-side (the collect() has no
@@ -59592,12 +59640,19 @@ class TortoiseSDK:
                                 goal_ending=lambda: _stored_goal_ending_view(
                                     self._get_proj(), id_val))
         # ── #15708: `aliases` is ONE value across two stores ──
-        # The array is the caller's, normalised through the SHARED policy (so a
-        # caller cannot bypass admission by reaching the generic update door), and
+        # The array is normalised through the SHARED policy's MECHANICAL bounds
+        # (per-item shape/length, the cap, the no-self-alias rule) and
         # `_aliasText` is DERIVED here rather than accepted: it is an index
         # mirror, and a caller-supplied mirror is a second source of truth for a
         # value the write already knows (`alias_policy.derive_alias_text` is the
         # one derivation, used by the projection fold too).
+        # ⛔ `filter_generic=False` is DELIBERATE and the boundary it leaves is
+        # stated rather than implied: this door serves CONFIRMED merges
+        # (`apply_entity_merge` writes through it), where the owner ruling on
+        # `#14910` is that the wording a user merged away is preserved. So a
+        # caller CAN store a generic alias (`"the vendor"`) here — the
+        # proper-name admission rule is an AUTOMATIC-CAPTURE rule and lives in the
+        # extractor (`#15708`'s Stage 1), not at this door.
         # ⛔ Presence-gated: an unrelated `update_entity` pays nothing and leaves a
         # stored alias array alone.
         if "aliases" in props:

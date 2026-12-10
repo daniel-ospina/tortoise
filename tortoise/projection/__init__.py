@@ -7958,6 +7958,9 @@ from tortoise.projection.entities import (  # noqa: E402, I001
     identifier_tokens_enabled,
     promote_status_applies,
     revise_identifier_aliases,
+    # #15708: the ONE reader for "does this Point payload state aliases?" — the
+    # writer and the journal view's carry-forward must not spell it twice.
+    stated_point_aliases,
 )
 from tortoise.projection.edges import _EdgeHandlers  # noqa: E402
 from tortoise.projection.grounding import _GroundingMixin  # noqa: E402
@@ -10593,8 +10596,13 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 # would make `fold()` and `rebuild_all` disagree about the same
                 # journal — and, worse, a `#15700`-style evidence re-emit would
                 # look like it had wiped the wording the user merged away.
-                _stated_aliases = (isinstance(p.get("aliases"), (list, tuple))
-                                   and bool(p.get("aliases")))
+                # ⛔ The SAME reader the writer uses (`entities.stated_point_aliases`),
+                # never a local re-spelling: a payload stating `aliases: [""]` is
+                # non-empty, but the writer drops the blank entry and writes
+                # NOTHING — so a naive gate here would keep a value the node never
+                # had and red `check_consistency` with an unclearable divergence
+                # (the `#8317` class, one prop over).
+                _stated_aliases, _ = stated_point_aliases(p)
                 if not _stated_aliases and "aliases" in _prev:
                     _carried["aliases"] = _prev["aliases"]
                     if "_aliasText" in _prev:
@@ -22132,8 +22140,15 @@ class FalkorProjection(
         return self._label_fts_index_is_current(
             "Event", self._EVENT_FTS_TARGET_FIELDS)
 
-    def _entity_fts_target_fields(self, label: str) -> tuple[str, ...]:
-        """The fields an entity label's FULLTEXT index is SUPPOSED to carry."""
+    @staticmethod
+    def _entity_fts_target_fields(label: str) -> tuple[str, ...]:
+        """The fields an entity label's FULLTEXT index is SUPPOSED to carry.
+
+        Static because it reads ONE module-level declaration and no store state —
+        the same reason `_POINT_FTS_TARGET_FIELDS` is a class attribute. That also
+        lets a test assert the migration's target without constructing a
+        projection against a live engine.
+        """
         return tuple(dict(_FULLTEXT_INDEX_LABEL_FIELDS)[label])
 
     def _array_valued_fts_prop_exists(self) -> bool:
@@ -23099,6 +23114,15 @@ class FalkorProjection(
                             # bookkeeping that goes stale); the probe IS the
                             # watermark, so a second open takes the
                             # `_schema_is_current()` fast path above.
+                            # ⚠️ STATED RESIDUAL: that fast path holds only when the
+                            # widening SUCCEEDS. On an engine that cannot drop a
+                            # FULLTEXT index (FalkorDBLite embedded — the Event
+                            # branch above documents the same limitation), the
+                            # index stays narrow, `_schema_is_current()` can never
+                            # read current again, and every construction re-runs
+                            # the sweep. That is the pre-existing Event shape, not
+                            # a new failure mode; the alternative (a marker) would
+                            # record "migrated" over an index that is not.
                             _target = self._entity_fts_target_fields(label)
                             created = False
                             dropped = False

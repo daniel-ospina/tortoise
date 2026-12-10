@@ -7039,6 +7039,22 @@ def _declared_mutations(
             else:
                 props = {k: v for k, v in snapshot.items() if k not in _RECORD_ONLY_KEYS}
                 props[effect.key_from] = key
+        # ── #15708: the alias MIRROR on the SNAPSHOT arm too ──
+        # `ObjectRegistered`/`SubjectAdded`/`PointAdded` carry a node's `aliases`
+        # array and no `_aliasText` (the graph derives it on write). Without this
+        # the record leg — the leg that ANSWERS on a record-backed store, since
+        # `#15597` retires the graph index — indexed NOTHING for a captured alias,
+        # and a record-sourced rebuild materialised a node whose text index the
+        # journal replay would have populated. Derived with the SAME function the
+        # graph uses, for the same ordering reason the `EntityMutated` arm states.
+        if isinstance(props.get("aliases"), (list, tuple)) \
+                and "_aliasText" not in props:
+            from .alias_policy import derive_alias_text
+
+            _derived_alias_text = derive_alias_text(
+                [a for a in props["aliases"] if isinstance(a, str)])
+            if _derived_alias_text is not None:
+                props = {**props, "_aliasText": _derived_alias_text}
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused, drop=effect.drop)
         if derived:

@@ -159,32 +159,34 @@ def _fold(text: object) -> str:
 def _has_proper_name_evidence(text: str) -> bool:
     """Does ``text`` carry a token that could designate a particular thing?
 
-    Three admissible kinds of evidence, and nothing else:
+    The rule is ONE question, and it is the one that matters: is there a token the
+    generic vocabulary does not already account for? ``Acme``, ``Phoenix``,
+    ``IBM``, ``GPT-4`` and ``SOC-2`` all answer yes for the same reason (none of
+    them is a determiner, a generic modifier, a generic head noun, or a pronoun);
+    ``the vendor``, ``our main tool`` and ``the CEO`` answer no because every one
+    of their tokens does.
 
-    1. a token that is not a determiner, a generic modifier, or a generic head
-       noun — i.e. an actual name (``Acme``, ``Phoenix``);
-    2. an acronym of two or more capitals (``IBM``, ``AWS``) — a proper name
-       written in its own register;
-    3. a token carrying a digit (``GPT-4``, ``SOC-2``) — a designation.
+    ⛔ There is deliberately no separate "acronym" or "carries a digit" arm: an
+    earlier draft had both, and both were UNREACHABLE — any token that is not in
+    the generic sets reaches the same answer first. Two dead branches behind a
+    docstring claiming three admissible kinds is exactly the false contract the
+    next reader re-derives against, so the vocabulary test is the whole rule.
 
-    A first-word capital is NOT evidence on its own: every sentence-initial
-    catalogue row says ``"The vendor"``, and sentence position is not identity.
+    A capital letter is NOT evidence: every sentence-initial catalogue row says
+    ``"The vendor"``, and sentence position is not identity.
     """
     for token in _WORD.findall(text):
         folded = token.casefold()
-        if not folded or folded in GENERIC_DETERMINERS \
+        if not folded:
+            continue
+        if folded in GENERIC_DETERMINERS \
                 or folded in GENERIC_MODIFIERS \
                 or folded in GENERIC_HEAD_NOUNS \
                 or folded in GENERIC_PRONOUNS:
-            # ⛔ A generic word is generic in EVERY register. `the CEO` is a role
-            # whether it is spelled `ceo` or `CEO`, so an all-caps spelling is
-            # not evidence of a proper name for a word this module already knows
-            # names a role. Checked FIRST, before any of the positive arms.
+            # ⛔ A generic word is generic in EVERY register — `the CEO` is a role
+            # whether it is spelled `ceo` or `CEO` — so the sets are checked
+            # before anything else can report evidence.
             continue
-        if len(token) >= 2 and token.isupper() and token.isalpha():
-            return True
-        if any(ch.isdigit() for ch in token) and any(ch.isalpha() for ch in token):
-            return True
         return True
     return False
 

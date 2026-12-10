@@ -1032,11 +1032,25 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # merged away is preserved. Refusing `"the team"` here would delete the alias
     # `#12296`'s alias escape depends on. The generic-description rule governs
     # AUTOMATIC capture-time aliasing, where no human asserted an equivalence.
+    #
+    # ⛔ THE SURVIVOR'S STORED ALIASES ARE NEVER RE-JUDGED (#15708 review, P0).
+    # `union_entity_aliases` normalises BOTH sides, so a `filter_generic=True`
+    # here would run the capture-time admission rule over aliases the tree has
+    # ALREADY accepted — measured: a survivor carrying `aliases=["the team"]`
+    # (written by an earlier merge, and exactly what `#12296`'s alias escape
+    # reads) lost it on the next queued merge, with no warning and no record.
+    # Stored state is preserved; only genuinely NEW spellings are admitted under
+    # the caller's rule.
     from .alias_policy import union_entity_aliases
 
     alias_list = union_entity_aliases(
-        list(aliases or []) + list(candidate_aliases or []),
+        list(aliases or []),
         [],
+        canonical_name=survivor_name,
+        filter_generic=False)
+    alias_list = union_entity_aliases(
+        alias_list,
+        list(candidate_aliases or []),
         canonical_name=survivor_name,
         filter_generic=filter_generic)
     # ⛔ The CANDIDATE's fold is unioned UNCONDITIONALLY — including when it equals
