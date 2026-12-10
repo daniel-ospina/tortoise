@@ -168,11 +168,18 @@ def test_the_capture_records_what_the_two_stages_decided(sdk, monkeypatch):
 
 
 def test_the_jev_rung_is_unarmed_by_default_and_armable(sdk, monkeypatch):
-    """⛔ The capture path passes NO decider unless `TORTOISE_S3_DISPATCH_JEV` is
-    set, so the dispatch is BAND-ONLY by default and an ambiguous decision is
-    `held`. That is disclosed rather than implied: the rung that answered is on
-    every decision record, and arming the flag constructs the seam's decider
-    without changing the capture's outcome when no credential resolves."""
+    """⛔ The capture path passes NO DECIDER unless `TORTOISE_S3_DISPATCH_JEV` is
+    set, so the closed-choice rung is unarmed by default and an ambiguous decision
+    the mechanical band cannot settle goes to the ESCALATE rung instead (`#15629`,
+    ON by default) — or stays `held` on a box with no chat model. That is disclosed
+    rather than implied: the rung that answered is on every decision record, and
+    arming the Jev flag constructs the seam's decider without changing the
+    capture's outcome when no credential resolves.
+
+    ⛔ The suite disarms the escalate rung for every test
+    (`tests/conftest.py::_no_ambient_dispatch_escalate`), so "no decider AND no
+    escalate" is the state observed here; the ARMED default has its own arms in
+    `test_15629_eval_mechanism_param.py`."""
     import tortoise.extractor_v2 as ev2
 
     assert ev2._s3_dispatch_jev_enabled() is False

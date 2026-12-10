@@ -25,8 +25,9 @@ One harness, N mechanisms, no edit to the eval:
                       ``batch_normalise.closed_choice`` (3 rounds, 2-of-3).
 ``--mechanism llm-escalate`` the same model in the ESCALATE slot instead — ONE
                       call per pair, and the only shape a capture can arm
-                      (``TORTOISE_S3_DISPATCH_ESCALATE=1`` alone leaves the
-                      decider absent).
+                      (``TORTOISE_S3_DISPATCH_ESCALATE`` alone — ON by default since
+                      `#15629`, `=0` disarms it — arms this slot and NO decider,
+                      because the decider is gated by ``TORTOISE_S3_DISPATCH_JEV``).
 ``--mechanism jev+llm`` Jev as ``decider``, the chat model as ``escalate`` — the
                       full ladder.
 ===================  ==========================================================
@@ -70,9 +71,10 @@ CASES = json.loads((HERE / "cases.json").read_text())
 #: difference is the one an operator arming the capture flag must know: ``llm`` puts
 #: it in the DECIDER slot, where ``batch_normalise.closed_choice`` asks it 3 times and
 #: requires 2-of-3 agreement; ``llm-escalate`` puts it in the ESCALATE slot, which
-#: asks ONCE and accepts the answer — the shape ``TORTOISE_S3_DISPATCH_ESCALATE=1``
-#: alone actually arms on a capture. Measuring only the first would describe a
-#: mechanism nobody can arm.
+#: asks ONCE and accepts the answer — the shape ``TORTOISE_S3_DISPATCH_ESCALATE``
+#: alone arms on a capture (ON by default since `#15629`), with no decider beside it
+#: because that slot is gated by ``TORTOISE_S3_DISPATCH_JEV``. Measuring only the
+#: first would describe a mechanism nobody can arm.
 MECHANISMS = ("none", "jev", "llm", "llm-escalate", "jev+llm")
 
 #: The declared rules a case may name. ⛔ The eval supplies these as DATA — never

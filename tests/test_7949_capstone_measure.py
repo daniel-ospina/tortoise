@@ -4153,9 +4153,19 @@ def test_the_flag_alone_is_not_a_witness_and_has_its_own_cause():
 
     # The constant the causes are built FROM must name those same lines: this is
     # the seam the pre-fix red was on. `69f156db0` re-derived every cite the
-    # bundle prints and left these pins typed, so a `_IDLE_CITES` entry can now
-    # only move together with the tree — a re-derivation to a wrong line reds
-    # here instead of shipping.
+    # bundle prints and left these pins typed, so a pin that has a derived site
+    # here can only move together with the tree — a re-derivation to a wrong line
+    # reds here instead of shipping.
+    # ⛔ THE COVERAGE IS PARTIAL AND IS STATED, not implied: `_EXTRACTOR_SITES`
+    # derives 11 of `_IDLE_CITES`'s 16 numbers. The other 5 — the `if not edus:`
+    # early return, `_run_vet_pass`'s fail-open return pair, and the two classify
+    # fail-open `except` lines — are cited but never derived, so a hand edit of one
+    # of THOSE to a wrong line ships green. (Measured #15629: they are correct at
+    # that head; an earlier cut of this comment claimed "a `_IDLE_CITES` entry can
+    # now only move together with the tree", which was false for those five.)
+    # Adding five more line pins is the citation-pin treadmill the repo deleted as a
+    # family (#15330/#15350); deriving them instead is the repair, and it is not
+    # done here.
     for key, sites in _EXTRACTOR_SITES.items():
         for name, site in sites.items():
             if name == "result":       # emitted by the absent-surface cause, not the table
