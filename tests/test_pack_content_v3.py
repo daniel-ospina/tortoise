@@ -234,7 +234,7 @@ class TestCapabilityIsNotAFeature:
     def test_feature_realises_capability_and_the_direction_is_asserted(self, registry):
         ps = registry.get_pack("product-strategy")
         # ⛔ SELECTED BY IDENTITY, not by counting rows carrying the predicate: #15643
-        # added a SECOND `realises` row to this pack (`component → feature`), so a
+        # added a SECOND `realises` row to this pack (`component → capability`), so a
         # `len(rows) == 1` pin counted a sibling declaration rather than this one
         # (measured at the #15712 base move: 2 == 1). The pair is the claim; a second
         # row for the same PAIR is still a duplicate declaration and still reds.

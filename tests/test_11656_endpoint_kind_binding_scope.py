@@ -332,7 +332,7 @@ class TestTheInventoryTheScopeCites:
     (#15195's charged-set decision moved it again), and a remembered one is what reddened
     `main`. What IS graded is the SHAPE of the inventory — the routing, the mechanism set, the
     kind/axis map, and the per-declaration IDENTITY of which predicates and which universes are
-    involved (that identity IS the shape, so `test_the_repeated_predicates_are_addresses_contains_targets`
+    involved (that identity IS the shape, so `test_every_repeated_predicate_carries_kinds_on_distinct_pairs`
     and `test_the_declarations_a_naive_binding_test_would_disable_are_fourteen` are shape assertions,
     not remembered totals) — while the aggregate figures
     live in the census artifact
@@ -479,20 +479,37 @@ class TestTheInventoryTheScopeCites:
                 axis,
             )
 
-    def test_the_repeated_predicates_are_addresses_contains_targets(self):
-        """D3's evidence, on the correct rows (the corrected §1.3 / brief §4.4)."""
+    def test_every_repeated_predicate_carries_kinds_on_distinct_pairs(self):
+        """D3's evidence, on the correct rows (the corrected §1.3 / brief §4.4).
+
+        A predicate declared on more than one row is a MULTIPLICITY case only if the rows name
+        DIFFERENT pairs: two declarations of one pair is a duplicate declaration, which is the
+        miscount revision 1 made (`semantics: hasPart` read as `predicate: hasPart`). The counts
+        are a SNAPSHOT and move with every pack declaration (`#15643` added `hasPart` and
+        `realises` a second time each), so the population is pinned as a figure while the
+        distinctness is asserted for EVERY repeated predicate — the name says what it grades.
+        """
         bearing = _kind_bearing(_declared_relations())
         counts = Counter(r.get("predicate") for r in bearing)
         repeated = {p: n for p, n in counts.items() if n > 1}
         # `hasPart` and `realises` became multiplicity cases at `#15643`'s second rows
-        # (`component → interface`, `component → feature`); the figures below are the
+        # (`component → interface`, `component → capability`); the figures below are the
         # population at this head.
         assert repeated == {"addresses": 8, "contains": 2, "targets": 2, "assignedTo": 2,
                             "hasTarget": 2, "hasPart": 2, "realises": 2}, repeated
 
+        # ⛔ The part the NAME promises, for every repeated predicate: each one's rows name
+        # DISTINCT pairs. Without this leg the count assertion alone would pass over a
+        # duplicate declaration over the same pair — the exact shape this test exists to
+        # falsify — so `hasPart`/`hasTarget`/`contains`/… are covered as well as `addresses`.
+        for predicate, count in repeated.items():
+            rows = [r for r in bearing if r.get("predicate") == predicate]
+            pairs = {(r["fromKind"], r["toKind"]) for r in rows}
+            assert len(pairs) == count, (
+                f"`{predicate}` is declared {count}× over only {len(pairs)} distinct "
+                f"pair(s) — a duplicate declaration, not a multiplicity case: {sorted(pairs)}")
+
         addresses = [r for r in bearing if r.get("predicate") == "addresses"]
-        pairs = {(r["fromKind"], r["toKind"]) for r in addresses}
-        assert len(pairs) == 8, "8 declarations over 8 DISTINCT pairs — not 8 uses of one pair"
         assert len([r for r in addresses if r["_ns"] == "product-strategy"]) == 4
 
     def test_the_declarations_a_naive_binding_test_would_disable_are_fourteen(self):

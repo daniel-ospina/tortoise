@@ -89,8 +89,11 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > GUARD, which is a correction rather than a new claim about a kind. (The oracle A/B below is a
 > different instrument: `tools/kind_oracle.py` builds its own menu from `build_master_list()` and
 > never reads the extraction prompt, so it is unaffected either way.) A declaration nothing
-> enforces is not an enforcement point, so the styles live in a manifest comment beside the
-> `interface` declaration, with `api` named as its type word in the kind's own description. The
+> enforces is not an enforcement point, so the styles and the `api` type word are named in the
+> `interface` declaration's own `description` (extractor-facing prose: it tells the model what a
+> protocol style IS and that `api` is a type word, never a competing label), while the DESIGN
+> rationale — why no `typeValues` key, no enforcing reader yet — lives in the comment header beside
+> the declaration, where it does not ship. The
 > enforcing reader remains the write door, which is the open follow-up. The ruling itself
 > does not need a key: what keeps `api` off the offered-label list is that `dev:api` declares no
 > `kindDef`, and that is unchanged.
@@ -98,9 +101,14 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > **Two relation rows make the new kinds connectable**, in `#15642`'s vocabulary rather than a new one
 > (the ruling's **process requirement (b)** — *"express the capability/component/interface links through
 > the new vocabulary"* — with item 2's wording for the part-of relation):
-> `component —realises→ feature` (the concrete thing realises the capability it embodies; direction `->`)
-> and `component —hasPart→ interface` (the ruling's own words — an interface is *a part of* a component,
-> never a peer, so the whole→part row rather than `related`). Without them both kinds are island objects,
+> `component —realises→ capability` (the concrete thing realises the capability it embodies; direction
+> `->`, which `SEMANTICS_DIRECTIONS` resolves) and `component —hasPart→ interface` (the ruling's own
+> words — an interface is *a part of* a component, never a peer, so the whole→part row rather than
+> `related`; `hasPart` resolves to `<->`, the shipped whole→part convention the `contains` row uses, so
+> the two rows do NOT share a direction). ⚠️ The `realises` row named `feature` until **this change**
+> re-pointed it; `main`'s `#15684` had made `capability` its own kind, which is what let the row name it.
+> Process requirement (b) names the capability/component/interface links,
+> so it now reaches the capability directly. Without them both kinds are island objects,
 > and `tools/pack_relation_census.py` recorded `interface` as **dangling** — declared, and named as an
 > endpoint by no relation or hierarchy. Declared relation population 43 → **45** — measured on the
 > tree this lands into, where `main`'s `#15684` had already added `product-strategy:realises`
@@ -126,7 +134,9 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 >
 > 11 rows changed assignment and **6 flipped — 5 from miss to match, 1 the other way**. `architecture`
 > took **8 of 45** assignments in the control and **every one was a miss**; with it gone, five of those
-> eight went to the word the reference list actually names. ⛔ This is **agreement with a reference list
+> eight went to `rule` — **four** of them to their own row's reference word (rows 13, 14, 18, 24). The
+> fifth is row 15, whose reference word is `decision`: it went to `rule` too, so it is still a miss and is
+> **not** counted as a recovery. ⛔ This is **agreement with a reference list
 > whose column is literally headed "likely kind"**, never correctness (three of its labels are already
 > overruled), and it does **not** support the general claim that a count-noun replacement improves kind
 > accuracy: the 45 rows all come from a *process* plan, `component` was chosen once and `interface` never,
@@ -146,6 +156,17 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > and is out of scope. (2) Anything on the `productDelivery` chain beyond its new terminal step. (3) A
 > `subclassOf` for either new kind: no core kind is their genus, and `subclassOf` accepts only
 > `CANONICAL_OBJECT_KINDS | CORE_ENTITY_TYPES`, so a pack kind can never be another pack kind's parent.
+>
+> ⚠️ **`architectureDoc` WAS edited, against the ruling's `⛔ Do not touch` boundary — stated here, and
+> forced rather than chosen.** Its kindDef carried `nearMisses: [architecture]`, and `nearMisses` targets
+> resolve at REGISTRY LOAD: an unresolved **bare** target is a typo on the declaring pack, and both of
+> `dev`'s declared dependencies are loaded, so leaving it would have isolated the **whole `dev` pack**, not
+> just that row (measured: `errors {'dev': ["kindDefs 'architectureDoc': nearMisses target 'architecture'
+> does not resolve to any known kind (core or loaded pack)"]}`). The description and that one target are
+> the entire edit —
+> `architectureDoc` stays on the document-genre axis, which is what the ruling protects. Recorded on the
+> ruling itself as well (#15643, comment `7570566341`) so the departure lives beside the boundary it
+> departs from.
 >
 > **⚠️ One residual on stored data, stated rather than left to be discovered.** Stored
 > `product-strategy:architecture` rows stay **readable**, but `extractor_v2._chain_positions` no longer has

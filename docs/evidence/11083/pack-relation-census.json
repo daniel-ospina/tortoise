@@ -883,7 +883,7 @@
           "pack": "product-strategy",
           "predicate": "realises",
           "from_kind": "product-strategy:component",
-          "to_kind": "product-strategy:feature",
+          "to_kind": "product-strategy:capability",
           "cardinality": "many_to_many",
           "mechanism": "IMPL",
           "semantics": "realises",
