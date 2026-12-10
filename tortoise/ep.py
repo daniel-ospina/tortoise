@@ -3065,12 +3065,15 @@ class TortoiseEP:
     # no Point is about, `update_knowledge(<eid>, subject=…)` → epoch unchanged —
     # and that is the example the propagated string now uses.
     # Status, direction, weight, labels and `claimClass` are all inputs this arm
-    # reads and none of them is reliably tracked by `ep_dirty` / `ep_version` —
-    # see the door-by-door note on the propagated string below, because the
-    # promote path is the exception that DOES advance it.
+    # reads, and the epoch tracks only SOME of the writes that change them — the
+    # promote path and (since #15691) the props door's dependent claims do
+    # advance it, while a write with no dependent claim and an operator whose
+    # whole factor is non-:Point do not. See the door-by-door note on the
+    # propagated string below.
     #
     # So a caller building the S9 reuse cache must key on MORE than this basis
-    # supplies: the epoch catches EP-dirtying writes, never model edits, and a key
+    # supplies: the epoch catches EP-dirtying writes and the model edits that
+    # land on a record something depends on, but NOT every model edit, and a key
     # of `(scope_key, ep_version, seed, max_iter, tol)` alone will serve a stale
     # what-if as current belief. The basis therefore reports its own limits
     # (`invalidates_on` / `does_not_invalidate_on`) instead of claiming

@@ -283,3 +283,52 @@ def test_a_hybrid_operator_shape_IS_marked_and_drains(sdk):
     assert sdk._dream(mode="full")["converged_all"]
     assert not _dirty_ids(sdk)
     assert not sdk._dirty_roots
+
+
+def test_a_legacy_op_type_only_operator_is_never_a_root(sdk):
+    """A migrated operator may carry `op_type` and have LOST `is_operator`.
+
+    `ep._non_operator` is absence-or-false, so such a node looks like a CLAIM to
+    EP — but the sweep counts it as a PARTICIPANT (``op_type IS NOT NULL``), so it
+    is retained across every pass, and no affected arm reaches it (the
+    direct-edge arms require ``op_type IS NULL`` and nothing operator-ish feeds
+    it). Persisted, it would be a permanent root. Measured before the trap
+    covered this shape: three converged local passes left the flag set.
+    """
+    legacy, pa, pb = "legacy-op-15691", "la-15691", "lb-15691"
+    g = sdk._get_proj().g
+    g.query(
+        "CREATE (o:Point {id:$op, op_type:'IMPL', direction:'bidirectional', "
+        "status:'live', ep_alpha:1.0, ep_beta:1.0, baseline_set:true}), "
+        "(a:Point {id:$a, pointKind:'statement', status:'live', ep_alpha:3.0, "
+        "ep_beta:1.0, baseline_set:true}), "
+        "(b:Point {id:$b, pointKind:'statement', status:'live', ep_alpha:2.0, "
+        "ep_beta:1.0, baseline_set:true}), "
+        "(o)-[:IMPL {idx:0}]->(a), (o)-[:IMPL {idx:1}]->(b)",
+        params={"op": legacy, "a": pa, "b": pb})
+    g.query(
+        "CREATE (e:Event {eventId:'summit-legacy', eventKind:'meeting', "
+        "status:'live', subject:'the summit was held in April'})"
+        " WITH e MATCH (o:Point {id:$op}) MERGE (o)-[:aboutEvent]->(e)",
+        params={"op": legacy})
+    assert not _dirty_ids(sdk) and not sdk._dirty_roots, "raw fixture starts clean"
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge("summit-legacy", subject="the summit was held in March")
+
+    assert sdk._ep_epoch() > epoch_before, "the operator's targets must recompute"
+    assert legacy not in _dirty_ids(sdk), (
+        "a participant no sweep can clear must never be persisted as a root")
+    assert legacy not in sdk._dirty_roots
+    assert {pa, pb} & _dirty_ids(sdk), "the substitution marks the factor's claims"
+    # ⚠️ PINNED RESIDUAL, not a claim of health: a factor fed by a LEGACY
+    # (`op_type`-only) operator is never SELECTED by EP, so its claims stay dirty
+    # after a converged pass — the pre-existing selector/consumer inconsistency
+    # cycle 5 named (the sweep counts them as participants, so it does not clear
+    # them by classification either). This door neither creates nor closes it: it
+    # is the same shape an `update_point` write on those claims produces. Pinned
+    # so that whoever closes it gets a red here rather than silence.
+    assert sdk._dream(mode="full")["converged_all"]
+    assert {pa, pb} <= _dirty_ids(sdk), (
+        "if this now drains, EP learned to select a legacy operator's factor — "
+        "drop this residual note rather than keeping a stale expectation")
