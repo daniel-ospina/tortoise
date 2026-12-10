@@ -650,14 +650,20 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
         "}\n"
         "{\n"
         "  const big = 'x'.repeat(200000);\n"
-        "  const run = async (status, body, parseable) => {\n"
+        "  // ⛔ 422, not 502: a 5xx is RETRYABLE, so it is deferred and never writes a\n"
+        "  // discard record — an assertion on its length would be vacuous (measured:\n"
+        "  // it read 0 both before and after the fix). Both arms are therefore driven at\n"
+        "  // a status that actually discards, and the record COUNT is returned so the\n"
+        "  // assertion cannot pass on an empty ledger.\n"
+        "  const run = async (body, parseable) => {\n"
         "    const dir = mkdtempSync(join(tmpdir(), 'cap409-cap-'));\n"
         "    writeSpoolEntry(dir, snap('sess-cap'));\n"
         "    const s = await flushSpool(cfg, { dir, now: 1000, fetchImpl: async () => ({\n"
-        "      ok: false, status, text: async () => body,\n"
+        "      ok: false, status: 422, text: async () => body,\n"
         "      json: async () => { if (!parseable) throw new SyntaxError('x');\n"
         "        return JSON.parse(body); } }) });\n"
-        "    return ((s.discarded[0] || {}).detail || '').length;\n"
+        "    return { discarded: s.discarded.length,\n"
+        "      len: ((s.discarded[0] || {}).detail || '').length };\n"
         "  };\n"
         "  const json422 = JSON.stringify({ detail: [{ loc: ['body'], input: big }] });\n"
         "  const rawNoDetail = '{\"retry_after\": 30}';\n"
@@ -666,10 +672,11 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
         "  const ndSummary = await flushSpool(cfg, { dir: dirNoDetail, now: 1000,\n"
         "    fetchImpl: async () => ({ ok: false, status: 409,\n"
         "      text: async () => rawNoDetail, json: async () => JSON.parse(rawNoDetail) }) });\n"
-        "  out.cap = { json422: await run(422, json422, true),\n"
-        "    html502: await run(502, '<html>' + big, false) };\n"
+        "  out.cap = { json422: await run(json422, true),\n"
+        "    html422: await run('<html>' + big, false) };\n"
         "  out.noDetail = { deferred: ndSummary.deferred,\n"
-        "    conflict: ndSummary.conflict || null };\n"
+        "    conflict: ndSummary.conflict || null,\n"
+        "    conflictRecord: ndSummary.conflictRecord || null };\n"
         "}\n"
         "console.log(JSON.stringify(out));\n",
         encoding="utf-8",
@@ -740,8 +747,9 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
     #     alone left the parsed one writing a 200 KB discard line.
     #     MUTATION THAT REDS THIS: cap only the `raw` branch.
     cap = out["cap"]
-    assert cap["json422"] <= 4200, cap
-    assert cap["html502"] <= 4200, cap
+    for arm in ("json422", "html422"):
+        assert cap[arm]["discarded"] == 1, cap
+        assert 0 < cap[arm]["len"] <= 4200, cap
 
     # 4f. An error body with NO `detail` now carries its raw JSON, which is what the
     #     Python leg has always done — so a top-level `retry_after` is readable and
@@ -749,7 +757,12 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
     #     MUTATION THAT REDS THIS: drop the `raw` fallback from `post()`.
     no_detail = out["noDetail"]
     assert no_detail["deferred"] == 1, no_detail
-    assert no_detail["conflict"] is None or no_detail["conflict"]["terminal"] is False, no_detail
+    assert no_detail["conflict"]["terminal"] is False, no_detail
+    # The top-level `retry_after` is READABLE (that is what carrying the raw body
+    # buys) and the box is NOT recorded blocked on it — the two facts the row
+    # claims. MUTATION THAT REDS THIS: drop the `raw` fallback from `post()`.
+    assert no_detail["conflict"]["retry_after"] == 30, no_detail
+    assert no_detail["conflictRecord"] is None, no_detail
 
     # 5. The POLICY arm's health line SURVIVES an empty queue (the entry it refused
     #    is terminal and kept, so `queued == 0` is the refusal's own doing — not
