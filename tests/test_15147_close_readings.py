@@ -80,6 +80,22 @@ def _drop_about_edges(sdk, predicate: str, params: dict) -> None:
         params=params)
 
 
+def _about_edges_to_option(sdk, option_id: str) -> int:
+    """How many ``about*`` edges point at ``option_id`` — the fixture's GROUND TRUTH.
+
+    ⛔ NOT ``_about_linked``. That probe is what this file JUDGES, so asking it to
+    certify its own fixture makes a probe defect read as a fixture defect: an
+    always-False probe reds a caller-grain precondition with a message pointing
+    at a fixture that is intact (measured). The graph answers the fixture
+    question at both ends; the only question put to the probe is the caller-grain
+    one this test exists to ask.
+    """
+    return _graph(sdk).ro_query(
+        "MATCH (e:Event)-[r]->() WHERE type(r) STARTS WITH 'about' "
+        "AND e.optionId = $o RETURN count(r)",
+        params={"o": option_id}).result_set[0][0]
+
+
 def test_a_concluded_decision_records_one_reading_per_option(sdk):
     """The close record IS the ranking: value, unit, as-of, source, basis.
 
@@ -410,8 +426,10 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
 
     So this test pins the probe's contract at the grain a caller sees — the
     ``unlinked`` list ``close_readings`` returns — not the private helpers behind
-    it, and not a runtime failure no engine here produces. It has teeth: stubbing
-    ``_about_linked`` to always-True reddens it.
+    it, and not a runtime failure no engine here produces. It has teeth in BOTH
+    directions (measured): stubbing ``_about_linked`` to always-True (a sibling's
+    edge answering for the reading) or to always-False (the other option's real
+    link reported as a gap) each reddens it.
     """
     filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
@@ -422,14 +440,12 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
     # reports `written: 2`), so that call returns `reason="already recorded"`
     # with an EMPTY `written` list: it seeds nothing while reading as fixture
     # setup (measured).
-    # The fixture is checked BEFORE and AFTER the delete, because the last
-    # assertion can only name the sibling defect if the gap really was there —
-    # a delete that matched nothing would otherwise red with a message blaming
-    # the wrong cause.
-    assert decision_readings.close_readings(sdk, decision_id)["unlinked"] == [], (
-        "the close record must REPORT the recorded reading as linked before the "
-        "delete — otherwise this fixture never held a link for the delete to "
-        "remove, and the last assertion would blame the sibling for it")
+    # The fixture is then proven at BOTH ends, so the last assertion can only
+    # name the sibling defect if the gap was really there and is really gone.
+    assert _about_edges_to_option(sdk, option_id) == 1, (
+        "fixture precondition: the recorded reading's own about* edge must be "
+        "the only one pointing at this option before the delete — otherwise the "
+        "delete below removes an unknown quantity")
 
     # Make the gap the way the graph really holds it: the RECORDED reading's
     # `about*` edge never landed, while a separate, non-reading event carries one
@@ -437,19 +453,10 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
     # `_recorded_readings` overwrites per option with no ORDER BY, so a second
     # *reading* of the same option would make this assertion order-dependent.
     _drop_about_edges(sdk, "e.optionId = $o", {"o": option_id})
-    # ⛔ THE GRAPH ASKS "did the delete land", never the probe: `_about_linked` is
-    # the thing under test, so asking it here would make a probe defect read as a
-    # fixture defect (measured — stubbing it always-True reds this check with a
-    # message blaming the DELETE, when the delete was fine and the delete was not
-    # what broke).
-    _left = _graph(sdk).ro_query(
-        "MATCH (e:Event)-[r]->() WHERE type(r) STARTS WITH 'about' "
-        "AND e.optionId = $o RETURN count(r)",
-        params={"o": option_id}).result_set
-    assert _left[0][0] == 0, (
-        f"the delete left {_left[0][0]} about* edge(s) to the option — the last "
-        "assertion would then blame the sibling for a fixture that never held "
-        "the gap")
+    assert _about_edges_to_option(sdk, option_id) == 0, (
+        f"the delete left {_about_edges_to_option(sdk, option_id)} about* "
+        "edge(s) to the option — the last assertion would then blame the "
+        "sibling for a fixture that never held the gap")
 
     sibling = sdk._create_event("a sibling note, not this decision's reading",
                                 "Observation")
@@ -459,8 +466,12 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
 
     gap = decision_readings.close_readings(sdk, decision_id)
     assert gap["unlinked"] == [option_id], (
-        "the probe read a SIBLING event's about* edge as the recorded reading's "
-        "own — the id predicate did not bind (#15725)")
+        f"close_readings reported {gap['unlinked']!r} for a record whose ONLY gap "
+        f"is {option_id!r}. Both directions land here and neither is the same "
+        "defect: too PERMISSIVE (the probe read the SIBLING's about* edge as "
+        "this reading's own — the id predicate did not bind) leaves the gap "
+        "out, while too STRICT (a reading that IS linked reported unlinked) "
+        "adds the other option (#15725)")
 
 
 def test_the_deliberation_window_never_inverts(sdk):
