@@ -335,8 +335,9 @@ FLAG, not a missing capability.
      ⚠️ And a SENTENCE-INITIAL participle whose clause head the leg cannot read absorbs its
      clause into the identity. What survives signal (c) is a preposition the AGENT set
      deliberately does not carry: *"Recorded today **regarding** Alice the lease says the rent is
-     1000."* types `recorded today regarding alice the lease` (measured on this tree and on
-     `origin/main`). ⛔ **THAT CLASS IS NOT "MERELY UGLY", and an earlier cut of this line said it
+     1000."* types `recorded today regarding alice the lease` (measured on this tree and on the
+     pre-arm tree, `874a93da30` — ⛔ not today's `origin/main`, which merged an earlier version
+     of this arm as `0916465ecf`). ⛔ **THAT CLASS IS NOT "MERELY UGLY", and an earlier cut of this line said it
      was.** It keeps BOTH halves of the write class this issue exists to stop:
 
      - **a WRITE, not a miss**: *"Recorded today regarding Alice the lease says the rent is
@@ -346,13 +347,21 @@ FLAG, not a missing capability.
      - **the rung hole**: *"Recorded today regarding Alice the office is in Lisbon."* /
        *"… concerning Bob … Porto."* answers `None`, so an armed decider writes through it.
 
-     Both reproduce on `origin/main`, so neither is a regression of the arm; both are measured
-     on this tree and recorded on **#15685**. ⛔ The adverb-before-AGENT spelling an earlier cut
+     Both reproduce before the arm (`874a93da30`), so neither is a regression of it; both are
+     measured on this tree and recorded on **#15685**. ⛔ The adverb-before-AGENT spelling an earlier cut
      of this line used as the exemplar (*"recorded clearly by Alice …"*) is CLOSED by signal (c)
      and pinned plainly — no `xfail` — by
-     `test_an_adverb_before_the_agent_does_not_write_between_two_witnesses`. One agent stating
-     two rents still contradicts, as it should. Closing what is left needs a structural read of
-     the participle's own clause, the blast radius that also leaves residual 5 with #15667.
+     `test_an_adverb_before_the_agent_does_not_write_between_two_witnesses`. ⛔ And the same
+     abstention loses a SAME-AGENT contradiction, which an earlier cut of this line claimed was
+     preserved: `Recorded by Alice the lease says the rent is 1000.` / `… 1200.` answers
+     `neutral` here and `contradiction` with `writes_nand=True` before the arm (measured; same
+     for `recorded clearly by Alice …` and the interposed `recorded today through Alice …`).
+     The arm reads the agent as proof the participle heads its OWN clause, so one agent is
+     indistinguishable from two — the price of never writing between witnesses, and declared in
+     the residual list below. What still contradicts is the NON-participle frame
+     (`Alice said the rent is 1000.` / `… 1200.`) and the attributive spelling
+     (`Recorded minutes say …`). Closing what is left needs a structural read of the
+     participle's own clause, the blast radius that also leaves residual 5 with #15667.
 
   3. an apostrophe-less OWNER whose name does not end in `s` (`"Alice report says …"`) is
      still read as a record, because that arm keys on the plural `s` that ASR emits and
@@ -410,14 +419,22 @@ FLAG, not a missing capability.
   6. **A SENTENCE-INITIAL reporting participle that heads its own clause** (`"Recorded in
      March, the lease says the rent is 1000."` / `"… 1200."`) — the participle clause is not
      part of the subject, so the statement is typed as an UNIDENTIFIED source and the pair is
-     `neutral` (measured). It is a MISS, never a write, and it is deliberate: for THIS spelling
+     `neutral` (measured). ⛔ **EVERY COMPARISON IN THIS RESIDUAL IS AGAINST A PRE-ARM TREE,
+     `874a93da30` — A COMMIT ON `main` BEFORE THIS ARM — AND `origin/main` IS NOT THAT BASELINE
+     ANY MORE:** #15679 merged into `main` as `0916465ecf` carrying an EARLIER version of this
+     arm, so `main` now answers like this head does on the spellings below (measured, 0
+     differences on the 84-pair grid in the last bullet). Read `main` below as "the tree before
+     the arm", never as "today's default branch", or the residual looks like a loss measured
+     against itself.
+     It is a MISS, never a write, and it is deliberate: for THIS spelling
      the alternative reads the source as `recorded in march the lease` — a verbal clause inside
      the identity, so one record is given one slot's two values and the pair WRITES a NAND with
-     no rung armed (measured on `main`). ⚠️ The `Recorded by Alice; …` pair collapses by a
-     DIFFERENT mechanism, and the difference is the AGENT: when the backward window keeps the
-     participle clause the identity CONTAINS the agent, so two witnesses type as two DIFFERENT
-     identities (`recorded by alice the lease` / `recorded by bob the lease`) and `main`
-     answers `neutral` (measured) — the clause inside the identity SEPARATES them. `main`
+     no rung armed (measured on the pre-arm tree). ⚠️ The `Recorded by Alice; …` pair collapses
+     by a DIFFERENT mechanism, and the difference is the AGENT: when the backward window keeps
+     the participle clause the identity CONTAINS the agent, so two witnesses type as two
+     DIFFERENT identities (`recorded by alice the lease` / `recorded by bob the lease`) and the
+     pre-arm tree answers `neutral` (measured) — the clause inside the identity SEPARATES them.
+     That tree
      writes that pair only where the phrase is long enough that the six-token window drops the
      clause entirely and types the SHARED noun phrase on both sides (`the very detailed
      quarterly finance lease`), which is what makes two witnesses one record. Either way the
@@ -439,13 +456,22 @@ FLAG, not a missing capability.
      Alice the lease says …` / `… Bob …` types two identities and writes. All four set members
      are pinned PUNCTUATION-LESS (#15652 review 23/24, measured).
 
-     ⚠️ RESIDUALS, declared rather than implied closed — three, and they pull opposite ways:
+     ⚠️ RESIDUALS, declared rather than implied closed — four, and they pull opposite ways:
      · the AGENT set costs its own attributive shapes, because those four prepositions also
        head a noun's adjunct: `Recorded minutes by the auditor say the rent is 1000.` /
        `… 1200.` is one record with two values and answers `neutral` (as do `… through the
        agency`, `… via email`, `… per the audit`). A MISS, and the trade is the one this leg
        makes everywhere else: the first-token-only read leaves the RUNG hole above, which can
        WRITE, where this can only miss.
+     · AND IT COSTS THE SAME-AGENT CONTRADICTION, which an earlier cut of this block claimed
+       was preserved (`one agent stating two rents still contradicts`):
+       `Recorded by Alice the lease says the rent is 1000.` / `… 1200.` answers `neutral` here
+       and `contradiction` with `writes_nand=True` on the pre-arm tree (measured; same for
+       `recorded clearly by Alice …` and `recorded today through Alice …`). The arm reads the
+       agent as PROOF the participle heads a clause of its own, so one agent is
+       indistinguishable from two — a MISS, and the flip side of never writing between
+       witnesses. The NON-participle frame and the attributive spelling still contradict
+       (`Alice said the rent is 1000.` / `… 1200.`; `Recorded minutes say …`), both pinned.
      · an interposed word followed by a preposition OUTSIDE the agent set keeps BOTH failure
        modes of residual 2, not just the write — measured on this tree:
        `Recorded today regarding Alice the lease says the rent is 1000.` / `… concerning Bob …
@@ -459,7 +485,7 @@ FLAG, not a missing capability.
      · signal (b) cannot tell a clause-closing separator from one INSIDE the subject noun
        phrase, and the cost is every separator-bearing subject NP — measured on this tree:
        `Recorded (2024) minutes say the rent is 1000.` / `… 1200.` and `Recorded minutes,
-       2024, of the audit say …` answer `neutral`, while `origin/main` answers `contradiction`
+       2024, of the audit say …` answer `neutral`, while the pre-arm tree answers `contradiction`
        (main's identities: `recorded 2024 minutes`, `recorded minutes 2024 of the audit`).
        Same for the comma-only spelling this residual pins: `Recorded, the very detailed
        quarterly finance lease says …` answers `neutral` here, and ⛔ the `recorded in march
@@ -471,14 +497,19 @@ FLAG, not a missing capability.
        `recorded the lease`, `Recorded, the very detailed quarterly lease says …` →
        `recorded the very detailed quarterly lease`) and reads the NP correctly only where the
        phrase alone fills the six-token window, so there is no length-independent rule to
-       narrow to — measured on `main` at four phrase lengths.
-       The trade is measured over a 784-shape sweep (4 participles × 7 separator spellings × 7
-       middles × 3 tails = 588, plus 196 same-subject controls): with signal (b) removed the
-       tree is behaviourally IDENTICAL to `origin/main` on every one of the 784 (0
-       differences), and
-       all 552 answers the arm changes become `neutral` — 378 of them the contradiction main
-       records (the MISS this arm costs) and 174 of them `None` (the RUNG hole an armed
-       decider writes through, which is the arm's whole benefit).
+       narrow to — measured on the pre-arm tree (`874a93da30`) at four phrase lengths.
+       The trade is measured over an 84-pair sweep whose grid is stated here so it can be
+       re-run: 4 participles (`Recorded`, `Reported`, `Filed`, `Submitted`) × 7 separator
+       spellings (comma or semicolon immediately after the participle; comma, semicolon or
+       dash after an interposed `today`; a parenthetical `(2024)`; the appositive comma of
+       `Recorded 2024, of the audit …`) × 3 tails (`the lease says the rent is …`, `the office
+       is in …`, `… but the term is five years`), each pair the same shape with one value
+       flipped. On that grid the PRE-ARM tree answers `contradiction` 24 times (all 24 writing
+       a NAND), `None` 28 times and `neutral` 32; with signal (b) removed THIS tree gives exactly
+       the same distribution — 0 differences on all 84 — and with it in place 58 are `neutral`.
+       So (b) changes 26 answers: 12 that `main` records as a contradiction become a MISS, and
+       14 that `main` leaves to the rung (`None`) become `neutral` — the arm's benefit, and the
+       only side of it that can WRITE.
   ⛔ A hedge does NOT outrank a state change: the deferral runs first, so `"the limit is
   roughly 24 hours"` / `"the limit is now 4 hours"` still SUPERSEDES — the hedge rule only
   decides the pairs no change argument claims.

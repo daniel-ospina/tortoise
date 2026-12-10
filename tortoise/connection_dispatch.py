@@ -3136,8 +3136,10 @@ _CAUSE_SPANS_VERB = "source-spans-verb"
 #: 1000."* / *"… concerning Bob … 1200."* types `recorded today regarding alice the lease` /
 #: `… bob …` and records a `contradiction` — a NAND between two witnesses — while *"Recorded
 #: today regarding Alice the office is in Lisbon."* / *"… concerning Bob … Porto."* answers
-#: `None`, which is the rung hole this arm exists to close. Both measured on this tree AND on
-#: `origin/main` (pre-existing, not a regression of this arm), declared in the README's residual
+#: `None`, which is the rung hole this arm exists to close. Both measured on this tree AND
+#: before the arm (`874a93da30`, a commit on `main` predating it — ⛔ NOT today's `origin/main`,
+#: which merged an earlier version of this arm as `0916465ecf` and so answers like this head on
+#: these spellings), so neither is a regression of this arm; declared in the README's residual
 #: 2 and tracked on #15685. Closing them needs a structural read of the participle's own clause,
 #: which changes what the typer treats as `core` — the blast radius #15667 was filed for rather
 #: than folded in.
@@ -3334,13 +3336,18 @@ def _attribution_frame(words: Sequence[str],
                 # and that is a MEASURED, DECLARED miss rather than an oversight (#15679
                 # review): *"Recorded (2024) minutes say the rent is 1000."* / *"… 1200."* and
                 # *"Recorded minutes, 2024, of the audit say …"* answer `neutral` here while
-                # `origin/main` answers `contradiction`, and so does the comma-only spelling
-                # (*"Recorded, the very detailed quarterly finance lease says …"*), where main
-                # types the CORRECT noun phrase. The trade is the one this arm was added for:
-                # over a 784-shape sweep, removing (b) reproduces `origin/main` EXACTLY (0
-                # differences) and turns its 552 answers `neutral` — 378 of them the
-                # contradiction main records (the cost) and 174 of them `None` (the RUNG hole
-                # an armed decider writes through, the benefit). Eval README residual 6.
+                # the PRE-ARM tree (`874a93da30`, a commit on `main` before the arm) answers
+                # `contradiction` — ⛔ naming that tree,
+                # not `origin/main`, which merged an earlier version of this arm as
+                # `0916465ecf` and so abstains here too (measured: 0 differences on the
+                # 84-pair grid below) — and so does the comma-only spelling
+                # (*"Recorded, the very detailed quarterly finance lease says …"*), where that
+                # tree types the CORRECT noun phrase. The trade is the one this arm was added
+                # for: over an 84-pair sweep (grid stated in the eval README, residual 6),
+                # removing (b) reproduces the PRE-ARM tree EXACTLY (0 differences on all 84)
+                # and turns 26 of its answers `neutral` — 12 the contradiction that tree
+                # records (the cost) and 14 the `None` rung hole an armed decider writes
+                # through (the benefit, and the only side of it that can WRITE).
                 # (c) An :data:`_AGENT_PREPOSITIONS` member anywhere in that span. ⛔ (a)
                 #     ALONE IS NOT ENOUGH: one interposed word leaves the pair to the rung —
                 #     *"recorded today by alice the office is in lisbon"* answers `None`
