@@ -36,6 +36,22 @@ from tortoise.sdk import TortoiseSDK
 _SUPPORTED = {"docker", "redis", "rediss"}
 
 
+def _detail_text(resp) -> str:
+    """The refusal SENTENCE of a capture 409, whichever shape it arrived in.
+
+    #14700 typed BOTH capture `409`s — `{code, message}` — so a bare
+    `"disabled" in resp.json()["detail"]` reads the mapping's KEYS and asserts
+    nothing about the copy the caller is meant to read (it was False, not an
+    error, which is why it had to be found rather than seen). Shape-TOLERANT on
+    purpose: a legacy string body must still be readable here, so the assertion
+    is about the sentence, not about the envelope.
+    """
+    detail = resp.json()["detail"]
+    if isinstance(detail, dict):
+        return str(detail.get("message") or "")
+    return str(detail)
+
+
 def _server_uri_set() -> bool:
     uri = os.environ.get("TORTOISE_DB_URI") or ""
     scheme = uri.split("://", 1)[0]
@@ -6255,7 +6271,7 @@ def test_off_switch_stops_capture_409(consent_client):
     r = consent_client.post("/v1/sessions",
                             json={"conversation": _CONV, "harness": "claude"})
     assert r.status_code == 409, r.text
-    assert "disabled" in r.json()["detail"]
+    assert "disabled" in _detail_text(r)
     assert _session_count() == 0, "off-switch must not write a Session"
     st = _state()
     assert st.get("session_capture_last_error_claude"), \
@@ -6417,7 +6433,7 @@ def test_off_switch_keeps_existing_sessions(consent_client):
                              json={"conversation": _CONV,
                                    "session_id": "s-off-1927-fresh"})
     assert r2.status_code == 409, r2.text
-    assert "disabled" in r2.json()["detail"]
+    assert "disabled" in _detail_text(r2)
     # existing Sessions untouched AND no new node from the blocked POST
     assert _session_count() == 1, \
         "off-switch must never remove already-captured sessions nor write"
@@ -6433,7 +6449,7 @@ def test_off_switch_409_first_before_provider_gate(
     r = consent_client.post("/v1/sessions",
                             json={"conversation": _CONV, "harness": "claude"})
     assert r.status_code == 409, r.text
-    assert "disabled" in r.json()["detail"]
+    assert "disabled" in _detail_text(r)
 
 
 def test_off_switch_409_first_before_quota_gate(consent_client):
@@ -6449,7 +6465,7 @@ def test_off_switch_409_first_before_quota_gate(consent_client):
     finally:
         _ha._session_extraction_estimate = orig
     assert r.status_code == 409, r.text
-    assert "disabled" in r.json()["detail"]
+    assert "disabled" in _detail_text(r)
 
 
 def test_legacy_true_team_captures_200(consent_client):
@@ -7660,7 +7676,7 @@ def test_phase_e_rest_mcp_same_flag_drift_proof(tmp_path, monkeypatch):
                 r = tc.post("/v1/sessions",
                             json={"conversation": _CONV, "harness": "claude"})
                 assert r.status_code == 409, r.text
-                rest_detail = r.json()["detail"]
+                rest_detail = _detail_text(r)
                 mcp_res = tortoise_session_capture(
                     conversation=_CONV, harness="pi")
                 assert mcp_res.get("status") == 409, mcp_res

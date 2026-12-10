@@ -51,7 +51,7 @@ import re
 import stat
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -61,6 +61,7 @@ from tortoise.capture_receipts import capture_outcome, may_keep_entry
 from tortoise.session_attribution import sanitize_attribution_field
 
 __all__ = [
+    "CAPTURE_RECORDING_DISABLED_CODE",
     "DEFAULT_BOUNDS",
     "DISCARD_BYTES_EXCEEDED",
     "DISCARD_CORRUPT",
@@ -83,6 +84,7 @@ __all__ = [
     "capture_status_path",
     "classify_failure",
     "clear_terminal_failure",
+    "conflict_refusal",
     "content_digest",
     "count_pending_captures",
     "entry_key",
@@ -96,6 +98,9 @@ __all__ = [
     "read_discards",
     "read_spool_meta",
     "read_spool_turns",
+    "refusal_code",
+    "refusal_code_list",
+    "refusal_label",
     "remove_spool_entry",
     "reset_terminal_entries",
     "spool_dir",
@@ -186,19 +191,32 @@ CAPTURE_CAPACITY_CODE = "capture_capacity_saturated"
 #: the two legs share ONE spool directory and ONE `status.json`, so a label only
 #: the Python leg writes would read as an unlabelled refusal from the other.
 CAPTURE_IN_FLIGHT_CODE = "capture_session_in_flight"
+#: #14700: the org-POLICY ``409`` on the same route — "Session recording is
+#: disabled for this team/graph" (``hosted_api._CAPTURE_RECORDING_DISABLED_CODE``).
+#:
+#: ⛔ THE ONLY ``409`` ON THIS ROUTE THAT DOES NOT CLEAR BY WAITING. A human
+#: switches recording on (the dashboard, or
+#: ``tortoise_manage_sources(enable, agent_sources)``); a retry never can. So this
+#: code — and ONLY this code — is routed to the terminal arm in ``_flush_one``:
+#: recorded, KEPT on disk (#7708 never unlinks the turn log) and re-armed by
+#: ``session drain --retry-terminal``. Charging it to ``attempts`` instead spent
+#: four backoffs on a policy no wait clears and then left the turn unfiled behind
+#: a label an operator read as "we are over quota" — the defect #14700 measured.
+CAPTURE_RECORDING_DISABLED_CODE = "capture_recording_disabled"
 #: The class name a ``409`` gets when the server sent NO category.
 #:
-#: ``POST /v1/sessions`` has exactly two conflicts and only one of them is typed
-#: (#14700): the in-flight duplicate carries ``capture_session_in_flight``, and the
-#: org-POLICY conflict ("session recording is disabled for this team/graph")
-#: carries NO ``code`` — its body is a prose ``detail`` sentence naming the remedy
-#: that clears it, so it has a message but nothing machine-readable. An untyped
-#: ``409`` is therefore NOT assumable to be the policy one — a proxy, a gateway or
-#: a future server arm can conflict too — so the client names the MECHANISM it can
-#: actually observe (a refusal on the resource's STATE) and leaves the server's
-#: bytes in ``detail`` for the operator. Naming it
-#: ``capture_recording_disabled`` would assert a cause this leg never saw, which is
-#: the same lie as describing a 409 as a capacity refusal.
+#: ⛔ BOTH of this route's conflicts are typed as of #14700 — the in-flight
+#: duplicate carries ``capture_session_in_flight`` and the org-policy arm carries
+#: ``capture_recording_disabled`` (``hosted_api._capture_recording_disabled_body``)
+#: — so an UNTYPED ``409`` is no longer "the one without a code": it is a server
+#: OLDER than the typed body (#14704 typed the first arm, #14700 the second), a
+#: proxy or gateway that rewrote the body, or a future server arm. The client
+#: therefore names the MECHANISM it can actually observe (a refusal on the
+#: resource's STATE) and leaves the server's bytes in ``detail`` for the operator.
+#: Naming it ``capture_recording_disabled`` would assert a cause this leg never saw
+#: — the same lie as describing a 409 as a capacity refusal — and, since that code
+#: is the terminal one, would strand a capture whose only problem was two writers
+#: racing one session (#3129), a condition that clears by itself.
 CAPTURE_STATE_CONFLICT_CODE = "capture_state_conflict"
 RETRY_BASE_SECONDS = 30
 RETRY_MAX_SECONDS = 6 * 60 * 60
@@ -741,6 +759,28 @@ class FlushSummary:
     #: a concurrent writer filed the same content inside the POST window, so the
     #: conflict RESOLVED. Conflict-scoped for the same reason as the counter above.
     conflict_skipped: int = 0
+    #: #14700: how many deferred attempts were refused under each ``code=`` label.
+    #: ``deferred N`` alone is the line #14700 measured: it counts refusals without
+    #: naming one, so "we are over quota" and "the server refuses this write" read
+    #: identically — and only one of those is fixed by waiting. Every deferred
+    #: attempt lands in exactly one bucket, and :func:`refusal_code` is total, so an
+    #: unlabelled deferral cannot happen. Mirrors the Pi leg's ``refusalCodes``.
+    refusal_codes: dict[str, int] = field(default_factory=dict)
+    #: #14700 review (P2): how many entries this pass found PARKED by the policy
+    #: `409` (``terminal_failure.code == capture_recording_disabled``) — counted
+    #: BEFORE any filter, so a TARGETED pass sees them too.
+    #:
+    #: ⛔ IT IS THE **RE-ARM** LIST, not the standing carry's evidence — the carry
+    #: re-derives that at record time (:func:`policy_parked_ids` with no list), so a
+    #: peer that parks an entry INSIDE this pass's window cannot make the carry
+    #: conclude the evidence is gone. It must be this pass's PASS-START view,
+    #: because a pass must not re-arm the entries it just parked. A standing record
+    #: that neither a filing nor a human can ever release masks every later cause
+    #: (measured: a ``--retry-terminal`` re-arm followed by a genuine 402 left the
+    #: box reading `409 recording disabled`
+    #: forever — a wrong cause AND a wrong documented remedy). Mirrors the Pi leg's
+    #: ``policyParked``.
+    policy_parked: int = 0
     #: #14350: the operator line naming WHO holds the claim when this pass gave up
     #: (``held_by_claim``). A count alone cannot be acted on — the pid and the
     #: lease expiry are what tell a human whether to wait or investigate.
@@ -1194,8 +1234,10 @@ def conflict_refusal(outcome: PostOutcome) -> dict | None:
     ⛔ And the naming is the point, with a BOUNDARY that must be stated because
     the trigger is the status. ``POST /v1/sessions`` has two conflicts: the
     in-flight duplicate (typed ``capture_session_in_flight`` since #14704, with
-    ``retry_after``) and an org POLICY conflict (no ``code``, no ``retry_after``,
-    cleared by reversing the policy rather than by waiting). On a TYPED body the
+    ``retry_after``) and an org POLICY conflict (typed
+    ``capture_recording_disabled`` since #14700, and deliberately NO
+    ``retry_after`` — it is cleared by reversing the policy, not by waiting; the
+    codeless prose shape survives only on a server older than the typed body). On a TYPED body the
     label is decidable — the server's own category is copied through, so the two
     conflicts read differently. On an UNTYPED 409 (a pre-#14704 server, an
     upstream proxy, any future arm) the client can only name the class it
@@ -1224,9 +1266,19 @@ def conflict_refusal(outcome: PostOutcome) -> dict | None:
     if status != 409:
         return None
     detail = outcome.detail if isinstance(outcome.detail, str) else ""
+    code = _parsed_refusal_code(detail) or CAPTURE_STATE_CONFLICT_CODE
     refusal: dict = {
         "status": 409,
-        "code": _parsed_refusal_code(detail) or CAPTURE_STATE_CONFLICT_CODE,
+        "code": code,
+        # #14700: the split BETWEEN the two arms of this route, decided on the
+        # machine-readable code and NOT on the status — the status→class table
+        # (`capture_receipts.capture_outcome`) says every 409 is retryable, and it
+        # is right to: an UNTYPED 409 may be the in-flight race, and destroying a
+        # capture on that guess would lose a turn (#7708). Only the server can say
+        # which 409 this is, so only a typed POLICY refusal terminalises here.
+        # ⛔ `terminal` never means `deleted`: `_quarantine_entry` records the
+        # refusal and KEEPS the turn log, and `--retry-terminal` re-arms it.
+        "terminal": code == CAPTURE_RECORDING_DISABLED_CODE,
     }
     # The WAIT is the discriminator: the body's when the server typed it (#14704
     # repeats it there), else the ``Retry-After`` header — which is the ONLY place
@@ -1242,20 +1294,117 @@ def conflict_refusal(outcome: PostOutcome) -> dict | None:
     return refusal
 
 
+#: A truncated typed refusal body: the transport caps the response body, and a refusal
+#: that survives only as a PREFIX must still be nameable (#14700).
+#:
+#: ⛔ ANCHORED TO THE ENVELOPE THE PARSER ACCEPTS, and that is the whole point. An
+#: unanchored ``"code"`` search is a different, WIDER reader than the parser it
+#: stands in for: it found a code at a depth the parser deliberately refuses, and it
+#: found one INSIDE a ``message`` that quotes JSON. Measured: a truncated
+#: ``{"detail": {"error": {"code": "capture_capacity_saturated"}, …`` answered
+#: ``capture_capacity_saturated`` while the same body WHOLE answered ``None`` — and
+#: ``{"detail": {"message": "the server said \"code\": \"capture_recording_disabled\"…",
+#: "code": "capture_session_in_flight"`` (truncated) answered the code inside the
+#: SENTENCE, which ``conflict_refusal`` then marked ``terminal: True``. A repair that
+#: widens what counts as the envelope is not a repair.
+#:
+#: So the prefix form accepts exactly the two hops ``_parsed_refusal_*`` accept —
+#: ``{…}`` and ``{"detail": {…}}``, after the transport's ``HTTP <status> — `` prefix
+#: is stripped — and nothing deeper.
+_ENVELOPE_HEAD = r'\A\s*\{\s*(?:"detail"\s*:\s*\{\s*)?'
+_A_QUOTED = r'"(?:[^"\\]|\\.)*"'
+#: A truncated typed refusal body's field, ANCHORED to the envelope the JSON parser
+#: itself accepts (``{…}`` or ``{"detail": {…}}``) — see `_refusal_field_prefix`.
+_REFUSAL_FIELD_PREFIX = {
+    # `code` is the first field the server builds, at either hop.
+    "code": re.compile(_ENVELOPE_HEAD + r'"code"\s*:\s*"'),
+    # `message` follows a `code` field, or stands alone in a body that carries none.
+    "message": re.compile(
+        _ENVELOPE_HEAD + r'(?:' + _A_QUOTED.join((r'"code"\s*:\s*', r'\s*,\s*'))
+        + r')?"message"\s*:\s*"'
+    ),
+}
+
+
+def _refusal_field_prefix(detail: str, key: str) -> str | None:
+    """``<key>": "…`` out of a typed refusal body that is NOT valid JSON (cut off).
+
+    ``key`` is ``code`` or ``message`` — the two fields both legs name a refusal by.
+    Returns ``None`` unless the truncated body still starts as an accepted envelope
+    AND reaches ``key``; a body cut before the field, or one whose value has no
+    closing quote, answers ``None`` — the honest answer, and the caller then names
+    the class itself.
+    """
+    pattern = _REFUSAL_FIELD_PREFIX.get(key)
+    if not detail or pattern is None:
+        return None
+    # The PI leg composes `HTTP <status> — <body>`; the Python drain passes the raw
+    # body. Strip to the first brace, then require the ANCHORED form.
+    brace = detail.find("{")
+    if brace < 0:
+        return None
+    head = detail[brace:]
+    match = pattern.match(head)
+    if not match:
+        return None
+    rest = head[match.end():]
+    value = re.match(r'((?:[^"\\]|\\.)*)', rest)
+    if not value:
+        return None
+    text = value.group(1)
+    # ⛔ NO LENGTH BOUND. An earlier cut of this guarded `len(text) > 2000`, which
+    # the Pi twin never had — so on a body whose (intact) message exceeded it the two
+    # legs disagreed about ONE refusal: Python answered `None` and the ledger printed
+    # its generic fallback while the Pi leg carried the server's own sentence. The
+    # bound bought nothing either: this leg's transport keeps a machine-readable body
+    # up to `__main__._ERROR_JSON_CHARS` (8192), so a value read here cannot exceed
+    # ~8 KiB — the figure `_STATUS_DETAIL_CHARS` below is derived from — and the
+    # 4096 that bound was reasoned from is the PI leg's suffix cap, not this one's.
+    if not text:
+        return None
+    # A body cut INSIDE the value has no closing quote: refuse rather than hand back
+    # a half sentence that reads like the server's own copy.
+    if rest[len(text):len(text) + 1] != '"':
+        return None
+    return text
+
+
 def _parsed_refusal_code(detail: str) -> str | None:
     """The server's machine-readable ``detail.code``, or ``None``.
 
-    TOTAL: an unparseable body, a JSON scalar, a missing/nested/absent code, or a
-    non-string value all answer ``None`` (the caller then names the class itself).
+    TOTAL, and it never raises: a JSON scalar, a missing/nested/absent code, or a
+    non-string value answers ``None`` (the caller then names the class itself).
     Deliberately narrow to a STRING code — an operator-readable line and a durable
     status field both embed it, so a dict or a number would corrupt their grammar.
+
+    ⛔ BUT "NOT VALID JSON" IS NOT "UNREADABLE" (review finding, P2-1): a body CUT
+    mid-JSON still answers its code when the anchored ``"code"`` value survived the
+    cut whole — that is the ``except`` arm below. ``None`` is the answer when the cut
+    fell INSIDE that value, or when the prefix is not the anchored envelope.
     """
     if not detail:
         return None
     try:
         parsed = json.loads(detail)
     except (ValueError, TypeError):
-        return None
+        # ⛔ A CUT body still yields its code (#14700). The transport bounds the
+        # response body (`__main__._bounded_error_body`: prose 500, machine-readable
+        # 8192), so every typed body measured here now arrives WHOLE — the bound is
+        # what saves the graph-layer arm, and this reader is the defence for a body
+        # the ceiling still cuts (a typed body past 8192) or for a narrower bound
+        # reappearing downstream. The sizes are kept because they are why a flat 500
+        # was wrong: on the WIRE (starlette's compact separators, the `{"detail": …}`
+        # envelope the client receives) it is 486 chars / 488 B for `default`,
+        # 497 / 499 for the `g_<16hex>` id `sdk._graph_create`/`supabase_control`
+        # mint — which FITS — and 507 / 509 for the `g_<26hex>` id
+        # `_provision_graph` mints through `_short_id()`. So 500 cut the arm a
+        # per-graph override on a PROVISIONED graph produces, MID-JSON. (Both are
+        # what `graph_identity` calls "the shape every mint produces"; a UUID-shaped
+        # id is not a graph id in this product and no row carries one.) Without this
+        # fallback that body was named `capture_state_conflict` and retried on the
+        # capacity cadence: #14700's defect, on the refusal a per-graph override
+        # actually produces.
+        return _refusal_field_prefix(detail, "code")
     node: object = parsed
     # ⛔ TWO hops, and the comment states the shapes actually REACHED: depth 0
     # (``{"code": …}``, a bare detail body) and depth 1
@@ -1268,6 +1417,50 @@ def _parsed_refusal_code(detail: str) -> str | None:
         code = node.get("code")
         if isinstance(code, str) and code:
             return code
+        node = node.get("detail")
+    return None
+
+
+def _parsed_refusal_message(detail: str) -> str | None:
+    """The ``message`` of a typed refusal body, or ``None`` (#14700).
+
+    :func:`_parsed_refusal_code`'s sibling with the same two-hop tolerance
+    (``{"message": …}`` and ``{"detail": {"message": …}}``). It exists because
+    the policy ``409``'s SENTENCE is what a human has to read: a terminal record
+    that named ``capture_recording_disabled`` but dropped the sentence would tell
+    an operator that something is disabled without saying what to switch on — and
+    the sentence names the remedy (the dashboard, or
+    ``tortoise_manage_sources(enable, agent_sessions)``).
+
+    TOTAL: any non-string, absent or empty value answers ``None``, and the caller
+    then falls back to its own copy rather than raising.
+
+    ⛔ A TRUNCATED body yields its sentence through the SAME anchored prefix reader
+    the code uses (#14700) — but ONLY when the cut falls AFTER the value's closing
+    quote, e.g. a LATER field was the one cut. The reader requires the closing
+    quote (a half sentence printed as the server's own copy is worse than none), so
+    a cut INSIDE the message still answers ``None`` and the caller's generic copy
+    stands. Measured on the graph-layer body carrying the `g_<26hex>` id
+    `_provision_graph` mints (507 chars on the wire): the message's closing quote is
+    the character at index 504, so this reader answers only for cuts of 505 chars or
+    more — the old 500-char cap could never reach it, which is why the sentence and
+    the code disagree about THAT cut unless a later field was what got cut. The case
+    it exists for is exactly that one, and the Pi twin recovers both through one
+    function on both legs.
+    """
+    if not detail:
+        return None
+    try:
+        parsed = json.loads(detail)
+    except (ValueError, TypeError):
+        return _refusal_field_prefix(detail, "message")
+    node: object = parsed
+    for _ in range(2):
+        if not isinstance(node, dict):
+            return None
+        message = node.get("message")
+        if isinstance(message, str) and message:
+            return message
         node = node.get("detail")
     return None
 
@@ -1430,6 +1623,40 @@ def refusal_label(status: int | float | None, detail: str = "") -> str:
     return f"{head} code={code}{tail}"
 
 
+def _count_refusal(summary: FlushSummary, code: str) -> None:
+    """Charge ONE deferred attempt to its ``code=`` bucket (#14700)."""
+    summary.refusal_codes[code] = summary.refusal_codes.get(code, 0) + 1
+
+
+def refusal_code_list(codes: dict[str, int] | None) -> str:
+    """The ``code=`` labels of a pass, as the operator line renders them (#14700).
+
+    ``code=<name> ×n`` when an attempt count is worth seeing, the bare
+    ``code=<name>`` for a single one, and — for a pass that deferred NOTHING —
+    the literal ``no deferrals``, so the parenthetical never renders as ``()``.
+    Never empty for a deferral: `flush_spool` buckets every deferred attempt
+    through :func:`refusal_code`, which is total. Mirrors the Pi leg's
+    ``refusalCodeList`` so both legs print one grammar.
+
+    ⛔ It says ``no deferrals``, NOT ``no refusals`` (review finding): a
+    quarantined entry (the #14700 terminal policy arm) is a refusal that produced
+    no deferral, and the old wording printed "no refusals" on the very line whose
+    neighbouring `discarded 1` records one — self-contradicting text on an
+    operator line, which is the failure mode this whole issue is about.
+
+    Why it exists at all: ``deferred N`` is the line #14700 measured, and it counts
+    refusals without naming one — a ``409`` (a policy no wait clears) and a ``429``
+    (the box at its ceiling) were the same number on the same line, so an operator
+    could not tell which had happened. ``summary.conflict`` names the ``409``; this
+    names EVERY deferral, so no refusal class is left anonymous on this line.
+    """
+    rows = [(code, n) for code, n in (codes or {}).items() if n > 0]
+    if not rows:
+        return "no deferrals"
+    return ", ".join(
+        f"code={code} ×{n}" if n > 1 else f"code={code}" for code, n in rows)
+
+
 def _is_recordable_conflict(refusal: dict) -> bool:
     """Is this `409` the BOX's standing state, or the entry's own race? (#14700)
 
@@ -1443,8 +1670,11 @@ def _is_recordable_conflict(refusal: dict) -> bool:
     * a ``409`` whose BODY advertises a wait (``retry_after``) with no ``code`` — a
       proxy that drops the code, a partially-typed build. NOT recorded: a wait in
       the body is the race's signature.
-    * a ``409`` with NO wait and no code — the org-policy refusal, "session
-      recording is disabled for this team/graph". ``blocked``.
+    * a ``409`` with NO wait — the org-policy refusal, "session recording is
+      disabled for this team/graph". ``blocked``. (On a current server it arrives
+      TYPED as ``capture_recording_disabled``; on a pre-#14700 one it carries no
+      ``code`` at all. Either way the ABSENCE of a wait is what decides, which is
+      why this predicate is not a code check.)
 
     ⛔ Not a code check alone: keying on the code was the review finding that made
     this function necessary. An untyped 409 is named ``capture_state_conflict`` by
@@ -1468,14 +1698,13 @@ def _is_recordable_conflict(refusal: dict) -> bool:
     conflict-derived record).
 
     (A typed body that merely loses its ``retry_after`` is still excluded — the code
-    gate runs first, which is why that is not a residual.)
+    gate runs first, which is why that is not the residual.)
 
-    Both are false warnings in the fail-closed direction — each supersedes itself
-    on the next pass that files anything (the ``attempted > 0`` arm) — and the
-    opposite error, hiding a real policy block, is the one that matters. Reading
-    the header to close them is not free: :class:`PostOutcome` would have to carry
-    it through both legs' transport, and prose-matching the legacy body is exactly
-    what #4614 forbids.
+    ⛔ THE HEADER PATH IS CLOSED, and it is worth saying because it was once an open
+    "the client cannot know": :class:`PostOutcome` DOES carry ``retry_after_s``
+    through both legs' transport, and reading it is what keeps the normal
+    pre-#14704 race out of the record at all. Prose-matching the legacy body stays
+    forbidden (#4614) — the header is machine-readable, the body is not.
     """
     if refusal.get("code") == CAPTURE_IN_FLIGHT_CODE:
         return False
@@ -2238,7 +2467,7 @@ def _discard_entry(root: Path, meta: dict, reason: str, detail: str = "") -> dic
 
 
 def _quarantine_entry(root: Path, meta: dict, reason: str, detail: str,
-                      now_ms: float) -> dict:
+                      now_ms: float, *, code: str | None = None) -> dict:
     """Record a TERMINAL HTTP refusal WITHOUT unlinking the entry (#7708).
 
     A permanent 4xx is a *filing* failure, not a *capture* failure: the turn log
@@ -2258,6 +2487,14 @@ def _quarantine_entry(root: Path, meta: dict, reason: str, detail: str,
     The write is guarded on the re-read returning a meta: if a concurrent prune
     removed the entry, resurrecting the meta alone would leave an orphan
     terminal entry with no turn log.
+
+    ``code`` is the SERVER's refusal class, stamped beside the marker so a later
+    pass can identify WHICH refusal parked the entry without parsing ``detail``
+    (which is prose for an operator, #4614). Only the policy `409` passes one
+    today — it is the one class a later pass may re-arm
+    (:func:`rearm_policy_parked_entries`), and it must be recoverable from the
+    shared meta, because the arm that parks it and the pass that re-arms it are
+    different processes (and may be different LEGS).
     """
     record = record_discard(root, {
         "session_id": meta["session_id"],
@@ -2269,6 +2506,9 @@ def _quarantine_entry(root: Path, meta: dict, reason: str, detail: str,
     if fresh is not None:
         fresh["terminal_failure"] = {
             "reason": reason, "detail": detail, "at": _now_iso(),
+            # Omitted when absent, so a marker written for a content-shaped
+            # refusal keeps the shape it always had.
+            **(({"code": code}) if code else {}),
         }
         fresh["attempts"] = _attempts(fresh) + 1
         fresh["next_attempt_at_ms"] = now_ms + backoff_delay(fresh["attempts"]) * 1000
@@ -2294,18 +2534,34 @@ def _terminal_marker(meta: dict) -> dict | None:
     return marker if isinstance(marker, dict) else None
 
 
-def clear_terminal_failure(root: Path, session_id: str) -> bool:
+def clear_terminal_failure(root: Path, session_id: str, *,
+                           reset_backoff: bool = True) -> bool:
     """Clear ONE entry's ``terminal_failure`` marker so a drain retries it.
 
-    ``terminal_failure`` is set by a permanent refusal (#7708) and nothing else
-    ever cleared it, so a capture that a client-side fix (a corrected lane or
-    harness, a server-side set widening) would now make fileable stayed stranded
-    forever — the operator message named no remedy. This is the supported exit.
+    ``terminal_failure`` is set by a permanent refusal (#7708) and nothing used to
+    clear it, so a capture that a client-side fix (a corrected lane or harness, a
+    server-side set widening) would now make fileable stayed stranded forever — the
+    operator message named no remedy. This is the supported exit.
+
+    ⛔ NOT THE ONLY CALLER ANY MORE: :func:`rearm_policy_parked_entries` clears the
+    one class the box can PROVE has lifted (a policy ``409``, once a capture files),
+    because leaving that recovery to a human is a capture that waits forever on a
+    box nobody is watching (#14700 review, P2). Every other permanent refusal is
+    still this function's to clear.
 
     Also resets the backoff so the SAME drain actually attempts the entry: the
     marker is only meaningful together with "do not retry", and leaving the
     window in place would defer the very retry this exists to enable. Best-effort
     against a concurrent prune: returns False when there is no terminal entry.
+
+    ⛔ ``reset_backoff=False`` IS THE **AUTOMATIC** CALLER'S RULE, not a knob
+    (review finding). An automatic re-arm (`rearm_policy_parked_entries`, on the
+    evidence that a capture just FILED) resets nothing, because that evidence is
+    box-wide while the refusal may not be: a policy that refuses one graph while
+    another files would otherwise re-POST the parked entry and append a duplicate
+    ledger line on EVERY filing pass, with ``attempts`` pinned at 1 and the
+    exponential backoff that used to damp it gone. Kept, the window means a
+    still-refused entry is retried on its own growing clock, and converges.
 
     Any PRESENT value is cleared — including a junk non-dict one, which
     ``_terminal_marker`` reads as "not terminal" but which must not survive as a
@@ -2315,8 +2571,9 @@ def clear_terminal_failure(root: Path, session_id: str) -> bool:
     if meta is None or "terminal_failure" not in meta:
         return False
     meta.pop("terminal_failure", None)
-    meta["attempts"] = 0
-    meta["next_attempt_at_ms"] = 0
+    if reset_backoff:
+        meta["attempts"] = 0
+        meta["next_attempt_at_ms"] = 0
     _write_meta(root, meta)
     return True
 
@@ -2334,6 +2591,99 @@ def reset_terminal_entries(root: Path) -> int:
         if isinstance(session_id, str) and session_id \
                 and clear_terminal_failure(root, session_id):
             cleared += 1
+    return cleared
+
+
+def policy_parked_ids(root: Path,
+                      metas: Iterable[dict] | None = None) -> list[str] | None:
+    """The session ids still PARKED by the policy `409`, in spool order.
+
+    ONE predicate, TWO callers — and that is the point (#14700 review, P1): the
+    pass collects them BEFORE its loop for the RE-ARM (it must not re-arm the
+    entries this very pass parked), while the status writer asks AGAIN at record
+    time for the standing CARRY's evidence. Those are different questions asked at
+    different moments, and answering the second with the first's answer made the
+    carry decide "the evidence is gone" about a spool a PEER had parked into
+    inside our pass window (a targeted pass takes no claim, so this needs no
+    contention to reproduce): the record was erased and the parked capture —
+    terminal, therefore re-observable by nothing — was never retried.
+
+    ``metas`` lets the pass pass the list it already scanned (one scan per pass);
+    passing ``None`` re-lists, which is what the record-time check does.
+
+    ⛔ ``None`` MEANS "COULD NOT TELL", and it is not the same answer as ``[]``
+    (review finding, P1). An ``entries/`` this process cannot read comes back from
+    ``_scan_spool`` as an EMPTY meta list plus a recorded ``spool_unreadable`` —
+    so a caller reading that emptiness as "nothing is parked" concluded the
+    standing block's evidence was gone, skipped the carry, and wrote ``ok``. The
+    parked capture is terminal, so no later pass re-observes a ``409``, nothing
+    files (0 queued), and the capture is stranded behind `capture: OK` for ever —
+    reached through a READ REFUSAL, which proves nothing (#11802). A per-entry
+    ``meta_unreadable`` is the same ambiguity one level down: the meta that could
+    not be read may be a parked one. Both answer ``None``, and the callers treat
+    that as "evidence may still be there" — the fail-closed direction.
+
+    The class is the marker's ``code``, stamped by the arm that parked the entry
+    (:func:`_quarantine_entry`) — never parsed out of its prose ``detail``.
+    """
+    if metas is None:
+        metas, discards = list_spool_metas(root)
+        unreadable = {DISCARD_SPOOL_UNREADABLE, DISCARD_META_UNREADABLE}
+        if any(d.get("reason") in unreadable for d in discards):
+            return None
+    parked: list[str] = []
+    for meta in metas:
+        session_id = meta.get("session_id")
+        marker = _terminal_marker(meta)
+        if (isinstance(session_id, str) and session_id and marker is not None
+                and marker.get("code") == CAPTURE_RECORDING_DISABLED_CODE):
+            parked.append(session_id)
+    return parked
+
+
+def rearm_policy_parked_entries(root: Path, session_ids: Iterable[str]) -> int:
+    """Re-arm the entries a POLICY `409` parked, once a capture has been FILED.
+
+    #14700 review (P2): terminalising the policy `409` took the RECOVERY half with
+    it. Before this change the same refusal was charged to ``attempts``, so a brief
+    policy outage recovered BY ITSELF on the next pass once recording was back on;
+    now every queued entry is terminalised in one pass and `reset_terminal_entries`
+    has no other caller, so the capture waits on a human running
+    ``session drain --retry-terminal`` — and per the P1 above the line that tells
+    them to disappeared as soon as one capture filed.
+
+    A pass that FILED a capture is the server saying it accepts captures again, so
+    the policy has provably lifted and the entries its refusal parked are filable.
+    ⛔ NARROW TO THE ONE REASON: every other ``terminal_failure`` is a property of
+    the CONTENT (too large, a torn turn log, a permanent 4xx) and a 2xx for a
+    DIFFERENT entry says nothing about it — re-arming those would re-POST payloads
+    the server has already refused for their own sake. The class is read from the
+    marker's ``code``, stamped by the arm that parked the entry
+    (``_quarantine_entry``), never parsed out of its prose ``detail``.
+
+    Best effort, one entry at a time: a concurrent prune between the caller's
+    observation and this clear simply clears nothing.
+
+    ⛔ AND IT DOES **NOT** RESET THE BACKOFF (``reset_backoff=False``): see
+    :func:`clear_terminal_failure`. A still-refused entry keeps its growing window
+    instead of being re-POSTed on every filing pass.
+
+    ⛔ THE GUARD HERE IS THE SECOND OF TWO, deliberately: the caller's list comes
+    from :func:`policy_parked_ids`, which already filters on the class, and this
+    check makes the function safe for ANY caller (`rearm_policy_parked_entries(root,
+    [some_content_shaped_id])` must clear nothing). Both are pinned — the pass-level
+    one by the re-arm row, this one by calling the function directly with a
+    content-shaped id.
+    """
+    cleared = 0
+    for session_id in session_ids:
+        with contextlib.suppress(Exception):
+            meta = read_spool_meta(root, session_id)
+            marker = _terminal_marker(meta) if meta is not None else None
+            if marker is None or marker.get("code") != CAPTURE_RECORDING_DISABLED_CODE:
+                continue
+            if clear_terminal_failure(root, session_id, reset_backoff=False):
+                cleared += 1
     return cleared
 
 
@@ -4406,6 +4756,11 @@ def _refusal_label(reason: object) -> str:
         # race. Named as itself — the action is "they serialise on the next pass"
         # (#14342), not "wait for a slot" (capacity) and not "buy a plan" (quota).
         return "capture in flight"
+    if reason == CAPTURE_RECORDING_DISABLED_CODE:
+        # #14700: an ORG POLICY, not a quota story — "buy a plan" cannot lift it,
+        # the owner switches recording on. The Pi leg renders the same words
+        # (`refusalLabel`), because both legs read the SAME `status.json`.
+        return "recording disabled"
     if reason == CAPTURE_STATE_CONFLICT_CODE:
         # #14700: a 409 the server did not TYPE. ⛔ The class is all this leg knows:
         # on this route the untyped case is usually the org's "recording is
@@ -4620,9 +4975,17 @@ def _spool_health_line(
     # `CaptureHealth.unrecorded`) — the caller prints them, the pinned line never
     # carries them, and no second walk over `entries/` is needed.
     unrecorded = tuple(_unrecorded_from_metas(scan_metas))
-    if queued == 0 and recorded is not None and recorded.get("state") != "ok":
+    if (queued == 0 and recorded is not None and recorded.get("state") != "ok"
+            and not _is_standing_refusal(recorded.get("reason"))):
         # Self-healing: the block is over (or the other leg filed everything).
         # Never keep a stale verdict on disk that no evidence supports.
+        #
+        # ⛔ EXCEPT a STANDING refusal (`_STANDING_REFUSAL_REASONS`, #14700): the
+        # policy `409` made its entry TERMINAL, so an empty queue is the
+        # CONSEQUENCE of the refusal — not evidence it lifted. Clearing it here is
+        # how a never-retried capture came to read `capture: OK` (measured in
+        # review: the record went `blocked`/409 and the very next health read
+        # overwrote it with `ok`).
         recorded = {"version": 1, "state": "ok", "queued": 0,
                     "updated_at": _now_iso()}
         # ⛔ EXCEPT the claim axis: it is a fact about the SPOOL ROOT, not about the
@@ -4654,7 +5017,22 @@ def _spool_health_line(
     # can act on; the INACTIVE branch used to run first, so a keyless box with a
     # recorded 402 printed INACTIVE and never BLOCKED — the docstring above
     # stated an order the code did not implement (capture-loss review, #10479).
-    if blocked_status is not None and queued > 0:
+    # ⛔ THE `_is_standing_refusal` CALL HERE IS DEFENCE IN DEPTH, NOT A HAZARD
+    # FIXED (#14700 review). With a NON-STRING `reason` this arm is unreachable:
+    # at `queued == 0` the self-heal above has already rewritten the record (and a
+    # rewritten record carries no `status`, so `blocked_status` is `None`), and at
+    # `queued > 0` the first operand short-circuits. Measured: reverting THIS site
+    # to a bare membership leaves the row green, while reverting the self-heal site
+    # reds it — the subject's "both call sites" was a claim, not an observation.
+    # Kept total anyway so a future reordering of the two arms cannot reintroduce
+    # the `TypeError` in the health line.
+    if blocked_status is not None and (queued > 0
+                                       or _is_standing_refusal(recorded.get("reason"))):
+        # #14700: `queued > 0` is the ordinary condition (there is a backlog the
+        # refusal is holding). A STANDING refusal renders at ZERO queued too,
+        # because that zero is what the refusal produced — the entry is TERMINAL and
+        # KEPT, so the line has to say `BLOCKED (0 queued, 409 recording disabled)`
+        # instead of `OK`.
         return _with_claim_term(CaptureHealth(
             "blocked", queued, blocked_status,
             f"capture: BLOCKED ({queued} queued, {blocked_status} "
@@ -4717,6 +5095,53 @@ def _with_store_sync_terms(base: CaptureHealth, root: Path) -> CaptureHealth:
     if not parts:
         return base
     return base._replace(line=f"{base.line}, {', '.join(parts)}")
+
+
+#: #14700: the refusal reasons that describe a STANDING state rather than a moment,
+#: so `queued == 0` must not erase them.
+#:
+#: ⛔ The policy `409` terminalises the entry it refused — so the SAME act that
+#: records this cause is what takes the entry out of `count_pending`
+#: (`_terminal_marker` is skipped there). A health line that treats `queued == 0` as
+#: "the block is over" therefore DELETES the only durable trace of a capture that
+#: will never be retried, and renders `capture: OK (0 queued)` — byte-identical to a
+#: healthy box, which is the false PASS the whole arm exists to remove.
+#: ⛔ NOT every reason belongs here: a capacity/quota record IS a moment (a free slot
+#: or a plan change clears it) and self-healing it on an empty queue is correct. The
+#: Pi leg keeps the same set (`STANDING_REFUSAL_REASONS`) — one shared `status.json`.
+_STANDING_REFUSAL_REASONS = frozenset({CAPTURE_RECORDING_DISABLED_CODE})
+
+
+def _is_standing_refusal(reason: object) -> bool:
+    """Is this recorded `reason` a standing state? TOTAL over any JSON value.
+
+    ⛔ `status.json` is SHARED and unvalidated, so `reason` can be anything a
+    hand-edit or a future writer puts there. A bare set membership on it raises
+    `TypeError: unhashable type: 'dict'` — measured, and out of
+    :func:`capture_health_line` it printed nothing and degraded `doctor` to "check
+    unavailable" on one record, so the surface #14700 makes truthful went blind.
+    Under the `contextlib.suppress(Exception)` at the durable-write site the same
+    raise is worse than loud: it made the write a NO-OP that nothing reports.
+
+    The Pi twin cannot raise on the same file
+    (`STANDING_REFUSAL_REASONS.has(recorded.reason ?? "")` — `Set.has` is total and
+    answers false for a non-string), so this leg was the ONLY one that could fail,
+    and the two legs must read ONE shared file the same way.
+    """
+    return isinstance(reason, str) and reason in _STANDING_REFUSAL_REASONS
+
+
+#: How much of a refusal body reaches the SHARED ``status.json``.
+#:
+#: ⛔ THE TRANSPORT HAS ALREADY BOUNDED IT (#14700 review, P2-5).
+#: ``__main__._bounded_error_body`` keeps a machine-readable body up to 8192 chars
+#: precisely so its ``code`` survives; a SECOND, SMALLER slice here re-cut exactly
+#: what that bound exists to keep whole — the durable record then carried a mid-JSON
+#: fragment while the queue's own copy was intact, and the one reader that parses it
+#: (``_parsed_refusal_code``) had to recover from a cut this layer made. So the
+#: record's ceiling is the transport's WIDEST arm: it bounds a caller that bypasses
+#: the transport, and it cannot shorten a body the transport deliberately kept.
+_STATUS_DETAIL_CHARS = 8192
 
 
 def _record_capture_status(root: Path, summary: FlushSummary, *,
@@ -4783,7 +5208,64 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # fact (#14480 review, F1). A single write point is what lets the claim policy
     # below be ONE rule instead of a property of four call sites.
     record: dict | None = None
-    if quota is not None:
+    # ⛔ ONE read, and A STANDING REFUSAL IS DECIDED BEFORE THE CHAIN (#15773
+    # review of this fix). The P1 fix was applied INSIDE the `attempted` arm, and
+    # that left the same false PASS reachable through the three arms ABOVE it: the
+    # standing fact and a momentary one share the single-valued `reason` slot, so a
+    # pass whose only attempt was a 402 (or a 429, or a recordable untyped 409) —
+    # nothing filed — REPLACED `capture_recording_disabled` with its own cause, and
+    # the next pass that attempted anything and filed nothing then saw a
+    # non-standing `reason` and wrote `ok` while the capture the policy parked was
+    # still terminal and never retried. Three passes, no human, `capture: OK`. So
+    # the standing record is CARRIED VERBATIM until a pass PROVES it lifted.
+    # ⛔ AND THE PROOF IS A FILING (`filed > 0`) — the server accepting a capture —
+    # which is the same evidence `rearm_policy_parked_entries` re-arms on, so the
+    # record and the queue cannot disagree. A quota/capacity refusal met in the same
+    # window is not lost: it is this PASS's observation, which is what the drain's
+    # own line (`deferred N (code=…)`) and `FlushSummary.quota`/`capacity` are for;
+    # the record is the box's END state and it is blocked either way.
+    # ⛔ AND THE CARRY IS GATED ON THE PARKED SET STILL BEING ON DISK — via the
+    # RECORD-TIME scan (`policy_parked_ids(root)`, below), never this pass-start
+    # `summary.policy_parked` (that is the RE-ARM's view; see its field doc).
+    # Unconditional, a standing record could never be released by anything but a
+    # filing, so a human `--retry-terminal` followed by a genuine 402 left the box
+    # reading `409 recording disabled` indefinitely and printed the wrong remedy.
+    # With the evidence gone, this pass's own cause may speak.
+    prior = read_capture_status(root)
+    prior_reason = (prior or {}).get("reason")
+    # ONE name for the predicate, because the TAIL below needs it too (a pass that
+    # earns no record at all) and re-deriving it there is how a stale verdict
+    # survives — the tail clear read an undefined name inside
+    # `contextlib.suppress(Exception)` on the first draft of this fix, i.e. it
+    # silently did nothing.
+    # ⛔ AND IT GOES THROUGH `_is_standing_refusal`, never the bare set (#14700
+    # review, P1-3): `prior` is the SHARED, unvalidated `status.json`, so `reason`
+    # may be any JSON value and a bare membership raises `TypeError: unhashable
+    # type: 'dict'` — and this writer's only caller wraps it in
+    # `contextlib.suppress(Exception)`, so the raise SKIPPED the durable record
+    # write silently. This is the third membership site; all three must read the
+    # shared file the same way.
+    prior_is_standing = (prior is not None
+                         and _is_standing_refusal(prior_reason))
+    # ⛔ AND THE EVIDENCE IS ASKED FOR AT RECORD TIME, not taken from the pass
+    # summary (review finding, P1). `summary.policy_parked` is the PASS-START view
+    # the RE-ARM needs (a pass must not re-arm the entries it just parked); the
+    # record is written at pass END. Sharing the snapshot made the gate compare two
+    # different moments, so with the record standing and nothing parked at pass
+    # start — exactly what a human `--retry-terminal` leaves — a peer that parked
+    # an entry DURING our pass (a targeted pass takes no claim, so this needs no
+    # contention) left our pass publishing 0, the carry was skipped, and the record
+    # was overwritten with `ok`. The parked entry is terminal and re-observable by
+    # nothing: the capture is stranded behind `capture: OK`, permanently.
+    # `parked_now is None` is UNKNOWN (a scan that could not run), and unknown must
+    # hold the carry — see `policy_parked_ids`. Only a POSITIVE zero releases it,
+    # which is also what the tail clear below requires.
+    parked_now = policy_parked_ids(root) if prior_is_standing else []
+    if (prior_is_standing and summary.filed == 0
+            and (parked_now is None or parked_now)):
+        record = dict(prior)
+        record["updated_at"] = _now_iso()
+    elif quota is not None:
         status = quota.get("status")
         record = {
             "version": 1,
@@ -4795,7 +5277,7 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
             record["status"] = status
         detail = quota.get("detail")
         if isinstance(detail, str) and detail:
-            record["detail"] = detail[:500]
+            record["detail"] = detail[:_STATUS_DETAIL_CHARS]
     elif capacity is not None:
         # #14350: the box is at its capture ceiling. Recorded as BLOCKED with the
         # server's own 429 so `capture: BLOCKED (n queued, 429 capture capacity
@@ -4816,7 +5298,7 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
             record["status"] = status
         detail = capacity.get("detail")
         if isinstance(detail, str) and detail:
-            record["detail"] = detail[:500]
+            record["detail"] = detail[:_STATUS_DETAIL_CHARS]
     elif summary.conflict_record is not None:
         # #14700: a STATE CONFLICT whose class no client-side wait clears is named
         # with the server's `status` and its `code`, exactly like the two arms
@@ -4849,7 +5331,7 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
             record["status"] = status
         detail = summary.conflict_record.get("detail")
         if isinstance(detail, str) and detail:
-            record["detail"] = detail[:500]
+            record["detail"] = detail[:_STATUS_DETAIL_CHARS]
 
     elif summary.attempted > 0:
         # ⛔ A CONFLICT BLOCK IS NOT ERASED BY A PASS THAT FILED NOTHING. This arm
@@ -4859,8 +5341,10 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
         # made `tortoise doctor` pass while the recording policy was still off —
         # newly reachable because a 409 can now write `blocked` at all (review
         # finding). Any other stale cause IS superseded here, unchanged.
-        prior = read_capture_status(root)
-        prior_reason = (prior or {}).get("reason")
+        #
+        # ⛔ The STANDING refusals are handled ABOVE the chain, not here: this arm
+        # only sees one when `filed > 0`, which is precisely the evidence that
+        # supersedes it legitimately.
         prior_is_conflict = prior_reason in (CAPTURE_STATE_CONFLICT_CODE,
                                              CAPTURE_IN_FLIGHT_CODE)
         if prior_is_conflict and summary.filed == 0:
@@ -4868,6 +5352,31 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
             record["updated_at"] = _now_iso()
         else:
             record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
+
+    # ⛔ A STANDING REFUSAL WITH NO EVIDENCE LEFT IS CLEARED, not carried (review
+    # finding). The carry above is refused when the RECORD-TIME scan
+    # (`policy_parked_ids(root)`) found ZERO policy-parked entries — they are gone
+    # (evicted by the count/byte ceiling, or re-armed and since refused for a
+    # DIFFERENT, content-shaped reason). ⛔ Not the pass-start `summary.policy_parked`
+    # (that is the re-arm's view) and not an UNREADABLE scan (`None`, which holds the
+    # carry). If this pass then
+    # earned NO record of its own (`attempted == 0`: nothing was pending), nothing
+    # was written and the stale cause simply STAYED, so `capture: BLOCKED (0 queued,
+    # 409 recording disabled)` outlived the entries it described for ever — measured
+    # on the post-eviction shape: pass 2 attempts nothing, the scan positively finds
+    # nothing parked, and the record is byte-identical to before. Same argument as the claim-axis
+    # self-heal below: never keep a verdict on disk that no evidence supports.
+    #
+    # ⛔ AND IT SITS **BEFORE** THE CLAIM POLICY, not after it (review finding): the
+    # record it writes is this pass's END state, so the carry rules below must still
+    # get their say. Written after them, a TARGETED pass — which takes no claim by
+    # design — replaced a record carrying `claim_unavailable` with a fresh bare
+    # `ok`, deleting the fact (#14480 F1) that the very next block exists to
+    # preserve, and diverging from the Pi leg, which clears before
+    # `applyClaimPolicy`. Measured: `BLOCKED (…) + NO drain exclusion` became
+    # `capture: OK (0 queued)`.
+    if record is None and prior_is_standing and parked_now == []:
+        record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
 
     # ⛔ ONLY A PASS THAT **HELD** THE CLAIM MAY CLEAR THE FACT — every other write
     # CARRIES IT FORWARD. The rule was written as "a pass that holds the claim
@@ -4880,7 +5389,6 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # warning until the next general pass re-recorded it, which is the false-PASS
     # direction this whole field exists to remove — through the writer that runs
     # most often, and cross-leg, because `status.json` is shared (#14480 review, F1).
-    prior = read_capture_status(root)
     if summary.claim_unavailable:
         # ⛔ THE EXCLUSION BEING OFF IS A DURABLE FACT, not a console line. A pass that
         # ran WITHOUT the one-drainer claim may have filed nothing at all, so every rule
@@ -5109,6 +5617,19 @@ def _flush_claimed(
     metas, discards = list_spool_metas(root)
     summary.discarded.extend(discards)
     queue = sorted(metas, key=_age_key)
+    # #14700 review (P2): the entries a POLICY `409` parked, counted ONCE over the
+    # whole queue BEFORE the loop.
+    #
+    # ⛔ NOT AS A PREFIX OF THE LOOP (review finding, P1): collected inside it, the
+    # count stopped at the first `break` — a capacity stop or a lost claim — so a
+    # pass that broke early published `policy_parked == 0` while a parked entry was
+    # still on disk, the standing carry was thereby disabled, and the `attempted`
+    # arm wrote `ok`: the false PASS again, through the arm that decides it. The Pi
+    # leg pre-scans all of `ranked` for the same reason
+    # (`tortoise-capture.ts` `policyParked`); THIS is what makes the two agree.
+    # ⛔ AND IT IS COUNTED BEFORE THE `only_session_id` FILTER, so a TARGETED pass
+    # (the SessionEnd flush) sees the parked set it must re-arm too.
+    policy_parked = policy_parked_ids(root, queue)
     index = 0
     while index < len(queue):
         meta = queue[index]
@@ -5156,6 +5677,12 @@ def _flush_claimed(
                     now_ms + backoff_delay(retry_meta["attempts"]) * 1000)
                 _write_meta(root, retry_meta)
             summary.deferred += 1
+            # #14700: an unclassified per-entry failure is STILL a deferral, so it
+            # needs its `code=` like every other one — without this the operator line
+            # renders `deferred 1 (no refusals)`, which is the unlabelled-refusal
+            # class the issue is about (and the Pi leg has no such arm, so the same
+            # pass would print differently on the two legs).
+            _count_refusal(summary, DISCARD_ENTRY_FAILED)
         if summary.capacity_stopped:
             # The refusal is about the BOX, so it refused this entry — the same
             # entry is retried after yielding, never skipped past: skipping it
@@ -5192,6 +5719,20 @@ def _flush_claimed(
             summary.capacity_stopped = False
             continue  # same index: retry THIS entry
         index += 1
+    # #14700 review (P2): A FILED CAPTURE RE-ARMS WHAT THE POLICY PARKED. `filed > 0`
+    # is the server accepting a capture, so the recording policy has provably lifted
+    # and these entries are filable — the same self-healing the pre-#14700 arm had for
+    # free (the `409` was only charged to `attempts` then). Without this the parked
+    # entries waited on a human `--retry-terminal` AND the record flipped to `ok` on
+    # this very pass, so the drain line and the health line both read healthy with the
+    # turns still unfiled — the false PASS this PR exists to remove.
+    # ⛔ AND THE COUNT IS PUBLISHED EVEN WHEN NOTHING FILED, because the status
+    # writer's standing carry is gated on this evidence still being on disk (review
+    # finding): with the carry unconditional, a human re-arm followed by a genuine
+    # 402 left the box reading `409 recording disabled` forever.
+    summary.policy_parked = len(policy_parked)
+    if summary.filed > 0 and policy_parked:
+        rearm_policy_parked_entries(root, policy_parked)
     # agent-infra#2100: record the box's state durably AFTER the loop, so every reader (the
     # drain line, `tortoise session health`, `pr-doctor`) sees the same answer
     # whether or not it observed the failing POST itself.
@@ -5643,6 +6184,7 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         summary.capacity_stopped = True
         summary.capacity_refusals += 1
         summary.deferred += 1
+        _count_refusal(summary, capacity.get("code") or CAPTURE_CAPACITY_CODE)
         return
     conflict = conflict_refusal(outcome)
     if conflict is not None:
@@ -5694,6 +6236,60 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         if conflict is not None:
             summary.conflict_skipped += 1
         return
+    if conflict is not None and conflict["terminal"]:
+        # #14700: THE POLICY 409 — the ONE conflict on this route that no client-side
+        # wait clears.
+        #
+        # ⛔ WHY THIS ARM EXISTS AT ALL, given the comment above says the retry is
+        # untouched. It still is, for every 409 the CLIENT cannot resolve:
+        # `capture_receipts.capture_outcome` keeps every 409 `retryable`, and it
+        # must, because an untyped 409 may be #3129's in-flight race. What changed
+        # is that the server now TYPES both arms
+        # (`hosted_api._capture_recording_disabled_body`), so "recording is off for
+        # this org" stopped being an inference from a missing field and became a
+        # code this leg can read.
+        #
+        # ⛔ AND THE BRANCH IS THE CODE, not "any 409 that is not the in-flight one":
+        # the ONE typed policy code terminates, while EVERY other 409 — the typed
+        # in-flight race, and an UNTYPED 409 (`capture_state_conflict`: a server older
+        # than the typed body, a proxy, or a future arm this client has never seen) —
+        # keeps the ordinary retry. Stating it as "not the in-flight one" would
+        # terminalise the untyped race that #3129 protects, which is the capture
+        # stranded behind a false "not retried" this arm must never create. Taken
+        # ABOVE the shared status table, so the table's parity across both legs and
+        # over the whole status space is not disturbed by it.
+        #
+        # ⛔ TERMINAL IS NOT DESTRUCTIVE: `_quarantine_entry` writes the ledger
+        # record FIRST, then marks the entry `terminal_failure` and KEEPS the turn
+        # log (#7708 — the bytes on disk may be the only copy).
+        # `--retry-terminal` re-arms it the moment recording is switched back on,
+        # so nothing is lost; what is dropped is four 30 s backoffs on a condition
+        # no wait can lift, and the mislabelling that made an operator read an org
+        # policy as a quota story.
+        #
+        # ⛔ AND IT SITS **BELOW** THE `_entry_is_filed` RE-READ, not above it
+        # (review finding): a conflict whose content a concurrent flush filed
+        # inside our POST window RESOLVED, and the box is not "blocked" — the same
+        # rule the deferred conflict states for `conflict_record`. Deciding here
+        # also means a peer-filed entry gets no spurious ledger record and no
+        # `terminal_failure` marker for content that is already on the server.
+        summary.conflict_record = conflict
+        message = _parsed_refusal_message(conflict.get("detail") or "")
+        summary.discarded.append(_quarantine_entry(
+            root, meta, DISCARD_HTTP_REJECTED,
+            f"HTTP 409 code={conflict['code']}: "
+            f"{message or 'session recording is disabled for this org'}"
+            " — not retried; recording-off is an org policy no wait clears"
+            " (re-arm with 'tortoise session drain --retry-terminal')",
+            now_ms,
+            # The CLASS beside the marker, so a later pass can re-arm exactly these
+            # entries once a capture files — see `rearm_policy_parked_entries`.
+            # `reason` cannot carry it: it stays the ledger's discard class
+            # (`http_rejected`), which is what `read_discards` and the rehearsal
+            # grade on.
+            code=conflict["code"],
+        ))
+        return
     pending["attempts"] = _attempts(meta) + 1
     pending["next_attempt_at_ms"] = now_ms + backoff_delay(pending["attempts"]) * 1000
     _write_meta(root, pending)
@@ -5720,6 +6316,14 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         summary.conflict_deferred += 1
         if summary.conflict_record is None and _is_recordable_conflict(conflict):
             summary.conflict_record = conflict
+    # #14700: NAME the deferral on the pass summary — total by construction
+    # (`refusal_code` has no `None` arm), so a deferral can never be counted
+    # without a label.
+    _count_refusal(
+        summary,
+        conflict["code"] if conflict is not None
+        else refusal_code(outcome.status, outcome.detail),
+    )
     return
 
 

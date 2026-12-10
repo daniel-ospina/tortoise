@@ -483,16 +483,21 @@ def run_sweep(
 #: `capture_spool.conflict_refusal` and the naming helpers `refusal_code` /
 #: `refusal_label` all read the server's code through `_parsed_refusal_code`, and
 #: this module consults NONE of them, so its verdict here is unchanged by any of
-#: them. Their TRIGGERS are not the same shape and must not be stated as if they
-#: were: the CAPACITY classifier fires on a `429` OR on a body naming
-#: `capture_capacity_saturated`, while the CONFLICT classifier (#14700) fires on
-#: the STATUS `409` alone and uses the code only to NAME the class. So the benign
-#: in-flight duplicate (`_CAPTURE_SESSION_IN_FLIGHT_DETAIL`, now the `message` of a
-#: typed body, carrying `Retry-After`) AND "Session recording is disabled for this
-#: team" — an org policy the user CAN reverse and which never clears by retrying —
-#: arrive indistinguishable. Treating the 409 as benign would report
-#: `capture: OK` for ever on a box whose recording is switched off, which is the
-#: exact false PASS this verdict exists to end. Surfacing it is the fail-CLOSED
+#: them. ⛔ AND BOTH 409s ARE TYPED AS OF #14700 — the in-flight duplicate as
+#: `capture_session_in_flight` (`_CAPTURE_SESSION_IN_FLIGHT_DETAIL`, now the
+#: `message` of a typed body, carrying `Retry-After`) and "Session recording is
+#: disabled for this team" as `capture_recording_disabled` — so "the client cannot
+#: tell them apart" is a fact about THIS DECISION POINT (it reads no code), not
+#: about the route. Their TRIGGERS are also not the same shape and must not be
+#: stated as if they were: the CAPACITY classifier fires on a `429` OR on a body
+#: naming `capture_capacity_saturated`, while the CONFLICT classifier (#14700) fires
+#: on the STATUS `409` alone and uses the code only to NAME the class (and, for
+#: `capture_recording_disabled` only, to route the spool's entry to the terminal
+#: arm). So as this module reads them the benign in-flight duplicate AND the
+#: recording-disabled policy — an org policy the user CAN reverse and which never
+#: clears by retrying — arrive indistinguishable. Treating the 409 as benign would
+#: report `capture: OK` for ever on a box whose recording is switched off, which is
+#: the exact false PASS this verdict exists to end. Surfacing it is the fail-CLOSED
 #: choice and it is self-clearing: an in-flight collision clears on the next sweep,
 #: and a disabled toggle clears when the user enables it.
 _NON_ACTIONABLE_REFUSALS = frozenset({"window_shrunk", "no_header_id"})

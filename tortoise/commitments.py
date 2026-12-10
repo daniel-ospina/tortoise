@@ -167,10 +167,13 @@ def build_cypher(*, narrow_kinds: bool) -> str:
     a load-bearing read (``ended.py::build_cypher``, row 45). Here they are not:
     "how far along" is the stage this row already carries, no test asserted the
     field, and the edge made this module a NEW customer-callable reader of
-    ``aboutObject`` — which the §13 census requires to own a row, and which a row
-    cannot carry here without §13.8 and the census guard's reader keying (both key
-    a reader by its BASE symbol, and ``build_cypher`` would then name two rows)
-    being redesigned for a field nothing consumed. So the read is dropped instead:
+    ``aboutObject`` — which §13's read-site census required to own a row, and which
+    a row could not carry here without §13.8 and the census guard's reader keying
+    (both keyed a reader by its BASE symbol, and ``build_cypher`` would then name
+    two rows) being redesigned for a field nothing consumed. (That gate and its
+    derivation were deleted by `#14948` / #15732, so §13's table is hand-measured
+    prose now and nothing reds it — what follows is the reasoning, not a live
+    requirement.) So the read is dropped instead:
     this population is a NODE FILTER, not a link read, and dropping the
     ``OPTIONAL MATCH`` also takes a per-row edge scan out of the read path.
     ``tests/test_13557_13558_reachable_reads.py`` pins it.
@@ -201,7 +204,7 @@ def _commitment_row(raw: tuple) -> dict:
     see ``build_cypher``: the ended read's links are part of "how did it end",
     this read's would be an ``aboutObject`` edge walk nothing consumed. A caller
     that needs the links about a commitment asks the ended read or a traversal;
-    serving them here would put this module on §13's read-site census for no
+    serving them here would put this module on §13's read-site table for no
     answer it gives.
     """
     (node_id, name, kind, status, goal_state, stage_id, slot, outcome, since,
