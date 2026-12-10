@@ -570,9 +570,9 @@ test('#2936: every shipped WizardPromptCard reports its copy through the one bea
   // by a count: a per-harness card silently losing its beacon cannot hide among
   // them, and the list is an allow-list of the harness-AGNOSTIC prompts.
   const unattributed = cards.filter((card) => !card.includes('onCopied='))
-  const AGNOSTIC = ['DECIDE_PROMPT', 'HARNESS_DIAGNOSTIC_PROMPT']
+  const AGNOSTIC = ['activeDecide.text', 'HARNESS_DIAGNOSTIC_PROMPT']
   for (const card of unattributed) {
-    const ident = (card.match(/text=\{(\w+)\}/) || [])[1]
+    const ident = (card.match(/text=\{([\w.]+)\}/) || [])[1]
     assert.ok(AGNOSTIC.includes(ident),
       `an unattributed prompt card may only be a harness-agnostic one (${AGNOSTIC.join('/')}), got ${ident}: ${card}`)
   }
@@ -1177,9 +1177,14 @@ test('#14907 w3: the done screen is a SUCCESS SCREEN — it reports no connectio
   const done = src.slice(i, end)
   assert.match(done, /\{isBuildFork \? \(/,
     'the done step still branches on the fork — the BUILD arm keeps its report (it has no harness step)')
-  // The SELF arm: the prompt, and nothing that reports state.
-  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{DECIDE_PROMPT\}/,
-    "the self fork's whole body is the owner's prompt")
+  // The SELF arm (#15763 amending #14907 wave 3): the 3-chip starter prompt
+  // switcher, the active prompt block, and the 1-line payoff note (no state reports).
+  assert.match(done, /DECIDE_PROMPT_OPTIONS/,
+    'the self fork renders the starter decision prompt switcher')
+  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{activeDecide\.text\}/,
+    'the self fork renders the selected starter prompt')
+  assert.match(done, /\{DECIDE_PAYOFF_NOTE\}/,
+    'the self fork renders the persistent-memory payoff note')
   // The ONE surviving `serverHarnessConnected ? (` is the BUILD arm's own report.
   assert.equal((done.match(/serverHarnessConnected \? \(/g) || []).length, 1,
     'the connection report survives on the BUILD arm only (it has no harness step to move it to)')
@@ -1744,9 +1749,13 @@ test('#3428/#2937 (cycle 8 item 9): the not-connected bodies pin their substanti
     'the page must not presuppose nothing has been filed (a captured session can have written points)')
   assert.doesNotMatch(done, /hasn't filed anything/,
     'nor assert any graph fact the projection cannot establish')
-  // what the self arm says instead, from the one constant:
-  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{DECIDE_PROMPT\}/,
-    'the self arm renders the owner\'s prompt and nothing else')
+  // what the self arm says instead (#15763 amending #14907 wave 3):
+  assert.match(done, /DECIDE_PROMPT_OPTIONS/,
+    'the self arm renders the starter decision options')
+  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{activeDecide\.text\}/,
+    'the self arm renders the selected starter prompt')
+  assert.match(done, /\{DECIDE_PAYOFF_NOTE\}/,
+    'the self arm renders the persistent-memory payoff note')
 })
 
 test('#3428/#2937 (cycle 8 item 5): the stall flag is cleared when the done step is LEFT, not only on re-entry', () => {

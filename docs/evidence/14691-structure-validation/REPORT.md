@@ -525,8 +525,10 @@ catch, found by them rather than by a reader. It now cites the SYMBOL and names 
 what a reader can resolve, and a line range beside it is exactly what moved. The artifact's numbers
 stand and only the binding is stale. It is stated here rather than silently regenerated, because regenerating a
 791 KB receipt would rewrite every number downstream of it to fix a comment-sized defect.
-`tests/test_14691_structure_evidence.py` pins the binding against that stated exception, so a future
-drift reds instead of going unnoticed (which is what let this one through the first review).
+`tests/test_14691_structure_evidence.py` pinned the binding against that stated exception, so a
+drift redded instead of going unnoticed (which is what let this one through the first review) —
+⚠️ that guard was DELETED with the #14691 T6 evidence pins (`#15769`, the `#14948`/#15732 pin deletion) as a document pin, so nothing pins this binding now
+and the numbers above are hand-maintained prose.
 **The fifth edit is a CITATION
 re-point and nothing else** (#14852): the D1 citation was re-pointed because that lane added
 `_hop_query`'s endpoint columns above the `UNION`, so the old range no longer opened on the query
@@ -1460,17 +1462,20 @@ of the site they were written at.
 ⚠️ The same class, NOT corrected here: `run_readback.py`'s docstring names two `sdk.py` addresses
 for the full-scan predicate and for `kind_field`, and at this head NEITHER address holds the line it
 is described by (the predicate is `is_full_scan = (query is None and kind is not None)`, far below
-both of them). They are LEFT as they stand because that file's bytes are pinned as a PROVENANCE
-record — `tests/test_14691_structure_evidence.py` re-derives the producing commit's hash from its
+both of them). They are LEFT as they stand because that file's bytes were pinned as a PROVENANCE
+record — `tests/test_14691_structure_evidence.py` re-derived the producing commit's hash from its
 text by reverting exactly seven documented edits (the `element_kind` rename, the two guards, the
-symbol-citation reversal and #14852's three re-pointed citations), so any further edit reds that
-binding — and an
+symbol-citation reversal and #14852's three re-pointed citations), so any further edit redded that
+binding.
+⚠️ that guard was DELETED with the #14691 T6 evidence pins (`#15769`, the `#14948`/#15732 pin deletion), so NOTHING reds such an edit any more: the records
+above are the reason to leave the docstring alone, not a gate that enforces it — and an
 address in that docstring is not a live citation this bundle grades. ⛔ They are also NOT spelled
 here: this bundle's own rule is that a sentence DESCRIBING a citation must not put its token back
-into the population the citation arm sweeps (measured — writing the two tokens here redded
-`test_every_CODE_citation_in_the_documents_is_one_an_artifact_carries`, because no artifact carries
-them). Fixing it means re-cutting the producing commit's hash record, which is a separate decision
-rather than a re-point.
+into the population that arm swept (measured before its deletion: writing the two tokens here
+redded `test_every_CODE_citation_in_the_documents_is_one_an_artifact_carries`, because no artifact
+carried them). Correcting the docstring was gated on re-cutting the producing commit's hash record;
+with that arm deleted it is an ordinary prose edit — a decision about what the record should say,
+not a re-point.
 
 The one defect this pass found was in the rule's own description, not the rule. `_prose_tokens()`'s
 comment stated the excluded population as `### 8.1` to `### 8.19`; it was written when 8.19 was the

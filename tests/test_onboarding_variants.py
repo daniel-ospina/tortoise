@@ -1597,17 +1597,18 @@ def test_skill_decide_protocol_tools_are_registered_mcp_tools():
     # `test_m8_deploy_mirror_matches_canonical`, and a revert of BOTH copies by
     # `test_1652_served_skills_name_only_advertised_tools` — neither of those keeps the
     # protocol teaching the part/whole fan-out, which is what the arm pin below does.
-    for required in ("tortoise_check_confidence", "tortoise_link_entities"):
+    # #15763 (#15147 S9): decision ranking moved onto `tortoise_rank_options`
+    # (read-only what-if scenario over committed neighbourhood + draft options).
+    for required in ("tortoise_rank_options", "tortoise_link_entities"):
         assert required in tokens, f"decide protocol must use {required}"
     assert "`target_ids=[…]` selects the operator writer" in decide_section, (
         "the decide protocol must wire through `tortoise_link_entities`'s "
         "`target_ids=[…]` arm — that arm is the part/whole fan-out the retired "
         "`tortoise_create_operator` had (one operator over N targets), and the "
         "plain two-endpoint `link_entities` call does not reproduce it")
-    assert "check_confidence(recompute=True)" in decide_section, (
-        "the decide protocol must RANK through the confidence container's recompute "
-        "arm — the container's default answers the stored calibration view, so a "
-        "protocol naming it without the arm presents no ranking at all")
+    assert "tortoise_rank_options(decision=" in decide_section, (
+        "the decide protocol must RANK through `tortoise_rank_options(decision=...)` "
+        "(read-only scenario ranking that includes draft candidate options)")
     assert 'tortoise_graph_overview(section="health")' in decide_section, (
         "the decide protocol must verify the live connection through the "
         "container's health section — the retired `tortoise_health` name is not "

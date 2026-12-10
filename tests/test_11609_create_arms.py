@@ -486,6 +486,30 @@ class TestTheCompletionSignalMovedWithTheDoor:
             "`tortoise_create_point` observed, `create_subject` never did, and the "
             "container must not flatten that difference")
 
+    @pytest.mark.parametrize("event_kind", ["decision", "core:decision"])
+    def test_decision_event_observes_decide_completed(self, observed, event_kind):
+        """#15763 (#15147): persisting an :Event with eventKind decision observes
+        `decide-completed`, matching `state.decision_evidence`."""
+        calls, install = observed
+        install({"node": {"id": "ev1", "eventKind": event_kind}, "nudges": []})
+        mcp_server.tortoise_create_entity(
+            type="event", name="Q4 priority decision",
+            props={"eventKind": event_kind})
+        assert calls == [{"decision_observed": True}], (
+            f"a persisted {event_kind!r} Event did not observe decide-completed: {calls}")
+
+    @pytest.mark.parametrize("event_kind", ["meeting", "deployment", "humanApproval"])
+    def test_non_decision_event_observes_nothing(self, observed, event_kind):
+        """#15763: ordinary events must not trigger onboarding observation, even
+        when requested as a decision if the persisted eventKind is non-decision."""
+        calls, install = observed
+        install({"node": {"id": "ev2", "eventKind": event_kind}, "nudges": []})
+        mcp_server.tortoise_create_entity(
+            type="event", name="weekly sync",
+            props={"eventKind": "decision"})
+        assert calls == [], (
+            f"a non-decision Event ({event_kind!r}) observed onboarding: {calls}")
+
     def test_the_container_gates_the_retired_doors_tag_quota(self, monkeypatch):
         """#329's cap + value rules followed the door into the container (N2a).
 

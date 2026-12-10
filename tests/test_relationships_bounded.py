@@ -54,10 +54,13 @@ def _set_point_props(sdk, pid, **props):
     """SET arbitrary properties on one Point.
 
     ONE raw write for both helpers: `ep_alpha`/`ep_beta` and a forced `status`
-    are test bookkeeping no SDK door offers, and `surface-guard`'s
-    untyped-receiver ratchet counts every `.query(` site — so the two helpers
-    this file already carried share one here rather than adding a third when
-    the #14721 label test needs a raw `CORRECTS` edge (`_link_corrects`).
+    are test bookkeeping no SDK door offers, and the untyped-receiver ratchet in
+    `tools/sdk_privatise.py --check` counts every `.query(` site — so the two
+    helpers this file already carried share one here rather than adding a third
+    when the #14721 label test needs a raw `CORRECTS` edge (`_link_corrects`).
+    (This docstring used to attribute that ratchet to `surface-guard`, which
+    counts nothing of the kind — corrected here to the gate that actually
+    fails.)
     """
     sets = ", ".join(f"n.{key} = ${key}" for key in props)
     _graph(sdk).query(
