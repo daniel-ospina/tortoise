@@ -239,7 +239,7 @@ for, and the distinction is the point of this section:
   unmeasured, and arming it is not this lane's.** The mechanism is a few lines, though:
   `tortoise/graph_key_restore.py::restore_graph_key_safe` already drops **VECTOR** definitions and
   deliberately tolerates `RANGE`/`FULLTEXT` (`_NON_VECTOR_TYPES = {"RANGE", "FULLTEXT"}`,
-  `graph_key_restore.py:332`), so the lever is **widening its drop set** — not a migration of text
+  `tortoise/graph_key_restore.py`), so the lever is **widening its drop set** — not a migration of text
   search.
 - **Whether that is armed is not this lane's decision.** It is a code change with a correctness
   surface (#12768: a payload-carried range index already answers *short* after a restore), and it
@@ -255,16 +255,24 @@ surviving fallback leg still pays.
 
 ⛔ **The earlier form of this section named "§6.2 decision item 2: the fulltext index STAYS in the
 graph" as the live decision and concluded that "the measurement supports keeping it". That was
-false at the merge target and is corrected here** (M4 review, cycle 1, caught against
-`SEARCH-ARCHITECTURE.md:311` and `:962`): item 2 is the *pre-move* decision, it was reversed, and
-`tortoise/graph_text_index.py` implements the reversal. Nothing in this record measures a store
-where the index is **absent** — such a store rebuilds none of it, so there is nothing to measure —
-and this harness never builds one there. ⚠️ **"Armed" is not the same as "index-free", so do not
-read that as a claim about every armed store:** `graph_text_index.enabled()` honours an operator
-pin (`TORTOISE_GRAPH_FULLTEXT_INDEX=1`) *before* it consults `record_armed()`, so a pinned armed
-store builds and keeps the index, and a store whose retirement the engine REFUSED still carries it
-(`REFUSED_MARKER_KEY`, "`retired` would be a lie about a store that still carries the index"). Both
-of those are stores this measurement *would* apply to, and neither was run here.
+false at the merge target and is corrected here** (M4 review, cycle 1) — the record it cites is
+`SEARCH-ARCHITECTURE.md` **§6.2, whose heading reads "the text index has MOVED (owner ruling
+2026-12-07, `#15597`)"**, and the reversal is restated in §7's *"This paragraph described the
+pre-#15597 placement and no longer does"* paragraph. ⚠️ **Cited by section, never by line number:**
+an earlier form of this sentence gave `:311` and `:962` and the second one stopped resolving as soon
+as this PR's own additions shifted the file — a line citation into a document a change edits cannot
+stay true. Item 2 is the *pre-move* decision, it was reversed, and
+`tortoise/graph_text_index.py` implements the reversal. Nothing in this record measures an **armed
+store whose fulltext index has been retired** — that store rebuilds no index, so the arm would
+measure the floor — and this harness never builds one there. ⚠️ **That is not the same statement as
+"index absent":** arm **A** (`noindex`) is index-free for a different reason (it is built with no
+index at all) and it **is** measured and published — it is the floor the other three arms are
+subtracted from. ⚠️ **And "armed" still does not mean "index-free"**, for the two reasons §6's
+first bullet gives: an operator pin (`TORTOISE_GRAPH_FULLTEXT_INDEX=1`) is read *before*
+`record_armed()`, and a store whose retirement the engine REFUSED keeps its index
+(`REFUSED_MARKER_KEY`). This record measures neither of those two shapes, and its numbers apply to
+them — they are the stores where the drop-set lever of §6 and the placement §6.2 settled are the
+same question.
 
 What the numbers do **not** license is a *reversal of the reversal* — reading "fulltext is the
 cheap index" as a case for putting text search back in the graph. The 5.5× is the fulltext arm
