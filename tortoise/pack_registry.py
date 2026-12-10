@@ -307,7 +307,8 @@ CORE_SUBCLASSES: dict[str, tuple[str, ...]] = {
 #: rows — the exact defect (#11000) this constant exists to prevent.
 #:
 #: The Subject vocabulary is only in here through ``CORE_SUBCLASSES`` —
-#: `organization`/`team`/`role`/`legalPerson`/`naturalPerson` are §5 Subject kinds
+#: `organization`/`team`/`role`/`legalPerson`/`naturalPerson`/`agent` are §5
+#: Subject kinds (`agent` joined them in #15707, owner ruling 2026-12-09, 4C)
 #: and are NOT in ``CORE_KINDS`` (which is the pack-facing reference universe plus
 #: the entity types). They are exactly the kinds `extractor_v2.SUBJECTS` spells
 #: `core:organization`, so leaving them out made `expand_kind("Subject")` unable

@@ -390,7 +390,8 @@ def compile_value_brief(packs_dir: Path | str | None = None,
     # REMOVED by #15707, owner ruling 2026-12-09 — it is a §5 SUBJECT kind now,
     # an actor identity rather than an Object) — the prior brief
     # (concept/standard/document/tool/workflow/WorkItem/other)
-    # missed project/tag/user/skill/agent/agreement + strategy/plan/goal/
+    # missed project/tag/user/skill/agreement (and `agent`, an Object kind until
+    # #15707 moved it to the Subject axis) + strategy/plan/goal/
     # target and added concept (not in §5). `concept` is mapped to core:other.
     granularity = {}
     #: #1026 / #4894: the SAME namespace gate and the SAME loop as the kinds and
