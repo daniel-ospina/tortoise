@@ -824,6 +824,8 @@ including in a historical aside. The history is stated in words (§1.4) for exac
 ## 7. How this registration is enforced
 
 ```bash
+# ⚠️ HISTORICAL: `tools/capstone_preregistration_check.py` was deleted by #15731 (the #14948
+# ruling), so this command needs that file restored from a pre-deletion commit.
 uv run python tools/capstone_preregistration_check.py --dir docs/evidence/7949-capstone
 ```
 

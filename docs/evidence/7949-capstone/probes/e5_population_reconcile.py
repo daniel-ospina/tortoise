@@ -42,6 +42,17 @@ Usage::
 
     uv run python docs/evidence/7949-capstone/probes/e5_population_reconcile.py
     uv run python docs/evidence/7949-capstone/probes/e5_population_reconcile.py --json
+
+⚠️ **STATUS (#15731, 2026-12): both commands need `tools/capstone_preregistration_check.py`,
+which that change DELETED** under the `#14948` ruling ("measuring the artifact is not measuring
+the product — delete it"), so `reconcile()` now raises `ModuleNotFoundError`. The probe and its
+output are kept as ARCHIVAL EVIDENCE — the reconciliation it produced is the record — and it is
+re-runnable against the tree it describes by restoring the checker first::
+
+    git show <pre-#15731 sha>:tools/capstone_preregistration_check.py > tools/capstone_preregistration_check.py
+
+⛔ Do NOT re-pin this file or its output: what it measured is carried by the record, and a suite
+over historical artifacts is the treadmill `#14948` retired.
 """
 from __future__ import annotations
 

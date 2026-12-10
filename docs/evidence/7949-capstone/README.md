@@ -742,6 +742,10 @@ python3 -c "print(open('/tmp/e5-rescore.json','rb').read() == \
     open('docs/evidence/7949-capstone/e5-rescore.json','rb').read())"     # True  (44 092 B)
 
 # 3. the population question, answered mechanically
+#    ⚠️ HISTORICAL command: the probe imports `tools/capstone_preregistration_check.py`, which
+#    `#15731` deleted under the `#14948` ruling, so this line now exits with ImportError. To
+#    re-run it against the tree it describes, restore the checker first:
+#      git show <pre-#15731 sha>:tools/capstone_preregistration_check.py > tools/capstone_preregistration_check.py
 uv run python docs/evidence/7949-capstone/probes/e5_population_reconcile.py
 ```
 
@@ -775,8 +779,7 @@ decisive case**: its three qualifiers (`about`, `they are both good`, `that was 
 August incident`) are in the fixture text, but no word of theirs is in the corpus lexeme table — the
 two vocabularies differ (13 of the 24 corpus lexemes appear nowhere in the scorer's 78 markers). The
 registered *"29 marker-bearing sentences"* therefore binds **no gold**: it cannot be scored, and the
-only population that can is the 25. Pinned by `tests/test_7949_e5_population_reconcile.py` (5 tests)
-so the argument cannot rot silently.
+only population that can is the 25. ⚠️ **STATUS (#15731, 2026-12): this pin was DELETED** with the rest of the `#7949`/`#9075` document-pin suite under the `#14948` ruling ("measuring the artifact is not measuring the product"). The argument below is unchanged and is carried by this RECORD, not by a test.
 
 ⚠️ **This narrows the open reconciliation, it does not decide it.** Which count is *canonical* — i.e.
 whether E5's registration should keep a denominator it cannot score — is carried by **`#5087`** (the
@@ -1107,7 +1110,8 @@ witnessed steps is printed — an honest finding for `#7949`, never a guess.
   instrument's `n` is 25 planted qualifiers; the record's denominator is 29 marker-bearing
   sentences; the C9 section above measures why those cannot be reconciled arithmetically (markers
   exceed qualifiers in 3 sessions and fall short in 2; wp05 has 3 qualifiers and 0 marker sentences)
-  and pins it in `tests/test_7949_e5_population_reconcile.py`. The ARITHMETIC question is answered;
+  and pinned it in `tests/test_7949_e5_population_reconcile.py` (DELETED by `#15731`; the record here
+  carries the claim). The ARITHMETIC question is answered;
   which count is CANONICAL — i.e. what E5's denominator should be — is `#5087`'s to carry (`#9738`,
   which owned it until 2026-11-02, CLOSED that morning on its own §10 *record* correction — which is
   not a measurement of this number), so neither number is called final here.

@@ -353,6 +353,8 @@ eval "$uri"   # exports TORTOISE_DB_URI, TORTOISE_TEST_DOCKER_PORT,
 uv run python tools/s3_prior_ablation.py \
     --prereg a1075dfc2a964a6e9e1a49ec990ebadf8c9a180a \
     --out "docs/evidence/5087-hypothesis/s3-ablation-$(git rev-parse --short HEAD).log"
+# ⚠️ HISTORICAL: `tools/capstone_preregistration_check.py` was deleted by #15731 (the #14948
+# ruling), so this command needs that file restored from a pre-deletion commit.
 uv run python tools/capstone_preregistration_check.py --dir docs/evidence/5087-hypothesis
 uv run python tools/test_lane.py down                     # remove the lane
 ```

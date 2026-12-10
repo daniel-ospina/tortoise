@@ -1266,7 +1266,7 @@ ARTIFACT_NAME_OVERRIDES: dict[str, list[str]] = {
     "test-d14-hosted-api": ["pytest-log-d14-hosted-api"],
     # The BARE matrix name is shard 0, whose `name:` suffix is `''` while its
     # ARTIFACT label is `a` (`tools/ci_selection.py:3687-3689`; the upload at
-    # `python-ci.yml:3133` uses `matrix.label`). The check run therefore reads
+    # `python-ci.yml:3897` uses `matrix.label`). The check run therefore reads
     # `test-carve-out` while the artifact is `pytest-log-test-carve-out-a` — the
     # `-a` is not a guess, it is pinned against the selector itself by
     # `test_the_bare_carve_out_artifact_label_matches_the_selector`.
