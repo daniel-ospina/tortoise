@@ -63,7 +63,7 @@ def _drop_about_edges(sdk, predicate: str, params: dict) -> None:
     ⛔ ONE raw write for BOTH callers: the untyped-receiver ratchet in
     ``tools/sdk_privatise.py --check`` counts every ``.query(`` site and REFUSES
     an increase, so the deletion this file needs twice shares one here rather
-    than adding a third (the same reason the sibling relationships file
+    than adding a second (the same reason the sibling relationships file
     consolidates its two ``_set_point_props`` writers). ``predicate`` is
     test-authored Cypher over the already-bound ``e`` — never caller data — and
     every VALUE is still a parameter.
