@@ -200,9 +200,9 @@ CAPTURE_IN_FLIGHT_CODE = "capture_session_in_flight"
 #: ``tortoise_manage_sources(enable, agent_sources)``); a retry never can. So this
 #: code — and ONLY this code — is routed to the terminal arm in ``_flush_one``:
 #: recorded, KEPT on disk (#7708 never unlinks the turn log) and re-armed by
-#: ``session drain --retry-terminal``. Charging it to ``attempts`` instead spent
-#: four backoffs on a policy no wait clears and then left the turn unfiled behind
-#: a label an operator read as "we are over quota" — the defect #14700 measured.
+#: ``session drain --retry-terminal``. Charging it to ``attempts`` instead spent a
+#: backoff on a policy no wait clears and left the turn unfiled behind a label an
+#: operator read as "we are over quota" — the defect #14700 measured.
 CAPTURE_RECORDING_DISABLED_CODE = "capture_recording_disabled"
 #: The class name a ``409`` gets when the server sent NO category.
 #:
@@ -5051,11 +5051,12 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
       counted — the arm returns before ``summary.deferred`` and before the ordinary
       retry write, so the only charge is the one ``_quarantine_entry`` makes —
       because no wait clears it. The pre-#14700 cost was the ORDINARY deferral:
-      one charge per pass, doubling from a 30 s first window and never bounded —
-      nothing terminalised the entry, so it was charged again on every later drain
-      for as long as the policy stayed off. QUARANTINING collapses that to the
-      single window above. This row is the one #14700 added, so it is named here
-      rather than left to be inferred from the two ``409`` rows above.
+      one charge per ATTEMPT, each arming a doubling window (30 s, 60 s, …,
+      saturating at ``RETRY_MAX_SECONDS``) that gates the next POST — so it was
+      re-charged on any later pass that found it past that window, and the series
+      never ENDED, because nothing terminalised the entry. QUARANTINING collapses
+      that to the single window above. This row is the one #14700 added, so it is
+      named here rather than left to be inferred from the two ``409`` rows above.
     * ``5xx`` / transport / ``408`` / ``3xx`` — attempts: deferral; recorded: NO.
     * a PERMANENT refusal (``422``/``400``/…) — attempts: quarantine; recorded: NO:
       ``_flush_one`` QUARANTINES it before any of the arms above
@@ -6156,10 +6157,11 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # record FIRST, then marks the entry `terminal_failure` and KEEPS the turn
         # log (#7708 — the bytes on disk may be the only copy).
         # `--retry-terminal` re-arms it the moment recording is switched back on,
-        # so nothing is lost; what is dropped is a PER-PASS charge on a condition no
-        # wait can lift — the entry used to be re-charged on EVERY later drain (one
-        # charge per pass, doubling, with nothing to terminalise it) and is now
-        # charged once, by `_quarantine_entry`, whose window a re-arm keeps — and
+        # so nothing is lost; what is dropped is a PER-ATTEMPT charge on a condition
+        # no wait can lift — the entry used to be re-charged on every later drain that
+        # found it past its own (doubling, saturating) window, with nothing to
+        # terminalise it, and is now charged once, by `_quarantine_entry`, whose
+        # window a re-arm keeps — and
         # the mislabelling that made an operator read an org policy as a quota
         # story.
         #
