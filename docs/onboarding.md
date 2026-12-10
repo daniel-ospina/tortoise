@@ -28,9 +28,10 @@ dashboard** (`website/apps/dashboard/src/wizardFlow.js`, `wizardPrompts.js`,
 4. **Additional data sources** — optional integrations grid (`MemorySources`
    component shared with `Settings → Memory sources`) for GitHub issues,
    GitHub documents, and upcoming connectors.
-5. **You're all set** — clean success screen handing over starter `Tortoise
-   Decide` prompts (Product prioritization, Engineering build vs. buy, Founder
-   assumption validation) and communicating the persistent memory-graph payoff.
+5. **You're all set** — clean success screen handing over the one copyable
+   `Tortoise Decide` starter prompt (the owner's verbatim `DECIDE_PROMPT` in
+   `wizardPrompts.js`, copied by the end page — build fork) and communicating the
+   persistent memory-graph payoff.
 
 ## Shipped skills vs. optional next set (#4643 / #1652 / #15762)
 
@@ -63,8 +64,10 @@ dashboard click:
 
 - `harness-connected` + `first-points-filed`: observed on a real agent write.
 - `decide-completed`: observed on a persisted decision Event (`eventKind:
-  decision` / `core:decision`), `tortoise_write_question` /
-  `tortoise_file_decision`, or legacy decision-shaped Point writes.
+  decision` / `core:decision`), `tortoise_write_question`, or legacy
+  decision-shaped Point writes. (`tortoise_file_decision` still RESOLVES through
+  the `#3883` warning shim, whose message names `tortoise_write_question`; it is
+  retired, not advertised.)
 - Returning users with incomplete setup resume through `Settings → Setup guide`
   (`setupGuide.js`). Completed Organizations never re-enter the wizard.
 

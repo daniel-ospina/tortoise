@@ -107,6 +107,18 @@ KNOWN_STALE_TOOL_NAMES = {
 # character), which is what keeps the sweep from flagging the wildcard itself.
 _TOOL_TOKEN = re.compile(r"\btortoise_[a-z_]+")
 
+# ⛔ THE `allowed-tools:` FRONTMATTER GRANT IS A SECOND SPELLING, AND THE TOKEN
+# PATTERN ABOVE CANNOT SEE IT. Formally the grant is a namespaced name
+# (`mcp__<server>__<tool>`), and `\btortoise_` does not match at either boundary:
+# every `tortoise` in `mcp__tortoise__tortoise_query` is preceded by `_`, which is
+# a WORD character, so `\b` never fires. Measured: `_TOOL_TOKEN.findall(
+# "mcp__tortoise__tortoise_query")` returns `[]` while the bare name returns
+# `['tortoise_query']` — so before this second pattern existed, restoring a
+# retired grant to a served skill's frontmatter left the whole suite green (the
+# removed `tortoise-file-finding` ratchet row said the frontmatter was "the worse
+# half of the row", and it was the half nothing graded).
+_GRANT_TOKEN = re.compile(r"mcp__[a-z0-9_]+?__([a-z0-9_]+)")
+
 
 def _served_skill_dirs() -> list[str]:
     return sorted(
@@ -189,6 +201,11 @@ def test_1652_served_skills_name_only_advertised_tools():
     for name in _served_skill_dirs():
         text = _read(os.path.join(SERVED, name, "SKILL.md"))
         found = {t for t in _TOOL_TOKEN.findall(text) if t not in live}
+        # The `allowed-tools:` grants are a DIFFERENT spelling of the same claim
+        # (`mcp__<server>__<tool>`) and the bare pattern above cannot see them —
+        # see `_GRANT_TOKEN`. Both halves feed the same exact ratchet, so a
+        # retired name re-appearing in either form reds this test.
+        found |= {t for t in _GRANT_TOKEN.findall(text) if t not in live}
         if found:
             stale[name] = found
     assert stale == KNOWN_STALE_TOOL_NAMES, (
