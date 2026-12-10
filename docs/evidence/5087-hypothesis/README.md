@@ -399,8 +399,10 @@ The pre-registration is **frozen by digest**, so its one known inaccuracy is rec
 than corrected in place. `preregistration.json` pins `PRE-REGISTRATION.md`'s bytes
 (`sha256:70264efe…`), the probe compares that pin against the document **at the `--prereg` commit**
 (`git show <sha>:…`), and `tools/capstone_preregistration_check.py` compared the same pin against
-the worktree file in CI — that checker and its CI step were DELETED by `#15731`, so only the
-`--prereg`-commit half is enforced now. No single digest satisfies both sides of an in-place edit, and the run was
+the worktree file in CI — that checker and its CI step were DELETED by `#15731`, so the worktree
+half is now enforced by
+`tests/test_s3_prior_ablation.py::test_the_frozen_pre_registration_is_still_the_document_its_record_pins`
+instead of by a CI gate. No single digest satisfies both sides of an in-place edit, and the run was
 taken against the frozen text: editing it would re-cut the registration this falsification is
 reported against, which is the deviation the practice this bundle follows forbids. The bars
 survive because they are parsed out of the **commit**, never this file.
@@ -415,10 +417,11 @@ survive because they are parsed out of the **commit**, never this file.
    add-commit (`325f2a1a5`, `00:26:01Z`), and the bars are read out of that commit rather than the
    worktree. ⛔ That ordering is **not readable from merged history** — the squash merge collapsed
    both add-commits into one commit, so *at the squash* `capstone_preregistration_check.py`'s
-   ordering half read the *same* epoch for the two paths, and at this head it reads **no** log of
+   ordering half read the *same* epoch for the two paths, and at this head it read **no** log of
    the recorded run at all (that log is under `withdrawn/`, outside the non-recursive glob; the
-   re-measurement's own `s3-ablation-a83c23a8.log` at the top level is read, and its add-commit is
-   strictly later). The provenance is therefore **withdrawn** (see
+   re-measurement's own `s3-ablation-a83c23a8.log` at the top level was read, and its add-commit is
+   strictly later). ⚠️ **HISTORICAL (`#15731`): that checker was DELETED**, so neither log is read
+   by anything now. The provenance is therefore **withdrawn** (see
    `withdrawn/WITHDRAWN.md`; #10463 records the ordering claim as PROVISIONAL). This sentence keeps
    the history, not the assurance. **No
    bar, floor, denominator or number moves**; the defect is a process claim, and it is withdrawn

@@ -979,7 +979,8 @@ ancestry**: the registration's earliest add-commit reachable from the **merge ba
 precede the log's add-commit, which means a change that lands the registration and its log **in one
 PR** is refused (`SAME_PR_REFUSAL` in the gate: *"it must land FIRST, in its own PR"*). The gate
 prints the ref it actually compared on its `ordering measured against:` line — read that line, not
-this note and not the registration's item 2.
+this note and not the registration's item 2. ⚠️ **HISTORICAL (`#15731`):** that gate is DELETED, so
+there is no `ordering measured against:` line to read any more.
 
 ⛔ **The registration is NOT edited to say this, and its own terms are why.** `preregistration.json`
 pins the document by BYTES (`document_sha256`), asserted for **this** bundle by
@@ -1003,7 +1004,8 @@ SILENT edit. Leaving item 2 as the only
 statement of the rule is the other failure: a lane that reads the authoritative protocol, orders its
 two commits inside one PR exactly as criterion 2 asks, and lands is refused by a requirement the
 registration never states. **This section is the changes record that closes that gap** — item 2 is
-what the registering author wrote, base ancestry is what the gate enforces today, and
+what the registering author wrote, base ancestry is what the gate enforced **until `#15731` deleted
+it**, and
 `tests/test_capstone_preregistration_9075.py::test_the_bundle_records_the_superseded_ordering_rule_its_registration_states`
 kept this record here (and the registration unedited) — DELETED by `#15731`.
 
@@ -1191,7 +1193,8 @@ TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest \
 # the conditional set read from the frozen record.
 # It writes its own file — never over capstone.log.
 # ⛔ AND THE FILE IT SUPERSEDES IS DELETED: exactly ONE scored log may exist, and
-# both the test and the pre-registration gate refuse a second one.
+# both the test and the pre-registration gate refused a second one — BOTH were DELETED by
+# `#15731`, so the rule is recorded here and enforced by nothing.
 # NO ARM EXPORTS: the probe forces TORTOISE_VET/TORTOISE_CLASSIFY_LATER itself,
 # pins TORTOISE_VALUE_GATE and TORTOISE_S2_DECISION_SEAM to an explicit "0" (not
 # unset — since #10996 an absent value gate is the ON arm), and prints the
