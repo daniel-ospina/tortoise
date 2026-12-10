@@ -741,6 +741,14 @@ def test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones():
     ADDITION — it fails only in the fail-OPEN direction the behavioural loop cannot
     see (an entry the shipped table does NOT contain, which a bare box would then
     admit while the door refuses it), so it needs no edit when the ontology grows.
+    The MIRROR direction — a shipped value MISSING from the literals, which makes a
+    bare box REFUSE a legal map (the #15642 shape) — is graded by the mirrored row
+    below, `test_the_bare_box_vocabularies_gate_every_SHIPPED_value`.
+    ⛔ BUT NOT BY THAT ROW FOR THE DIRECTION MAP: `validate()` never reads
+    `FALLBACK_SEMANTICS_DIRECTIONS` (it gates `direction` on `DIRECTIONS`), so a
+    value missing there REFUSES no map; it is
+    `test_the_FALLBACK_resolves_what_the_DOOR_resolves` that reds on it, and that
+    row must stay for this leg's mirror.
     ⛔ THE DRIFT THEY HAD CAUGHT WAS FIXED IN THE PRODUCT, not waved away: both
     fallback tables in `file_map.py` were three values short, which made a
     standalone box's `validate()` REFUSE a surface-legal map and `_fallback_direction`
@@ -750,7 +758,7 @@ def test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones():
     and that is still covered here by identity AND by value.
     """
     from tortoise.ep import MECHANISM_REL_TYPES
-    from tortoise.pack_registry import SEMANTICS_VALUES
+    from tortoise.pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_VALUES
 
     # The import leg IS the source: these are the imported objects, not copies of
     # their values. A deleted or shadowed import cannot satisfy this.
@@ -780,9 +788,10 @@ def test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones():
     assert want_mechanics >= filer._FALLBACK_OP_TYPES, (
         "the bare-box mechanism vocabulary carries a relation type the shipped table "
         f"does not: {sorted(filer._FALLBACK_OP_TYPES - want_mechanics)}")
-    assert want_semantics >= set(filer.FALLBACK_SEMANTICS_DIRECTIONS), (
-        "the bare-box direction table carries a meaning the shipped table does not: "
-        f"{sorted(set(filer.FALLBACK_SEMANTICS_DIRECTIONS) - want_semantics)}")
+    assert set(SEMANTICS_DIRECTIONS) >= set(filer.FALLBACK_SEMANTICS_DIRECTIONS), (
+        "the bare-box direction table carries a meaning the shipped direction "
+        "table does not: "
+        f"{sorted(set(filer.FALLBACK_SEMANTICS_DIRECTIONS) - set(SEMANTICS_DIRECTIONS))}")
 
 
 def test_validate_refuses_an_undeclared_object_kind(map_doc):

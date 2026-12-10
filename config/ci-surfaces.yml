@@ -3706,8 +3706,10 @@ surfaces:
   # lives in `capture_spool.py` (`core`), while the lines it changes — the drain's
   # `deferred N (code=…)` parenthetical and the `— TERMINAL: kept on disk` clause
   # — are printed in `tortoise/__main__.py`, an EXACT `api` SOURCE_PATTERN that
-  # REPLACES the `core` fallback. A new test file is also required in `core` by
-  # `tools/ci_selection.py --integrity`. BOTH rows are required.
+  # REPLACES the `core` fallback. The `core` row below is what SELECTS this guard
+  # when a diff touches only `capture_spool.py` (surfaces: ["core"]); `--integrity`
+  # does not read this axis — it only requires every `tests/*.py` to appear
+  # SOMEWHERE in this manifest. BOTH rows are required.
   - test_14700_capture_409_code.py
   # SOURCE_PATTERNS match. A match REPLACES the `core` fallback in `select()`, so
   # a `__main__.py`-only diff selected `api` and NOT this guard — the #1349/#2938
@@ -9453,6 +9455,27 @@ surfaces:
   # implementation (extractor_v2.fold_allowed), so the file is registered
   # alongside test_consolidation_4way.py, which guards the same classifier.
   - test_never_across_fold_5080.py
+  # #15700 (new file, this PR — Work Unit 0): `tools/measure_reingest_dedup.py`,
+  # the re-ingest deduplication BASELINE receipt. Registered `core` for the same
+  # reason as its siblings above and below: the tool's decisions come from the
+  # production functions themselves (`classify_consolidation`, `fold_allowed`,
+  # `_boundary`, `supersede_allowed`, and the content-addressed
+  # `dedup_classify.exact_hit_id` leg), and
+  # `extractor_v2.py` is not a SHARED_MODULE — a diff touching only it selects
+  # `core`, so an unregistered file would run in NO leg at all while the
+  # unconditional `manifest-integrity` check reds `ci_selection.py --integrity`
+  # for an unclassified test file. What it covers: the receipt's four axes are
+  # present, the never-across fixture folds nothing (with and without a hostile
+  # adjudicator), the run is hermetic (no ambient backend, temp graph removed),
+  # the authored axis drives the REAL SDK, and `--compare` grades each metric in
+  # its own direction. ⛔ It never asserts a number Work Units 1–5 are meant to
+  # MOVE (a paraphrase that folds, a point delta that drops): the baseline's
+  # failures live in the RECEIPT, and a test that pinned them would red on the
+  # commit that lands the fix. What it does assert at every head is the property
+  # that may never be spent — 0 folds across the never-across fixture — plus the
+  # measurement's own control (identical folds, unrelated does not), so a ledger
+  # that folded everything could not read as a product finding.
+  - test_15700_baseline_script.py
   # #5329: the vocabulary-gap census on the SAME seam as the two files below —
   # `extractor_v2._boundary` is the one place every fold/supersede decision
   # passes through, and the census counts the one-sided tokens a FOLD absorbed.
