@@ -417,17 +417,19 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
     decision_id = filed["decision_id"]
     option_id = filed["option_ids"][0]
 
-    # ⛔ NOT `decision_readings.close_readings(sdk, decision_id)` — `write_question`
-    # already closed the decision (its own payload reports `written: 2`), so that
-    # call returns `reason="already recorded"` with an EMPTY `written` list: it
-    # seeds nothing while reading as fixture setup (measured). Assert the
-    # precondition instead, so the delete below is shown to remove a REAL link
-    # rather than matching nothing.
-    recorded = decision_readings._recorded_readings(sdk, decision_id)
-    assert decision_readings._about_linked(
-        sdk, recorded[option_id], option_id) is True, (
-        "fixture precondition: the recorded reading must carry its own about* "
-        "link BEFORE the delete, or the delete is not shown to remove anything")
+    # ⛔ NOT `decision_readings.close_readings(sdk, decision_id)` after
+    # `write_question` — the decision is ALREADY closed by it (its own payload
+    # reports `written: 2`), so that call returns `reason="already recorded"`
+    # with an EMPTY `written` list: it seeds nothing while reading as fixture
+    # setup (measured).
+    # The fixture is checked BEFORE and AFTER the delete, because the last
+    # assertion can only name the sibling defect if the gap really was there —
+    # a delete that matched nothing would otherwise red with a message blaming
+    # the wrong cause.
+    assert decision_readings.close_readings(sdk, decision_id)["unlinked"] == [], (
+        "the close record must REPORT the recorded reading as linked before the "
+        "delete — otherwise this fixture never held a link for the delete to "
+        "remove, and the last assertion would blame the sibling for it")
 
     # Make the gap the way the graph really holds it: the RECORDED reading's
     # `about*` edge never landed, while a separate, non-reading event carries one
@@ -435,6 +437,20 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
     # `_recorded_readings` overwrites per option with no ORDER BY, so a second
     # *reading* of the same option would make this assertion order-dependent.
     _drop_about_edges(sdk, "e.optionId = $o", {"o": option_id})
+    # ⛔ THE GRAPH ASKS "did the delete land", never the probe: `_about_linked` is
+    # the thing under test, so asking it here would make a probe defect read as a
+    # fixture defect (measured — stubbing it always-True reds this check with a
+    # message blaming the DELETE, when the delete was fine and the delete was not
+    # what broke).
+    _left = _graph(sdk).ro_query(
+        "MATCH (e:Event)-[r]->() WHERE type(r) STARTS WITH 'about' "
+        "AND e.optionId = $o RETURN count(r)",
+        params={"o": option_id}).result_set
+    assert _left[0][0] == 0, (
+        f"the delete left {_left[0][0]} about* edge(s) to the option — the last "
+        "assertion would then blame the sibling for a fixture that never held "
+        "the gap")
+
     sibling = sdk._create_event("a sibling note, not this decision's reading",
                                 "Observation")
     sibling_id = sibling.get("eventId") or sibling["id"]
