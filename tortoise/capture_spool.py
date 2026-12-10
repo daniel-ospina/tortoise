@@ -6015,10 +6015,17 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # is that the server now TYPES both arms
         # (`hosted_api._capture_recording_disabled_body`), so "recording is off for
         # this org" stopped being an inference from a missing field and became a
-        # code this leg can read. That is the branch #14700 asked for — any 409
-        # that is not the in-flight one is the policy, and policy is terminal —
-        # taken ABOVE the shared status table so the table's parity across both
-        # legs and over the whole status space is not disturbed by it.
+        # code this leg can read.
+        #
+        # ⛔ AND THE BRANCH IS THE CODE, not "any 409 that is not the in-flight one":
+        # the ONE typed policy code terminates, while EVERY other 409 — the typed
+        # in-flight race, and an UNTYPED 409 (`capture_state_conflict`: a server older
+        # than the typed body, a proxy, or a future arm this client has never seen) —
+        # keeps the ordinary retry. Stating it as "not the in-flight one" would
+        # terminalise the untyped race that #3129 protects, which is the capture
+        # stranded behind a false "not retried" this arm must never create. Taken
+        # ABOVE the shared status table, so the table's parity across both legs and
+        # over the whole status space is not disturbed by it.
         #
         # ⛔ TERMINAL IS NOT DESTRUCTIVE: `_quarantine_entry` writes the ledger
         # record FIRST, then marks the entry `terminal_failure` and KEEPS the turn
