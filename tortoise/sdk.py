@@ -43653,14 +43653,14 @@ class TortoiseSDK:
         factor still recomputes.
 
         What stays a root is every id a converged pass can clear by ``affected``
-        OR by classification — and, because a root no pass can clear is
-        PERMANENT, the EP-inert classes below are dropped HERE rather than
-        left to strand: the claims (``ep._non_operator`` admits them), the #9269
-        OPERATOR-SHAPED nodes an operator FEEDS (the sweep clears those by
+        OR by classification: the claims (``ep._non_operator`` admits them), the
+        #9269 OPERATOR-SHAPED nodes an operator FEEDS (the sweep clears those by
         classification), and the nodes a REAL operator (``is_operator = true``)
         feeds — EP seeds factors only from those, so a pass affects them. The
         substitution also reads only real operators, for the same reason:
         marking a legacy operator's targets could never reach its factor.
+        ⛔ Because a root no pass can clear is PERMANENT, the EP-inert classes
+        below are dropped HERE rather than left to strand.
 
         ⚠️ ONE RESIDUAL is NOT filtered here: a claim whose factor has fewer
         than two participating live inputs (a terminal or draft factor-mate) is
@@ -43758,8 +43758,10 @@ class TortoiseSDK:
         live_real_op = (
             f"(coalesce(o.is_operator = true, false) "
             f"AND {_live_only('o.status')})")
-        # ⛔ THE FEEDER IS ANY EPISTEMIC LABEL, NOT `(o:Point)` (#15768 review
-        # P2). `:Subject`/`:Object`/`:Event` are epistemic too (#7902/#7853, and
+        # ⛔ THE FEEDER IS (a) ANY EPISTEMIC LABEL and (b) READ UNDIRECTED —
+        # both halves are load-bearing, and each was a measured defect (#15768
+        # review P2 then P1).
+        # (a) `:Subject`/`:Object`/`:Event` are epistemic too (#7902/#7853, and
         # ``epistemic_disjunction`` says so), so a `:Point`-only pattern made a
         # live non-``:Point`` feeder INVISIBLE TO BOTH queries: it could not
         # rescue the claim from the inert drop, so the door DROPPED the marking
@@ -43768,14 +43770,18 @@ class TortoiseSDK:
         # PARTICIPANT, and a converged pass CLEARS it. Measured (embedded, clean
         # slate): a claim whose only ``:Point`` feeder is a ``draft`` operator,
         # plus one live ``:Subject`` IMPL feeder, took ``epoch 0→0`` and
-        # ``dirty=set()`` — the stale-belief class #15691 exists to remove; a
-        # forced mark on the same node was cleared by a converged ``local``
-        # pass. Swapping that feeder for a plain ``:Point`` marked it, which is
-        # what made the label the variable. The spelling below is the sweep's
-        # own, so the two read the SAME feeder set.
+        # ``dirty=set()``.
+        # (b) The operator-less DIRECT-EDGE factor is shared by BOTH endpoints
+        # (`ep._affected_claims` reads `MATCH (a)-[:IMPL|NAND]-(b)`, and so does
+        # the sweep's own `edge_rows`), so an OUTGOING plain edge makes the claim
+        # affectable. A directed `(o)->(n)` version graded such a claim inert and
+        # dropped a marking the pass WOULD have cleared (measured: unmarked in
+        # that shape, while the same fixture with the edge flipped marked and
+        # drained).
+        # The spelling below is the sweep's own, so the two read the SAME set.
         inert_feeder = {r[0] for r in proj.g.query(
             "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
-            "MATCH (o)-[:IMPL|NAND]->(n) "
+            "MATCH (o)-[:IMPL|NAND]-(n) "
             f"WHERE {epistemic_disjunction('o')} "
             f"AND {op_ish} AND NOT {live_real_op} "
             "RETURN DISTINCT n.id",
@@ -43783,7 +43789,7 @@ class TortoiseSDK:
         ).result_set}
         live_feeder = {r[0] for r in proj.g.query(
             "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
-            "MATCH (o)-[:IMPL|NAND]->(n) "
+            "MATCH (o)-[:IMPL|NAND]-(n) "
             f"WHERE {epistemic_disjunction('o')} "
             f"AND NOT ({op_ish} AND NOT {live_real_op}) "
             "RETURN DISTINCT n.id",
@@ -61415,7 +61421,8 @@ class TortoiseSDK:
                         _warn_point_name_not_lexically_indexed(
                             point_props, door="update_entity")
                         # #15691: the write LANDED on this Point — record the
-                        # identity the statement matched on.
+                        # POST-write key (a re-key moves the address, and the
+                        # resolution below runs post-write).
                         # ⛔ "LANDED" IS "APPLIED SOMETHING", not "the MATCH
                         # hit" (#15768 review P2-1): `SET n += $p RETURN
                         # count(n)` returns 1 for an EMPTY `$p`, so the bare

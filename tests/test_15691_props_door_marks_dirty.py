@@ -574,3 +574,37 @@ def test_one_LIVE_NON_Point_feeder_keeps_the_marking_too(sdk):
         "the sweep classifies a label-agnostic plain feeder as a participant, "
         "so the marking must drain")
     assert "subfed-15691" not in sdk._dirty_roots
+
+
+def test_an_OUTGOING_direct_edge_also_keeps_the_marking(sdk):
+    """The EP-inert filter must read the factor UNDIRECTED.
+
+    `ep._affected_claims`' operator-less direct-edge arm reads
+    `MATCH (a)-[:IMPL|NAND]-(b)` — an operator-less edge is a factor shared by
+    BOTH endpoints — and the sweep's `edge_rows` is undirected for the same
+    reason. A directed feeder query therefore graded a claim driven by an inert
+    operator "EP-inert" and dropped the marking even though its OUTGOING plain
+    edge made it affectable (#15768 review P1, measured: unmarked here, and the
+    same fixture with the edge flipped marked and drained).
+    """
+    sdk._get_proj().g.query(
+        "CREATE (o:Point {id:'inert-src-op-15691', is_operator:true, op_type:'IMPL', "
+        "direction:'bidirectional', status:'draft'}), "
+        "(c:Point {id:'outgoing-15691', pointKind:'statement', status:'live', "
+        "ep_alpha:3.0, ep_beta:1.0, baseline_set:true}), "
+        "(e:Point {id:'outgoing-neighbour-15691', pointKind:'statement', "
+        "status:'live', ep_alpha:2.0, ep_beta:1.0, baseline_set:true}) "
+        "WITH o, c, e "
+        "MERGE (o)-[:IMPL {idx:0}]->(c) MERGE (c)-[:IMPL {idx:0}]->(e)")
+    assert not _dirty_ids(sdk) and not sdk._dirty_roots, "raw fixture starts clean"
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge("outgoing-15691", content="a corrected claim")
+
+    assert sdk._ep_epoch() > epoch_before, (
+        "the OUTGOING direct edge makes the claim affectable, so it must be marked")
+    assert "outgoing-15691" in _dirty_ids(sdk)
+    # … and the marking is clearable, which is the other half of the claim.
+    assert sdk._dream(mode="local")["converged"]
+    assert "outgoing-15691" not in _dirty_ids(sdk)
+    assert "outgoing-15691" not in sdk._dirty_roots
