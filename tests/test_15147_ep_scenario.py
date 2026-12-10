@@ -1076,9 +1076,14 @@ def test_the_basis_states_what_the_epoch_does_NOT_invalidate(sdk_factory):
         assert (before["nodes"][ids["mid"]]["confidence"]
                 != after["nodes"][ids["mid"]]["confidence"])
 
-        # …and the case that IS still untracked: a record no claim depends on.
-        # `_update_entity` resolves its marking from the claims a record
+        # …and the case that IS still untracked: a record that PARTICIPATES IN
+        # NO FACTOR — no claim is about it AND it carries no `IMPL|NAND` edge EP
+        # reads. `_update_entity` resolves its marking from the claims a record
         # supports, so with none there is nothing to dirty and the epoch stays.
+        # ⛔ Participation, not label, is the boundary (#15768 review 3): a
+        # non-`:Point` record joined to a claim by `IMPL|NAND` IS read by EP and
+        # is still missed — the #7927 gap limb (i) of
+        # `ep.SCENARIO_DOES_NOT_INVALIDATE_ON` names.
         eid = sdk._create_event("epoch-gap-15691", "meeting",
                                 subject="a record no claim is about")["eventId"]
         epoch_before = sdk._ep_epoch()

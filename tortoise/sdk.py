@@ -43570,9 +43570,14 @@ class TortoiseSDK:
         non-Point id is persisted nowhere and retained as a delete ZOMBIE
         (``zombies = non_persisted - existing``), the never-clearable-root class
         #2422 forbids — it pins ``_auto_dream_mode`` to 'local' until pruned. An
-        EMPTY answer is a real answer (nothing depends on that record) and the
-        caller then marks nothing, which is why this returns ids the graph just
-        confirmed are ``:Point`` nodes.
+        EMPTY answer is a real answer — no about*-linked ``:Point`` claim
+        depends on that record — and the caller then marks nothing, which is why
+        this returns ids the graph just confirmed are ``:Point`` nodes.
+        ⛔ AND ``:Point``-ANCHORED RESOLUTION IS NOT THE SAME AS PARTICIPATION: a
+        non-``:Point`` record EP DOES read (all four epistemic labels are factor
+        participants, #7853) cannot be resolved here at all, so its write is
+        missed by the epoch — the #7927 gap, stated as limb (i) of
+        ``ep.SCENARIO_DOES_NOT_INVALIDATE_ON`` rather than papered over here.
 
         ⛔ AND NEVER A ROOT ``_sweep_dirty_roots`` WILL RETAIN FOREVER.
         ``_unsweepable_dirty_roots`` keeps some roots across every pass by
