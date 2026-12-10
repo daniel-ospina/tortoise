@@ -203,3 +203,45 @@ labeller on a subset, plus an agreement number.
 
 ⚠️ **None of these are committed to git yet.** They exist on one disk in one worktree. That is the single biggest
 resumption risk right now.
+
+---
+
+## CELLS — measured 2026-12-09, for the next session
+
+**All 5 cells are RUNNING** (`cmux vm ls`): `pi-cell-1..5`, provider freestyle. The earlier conclusion that "no cell is up"
+was **wrong** — `cloud-cell-doctor.sh` reporting `STOPPED` / `NEVER RAN` is about the *orchestrator roles*, not the VM.
+The dispatch refusal I hit (`load=173 >= max_load=100`) was **local to this Mac**, not a cell problem.
+
+`cmux vm exec` needs the **id**, not the label — `pi-cell-1` 404s; use `vm-efa6cc8fdb974e61b5c054acf41d8846`.
+
+Measured on **pi-cell-1** (id `vm-efa6cc8fdb974e61b5c054acf41d8846`):
+
+| | value |
+|---|---|
+| load | **4.79** (vs **173** on the local box) |
+| RAM | 31 GB total, **28 GB available** |
+| disk | ⛔ **239G used of 252G — 3.0 GB free (99 %)** |
+| tortoise checkout | **EXISTS** — `/home/cmux/prev14161/tortoise` and `/home/cmux/rv14161mut/tortoise` |
+
+⛔ **A CLONE IS NOT NEEDED.** My first reading ("only agent-infra exists") came from testing two guessed paths, not from a
+search — the owner was right to ask me to confirm. Two tortoise checkouts exist; they are stale lane checkouts (14161-era),
+so the correct move is `git fetch` + `git worktree add` from one, not a fresh clone.
+
+### The disk is the only blocker, and it is NOT yet diagnosed
+
+What is measured: `/home/cmux/orchestrator-ai` = **28 G** across **343 `wt-*` directories** (note: `git worktree list` in
+that path returns **0**, so they are not worktrees of one repo); `agent-infra` 4.3 G; `.pi` 6.3 G. That accounts for ~39 G of
+239 G — **≈200 G is unlocated**, and three attempts to find it (`du -sh /home/cmux/*`, `du -sh /` by directory, and
+`find / -xdev -type f -size +2G`) each **timed out** on this cell (filesystem scanning over 239 G is very slow there).
+
+**Do NOT hand-`rm` the 343 directories.** They belong to the orchestrator's own drainer lanes, and the pass that owns the
+cleanup is the harness's — `wt_sweep_idle_workspaces` (bounded by `WT_IDLE_SWEEP_MAX`, sparing `live` / `empty` /
+unreadable census), which exists precisely so this is code with mutation tests rather than an agent's hand-kill. The
+recorded precedent on this fleet is the workspace registry reaching **981 workspaces / 0 bytes free**, at which point the
+cleanup call itself can no longer write — so clean **before** dispatching, and verify with `df` afterwards.
+
+**Next session, in order:** (a) locate the ~200 G with a bounded measure (e.g. `du -x -d1` on each of `/home`,
+`/var`, `/tmp`, `/root` separately, with a generous timeout); (b) run the harness's own idle sweep on the cell; (c) confirm
+`df`; (d) `git fetch` + `git worktree add` in one of the two existing tortoise checkouts; (e) only then dispatch there.
+Until then the **local** `task` path still works despite the load gate (three lanes ran on it at load 170+), so work is not
+blocked on the cell.
