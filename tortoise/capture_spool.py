@@ -5064,16 +5064,24 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
       (``_quarantine_entry``, terminal, kept — #7708), so it contributes no cause
       of the box's own — which is why the class is named here rather than omitted.
 
-    ⚠️ ``attempts: quarantine`` IS STILL A WINDOW SPENT, and it is the row a reader
+    ⚠️ ``attempts: quarantine`` IS STILL A WINDOW SPENT, and it is the class a reader
     goes wrong on: nothing re-POSTs the entry on its own — no pass deferral is
     counted and the entry is terminal — while ``_quarantine_entry`` still advances
     ``attempts`` and ``next_attempt_at_ms`` ON PURPOSE, so a content change that
     rebuilds the meta starts from a fresh, backoff-gated attempt instead of
-    re-POSTing a still-refused payload at turn cadence. That window is then kept by
-    the AUTOMATIC re-arm only (``rearm_policy_parked_entries`` →
-    ``clear_terminal_failure(reset_backoff=False)``), while the human
-    ``--retry-terminal`` deliberately ZEROES it (``reset_terminal_entries`` takes the
-    default ``reset_backoff=True``, so the same drain retries now).
+    re-POSTing a still-refused payload at turn cadence.
+
+    ⚠️ WHO KEEPS THAT WINDOW DEPENDS ON THE ROW — the two must not be merged. For
+    the POLICY row (``409`` typed ``capture_recording_disabled``) it is kept by the
+    AUTOMATIC re-arm (``rearm_policy_parked_entries`` →
+    ``clear_terminal_failure(reset_backoff=False)``). A PERMANENT refusal
+    (``422``/``400``/…) has NO automatic re-arm at all: ``_quarantine_entry``
+    stamps no ``code`` for it, and ``rearm_policy_parked_entries`` narrows to
+    ``code == CAPTURE_RECORDING_DISABLED_CODE`` and skips every other terminal
+    marker (a 2xx for a DIFFERENT entry proves nothing about a content-shaped
+    refusal). So nothing keeps its window, and ``--retry-terminal`` — its only
+    re-arm — ZEROES it (``reset_terminal_entries`` takes the default
+    ``reset_backoff=True``, so the same drain retries now).
 
     So "attempts: deferral" does NOT imply "not recorded", and "recorded" does
     not imply "box-level": the two questions are answered separately, by
