@@ -22635,6 +22635,18 @@ class TortoiseSDK:
         # it drops F6's case too).
         subject_entity_names: set[str] = set()
         subject_entity_names_folded: set[str] = set()
+        #: #15708 — `{variant spelling: [aliases]}` from Stage 1 + D3, keyed the
+        #: way this loop writes entities. The rename that folds `Acme Corp` onto
+        #: `Acme` used to leave the variant unaddressable (`T-alias` 0.000 in
+        #: `#14922`); it rides `create_entity` so it lands on the node THIS write
+        #: resolves to (a fresh mint AND a link-before-create reuse alike, because
+        #: the projection unions the array either way).
+        _alias_map: dict[str, list[str]] = {}
+        _alias_fold_map: dict[str, list[str]] = {}
+        for _k, _v in (out.get("entity_aliases") or {}).items():
+            if isinstance(_k, str) and _v:
+                _alias_map[_k] = list(_v)
+                _alias_fold_map[_k.casefold()] = list(_v)
         # #11237: `{name: [(graph_id, kind), …]}` — every entity THIS capture
         # wrote, so the S5 Job 1 relation leg can resolve a stated endpoint
         # name to the node it denotes (see the write leg below).
@@ -22673,16 +22685,22 @@ class TortoiseSDK:
                 # delta-maintain it, which cannot express "another name still holds
                 # this folded key".
                 subject_entity_names.add(name)
+            _aliases_for_name = _alias_map.get(name) or _alias_fold_map.get(
+                name.casefold())
             try:
                 if _is_subject:
                     _written = self.create_entity(
                         "subject", name,
                         **({"subjectKind": _ekind} if _ekind is not None else {}),
+                        **({"aliases": _aliases_for_name}
+                           if _aliases_for_name else {}),
                         is_episodic=False)
                 else:
                     _written = self.create_entity(
                         "object", name,
                         **({"objectKind": _ekind} if _ekind is not None else {}),
+                        **({"aliases": _aliases_for_name}
+                           if _aliases_for_name else {}),
                         is_episodic=False)
                 # #11237: the S5 Job 1 relation write leg needs the GRAPH id
                 # each emitted entity resolved to — a relation names two
@@ -22744,6 +22762,31 @@ class TortoiseSDK:
         # holds.
         subject_entity_names_folded = {
             _fold(_n) for _n in subject_entity_names}
+        # ── #15708: aliases for a STORE-BOUND cluster not in the payload ──
+        # Stage 1 can bind a mention to an existing node whose spelling the
+        # extractor then renames the payload away from entirely (the mention had
+        # no claim of its own), so there is no `create_entity` call to carry the
+        # alias. `reuse_entity_aliases` names those ids directly, and the union is
+        # the same one the projection applies — a repeat is a no-op, so an id that
+        # was ALSO written above is not a double write, it is the same value.
+        _written_ids = {_i for _pairs in entity_index.values()
+                        for _i, _k in _pairs if _i}
+        for _row in (out.get("reuse_entity_aliases") or []):
+            if not isinstance(_row, dict):
+                continue
+            _rid = str(_row.get("id") or "")
+            _reuse_aliases = _row.get("aliases")
+            if not _rid or not _reuse_aliases or _rid in _written_ids:
+                continue
+            try:
+                self.update_knowledge(_rid, aliases=list(_reuse_aliases))
+            except Exception as exc:  # noqa: BLE001, RUF100 — warning-grade
+                # An alias is a courtesy lookup key; losing one must never fail a
+                # capture whose entities and claims are already written. NAMED,
+                # never silent (#2164's warning-grade channel for entity writes).
+                warnings.append(
+                    f"alias write failed for entity {_rid}: "
+                    f"{type(exc).__name__}: {exc}")
         if entity_failures:
             warnings.extend(entity_failures)
             warnings.append(
@@ -53150,7 +53193,7 @@ class TortoiseSDK:
             elif entity_type == "subject":
                 rows = graph.query(
                     "MATCH (n:Subject) WHERE n.id IN $ids RETURN n.id, n.name, "
-                    "n.subjectKind, n.status, n.supersededBy",
+                    "n.subjectKind, n.status, n.supersededBy, n.aliases",
                     params={"ids": result_ids},
                 ).result_set
                 for row in rows:
@@ -53158,6 +53201,14 @@ class TortoiseSDK:
                     entity_data[sid] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
+                        # #15708: the spellings the entity ALSO answers to, so a
+                        # caller reading a hit can tell `Acme` from `Acme Corp`
+                        # without a second exact-lookup round trip. Additive:
+                        # absent (not `[]`) when there are none, which is the
+                        # same rule the capture receipt uses.
+                        **({"aliases": [a for a in (row[5] or ())
+                                        if isinstance(a, str)]}
+                           if len(row) > 5 and row[5] else {}),
                         # #14853 (the SUBJECT arm): the SAME epistemic
                         # decoration the object arm below carries (`:49898`), and
                         # for the same two reasons. `_supersede_entity` writes
@@ -53203,7 +53254,8 @@ class TortoiseSDK:
             elif entity_type == "object":
                 rows = graph.query(
                     "MATCH (n:Object) WHERE n.id IN $ids "
-                    "RETURN n.id, n.name, n.objectKind, n.status, n.supersededBy",
+                    "RETURN n.id, n.name, n.objectKind, n.status, n.supersededBy, "
+                    "n.aliases",
                     params={"ids": result_ids},
                 ).result_set
                 for row in rows:
@@ -53211,6 +53263,10 @@ class TortoiseSDK:
                     entity_data[oid] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
+                        # #15708: the Subject arm's alias decoration, verbatim.
+                        **({"aliases": [a for a in (row[5] or ())
+                                        if isinstance(a, str)]}
+                           if len(row) > 5 and row[5] else {}),
                         # #1350: projection-owned status + successor (Object
                         # status fold). #9974 R1: the field is a LIVENESS
                         # decoration, so an absent stored status renders live
@@ -53892,7 +53948,13 @@ class TortoiseSDK:
             rows = proj.g.query(
                 "MATCH (o:Object) WHERE o.id IN $ids "
                 "OPTIONAL MATCH (o)<-[:aboutObject]-(p:Point) "
-                "RETURN o.id, o.name, collect(coalesce(p.search_keys, ''))",
+                # #15708: the anchor's OWN recorded spellings ride the harvest.
+                # They are the highest-precision expansion terms there are — the
+                # graph has already decided these names denote this node — and
+                # leaving them out meant a query spelled `Acme Corp` expanded from
+                # an anchor named `Acme` without ever trying `Acme Corp` itself.
+                "RETURN o.id, o.name, collect(coalesce(p.search_keys, '')), "
+                "o.aliases",
                 params={"ids": anchor_ids},
             ).result_set
         except Exception:
@@ -53909,6 +53971,10 @@ class TortoiseSDK:
             name = str(row[1] or "").strip()
             if name:
                 aliases.append(name)
+            # The anchor's recorded aliases (see the RETURN above).
+            for stored in (row[3] or ()) if len(row) > 3 else ():
+                if isinstance(stored, str) and stored.strip():
+                    aliases.append(stored.strip())
             # Bound per-anchor fan-out client-side (the collect() has no
             # LIMIT — a high-degree anchor must not unboundedly feed the
             # tokenizer; P2 #2557 review).
@@ -59525,6 +59591,24 @@ class TortoiseSDK:
                                 # space THIS DOOR uses).
                                 goal_ending=lambda: _stored_goal_ending_view(
                                     self._get_proj(), id_val))
+        # ── #15708: `aliases` is ONE value across two stores ──
+        # The array is the caller's, normalised through the SHARED policy (so a
+        # caller cannot bypass admission by reaching the generic update door), and
+        # `_aliasText` is DERIVED here rather than accepted: it is an index
+        # mirror, and a caller-supplied mirror is a second source of truth for a
+        # value the write already knows (`alias_policy.derive_alias_text` is the
+        # one derivation, used by the projection fold too).
+        # ⛔ Presence-gated: an unrelated `update_entity` pays nothing and leaves a
+        # stored alias array alone.
+        if "aliases" in props:
+            from .alias_policy import derive_alias_text as _derive_alias_text
+            from .alias_policy import (
+                normalize_entity_aliases as _normalize_aliases,
+            )
+
+            props["aliases"] = _normalize_aliases(
+                props["aliases"], filter_generic=False)
+            props["_aliasText"] = _derive_alias_text(props["aliases"])
         # ── #5475 (residual): the UPDATE door onto every label ──
         # ``update_entity`` is the documented tenant route onto Object /
         # Subject / Event / Document / Source nodes, and each of those carries
@@ -61717,6 +61801,19 @@ class TortoiseSDK:
                             and res.result_set[0][0]):
                         self._emit_event("PointRevised", id=id_val,
                                          **journaled_updates, **belief_updates)
+                    # #15708: a Point's `aliases` is the ONE prop this door writes
+                    # that `PointRevised` does not fold, so without this the value
+                    # landed LIVE and a rebuild dropped it — the `#7951` class, on
+                    # the very feature that promises durability. `EntityMutated`
+                    # is the recorded shape for a property revise (the same record
+                    # `apply_entity_merge` and the forced-merge path emit), and it
+                    # is emitted only after the write LANDED.
+                    if (res.result_set and res.result_set[0][0]
+                            and "aliases" in point_props):
+                        self._journal_entity_mutation(
+                            "Point", id_val, "revise",
+                            state={"aliases": point_props["aliases"],
+                                   "_aliasText": point_props.get("_aliasText")})
                 else:
                     # C1 (#3312 statuses, #3377 rename): this branch used to apply
                     # caller props with a live `SET n += $p` and emit NOTHING — so

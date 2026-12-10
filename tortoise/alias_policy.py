@@ -232,6 +232,16 @@ def is_admissible_entity_alias(
         return True
     if _is_only_generic(text) or _is_only_generic(strip_legal_suffix(text)):
         return False
+    # A DEFINITE DESCRIPTION is not a name. Names are short and bare (`Acme`,
+    # `Acme Corp`, `Project Phoenix`); a phrase that opens with a determiner and
+    # runs long is the author describing a thing (`the quarterly revenue
+    # recognition policy for the region`), and admitting it would make one entity
+    # answer for a sentence any number of others could also be described by. The
+    # bound is deliberately loose (three tokens after the determiner) so
+    # `the Acme Corporation` still passes.
+    tokens = _tokens(text)
+    if tokens and tokens[0] in GENERIC_DETERMINERS and len(tokens) > 3:
+        return False
     return not (canonical_name and _conflicts_with(text, str(canonical_name)))
 
 
