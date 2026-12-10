@@ -625,9 +625,19 @@ def _tool_request(approved: str, door: str, s: dict):
                        f"no supersede receipt: {_shape_of(p)}"),
         ),
         "adjust_relationship": (
-            {"id": s["operator"], "strength": 0.25,
+            # ⛔ #15750: this row drove the pre-#14936 `strength=` spelling, which the
+            # live door no longer accepts as a free number. On main it therefore
+            # answered a `TypeError` (row red) — and once the DEPRECATED alias
+            # landed, the same POSITIVE 0.25 resolved to `increase` x `slight`, i.e.
+            # a BOOST written by a payload whose reason says "weakens", with a
+            # predicate (`mitigation_strength == 0.25`) that could never pass again.
+            # Drive the SHIPPED spelling and assert the stored PAIR, so the row
+            # cannot silently invert its own meaning again.
+            {"id": s["operator"], "charge": "decrease", "magnitude": "moderate",
              "reason": "capstone probe weakens the seeded edge"},
-            lambda p: (isinstance(p, dict) and p.get("mitigation_strength") == 0.25,
+            lambda p: (isinstance(p, dict)
+                       and p.get("mitigation_charge") == "decrease"
+                       and p.get("mitigation_magnitude") == "moderate",
                        f"no mitigation receipt: {_shape_of(p)}"),
         ),
         "refresh_confidence": ({}, None),

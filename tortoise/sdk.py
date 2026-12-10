@@ -31871,7 +31871,9 @@ class TortoiseSDK:
         neutral exactly 1.0 — not a one-way dampener).
 
         ``charge``/``magnitude`` (the preferred spelling, and the only one the
-        MCP door accepts) declare the effect directly on the geometric ladder:
+        MCP door FORWARDS to this method: the container's deprecated `strength`
+        alias resolves to this pair before the write, #15750) declare the effect
+        directly on the geometric ladder:
         ``decrease`` ×0.80/0.625/0.50/0.10 or ``increase`` ×1.25/1.60/2.00 for
         ``slight``/``moderate``/``strong``/``decisive``. ``increase × decisive``
         is REFUSED here (``ValueError``), not silently evaluated: that pair has

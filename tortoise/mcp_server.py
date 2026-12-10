@@ -5962,8 +5962,11 @@ def tortoise_mitigate_operator(id: str, reason: str,
     # contract `tools/surface_capstone_probe.py` probes and
     # `tests/test_mcp_rename_table.py` pins. The free numeric magnitude is
     # therefore absent from the LIVE container (`tortoise_adjust_relationship`)
-    # and present here, on the compatibility surface only, exactly as
-    # `tortoise_operator_action` and the `tortoise_delete` shim already are.
+    # and offered by this RETIRED door, on the compatibility surface only,
+    # exactly as `tortoise_operator_action` and the `tortoise_delete` shim already
+    # are. ⚠️ #15750 softened that for the container: `tortoise_adjust_relationship`
+    # accepts `strength` again, but only as a DEPRECATED alias that RESOLVES to the
+    # closed pair and never forwards a number down to here.
     if strength is not None and (charge is not None or magnitude is not None):
         return _SafeError({"error": (
             "mitigate_operator: 'strength' and 'magnitude'/'charge' are the same "
@@ -7244,9 +7247,11 @@ def tortoise_operator_action(action: str, id: str, reason: str | None = None,
 
     ⛔ `strength` SURVIVES HERE ON PURPOSE (#14936). This is the RETIRED
     spelling, kept answering through the #3883 shim precisely so an old caller
-    keeps working; `tortoise_mitigate_operator` and `tortoise_adjust_relationship`
-    no longer offer a free numeric magnitude, because those are the doors that
-    ELICIT. Keeping the compatibility arm here is the same asymmetry the
+    keeps working; `tortoise_mitigate_operator` no longer offers a free numeric
+    magnitude, because that is the door that ELICITS. ⚠️ `tortoise_adjust_relationship`
+    carries one only as the #15750 DEPRECATED ALIAS, which resolves to the closed
+    pair before any write and never forwards the number here.
+    Keeping the compatibility arm here is the same asymmetry the
     `tortoise_delete` shim above already has.
 
     ⛔ `credibility` is CARRIED here, never dropped (#12915 review F4):
@@ -9417,8 +9422,103 @@ def tortoise_supersede_knowledge(old_id: str, new_id: str,
                               dry_run=dry_run)
 
 
+# ── #15750: the DEPRECATED numeric `strength` on `adjust_relationship` ───────
+# The alias maps a SIGNED strength onto the closed (charge, magnitude) pair. The
+# four bands sit on the ladder's OWN geometry — ONE derivation rule, the same one
+# `weights.legacy_strength_grade` documents for its two thresholds: each boundary
+# is the GEOMETRIC MIDPOINT of the adjacent `decrease` multipliers, expressed on
+# the #2315 strength scale `s = 1 - factor`:
+#
+#   slight | moderate   1 - sqrt(0.80 x 0.625) = 1 - 0.70711 = 0.29289 -> 0.293
+#   moderate | strong   1 - sqrt(0.625 x 0.50) = 1 - 0.55902 = 0.44098 -> 0.441
+#   strong | decisive   1 - sqrt(0.50 x 0.10)  = 1 - 0.22361 = 0.77639 -> 0.776
+#
+# ALL THREE are IMPORTED from `tortoise.weights` rather than typed again, so this
+# alias and the stored-row migration cannot disagree about where a boundary is,
+# and a ladder edit (say `decisive` to 0.05) moves the alias's own band with it.
+# The third has no counterpart in `legacy_strength_grade` ON PURPOSE: a STORED
+# legacy row can never reach `decisive` (`legacy_strength_grade` refuses to move a
+# ≤0.50 number to the x0.10 cell), while a CALLER-SUPPLIED |strength| has the
+# whole [0,1] range to cover — so the fourth band is `weights`' number, used by
+# this door only.
+
+
+class _StrengthAliasRefusal(ValueError):
+    """A `strength` value the #15750 alias cannot map.
+
+    Raised, never coerced: a clamped or rounded strength is a DIFFERENT
+    declaration from the one the caller made, and the caller cannot see the
+    difference on the wire (`weights.py` states the same rule for the ladder).
+    """
+
+
+def _strength_alias_to_modulator(strength: Any) -> tuple[str, str]:
+    """Map the DEPRECATED signed `strength` onto `(charge, magnitude)` — #15750.
+
+    SIGN: `strength >= 0` ⇒ `charge='increase'`; `strength < 0` ⇒
+    `charge='decrease'`. MAGNITUDE: `abs(strength)` on four bands over `[0, 1]`:
+
+        |strength| ≤ 0.293  → 'slight'    (ladder: x1.25 up / x0.80 down)
+        ≤ 0.441             → 'moderate'  (x1.60 up / x0.625 down)
+        ≤ 0.776             → 'strong'    (x2.00 up / x0.50 down)
+        ≤ 1.000             → 'decisive'  (x0.10 down; `increase` has no cell)
+
+    REFUSED rather than mapped: a non-number, NaN/±inf, `abs(strength) > 1`, and
+    the resolved pair `('increase', 'decisive')` — `increase` stops at `strong`
+    because relevance has a floor and no ceiling above "fully bearing", so there
+    is no cell to answer with.
+
+    `strength=0.0` FOLLOWS THE SIGN RULE and resolves to `('increase',
+    'slight')`. The rule has no zero case and inventing one here would be a
+    second mapping in a second place; a caller who means "leave it alone" does
+    not call the door.
+    """
+    from tortoise.weights import (
+        MITIGATION_ALIAS_STRONG_MAX,
+        MITIGATION_LEGACY_MODERATE_MAX,
+        MITIGATION_LEGACY_SLIGHT_MAX,
+    )
+
+    if isinstance(strength, bool) or not isinstance(strength, (int, float)):
+        raise _StrengthAliasRefusal(
+            f"'strength' must be a NUMBER (the deprecated 0-1 magnitudes), got "
+            f"{type(strength).__name__} {strength!r}. The supported spelling is "
+            "magnitude= (slight/moderate/strong/decisive) with charge="
+            "(increase/decrease).")
+    value = float(strength)
+    if not math.isfinite(value):
+        raise _StrengthAliasRefusal(
+            f"'strength' must be a finite number in [-1, 1], got {strength!r}.")
+    size = abs(value)
+    if size > 1.0:
+        raise _StrengthAliasRefusal(
+            f"'strength' {strength!r} is outside the documented range [-1, 1]: "
+            "its magnitude IS the band, so 1.0 is the top of the scale. Pass "
+            "magnitude=/charge= for anything else.")
+    charge = "increase" if value >= 0 else "decrease"
+    if size <= MITIGATION_LEGACY_SLIGHT_MAX:
+        magnitude = "slight"
+    elif size <= MITIGATION_LEGACY_MODERATE_MAX:
+        magnitude = "moderate"
+    elif size <= MITIGATION_ALIAS_STRONG_MAX:
+        magnitude = "strong"
+    else:
+        magnitude = "decisive"
+    if charge == "increase" and magnitude == "decisive":
+        raise _StrengthAliasRefusal(
+            f"'strength' {strength!r} resolves to charge='increase' x "
+            "magnitude='decisive', which has NO CELL in the ladder: relevance "
+            "has no ceiling above 'fully bearing', so `increase` stops at "
+            "'strong' (|strength| ≤ 0.776). ⛔ A pre-#14936 strength in this "
+            "band meant a DAMPENING — pass charge='decrease' with "
+            "magnitude='decisive' (or strength=-0.9); a SMALLER POSITIVE "
+            "strength is a BOOST, not a weaker dampening.")
+    return charge, magnitude
+
+
 def tortoise_adjust_relationship(id: str,
                                  reason: str | None = None,
+                                 strength: float | None = None,
                                  magnitude: Literal[
                                      "slight", "moderate", "strong", "decisive"
                                  ] | None = None,
@@ -9437,6 +9537,12 @@ def tortoise_adjust_relationship(id: str,
                                       → MODULATE the link's relevance (the
                                         signed modulator, neutral exactly 1.0).
                                         Was `tortoise_mitigate_operator`.
+      strength=  (DEPRECATED, #15750)
+                                      → the same modulation, declared as ONE
+                                        signed number in [-1, 1]. Accepted for
+                                        compatibility with callers written
+                                        before #14936 removed it; move to
+                                        magnitude + charge.
       bias/precision/consistency/directness
                                       → ANNOTATE the four dimensions. Was
                                         `tortoise_annotate_operator`.
@@ -9446,13 +9552,53 @@ def tortoise_adjust_relationship(id: str,
     here as well, with no third code path. An unknown `action` is refused with the
     two values that exist (never defaulted: a wrong arm writes the wrong thing).
 
-    ⛔ `strength` is GONE from this door (#14936). It was a free numeric
-    magnitude, and this is the door the onboarding document TEACHES — so leaving
-    it here kept the unusable elicitation alive on the surface that a reader
-    actually follows. `charge`/`magnitude` are closed choices with the ladder
-    bracketed in `tortoise_mitigate_operator`'s description; the numeric spelling
-    still answers on the retired `tortoise_operator_action` shim and on the SDK
-    method, which the ingest connection contract depends on.
+    ⛔ `strength` is DEPRECATED HERE, NOT WITHDRAWN (#14936 removed it; #15750
+    restores it as a compatibility alias, per the AGENTS.md surface rule — an
+    existing caller passing `strength=0.7` must not start failing with a
+    `TypeError`). It is ONE SIGNED NUMBER in [-1, 1] and maps DETERMINISTICALLY
+    onto the closed pair:
+
+      charge    `strength >= 0` → 'increase';  `strength < 0` → 'decrease'
+      magnitude from `abs(strength)`, on four bands over [0, 1]:
+                  ≤ 0.293 → 'slight'      (ladder x1.25 up / x0.80 down)
+                  ≤ 0.441 → 'moderate'    (x1.60 up / x0.625 down)
+                  ≤ 0.776 → 'strong'      (x2.00 up / x0.50 down)
+                  ≤ 1.000 → 'decisive'    (x0.10 down; `increase` has no cell)
+
+    ⛔ REFUSED, never coerced: `strength` together with `magnitude`/`charge`
+    (the same declaration in two spellings — a silent preference is
+    indistinguishable from the other spelling winning), `abs(strength) > 1` or a
+    non-finite/non-numeric value, and `strength > 0.776` (which would ask for
+    `increase` x `decisive` — there is no such cell, because relevance has no
+    ceiling above "fully bearing"; the refusal names the DAMPENING that a legacy
+    positive number in that band meant). `strength=0.0` follows the sign rule and
+    reads as `increase` x `slight`.
+
+    ⛔ TWO HONEST WARNINGS ABOUT THE NUMBER ITSELF. (1) The pre-#14936 reading of
+    this parameter was a NON-NEGATIVE DAMPENING AMOUNT — `w_eff = w x (1 -
+    strength)`, band [0.10, 0.50] — so `strength=0.5` used to LOWER relevance and
+    now RAISES it (x2.00). The CALL SHAPE is compatible; the DIRECTION is not.
+    A caller that relied on the old direction must move to `charge='decrease'`
+    (or `strength < 0`), and no mapping can decide that for them. (2)
+    OVERRIDES: the down-only migration `weights.legacy_strength_grade` applies to
+    a STORED pre-#14936 `mitigation_strength` (charge always `decrease`, never
+    `decisive`) — this alias maps a CALLER-SUPPLIED number by its SIGN, so the
+    same 0.5 is a boost here and a `strong` dampening there. The two rules answer
+    two different questions (what a caller declares now vs. what an old row
+    meant) and neither may be folded into the other.
+
+    `charge`/`magnitude` remain the supported spelling, with the ladder bracketed
+    in `tortoise_mitigate_operator`'s description; the numeric spelling also still
+    answers on the retired `tortoise_operator_action` shim and on the SDK method,
+    which the ingest connection contract depends on.
+
+    ⚠️ WHERE IT SITS IN THE SIGNATURE, and the one compat limit that follows:
+    `strength` is restored in its HISTORICAL POSITION — third, right after
+    `reason` — so a legacy POSITIONAL call that passed only `strength` lands on
+    it. A legacy positional FOURTH argument (`strength`, then `credibility`)
+    lands on `magnitude` instead, and that is REFUSED by the two-spellings guard
+    above rather than recorded as a magnitude: the loudest available outcome, and
+    the reason the alias is worth passing by keyword.
 
     ⛔ Annotating a link IS `update_knowledge` on it (`beta-sdk-surface.md` row 25,
     which states it in both directions) — the container accepts it because the
@@ -9460,6 +9606,28 @@ def tortoise_adjust_relationship(id: str,
     than introducing a second annotation writer.
     """
     dims = (bias, precision, consistency, directness)
+    # ⛔ #15750: `strength` and the closed pair are the SAME declaration in two
+    # spellings, so declaring both is REFUSED rather than silently letting one
+    # win — the caller cannot tell which the graph recorded (the same rule
+    # `tortoise_mitigate_operator` and `tortoise_operator_action` already
+    # enforce one door down). This sits ABOVE the arm dispatch so no arm can
+    # invent a different precedence.
+    if strength is not None and (magnitude is not None or charge is not None):
+        return _SafeError({
+            "error": ("adjust_relationship: 'strength' and 'magnitude'/'charge' "
+                      "are the same declaration in two spellings — pass the "
+                      "closed pair (magnitude=/charge=), or 'strength' alone "
+                      "(the DEPRECATED alias). Refused rather than letting one "
+                      "win silently: a declaration the graph did not record is "
+                      "indistinguishable, on the wire, from one it did."),
+            "code": ERR_INVALID})
+    legacy_pair: tuple[str, str] | None = None
+    if strength is not None:
+        try:
+            legacy_pair = _strength_alias_to_modulator(strength)
+        except _StrengthAliasRefusal as exc:
+            return _SafeError({
+                "error": f"adjust_relationship: {exc}", "code": ERR_INVALID})
     if action is not None:
         if action not in ("mitigate", "annotate"):
             return _SafeError({
@@ -9486,8 +9654,9 @@ def tortoise_adjust_relationship(id: str,
         # single branch did not read and returned success (#12915 review F4).
         if action == "annotate":
             stray = [name for name, value in
-                     (("reason", reason), ("magnitude", magnitude),
-                      ("charge", charge), ("credibility", credibility))
+                     (("reason", reason), ("strength", strength),
+                      ("magnitude", magnitude), ("charge", charge),
+                      ("credibility", credibility))
                      if value is not None]
         else:
             stray = [name for name, value in zip(
@@ -9508,9 +9677,13 @@ def tortoise_adjust_relationship(id: str,
             # ROUTE and changed the KEYWORDS): `tortoise_operator_action` owns the
             # one-arm rules for this arm, and sending this spelling straight to
             # `tortoise_mitigate_operator` would leave the two doors disagreeing
-            # again — the #12915 F4 defect this routing exists to close. The shim
-            # still accepts the legacy numeric `strength` for old callers; this
-            # door does not offer it, so it is never forwarded.
+            # again — the #12915 F4 defect this routing exists to close.
+            # ⛔ #15750: an alias-resolved `strength` is forwarded as the PAIR, never
+            # as the raw number — the shim's `strength` arm would store the number
+            # with its legacy dampener reading, i.e. the opposite direction from
+            # the mapping this door documents.
+            if legacy_pair is not None:
+                charge, magnitude = legacy_pair
             return tortoise_operator_action(
                 action, id, reason=reason,
                 **({} if magnitude is None else {"magnitude": magnitude}),
@@ -9534,25 +9707,36 @@ def tortoise_adjust_relationship(id: str,
                       "so pass all four or none."),
             "code": ERR_INVALID})
     if named_dims:
-        if (reason is not None or magnitude is not None or charge is not None
-                or credibility is not None):
+        # ⛔ #15750: the refusal NAMES the keywords this call declared. The old text
+        # said only "ONE arm per call", so a caller that supplied `strength` (or
+        # `magnitude`) learned the rule but not which of its own arguments broke
+        # it — the same defect the `action=` arm's `stray` list already avoids.
+        declared = [name for name, value in
+                    (("reason", reason), ("strength", strength),
+                     ("magnitude", magnitude), ("charge", charge),
+                     ("credibility", credibility)) if value is not None]
+        if declared:
             return _SafeError({
                 "error": ("adjust_relationship: ONE arm per call — the annotation "
                           "arm records the four dimensions and the modulation arm "
-                          "records a reason + magnitude/charge. Send them as two "
+                          "records a reason + magnitude/charge; this call also "
+                          f"named {', '.join(declared)}. Send them as two "
                           "calls."),
                 "code": ERR_INVALID})
         return tortoise_annotate_operator(id, bias, precision, consistency,
                                          directness)
 
-    if (reason is not None or magnitude is not None or charge is not None
-            or credibility is not None):
+    if (reason is not None or strength is not None or magnitude is not None
+            or charge is not None or credibility is not None):
         if not reason:
             return _SafeError({
                 "error": ("adjust_relationship: the modulation arm requires "
-                          "'reason' — magnitude=/charge= alone says how far to "
-                          "move the edge without saying why."),
+                          "'reason' — magnitude=/charge= (or the deprecated "
+                          "strength=) alone says how far to move the edge "
+                          "without saying why."),
                 "code": ERR_INVALID})
+        if legacy_pair is not None:
+            charge, magnitude = legacy_pair
         return tortoise_mitigate_operator(
             id, reason,
             **({} if magnitude is None else {"magnitude": magnitude}),
