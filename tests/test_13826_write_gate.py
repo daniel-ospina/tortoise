@@ -455,16 +455,15 @@ def test_update_entity_asks_the_gate_per_label(sdk, monkeypatch):
     # index (so nothing READS the property) and `#13971` gated the writers on the same
     # measured predicate, so `#5004`'s "a Point vector is RECORD TRUTH" is now the reason
     # the RECORD holds it — never a reason to re-write the mirror after a strip.
-    # ⛔ THE WHOLE `:Point` BLOCK RUNS WITH THE HOLD LIFTED (`#14560` review, P2). `:Point`'s
-    # drop is HELD (`hosted_backup._RESTORE_DROP_HELD`, `#13971`'s per-ID ask is outstanding) on
-    # BOTH doors now, so with the real set NO `:Point` write can pop at all — and the two
-    # one-half arms below would then pass under a mutant that drops EITHER conjunct (or the
-    # whole gate block), which is exactly what they exist to catch. Lifting the hold for the
-    # block restores their discrimination; the hold itself is re-asserted at the end, on the
-    # REAL set, so it is graded rather than assumed.
-    import tortoise.hosted_backup as _hb
-    _hold = _hb._RESTORE_DROP_HELD
-    monkeypatch.setattr(_hb, "_RESTORE_DROP_HELD", frozenset())
+    # ⛔ THE WHOLE `:Point` BLOCK RUNS WITH THE record HOLDING THE ROW (`#13971`). `:Point`'s
+    # drop now needs THREE conjuncts: both aggregates stop AND the record answers a vector
+    # for THIS id. Stubbing only the aggregates would keep every vector for the per-ID
+    # reason and the two one-half arms below would pass under a mutant that drops either
+    # conjunct — so the per-ID read is answered YES while the conjunction is graded, and
+    # the GRAPH-ONLY shape (record answers none) is graded at the end.
+    from tortoise import projection as _proj_mod
+    monkeypatch.setattr(_proj_mod, "_record_point_vector_keys",
+                        lambda keys: frozenset(keys), raising=True)
     g.query("CREATE (p:Point {id: 'pt-13826', content: 'a claim'})")
     _gate_map(monkeypatch, {"point"})
     sdk.update_knowledge("pt-13826", embedding=list(VEC))
@@ -486,20 +485,126 @@ def test_update_entity_asks_the_gate_per_label(sdk, monkeypatch):
     sdk.update_knowledge("pt-13826", embedding=list(VEC))
     assert _prop(g, "(n:Point {id:'pt-13826'})", "embedding") is None, (
         "a `:Point` write kept the graph vector with BOTH halves answering stop and the "
-        "hold LIFTED — the conjunction is not being asked")
+        "record holding the row — the conjunction is not being asked")
     assert _prop(g, "(n:Point {id:'pt-13826'})", "content") == "a claim", (
         "the ROW write did not land on the stop arm")
-    # ⛔ AND THE HOLD, ON THE REAL SET (`#14560` review, P1). This door journals NO embedding
-    # record (`#4094`), so a pop here does not "let the record hold it": the caller's vector
-    # reaches NEITHER store and the call still returns success. The same both-stop answer
-    # therefore KEEPS the vector until `#13971` can answer about the row being written.
+    # ⛔ AND THE PER-ID ASK, ON THE REAL DECLARATIONS (`#13971`). This door journals NO
+    # embedding record (`#4094`), so a pop here does not "let the record hold it": the
+    # caller's vector reaches NEITHER store and the call still returns success. Both
+    # aggregates answering stop is no longer enough — the record must hold THIS id — so a
+    # graph-only point KEEPS its vector.
     g.query("MATCH (n:Point {id:'pt-13826'}) REMOVE n.embedding")
-    monkeypatch.setattr(_hb, "_RESTORE_DROP_HELD", _hold)
+    monkeypatch.setattr(_proj_mod, "_record_point_vector_keys",
+                        lambda keys: frozenset(), raising=True)
     sdk.update_knowledge("pt-13826", embedding=list(VEC))
     assert _prop(g, "(n:Point {id:'pt-13826'})", "embedding") is not None, (
-        "the hold is not in force on the SDK door: a caller-supplied `:Point` vector was "
-        "dropped from the props, and this door journals no embedding record — the write "
+        "a graph-only `:Point` vector was dropped from the props on aggregate evidence — "
+        "the record holds no row, this door journals no embedding record, so the write "
         "landed in neither store")
+
+
+def test_update_entity_Point_drop_needs_SUBSTANTIVE_and_PER_ID_evidence(sdk, monkeypatch):
+    """`#13971`: the SDK pop is gated on evidence, not on a vacuous count.
+
+    Two coarse arms, one per conjunct the aggregates cannot supply:
+
+    * a TRIVIAL `0 >= 0` verdict answers STOP on the plain ask and KEEP when asked
+      substantively (`#14560`) — the write must keep the vector, which reds if the door
+      stops passing `require_substantive=True`;
+    * a record that cannot answer this id (the graph-only / unreadable / no-tenant shape)
+      keeps the caller's vector, because this door journals no embedding record (`#4094`) —
+      a pop would reach NEITHER store while the call returned success.
+    """
+    from tortoise import projection as _proj_mod
+
+    # The REAL per-ID read, captured before any patch so the no-tenant arm below can be
+    # put back without unwinding the gate stub.
+    from tortoise.projection import _record_point_vector_keys as _real_point_vector_keys
+
+    g = sdk._get_proj().g
+    g._query("CREATE (p:Point {id: 'pt-13826-evidence', content: 'a claim'})")
+
+    # (1) TRIVIAL: the plain ask says stop, the substantive ask says keep.
+    monkeypatch.setattr(record_vector, "mirror_required",
+                        lambda entity_type, *, require_substantive=False:
+                        require_substantive, raising=False)
+    monkeypatch.setattr(_proj_mod, "_record_point_vector_keys",
+                        lambda keys: frozenset(keys), raising=True)
+    sdk.update_knowledge("pt-13826-evidence", embedding=list(VEC))
+    assert _prop(g, "(n:Point {id:'pt-13826-evidence'})", "embedding") is not None, (
+        "a TRIVIAL `0 >= 0` verdict licensed the drop — the door stopped asking "
+        "`require_substantive=True`, and `#5004` forbids re-encoding what is dropped")
+
+    # (2) The record cannot answer THIS id: an unreadable read and a no-tenant deployment
+    # both keep the vector. Both counters are forced substantive-stop.
+    _gate_map(monkeypatch, keep=set())
+
+    def _unreadable(keys):
+        raise RuntimeError("the record read failed")
+
+    monkeypatch.setattr(_proj_mod, "_record_point_vector_keys", _unreadable,
+                        raising=True)
+    g._query("MATCH (n:Point {id:'pt-13826-evidence'}) REMOVE n.embedding")
+    sdk.update_knowledge("pt-13826-evidence", embedding=list(VEC))
+    assert _prop(g, "(n:Point {id:'pt-13826-evidence'})", "embedding") is not None, (
+        "an UNREADABLE record read licensed the drop — the per-ID ask must fail closed")
+
+    # …and the real answer, with no tenant installed (the DR/library posture). `_gate_map`
+    # is still in force, so both counters answer substantive-stop and the ONLY thing that
+    # can keep the vector is the per-ID read resolving `unknown`.
+    monkeypatch.setattr(_proj_mod, "_record_point_vector_keys",
+                        _real_point_vector_keys, raising=True)
+    sdk.update_knowledge("pt-13826-evidence", embedding=list(VEC))
+    assert _prop(g, "(n:Point {id:'pt-13826-evidence'})", "embedding") is not None, (
+        "a no-tenant deployment dropped a `:Point` vector it could not prove the record "
+        "holds — the per-ID ask must answer NO for an unknown, not YES")
+
+    # (3) THE TENANT SCOPE IS INSTALLED (`#13971`). The asks run inside
+    # `self._record_tenant_scope()`, which is what makes `mirror_required` resolve THIS
+    # SDK's tenant on the hosted REST lane instead of answering "no tenant" for every
+    # write and keeping every mirror for ever. Graded by OBSERVING the ambient carrier
+    # inside the ask: deleting the `with` reddens here, because the fixture binds none.
+    from tortoise.record_writer import record_tenant
+    monkeypatch.setattr(sdk, "_record_tenant", ("org-13971", "graph-13971"),
+                        raising=False)
+    observed: list[tuple | None] = []
+
+    def _recording(entity_type, *, require_substantive=False):
+        observed.append(record_tenant())
+        return True  # keep: this arm grades the SCOPE, not the pop
+
+    monkeypatch.setattr(record_vector, "mirror_required", _recording, raising=False)
+    sdk.update_knowledge("pt-13826-evidence", embedding=list(VEC))
+    assert ("org-13971", "graph-13971") in observed, (
+        "the gate was asked with NO tenant installed — on the hosted REST lane that "
+        "answers 'no tenant' for every write, so every mirror is kept for ever; the "
+        f"asks ran outside `_record_tenant_scope()`: {observed}")
+
+
+def test_update_entity_Point_clear_survives_the_stop_arm(sdk, monkeypatch):
+    """`#13971`: an explicit `embedding=None` CLEAR is not a vector to retire.
+
+    `None` is the DELETE sentinel on this door (`SET n += {k: null}` REMOVES the property,
+    matching `update_point`), so the pop is gated on the VALUE. Keying on presence instead
+    would turn a documented clear into a silent no-op AND skip the `embeddingText` clear
+    beside it. Both aggregates are forced to stop and the record is forced to HOLD the
+    row, so the only thing keeping the clear is the value test.
+    """
+    from tortoise import projection as _proj_mod
+
+    g = sdk._get_proj().g
+    g._query("CREATE (p:Point {id: 'pt-13826-clear', content: 'a claim', "
+             "embedding: [1.0, 2.0], embeddingText: 'stale text'})")
+    _gate_map(monkeypatch, keep=set())
+    monkeypatch.setattr(_proj_mod, "_record_point_vector_keys",
+                        lambda keys: frozenset(keys), raising=True)
+    sdk.update_knowledge("pt-13826-clear", embedding=None)
+    assert _prop(g, "(n:Point {id:'pt-13826-clear'})", "embedding") is None, (
+        "an explicit `embedding=None` CLEAR was popped out of the props by the gate — "
+        "the property was never removed, so the caller's delete silently did nothing")
+    assert _prop(g, "(n:Point {id:'pt-13826-clear'})", "embeddingText") is None, (
+        "the `embeddingText` clear was skipped because the gate popped the embedding key "
+        "— the node keeps text computed for a vector it no longer has")
 
 
 def test_update_entity_journals_the_gated_state(sdk, monkeypatch):
@@ -978,20 +1083,19 @@ def test_restore_graph_retires_only_when_every_gated_label_stops(proj, monkeypat
     # ── arm 4: `:Point` IS gated now, on BOTH its types (#13971) ────────────
     # The shape is real (`tests/test_capture_session.py` mints `:Point:Object`), so the
     # question `#13854` raised is not moot — it CHANGED: a Point's vector may be retired
-    # only when the `point`/`operator` counters stop as well as the Object one, and a
-    # half-verified `:Point` keeps it. The record is where a stripped vector still lives.
+    # only when the `point`/`operator` counters stop as well as the Object one, AND the
+    # record holds the id (`#13971`). The record is where a stripped vector still lives.
     proj.g.query("MATCH (n) DETACH DELETE n")
     both = _dump({"dump_id": 1, "labels": ["Object", "Point"],
                   "props": {"id": "pt-13826-co", "content": "x",
                             "embedding": list(VEC)}})
-    # ⛔ THE HOLD IS LIFTED *HERE ONLY*, so the two-counter conjunction stays GRADED
-    # (`#14560` review F5). `:Point`'s restore drop is HELD (`hosted_backup._RESTORE_DROP_HELD`,
-    # `#13971`'s per-ID ask is outstanding), so with the real set every arm below would keep
-    # the vector for the WRONG reason and the two `keep=` arms would stop discriminating at
-    # all. The hold itself is asserted on the real set by
-    # `test_the_Point_restore_drop_is_HELD`.
-    import tortoise.hosted_backup as _hb
-    monkeypatch.setattr(_hb, "_RESTORE_DROP_HELD", frozenset())
+    # ⛔ THE RECORD HOLDS THIS ROW (`#13971`), so the per-ID conjunct is satisfied and the
+    # arms below grade the `point`/`operator` conjunction rather than the per-ID ask. The
+    # graph-only counterpart (record answers none) is graded by
+    # `test_the_Point_restore_drop_needs_the_PER_ID_ask`.
+    import tortoise.projection as _proj_mod
+    monkeypatch.setattr(_proj_mod, "_record_point_vector_keys",
+                        lambda keys: frozenset(keys), raising=True)
     _gate_map(monkeypatch, keep={"point"})
     result = restore_graph(proj.g, both)
     assert _prop(proj.g, "(n:Point {id:'pt-13826-co'})", "embedding") is not None, (
@@ -1017,33 +1121,53 @@ def test_restore_graph_retires_only_when_every_gated_label_stops(proj, monkeypat
     assert result["retired_vectors"] == 1, result
     assert result["retired_vector_labels"] == ["Object", "Point"], result
 
-    # ⛔ THE HOLD ON THE REAL SET is its OWN test (`test_the_Point_restore_drop_is_HELD`):
-    # grading it here needs `monkeypatch.undo()` and a fourth graph wipe, and a test that
-    # reaches for a raw `proj.g.query` to set up its state is an untyped receiver the
-    # `sdk_privatise` RATCHET charges — a required leg (`surface-guard`) reds and there is
-    # no pin to re-cut. A fresh graph per test is the cheaper setup AND the cleaner arm.
+    # ⛔ THE PER-ID ASK ON THE REAL DECLARATIONS is its OWN test below
+    # (`test_the_Point_restore_drop_needs_the_PER_ID_ask`): grading it here needs another
+    # graph wipe, and a test that reaches for a raw `proj.g.query` to set up its state is
+    # an untyped receiver the `sdk_privatise` RATCHET charges — a required leg
+    # (`surface-guard`) reds and there is no pin to re-cut. A fresh graph per test is the
+    # cheaper setup AND the cleaner arm.
 
 
-def test_the_Point_restore_drop_is_HELD(proj, monkeypatch):
-    """`:Point`'s restored vector is KEPT even when BOTH counters answer stop (`#14560` F5).
+def test_the_Point_restore_drop_needs_the_PER_ID_ask(proj, monkeypatch):
+    """`#13971`: the record must hold THIS row before a restored `:Point` vector goes.
 
-    `#13971`'s per-ID ask is outstanding, so `_RESTORE_DROP_HELD` holds this label: an
-    aggregate `record_vectors >= graph_vectors` is not evidence about the individual row a
-    restore would delete, and `#5004` (a dropped restored vector cannot be re-encoded) makes
-    a wrong drop unrecoverable. This arm REDS the moment the hold is lifted — it is the
-    counterweight to the conjunction arms above, which lift the hold only to grade
-    themselves, and it runs on the REAL set with nothing lifted.
+    Both `:Point` counters answering stop is still an AGGREGATE verdict, and a GRAPH-ONLY
+    id has no record row at all: the restore writes into a required-empty graph, so a pop
+    leaves no stored value behind and `#5004` forbids re-encoding it. `#14560` held the
+    label for exactly this reason; `#13971` replaced the hold with the evidence.
+
+    Both directions, so the ask is evidence and not a blanket refusal: the same dump and
+    the same forced gate retire the vector when the record answers the id, and keep it when
+    the record answers none.
     """
-    dump = _dump({"dump_id": 1, "labels": ["Object", "Point"],
-                  "props": {"id": "pt-13826-held", "content": "x",
+    from tortoise import projection as _proj_mod
+
+    dump = _dump({"dump_id": 1, "labels": ["Point"],
+                  "props": {"id": "pt-13826-graph-only", "content": "x",
                             "embedding": list(VEC)}})
-    _gate_map(monkeypatch, keep={""})
+    _gate_map(monkeypatch, keep={})
+    monkeypatch.setattr(_proj_mod, "_record_point_vector_keys",
+                        lambda keys: frozenset(), raising=True)
     result = restore_graph(proj.g, dump)
-    assert _prop(proj.g, "(n:Point {id:'pt-13826-held'})", "embedding") is not None, (
-        "the `:Point` restore drop is HELD until `#13971`'s per-ID ask lands — an aggregate "
-        "`record_vectors >= graph_vectors` is not evidence about the row being deleted, and "
-        "`#5004` forbids re-encoding what is dropped")
+    assert _prop(proj.g, "(n:Point {id:'pt-13826-graph-only'})",
+                 "embedding") is not None, (
+        "the restore dropped a graph-only `:Point` vector on aggregate evidence — the "
+        "record holds no row for it, so the graph copy is the only one and `#5004` "
+        "forbids re-encoding")
     assert "retired_vectors" not in result, result
+
+    # …and the record-held counterpart, same dump and same gate, DOES retire.
+    proj.g._query("MATCH (n) DETACH DELETE n")
+    monkeypatch.setattr(_proj_mod, "_record_point_vector_keys",
+                        lambda keys: frozenset(keys), raising=True)
+    result = restore_graph(proj.g, dump)
+    assert _prop(proj.g, "(n:Point {id:'pt-13826-graph-only'})",
+                 "embedding") is None, (
+        "the record holds this row and both counters stop, so the restored graph vector "
+        "is the redundant mirror — it was kept")
+    assert result["retired_vectors"] == 1, result
+    assert result["retired_vector_labels"] == ["Point"], result
 
 
 def test_the_completeness_clause_asks_the_gate(sdk, monkeypatch, tmp_path):

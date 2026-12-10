@@ -103,39 +103,60 @@ def _derived_mirror_required(entity_type: str, *,
     in-graph `:Point` index) and re-writing it would undo a strip (`#13610` option 2's
     "write it back on the next call" race).
 
-    ⚠️ AND WHY THE LABEL AGGREGATE IS STILL THE TEST FOR THESE TWO DOORS, WHEN IT IS
-    EXACTLY THE TEST THAT WAS WRONG FOR THE TWO WRITERS `#14552` TOOK OFF IT (#13971 review,
-    P2) — the answer is per-door, not a blanket claim that the record holds the row:
+    ⚠️ AND WHY THE LABEL AGGREGATE IS STILL PART OF THE TEST FOR THESE TWO DOORS, WHEN IT
+    IS EXACTLY THE TEST THAT WAS WRONG FOR THE TWO WRITERS `#14552` TOOK OFF IT (#13971
+    review, P2) — because for `:Point` since `#13971` the aggregate is no longer ALONE.
+    Both doors ask the ROW question for a `:Point` id too, and the aggregate answer is only
+    the first of three conjuncts. ⛔ SCOPE, so this is not read as a claim about the other
+    four labels: `Object`/`Subject`/`Event`/`Source` are still aggregate-only on both
+    doors, and the graph-only-id risk that comes with that is `#13632` part 3 (the contract
+    compares SIZES, so it cannot prove membership):
 
-      * `sdk::_update_entity` is a caller-prop write on the ENTITY path (not a capture
-        lane), the record leg answers for that row, and it sets the property with
-        `SET n += $p` — so an EXISTING graph vector survives a pop untouched.
-      * `hosted_backup.restore_graph` targets a graph whose record is the same graph: that
-        is the premise of a DR restore, and it refuses a non-empty target.
+      * `sdk::_update_entity` is a caller-prop write on the ENTITY path, and it sets the
+        property with `SET n += $p` — so an EXISTING graph vector survives a pop untouched;
+        it now asks `require_substantive=True` on both `:Point` types AND
+        `_record_holds_point_vector(id_val)` before popping.
+      * `hosted_backup.restore_graph` targets a graph whose record is the same graph (that
+        is the premise of a DR restore, and it refuses a non-empty target); it takes ONE
+        bounded `record_read.point_vector_keys` read for the dump's `:Point` ids and pops
+        only where the node's id is in that answer.
 
-    ⛔ WHAT THE AGGREGATE DOES NOT BOUND IS A GRAPH-ONLY `:Point` ID ON THE RESTORE DOOR.
-    That shape is `CREATE (n:{labels}) SET n = $p` into a required-empty graph, so a popped
-    vector has no stored value behind it: once BOTH halves (`point`, and the `operator`
-    conjunct) answer stop, an id the record has no row for loses its only copy, and `#5004`
-    forbids re-encoding it. ⛔ TWO THINGS HOLD THAT DOOR, and the second is the one `#14560`
-    had to install:
+    ⛔ WHAT THE AGGREGATE DOES NOT BOUND IS A GRAPH-ONLY `:Point` ID, and since `#13971`
+    neither door acts on the aggregate alone. On the restore door that shape is
+    `CREATE (n:{labels}) SET n = $p` into a required-empty graph, so a popped vector has
+    no stored value behind it: an id the record has no row for loses its only copy, and
+    `#5004` forbids re-encoding it. On the SDK door this door journals no embedding record
+    at all (`#4094`), so a popped caller vector reaches NEITHER store while the call still
+    returns success. ⚠️ WHAT THE PER-ID ASK PROVES IS NARROWER THAN THAT: it proves the
+    record SERVES a vector for THIS id, so a pop cannot leave the row with NO copy
+    anywhere — it does NOT make the caller's NEW value land, and on a record-held id a
+    replacement vector handed to `update_entity` is still discarded (the record's existing
+    value is what survives; pinned at `tests/test_14560_operator_vectors.py`). That
+    residual is the `#4094` exemption's, not this ask's, and it is stated rather than
+    claimed closed. ⛔ THREE THINGS HOLD/RESTRAIN EACH DOOR now:
 
-      * the `point` conjunct's own answer (≈37,099 record point vectors against 37,158 in
-        the graph, measured 2026-11-19), and
-      * ``require_substantive`` on a TRIVIAL verdict — because `operator` is no longer
-        "held back STRUCTURALLY": `#14560` made the denominator KIND-AWARE, so the empty
-        operator slice now verifies (``0 >= 0``, marked ``trivial``), where before its
-        denominator was the whole `:Point` label and no count could ever satisfy it. A
-        vacuous count may not license an irreversible drop, so the door asks for evidence
-        (`record_vector.mirror_verdict`'s ``require_substantive``, `#13798`'s marker) rather
-        than inheriting a blocked comparison. ⚠️ That inheritance was an ACCIDENT, not a
-        rule: it protected `:Point` only because a different population was mis-counted.
+      * the `require_substantive` verdict on a TRIVIAL count — because `operator` is no
+        longer "held back STRUCTURALLY": `#14560` made the denominator KIND-AWARE, so the
+        empty operator slice now verifies (``0 >= 0``, marked ``trivial``), where before
+        its denominator was the whole `:Point` label and no count could ever satisfy it; a
+        vacuous count may not license an irreversible drop (`record_vector.mirror_verdict`'s
+        ``require_substantive``, `#13798`'s marker);
+      * the substantively-verified `point` and `operator` aggregates themselves;
+      * the PER-ID ask — `record_read.point_vector_keys`, "does the record SERVE a vector
+        for THIS id" — which is the row evidence an aggregate cannot supply.
 
     The per-id ask this paragraph used to leave as `#13971`'s remaining work LANDED in
     `#14552` (`record_read.point_vector_keys`, read by
-    `projection::_rebuild_all_replay`), so the restore door no longer has to choose between
-    the aggregate and the sole copy: it asks whether the record holds THIS id and keeps the
-    vector when it does not.
+    `projection::_rebuild_all_replay`), and `#13971` wired the SAME ask into the two
+    `:Point` doors that still acted on the aggregate: the restore door asks it once for the
+    dump's ids and keeps an id it does not hold, and the SDK door asks it for the id it is
+    writing. ⛔ SO A `:Point` DROP NOW NEEDS ALL THREE, and NOTHING looser: a SUBSTANTIVE
+    `point` verdict, a SUBSTANTIVE `operator` verdict, and a record answer that holds THIS
+    row. `require_substantive` is not a redundant belt on the per-ID ask — on a deployment
+    whose operator slice is structurally empty the pair is TRIVIAL (``0 >= 0``), so the door
+    answers keep at that conjunct and the per-ID ask is never reached. Both doors therefore
+    still refuse to drop on that deployment, deliberately: the copy it would delete is one
+    `#5004` forbids re-encoding.
 
     ⛔ TWO `:Point` DECLARED WRITERS ASK PER ROW RATHER THAN ONLY PER LABEL (`#14552`, on
     `#13971` review P1's finding), IN TWO DIFFERENT SHAPES — and conflating them is how a lane
@@ -167,16 +188,17 @@ def _derived_mirror_required(entity_type: str, *,
     `derived == replay(journal)` hold, and `MIRROR_RETIRED_LABELS` must not contain `point`
     so that fold keeps writing the dense leg a named fallback.
 
-    ⛔ ``require_substantive`` IS THE DESTRUCTIVE CALLER'S FORM (`#14560`), and only the DR
-    restore passes it: a TRIVIAL coverage verdict — the count compared two zeroes (`#13798`)
-    — is not evidence about any row, and the restore's dropped vector cannot be
-    re-encoded (`#5004`). Before this flag, `:Point` was protected on that door by an
-    ACCIDENT rather than by a rule: `operator`'s denominator was its parent `:Point`
-    label, so the `operator` conjunct could never answer stop. `#14560` made the
-    denominator kind-aware (the operator slice is now satisfiable, which is what lets
-    `:Point`'s strip gate open) and that accident went with it — so the door now asks for
-    evidence instead of inheriting a blocked comparison. The per-ID gap this door still has
-    (a restored vector for an id the record holds no row for) is `#13971`'s remaining work.
+    ⛔ ``require_substantive`` IS THE DESTRUCTIVE CALLER'S FORM (`#14560`), and the TWO
+    destructive doors pass it (`sdk::_update_entity` and `hosted_backup.restore_graph`): a
+    TRIVIAL coverage verdict — the count compared two zeroes (`#13798`) — is not evidence
+    about any row, and a dropped vector cannot be re-encoded (`#5004`). Before this flag,
+    `:Point` was protected on the restore door by an ACCIDENT rather than by a rule:
+    `operator`'s denominator was its parent `:Point` label, so the `operator` conjunct
+    could never answer stop. `#14560` made the denominator kind-aware (the operator slice is
+    now satisfiable, which is what lets `:Point`'s strip gate open) and that accident went
+    with it — so the doors ask for evidence instead of inheriting a blocked comparison.
+    `#13971` closed the remaining per-ID gap those doors had: a vector for an id the record
+    holds no row for is now KEPT, because both doors ask `point_vector_keys` about the row.
 
     ⛔ IT IS ALSO THE ASK FOR THE WRITERS OUTSIDE THIS MODULE (#13626), and that is
     why it is imported rather than re-spelled: `sdk::_update_entity`,
