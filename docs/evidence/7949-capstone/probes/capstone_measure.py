@@ -92,16 +92,16 @@ address pins (``AGENTS.md``: a pin on an absolute line number measures the artif
 the product). So the SYMBOL is authoritative and the number is a convenience that MAY BE
 STALE; where a cite cannot be pinned without drift it is symbol-only on purpose, which is
 why the fold above is named by symbol rather than by a line number.
-``tests/test_7949_capstone_measure.py`` pins the cite each cause string carries, so one
-cannot be dropped or silently re-worded — that is a pin on the emitter, NOT on these
-numbers — and the only resolution is a reader's ``grep -n`` at the head they care about.
+``tests/test_7949_capstone_measure.py`` USED to pin the cite each cause string carries, so a
+dropped or re-worded one now reds nothing (#15731 deleted that pin with the ``#7949``/``#9075``
+suite) — a pin on the emitter, NOT on these numbers — and only a reader's ``grep -n`` resolves.
 
 ⛔ WHERE THE LOG GOES. NOT over ``capstone.log``. That file is the shipped REFUSAL
 record, its add-commit predates the pre-registration, and
-``tools/capstone_preregistration_check.py::_log_declares_no_measurement`` exempts a
-log only while it carries no ``numerator``/``denominator`` AND its
-``run.status != "COMPLETED"`` — so a SCORED table written into it reds that
-required check permanently (the ordering rule compares the file's OLDEST
+``tools/capstone_preregistration_check.py::_log_declares_no_measurement`` (a gate #15731
+DELETED) exempted a log only while it carried no ``numerator``/``denominator`` AND its
+``run.status != "COMPLETED"`` — so a SCORED table written into it used to red that
+required check permanently (the ordering rule compared the file's OLDEST
 add-commit, which never moves). The default ``--out`` is therefore a fresh
 ``capstone-measured-<head8>.log``, whose own add-commit postdates the record.
 
@@ -163,8 +163,8 @@ def _sdk_line(code: str) -> int:
     moved on this branch's own history and again on ``main``'s ``#9964``. Typed,
     the CAUSE re-stales SILENTLY — a shipped cause once named ``:13593`` for a fold
     that had moved to ``:13611``, and the only thing that caught it was
-    ``tests/test_7949_capstone_measure.py``, which derives the line in the PIN and
-    compares. Deriving it here too means the cause a reader (and #9116's fixer)
+    ``tests/test_7949_capstone_measure.py`` (a pin #15731 deleted), which derived it and
+    compared. Deriving it here too means the cause a reader (and #9116's fixer)
     actually reads cannot re-stale on a merge that touched nothing this bundle
     owns. The SYMBOL is authoritative and the line is a convenience (the bundle's
     own cite convention), so deriving it is the same answer Sphinx gives
@@ -540,8 +540,8 @@ DOOR_KEYS = frozenset(DOOR_PINNED_OFF) | frozenset(k for k, _ in DOOR_PINNED_ON)
 #: this one came to call ``TORTOISE_VALUE_GATE`` default-off after #10996 had
 #: already made it default-ON at ``value_gate.value_gate_enabled`` and, through
 #: ``extractor_v2``'s ``vet_enabled`` OR, armed the S2.2 pass on the fleet's
-#: default write path. ``tests/test_7949_c2_door.py`` resolves every row against
-#: the modules and reds if this table and the tree disagree.
+#: default write path. ``tests/test_7949_c2_door.py`` (a pin #15731 deleted) resolved
+#: every row against these modules — nothing does now, so this table can drift silently.
 SEAM_LEDGER = (
     ("TORTOISE_VET", "extractor_v2._vet_enabled", "off", True),
     ("TORTOISE_CLASSIFY_LATER", "extractor_v2._classify_later_enabled", "off", True),
@@ -945,7 +945,7 @@ def require_door_entered(runs) -> dict:
     return witness
 
 
-# ── pure helpers (pinned by tests/test_7949_capstone_measure.py) ───────────
+# ── pure helpers (pinned by a #7949 pin #15731 DELETED — unguarded now) ────
 
 def _criteria(prereg: dict) -> dict[str, dict]:
     """``prereg["criteria"]`` keyed by id, refusing a shape that cannot be read."""
@@ -1486,8 +1486,8 @@ def build_rows(*, head: str, out_path: str, log_corpus_sha: str,
     """The TABLE's rows — one per criterion, each with the artifact behind it.
 
     ⛔ SIX rows, and the two SETS are deliberately different (#11673/#11695): the RECORD
-    must carry `E1`–`E6` (`REQUIRED_CRITERIA`, `tools/capstone_preregistration_check.py` —
-    which is what this builder emits, or the record is incomplete), while the epic's CLOSE
+    must carry `E1`–`E6` (`REQUIRED_CRITERIA` of a module #15731 DELETED, which is what this
+    builder emits, or the record is incomplete), while the epic's CLOSE
     reads `E1`–`E5` only (`tools/capstone_verdict_check.py`'s `CRITERIA`, V2/V9). The
     closing set is NOT touched here: promoting `E6` into it is a re-registration (V2's row
     set, V9's `5/5` and §3.1 all change) and therefore the owner's call, not a lane's.
@@ -2566,8 +2566,8 @@ def _sibling(name: str):
     very path that produces E1–E5's numbers. That is #10215's own symptom, and the
     file that still had it was this one (review P1).
 
-    Loaded by PATH, never through ``sys.path``: this file is run as a script, exec'd
-    from ``tests/test_7949_capstone_measure.py`` and started from other cwds, and an
+    Loaded by PATH, never through ``sys.path``: this file is run as a script, was exec'd
+    from a pin #15731 deleted, and is started from other cwds, and an
     import that resolved in only one of those would fail OPEN (no split emitted)
     instead of loudly.
     """
@@ -5085,7 +5085,7 @@ def render_log(*, head: str, prereg_sha: str, bars: dict, corpus_sha: str,
         # for this in round 9 and its sibling here was left asserting the same false cause; this
         # is the line the log actually reads, so this is the one
         # `test_the_renderer_renders_a_log_from_the_committed_record` drives, through its
-        # `gap_lines` block in tests/test_7949_capstone_measure.py — this file carries no arms.
+        # `gap_lines` block in a pin #15731 deleted — this file carries no arms.
         add(f"e6 error: {e6['error']}")
     written = e6.get("written") or {}
     written_source = e6.get("written_source")

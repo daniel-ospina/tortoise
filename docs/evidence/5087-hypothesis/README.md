@@ -275,9 +275,9 @@ it touches no count, no denominator and no bar.
     evidence that its bars came from a document that preceded it is the one it already carried — its
     `prereg=` line and, on the contribution branch, the commit ordering. ⛔ **That ordering is not
     readable from merged history** (the squash merge collapsed both add-commits into one), so the
-    ordering half of `capstone_preregistration_check.py` now examines **no** log of the recorded run —
+    ordering half of `capstone_preregistration_check.py` examined **no** log of the recorded run —
     that log is under `withdrawn/`, outside its non-recursive glob — and the provenance is withdrawn
-    (see `withdrawn/WITHDRAWN.md`; #10463 records it PROVISIONAL). The ordering half does still read
+    (see `withdrawn/WITHDRAWN.md`; #10463 records it PROVISIONAL). The ordering half did still read
     the re-measurement's own log (`s3-ablation-a83c23a8.log`, top level): that run's add-commit is
     strictly after the registration's, which is the ordering the re-measurement claims and this log
     is where it is shown. **No number moves**; the guards can only refuse a
@@ -353,9 +353,19 @@ eval "$uri"   # exports TORTOISE_DB_URI, TORTOISE_TEST_DOCKER_PORT,
 uv run python tools/s3_prior_ablation.py \
     --prereg a1075dfc2a964a6e9e1a49ec990ebadf8c9a180a \
     --out "docs/evidence/5087-hypothesis/s3-ablation-$(git rev-parse --short HEAD).log"
-uv run python tools/capstone_preregistration_check.py --dir docs/evidence/5087-hypothesis
 uv run python tools/test_lane.py down                     # remove the lane
 ```
+
+⛔ **ARCHIVAL NOTE (#15731).** `tools/capstone_preregistration_check.py` is **retired**: `#15731`
+DELETED it together with the `#7949`/`#9075` benchmark-document pin suite, so the step this
+recipe used to run (`--dir docs/evidence/5087-hypothesis`) no longer exists and has been removed
+from the block above. Consequences, stated once here rather than re-derived by each reader: nothing
+compares `preregistration.json`'s `document_sha256` against the worktree document any more, nothing
+reads a log's `prereg=` to spot `UNPREREGISTERED`, and the ordering half (the add-epoch comparison
+this document leans on) no longer runs at all — the claims below describe the gate **as it stood
+while it existed**, and the measured run's provenance rests on the record it already carried, not
+on a live check. Neither `s3_prior_ablation.py` nor the census in `capstone_measure.py` is
+affected: they are the half of this recipe that still runs.
 
 The log is written **incrementally** (every line flushed as it is logged), so a run that aborts
 mid-way still leaves the sessions it already measured on disk — the gap that lost replay A's output.
@@ -394,8 +404,9 @@ second census.
 The pre-registration is **frozen by digest**, so its one known inaccuracy is recorded here rather
 than corrected in place. `preregistration.json` pins `PRE-REGISTRATION.md`'s bytes
 (`sha256:70264efe…`), the probe compares that pin against the document **at the `--prereg` commit**
-(`git show <sha>:…`), and `tools/capstone_preregistration_check.py` compares the same pin against
-the worktree file in CI. No single digest satisfies both sides of an in-place edit, and the run was
+(`git show <sha>:…`), and `tools/capstone_preregistration_check.py` compared the same pin against
+the worktree file in CI (the gate `#15731` deleted — nothing compares it now; see the ARCHIVAL NOTE
+in the reproduce section). No single digest satisfies both sides of an in-place edit, and the run was
 taken against the frozen text: editing it would re-cut the registration this falsification is
 reported against, which is the deviation the practice this bundle follows forbids. The bars
 survive because they are parsed out of the **commit**, never this file.

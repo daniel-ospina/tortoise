@@ -243,7 +243,7 @@ _MEASUREMENT_RUN_KEYS = (
     "errors",
     "corpus_sha256",
     # #10982: the A-row census is written INTO the run block by the emitter
-    # (`capstone_measure.py:5174`), beside `e3_census`/`e4_receipt`. ⛔ THE KEY IS
+    # (`capstone_measure.py`'s `"a_row_census": a_census,`), beside `e3_census`/`e4_receipt`. ⛔ THE KEY IS
     # REQUIRED, not decoration: it was pinned by `tests/test_7949_capstone_measure.py`'s
     # `_CROSS_FILE_PROBE_CITES`, which read THIS pair out of THIS file and asserted that line
     # of the probe carried `"a_row_census": a_census,` — symbol-only prose matched nothing and

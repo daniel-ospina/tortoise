@@ -119,10 +119,10 @@ Run:
 
 ⛔ NEVER write a run over ``docs/evidence/7949-capstone/capstone.log``: that file is the
 shipped PRE-LANDING REFUSAL and its add-commit predates the pre-registration, so the
-only log it can hold is one that measured nothing (``capstone_preregistration_check``
-enforces exactly that, and its comparison uses the file's OLDEST add-commit — a scored
-run written there could never be un-redded by a later re-run). ``--out`` takes the path
-for a scored run.
+only log it can hold is one that measured nothing (``capstone_preregistration_check``,
+which #15731 deleted, enforced exactly that, and its comparison used the file's OLDEST
+add-commit — a scored run written there could never be un-redded by a later re-run).
+``--out`` takes the path for a scored run.
 
 ``--head <sha>`` RE-STAMPS the run at another commit of the SAME TREE (a tag, or
 this tree checked out elsewhere) — it does not measure different code. It is
@@ -153,7 +153,7 @@ from pathlib import Path
 # any later ``ROOT / <repo-relative path>`` join (the shape
 # ``capstone_verdict_check.check`` already uses with ``repo / ev_path``) would
 # silently resolve under ``docs/``. Pinned by
-# tests/test_7949_capstone_verdict_check.py::test_root_is_the_repo_root.
+# a #7949 pin #15731 DELETED (test_root_is_the_repo_root) — unguarded now.
 ROOT = Path(__file__).resolve().parents[4]          # repo root
 EVIDENCE_DIR = Path("docs/evidence/7949-capstone")
 DEFAULT_PREREG_ARTIFACT = EVIDENCE_DIR / "preregistration.json"
@@ -231,7 +231,7 @@ BEGIN = "=== CAPSTONE-VERDICT-BEGIN ==="
 END = "=== CAPSTONE-VERDICT-END ==="
 
 
-# ── pure helpers (pinned by tests/test_7949_capstone_verdict_check.py) ─────
+# ── pure helpers (pinned by a #7949 pin #15731 DELETED — unguarded now) ────
 
 def corpus_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -1134,8 +1134,8 @@ def main(argv: list[str] | None = None) -> int:
         refusal may write ``ABSENT``. Writing ``ABSENT`` on a G1–G5 refusal
         would tell the next lane that `#9075` is still open when the run had
         already read the frozen thresholds. Pinned by
-        tests/test_7949_capstone_verdict_check.py::
-        test_post_g0_refusals_record_the_preregistration_as_read.
+        a #7949 pin #15731 DELETED
+        (test_post_g0_refusals_record_the_preregistration_as_read).
         """
         rows = refused_rows(reason, prereg_ok=prereg_ok,
                             prereg_unread=prereg_unread,

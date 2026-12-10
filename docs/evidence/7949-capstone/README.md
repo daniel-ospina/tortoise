@@ -1150,10 +1150,10 @@ witnessed steps is printed — an honest finding for `#7949`, never a guess.
 ## Reproduce
 
 ```bash
-# the gate's own tests + the measurement probe's pure contract (DB-free, pure):
-TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest \
-    tests/test_7949_capstone_verdict_check.py tests/test_7949_capstone_measure.py \
-    -q -p no:cacheprovider
+# ⛔ #15731 DELETED both pins this block used to run (`test_7949_capstone_verdict_check.py`,
+# `test_7949_capstone_measure.py`), so there is no pure-contract command here any more —
+# the address pins they carried went with them and nothing re-checks this bundle's cites.
+# THE MEASURED RUN below is unaffected: it is the half that still runs.
 
 # THE MEASURED RUN — a provider key and a searchable backend are required. #9116's
 # seam has LANDED: the receipt carries stats["step_witness"], and the probe reads
