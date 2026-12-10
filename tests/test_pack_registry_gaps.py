@@ -882,7 +882,7 @@ class TestRelationWriteVerdict:
             "merged `competesWith`+`options` into `mutuallyExclusive`, 43 "
             "since #15684 added `product-strategy:realises` (feature -> "
             "capability), and 45 since #15643 added `component —realises→ "
-            "feature` and `component —hasPart→ interface`"
+            "capability` and `component —hasPart→ interface`"
         )
         reported = {
             (r["pack"], r["predicate"])
