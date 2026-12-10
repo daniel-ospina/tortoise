@@ -1628,6 +1628,73 @@ def test_clearing_a_STANDING_record_does_NOT_delete_the_CLAIM_fact(
     assert recorded.get("claim_unavailable_reason")
 
 
+def test_a_NON_STRING_reason_does_not_RAISE_the_health_line(
+        tmp_path: Path) -> None:
+    """A shared `status.json` we can READ but not UNDERSTAND still answers a line.
+
+    MEASURED DEFECT THIS PINS (review finding, P2): `_STANDING_REFUSAL_REASONS` is a
+    `frozenset`, so membership HASHES its operand — and `reason` comes from the
+    SHARED `status.json`, which a foreign producer or an operator can write. A
+    `reason` that is a dict or a list raised `TypeError: unhashable type` out of
+    `capture_health_line`, taking the one surface #14700 exists to make truthful
+    from a line to "check unavailable"; on the write path the same raise sat inside
+    `contextlib.suppress(Exception)`, so a flush silently skipped the WHOLE record
+    write, standing carry included.
+
+    A non-string reason is NOT standing, and that is parity: the Pi leg asks
+    `STANDING_REFUSAL_REASONS.has(recorded.reason ?? "")`, where a non-string is
+    simply `false` and never throws, on the SAME file.
+
+    MUTATION THAT REDS THIS: drop the `isinstance` from `_is_standing_refusal`
+    (restore `reason in _STANDING_REFUSAL_REASONS`) — the first `capture_health_line`
+    call raises `TypeError`. Restoring the unguarded membership in
+    `_record_capture_status` instead makes (3) fail: the write is swallowed and the
+    record stays `blocked`.
+    """
+    from tortoise.capture_spool import (
+        capture_health_line,
+        read_capture_status,
+        write_capture_status,
+    )
+
+    # (1) No backlog: an unknown reason is not a STANDING one, so an empty queue is
+    # the ordinary self-heal — and above all nothing raises.
+    write_capture_status(tmp_path, {
+        "version": 1,
+        "state": "blocked",
+        "reason": {"code": "x"},
+        "status": 409,
+        "queued": 0,
+    })
+    health = capture_health_line(tmp_path, api_key="tt_test")
+    assert health.state == "ok", health
+
+    # (2) With a backlog the recorded refusal still renders. The label's own
+    # `str(reason)` fallback is unchanged; what must not happen is a hash raise.
+    write_spool_entry(tmp_path, _snapshot("sess-nonstr-reason"))
+    write_capture_status(tmp_path, {
+        "version": 1,
+        "state": "blocked",
+        "reason": ["x"],
+        "status": 409,
+        "queued": 1,
+    })
+    health = capture_health_line(tmp_path, api_key="tt_test")
+    assert health.state == "blocked", health
+    assert "409" in health.line, health.line
+
+    # (3) The WRITE path: a flush over that same unreadable record must still write
+    # this pass's END state. Before the guard the raise was swallowed by
+    # `contextlib.suppress(Exception)`, leaving the old record silently in place.
+    summary = flush_spool(tmp_path, _refusing(503, "upstream failed", []),
+                          now=10**6)
+    assert summary.filed == 0 and summary.attempted == 1, summary
+    recorded = read_capture_status(tmp_path) or {}
+    assert recorded.get("state") == "ok", (
+        "the flush's record write was skipped — the non-string reason raised inside "
+        f"the suppress: {recorded}")
+
+
 def test_an_UNREADABLE_spool_does_not_release_the_standing_block(
         tmp_path: Path) -> None:
     """A scan that could not RUN is not evidence the parked entries are gone.
