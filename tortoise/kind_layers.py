@@ -353,12 +353,12 @@ def routing_layers(kind: Any) -> frozenset[str]:
     ADVISORY. They are the wrong authority for deciding a label:
     ``objectKind``'s bucket accepts the bare form of 56 legacy names, and
     ``kind_is_known`` strips a namespace before matching, so an OBJECT kind
-    (``agent`` — a §5 Object key with NO classifier section in its bare form;
-    the namespaced ``core:agent`` IS in the ``objects`` section, see the module
+    (``tool`` — a §5 Object key with NO classifier section in its bare form;
+    the namespaced ``core:tool`` IS in the ``objects`` section, see the module
     docstring's caveat) was declared "object only" and a Subject-typed write
     naming it was re-labelled into an
     ``:Object``. Measured at the #9964 review head: that broke
-    ``create_subject('pi-agent', 'agent')`` — an explicitly Subject-typed write
+    ``create_subject('pi-agent', 'tool')`` — an explicitly Subject-typed write
     whose door AND property say Subject, which ``provenance`` and
     ``file_human_approval`` read Subject-side — and redded two shipped tests
     (``test_entity_identity.py::…::test_provenance_resolves_id_typed_authored_by``
@@ -389,7 +389,7 @@ def entity_route(kind: Any) -> str | None:
 
     See ``routing_layers`` for why the write-gate vocabularies do not
     participate: routing from them re-labelled main's ``create_subject('pi-agent',
-    'agent')`` into an ``:Object`` (#9964 review P1).
+    'tool')`` into an ``:Object`` (#9964 review P1).
     """
     layers = routing_layers(kind)
     if not layers or layers - set(ENTITY_LAYERS):

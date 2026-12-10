@@ -37,9 +37,12 @@ The contract these tests pin:
   ⛔ The re-route's authority is the CLASSIFIER's partition plus the §5 Subject
   vocabulary — NOT the write-gate vocabularies. ``objectKind``'s bucket accepts
   the bare form of 56 legacy names, so routing from it re-labelled
-  ``create_subject('pi-agent', 'agent')`` (no classifier section; ``agent`` is a
-  §5 Object key) into an ``:Object`` and redded two shipped tests. A kind only
+  ``create_subject('pi-agent', 'tool')`` (no classifier section for the bare
+  name) into an ``:Object`` and redded two shipped tests. A kind only
   that vocabulary knows is REPORTED and left on the layer the caller asked for.
+  ⚠️ ``agent`` was this example until #15707 moved it onto the §5 Subject axis
+  (owner ruling 2026-12-09, 4C): it is a declared Subject kind now, so a door
+  naming it is ROUTED — ``tool`` is the surviving vocabulary-only example.
 * A kind that belongs to another AXIS (an Event kind at the Point door, an
   entity kind at the Event door) is NOT re-routed — a Point and an Event are
   different records, and §5 declares ``decision``/``humanApproval`` on BOTH
@@ -92,7 +95,7 @@ TEST_GRAPH = "tortoise_test_9964_kind_layer"
 #: Object, because no Subject read can see them there.
 SUBJECT_KINDS = [
     "core:organization", "core:team", "core:role",
-    "core:legalPerson", "core:naturalPerson",
+    "core:legalPerson", "core:naturalPerson", "core:agent",
 ]
 
 LAYER_CODES = ("kind_layer_routed", "kind_other_layer")
@@ -201,7 +204,8 @@ def test_a_vocabulary_only_kind_stays_on_the_door_the_caller_chose(sdk):
         r.get("advisories")
 
     # ── #15707: `agent` is a §5 SUBJECT kind now, so the classifier routes it ──
-    assert section_of("agent") is None      # bare form: write-gate bucket only
+    assert section_of("agent") is None      # bare form: no classifier section…
+    assert entity_route("agent") == "subject"   # …but a declared §5 Subject kind
     assert section_of("core:agent") == "subjects"
     assert entity_route("core:agent") == "subject"
     a = sdk._create_object("pi-agent", objectKind="core:agent")

@@ -1518,7 +1518,7 @@ class TestCrossPackRefs:
 #   Leg B — the CORE hierarchy (ONTOLOGY §6) was never a source for the table at
 #           all. `get_subclasses` read only pack-declared `kind_subclasses`, so
 #           `expand_kind("Object") == ["Object"]` and `get_subclasses("Subject")
-#           == []` while §6 declares 16 Object subclasses and 5 Subject ones.
+#           == []` while §6 declares 17 Object subclasses and 6 Subject ones.
 #           This is a hard dependency of #11656, whose gate must accept a
 #           declared `toKind: Subject` as "a Subject or any subtype".
 #

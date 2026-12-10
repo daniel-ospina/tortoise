@@ -999,7 +999,7 @@ class EntityStage(_SemanticStage):
         super().__init__(model, object_kinds=_intersect_object_kinds(
             object_kinds or [
                 "project", "workitem", "problem", "document", "tag", "user",
-                "skill", "tool", "agent", "workflow", "agreement",
+                "skill", "tool", "workflow", "agreement",
                 "standard", "other",
             ],
         ))

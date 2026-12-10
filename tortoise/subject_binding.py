@@ -118,7 +118,7 @@ SUBJECT_BINDING_UNAVAILABLE = (
     "'subject' is structurally empty rather than unknown. The producer is "
     "present — subject_binding.bind_point_subjects, the capture spine's "
     "confidence-gated binder — but it binds only DECLARED §5 Subject kinds "
-    "(organization, team, role, legalPerson, naturalPerson, other), and the "
+    "(organization, team, role, legalPerson, naturalPerson, agent, other), and the "
     "capture entity spine routes SUBJECT-kind entities to :Object (#4934), "
     "so claims attach their entities as aboutObject instead. A "
     "document-Source-sourced aboutSubject edge (#4938) cannot resolve a "

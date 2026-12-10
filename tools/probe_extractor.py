@@ -39,9 +39,8 @@ import yaml
 # probe compiles and the kind semantics below must agree with §5, and a hand-typed copy is
 # exactly how they stopped agreeing.
 sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
-from tortoise.pack_registry import (
-    CANONICAL_OBJECT_KINDS as _CANONICAL_OBJECT_KINDS,
-)
+from tortoise.pack_registry import CANONICAL_OBJECT_KINDS as _CANONICAL_OBJECT_KINDS
+from tortoise.pack_registry import CORE_SUBCLASSES as _CORE_SUBCLASSES
 
 
 def _compile_vocab(packs_dir: _Path) -> dict:
@@ -106,7 +105,12 @@ def _render_kind_semantics(vocab: dict, ns: str, kinds: list[str]) -> str:
 # paragraph rewritten to route abstract models to `core:other` — and the built-prompt leg reds
 # if EITHER is reverted (measured: restoring the paragraph alone re-fails it).
 CORE_OBJECT_KINDS = ", ".join(sorted(_CANONICAL_OBJECT_KINDS))
-CORE_SUBJECT_KINDS = "organization, team, role, legalPerson, naturalPerson, other"
+# DERIVED for the same reason the object line above is (#2786 review): a
+# hand-copied subject list went stale — it still read the pre-#15707 six,
+# missing `agent`, which had become a §5 Subject kind. §6's parentage row omits
+# the nil bucket, so `other` is added back explicitly: it IS part of ONTOLOGY
+# §5's Subject vocabulary (the catch-all the §6 row deliberately leaves out).
+CORE_SUBJECT_KINDS = ", ".join(sorted(set(_CORE_SUBCLASSES["Subject"]) | {"other"}))
 # The DESCRIBED SUBSET of the canonical set — the entries that carry the confusable-kind hints,
 # and the ONLY core kinds the prompt's menu renders. ⛔ Every key must be a canonical
 # `objectKind`: a description is an instruction ("emit this when…"), so a stale key asks the
