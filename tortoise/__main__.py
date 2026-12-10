@@ -7518,6 +7518,42 @@ def _install_capture_seam(args, install_capture) -> int:
     return 0
 
 
+def _post_install_probe(harness: str, *, active: bool) -> bool:
+    """Best-effort server sync for `tortoise record on|off --harness <h>` (#14958 / #15764).
+
+    Posts ``{"harness": harness, "active": active}`` to
+    ``POST /v1/sessions/install-probe`` when hosted credentials are resolved.
+    Offline or self-hosted machines have no hosted endpoint, and transient
+    network errors must never fail a local recorder toggle — returns True when
+    the server acknowledged the probe, False otherwise.
+    """
+    import json as _json
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    try:
+        _cfg_path, _cfg, api_key, api_url = _resolve_transmit_config()
+    except _ConfigError:
+        return False
+    if not (api_key and api_url):
+        return False
+    payload = _json.dumps({"harness": harness, "active": active}).encode("utf-8")
+    req = Request(
+        f"{api_url.rstrip('/')}/v1/sessions/install-probe",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(req, timeout=5) as resp:
+            return 200 <= getattr(resp, "status", 200) < 300
+    except (HTTPError, URLError, OSError, ValueError):
+        return False
+
+
 def _cmd_record(args) -> int:
     """`tortoise record on|off --harness <h>` — the per-machine switch (#14907).
 
@@ -7657,6 +7693,7 @@ def _cmd_record(args) -> int:
                   "so captures from it are filed.")
         if harness == "pi" and result.changed:
             print(_PI_RESTART_GUIDANCE)
+        _post_install_probe(harness, active=True)
     else:
         # ⛔ The still-loading warnings `_remove_pi` raises are a VERDICT, not
         # decoration (#14907 stage 5 review, P1): a box whose install failed at
@@ -7667,6 +7704,7 @@ def _cmd_record(args) -> int:
         still_loading = [a for a in result.actions if a.startswith("⚠️")]
         if result.changed and not still_loading:
             print(f"{harness} no longer records Tortoise sessions{scope_phrase}.")
+            _post_install_probe(harness, active=False)
         elif result.changed:
             print(f"Removed the {harness} recorder this verb owns, but this "
                   "machine may STILL record — see the warning above.")
@@ -15672,18 +15710,30 @@ def _cmd_setup(args) -> int:
     if harness:
         print()
         print("─ Harness Setup ─")
-        _print_harness_instructions(harness)
+        _hosted_url: str | None = None
+        try:
+            _cfg_path, _cfg, _api_key, _api_url = _resolve_transmit_config()
+            if _api_key and _api_url:
+                _hosted_url = _api_url
+        except _ConfigError:
+            pass
+        _print_harness_instructions(harness, hosted_url=_hosted_url)
 
     return 0
 
 
-def _print_harness_instructions(harness: str) -> None:
-    """Print harness-specific setup instructions (self-hosted stdio, #529).
+def _print_harness_instructions(harness: str, *, hosted_url: str | None = None) -> None:
+    """Print harness-specific setup instructions (self-hosted stdio, #529; hosted HTTP, #10887).
 
-    Uses the canonical _harness_stdio_config() shapes — cursor includes
-    `type: "stdio"` (Cursor docs require it), codex uses `codex mcp add`.
+    When ``hosted_url`` is given (e.g. ``https://api.premiselabs.co``), prints
+    the hosted HTTP MCP configuration instead of local stdio/Docker defaults
+    (``docker://127.0.0.1:16379``) so hosted agents never get sent to a dead
+    local port (#10887). Otherwise uses the canonical ``_harness_stdio_config()``
+    shapes — cursor includes ``type: "stdio"``, codex uses ``codex mcp add``.
     """
     import json as _json
+
+    mcp_http_url = f"{hosted_url.rstrip('/')}/mcp/" if hosted_url else None
 
     if harness == "pi" or harness == "multiple":
         print()
@@ -15718,33 +15768,69 @@ def _print_harness_instructions(harness: str) -> None:
         print('  `{"volunteer": {"display": true}}` in '
               "~/.pi/agent/tortoise-config.json).")
         print(f"  {_PI_RESTART_GUIDANCE}")
-        print("  Call tortoise_help() or the Tortoise MCP tools when you want to")
+        print("  Call tortoise_graph_overview() or the Tortoise MCP tools when you want to")
         print("  query the graph yourself.")
-        print("  Add tortoise MCP to your .mcp.json:")
-        print("    " + _json.dumps(_harness_stdio_config("pi"), indent=4).replace("\n", "\n    "))
+        if mcp_http_url:
+            _pi_hosted = {
+                "mcpServers": {
+                    "tortoise": {
+                        "type": "stdio",
+                        "command": "python3",
+                        "args": ["-m", "tortoise.mcp_bridge"],
+                        "env": {"TORTOISE_MCP_URL": mcp_http_url},
+                        "lazy": False,
+                        "timeoutMs": 60000,
+                    }
+                }
+            }
+            print("  Add hosted Tortoise MCP to your .mcp.json (export TORTOISE_API_KEY in your shell):")
+            print("    " + _json.dumps(_pi_hosted, indent=4).replace("\n", "\n    "))
+        else:
+            print("  Add tortoise MCP to your .mcp.json:")
+            print("    " + _json.dumps(_harness_stdio_config("pi"), indent=4).replace("\n", "\n    "))
     if harness == "claude" or harness == "multiple":
         print()
         print("Claude Code:")
-        print("  Add tortoise MCP to your .mcp.json:")
-        print("    " + _json.dumps(_harness_stdio_config("claude"), indent=4).replace("\n", "\n    "))
+        if mcp_http_url:
+            print("  Add hosted Tortoise MCP:")
+            print(f"    claude mcp add --transport http tortoise {mcp_http_url} --header \"Authorization: Bearer $TORTOISE_API_KEY\"")
+        else:
+            print("  Add tortoise MCP to your .mcp.json:")
+            print("    " + _json.dumps(_harness_stdio_config("claude"), indent=4).replace("\n", "\n    "))
         print("  Claude Code will auto-discover MCP tools on restart.")
         print("  Optional: add .claude/hooks/session-start.sh for auto-injection.")
         print("    cp tortoise/claude-hooks/session-start.sh .claude/hooks/session-start.sh")
     if harness == "codex" or harness == "multiple":
         print()
         print("Codex:")
-        print("  Add tortoise MCP (Codex manages its own config):")
-        print("    " + _harness_stdio_config("codex")["command"])
+        if mcp_http_url:
+            print("  Add hosted Tortoise MCP (Codex manages its own config):")
+            print(f"    codex mcp add tortoise --url {mcp_http_url} --bearer-token-env-var TORTOISE_API_KEY")
+        else:
+            print("  Add tortoise MCP (Codex manages its own config):")
+            print("    " + _harness_stdio_config("codex")["command"])
         print("  AGENTS.md is auto-loaded by Codex — Tortoise instructions are already there.")
         print("  autoRecall will pick up Tortoise Points automatically.")
     if harness == "cursor" or harness == "multiple":
         print()
         print("Cursor:")
-        print("  Add tortoise MCP to your .mcp.json (type: stdio is required):")
-        print("    " + _json.dumps(_harness_stdio_config("cursor"), indent=4).replace("\n", "\n    "))
+        if mcp_http_url:
+            _cursor_hosted = {
+                "mcpServers": {
+                    "tortoise": {
+                        "url": mcp_http_url,
+                        "headers": {"Authorization": "Bearer ${env:TORTOISE_API_KEY}"},
+                    }
+                }
+            }
+            print("  Add hosted Tortoise MCP to your .cursor/mcp.json:")
+            print("    " + _json.dumps(_cursor_hosted, indent=4).replace("\n", "\n    "))
+        else:
+            print("  Add tortoise MCP to your .mcp.json (type: stdio is required):")
+            print("    " + _json.dumps(_harness_stdio_config("cursor"), indent=4).replace("\n", "\n    "))
         print("  Create .cursor/rules/tortoise.mdc with agent instructions:")
-        print("    When working on issues, call mcp__tortoise__tortoise_suggest_entry_points()")
-        print("    to find related context. File decisions with tortoise_create_point().")
+        print("    When working on issues, call tortoise_search_knowledge() to find")
+        print("    related context. File decisions with tortoise_create_entity().")
 
 
 def _default_memory_filter(role: str) -> dict:

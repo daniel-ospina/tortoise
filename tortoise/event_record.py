@@ -5,16 +5,18 @@ remaining-scope comment (7065026251) records, in the order the constraints
 force: **a dedicated record table mirroring the node's five properties**
 (`supabase/migrations/20261201000001_record_graph_event.sql`), and **the writes
 mirrored first** — `event_store.append_event` writes the record row when the
-mirror is armed, while `read_after` keeps reading the GRAPH.
+mirror is armed.
 
-WHY THE GRAPH STAYS THE AUTHORITY AT THIS HEAD. A half-done flip's failure mode
+WHY THE GRAPH STAYS THE AUTHORITY BY DEFAULT. A half-done flip's failure mode
 is a SILENT SUBSCRIBER GAP — a cursor that moves by one past an event the new
 home never received — which is strictly worse than the RAM the move buys. So
-the order is not tidiness: the graph is the authority for as long as there is
-any doubt, and it stops being the authority only in a later change whose
-precondition is step 3's measurement (`compare()` below), taken on the real
-tenant in the same process that would flip it. This module ships the home and
-the mirror; it does NOT flip a reader, and `read_after` is untouched.
+the ladder's served rungs are opt-in and ordered: `graph` (the default) and
+`mirror` write both homes and read the GRAPH; `record_read` and `record_only`
+move reads onto the record and are turned on ONLY by an explicit
+`TORTOISE_RECORD_GRAPH_EVENT_MODE`, never inferred. ⚠️ PR 1 ships the LADDER,
+not the strip: the flip is operator-declared and is not gated on a measured
+`compare()` — that census is the precondition for the later change that STRIPS
+the graph feed (`#13094` PR 2), and `compare()` below is the tool it uses.
 
 WHY NOT `public.journal_event` (the issue body's cheap hope). Three refutations,
 two of them executed in `tests/test_13094_graphevent_home.py`:
@@ -199,11 +201,16 @@ def _event_store_page_bound() -> int:
 # scope, so there is no cycle.
 MAX_PAGE = _event_store_page_bound()
 
-#: The DEFAULT page size, which is `event_store.read_after`'s own default and NOT
-#: its maximum (review round 9, P3-2): a door that defaulted to 1000 while the door
-#: it mirrors defaults to 100 would make an un-argumented call mean two different
-#: pages, which is the same class as two different `MAX_PAGE`s. Pinned against
+#: The DEFAULT page size for the paged FEED readers, which is `event_store.read_after`'s
+#: own default and NOT its maximum (review round 9, P3-2): a door that defaulted to 1000
+#: while the door it mirrors defaults to 100 would make an un-argumented call mean two
+#: different pages, which is the same class as two different `MAX_PAGE`s. Pinned against
 #: `read_after`'s signature rather than restated.
+#: ⛔ It is NOT the batch for `record_journal_rows`: that walk returns the WHOLE
+#: population and batches internally, so its batch is a round-trip knob and not a page
+#: a caller can see. It therefore takes `MAX_PAGE` (review P2): a `read_journal` over
+#: 50 k rows cost ~500 round trips at `DEFAULT_PAGE`, where the batch is invisible
+#: to the result and 10x fewer statements is free.
 DEFAULT_PAGE = 100
 
 
@@ -745,9 +752,12 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
     production writer (`_iso_now`, which is UTC), which is the population the
     census measures.
 
-    ⛔ NOT ON THE SERVING PATH YET. `read_after` reads the graph; this reader
-    exists so the cutover (steps 3–5) has a door that is already pinned against
-    the same contract, and so `compare()` can measure the two populations.
+    ⛔ ON THE SERVING PATH ON THE RECORD-READING RUNGS. `read_after` reaches this
+    door through `event_store._read_after_record` whenever `reads_from_record()`
+    holds (`record_read` / `record_only`); below them the graph answers and this
+    door is exercised by `compare()` and by the cutover's tests. It is pinned
+    against the graph door's contract either way, which is what lets one
+    deployment swap doors without moving the wire shape.
 
     An out-of-domain `limit` is REFUSED for the same reason `read_after` refuses
     one: a silently clamped page is indistinguishable from a complete one (#8447) —
@@ -983,7 +993,7 @@ def record_latest_for_node(conn: Any, *, org_id: str, graph_id: str,
 
 def record_journal_rows(conn: Any, *, org_id: str, graph_id: str,
                         types: Sequence[str],
-                        page: int = DEFAULT_PAGE) -> list[dict[str, Any]]:
+                        page: int = MAX_PAGE) -> list[dict[str, Any]]:
     """EVERY row of ``types`` in journal order — `choice_sets.read_journal`'s twin.
 
     ⛔ KEYSET-PAGED BY ``(seq, event_id)``, NOT OFFSET-PAGED. ``seq`` is an
@@ -998,7 +1008,9 @@ def record_journal_rows(conn: Any, *, org_id: str, graph_id: str,
     Ordering matches the graph reader verbatim (``ORDER BY seq, event_id``), and
     the result is the WHOLE population rather than a page: `read_journal` folds
     "last record wins" over all of it, so a paged-away row is a silently wrong
-    set. ``page`` is a batch size, never a result cap.
+    set. ``page`` is a batch size, never a result cap — which is why its default
+    is :data:`MAX_PAGE` and not the feed's :data:`DEFAULT_PAGE` (review P2): the
+    caller cannot observe it, so the larger batch is purely fewer round trips.
 
     A payload that will not parse is returned as-is and the CALLER skips it (the
     graph reader warns and skips); this door does not silently drop rows, because

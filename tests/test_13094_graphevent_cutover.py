@@ -484,9 +484,20 @@ def test_a_dispatch_never_guesses_a_tenant_for_a_graph_it_only_knows_by_name(
         "org default, which is a DIFFERENT graph")
     assert len(default_calls) == defaults_before
 
+    # the retry sweep's DEFAULT target carries the "default" SENTINEL *and* a
+    # name (review P1): it must take the default row, not the by-name refusal —
+    # otherwise the one graph the helper exists to serve binds nothing and every
+    # delivery read refuses per subscription while the gate still passes.
+    before, defaults_before = len(bound), len(default_calls)
+    hosted_api._bind_dispatch_record_tenant(
+        sdk, "org-13094", "default", by_name=True)
+    assert len(bound) == before
+    assert default_calls == ["org-13094"], (
+        "the synthesized default target bound no tenant — the silent stall")
+
     # …and the default arm still answers for the org-wide target
     hosted_api._bind_dispatch_record_tenant(sdk, "org-13094", None)
-    assert default_calls == ["org-13094"]
+    assert default_calls == ["org-13094", "org-13094"]
 
 
 # ── 3. P0 hazard 1: retention must not 410 every cursor ────────────────────
@@ -596,7 +607,11 @@ def test_the_backup_sweep_accepts_the_planned_collapse_and_keeps_every_other_gua
     # == 0, and that is the planned collapse too — not a `drop_pct: 100` wipe
     all_feed_prev = {"GraphEvent": 600}
     assert backup_sweep._graph_events_retired_by_cutover(all_feed_prev, {}) == 0, (
-        "an EMPTY current census is a failed count, never a retirement")
+        "an UNPROVEN empty census is a failed count, never a retirement")
+    assert backup_sweep._graph_events_retired_by_cutover(
+        all_feed_prev, {}, census_ok=True) == 600, (
+        "a MEASURED-empty census on an all-feed graph IS the cutover — the "
+        "`drop_pct: 100` false accusation this guard exists to avoid")
     assert backup_sweep._graph_events_retired_by_cutover(all_feed_prev, {"Meta": 1}) == 600, (
         "a graph whose content was the change feed must explain its own collapse")
 

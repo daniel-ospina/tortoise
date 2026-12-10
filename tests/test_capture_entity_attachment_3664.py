@@ -22,7 +22,8 @@ from tortoise.sdk import TortoiseSDK
 CONV = [
     {"role": "user",
      "content": "we must ship github.com/test/repo/issues/42 today; "
-                "the auth dead-end is the top issue."},
+                "the auth dead-end is the top issue, and the strategy is to "
+                "land the fix before anything else."},
     {"role": "assistant", "content": "agreed"},
 ]
 
@@ -31,7 +32,10 @@ CONV = [
 def _mock_extractor(monkeypatch):
     # The offline v2 seam — no provider key / network. Its payload always
     # yields the entity "the strategy" + a claim point about it (the
-    # claim→Object edge this module pins).
+    # claim→Object edge this module pins). ⛔ `CONV` therefore has to say
+    # "strategy": #15710's raw-source grounding arm demotes an entity that
+    # traces to no mention in the transcript, and the demoted entity never
+    # becomes a node for the link pass to resolve (#15758).
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
 
 

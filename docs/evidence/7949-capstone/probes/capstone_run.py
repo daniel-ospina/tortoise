@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """The extractor-v4 capstone run — S0 → S6 on the pre-registered corpus (#9080).
 
+⛔ **STATUS (#15731, 2026-12).** Every `tests/test_7949_*` reference BELOW this header names a file
+that change DELETED, with the rest of the `#7949`/`#9075` document-pin suite, under the `#14948` ruling
+("measuring the artifact is not measuring the product — delete it"), as did
+`tools/capstone_preregistration_check.py`. Read the present-tense "pinned by …" / "enforces …"
+sentences as a RECORD of what was pinned when this probe was written, not as a live claim: nothing in
+the tree asserts them now. This file is kept as ARCHIVAL EVIDENCE.
+
 This is the first half of the issue's own acceptance command. It exists because
 the epic owns no implementation and its closing rule is an *execution*:
 *"Close this epic only when E1–E5 all have evidence attached to this issue —

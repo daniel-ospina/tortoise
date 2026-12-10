@@ -150,11 +150,35 @@ export const CAPTURE_COPY_FAILED_LABEL = 'Copy failed'
 // Memory sources still shows a session this machine filed, that row keeps showing
 // the last session the server saw …") and the served
 // SKILL's “Stopping” section.
+// #14958 / #15764: returns true when `record_off_<h>` carries a server-stamped
+// timestamp at or after every present receipt/probe timestamp. Handles both
+// UTC `Z` and `+00:00` ISO strings via Date.parse; non-string truthy fixtures
+// (e.g. boolean mocks without timestamps) do not get overridden.
+function _recordedOffAfter(offAt, ...timestamps) {
+  if (typeof offAt !== 'string' || !offAt) return false
+  const offMs = Date.parse(offAt)
+  for (const ts of timestamps) {
+    if (!ts) continue
+    if (typeof ts !== 'string') return false
+    const tsMs = Date.parse(ts)
+    if (Number.isNaN(offMs) || Number.isNaN(tsMs)) {
+      if (ts > offAt) return false
+    } else if (tsMs > offMs) {
+      return false
+    }
+  }
+  return true
+}
+
 export function captureStatusForHarness(state, harness) {
   if (!state) return 'off'
   if (!state.session_recording) return 'off'
-  if (state[`session_capture_receipt_${harness}`]) return 'active'
-  if (state[`install_probe_${harness}`]) return 'waiting'
+  const receipt = state[`session_capture_receipt_${harness}`]
+  const probe = state[`install_probe_${harness}`]
+  const offAt = state[`record_off_${harness}`]
+  if (_recordedOffAfter(offAt, receipt, probe)) return 'install-pending'
+  if (receipt) return 'active'
+  if (probe) return 'waiting'
   return 'install-pending'
 }
 

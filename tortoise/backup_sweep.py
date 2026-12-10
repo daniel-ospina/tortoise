@@ -487,7 +487,8 @@ _GRAPH_EVENT_LABEL = "GraphEvent"
 
 def _graph_events_retired_by_cutover(
         prev_counts: dict[str, int] | None,
-        current_counts: dict[str, int] | None) -> int:
+        current_counts: dict[str, int] | None,
+        *, census_ok: bool = False) -> int:
     """How many ``:GraphEvent`` nodes the ``record_only`` cutover DELIBERATELY removed.
 
     #13094 PR 1 / #13094 P0 hazard 2. Stripping the change feed removes 42–61% of
@@ -504,8 +505,17 @@ def _graph_events_retired_by_cutover(
       that the feed's home moved — nothing is inferred from the counts), AND
     * the baseline recorded ``:GraphEvent`` nodes, AND
     * this sweep sees NONE of them, AND
-    * this sweep's census is non-empty (a FAILED count query must not read as
-      "everything was retired" — that would blank the guards for every label).
+    * the emptiness is MEASURED, not a failed count (``census_ok``).
+
+    ⛔ ``census_ok`` IS THE CALLER'S, BECAUSE ``{}`` IS AMBIGUOUS (review P2): an
+    empty dict is what a graph with no counted labels AND a count query that
+    raised both look like here. The caller holds the distinction — it caught (or
+    did not catch) the exception — so this function refuses to guess it. The
+    fail-closed reading is the DEFAULT (``census_ok=False``): a census nobody
+    proved must never blank a loss guard for every label. ⚠️ A successful
+    all-``:GraphEvent`` census now reaches ``census_ok=True`` and the exemption
+    fires, which is the `drop_pct: 100` false accusation this guard exists to
+    avoid.
 
     ⛔ THE EXEMPTION IS SCOPED TO ONE LABEL. It subtracts ``:GraphEvent`` and
     removes ``:GraphEvent`` from the per-label breaches; ``Point``, ``Object``,
@@ -516,7 +526,9 @@ def _graph_events_retired_by_cutover(
     """
     prev_n = int((prev_counts or {}).get(_GRAPH_EVENT_LABEL, 0) or 0)
     now_n = int((current_counts or {}).get(_GRAPH_EVENT_LABEL, 0) or 0)
-    if prev_n <= 0 or now_n > 0 or not current_counts:
+    if prev_n <= 0 or now_n > 0:
+        return 0
+    if not current_counts and not census_ok:
         return 0
     try:
         from tortoise.event_record import is_record_only
@@ -2315,9 +2327,11 @@ def _backup_graph(
 
     # ── Query per-label counts (before dump — same snapshot window). ──
     label_counts: dict[str, int] = {}
+    label_census_ok = True
     try:
         label_counts = query_label_counts(g)
     except Exception:
+        label_census_ok = False
         logger.warning("per-label count query failed for %s — continuing", graph_name)
 
     # ── #8660: read the graph's completed-repair count in the SAME snapshot
@@ -2389,7 +2403,7 @@ def _backup_graph(
     # false `KIND_DATA_LOSS_CANDIDATE` at `drop_pct: 100` for the exact
     # transition this guard exists to accept (review P2).
     retired_graph_events = _graph_events_retired_by_cutover(
-        prev_label_counts, label_counts)
+        prev_label_counts, label_counts, census_ok=label_census_ok)
     effective_prev_count = prev_node_count - retired_graph_events
 
     # ── Empty-content transition guard (no state.json write on fire). ──
