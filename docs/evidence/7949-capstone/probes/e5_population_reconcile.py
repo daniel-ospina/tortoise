@@ -70,6 +70,13 @@ CORPUS_DIR = REPO_ROOT / "tests" / "eval" / "write_path"
 
 def reconcile() -> dict:
     """The per-session table plus the two-vocabulary evidence. Pure; no network, no DB."""
+    raise SystemExit(
+        "ARCHIVED (#15731): this probe reads `tools.capstone_preregistration_check` — "
+        "`parse_pins` / `derive_corpus_facts` — which was DELETED with the #7949/#9075 pin "
+        "suite under the #14948 ruling. The numbers it produced are the committed evidence "
+        "(README §E5, `e5-rescore.json`, `preregistration.json`); re-deriving them means "
+        "porting `parse_pins` from `tools/s3_prior_ablation.py` plus `derive_corpus_facts`, "
+        "which survives nowhere. Nothing re-checks this bundle any more.")
     from tests.eval.write_path import corpus, score_qualifiers
     from tools import capstone_preregistration_check as cpc
 

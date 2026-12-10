@@ -741,17 +741,17 @@ uv run python -m tests.eval.write_path.score_qualifiers \
 python3 -c "print(open('/tmp/e5-rescore.json','rb').read() == \
     open('docs/evidence/7949-capstone/e5-rescore.json','rb').read())"     # True  (44 092 B)
 
-# 3. the population question, answered mechanically
-uv run python docs/evidence/7949-capstone/probes/e5_population_reconcile.py
+# 3. the population question → ARCHIVED, no longer runnable (see the note below)
 ```
 
 > ⚠️ **ARCHIVAL NOTE (#15731).** Step 3 no longer runs: the probe imports
 > `tools/capstone_preregistration_check.py`, which was deleted with the `#7949`/`#9075`
 > pin suite under the `#14948` ruling (*"measuring the artifact is not measuring the
-> product"*). The numbers above are the committed evidence of that run — they are NOT a
-> live re-derivation. Re-deriving them means porting the two calls the probe makes
-> (`parse_pins`, `derive_corpus_facts`) into a fresh helper; `tools/capstone_verdict_check.py`
-> and `tools/s3_prior_ablation.py` still carry `parse_pins`.
+> product"*). The probe now exits with that message rather than an `ImportError`, and the
+> numbers above are the committed evidence of that run — they are NOT a live re-derivation.
+> Re-deriving them means porting the two calls the probe makes: `parse_pins` (which still
+> exists, in `tools/s3_prior_ablation.py`) and `derive_corpus_facts`, which survives
+> nowhere.
 
 ⇒ **E5 = RED on the absolute floor** (0.4800 < 0.80) with the ratio passing (1.0833) — the asymmetry
 the record required two bars to catch. Blocker **`#5087`** (S3 selection recovery), named by id and

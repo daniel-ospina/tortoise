@@ -19083,7 +19083,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "distributions\" — the dev-group registry wheels that `uv sync --frozen` "
         "re-resolves cold on every shard are what this cache exists to keep (NOT "
         "the torch set: that is `pip`'s cache, which this job restores read-only). "
-        "The `OVERRIDES:` line at .github/workflows/python-ci.yml:1033-1040 records "
+        "The `OVERRIDES:` line at .github/workflows/python-ci.yml:1006-1013 records "
         "why this job departs from the vendor's CI recommendation; use plain "
         "`uv cache prune`.")
 
