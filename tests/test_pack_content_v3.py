@@ -3,9 +3,10 @@
 Loads the REAL packs from the repo and verifies the converted manifests:
   - product-strategy: full §4 worked example — productDelivery chain
     (JTBD → useCase → feature → userJourney → workflow → requirement →
-    architecture — 7 steps, #405 step-0; the problem family anchors it via
-    the feature → customerProblem relation), `architecture` expansion
-    (subclassOf Document), customerProblem subclassOf Problem, `requirement`
+    component — 7 steps, #405 step-0; the terminal step was `architecture`
+    until #15643 replaced it, the problem family anchors it via
+    the feature → customerProblem relation), customerProblem subclassOf
+    Problem, `requirement`
     declared once as an Object kind (#7848 owner ruling), 2 extractable chain
     edges, extraction activation + enforcement defaults (useCase → retry).
   - dev: epicToCode chain (epic → issue → code) + kindDefs (architectureDoc
@@ -90,7 +91,7 @@ class TestProductDeliveryChain:
         chain = ps.chains[0]
         assert chain["steps"] == [
             "jobToBeDone", "useCase", "feature", "userJourney",
-            "workflow", "requirement", "architecture",
+            "workflow", "requirement", "component",
         ]
         # Chain resolves post-load (zero errors == every step resolved,
         # incl. bare `workflow` → core kind and the new kinds).
@@ -103,12 +104,19 @@ class TestProductDeliveryChain:
     def test_new_kinds_declared(self, registry):
         ps = registry.get_pack("product-strategy")
         assert "requirement" in ps.object_kinds
-        assert "architecture" in ps.object_kinds
+        # #15643: `architecture` is replaced by these two; it is not declared at
+        # all any more (stored rows read through LEGACY_KIND_ALIASES).
+        assert "component" in ps.object_kinds
+        assert "interface" in ps.object_kinds
+        assert "architecture" not in ps.object_kinds
         assert "customerProblem" in ps.object_kinds
+        # `architecture: Document` was the last shipped `subclassOf` whose parent
+        # is a core ENTITY type rather than an Object child; it went with the
+        # kind, and neither replacement declares one (no core kind is their
+        # genus).
         assert ps.kind_subclasses == {
             "feature": "WorkItem",
             "requirement": "WorkItem",
-            "architecture": "Document",
             "customerProblem": "Problem",
             "capability": "other",  # #15684 — the honest default parent
         }
@@ -116,12 +124,22 @@ class TestProductDeliveryChain:
 
 
 class TestArchitectureExpansion:
-    """`architecture: Document` must expand (slice 4a fix, R6 §6.2a)."""
+    """`Document` as an expansion root, and the pair #15643 removed.
 
-    def test_architecture_expands_from_document(self, registry):
+    `expand_kind("Document")` must stay a ROOT (slice 4a fix, R6 §6.2a). The
+    shipped catalog no longer has a `Document` subclass — `product-strategy:
+    architecture` was the last one and #15643 removed it with the kind — so this
+    asserts the removal AND that the root still answers; the CAPABILITY (a core
+    ENTITY type as a `subclassOf` parent does expand) is pinned where a
+    declaration still exists for it, on the v3 format fixture
+    (`tests/test_pack_kinds.py::TestCoreEntityExpansionFix::
+    test_document_expands_architecture_subclass`).
+    """
+
+    def test_document_is_still_an_expansion_root(self, registry):
         expanded = registry.expand_kind("Document")
         assert "Document" in expanded
-        assert "product-strategy:architecture" in expanded
+        assert "product-strategy:architecture" not in expanded
 
     def test_workitem_expansion_includes_ps_kinds(self, registry):
         """Issue target: expand_kind('WorkItem') includes ps:feature/requirement."""
@@ -273,7 +291,7 @@ class TestExtractableRelations:
         assert len(extractable) == 2
         assert [(r["predicate"], r["fromKind"], r["toKind"]) for r in extractable] == [
             ("addresses", "product-strategy:useCase", "product-strategy:feature"),
-            ("addresses", "product-strategy:requirement", "product-strategy:architecture"),
+            ("addresses", "product-strategy:requirement", "product-strategy:component"),
         ]
 
     def test_existing_relations_not_extractable(self, registry):
@@ -473,10 +491,15 @@ class TestDevManifest:
         assert "requirement" not in dev.point_kinds
 
     def test_architecture_doc_link_note(self, registry):
+        # #15643: the note names the SUCCESSOR kind — `product-strategy:architecture`
+        # was retired with the concept it labelled. `architectureDoc` itself stays
+        # on the document-GENRE axis (out of scope), and its `nearMisses` target
+        # must still resolve cross-pack or the whole `dev` pack is isolated.
         dev = registry.get_pack("dev")
         desc = dev.kind_defs["architectureDoc"]["description"]
-        assert "product-strategy:architecture" in desc
-        # nearMisses target `architecture` resolves cross-pack (single ns)
+        assert "product-strategy:component" in desc
+        assert "product-strategy:architecture" not in desc
+        # nearMisses target `component` resolves cross-pack (single ns)
         assert not registry.errors
 
 

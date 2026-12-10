@@ -863,18 +863,25 @@ class TestRelationWriteVerdict:
         # 42 -> 43 IS A NAMED ADDITION (#15684, owner ruling 2026-12-09):
         # `product-strategy:realises` (feature -> capability), the edge that keeps
         # a capability distinct from the feature implementing it.
+        # 43 -> 45 IS ALSO NAMED (#15643): TWO new product-strategy declarations,
+        # `component —realises→ feature` (the ruled semantics: the concrete thing
+        # realises the capability it embodies) and `component —hasPart→ interface`
+        # (the ruling's own words: an interface is "a part of a component", never
+        # a peer). They exist so the two kinds that replace `architecture` are
+        # connectable rather than island objects.
         # A FURTHER drop would be a deletion; a rise is a new declaration that must
         # be named here.
-        assert len(relations) == 43, (
+        assert len(relations) == 45, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "
             "connections, 39 after, 42 after #7860's goal-measurement spine "
             "(`dev:measuredBy` + `dev:hasTarget` ×2), 43 after #15195 added the "
             "declaration-only choice-set row, 42 since the 2026-12-08 collapse "
-            "merged `competesWith`+`options` into `mutuallyExclusive`, and 43 "
+            "merged `competesWith`+`options` into `mutuallyExclusive`, 43 "
             "since #15684 added `product-strategy:realises` (feature -> "
-            "capability)"
+            "capability), and 45 since #15643 added `component —realises→ "
+            "feature` and `component —hasPart→ interface`"
         )
         reported = {
             (r["pack"], r["predicate"])
@@ -1748,7 +1755,15 @@ class TestCoreHierarchy:
         is deliberately not in `CORE_SUBCLASSES` (a document is a `:Source`,
         §4.4) and is not a classifiable kind at all — a document is classified
         by its `documentKind` genre (§5), so no `core:Document` candidate exists
-        or is owed.
+        or is owed. ⛔ #15643 deleted that pair with the kind, so the exception
+        currently has an EMPTY population. `Document` therefore stays ALLOWED as
+        the one documented exception rather than becoming a hard ban: a pack that
+        legitimately declares a Document subclass must not red this pin with a
+        message that reads as a regression. The CAPABILITY (a core ENTITY type
+        accepted as a `subclassOf` parent, and expanding as a root) is pinned
+        where a declaration exists for it — on the v3 format fixture,
+        `tests/test_pack_kinds.py::TestCoreEntityExpansionFix::
+        test_document_expands_architecture_subclass`.
         """
         spec = compile_kind_index_spec(packs_dir=PACKS_DIR)
         assert spec, "the classifier kind index came back empty"
@@ -1756,11 +1771,11 @@ class TestCoreHierarchy:
 
         parents = {parent for p in shipped.packs.values()
                    for parent in p.kind_subclasses.values()}
-        assert parents >= {"Project", "WorkItem", "Problem", "Document"}, parents
+        assert parents >= {"Project", "WorkItem", "Problem"}, parents
 
         missing = sorted(parent for parent in parents
                          if f"core:{parent}" not in spec)
-        assert missing == ["Document"], (
+        assert set(missing) <= {"Document"}, (
             "a declared `subclassOf` parent is not a classifier candidate, so a "
             "narrative of that kind can never be classified to it: "
             f"{missing}")
@@ -1855,12 +1870,21 @@ class TestCoreHierarchy:
         subclasses. Those are genres of a `:Source` (§5), not kinds of the
         Document entity type, and widening Document to them would make
         `search(kind='Document')` return every plan and transcript as a
-        document-kind match. The pack-declared subclass must keep working.
+        document-kind match.
+
+        #15643 deleted the only PACK-declared Document subclass
+        (`product-strategy:architecture`) together with the kind, so the pack
+        half of this pin is now its ABSENCE — asserted only for the RETIRED kind.
+        A future pack that legitimately declares a Document subclass must not red
+        this pin: the capability is real and is pinned on the v3 format fixture
+        (`tests/test_pack_kinds.py::TestCoreEntityExpansionFix::
+        test_document_expands_architecture_subclass`), which declares one on
+        purpose.
         """
         expanded = set(shipped.expand_kind("Document"))
         assert "Document" in expanded
-        assert "product-strategy:architecture" in expanded, (
-            "the PACK-declared Document subclass stopped expanding (§6.2a regression)")
+        assert "product-strategy:architecture" not in expanded, (
+            "a retired kind (#15643) is still expanding as a Document subclass")
         from tortoise.pack_registry import CANONICAL_DOCUMENT_KINDS
 
         genres = set(CANONICAL_DOCUMENT_KINDS) - {"Document"}

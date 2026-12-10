@@ -111,7 +111,10 @@ class TestMasterList:
         for name, c in m["chains"].items():
             assert c["path"], f"chain {name} has an empty path"
             assert c["note"]
-        assert m["chains"]["productDelivery"]["path"][-1] == "architecture"
+        # #15643: the terminal step is `component`, not `architecture` — the
+        # latter is not a declared kind any more, and a chain that ends at a kind
+        # no pack declares has no position, so its last hop is unenforceable.
+        assert m["chains"]["productDelivery"]["path"][-1] == "component"
 
     def test_master_kind_forms(self):
         m = v2.build_master_list()

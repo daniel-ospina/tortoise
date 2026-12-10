@@ -84,7 +84,14 @@ class TestKindIndexBuild:
         eventKinds land in "events", object/document kinds in "objects";
         pack pointKinds are NOT classifiable (points = statement only,
         FIX A) — point-only kinds never appear in the spec."""
-        assert spec["product-strategy:architecture"]["section"] == "objects"
+        # #15643 retired `product-strategy:architecture` (it supplied no identity
+        # criterion) and replaced it with these two, both on the object axis. The
+        # old label is ABSENT from the spec because it is not a declared kind — the
+        # classifier is never offered it, and stored rows are reached through
+        # `LEGACY_KIND_ALIASES` on the read path instead.
+        assert spec["product-strategy:component"]["section"] == "objects"
+        assert spec["product-strategy:interface"]["section"] == "objects"
+        assert "product-strategy:architecture" not in spec
         assert spec["core:Project"]["section"] == "objects"
         assert spec["core:decision"]["section"] == "events"
         # synthesized declared kinds (FIX L): event/doc kinds without a

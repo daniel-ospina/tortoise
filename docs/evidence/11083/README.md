@@ -33,7 +33,7 @@ is a GRAPH fact, so it is compared by `tests/test_pack_logic_writeprobe_11083.py
 instead — a check that needs a database is run rarely, and that is how an
 artifact rots.
 
-## Baseline at this stamp — 7 packs, 49 declared (43 relations + 6 hierarchies), 45 distinct connections, 0 load errors
+## Baseline at this stamp — 7 packs, 51 declared (45 relations + 6 hierarchies), 47 distinct connections, 0 load errors
 
 ⚠️ **Rows ≠ connections.** `pack_hierarchy` calls a `hierarchies[]` entry and a
 `relations[]` row over the same pack + pair + meaning *"one declaration spelled
@@ -42,7 +42,7 @@ twice"*, and **4 of the 6 hierarchy rows are exactly that** (`dev` theme→epic,
 product→feature). The artifact derives both numbers from each hierarchy row's own
 `restates_relation` (`population.declared` / `population.restated_hierarchy_rows`
 / `population.distinct_connections`) rather than leaving the subtraction to a
-paragraph: 49 rows are 45 distinct connections, and the 2 that no `relations[]`
+paragraph: 51 rows are 47 distinct connections, and the 2 that no `relations[]`
 row declares **in the same direction** are venture's.
 
 ⚠️ **The join is ORDERED** — `pack_hierarchy._matching_row` matches the same
@@ -58,17 +58,17 @@ RULE only, because only a computed cell may carry a count.
 
 | | before #11083 | after #11083 | at this stamp |
 |---|---|---|---|
-| `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev:addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) | **41** (`#15684` added `product-strategy:realises` — the only writable change; the 2026-12-08 collapse had already been measured at the base) |
+| `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev:addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) | **43** (`#15684` added `product-strategy:realises` (`feature → capability`), and `#15643` added the two that make its replacement kinds connectable — `product-strategy:realises` (`component → feature`) + `product-strategy:hasPart`; the 2026-12-08 collapse had already been measured at the base) |
 | `declaration-only` | 0 | **1** (`pm:onBoard`) | **2** (`pm:onBoard`, `product-strategy:mutuallyExclusive`) |
 | `predicate-not-in-allowlist` | 4 (all `pm`) | **0** | **0** |
-| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **49** (`#15195`'s six-to-three collapse replaced `competesWith` + `options` with the one `mutuallyExclusive` row, leaving 48, and `#15684` added `realises`) |
+| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **51** (`#15195`'s six-to-three collapse replaced `competesWith` + `options` with the one `mutuallyExclusive` row, leaving 48; `#15684` added `realises` (`feature → capability`); `#15643` added `component —realises→ feature` and `component —hasPart→ interface`) |
 
-⚠️ **The three verdict rows count the 43 `relations[]` rows only**, while `declared
-population` counts **49** rows over BOTH surfaces: the census's `verdicts` filters
-`surface == "relations"` (`tools/pack_relation_census.py`). Over all 49 rows it is
-**47 `writable` / 2 `declaration-only`** — the 6 `hierarchies[]` rows are all `writable`, so
-they never appear in the verdict rows at all. Do not read `41 + 2 = 43` against the `49`
-two rows below it as a gap.
+⚠️ **The three verdict rows count the 45 `relations[]` rows only**, while `declared
+population` counts **51** rows over BOTH surfaces: the census's `verdicts` filters
+`surface == "relations"` (`tools/pack_relation_census.py`). Over all 51 rows it is
+**49 `writable` / 2 `declaration-only`** — the 6 `hierarchies[]` rows are all `writable`, so
+they never appear in the verdict rows at all. Do not read `43 + 2 = 45` against the `51`
+two rows below it as a gap: the gap is the 6 hierarchies.
 
 `written`, measured by the write probe (one node per declared KIND, cached and
 reused; a row whose `from_kind` and `to_kind` are the same kind mints its
@@ -77,7 +77,7 @@ the row's own write path invoked, the graph read back):
 
 | shape | rows | what it means |
 |---|---|---|
-| `direct` | 10 | a real `(:Object)-[:p]->(:Object)` (or `->(:Subject)`) edge — 4 relations (`dev:hasPart`, `dev:dependsOn`, `dev:ownedBy`, `product-strategy:realises`) + 6 declared hierarchies |
+| `direct` | 12 | a real `(:Object)-[:p]->(:Object)` (or `->(:Subject)`) edge — 6 relations (`dev:hasPart`, `dev:dependsOn`, `dev:ownedBy`, `product-strategy:realises` twice — `feature → capability` from `#15684` and `component → feature` from `#15643` — and `#15643`'s `product-strategy:hasPart`) + 6 declared hierarchies |
 | `mediated` | 37 | the relation IS persisted and the two ends ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)` (the destination is `(:Object)` or `->(:Subject)`, same as the `direct` row). A different graph from a direct edge, which is why this column exists |
 | `none` | 2 | `pm:onBoard`, `product-strategy:mutuallyExclusive` — `declaration-only`, reason printed in the row |
 

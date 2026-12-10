@@ -254,11 +254,18 @@ EVENTS = {
 # "jobToBeDone" is the design doc's JTBD (product-strategy:jobToBeDone).
 CHAINS = {
     "productDelivery": {
+        # #15643: the terminal step is `component`. It was `architecture` — a kind
+        # that supplied no identity criterion (it took 31 % of assignments on a real
+        # document and produced 11 of the 14 misses with a stated gold label) and
+        # was replaced by `component` + `interface`. This table is the chain's
+        # CANONICAL home in the engine and `packs/product-strategy/manifest.yaml`
+        # declares the same path; a chain whose two homes disagree is silently
+        # mis-enforced, so both carry `component`.
         "path": ["jobToBeDone", "useCase", "feature", "userJourney",
-                 "workflow", "requirement", "architecture"],
+                 "workflow", "requirement", "component"],
         "note": ("Customer value flows toward delivery: customers connect to "
-                 "JTBDs/use cases, not directly to architecture. A customer "
-                 "mapped straight to an architecture requirement re-maps to "
+                 "JTBDs/use cases, not directly to components. A customer "
+                 "mapped straight to a component re-maps to "
                  "the nearest chain position."),
     },
     "epicToCode": {
@@ -10771,8 +10778,8 @@ def validate_chains(embed_list: dict, master: dict | None = None) -> list[dict]:
 
     Checks entity co-mentions in about_entities: when two kinds belong to the
     SAME chain and the pair is listed in reverse chain order, that is a
-    direct-edge violation (e.g. a customer connected straight to an
-    architecture requirement). When the nearest intermediate kind already
+    direct-edge violation (e.g. a customer connected straight to a
+    component). When the nearest intermediate kind already
     exists in the embed list's entities, the fix is possible → action
     'repaired' (connect via the intermediate); otherwise 'warned'.
     """
