@@ -564,16 +564,19 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
         # BINDS its types — `:IMPL|NAND|hasPart` off the anchor to an operator node,
         # `:IMPL|NAND|hasPart` on to the related claim, plus a direct `:IMPL|NAND`
         # leg — so the sketch OVERSTATED the read it described. And a pseudo-query
-        # sitting in a prose field is a false positive for `#7948`'s census, which
-        # derives an all-type walk from any governed `MATCH … -[r]- …` string and
+        # sitting in a prose field WAS a false positive for `#7948`'s census (that
+        # gate is deleted — see below), which
+        # derived an all-type walk from any governed `MATCH … -[r]- …` string and
         # would have had to carry this documentation string as an `EMPTY_PATTERN`
         # EXCLUSION — a register whose three legal grounds all excuse a REAL read
         # site by a fact about the pattern's schema (type-restricted, endpoints
         # outside every `aboutObject` triple, structural degree/existence test),
-        # stated in `tests/_about_call_time_census.py` and in §13 of
-        # `docs/architecture/STORAGE-ARCHITECTURE.md`. A fourth, prose-based ground
-        # ("this string is never executed") would widen a gate to accommodate a
-        # comment; §13 enumerates real readers and this entry is not one of them.
+        # stated in §13 of `docs/architecture/STORAGE-ARCHITECTURE.md`. A fourth,
+        # prose-based ground ("this string is never executed") would widen a gate to
+        # accommodate a comment; §13 enumerates real readers and this entry is not one
+        # of them. ⚠️ The census gate and its `_about_call_time_census.py` derivation
+        # were deleted by `#14948` (#15732) — they measured the document, not the
+        # product — so §13's table is now prose, un-gated.
         cypher="not a query — the cache's neighbour answer is a two-leg operator "
                "hop over `IMPL|NAND|hasPart` edges plus a direct `IMPL|NAND` leg, "
                "labelled from the operator node's `op_type`/`label` and an `idx` "
@@ -680,8 +683,9 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
         # Point/Subject/Object/Source by `id`, Event by `eventId`, Source also by
         # `url` — and `_get_auto_detect` then takes the FIRST branch's hit.
         # Writing an all-label `MATCH (n) WHERE n.id = … OR n.eventId = …` here
-        # would both misdescribe it and mint a governed all-type pattern that
-        # #7948's census would have to carry as an exclusion (#12941 review
+        # would both misdescribe it and mint a governed all-type pattern that the
+        # (since-deleted) `#7948` census would have had to carry as an exclusion
+        # (#12941 review
         # P2-3).
         cypher="a UNION of label-scoped, indexed id lookups (Point/Subject/"
                "Object/Source by id, Event by eventId, Source also by url), "
@@ -709,8 +713,9 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
         name="session-accessor",
         status=NOT_SERVED,
         # ⚠️ NOT a query — words, for the reason `anchored-neighbours` gives: a
-        # `MATCH (` literal in this field is a #7948 census candidate, and this
-        # entry was added with one (#12941 review P2-2).
+        # `MATCH (` literal in this field was a `#7948` census candidate (that
+        # census is deleted by `#14948`/#15732, but the reason to keep this field
+        # prose stands, and this entry was added with a `MATCH`)
         cypher="an AgentSession `:Event` addressed by `session_id`; and the "
                "durable `:Session` node read by "
                "`TortoiseSDK._read_captured_session`, whose TURNS are already "

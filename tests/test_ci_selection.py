@@ -15146,7 +15146,7 @@ def _duration_manifest(heavy: dict[str, float],
 # #2148 (the batch fold's PR #10726) review P3: the map's own ENTRY RULE is that a
 # fast file added by a PR must carry a `durations:` row at all — "a default is not a
 # reading" — and the coverage FLOOR cannot police it, because the floor is a RATIO
-# (`duration_coverage_issues()` against 0.90, ~70 files of headroom here). Nothing reds
+# (`duration_coverage_issues()` against 0.90, large headroom here). Nothing reds
 # on a missing row today, which is exactly why it needs a pin: the rule was enforced by
 # hand once (`test_substrate_map.py`) and silently missed twice.
 #
@@ -15452,7 +15452,7 @@ ROWED_BY_THIS_FOLD = (
     # coerce, compact changes only the layout, the read is per CALL). A file this fold
     # ADDED and registered on `core`, which is what puts it in `fast_pool()`, and it
     # shipped WITHOUT a `durations:` row — `--integrity` stays green over the absence (a
-    # 0.90 RATIO check with ~70 files of headroom), so nothing reddened and the file packed
+    # 0.90 RATIO check with large headroom), so nothing reddened and the file packed
     # at `DEFAULT_FAST_WEIGHT` as an unread default, the #3400 regression this ENTRY RULE
     # exists for. Found by the review that rebuilt `integrity()`'s predicate from the head
     # manifest instead of reading the diff; the same defect its two sibling rows above
@@ -15547,34 +15547,30 @@ ROWED_BY_THIS_FOLD = (
     # named here, which a review caught. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not a local
     # reading (`#3400/#4348`).
     "test_own_site_fragment_targets.py",
-    # #14691 (PR #14723) — the T6 structure bundle's falsifiers. A file this fold ADDED,
-    # and its first cut shipped with NO surface row and NO `durations:` row at all: the
-    # required `manifest-integrity` leg redded (`manifest drift:
-    # ['test_14691_structure_evidence.py']`), and the larger half is the `#13826` shape
-    # recorded above — selection is surface->membership, so a file in no surface is
-    # selected by no diff class and the file's falsifiers would have run in NO CI leg,
-    # leaving the bundle's five verdicts guarded by nothing but prose. Listed here for
-    # the reason every row above states: the ENTRY-RULE pin iterates this EXPLICIT
-    # tuple, so a file nobody listed has no `durations:` row and nothing reds. ⛔ The row
-    # is the flat `DEFAULT_FAST_WEIGHT`, not a local reading — the refresher samples
-    # push-to-main runs, so a file a PR ADDS cannot have a junit figure yet
-    # (`#3400/#4348`).
-    "test_14691_structure_evidence.py",
-    # #14691 (PR #14812) — the T1-T5 noise bundle's falsifiers, the SIBLING of the row
-    # above and named for the same reason. It IS registered in both `surfaces[core]` and
+    # #14948 — `test_14691_structure_evidence.py`'s row is GONE with the file: the T6
+    # structure bundle's prose-vs-JSON pin measured an evidence REPORT rather than the
+    # product, which is the class `#14948` deletes (#15732 carries the deletion).
+    # `test_14691_noise_evidence.py` below is a DIFFERENT file and is KEPT — it is
+    # #14948's stated exception (the customer-facing noise proof, T1–T5).
+    # #14691 (PR #14812) — the T1-T5 noise bundle's falsifiers, named for the same reason
+    # the T6 row was (the two are SIBLINGS; the T6 one is the row deleted above). It IS registered in both `surfaces[core]` and
     # `durations:` (so `manifest-integrity` is green and selection reaches it), but its
     # `durations:` row was not listed here, so deleting that row redded nothing — the
     # ENTRY-RULE pin iterates this EXPLICIT tuple, which is the only place a row's
-    # EXISTENCE is graded (the coverage floor is a ratio with ~70 files of headroom, as
-    # the block comment above records). Benign only by accident today: the value equals
-    # `DEFAULT_FAST_WEIGHT`, so the shard weight would not move if the row vanished —
-    # and a shard weight that cannot move is not a pin. ⛔ The row is the flat
-    # `DEFAULT_FAST_WEIGHT`, not a local reading (`#3400/#4348`).
+    # EXISTENCE is graded (the coverage floor is a ratio with large headroom, as
+    # the block comment above records). ⚠️ WHEN THIS BLOCK WAS WRITTEN the value equalled
+    # `DEFAULT_FAST_WEIGHT` and the shard weight would not have moved had the row
+    # vanished; the 2026-12-07 sweep has since given it a measured reading
+    # (`durations: test_14691_noise_evidence.py: 1.4`, against
+    # `DEFAULT_FAST_WEIGHT = 2.0`), so the weight WOULD move now — which is why the
+    # ENTRY-RULE pin is the thing that grades the row, not the weight. ⛔ The row was
+    # the flat `DEFAULT_FAST_WEIGHT` when it was added, not a local reading
+    # (`#3400/#4348`).
     "test_14691_noise_evidence.py",
     # #5058 (this PR) — the cost-attribution pins. Registered in `surfaces[core]`,
     # `surfaces[api]`, `surfaces[eval]` and `durations:` (so `manifest-integrity` is green
     # and a diff to any of the three surfaces reaches it), but a `durations:` row nobody
-    # lists here is graded by NOTHING: the coverage floor is a ratio with ~70 files of
+    # lists here is graded by NOTHING: the coverage floor is a ratio with large
     # headroom, and the ENTRY-RULE pin iterates this EXPLICIT tuple — which is the only
     # place a row's EXISTENCE is graded. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not
     # a local reading (a file a PR ADDS cannot have a junit figure yet, `#3400/#4348`).
@@ -15638,7 +15634,7 @@ def test_every_fast_file_this_fold_rows_carries_a_durations_row():
     (`test_the_eviction_suite_is_in_the_entry_rule_set_13123`, `…_14357_…_14362`,
     `…_record_chain_suite_…_7879`, the `_13110` pair) each cover ONE row, so the
     remaining members were uncovered: dropping one of their rows left `--integrity`
-    green (its coverage check is a 0.90 RATIO with ~70 files of headroom) and nothing
+    green (its coverage check is a 0.90 RATIO with large headroom) and nothing
     reded. The header states an enforcement, so the enforcement must exist.
 
     Red on a dropped row: delete any `durations:` entry this tuple names.
@@ -16081,8 +16077,8 @@ def test_the_entry_rule_bites_on_the_two_rows_this_fold_registered():
     Reconstructed from the LIVE map by dropping rows, the same way the #2148 pin above
     reconstructs its own pre-fix state: the assertion is then about the map this PR
     shipped, and a later reader can re-derive it without an invented fixture.
-    `--integrity` cannot stand in for this: the coverage check is a 0.90 RATIO with ~70
-    files of headroom, so it was green over both missing rows.
+    `--integrity` cannot stand in for this: the coverage check is a 0.90 RATIO with large
+    headroom, so it was green over both missing rows.
 
     ⛔ ONE row at a time, never both together. `pre_fix = {k: v for k, v in real.items()
     if k not in added}` removes both names UNCONDITIONALLY, so both are absent from the
@@ -16474,7 +16470,7 @@ def test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading():
     durations-map arithmetic cut, #14419) stayed green through it, because a local
     reading is a row like any other; the coverage floor could not see it either
     (it is a RATIO
-    with ~70 files of headroom). Nothing reds on a hand-picked shard weight, which
+    with large headroom). Nothing reds on a hand-picked shard weight, which
     is precisely why it needs its own pin — `test_state_value_verbatim_10360.py` is
     the settled shape: state the local reading as a sanity bound and keep the flat
     default as the weight.
