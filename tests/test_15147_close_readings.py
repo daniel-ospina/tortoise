@@ -57,6 +57,29 @@ def _close(sdk, decision_id):
             for row in decision_readings.stored_close_readings(sdk, decision_id)}
 
 
+def _drop_about_edges(sdk, predicate: str, params: dict) -> None:
+    """Delete the ``about*`` edge(s) matching ``predicate`` — the #3586 gap.
+
+    ⛔ ONE raw write for BOTH callers: ``surface-guard``'s untyped-receiver
+    ratchet counts every ``.query(`` site and REFUSES an increase, so the
+    deletion this file needs twice shares one here rather than adding a third
+    (the same reason the sibling relationships file consolidates its two
+    ``_set_point_props`` writers). ``predicate`` is test-authored Cypher over the
+    already-bound ``e`` — never caller data — and every VALUE is still a
+    parameter.
+
+    ⛔ NOT the private ``_query`` alias. It is the SAME guarded path, so routing a
+    NEW raw write through it leaves the ratchet reporting "equal to the baseline,
+    so nothing was added" while a raw write WAS added — the residue metric would
+    answer CLEAN about a file that grew. CONSOLIDATE a site; never rename one to
+    hide it from the count.
+    """
+    _graph(sdk).query(
+        "MATCH (e:Event)-[r]->() WHERE type(r) STARTS WITH 'about' "
+        f"AND {predicate} DELETE r",
+        params=params)
+
+
 def test_a_concluded_decision_records_one_reading_per_option(sdk):
     """The close record IS the ranking: value, unit, as-of, source, basis.
 
@@ -396,14 +419,7 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
     # to the same option. A non-reading sibling is deliberate —
     # `_recorded_readings` overwrites per option with no ORDER BY, so a second
     # *reading* of the same option would make this assertion order-dependent.
-    # `_query`, not `query`: the write is the SAME guarded path (`_query` keeps
-    # `_bar`, the cache-write refusal and the numeric guards — see
-    # `projection/__init__.py`), but the ordinary-word receiver would add one to
-    # the `sdk_privatise` untyped-receiver RATCHET, which reds on any addition.
-    _graph(sdk)._query(
-        "MATCH (e:Event {optionId: $o})-[r]->() "
-        "WHERE type(r) STARTS WITH 'about' DELETE r",
-        params={"o": option_id})
+    _drop_about_edges(sdk, "e.optionId = $o", {"o": option_id})
     sibling = sdk._create_event("a sibling note, not this decision's reading",
                                 "Observation")
     sibling_id = sibling.get("eventId") or sibling["id"]
@@ -538,9 +554,7 @@ def test_a_reading_whose_about_link_never_landed_is_reported_every_time(sdk):
     # A HALF-written record, plus an `about*` gap on the row that survived.
     _graph(sdk).query("MATCH (e:Event {eventId: $i}) DETACH DELETE e",
                       params={"i": lost["eventId"]})
-    _graph(sdk).query(
-        "MATCH (e:Event {eventId: $i})-[r:aboutEvent]->() DELETE r",
-        params={"i": kept["eventId"]})
+    _drop_about_edges(sdk, "e.eventId = $i", {"i": kept["eventId"]})
 
     completed = decision_readings.close_readings(sdk, decision_id)
     assert [row["option_id"] for row in completed["written"]] == [lost["optionId"]]
