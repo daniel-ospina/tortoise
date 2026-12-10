@@ -1563,6 +1563,24 @@ def _grade_zero(was: Any, now: Any) -> str:
     return "regressed"
 
 
+def _grade_higher(was: Any, now: Any) -> str:
+    """Grade a ``higher`` metric: progress, but never permission while red.
+
+    ⛔ A `higher` metric that MOVED UP is not automatically clean. 0/False is the
+    "the good thing did not happen" value (`_verdict` reads it that way, and
+    `compare()`'s `unchanged` arm refuses it), so `-1 -> 0` on a source-link
+    delta is progress that is still red — not an improvement that may ship.
+    This is the third status the class needed: `zero` had `_grade_zero`,
+    `unchanged` re-read the red predicate, and this arm accepted `now > was`
+    alone. Measured in review: a crafted BEFORE of `-1` against a clean AFTER of
+    `0` certified `safe=True`, exit 0, over an AFTER receipt whose own verdict
+    said `paraphrase_source_not_attached`.
+    """
+    if now <= was:
+        return "regressed"
+    return "improved" if now else "improved-but-failing"
+
+
 def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     """Grade ``after`` against ``before``, per metric, in its own direction.
 
@@ -1667,7 +1685,7 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
                 # Two numbers always compare: the non-orderable case (a
                 # structured value) cannot reach this arm, and is refused below
                 # with `ungraded_orderable` so it reads as a non-comparison.
-                status = "improved" if now > was else "regressed"
+                status = _grade_higher(was, now)
             else:
                 status = "ungraded"
         elif type(was) is not type(now):
@@ -1688,7 +1706,7 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
         elif direction == "zero":
             status = _grade_zero(was, now)
         elif direction == "higher":
-            status = "improved" if now > was else "regressed"
+            status = _grade_higher(was, now)
         else:
             status = "ungraded"
         if direction == "ungraded":
