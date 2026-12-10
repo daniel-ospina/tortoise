@@ -164,11 +164,14 @@ _FALLBACK_SEMANTICS = {"addresses", "supports", "refutes", "mutuallySupportive",
                        # `pack_registry.SEMANTICS_VALUES`: it is what a standalone
                        # box's `validate()` gates on, so a missing value REFUSES a
                        # surface-legal map ("label 'access' not in the Layer-2
-                       # semantics vocabulary"). It lagged that set for three
-                       # values until it was measured while deleting the pin that
-                       # used to catch it (`#14948`, #15732). #15767 tracks
-                       # REMOVING this hand-synced duplicate; how (derive it, or
-                       # make an unknown label refuse loudly) is undecided there.
+                       # semantics vocabulary") — and that direction is graded by
+                       # `tests/test_business_map_filer.py::test_the_bare_box_vocabularies_gate_every_SHIPPED_value`,
+                       # which drives `validate()` with these literals installed. It
+                       # lagged that set for three values until it was measured while
+                       # deleting the pin that used to catch it (`#14948`, #15732).
+                       # #15767 tracks REMOVING this hand-synced duplicate; how
+                       # (derive it, or make an unknown label refuse loudly) is
+                       # undecided there.
                        "access", "realises", "serves"}
 try:
     from tortoise.ep import MECHANISM_REL_TYPES as _SHIPPED_OP_TYPES
