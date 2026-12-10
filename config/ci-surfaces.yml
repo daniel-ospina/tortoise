@@ -18,11 +18,15 @@ version: 1
 # how this block went stale twice. TWO pins are authoritative, and only ONE of
 # them recomputes from the map rather than trusting a quoted number:
 #
-#   * the emission guard
-#     (`test_the_fast_shards_header_block_states_the_measured_emission`), which
-#     grades the per-shard `--emit-push-matrix` sentence further down in this
-#     block against the LIVE emission, so the figures in it are a graded claim
-#     and not merely prose — re-derive them with the verb, never carry them;
+#   * the emission guard — ⛔ THERE IS NO LONGER ONE:
+#     `test_the_fast_shards_header_block_states_the_measured_emission` was RETIRED
+#     as an artifact pin by `#15448`, because it compared the per-shard
+#     `--emit-push-matrix` sentence further down in this block against a LIVE
+#     emission and a re-pack was its only repair. Nothing grades that sentence
+#     against the live emission now, so it is an UNGRADED RECORD — re-derive it
+#     with the verb, never carry it; what survives reds the SHAPE, not the
+#     figures (`test_the_header_block_counts_the_shards_it_says_it_counts`,
+#     `test_the_fast_shards_header_block_states_no_span_twice`);
 #   * the lane-parity superset test below. It does NOT read the map: it pins
 #     label POLARITY (`shard_labels(2)` ⊂ `shard_labels(9)`), which is what the
 #     merge rail subtracts `main`'s published job names against.
@@ -255,7 +259,7 @@ version: 1
 # ⛔ ON THE BASE THIS DELTA WAS CUT AGAINST it did carry ONE `durations` key of its own
 # (`test_mcp_surface_eval.py`, `main`'s since `#15434`) — a HISTORY, not a claim about this head: at
 # THIS head no key arrives by registration at all, and the `durations` map the merge carried is
-# `main`'s own reading — 1,549 keys, with the 2026-12-07 sweep instant on both sides — a sweep is not
+# `main`'s own reading, with the 2026-12-07 sweep instant on both sides — a sweep is not
 # a registration.
 # ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
 # CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
@@ -317,7 +321,8 @@ version: 1
 # pre-`#14911` `six at 789.9 / six at 790.0`, and the `ten at 791.3 / two at 791.2` and
 # `ten at 791.1 / two at 791.2` this block stated before these registrations re-packed the bins —
 # NONE of which describes this tree, and a carried figure is the class
-# `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS TREE with
+# `test_the_fast_shards_header_block_states_the_measured_emission` used to red; that guard was RETIRED
+# by `#15448`, so nothing reds a carried figure here any more. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS TREE with
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
 # `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`) from `main`'s own merge
@@ -458,8 +463,9 @@ version: 1
 # NOT restated here: both parents had re-derived it, and the `merge=union` fold of this file printed
 # it TWICE, with figures that disagreed with each other and with the emission this tree actually
 # produces. That is the #5373 splice `test_the_fast_shards_header_block_states_no_span_twice` reds.
-# ⛔ THIS IS THE ONLY GRADED EMISSION CLAUSE IN THIS BLOCK, on purpose: it is the copy
-# `test_the_fast_shards_header_block_states_the_measured_emission` reads, while the re-derivations
+# ⛔ THIS IS THE ONLY EMISSION CLAUSE IN THIS BLOCK MEANT TO DESCRIBE THE LIVE TREE, on purpose —
+# and the guard that graded it (`test_the_fast_shards_header_block_states_the_measured_emission`) was
+# RETIRED as an artifact pin by `#15448`, so it is an UNGRADED record too, while the re-derivations
 # elsewhere in the block are RECORDS bound to their own revisions. `merge=union` (#5373) applies both
 # parents' hunks with NO conflict marker, so a fold of two re-derivations SPLICES both clauses into
 # this block while every arithmetic reader still finds one it agrees with — the decay
@@ -965,11 +971,11 @@ version: 1
 # and so cannot be a delta against `main`. A census measures exactly ONE tree — re-measure it with
 # `ci_selection.fast_pool(ci_selection.load_manifest())` at the head you cite.)
 # ⛔ HISTORICAL-POOL-CENSUS-END
-# The name lists are what the guard COMPARES against the live emission
-# (`test_the_fast_shards_header_block_states_the_measured_emission`), and
-# `test_the_fast_shards_header_block_states_no_span_twice` pins that this header states ONE
-# derivation, so they are a graded claim about THIS head — a fold re-derives them with the verb, it
-# never carries them.
+# The name lists used to be what the emission guard COMPARED against the live emission
+# (`test_the_fast_shards_header_block_states_the_measured_emission`, RETIRED by `#15448`). What
+# survives is `test_the_fast_shards_header_block_states_no_span_twice`, which pins that this header
+# states ONE derivation — so the lists are an UNGRADED record about THIS head: a fold re-derives
+# them with the verb, it never carries them.
 
 # ⛔ THIS BLOCK ARRIVED SPLICED AGAIN AT THE `origin/main` `4b2fba3e8a` MERGE, and the repair is
 # recorded rather than hidden: `config/ci-surfaces.yml` carries a `merge=union` driver, so the fold
@@ -1134,11 +1140,12 @@ version: 1
 # rather than a landing, so nothing above is "since then". Those numerals are a `tools/ci_selection.py --emit-push-matrix` snapshot at the
 # trees they name — re-derive them with that verb rather than trusting them.
 #
-# The promise is GRADED, not just stated:
-# `tests/test_ci_selection.py::test_the_fast_shards_header_block_states_the_measured_emission`
-# compares the per-shard clause above against the live emission (and its own `ceil(...)` operand
-# against the emitted watchdog), so a carried figure reds a required leg instead of shipping, which
-# is how this block went stale before this guard existed (#11298 review cycle 5, #14015, #14296).
+# The promise is NOT graded: the arm that graded it
+# (`tests/test_ci_selection.py::test_the_fast_shards_header_block_states_the_measured_emission`)
+# compared the per-shard clause above against a live emission, and was RETIRED as an artifact pin by
+# `#15448` because a re-pack was its only repair — so a carried figure here ships silently now, and
+# re-deriving it with the verb is the whole safeguard. (What still reds is the SHAPE:
+# `..._states_no_span_twice` and `test_the_header_block_counts_the_shards_it_says_it_counts`.)
 # ⛔ The cap was NOT moved: `test_the_test_job_carries_no_unbounded_cache_post_step` says raising it
 # re-opens `#3239`'s stale-head exposure, and the SUM grew from the POOL, not from the pre-suite
 # terms (those are measurements and file facts).
@@ -15439,7 +15446,7 @@ durations:
   test_body_cap_sweep.py: 188.4  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 3.8
   test_agent_signup_idempotency.py: 4.1  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 10.9
   test_ep_local_395.py: 25.1  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 16.4
-  test_15147_ep_scenario.py: 4.7  # new in #15147 S8; no junit-census row exists yet, so this is a MEASURED READING rather than a default. The count moved as review rounds added cases and the note carries the chain rather than only the newest number: 14 cases in 9.37 s (the PR's first head), 16 in 7.18-8.70 s (the evidence/ratchet round), 18 in 10.20 s (the test-hardening round), 20 in 8.76 s (the isolated-claim/limits round) 32 in 11.09 s (the participation/typed-refusal round), 40 in 26.26 s (the prior-provenance/numeric-boundary round) 41 in 19.07 s (the in-loop-pin round) 43 in 14.51 s (the operand-scale/baseline-coverage round) and 44 in 16.21 s (the header-truth/n-ary-scale round) — each measured whole-file with `uv run python tools/test_lane.py run -- tests/test_15147_ep_scenario.py -q -p no:cacheprovider` on a private lane box. ⛔ THE WEIGHT IS NOT THE SLOWEST READING ANY MORE, and that is stated rather than implied: 32 cases measure ~12.6 s, so the registered 10.0 is roughly 20% LIGHT. It is left at 10.0 deliberately, because re-cutting it moves the per-shard `--emit-push-matrix` figures that the graded `fast_shards` header block asserts, and re-deriving that block inside a review-fix commit is the wrong trade — `tests/test_ci_selection.py::test_the_fast_shards_header_block_states_the_measured_emission` fails on a 12.6 row, measured. (The margin is one file on a ~30 m shard, so it does not threaten the budget.) `tools/ci_timing.py --refresh-durations` replaces BOTH the weight and this note from junit once a push-to-main sweep includes the file — that refresh is the owner of the re-cut, not this row. Every case builds per-test graphs and the twin-graph case builds TWO, so the header's flat 2.0 UNDERSTATED it by ~5x and mis-packed the bins by +0.8 s. — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 10.0
+  test_15147_ep_scenario.py: 4.7  # new in #15147 S8; no junit-census row exists yet, so this is a MEASURED READING rather than a default. The count moved as review rounds added cases and the note carries the chain rather than only the newest number: 14 cases in 9.37 s (the PR's first head), 16 in 7.18-8.70 s (the evidence/ratchet round), 18 in 10.20 s (the test-hardening round), 20 in 8.76 s (the isolated-claim/limits round) 32 in 11.09 s (the participation/typed-refusal round), 40 in 26.26 s (the prior-provenance/numeric-boundary round) 41 in 19.07 s (the in-loop-pin round) 43 in 14.51 s (the operand-scale/baseline-coverage round) and 44 in 16.21 s (the header-truth/n-ary-scale round) — each measured whole-file with `uv run python tools/test_lane.py run -- tests/test_15147_ep_scenario.py -q -p no:cacheprovider` on a private lane box. ⛔ THE WEIGHT IS NOT THE SLOWEST READING ANY MORE, and that is stated rather than implied: 32 cases measure ~12.6 s, so the registered 10.0 is roughly 20% LIGHT. It is left at 10.0 deliberately, because re-cutting it moves the per-shard `--emit-push-matrix` figures that the graded `fast_shards` header block asserts, and re-deriving that block inside a review-fix commit is the wrong trade — the arm that graded it (`tests/test_ci_selection.py::test_the_fast_shards_header_block_states_the_measured_emission`) failed on a 12.6 row, measured, and was itself RETIRED as an artifact pin by `#15448`. (The margin is one file on a ~30 m shard, so it does not threaten the budget.) `tools/ci_timing.py --refresh-durations` replaces BOTH the weight and this note from junit once a push-to-main sweep includes the file — that refresh is the owner of the re-cut, not this row. Every case builds per-test graphs and the twin-graph case builds TWO, so the header's flat 2.0 UNDERSTATED it by ~5x and mis-packed the bins by +0.8 s. — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 10.0
   # #6211: locally measured on this host, docker lane, whole-file wall time over
   # several runs (shape: 23 tests / 12-19 s; scale: 4 tests / 10-19 s incl. the
   # 3,353-claim fixture build). The spread is host load, not test content, so
@@ -17588,11 +17595,12 @@ durations:
   # said "not a claim about this head", the second said "measured both ways on this tree", so a
   # reader had no way to tell which copy was authoritative). It said "on this tree", and it is not:
   # the partition this head packs is stated ONCE, above, in the `fast_shards` header clause — the
-  # authority for it, re-derived with `--emit-push-matrix` and graded by
-  # `test_the_fast_shards_header_block_states_the_measured_emission`. ⛔ NO replacement figures are
+  # authority for it, re-derived with `--emit-push-matrix` (the arm that graded it,
+  # `..._states_the_measured_emission`, was RETIRED by `#15448`, so that clause is an ungraded
+  # record now). ⛔ NO replacement figures are
   # spelled HERE: a second parseable shard-figure sentence is a second claim, and the header block
-  # records why this map's prose refuses to carry one (`_emission_block_claims` merges a repeat at
-  # the same `est` into a claim larger than either sentence makes). The claim this row must make is
+  # records why this map's prose refuses to carry one (the retired `_emission_block_claims` helper
+  # merged a repeat at the same `est` into a claim larger than either sentence made). The claim this row must make is
   # the WEIGHT, and that is above — plus that the row moves NO shard: MEASURED by deleting the row's
   # weight while keeping its registration, the partition is IDENTICAL (measured both ways on its own
   # tree), so the `core` registration is what puts the file in the pool. ⛔ One claim, stated ONCE.
