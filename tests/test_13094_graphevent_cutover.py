@@ -32,7 +32,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tortoise import backup_sweep, choice_sets, event_store
+from tortoise import backup_sweep, choice_sets, event_store, webhook_delivery
 from tortoise import event_record as er
 
 
@@ -184,7 +184,7 @@ class _Graph:
         self.events = list(events)
         self.created_graph_events = 0
 
-    def _rows(self, sql: str):
+    def _rows(self, sql: str, params: dict | None = None):
         if "MATCH (m:GraphEventMeta) RETURN max(m.last_seq)" in sql:
             return [(self.meta_last_seq,)]
         if "MATCH (m:GraphEventMeta) RETURN max(m.last_seq), min(m.first_seq)" in sql:
@@ -200,6 +200,21 @@ class _Graph:
         if "MATCH (e:GraphEvent {event_id:$id}) RETURN count(e)" in sql:
             return [(0,)]
         if "SET m.first_seq" in sql:
+            # ⛔ THE FLOOR WRITE IS APPLIED, NOT MERELY RECORDED (review P2). A
+            # double that answers `[(None,)]` and forgets the SET makes every
+            # assertion about the resulting floor vacuous — `first_seq` cannot
+            # move under it — so the only thing a test can then check is that a
+            # statement was ISSUED, which is a shape pin: a legitimate rewrite of
+            # the statement reds it with the behaviour intact. Applying the SET
+            # lets the cutover tests assert the FLOOR ITSELF (the record's
+            # minimum, never `last_seq + 1`).
+            if self.meta_last_seq < 0 or self.meta_last_seq + 1 < 0:
+                nxt = event_store.MAX_INT64
+            else:
+                nxt = self.meta_last_seq + 1
+            mn = (params or {}).get("mn")
+            floor = nxt if mn is None else int(mn)
+            self.meta_first_seq = 0 if floor < 0 else floor
             return [(None,)]
         if "MERGE (m:GraphEventMeta)" in sql:
             return [(self.meta_last_seq,)]
@@ -213,7 +228,7 @@ class _Graph:
                                 "type": params["type"], "ts": params["ts"],
                                 "payload": params["payload"]})
             return _Rows([])
-        return _Rows(self._rows(cypher))
+        return _Rows(self._rows(cypher, params))
 
     ro_query = query
 
@@ -401,8 +416,9 @@ def test_the_record_floor_holds_on_the_record_READ_rung_too(store, monkeypatch):
     # the purges DO run on this rung (the graph copy is still trimmed)
     assert event_store.purge_expired(proj, retention_days=30) == 0
     event_store._refresh_first_seq(proj)
-    assert any("SET m.first_seq" in q for q in proj.g.queries), (
-        "the floor write did not run on the record_read rung")
+    assert proj.g.meta_first_seq == 1, (
+        "the floor must land on the RECORD's own minimum, not on the emptied "
+        "label's `last_seq + 1` — which is the false 410 this hazard is about")
     # …and the serving read answers from the record, not from the emptied label
     assert [r["event_id"] for r in event_store.read_after(proj, 0)] == \
         ["ev-1", "ev-2"]
@@ -511,22 +527,23 @@ def test_retention_purges_cannot_410_a_subscriber_on_the_record_home(store):
     the floor must stay at the record's own minimum.
     """
     proj = _proj()
-    _emit(proj, 1, "PointAdded", {"id": "p-1"}, "ev-1")
-    _emit(proj, 2, "PointAdded", {"id": "p-2"}, "ev-2")
+    _emit(proj, 5, "PointAdded", {"id": "p-1"}, "ev-1")
+    _emit(proj, 6, "PointAdded", {"id": "p-2"}, "ev-2")
 
     before = proj.g.meta_first_seq
     assert event_store.purge_expired(proj, retention_days=30) == 0
     assert event_store.purge_overflow(proj, max_events=1) == 0
     assert proj.g.meta_first_seq == before, (
         "a purge on the record home must not touch the graph's floor")
-    assert not any("SET m.first_seq" in q for q in proj.g.queries), (
-        "the purge path must not re-derive `first_seq` from an empty graph label")
 
-    # …and the floor the RECORD implies is the record's own minimum, so a
-    # subscriber parked below the head is served rather than expired.
+    # …and the floor the RECORD implies is the record's own minimum (5), so a
+    # subscriber parked below the head is served rather than expired. ⛔ The
+    # OUTCOME is asserted, not that a statement mentioning `first_seq` was
+    # issued: `meta_last_seq` is 3 here, so the old empty-label derivation would
+    # land on 4 and a correct one on 5.
     event_store._refresh_first_seq(proj)
-    floor_writes = [q for q in proj.g.queries if "SET m.first_seq" in q]
-    assert floor_writes, "the record rung must derive the floor from the record span"
+    assert proj.g.meta_first_seq == 5, (
+        "the record rung must derive the floor from the record span's minimum")
     assert store.rows[("org-13094", "graph-13094")], "the feed is intact"
     assert [r["event_id"] for r in event_store.read_after(proj, 0)] == ["ev-1", "ev-2"]
 
@@ -550,8 +567,7 @@ def test_a_rebuild_leaves_zero_graph_events_and_carries_the_watermark(store):
     assert carried == 9, (
         "the watermark must carry `:GraphEventMeta.last_seq` / the record's max "
         "— not be reset, which would 410 and re-issue used seqs")
-    assert g.created_graph_events == 0
-    assert "CREATE (e:GraphEvent" not in " ".join(g.queries), (
+    assert g.created_graph_events == 0, (
         "a rebuild-shaped pass must not write the shape it is supposed to leave "
         "empty (#4664)")
     # the schema DDL is not issued on this rung either: there is no label to index
@@ -561,6 +577,62 @@ def test_a_rebuild_leaves_zero_graph_events_and_carries_the_watermark(store):
     assert g.queries == [], (
         "ensure_event_schema must be a no-op in record_only — three CREATE "
         "statements for a retired label are the cost the cutover removes")
+
+
+# ── 4b. the fail-closed arm of every record-read door ──────────────────────
+def test_every_record_read_door_refuses_when_no_tenant_resolves(store, monkeypatch):
+    """A read that cannot know must RAISE — `[]`/`None`/`0` is the silent gap.
+
+    ⛔ THE ONE PROPERTY THIS WHOLE ROUTE IS ORDERED AROUND, and until this test
+    none of it was executed (review P2): on a record-reading rung the graph holds
+    no feed, so a door that answered an empty page would claim "the stream
+    ended", one that answered `None` would claim "this node never changed", and
+    a head of `0` would starve EVERY webhook subscription — each indistinguishable
+    from a quiet stream. One test for all five doors because the property is the
+    same one everywhere, and because five granular tests would be five copies of
+    the same assertion.
+
+    The positive half of the webhook head (`max_seq` from the record, not the
+    empty label's 0) is pinned here too: it is the other side of the same read.
+    """
+    from tortoise import hosted_api
+    from tortoise import record_writer as rw
+
+    # no tenant ANYWHERE: no projection binding, no scope, no single-tenant pair
+    monkeypatch.delenv(rw.RECORD_SINGLE_TENANT_ENV, raising=False)
+    monkeypatch.delenv(rw.RECORD_ORG_ENV, raising=False)
+    monkeypatch.delenv(rw.RECORD_GRAPH_ENV, raising=False)
+    proj = _proj()
+    proj._record_tenant = None
+
+    with pytest.raises(RuntimeError, match="#13094"):
+        event_store.read_after(proj, 0)
+    with pytest.raises(RuntimeError, match="#13094"):
+        event_store.latest_for_node(proj, "PointAdded", "p-1")
+    with pytest.raises(RuntimeError, match="#13094"):
+        choice_sets.read_journal(proj)
+    # ⚠️ The webhook head asks the record only when `:GraphEventMeta` is ABSENT or
+    # untrustworthy — a healthy counter IS the head, and that is the steady state
+    # (it is a graph-metadata node, not feed content, so the strip keeps it). The
+    # fail-closed arm is therefore the no-counter graph, which is the rebuild /
+    # pre-counter fixture shape: a `0` there starves every subscription forever.
+    with pytest.raises(RuntimeError, match="#13094"):
+        webhook_delivery.event_head_seq(_Graph(meta_last_seq=None))
+
+    # the export builds its own SDK from a NAME, so its refusal is the same rule
+    monkeypatch.setattr(hosted_api, "_make_sdk",
+                        lambda **_: SimpleNamespace(_get_proj=lambda: proj))
+    with pytest.raises(RuntimeError, match="#13094"):
+        hosted_api._export_graph_snapshot("cutover-graph", None)
+
+    # …and WITH a tenant the same door answers the record's head, not the empty
+    # label's 0 (a head of 0 makes every subscription "not due", forever). The
+    # graph here carries NO counter, which is the shape that reaches the record.
+    with_counterless = _proj(_Graph(meta_last_seq=None))
+    _emit(with_counterless, 1, "PointAdded", {"id": "p-1"}, "ev-1")
+    _emit(with_counterless, 2, "PointAdded", {"id": "p-2"}, "ev-2")
+    assert webhook_delivery.event_head_seq(
+        with_counterless.g, tenant=("org-13094", "graph-13094")) == 2
 
 
 # ── 5. P0 hazard 2: the backup sweep's transition guard ────────────────────
