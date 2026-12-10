@@ -1043,16 +1043,28 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # the caller's rule.
     from .alias_policy import union_entity_aliases
 
+    # ⛔ FILTER THE INCOMING SIDE ON ITS OWN, THEN UNION — never hand the stored
+    # side back to `union_entity_aliases` with a filter turned on. That function
+    # normalises BOTH of its arguments, so the earlier two-call shape (union the
+    # survivor in, then union the candidate in "with the caller's rule") re-judged
+    # the survivor's stored aliases anyway and the invariant held only because
+    # every caller happened to pass `False` — a latent P0 for the next caller.
+    # Now the rule can only ever see the candidate's spellings.
     alias_list = union_entity_aliases(
         list(aliases or []),
         [],
         canonical_name=survivor_name,
         filter_generic=False)
-    alias_list = union_entity_aliases(
-        alias_list,
+    incoming_admitted = union_entity_aliases(
+        [],
         list(candidate_aliases or []),
         canonical_name=survivor_name,
         filter_generic=filter_generic)
+    alias_list = union_entity_aliases(
+        alias_list,
+        incoming_admitted,
+        canonical_name=survivor_name,
+        filter_generic=False)
     # ⛔ The CANDIDATE's fold is unioned UNCONDITIONALLY — including when it equals
     # the survivor's own spelling. A merge of two same-fold rows legitimately
     # leaves the survivor's own fold in `aliases[]`, and `#12296` pins that as a

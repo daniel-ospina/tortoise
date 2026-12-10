@@ -31066,6 +31066,18 @@ class TortoiseSDK:
                     f"(resolved_from={_tprops.get('resolved_from')!r}) — a forced "
                     "merge needs a LIVE survivor, not a retired carrier "
                     "(#15708)")
+            # ⛔ AND NOT A TERMINAL ONE (#15708 review, P3): a preserved alias on a
+            # `deprecated`/`superseded` node is an alias no read surface serves —
+            # the same unreachability the Point arm refuses, one label over. The
+            # vocabulary is `commit_ops`' own dead set for the label (the same one
+            # the supersession doors consult), never a literal here.
+            _dead_statuses = _SUPERSESSION_DEAD_SETS.get(_tlabel) or frozenset()
+            _tstatus = str(_tprops.get("status") or "")
+            if _tstatus and _tstatus in _dead_statuses:
+                raise ValueError(
+                    f"Entity {target_id!r} is TERMINAL (status={_tstatus!r}) — "
+                    "preserved aliases must land on a live survivor or no read "
+                    "surface will see them (#15708)")
             pair = {"survivor_id": str(target_id), "method": "user_forced",
                     "similarity": 1.0}
         else:

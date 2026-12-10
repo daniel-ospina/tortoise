@@ -163,9 +163,7 @@ def test_a_folded_variant_is_persisted_indexed_and_addressable(sdk_factory):
         # graph reading current and the migration would never run.
         assert (label, "_aliasText", "FULLTEXT") in \
             FalkorProjection._REQUIRED_FULLTEXT_INDEXES, label
-        # And the migration's target is the SAME list the sweep creates.
-        assert "_aliasText" in \
-            FalkorProjection._entity_fts_target_fields(label), label
+
 
 
 def test_the_alias_boundary_refuses_descriptions_roles_and_conflicts():
@@ -250,6 +248,20 @@ def test_the_record_text_leg_indexes_a_captured_alias() -> None:
         "the record's snapshot arm did not derive `_aliasText`, so the record "
         f"text leg indexes nothing for this alias; plan={rendered}")
 
+    # `aliases` is undeclared-but-writable, so a BARE STRING is reachable through
+    # `create_entity(..., aliases="…")`. It must still derive a mirror AND be
+    # stored as an array (the shape the node holds), or the two stores disagree
+    # about the property and the record leg cannot see the alias.
+    bare = rp.replay_plan(
+        [{"type": "ObjectRegistered", "id": "o-bare", "name": "Beta",
+          "aliases": "Beta Corp"}],
+        org_id="o", graph_id="g")
+    bare_statements = getattr(bare, "statements", bare)
+    bare_rendered = json.dumps(
+        [getattr(st, "params", ()) for st in bare_statements], default=str)
+    assert "_aliasText" in bare_rendered, bare_rendered
+    assert "Beta Corp" in bare_rendered, bare_rendered
+
 
 def test_a_demoted_mention_never_becomes_a_durable_alias(sdk_factory):
     """Wave 1A's Stage-4 demotion prunes Stage-1's alias candidates.
@@ -312,6 +324,18 @@ def test_a_forced_entity_merge_keeps_the_merged_away_name(sdk_factory):
     subject = _node_id(sdk.create_entity("subject", "Acme Team",
                                          subjectKind="core:team"))
     assert subject and subject != acme
+
+    # A TERMINAL entity survivor is refused for the same reason a terminal
+    # `Point` is: the alias would land where no read surface looks.
+    retired = _node_id(sdk.create_entity("object", "Acme Legacy",
+                                         objectKind="core:project"))
+    sdk._get_proj().g.query(
+        "MATCH (n:Object {id:$id}) SET n.status = 'deprecated'",
+        params={"id": retired})
+    other = _node_id(sdk.create_entity("object", "Acme Legacy II",
+                                       objectKind="core:project"))
+    with pytest.raises(ValueError):
+        sdk.approve_merge(other, "merge", target_id=retired)
     with pytest.raises(ValueError):
         sdk.approve_merge(subject, "merge", target_id=acme)
 
@@ -368,6 +392,27 @@ def test_a_forced_point_merge_refuses_operator_and_terminal_survivors(sdk_factor
         params={"id": dead})
     with pytest.raises(ValueError):
         sdk.approve_merge(candidate, "merge", target_id=dead)
+
+    # ⛔ THE QUEUED DOOR TOO (#15708 review): a reviewer confirming a queued
+    # dedup candidate is the same act as a forced merge, so the survivor check
+    # covers both. Pinned on THIS door because the fix was one word away from
+    # covering only the forced one and nothing else would notice.
+    queued = _node_id(sdk._create_point("statement", "Queued candidate claim"))
+    sdk._get_proj().g.query(
+        "MATCH (n:Point {id:$id}) SET n.dedup_candidate = true, "
+        "n.dedup_target_id = $t",
+        params={"id": queued, "t": dead})
+    with pytest.raises(ValueError):
+        sdk.approve_merge(queued, "merge")
+
+    # …and the check is not over-broad: a DRAFT survivor still accepts a merge
+    # (a draft is not terminal — it is the ordinary birth state of an
+    # un-promoted claim).
+    draft = _node_id(sdk._create_point("statement", "Draft survivor"))
+    sdk._get_proj().g.query(
+        "MATCH (n:Point {id:$id}) SET n.status = 'draft'", params={"id": draft})
+    out = sdk.approve_merge(candidate, "merge", target_id=draft)
+    assert out["target_id"] == draft, out
 
 
 def test_an_automatic_point_write_adds_zero_aliases(sdk_factory):

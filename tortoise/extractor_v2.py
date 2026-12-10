@@ -17986,18 +17986,28 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             batch_norm.get("entity_aliases") or batch_norm.get("reuse_aliases")):
         from tortoise.alias_policy import normalize_entity_aliases as _norm_aliases
 
-        # ⛔ `_norm`, not `.casefold()`: `_norm` is this module's HOLD identity
-        # (case, inner whitespace and stray punctuation folds) and the re-key
-        # block below uses it. Keying the prune on a weaker fold let a demoted
-        # spelling differing only in inner whitespace (`"Acme  Corp"`) survive as
-        # a durable alias — the outcome this block exists to prevent.
+        # ⛔ FOLD AS WIDE AS THE READERS DO, and state the width accurately.
+        # `_norm` folds case and inner whitespace (and is the HOLD identity the
+        # re-key block below uses); `normalize_entity_name` folds punctuation and
+        # a leading article on top of that. A demoted `"Acme Corp."` must not
+        # leave the alias `"Acme Corp"` on a real node, and one fold alone misses
+        # one of the two shapes — so the prune asks BOTH and matches if either
+        # does. (An earlier revision's comment claimed `_norm` folded punctuation;
+        # it does not.)
+        from tortoise.entity_resolver import normalize_entity_name as _fold_full
+
         _demoted_folds = {_norm(_n) for _n in _demoted_entity_names}
+        _demoted_folds |= {_fold_full(_n) for _n in _demoted_entity_names}
+
+        def _is_demoted(_name: str) -> bool:
+            return (_norm(_name) in _demoted_folds
+                    or _fold_full(_name) in _demoted_folds)
         _kept: dict[str, list[str]] = {}
         for _canon, _variants in (batch_norm.get("entity_aliases") or {}).items():
-            if _norm(str(_canon)) in _demoted_folds:
+            if _is_demoted(str(_canon)):
                 continue
             _survivors = [v for v in (_variants or ())
-                          if _norm(str(v)) not in _demoted_folds]
+                          if not _is_demoted(str(v))]
             _admitted = _norm_aliases(_survivors, canonical_name=_canon)
             if _admitted:
                 _kept[_canon] = _admitted
@@ -18005,12 +18015,12 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         batch_norm["reuse_aliases"] = [
             {**_r, "aliases": _norm_aliases(
                 [a for a in (_r.get("aliases") or ())
-                 if _norm(str(a)) not in _demoted_folds],
+                 if not _is_demoted(str(a))],
                 canonical_name=_r.get("name"))}
             for _r in (batch_norm.get("reuse_aliases") or [])
             if _norm_aliases(
                 [a for a in (_r.get("aliases") or ())
-                 if _norm(str(a)) not in _demoted_folds],
+                 if not _is_demoted(str(a))],
                 canonical_name=_r.get("name"))]
 
     # ── entity resolution (D3): deterministic-first, bounded LLM fallback.

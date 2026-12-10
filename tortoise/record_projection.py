@@ -7047,14 +7047,25 @@ def _declared_mutations(
         # and a record-sourced rebuild materialised a node whose text index the
         # journal replay would have populated. Derived with the SAME function the
         # graph uses, for the same ordering reason the `EntityMutated` arm states.
-        if isinstance(props.get("aliases"), (list, tuple)) \
-                and "_aliasText" not in props:
-            from .alias_policy import derive_alias_text
+        # ⛔ The gate is `derive_alias_text`, not an `isinstance(list|tuple)` test:
+        # `aliases` is undeclared-but-writable, so a payload can carry a BARE
+        # STRING (`create_entity(..., aliases="Acme Corp")` passes `_sanitize_props`
+        # verbatim and is journaled as a string). A type test skipped exactly that
+        # shape, leaving it with no mirror AND a string where the node holds an
+        # array — the alias unsearchable on the record leg, and the two stores
+        # disagreeing about the property's shape.
+        from .alias_policy import derive_alias_text
 
-            _derived_alias_text = derive_alias_text(
-                [a for a in props["aliases"] if isinstance(a, str)])
-            if _derived_alias_text is not None:
-                props = {**props, "_aliasText": _derived_alias_text}
+        _derived_alias_text = derive_alias_text(props.get("aliases"))
+        if _derived_alias_text is not None:
+            _raw_aliases = props["aliases"]
+            if isinstance(_raw_aliases, str):
+                _raw_aliases = [_raw_aliases]
+            _alias_list = [a for a in _raw_aliases
+                           if isinstance(a, str) and a.strip()]
+            if _alias_list:
+                props = {**props, "aliases": _alias_list,
+                         "_aliasText": _derived_alias_text}
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused, drop=effect.drop)
         if derived:
