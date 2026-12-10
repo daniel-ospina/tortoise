@@ -1594,16 +1594,21 @@ async function post(
         } catch {
           parsed = undefined;
         }
-        if (parsed && parsed.detail) detail += ` — ${JSON.stringify(parsed.detail)}`;
-        // ⛔ CAPPED, like the Python transport (`body[:4096]`). This string reaches
-        // `quarantineEntry`'s discard record, `terminal_failure.detail` on the entry
-        // meta, and the console — so an unbounded `raw` let a 200 KB HTML error page
-        // (a 502 from a proxy) become a 200 KB ledger line, meta field and log line.
-        // Measured before this: `detail` was 200 024 chars.
-        else if (raw) detail += ` — ${raw.slice(0, 4096)}`;
+        // ⛔ ONE COMPOSITION POINT, CAPPED ONCE, like the Python transport
+        // (`body[:4096]`) — and that is the whole point. A cap on the non-JSON arm
+        // alone left the PARSED arm unbounded: measured through this real client, a
+        // well-formed 422 echoing its input (`{"detail": [{"loc": …, "input":
+        // "x"*200000}]}` — the pydantic shape a capture POST produces) still wrote a
+        // 200 226-char discard line, while the same body unparseable gave 4 292. The
+        // string reaches `quarantineEntry`'s discard record,
+        // `terminal_failure.detail` on the entry meta, and the console, so the bound
+        // has to be on the SUFFIX, whichever arm built it.
+        const suffix = parsed && parsed.detail ? JSON.stringify(parsed.detail) : raw;
+        if (suffix) detail += ` — ${suffix.slice(0, 4096)}`;
       } else {
         const parsed = (await res.json()) as { detail?: unknown };
-        if (parsed && parsed.detail) detail += ` — ${JSON.stringify(parsed.detail)}`;
+        const suffix = parsed && parsed.detail ? JSON.stringify(parsed.detail) : undefined;
+        if (suffix) detail += ` — ${suffix.slice(0, 4096)}`;
       }
     } catch {
       // an unreadable error body — the status is enough

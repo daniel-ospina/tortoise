@@ -468,6 +468,23 @@ def test_the_truncated_reader_is_ANCHORED_to_the_envelope() -> None:
         "a value the cut left unterminated must not be handed back as the sentence")
 
 
+def test_a_LONG_message_is_read_like_the_Pi_leg_reads_it() -> None:
+    """No length bound on the value — the Pi twin has none, and parity is the point.
+
+    An earlier cut refused a value longer than 2000 chars, which the Pi leg never
+    did: on a body whose intact `message` exceeded it, Python answered `None` and the
+    ledger printed its generic fallback while the Pi leg carried the server's own
+    sentence. Measured as the ONE shape (of 23 driven) where the two readers diverged.
+
+    MUTATION THAT REDS THIS: reinstate `len(text) > 2000: return None`.
+    """
+    from tortoise.capture_spool import _parsed_refusal_message
+
+    long_message = "s" * 2500
+    body = ('{"detail": {"code": "c", "message": "' + long_message + '", "y": 1')
+    assert _parsed_refusal_message(body) == long_message
+
+
 def test_both_fields_are_read_from_ONE_cut_body() -> None:
     """`code` AND `message` off a truncated body — the two must not disagree.
 
@@ -631,6 +648,29 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
         "    cut: conflictRefusal({ status: 409, detail: 'HTTP 409 — ' + cutMsg })\n"
         "  };\n"
         "}\n"
+        "{\n"
+        "  const big = 'x'.repeat(200000);\n"
+        "  const run = async (status, body, parseable) => {\n"
+        "    const dir = mkdtempSync(join(tmpdir(), 'cap409-cap-'));\n"
+        "    writeSpoolEntry(dir, snap('sess-cap'));\n"
+        "    const s = await flushSpool(cfg, { dir, now: 1000, fetchImpl: async () => ({\n"
+        "      ok: false, status, text: async () => body,\n"
+        "      json: async () => { if (!parseable) throw new SyntaxError('x');\n"
+        "        return JSON.parse(body); } }) });\n"
+        "    return ((s.discarded[0] || {}).detail || '').length;\n"
+        "  };\n"
+        "  const json422 = JSON.stringify({ detail: [{ loc: ['body'], input: big }] });\n"
+        "  const rawNoDetail = '{\"retry_after\": 30}';\n"
+        "  const dirNoDetail = mkdtempSync(join(tmpdir(), 'cap409-nd-'));\n"
+        "  writeSpoolEntry(dirNoDetail, snap('sess-nd'));\n"
+        "  const ndSummary = await flushSpool(cfg, { dir: dirNoDetail, now: 1000,\n"
+        "    fetchImpl: async () => ({ ok: false, status: 409,\n"
+        "      text: async () => rawNoDetail, json: async () => JSON.parse(rawNoDetail) }) });\n"
+        "  out.cap = { json422: await run(422, json422, true),\n"
+        "    html502: await run(502, '<html>' + big, false) };\n"
+        "  out.noDetail = { deferred: ndSummary.deferred,\n"
+        "    conflict: ndSummary.conflict || null };\n"
+        "}\n"
         "console.log(JSON.stringify(out));\n",
         encoding="utf-8",
     )
@@ -694,6 +734,22 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
         anchor["quoted"]["code"] != CAPTURE_RECORDING_DISABLED_CODE), anchor["quoted"]
     assert anchor["cut"]["code"] == CAPTURE_IN_FLIGHT_CODE, anchor["cut"]
     assert "already in flight" in (anchor["cut"]["detail"] or ""), anchor["cut"]
+
+    # 4e. BOTH arms of `post()` are capped: a well-formed oversized 422 (the
+    #     pydantic shape) and an unparseable 502 page. A cap on the non-JSON arm
+    #     alone left the parsed one writing a 200 KB discard line.
+    #     MUTATION THAT REDS THIS: cap only the `raw` branch.
+    cap = out["cap"]
+    assert cap["json422"] <= 4200, cap
+    assert cap["html502"] <= 4200, cap
+
+    # 4f. An error body with NO `detail` now carries its raw JSON, which is what the
+    #     Python leg has always done — so a top-level `retry_after` is readable and
+    #     the refusal is not recorded as a box state.
+    #     MUTATION THAT REDS THIS: drop the `raw` fallback from `post()`.
+    no_detail = out["noDetail"]
+    assert no_detail["deferred"] == 1, no_detail
+    assert no_detail["conflict"] is None or no_detail["conflict"]["terminal"] is False, no_detail
 
     # 5. The POLICY arm's health line SURVIVES an empty queue (the entry it refused
     #    is terminal and kept, so `queued == 0` is the refusal's own doing — not
