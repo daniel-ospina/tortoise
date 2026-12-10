@@ -66,15 +66,18 @@ CANONICAL_OBJECT_KINDS = frozenset({
     # Core work concepts
     "Project", "WorkItem", "Problem",  # Problem: deviation from desired state — problem-family parent
     # Universal
-    "tag", "user", "skill", "tool", "agent",
+    "tag", "user", "skill", "tool",
     "workflow", "agreement", "standard", "other",
     # Commitment-state family (ONTOLOGY §5, state-centric 2026-08-12): the STATE
     # objects commitments produce (lifecycle + derived confidence). Lowercase,
     # like the rest of the §5 object vocabulary. #2727 aligned this set with
     # ONTOLOGY §5 and extractor_v2.CORE_OBJECT_KEYS — the three-way diff is now
-    # empty (18 kinds each). `tag` was the other silent omission; both were
+    # empty (17 kinds each). `tag` was the other silent omission; both were
     # missing while the §5 doc + extractor already carried them, which is why a
     # pack could not declare `subclassOf: target`.
+    # `agent` left this set in #15707 (owner ruling 2026-12-09, 4C): it is an
+    # ACTOR identity, so it is a §5 SUBJECT kind now. A harness/tool stays an
+    # Object (`tool`) — the mechanism, not the asserting identity.
     # `document` was removed from all three by D10 (#5013, ONTOLOGY v3.15, #5022):
     # `objectKind: document` is retired — a document is a `:Source`, not a graph
     # node, so it is not a subclassable object kind. §5 dropped it first; this set
@@ -276,7 +279,12 @@ CORE_SUBCLASSES: dict[str, tuple[str, ...]] = {
         # both list it, while §6's TABLE row omits it. That is the divergence,
         # and it is pinned exactly rather than described — see
         # test_the_subject_row_matches_s5_except_the_nil_bucket.
-        "legalPerson", "naturalPerson", "organization", "role", "team",
+        # `agent` joined this row in #15707 (owner ruling 2026-12-09, 4C): it is
+        # an ACTOR identity (PROV-O `prov:SoftwareAgent`), so it is a Subject
+        # kind, not an Object kind. It is stripped of the `core:` prefix here
+        # like the other rows — the namespaced spelling lives in
+        # `extractor_v2.SUBJECTS`.
+        "agent", "legalPerson", "naturalPerson", "organization", "role", "team",
     ),
     "Point": tuple(sorted(CANONICAL_POINT_KINDS)),
     "Event": tuple(sorted(CANONICAL_EVENT_KINDS)),

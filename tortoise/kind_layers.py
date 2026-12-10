@@ -59,18 +59,21 @@ This module answers it ONCE, and every consumer derives from it:
   ⛔ It reads the CLASSIFIER's partition and the §5 Subject vocabulary
   (``routing_layers``), NOT the write-gate vocabularies: the object bucket
   accepts the bare form of 56 legacy names, so routing from it re-labelled an
-  explicitly Subject-typed write (``create_subject('pi-agent', 'agent')`` — no
-  classifier section, and ``agent`` is a §5 OBJECT kind) into an ``:Object``
-  and redded two shipped tests. A kind only the write-gate vocabulary knows is
-  REPORTED by the door (``kind_other_layer``, warn-not-block #1934), never
-  used to overrule the door the caller chose (#9964 review).
-  ⚠️ That claim is about the BARE spelling: ``section_of('agent')`` is ``None``
+  explicitly Subject-typed write (``create_subject('pi-agent', 'tool')`` — no
+  classifier section for the bare form) into an ``:Object`` and redded two
+  shipped tests. A kind only the write-gate vocabulary knows is REPORTED by
+  the door (``kind_other_layer``, warn-not-block #1934), never used to overrule
+  the door the caller chose (#9964 review).
+  ⚠️ That claim is about the BARE spelling: ``section_of('tool')`` is ``None``
   (the catalog declares nothing for it), while the NAMESPACED
-  ``core:agent`` IS in the classifier's ``objects`` section and therefore DOES
+  ``core:tool`` IS in the classifier's ``objects`` section and therefore DOES
   route a subject door to ``:Object``. Two different answers for two different
   strings, both correct — the catalog is keyed by the namespaced kind
   (``extractor_v2.CORE_OBJECT_KEYS``), and the legacy bare form reaches only
   the write-gate bucket.
+  ⚠️ ``agent`` was the example here until #15707 moved it onto the §5 Subject
+  axis (owner ruling 2026-12-09, 4C) — ``core:agent`` is a ``subjects``-section
+  kind now, so a door naming it is ROUTED to ``:Subject``, not reported.
 
 ``other`` / ``core:other`` declares NOTHING about the layer — §5's catch-all,
 and the fold's ON CREATE default for every entity label — so it is never

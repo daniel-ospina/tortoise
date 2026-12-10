@@ -135,7 +135,9 @@ CORE_SEMANTICS = {
 # prompt's menu) or silently added is a failing test rather than a quiet drift. Completing
 # these is rubric authoring — the calibration lane's, not a vocabulary guard's.
 UNDESCRIBED_CORE_KINDS = frozenset({
-    "Problem", "tag", "user", "skill", "agent", "agreement",
+    # `agent` left this set in #15707 (owner ruling 2026-12-09, 4C): it is a §5
+    # SUBJECT kind now, not a canonical Object kind.
+    "Problem", "tag", "user", "skill", "agreement",
     "strategy", "plan", "goal", "target",
     # #7860 step 1 promoted `indicator` to a core Object kind. The probe leaves
     # it undescribed here — writing its confusable-kind hints is rubric

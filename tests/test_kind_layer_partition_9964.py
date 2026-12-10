@@ -166,38 +166,54 @@ def test_subject_door_writes_an_object_kind_as_an_object(sdk):
 def test_a_vocabulary_only_kind_stays_on_the_door_the_caller_chose(sdk):
     """A kind only the WRITE-GATE vocabulary knows is reported, never routed.
 
-    `agent` is an ONTOLOGY §5 Object key with **no classifier section** — it is
-    "declared object" only because ``objectKind``'s legacy bucket accepts the
-    bare name. Routing that declaration into a label re-labelled an explicitly
-    Subject-typed write (``create_subject('pi-agent', 'agent')`` — the door name
-    AND the property both say Subject, no classifier section says anything) into
-    an ``:Object``, which redded two shipped tests
-    (``test_entity_identity.py::…::test_provenance_resolves_id_typed_authored_by``
-    and ``test_p1_differentiators.py::…::test_provenance_with_matching_subject``)
-    and left `provenance` with no Subject to answer from — #9964 review P1.
+    `tool` is an ONTOLOGY §5 Object key with **no classifier section** in the
+    BARE form — it is "declared object" only because ``objectKind``'s legacy
+    bucket accepts the bare name. Routing that declaration into a label would
+    re-label an explicitly Subject-typed write (the door name AND the property
+    both say Subject, no classifier section for the bare name says anything)
+    into an ``:Object`` — the #9964 review P1 defect.
 
     The write LANDS where the caller asked (#1934 warn-not-block) and the
     disagreement is REPORTED, which is the most a vocabulary-only declaration
     can justify.
 
-    ⚠️ About the BARE spelling only (#9964 review P2-2): the namespaced
-    ``core:agent`` IS in the classifier's ``objects`` section, so it DOES route
+    ⚠️ About the BARE spelling (#9964 review P2-2): the namespaced
+    ``core:tool`` IS in the classifier's ``objects`` section, so it DOES route
     this same door to ``:Object``. Both answers are correct — the catalog is
     keyed by the namespaced kind, and the bare legacy name reaches only the
     write-gate bucket — and the assertion below is the bare one.
+
+    ⚠️ This example used to be ``agent``. #15707 moved ``agent`` onto the §5
+    Subject axis (owner ruling 2026-12-09, 4C), so ``core:agent`` is no longer
+    an Object kind and it now ROUTES — the arm below pins that too.
     """
-    assert section_of("agent") is None
-    assert section_of("core:agent") == "objects", (
+    assert section_of("tool") is None
+    assert section_of("core:tool") == "objects", (
         "the caveat in this docstring is what this pin protects: the bare form "
         "has no section, the namespaced one does")
-    assert entity_route("agent") is None
-    r = sdk._create_subject("pi-agent", subjectKind="agent")
+    assert entity_route("tool") is None
+    r = sdk._create_subject("Linter", subjectKind="tool")
     labels, object_kind, subject_kind, _pk, _ek = _node(sdk, r["id"])
     assert labels == ["Subject"], r
-    assert subject_kind == "agent"
+    assert subject_kind == "tool"
     assert object_kind is None
     assert [n["code"] for n in _layer_notes(r)] == ["kind_other_layer"], \
         r.get("advisories")
+
+    # ── #15707: `agent` is a §5 SUBJECT kind now, so the classifier routes it ──
+    assert section_of("agent") is None      # bare form: write-gate bucket only
+    assert section_of("core:agent") == "subjects"
+    assert entity_route("core:agent") == "subject"
+    a = sdk._create_object("pi-agent", objectKind="core:agent")
+    a_labels, a_object_kind, a_subject_kind, _apk, _aek = _node(sdk, a["id"])
+    assert a_labels == ["Subject"], (
+        "an `agent` write must land on the actor layer — a :Object can never "
+        "be reached by the Subject read")
+    assert a_subject_kind == "core:agent"
+    assert a_object_kind is None
+    assert [n["code"] for n in _layer_notes(a)] == ["kind_layer_routed"], \
+        a.get("advisories")
+
     # ...and the Subject-side read the door exists for still answers.
     p = sdk._create_point("statement", "A claim", authoredBy=r["id"])
     # The chain is not an EP surface: the posterior gate is opted out, exactly as

@@ -370,15 +370,18 @@ class MockExtractor:
 _ISSUE_REF_RE = re.compile(r"([a-zA-Z0-9_-]+)#(\d+)")
 
 # objectKind vocab reuse (issue #782 complexity table + plan §4.1):
-# Project, WorkItem, Problem, tag, user, skill, tool, agent,
+# Project, WorkItem, Problem, tag, user, skill, tool,
 # workflow, agreement, standard, other.
+# `agent` left this set in #15707 (owner ruling 2026-12-09, 4C): it is an ACTOR
+# identity, so §5 files it under Subject, not Object — keeping it here would
+# break the documented-subset relation this literal is pinned against.
 # `document` is deliberately NOT here: D10 (#5013, ONTOLOGY v3.15, #5022) retired
 # `objectKind: document` — a document is a `:Source`, not a graph node, so it is
 # not an extractable object kind. Removing it from the canonical set without
 # removing it here would break the documented-subset relation in ONTOLOGY §5.
 _OBJECT_KIND_VOCAB = frozenset({
     "project", "workitem", "problem", "tag", "user", "skill", "tool",
-    "agent", "workflow", "agreement", "standard", "other",
+    "workflow", "agreement", "standard", "other",
     # #7860: `indicator` is a core Object kind AND part of this narrower subset.
     # The legacy stage's gap is pinned to exactly the four commitment-state kinds
     # (`strategy`/`plan`/`goal`/`target`), so a newly-promoted core kind belongs
@@ -912,14 +915,15 @@ class _SemanticStage:
                  object_kinds: list[str] | None = None):
         self.model = model
         self.subject_kinds = subject_kinds or ["organization", "team", "role",
-                                               "legalPerson", "naturalPerson", "other"]
+                                               "legalPerson", "naturalPerson",
+                                               "agent", "other"]
         # `document` is absent per D10 (#5013, ONTOLOGY v3.15, #5022): a document
         # is a `:Source`, not an object kind. (This legacy default list also
         # carries non-canonical pack kinds — product/customer/competitor — and
         # this fallback path does not normalize the model's objectKind output.)
         self.object_kinds = object_kinds or ["product", "customer",
                                              "competitor", "user", "skill",
-                                             "workflow", "tool", "agent", "indicator",
+                                             "workflow", "tool", "indicator",
                                              "database", "api", "code", "software",
                                              "infrastructure", "agreement", "standard",
                                              "epic", "project", "task", "other"]

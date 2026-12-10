@@ -384,9 +384,11 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                 **_value_fields_entry(spec),
             }
     # T12 (#1272): the core objectKind set is aligned to ONTOLOGY §5 Object
-    # Kind Vocabulary (18 kinds — Problem added by the #2238 problem-family
+    # Kind Vocabulary (17 kinds — Problem added by the #2238 problem-family
     # salvage landing, 2026-09-05; `indicator` added by #7860 step 1,
-    # 2026-12-03; `outcome` added by #15642, owner ruling 2026-12-09) — the prior brief
+    # 2026-12-03; `outcome` added by #15642, owner ruling 2026-12-09; `agent`
+    # REMOVED by #15707, owner ruling 2026-12-09 — it is a §5 SUBJECT kind now,
+    # an actor identity rather than an Object) — the prior brief
     # (concept/standard/document/tool/workflow/WorkItem/other)
     # missed project/tag/user/skill/agent/agreement + strategy/plan/goal/
     # target and added concept (not in §5). `concept` is mapped to core:other.
@@ -494,7 +496,6 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         "core:user": "A user",
         "core:skill": "A skill",
         "core:tool": "A tool, CLI, or utility",
-        "core:agent": "An agent",
         "core:workflow": "A reusable procedural sequence",
         "core:agreement": "An agreement",
         "core:standard": "A standard, spec, or canonical reference",
