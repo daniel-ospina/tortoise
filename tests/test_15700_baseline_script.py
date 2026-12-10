@@ -895,7 +895,7 @@ def test_a_shared_or_live_graph_is_refused_before_anything_runs():
         "docker://:falkordb@127.0.0.1:16420/xv15700_probe")
 
 
-def test_the_env_scrub_restores_names_the_run_itself_sets():
+def test_the_env_scrub_restores_names_the_run_itself_sets(monkeypatch):
     """A variable SET inside the scrub must not survive it either.
 
     The `--container` lane installs the lane URI and ports inside the block. A
@@ -905,15 +905,18 @@ def test_the_env_scrub_restores_names_the_run_itself_sets():
     """
     import os
 
-    for name in ("TORTOISE_DB_URI", "TORTOISE_TEST_DOCKER_PORT"):
-        os.environ.pop(name, None)
-    try:
-        with baseline._no_ambient_backends(
-                also_restore=("TORTOISE_DB_URI", "TORTOISE_TEST_DOCKER_PORT")):
-            os.environ["TORTOISE_DB_URI"] = "docker://:pw@127.0.0.1:1/dead"
-            os.environ["TORTOISE_TEST_DOCKER_PORT"] = "1"
-        assert "TORTOISE_DB_URI" not in os.environ
-        assert "TORTOISE_TEST_DOCKER_PORT" not in os.environ
-    finally:
-        for name in ("TORTOISE_DB_URI", "TORTOISE_TEST_DOCKER_PORT"):
-            os.environ.pop(name, None)
+    # ⛔ `monkeypatch`, not a raw pop: a raw `os.environ.pop` in a `finally` is
+    # un-restored when the name was ABSENT before (it stays absent, which the
+    # guard righty cannot tell from a leak), and it reds
+    # `test_uri_env_mutations_declared.py::test_uri_mutations_restored` for the
+    # whole process (#2084). `monkeypatch` auto-undoes at teardown, and the site
+    # is declared in that guard's DELIBERATE_URI_MUTATIONS table.
+    names = ("TORTOISE_DB_URI", "TORTOISE_TEST_DOCKER_PORT")
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    with baseline._no_ambient_backends(also_restore=names):
+        monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@127.0.0.1:1/dead")
+        monkeypatch.setenv("TORTOISE_TEST_DOCKER_PORT", "1")
+        assert os.environ["TORTOISE_DB_URI"].endswith("/dead")
+    assert "TORTOISE_DB_URI" not in os.environ
+    assert "TORTOISE_TEST_DOCKER_PORT" not in os.environ
