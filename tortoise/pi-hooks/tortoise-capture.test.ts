@@ -38,6 +38,7 @@ import {
   CAPTURE_REFUSAL_STAMP_MAX,
   COHORT_COST_CAP_CODE,
   CAPTURE_CAPACITY_CODE,
+  CAPTURE_SESSION_IN_FLIGHT_CODE,
   DISCARD_COUNT_EXCEEDED,
   DISCARD_ENTRY_TOO_LARGE,
   DISCARD_HTTP_REJECTED,
@@ -99,6 +100,7 @@ import {
   pruneSpool,
   acquireDrainClaim,
   capacityRefusal,
+  inFlightRefusal,
   drainClaimPathFor,
   DRAIN_CLAIM_VERSION,
   claimIsStale,
@@ -8190,6 +8192,83 @@ test("#14350: the capacity cause renders the SAME words on both legs", async () 
   assert.ok(
     !line.includes(CAPTURE_CAPACITY_CODE),
     `the raw code must not leak into the operator line: ${line}`,
+  );
+});
+
+test("#14700: the in-flight 409 is NAMED durably, and never as a capacity refusal", async () => {
+  // The measured defect (issue #14700, `~/.tortoise/capture-retry.log`
+  // 2026-11-25T21:29:44Z): the line was `HTTP 409 retry_after=30s` — no code, no
+  // message — while the sibling capacity refusal logged
+  // `code=capture_capacity_saturated`. `POST /v1/sessions` answers TWO 409s (the
+  // in-flight duplicate, cleared by waiting, and the org policy "Session recording
+  // is disabled", cleared by a human), and #14704 typed the first one.
+  //
+  // Both legs persist `reason: "capture_session_in_flight"` into the SAME
+  // `<spool>/status.json`, so this is the shared-surface half of the divergence
+  // the #14350 capacity row above pins: the cause must be NAMED (not the `ok` a
+  // refusing pass used to earn) and must render as its OWN words.
+  //
+  // MUTATION THAT REDS THIS: delete the `inFlightRefusal` call in `flushSpool`'s
+  // deferral tail, or the `summary.inFlight` arm in `recordOutcome` — the record
+  // then falls to the `attempted > 0` arm and says `ok` for a pass that filed
+  // nothing, which is the false PASS #14700 is about.
+  const spool = tmpSpool();
+  for (let i = 0; i < 2; i += 1) writeSpoolEntry(spool, snapshot(`sess-inflight${i}`));
+  const refused = statusFetch(409, {
+    code: CAPTURE_SESSION_IN_FLIGHT_CODE,
+    message: "a capture for this session_id is already in flight — retry shortly",
+    retry_after: 30,
+  });
+  await sessionStartLines(spool, refused.fetchImpl);
+
+  const record = readCaptureStatus(spool);
+  assert.equal(record?.state, "blocked", `the refusal must be named durably: ${JSON.stringify(record)}`);
+  assert.equal(record?.status, 409);
+  assert.equal(record?.reason, CAPTURE_SESSION_IN_FLIGHT_CODE);
+  assert.notEqual(record?.reason, CAPTURE_CAPACITY_CODE, "never the capacity cause");
+  const line = captureHealthLine(spool, { apiKey: "tt_x" }).line;
+  assert.ok(
+    line.includes("409 capture in flight"),
+    `the in-flight cause must render as "capture in flight": ${line}`,
+  );
+  assert.ok(!line.includes(CAPTURE_SESSION_IN_FLIGHT_CODE), `raw code leaked: ${line}`);
+});
+
+test("#14700: a BARE or POLICY 409 is NOT labelled in flight, and a 429 stays capacity", () => {
+  // ⛔ THE CODE IS THE TRIGGER, THE STATUS IS NOT — the inverse of
+  // `capacityRefusal`'s rule, deliberately. A 429 is a saturation signal by
+  // construction (so a bare one is box-level); a 409 is not, and labelling the org
+  // POLICY refusal "in flight" would tell an operator to wait for a capture that
+  // is never coming.
+  // MUTATION THAT REDS THIS: key `inFlightRefusal` on `status === 409`.
+  assert.equal(
+    inFlightRefusal({ status: 409, detail: "Session recording is disabled for this team" }),
+    undefined,
+  );
+  assert.equal(inFlightRefusal({ status: 409 }), undefined);
+  // …and the typed one fires, INCLUDING through this leg's `HTTP <status> — <json>`
+  // prefix, so the row above is not passing on an unparseable body.
+  assert.equal(
+    inFlightRefusal({
+      status: 409,
+      detail: `HTTP 409 — ${JSON.stringify({ detail: { code: CAPTURE_SESSION_IN_FLIGHT_CODE, retry_after: 30 } })}`,
+    })?.code,
+    CAPTURE_SESSION_IN_FLIGHT_CODE,
+  );
+  // The capacity path is untouched: a typed 429 is capacity, not in-flight.
+  assert.equal(
+    capacityRefusal({
+      status: 429,
+      detail: JSON.stringify({ detail: { code: CAPTURE_CAPACITY_CODE } }),
+    })?.code,
+    CAPTURE_CAPACITY_CODE,
+  );
+  assert.equal(
+    inFlightRefusal({
+      status: 429,
+      detail: JSON.stringify({ detail: { code: CAPTURE_CAPACITY_CODE } }),
+    }),
+    undefined,
   );
 });
 

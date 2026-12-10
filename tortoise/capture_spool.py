@@ -4416,10 +4416,14 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     """Persist what this flush OBSERVED (agent-infra#2100).
 
     The record is the LAST refusal a leg saw, never a permanent verdict, so only
-    two things are written:
+    three things are written:
 
     * a QUOTA refusal turns the box ``blocked`` (durable, so the NEXT process —
-      every lane is one — does not have to re-POST to learn why), and
+      every lane is one — does not have to re-POST to learn why),
+    * a CAPACITY refusal (the box is at its ceiling) and an IN-FLIGHT refusal
+      (another writer holds this one session) name themselves the same way, each
+      under its OWN ``code`` so the operator line can tell "wait for a slot"
+      (#14350) from "retry shortly, nothing is wrong with the box" (#14700), and
     * any pass that ATTEMPTED a POST and was not refused for quota SUPERSEDES
       it: without that, a box that was quota-blocked yesterday and is now
       ``ECONNREFUSED``/500ing keeps telling its operator to buy points — the
@@ -5291,9 +5295,18 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
     # it is recorded on the summary (so the durable status and the operator line
     # name it) and then FALLS THROUGH to the entry's own deferral below — the
     # retry policy is #14704's, unchanged.
+    #
+    # ⛔ The COUNT is incremented here; the IDENTITY is stamped only where the
+    # refusal actually DEFERS this entry (the write-back below). The difference is
+    # not pedantry: this 409's ordinary cause is the concurrent writer, and the
+    # branch in between (`_entry_is_filed`) is the case where that writer's success
+    # means nothing was deferred at all. Stamping the identity here let one
+    # in-flight refusal name the whole pass `blocked` after the queue had already
+    # resolved — a false BLOCKED that could stand for the next entry's entire
+    # backoff window (up to 6 h). The record states the box's state at the END of
+    # the pass; the capacity arm's `capacity_stopped` exists for the same reason.
     in_flight = in_flight_refusal(outcome)
     if in_flight is not None:
-        summary.in_flight = in_flight
         summary.in_flight_refusals += 1
     # Re-read before the backoff write-back for the same reason as the CAS
     # above: never clobber newer turns written while the POST was in flight.
@@ -5310,6 +5323,10 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
     pending["next_attempt_at_ms"] = now_ms + backoff_delay(pending["attempts"]) * 1000
     _write_meta(root, pending)
     summary.deferred += 1
+    if in_flight is not None:
+        # #14700: stamped HERE, at the deferral this refusal actually caused (see
+        # the block above). This is the arm that makes the cause survive the pass.
+        summary.in_flight = in_flight
     return
 
 

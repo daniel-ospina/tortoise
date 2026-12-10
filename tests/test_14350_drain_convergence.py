@@ -3121,3 +3121,170 @@ def test_an_UNREADABLE_quarantined_claim_whose_RESTORE_FAILS_is_kept(
     assert survivors, (
         "the only copy of the peer's claim was DELETED when the restore failed")
     assert json.loads(survivors[0].read_text())["token"] == "peer-token"
+
+
+# ── #14700: the IN-FLIGHT 409 is NAMED, and is not a capacity refusal ──────
+#
+# The measured defect (issue #14700, `~/.tortoise/capture-retry.log`
+# 2026-11-25T21:29:44Z): a `409` arrived at the client as a bare status, so the
+# log line was `HTTP 409 retry_after=30s` — no code, no message — while its
+# sibling refusal logged `code=capture_capacity_saturated`. `POST /v1/sessions`
+# answers TWO `409`s (the in-flight duplicate, cleared by waiting, and the org
+# policy "Session recording is disabled", cleared by a human), so a bare status
+# cannot name the cause. #14704 typed the in-flight one
+# (`detail.code = "capture_session_in_flight"`); these rows pin the CLIENT half:
+# the code is read, and the refusal is named as ITSELF.
+IN_FLIGHT_BODY = json.dumps({
+    "detail": {
+        "code": "capture_session_in_flight",
+        "message": "a capture for this session_id is already in flight — retry shortly",
+        "retry_after": 30,
+    }
+})
+
+#: The org policy 409 — the refusal #14700's log could not tell apart from the
+#: in-flight one. It carries NO code and NO retry_after, and no amount of waiting
+#: clears it, so it must never be labelled "in flight".
+POLICY_409_DETAIL = (
+    "Session recording is disabled for this team. Enable it in the dashboard.")
+
+
+def test_the_in_flight_409_is_NAMED_durably_and_is_NOT_a_capacity_refusal(tmp_path):
+    """The whole point of #14700: the refusal reaches the operator with its OWN
+    cause, on the durable record the next process reads.
+
+    `capture_outcome`'s status-keyed table puts this 409 and the capacity 429 in
+    the SAME `retryable` class (deliberately — see #4714 and
+    `capture_spool.capture_outcome`), so the CLASS cannot carry the distinction.
+    The LABEL has to.
+
+    MUTATION THAT REDS THIS: delete the `in_flight_refusal` call in `_flush_one`
+    — the record then falls to the `attempted > 0` arm and writes `ok` for a pass
+    that refused every entry, which is the false PASS #14700 is about.
+    """
+    root = _spool(tmp_path, sessions=2)
+
+    def post(_payload):
+        return PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY)
+
+    summary = flush_spool(root, post, now=1000.0, sleep=lambda _s: None)
+
+    assert summary.in_flight == {
+        "status": 409,
+        "code": "capture_session_in_flight",
+        "retry_after": 30.0,
+        "detail": IN_FLIGHT_BODY,
+    }
+    assert summary.in_flight_refusals == 2
+    # ⛔ NOT the capacity path: the box is NOT at its ceiling, one entry at a time
+    # is refused by a concurrent writer, and calling that "capture capacity" sends
+    # the operator to tune a limit that was never hit.
+    assert summary.capacity is None
+    assert summary.capacity_stopped is False
+
+    status = read_capture_status(root)
+    assert status["state"] == "blocked"
+    assert status["status"] == 409
+    assert status["reason"] == "capture_session_in_flight"
+    assert "capture_session_in_flight" in status["detail"]
+    line = capture_health_line(root, api_key="k").line
+    assert line.startswith("capture: BLOCKED (2 queued, 409 capture in flight)"), line
+
+    # ⛔ AND THE RETRY POLICY IS UNCHANGED (#14704's recorded conclusion): the
+    # entry is the one deferred, on its own backoff clock. #14700 adds a name.
+    for i in range(2):
+        meta = read_spool_meta(root, f"sess-{i}")
+        assert meta["attempts"] == 1, f"sess-{i} must still be deferred"
+        assert meta["next_attempt_at_ms"] == 31000.0
+
+
+def test_a_BARE_409_and_the_POLICY_409_are_NOT_labelled_in_flight(tmp_path):
+    """THE CODE IS THE TRIGGER — the inverse of the capacity rule, on purpose.
+
+    A 429 IS a saturation signal by construction, so a bare one is box-level
+    (`test_a_BARE_429_is_also_a_box_level_refusal`). A 409 is not: the same status
+    means "a concurrent writer holds this session" on one branch and "your team
+    disabled recording" on the other. Labelling the POLICY one in flight would tell
+    an operator to wait for a capture that is never coming.
+
+    MUTATION THAT REDS THIS: key `in_flight_refusal` on the STATUS (drop the
+    `_parsed_refusal_code` test) — both rows below then name the policy refusal as
+    a concurrency condition.
+    """
+    from tortoise.capture_spool import in_flight_refusal
+
+    assert in_flight_refusal(
+        PostOutcome(ok=False, status=409, detail=POLICY_409_DETAIL)) is None
+    assert in_flight_refusal(PostOutcome(ok=False, status=409)) is None
+    # …and the typed one still fires, so the row above is not passing by accident.
+    assert in_flight_refusal(
+        PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY))["code"] == \
+        "capture_session_in_flight"
+
+    # Behaviourally: an UNTYPED 409 pass records no in-flight cause at all.
+    root = _spool(tmp_path, sessions=1)
+    summary = flush_spool(
+        root, lambda _p: PostOutcome(ok=False, status=409, detail=POLICY_409_DETAIL),
+        now=1000.0, sleep=lambda _s: None)
+    assert summary.in_flight is None
+    assert read_capture_status(root).get("reason") != "capture_session_in_flight"
+
+
+def test_a_capacity_429_still_takes_the_CAPACITY_path_unchanged(tmp_path):
+    """The OTHER side of the separation, asserted in the same breath: #14700 must
+    not have moved the capacity refusal's behaviour (box-level, charges nothing,
+    stops the pass, renders "capture capacity").
+
+    MUTATION THAT REDS THIS: any edit that routes a typed 429 through the
+    in-flight arm (e.g. matching on `detail` containing any `code=`).
+    """
+    root = _spool(tmp_path, sessions=3)
+    post, _ = _capacity()
+    summary = flush_spool(root, post, now=1000.0, sleep=lambda _s: None)
+
+    assert summary.capacity_stopped is True
+    assert summary.in_flight is None, "a capacity 429 must never be labelled in flight"
+    status = read_capture_status(root)
+    assert status["reason"] == CAPTURE_CAPACITY_CODE
+    assert status["status"] == 429
+    assert capture_health_line(root, api_key="k").line.startswith(
+        "capture: BLOCKED (3 queued, 429 capture capacity)")
+    assert read_spool_meta(root, "sess-0")["attempts"] == 0
+
+
+def test_an_in_flight_409_that_LOSES_the_race_does_not_mark_the_box_BLOCKED(tmp_path):
+    """The false-alarm direction, and the reason the identity is stamped at the
+    DEFERRAL rather than when the refusal is parsed.
+
+    This 409's ordinary cause is a concurrent writer filing the SAME session, and
+    the branch right after the refusal is `_entry_is_filed(...)` — "that writer
+    already filed it". A pass that ends with nothing deferred has nothing blocked,
+    and the record states the box's state at the END of the pass (the rule the
+    capacity arm's `capacity_stopped` exists for). Naming it earlier left a false
+    `BLOCKED (… 409 capture in flight)` standing for the next queued entry's whole
+    backoff window — up to `RETRY_MAX_SECONDS`, 6 h (review finding, cycle 1).
+
+    MUTATION THAT REDS THIS: assign `summary.in_flight` beside
+    `summary.in_flight_refusals += 1` instead of at the deferral write-back.
+    """
+    root = _spool(tmp_path, sessions=1)
+    from tortoise.capture_spool import _write_meta
+
+    def post(_payload):
+        # A CONCURRENT writer files this exact content while our POST is in flight:
+        # `_entry_is_filed` reads `filed_key == capture_key` for the CURRENT
+        # content, which is exactly what the winning writer stamps.
+        meta = read_spool_meta(root, "sess-0")
+        meta["filed_key"] = meta["capture_key"]
+        _write_meta(root, meta)
+        return PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY)
+
+    summary = flush_spool(root, post, now=1000.0, sleep=lambda _s: None)
+
+    assert summary.skipped == 1, "the entry was filed by the other writer"
+    assert summary.deferred == 0
+    assert summary.in_flight is None, (
+        "nothing was deferred, so nothing is in flight")
+    # …and the count still records that a refusal happened.
+    assert summary.in_flight_refusals == 1
+    assert read_capture_status(root)["state"] == "ok"

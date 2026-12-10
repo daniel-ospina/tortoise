@@ -10750,6 +10750,21 @@ def _record_drain_deferrals(root, summary) -> None:
         return
 
 
+def _retry_after_label(refusal: dict) -> str:
+    """The `retry_after` a typed refusal advertised, as the operator line spells it.
+
+    `"none"` when the body carried no usable value — the same field is ABSENT
+    rather than 0 for a refusal that advertised nothing (see
+    `capture_spool._retry_after_seconds`' totality rule), and printing `0s` for it
+    would state a delay the server never gave. Integral values lose the `.0` so the
+    line matches the shape the server logs (`retry_after=30s`), not `30.0s`.
+    """
+    value = refusal.get("retry_after")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return f"{int(value) if float(value).is_integer() else value}s"
+    return "none"
+
+
 def _cmd_session_drain(api_key: str, api_url: str,
                        exclude_session_id: str | None = None,
                        retry_terminal: bool = False) -> int:
@@ -10850,7 +10865,9 @@ def _cmd_session_drain(api_key: str, api_url: str,
         # this is one line about a deferral, not a failure.
         print(f"spool drain: capture refused as in flight (HTTP "
               f"{summary.in_flight.get('status')} "
-              f"{summary.in_flight.get('code')}) x{summary.in_flight_refusals} "
+              f"{summary.in_flight.get('code')} "
+              f"retry_after={_retry_after_label(summary.in_flight)}) "
+              f"x{summary.in_flight_refusals} "
               "— a concurrent writer holds this session; the entry stays queued "
               "and re-posts on its backoff clock",
               file=_sys.stderr)
@@ -10870,7 +10887,7 @@ def _cmd_session_drain(api_key: str, api_url: str,
         print(f"spool refusal: {r['session_id']} — {r['detail']}",
               file=_sys.stderr)
     if summary.attempted or summary.discarded or summary.probe_refusals \
-            or summary.held_by_backoff or summary.terminal or summary.in_flight:
+            or summary.held_by_backoff or summary.terminal:
         print(
             f"spool drain: filed {summary.filed}, deferred {summary.deferred}, "
             f"skipped {summary.skipped} "

@@ -512,6 +512,26 @@ const REFUSAL_CODES = [QUOTA_EXCEEDED_CODE, COHORT_COST_CAP_CODE] as const;
 export const CAPTURE_CAPACITY_CODE = "capture_capacity_saturated";
 
 /**
+ * #14700: the server's machine-readable IN-FLIGHT category
+ * (`hosted_api._CAPTURE_SESSION_IN_FLIGHT_CODE`) — the OTHER typed refusal on
+ * the capture admission path, and the one that used to reach the log NAMELESS.
+ *
+ * `POST /v1/sessions` answers TWO `409`s: this one (a concurrent writer holds
+ * the same session, cleared by waiting) and the org policy one ("Session
+ * recording is disabled", cleared by a human). Before #14704 neither carried a
+ * code, so the client could not tell them apart and the measured log line was a
+ * bare `HTTP 409 retry_after=30s` (#14700).
+ *
+ * ⛔ The RETRY POLICY is deliberately unchanged (#14704): the 409 is a same-key
+ * CONCURRENT WRITER — `reflect-hook` and this leg both post the same
+ * `session_id` on shutdown — so retrying once the first capture finishes is the
+ * correct behaviour, and `capture_outcome`'s status-keyed table stays the ONE
+ * verdict (a code-narrowed terminal verdict is how a reversible refusal becomes
+ * data loss, #4714). What was missing was the NAME.
+ */
+export const CAPTURE_SESSION_IN_FLIGHT_CODE = "capture_session_in_flight";
+
+/**
  * #14350: the drain claim — ONE drainer per spool, across BOTH legs.
  *
  * The spool directory is shared by this leg and the Python CLI, and both drain
@@ -1873,7 +1893,29 @@ export interface FlushSummary {
    *  difference between this and a per-entry deferral, and it is what keeps the
    *  head monotone. */
   capacity?: CapacityRefusal;
+  /** #14700: the IN-FLIGHT refusal this pass saw (a concurrent writer holds the
+   *  same session), named so the durable record and the health line can say
+   *  WHICH 409 it is holding. Stamped only when the refusal actually DEFERRED an
+   *  entry — a refusal followed by "a concurrent flush already filed it" did not
+   *  block anything, and naming the pass `blocked` for it is a false alarm that
+   *  can outlive the condition by one entry's whole backoff window. */
+  inFlight?: InFlightRefusal;
+  /** #14700: how many attempts the server refused as IN FLIGHT (the identity
+   *  above says WHICH cause; this says HOW OFTEN, so a targeted pass and a
+   *  whole-spool pass cannot read alike). */
+  inFlightRefusals?: number;
   discarded: DiscardRecord[];
+}
+
+/** The server's IN-FLIGHT refusal, as the client can name it (#14700). */
+export interface InFlightRefusal {
+  status: number;
+  /** Always `CAPTURE_SESSION_IN_FLIGHT_CODE` — the code IS the trigger on this
+   *  arm, unlike the capacity one (see `inFlightRefusal`). */
+  code: string;
+  /** The server's own `Retry-After` seconds, when its body carries one. */
+  retry_after?: number;
+  detail?: string;
 }
 
 /** The server's CAPACITY refusal, as the client can name it (#14350). */
@@ -5400,6 +5442,16 @@ async function flushSpoolPass(
       // unchanged, so the capture is still retried on its backoff clock).
       const quota = quotaRefusal(res);
       if (quota) summary.quota = quota;
+      const inFlight = inFlightRefusal(res);
+      if (inFlight) {
+        summary.inFlightRefusals = (summary.inFlightRefusals ?? 0) + 1;
+        summary.inFlight = inFlight;
+      }
+      // #14700: and name the IN-FLIGHT refusal, stamped HERE — at the deferral it
+      // actually caused — not beside the quota read above. The `entryFiled`
+      // branch between the two means "a concurrent flush already filed this", the
+      // one case where this 409 blocked NOTHING; naming the pass `blocked` there
+      // would leave a false BLOCKED standing for up to `RETRY_MAX_MS`.
     } finally {
       busy?.delete(meta.session_id);
     }
@@ -5553,6 +5605,42 @@ export function capacityRefusal(res: {
     // "wait for the org's ingest window". The status still makes it BOX-level for
     // the charging rule; the code only NAMES it.
     code: serverRefusalCode(detail) ?? CAPTURE_CAPACITY_CODE,
+    ...(retryAfter !== undefined ? { retry_after: retryAfter } : {}),
+    ...(detail ? { detail } : {}),
+  };
+}
+
+/**
+ * #14700: the IN-FLIGHT refusal this failed POST represents, if any.
+ *
+ * The third typed refusal on the capture admission path, beside `quotaRefusal`
+ * and `capacityRefusal` — and the one that used to arrive NAMELESS: a bare
+ * `HTTP 409 retry_after=30s` in the log, indistinguishable from the org policy
+ * `409` ("Session recording is disabled"), which no retry clears. The server now
+ * answers `detail.code = "capture_session_in_flight"` on the in-flight branch
+ * (#14704); this reads it through `serverRefusalCode`, which already handles this
+ * leg's `HTTP <status> — <json>` prefix and the nested `{detail: {code}}` body.
+ *
+ * ⛔ THE CODE IS THE TRIGGER, THE STATUS IS NOT — the inverse of
+ * `capacityRefusal`'s rule, and deliberately so. A 429 IS a saturation signal by
+ * construction, so a bare one is box-level; a 409 is not: the same status means
+ * "a concurrent writer holds this session" on one branch and "your team disabled
+ * recording" on the other. Labelling the POLICY 409 in-flight would tell an
+ * operator to wait for a capture that is never coming — #14700's own misdiagnosis
+ * in mirror image. A bare 409 therefore stays unclassified, exactly as before.
+ */
+export function inFlightRefusal(res: {
+  status?: number | null;
+  detail?: string;
+}): InFlightRefusal | undefined {
+  const detail = typeof res.detail === "string" ? res.detail : "";
+  if (serverRefusalCode(detail) !== CAPTURE_SESSION_IN_FLIGHT_CODE) return undefined;
+  const status =
+    typeof res.status === "number" && Number.isFinite(res.status) ? res.status : undefined;
+  const retryAfter = retryAfterSeconds(detail);
+  return {
+    status: status ?? 409,
+    code: CAPTURE_SESSION_IN_FLIGHT_CODE,
     ...(retryAfter !== undefined ? { retry_after: retryAfter } : {}),
     ...(detail ? { detail } : {}),
   };
@@ -7177,6 +7265,7 @@ function spoolHealthLine(
 function refusalLabel(reason: string | undefined): string {
   if (!reason || reason === QUOTA_EXCEEDED_CODE || reason === "402") return "quota";
   if (reason === CAPTURE_CAPACITY_CODE) return "capture capacity";
+  if (reason === CAPTURE_SESSION_IN_FLIGHT_CODE) return "capture in flight";
   return reason;
 }
 
@@ -7774,7 +7863,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           ...(summary.quota.detail ? { detail: summary.quota.detail.slice(0, 500) } : {}),
           updated_at: new Date().toISOString(),
         };
-      } else if (summary.attempted > 0 && !summary.capacity) {
+      } else if (summary.attempted > 0 && !summary.capacity && !summary.inFlight) {
         // Some POST was ATTEMPTED and none of them was refused for quota, so the
         // recorded cause is superseded: the marker is the LAST OBSERVED
         // 402, not a permanent verdict. Without this, a box that was
@@ -7814,6 +7903,27 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           updated_at: new Date().toISOString(),
         };
       }
+      if (summary.inFlight) {
+        // #14700: the same durable half the quota and capacity arms get, for the
+        // same reason — the hook that fired this drain throws its stderr away, so
+        // a console line alone leaves the next process to re-POST to find out why
+        // nothing moved. ⛔ Its OWN `code`, never `capture_capacity_saturated`:
+        // "wait for a slot" is the wrong instruction for "another writer is filing
+        // this session right now", and the two must be distinguishable in one line
+        // of `status.json`. Self-healing like the other arms: a later pass that
+        // attempts a POST supersedes it, and the health line clears it when the
+        // queue empties.
+        next = {
+          version: 1,
+          state: "blocked",
+          reason: summary.inFlight.code,
+          status: summary.inFlight.status,
+          ...(summary.inFlight.detail
+            ? { detail: summary.inFlight.detail.slice(0, 500) }
+            : {}),
+          updated_at: new Date().toISOString(),
+        };
+      }
       // ⛔ THE CLAIM POLICY IS ONE EXPORTED FUNCTION, not four call sites: see
       // `applyClaimPolicy` for the rule and for the review finding (F1) that made it
       // a rule. The build above only decides which STATE the pass earned.
@@ -7824,7 +7934,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // as the last thing the lane logged is the misdiagnosis the supersede
       // exists to prevent.
       if (
-        summary.quota || summary.capacity ||
+        summary.quota || summary.capacity || summary.inFlight ||
         (previous?.state === "blocked" && summary.attempted > 0)
       ) {
         log(captureHealthLine(spoolDir, { apiKey: cfg.apiKey }).line);
