@@ -49,11 +49,20 @@ earlier revision of this paragraph described a separate `pt_` gate and a
 them by construction), so a docstring naming them would send the next maintainer
 looking for a guard that no longer exists.
 
-⛔ It is NOT a lexical contradiction detector. The issue's own ruling is that
-the MODEL labels a contradiction and code does the interval arithmetic; the
-lexical `_boundary`/`classify_consolidation` machinery keeps its present
-behaviour (two rivals survive). The negatives below pin that: nothing is
-inferred from content, so a corpus without a declared contradiction gains none.
+⛔ It is NOT a lexical contradiction detector, and it does not become one. The
+issue's own ruling is that the MODEL labels a contradiction and code does the
+interval arithmetic; nothing here infers a contradiction from content. What the
+lexical machinery does read is a NARROWER question — *is this ONE claim in two
+values?* (`_value_slot`, added by the second half of #14198): a polarity flip, or
+a same-slot substitution whose frame and content arity are identical. The UPDATE
+rung consults it and the older claim is then closed through the SAME path this
+file pins, with no declared operator anywhere. A corpus that reverses itself in
+its WORDING with no shared frame still gains nothing —
+`test_undeclared_reversal_invents_no_contradiction` below is that negative and
+still passes, because the #14592 decision pair shares no frame to be one claim
+in. `_boundary`, `fold_allowed`, `supersede_allowed` and `_near_dup_merge` are
+untouched, so no pair this file handles can be FUSED: closure retains both
+claims, fusion destroys one.
 
 Run:  TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_14198_contradiction_closure.py -v
 """

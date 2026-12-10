@@ -1848,32 +1848,32 @@ _WITNESS_KEYS = ("vet", "classify_later")
 #: A surface added to :func:`_witness_block` must add its cites here: a plain
 #: ``_IDLE_CITES[key]`` lookup fails LOUDLY rather than borrowing another pass's
 #: code.
+#: SNIPPETS, never line ordinals — an ordinal rots on any insert above it (#15323).
 _IDLE_CITES: dict[str, str] = {
     "vet": (
         "The extractor emits exactly this shape when the flag is ON and the list "
-        "the VET pass would have worked on is empty: `vet_enabled` is computed "
-        "BEFORE the `if not edus:` early return that emits {'enabled': "
-        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:16784, the "
-        "flag; :16788, the early return; :16819, its vet surface), and each VET "
-        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:20683), "
-        "`if vet_enabled and complete_list:` (:17368) — so "
+        "the VET pass would have worked on is empty: `vet_enabled = (vet_arbiter "
+        "is not None` is computed BEFORE the `if not edus:` early return that "
+        "emits {'enabled': vet_enabled, 's2': {}, 'union': {}}, and each VET "
+        "pass is gated on the LIST — `if vet_enabled and embed_list:`, "
+        "`if vet_enabled and complete_list:` — so "
         "a block that says enabled=true proves the FLAG, never that the pass "
         "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass` "
-        "returns {} on its fail-open path, :16445 and :16446)."
+        "returns {} on its fail-open path)."
     ),
     "classify_later": (
         "The extractor emits exactly this shape when the flag is ON and the "
-        "CLASSIFY pass had nothing to work on: `classify_later` is computed at "
-        "tortoise/extractor_v2.py:16753 (and set False when its classifier cannot "
-        "be constructed, :16778), the `if not edus:` early return emits "
-        "{'enabled': classify_later, 's2': {}, 'union': {}, "
-        "'restamp_overrides': 0, 'slot_rekeys': 0} (:16815-16818), and each "
+        "CLASSIFY pass had nothing to work on: `classify_later = "
+        "kind_classifier is not None` computes the flag (and `classify_later = "
+        "False` when its classifier cannot be constructed), the `if not edus:` "
+        "early return emits {'enabled': classify_later, 's2': {}, 'union': {}, "
+        "'restamp_overrides': 0, 'slot_rekeys': 0}, and each "
         "classify pass is gated on the LIST and then on a NON-EMPTY item set — "
-        "`if classify_later and embed_list:` (:17237) around `if items:` "
-        "(:17240), `if classify_later and complete_list:` (:17383) around "
-        "`if items:` (:17393) — so a block that says enabled=true proves the "
+        "`if classify_later and embed_list:` around `if items:`, "
+        "`if classify_later and complete_list:` around "
+        "`if items:` — so a block that says enabled=true proves the "
         "FLAG, never that the pass ran. A FAILED classify pass leaves the same "
-        "empty stats (its fail-open `except` at :17253 / :17404)."
+        "empty stats (its fail-open `except`)."
     ),
 }
 

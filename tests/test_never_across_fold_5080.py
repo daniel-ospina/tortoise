@@ -2374,6 +2374,56 @@ class TestDistinguishingDifference:
             assert not v2.supersede_allowed(prior, candidate)
 
 
+#: The rows of `NEVER_ACROSS`/`MASKED_IDENTITY` whose difference IS the value
+#: slot — the ONE shape #14198 lets the classifier supersede. A LITERAL set on
+#: purpose: deriving the expectation from `_value_slot`'s own answer moves the
+#: oracle and the classifier together, so a WIDENING of the read (dropping the
+#: named/pronoun/exchange guard, or admitting a second differing slot) would close
+#: the older interval on genuinely different claims while this table stayed green —
+#: the false PASS the file exists to prevent (#15678 review, measured: the
+#: `_value_slot`-derived form stayed green when the read was widened). Every row
+#: NOT listed here must be `ADD`, and `_assert_the_set_is_live` keeps the list from
+#: decaying into dead entries without a red.
+#:
+#: ⚠️ `("the deploy succeeded at 3pm", "the deploy failed at 3pm")` was in this set
+#: under the enumerative read and is NOT under the structural one: a pole scoped by
+#: a TIME is refused, because "succeeded at 3pm" and "failed at 3pm" can both be
+#: true of different runs. That is a stated cost of the narrowing, not a silent
+#: change — `docs/evidence/14198-value-slot/REPORT.md` §6 item 6 names it as a
+#: missed `UPDATE` (the fail-closed direction).
+SLOT_EXPLAINED = frozenset({
+    ("timeout is on macOS", "timeout is not on macOS"),
+    ("the plan doc is approved", "the plan doc is not approved"),
+    # ⛔ The four modal-clitic rows that stood here were WRONG, and encoding them
+    # made this oracle ratify the close instead of catching it: "we mustn't ship the
+    # build" is a PROHIBITION and "we ship the build" is a statement of fact, so the
+    # second does not retract the first. They read UPDATE only because the clitic
+    # swallowed the modal (the body half drops the token whole), which is the gap
+    # `_modal_markers` in `_polarity_flip` now refuses (#15678 review round 3;
+    # measured at `0adbe176b`). They stay parametrized rows and are asserted ADD.
+    # ⛔ `("we hadnt shipped the build", "we shipped the build")` stood here for the
+    # SAME reason and was the same defect one spelling over: the clitic swallowed
+    # the auxiliary `had`, so the frame never compared its tense. `hadn't shipped`
+    # (past perfect) and `shipped` (simple past) can BOTH be true — the second is
+    # not a retraction of the first — so the pair is ADD, and the stem is now
+    # carried back (REPORT §6 item 24, `_CLITIC_AUX_STEMS`). Removed rather than
+    # re-pointed, because its entry was an encoding of the defect. It remains a
+    # `NEVER_ACROSS` row, so the FOLD is still asserted refused.
+    ("the flag is on", "the flag is off"),
+    ("the feature is on", "the feature is off"),
+})
+
+
+def _assert_the_set_is_live(rows: list[tuple[str, str]]) -> None:
+    """Every literal pair must still be a parametrized row.
+
+    A row whose TEXT changes would otherwise leave its entry behind, and a stale
+    entry is dead weight that never reds — the silent-decay shape the literal set
+    exists to stop.
+    """
+    assert set(rows) >= SLOT_EXPLAINED, sorted(SLOT_EXPLAINED - set(rows))
+
+
 class TestClassifierRefusesTheFold:
     """The against-store site: a rival claim is ADD (or a value UPDATE),
     never a NOOP fold."""
@@ -2393,15 +2443,40 @@ class TestClassifierRefusesTheFold:
     @pytest.mark.parametrize(("prior", "candidate", "dimension"),
                              [c for c in NEVER_ACROSS
                               if c[2] in IDENTITY_DIMENSIONS])
-    def test_an_identity_difference_also_refuses_the_supersede(
+    def test_an_identity_difference_refuses_the_supersede_unless_a_slot_explains_it(
             self, prior, candidate, dimension):
-        """A rival claim must not be terminalized either: ADD keeps both."""
+        """A rival claim is ADD — unless the difference IS the value slot.
+
+        #14198 splits two questions that this table used to answer with one
+        call: *may these two be FUSED?* (never — D12, asserted below for every
+        row) and *is this ONE CLAIM with a different value?* (the newer
+        question, read by `_value_slot`).  The clamp is exact and both
+        directions are asserted, so the new arm cannot widen silently:
+
+        * a pair the value-slot read does NOT explain is still `ADD` — the
+          classifier may not supersede anything the read leaves unexplained;
+        * a pair it DOES explain must have its ENTIRE identity difference
+          explained (`identity <= explains`), so a pair that differs in a slot
+          AND in a language is still refused;
+        * and either way `fold_allowed` is False: the old claim is CLOSED, not
+          fused — never deleted (§2.0), so D12 is untouched.
+        """
         mention = prior.split()[0]
         d = v2.classify_consolidation(
             {"content": candidate, "about_entities": [mention]},
             [{"id": "pt1", "content": prior}],
             entity_mentions=[mention], current_date="2026-06-16")
-        assert d.decision == "ADD"
+        slot, explains = v2._value_slot(prior, candidate)
+        expected = "UPDATE" if (prior, candidate) in SLOT_EXPLAINED else "ADD"
+        _assert_the_set_is_live([(a, b) for a, b, _d in NEVER_ACROSS
+                                 if _d in IDENTITY_DIMENSIONS])
+        assert d.decision == expected, (prior, candidate, slot, d.decision)
+        if expected == "UPDATE":
+            # the slot must explain the pair's ENTIRE identity difference, so a
+            # pair that differs in a slot AND in a language is still refused
+            assert v2._boundary(prior, candidate)[1] <= explains, \
+                (prior, candidate, slot)
+        assert not v2.fold_allowed(prior, candidate), (prior, candidate)
 
     @pytest.mark.parametrize(("prior", "candidate"), MASKED_IDENTITY)
     def test_a_masked_identity_difference_is_still_an_add(
@@ -2482,21 +2557,36 @@ class TestOneSharedBoundary:
         # rows `supersede_allowed` must refuse.
         [(a, b) for a, b, d in NEVER_ACROSS if d in IDENTITY_DIMENSIONS]
         + MASKED_IDENTITY)
-    def test_the_classifier_cannot_supersede_what_supersede_allowed_refuses(
+    def test_supersede_allowed_is_the_fold_boundary_and_the_slot_read_is_separate(
             self, prior, candidate):
-        """The predicate and the classifier's UPDATE gate are one decision.
+        """`supersede_allowed` is UNCHANGED, and the classifier's escape is a
+        different, narrower question (#14198).
 
-        ``supersede_allowed`` is the published form of it; the classifier
-        reads the identity set from the same ``_boundary`` call, so a change
-        to either reaches both.
+        This row used to assert that the predicate and the classifier's UPDATE
+        gate are ONE decision.  #14198 requires the classifier to close the
+        interval on a negation or a value substitution, and D12 requires those
+        never to be FUSED — two answers that one predicate cannot give.  So the
+        predicate keeps the D12 answer for every identity pair (asserted here,
+        unchanged), and the classifier's own gate is `_value_slot` (asserted
+        row-by-row in
+        `TestClassifierRefusesTheFold::test_an_identity_difference_refuses_the_supersede_unless_a_slot_explains_it`).
         """
         assert not v2.supersede_allowed(prior, candidate)
+        assert not v2.fold_allowed(prior, candidate)
+        # The classifier's answer is CONSTRAINED, never free — and the constraint is
+        # the LITERAL row set, not `_value_slot`'s own answer: asking the predicate
+        # under test what to expect is how a widening of the read keeps this file
+        # green (#15678 review; the `_value_slot`-derived form was measured to stay
+        # green under a widened read).
         mention = prior.split()[0]
         d = v2.classify_consolidation(
             {"content": candidate, "about_entities": [mention]},
             [{"id": "pt1", "content": prior}],
             entity_mentions=[mention], current_date="2026-06-16")
-        assert d.decision != "UPDATE"
+        _assert_the_set_is_live([(a, b) for a, b, dim in NEVER_ACROSS
+                                 if dim in IDENTITY_DIMENSIONS] + MASKED_IDENTITY)
+        assert (d.decision == "UPDATE") == ((prior, candidate) in SLOT_EXPLAINED), \
+            (prior, candidate, d.decision)
 
     @pytest.mark.parametrize(("prior", "candidate", "dimension"), NEVER_ACROSS)
     def test_both_sites_agree_on_every_dimension(

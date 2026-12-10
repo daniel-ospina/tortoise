@@ -8689,6 +8689,18 @@ surfaces:
   # (#139), so the file needs the `TORTOISE_TEST_CARVE_OUT=1` lane and is not
   # redirected to a live server; no network.
   - test_14198_contradiction_closure.py
+  # #14198, the OTHER half: the LADDER reads a negation and a same-slot
+  # substitution as ONE claim in two values, so `classify_consolidation`
+  # returns UPDATE for them (it returned ADD while `_boundary` called them
+  # identity differences) and the older claim's interval closes through the
+  # path the row above pins — with NO declared operator anywhere. Subject is
+  # `tortoise/extractor_v2.py` (`_value_slot`, `_scope_walk`, the UPDATE rung),
+  # so it belongs on the same `core` surface as the other extractor guards.
+  # Same lane requirement as the row above and for the same reason: the
+  # end-to-end case drives the eval ingest path on a throwaway EMBEDDED graph
+  # through an explicit `db_path` (#139), so it needs
+  # `TORTOISE_TEST_CARVE_OUT=1`. No network, no real model.
+  - test_14198_value_slot.py
   # #10311: the S2/S4 prompt BODIES frame session text as untrusted DATA — the
   # clause, the body-derived boundary, and the parsing contract that must not
   # move. `core` for the same reason as the rest of the extractor guards: its

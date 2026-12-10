@@ -2132,40 +2132,37 @@ def test_the_real_machine_record_agrees_with_the_pins():
     # measured count because the sentence claims it was measured in this very file and must
     # therefore survive the grep; an earlier cut of THIS parenthetical still said "the three
     # the sentence enumerates" while the sentence above it lists four.)
-    _switch_nums = [int(_n) for _n in re.findall(r"extractor_v2\.py:(\d+)(?!\d)", read_back)]
-    assert _switch_nums, (
-        "the record must name where TORTOISE_STATE_VALUE_VERBATIM is read "
-        "(`extractor_v2.py:NNNN`) — dropping the cite is how a live read becomes unmeasured")
-    # ⛔ EVERY `extractor_v2.py:NNNN` IN THE FIELD, not just the first. `re.search` bound only
-    # the first match, so a SECOND, EARLIER cite of the same file could rot to a stale number
-    # while the arm stayed green (measured by a fresh-context review at `11a18e9da`: with
-    # `(see extractor_v2.py:9944)` inserted ahead of a re-staled `extractor_v2.py:9929`, the
-    # `re.search` form passed). The set below is every number the field names, so no mention
-    # can hide behind another.
+    # ⛔ THE RECORD NAMES THE SWITCH BY SYMBOL, and the TREE resolves where it is read —
+    # never a typed line ordinal. A pinned `extractor_v2.py:NNNN` reddens on any unrelated
+    # commit that inserts a line above it and its only repair is re-cutting the number:
+    # `main` re-cut THIS field by hand twice in two days (#15666, +174; #14198, a further
+    # +229) before the ordinal was replaced here. That is a pin measuring the artifact and
+    # not the product (owner ruling 2026-12-03; tracked as #15323), and the sentence's
+    # actual claim is WHERE the switch is read PER EMITTED POINT — a shape in the tree,
+    # which is what is asserted, so it cannot re-stale.
+    assert "_state_value_verbatim_enforced" in read_back, (
+        "the record must name the switch it is about — dropping the name is how a live "
+        "read becomes unmeasured")
+    assert "extractor_v2.py:" not in read_back, (
+        "the record names the switch by SYMBOL; a `extractor_v2.py:NNNN` ordinal is the "
+        "cite that goes stale on every insert above it, and a frozen record cannot be "
+        "re-derived (#15323)")
     _extractor = (REPO_ROOT / "tortoise" / "extractor_v2.py").read_text(
         encoding="utf-8").splitlines()
-    for _switch_num in _switch_nums:
-        # A lookahead bounds the DIGITS; the file length bounds the POSITION. `:5180`-style
-        # re-stales pointed past the end of their file and indexed out; a length guard turns
-        # that into the message below instead of an IndexError that names no defect.
-        assert 1 <= _switch_num <= len(_extractor), (
-            f"the record cites extractor_v2.py:{_switch_num}, but that file has "
-            f"{len(_extractor)} lines — the cite points at a line that does not exist")
-        _switch_line = _extractor[_switch_num - 1].strip()
-        assert "_state_value_verbatim_enforced()" in _switch_line, (
-            f"the record cites extractor_v2.py:{_switch_num} as the "
-            "TORTOISE_STATE_VALUE_VERBATIM read, but that line reads "
-            f"{_switch_line!r}, which is not the switch being read. Re-derive the number from "
-            "the tree (grep the symbol); do NOT move the symbol to fit the cite")
-        assert not _switch_line.startswith("def "), (
-            f"the record cites extractor_v2.py:{_switch_num} as a READ, but that line is the "
-            f"DEFINITION ({_switch_line!r}) — a definition is where the switch is declared, "
-            "never where it is read per emitted point")
-        assert "_value_fidelity_judged" in _switch_line, (
-            f"the record cites extractor_v2.py:{_switch_num} as the read 'PER EMITTED POINT … "
-            "handed to the rule as armed=', but that line reads "
-            f"{_switch_line!r} — the per-point read assigns `_value_fidelity_judged`; the other "
-            "call site (assigned to `armed =`) is a different read this sentence does not name")
+    _reads = [(n, line.strip()) for n, line in enumerate(_extractor, 1)
+              if "_state_value_verbatim_enforced()" in line]
+    # ⛔ NO COUNT OF APPEARANCES. An earlier cut asserted `len(_reads) == 3`, which
+    # reddens on any legitimate fourth call site and whose only repair is editing
+    # this test — the same re-pin treadmill as the ordinal it replaced, one grain
+    # coarser (#15323; owner ruling 2026-12-03). The DEFINITION and the
+    # `_value_fidelity_judged` binding below are the claim; a count is not.
+    assert _reads, "the switch must still be read in extractor_v2.py"
+    assert [n for n, line in _reads if line.startswith("def ")] == [
+        _reads[0][0]], f"the first appearance must be the DEFINITION, got {_reads}"
+    _per_point = [line for _, line in _reads if "_value_fidelity_judged" in line]
+    assert len(_per_point) == 1, (
+        "exactly one read hands the rule `_value_fidelity_judged` — the per-point read "
+        f"the record names; the other call site is assigned to `armed =`. Got {_reads}")
 
     # ⛔ A SET OVER THE RANGES CITED, not a count and not a phrase. The first cut of this
     # arm asserted `count(":2726-2728") == 2`, which false-failed a CORRECT additive edit
