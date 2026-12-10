@@ -43611,23 +43611,22 @@ class TortoiseSDK:
     #: mirror so this door cannot drift from them (#15691):
     #: `_OPERATOR_ISH` is `_unsweepable_dirty_roots`'s PARTICIPANT spelling (the
     #: sweep interpolates this very constant, #15768 review P2-4),
-    #: `_OPERATOR_SHAPED` its #9269 shaped spelling (also interpolated there),
-    #: `_PLAIN_CLAIM` its `d_plain` (also interpolated there), and `_NON_OPERATOR`
-    #: is `ep._non_operator`, the ONE predicate EP uses to decide a node is a
-    #: CLAIM.
+    #: `_OPERATOR_SHAPED` its #9269 shaped spelling (also interpolated there), and
+    #: `_PLAIN_CLAIM` its `d_plain` (also interpolated there). `_NON_OPERATOR` is
+    #: NOT re-typed here: EP's claim predicate has one home, and `_claims_only`
+    #: imports `ep._non_operator` (#15768 review P2).
     #: ⛔ They were COPIES at first (predicate-for-predicate; only the grouping
     #: parens on `_OPERATOR_ISH` differed) while the sweep spelled all of them
     #: inline — the day one side changed, the door graded a different population,
     #: in the failure direction this PR exists to remove: dropping a root the
     #: sweep would clear, or keeping one it retains.
-    #: The substitution's targets are chosen with `_NON_OPERATOR`, not the sweep's
-    #: stricter `d_plain`: an operator whose targets are `op_type` hybrids is
-    #: substitutable, because EP admits those as claims.
+    #: The substitution's targets are chosen with `ep._non_operator`, not the
+    #: sweep's stricter `d_plain`: an operator whose targets are `op_type` hybrids
+    #: is substitutable, because EP admits those as claims.
     _OPERATOR_ISH = "(({a}.is_operator = true) OR {a}.op_type IS NOT NULL)"
     _OPERATOR_SHAPED = "({a}.is_operator IS NOT NULL AND {a}.is_operator <> false)"
     _PLAIN_CLAIM = "(({a}.is_operator IS NULL OR {a}.is_operator = false) " \
                    "AND {a}.op_type IS NULL)"
-    _NON_OPERATOR = "({a}.is_operator IS NULL OR {a}.is_operator = false)"
 
     def _claims_only(self, proj, ids: list[str]) -> list[str]:
         """Replace the roots ``_sweep_dirty_roots`` does not clear (#15691).
@@ -43674,13 +43673,14 @@ class TortoiseSDK:
             return ids
         out = [pid for pid in ids if pid not in trapped]
         seen = set(out)
+        from .ep import _non_operator  # ONE spelling: EP decides what a CLAIM is
         # `o.is_operator = true` — a REAL operator. A legacy `op_type`-only feeder
         # never reaches EP's factor selection, so its targets would be roots no
         # pass clears (measured: three local passes AND one full pass left them).
         for row in proj.g.query(
                 "UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->(c:Point) "
                 "WHERE o.is_operator = true "
-                f"AND {self._NON_OPERATOR.format(a='c')} "
+                f"AND {_non_operator('c')} "
                 "RETURN DISTINCT c.id",
                 params={"ops": sorted(trapped, key=str)}).result_set:
             if row[0] and row[0] not in seen:
@@ -43708,9 +43708,16 @@ class TortoiseSDK:
           (``is_operator = true`` — the only shape EP seeds a factor from)
           feeds it, so the pass AFFECTS it. This is the
           ``create_point(op_type=…)`` hybrid used as a factor input;
-        * it is the #9269 OPERATOR-SHAPED class, which the sweep clears by
-          classification regardless of its feeder (subtracting ``shaped_inputs``
-          from ``participants`` is what puts it into the swept set).
+        * it is the #9269 OPERATOR-SHAPED class **fed by an operator-ish node** —
+          the sweep's own ``shaped_inputs`` rule, and the feeder half is
+          load-bearing: ``_unsweepable_dirty_roots`` subtracts ``shaped_inputs``
+          from ``participants`` only where the FEEDER is operator-ish, so a
+          shaped node reached from a PLAIN source (the ``(m)-[:IMPL]->(op)`` edge
+          ``mitigate_operator`` writes) is a participant the sweep RETAINS, and
+          grading it clearable here persisted it as a root no pass clears
+          (#15768 review P1, measured: a mitigated operator stayed dirty through
+          three local passes and one full pass, ``stale_backlog`` = 1,
+          ``_auto_dream_mode()`` 'local').
 
         Every OTHER operator-ish node — a top-level operator, a legacy
         ``op_type``-only operator (EP seeds nothing from it, and its inputs are
@@ -43731,7 +43738,8 @@ class TortoiseSDK:
         clearable = {r[0] for r in proj.g.query(
             "UNWIND $ids AS pid MATCH (o:Point)-[:IMPL|NAND]->(n:Point {id: pid}) "
             f"WHERE o.is_operator = true "
-            f"OR ({self._OPERATOR_SHAPED.format(a='n')}) "
+            f"OR ({self._OPERATOR_ISH.format(a='o')} "
+            f"AND {self._OPERATOR_SHAPED.format(a='n')}) "
             "RETURN DISTINCT n.id",
             params={"ids": sorted(op_ish, key=str)},
         ).result_set}

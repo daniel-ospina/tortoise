@@ -3048,22 +3048,23 @@ class TortoiseEP:
     # epoch DOES advance on every write that dirties EP (`TortoiseSDK._mark_dirty`
     # / `_advance_ep_version`). ⛔ THAT IS NECESSARY BUT NOT SUFFICIENT, measured:
     # a scenario depends on the model's SHAPE as well as on EP's dirty flags, and
-    # a shape write need not touch the epoch at all. `sdk.update_knowledge(op_id,
-    # direction=...)` moved the interior answer 0.5850049641475082 ->
-    # 0.5836537861055779 with the epoch UNCHANGED and every field of the
-    # documented key byte-identical. ⛔ Treat the INVARIANT — the answer moves,
-    # the epoch does not — as the claim; the digits are a reading of ONE graph,
+    # the epoch does not move on every write that changes that shape.
+    # ⛔ #15691 RE-MEASURED WHICH WRITES THOSE ARE, and it narrowed the family
+    # sharply: `_update_entity` now marks the claims a written record supports, so
+    # `update_knowledge(op_id, direction=...)` and a props-door `status` flip on a
+    # claim a factor READS BOTH advance the epoch (measured: +1 each). What is
+    # still outside it: a write with NO dependent claim (measured: an :Event no
+    # Point is about, `update_knowledge(<eid>, subject=…)` → epoch unchanged); the
+    # pre-existing `:Point`-anchored gap (#7927), so a direction revise on an
+    # operator whose inputs are ALL non-`:Point` still marks nothing; and — the
+    # far more common case — (b) below, the ORDINARY RECOMPUTE, which persists the
+    # posteriors the clamp READS and leaves `ep_version` alone.
+    # ⛔ Treat the (b) INVARIANT — a persisted recompute moves the answer and
+    # leaves the epoch — as the claim, not a digit; the readings are of ONE graph,
     # taken before this file's fixture created `:EpMeta` at `_FIXTURE_EPOCH`, and
     # they also move with the engine's `tol` / `n_quad`. A three-digit reading
     # that no longer reproduces is the class of false record this field was
     # rewritten to remove, so the propagated string quotes none.
-    # ⛔ #15691 RE-MEASURED THIS, and the epoch no longer stays put for those two
-    # examples: `_update_entity` now marks the claims a written record supports,
-    # so `update_knowledge(op_id, direction=…)` and a props-door `status` flip on
-    # a claim BOTH advance the epoch (measured: +1 each). The invariant above
-    # still holds for the write with NO dependent claim — measurement: an :Event
-    # no Point is about, `update_knowledge(<eid>, subject=…)` → epoch unchanged —
-    # and that is the example the propagated string now uses.
     # Status, direction, weight, labels and `claimClass` are all inputs this arm
     # reads, and the epoch tracks only SOME of the writes that change them — the
     # promote path and (since #15691) the props door's dependent claims do
@@ -3116,10 +3117,12 @@ class TortoiseEP:
         "\"any change to the model\""
     )
     SCENARIO_DOES_NOT_INVALIDATE_ON = (
-        "(a) MODEL-SHAPE writes that change what this calculation READS but land "
-        "where nothing depends on them — measured: `update_knowledge(<an :Event "
-        "no Point is about>, …)` leaves `ep_version` unchanged, because the props "
-        "door marks the claims a written record SUPPORTS and there are none. "
+        "(a) MODEL-SHAPE WRITES WITH NOTHING DEPENDING ON THEM — the epoch "
+        "does not move because the props door marks the claims a written record "
+        "SUPPORTS and there are none: measured, `update_knowledge(<an :Event no "
+        "Point is about>, …)` leaves `ep_version` unchanged. Such a write changes "
+        "nothing this calculation READS, so it is harmless to a cache; it is "
+        "listed because it bounds what the epoch tracks. "
         "⛔ THE PROPS DOOR IS NO LONGER A BLANKET EXAMPLE (#15691): "
         "`_update_entity` now calls `_mark_dirty` for a written record's "
         "dependent claims — the claim itself for a :Point write, plus the "
@@ -3206,8 +3209,9 @@ class TortoiseEP:
             ``basis`` (kind, boundary mode, the
             approximation, ``ep_version`` before/after and whether it stayed
             stable, ``scope_key``, seed, factor count, the ``max_iter``/``tol``
-            it ran under, and — because the epoch does NOT move on model-shape
-            writes — the explicit ``invalidates_on`` / ``does_not_invalidate_on``
+            it ran under, and — because the epoch does not track every write
+            that changes the model's shape — the explicit ``invalidates_on`` /
+            ``does_not_invalidate_on``
             limits of that epoch. A reuse cache must cover the model's shape too;
             see the section comment above for the measurement).
 

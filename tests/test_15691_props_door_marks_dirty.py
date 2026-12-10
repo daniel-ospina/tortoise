@@ -228,6 +228,41 @@ def test_operator_write_marks_its_factor_without_making_it_a_root(sdk):
     assert not sdk._dirty_roots
 
 
+def test_a_MITIGATED_operator_is_not_made_a_permanent_root(sdk):
+    """A mitigation points AT its operator (``(m)-[:IMPL]->(op)``), which is
+    exactly the incoming edge that made the #9269 carve-out grade the operator
+    "clearable" when the carve-out tested the NODE alone (#15768 review P1).
+
+    The sweep's own rule is FEEDER-RELATIVE: `_unsweepable_dirty_roots` puts a
+    node in `shaped_inputs` only where the FEEDER is operator-ish, so a shaped
+    node reached from a PLAIN source — a mitigation — is a participant the sweep
+    RETAINS. Grading it clearable dropped its substitution and persisted it:
+    measured, three converged local passes AND one full pass left the flag set,
+    `stale_backlog` = 1 and `_auto_dream_mode()` 'local' for the life of the
+    instance — the #2422/#7505 class this door must not re-make.
+    """
+    p1, p2, op_id = _belief_chain(sdk)
+    sdk._mitigate_operator(op_id, "the source is only partly relevant")
+    _clean_slate(sdk)
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge(op_id, content="relabelled factor")
+
+    assert sdk._ep_epoch() > epoch_before, "the factor's claims must recompute"
+    assert op_id not in _dirty_ids(sdk), (
+        "a mitigated operator is RETAINED by the sweep, so it must never be a root")
+    assert op_id not in sdk._dirty_roots
+    assert {p1, p2} & _dirty_ids(sdk), "its targets carry the marking"
+
+    # … and a converged pass drains it completely: no permanent root.
+    assert sdk._dream(mode="local")["converged"]
+    assert not _dirty_ids(sdk)
+    assert not sdk._dirty_roots
+    assert sdk._dream(mode="full")["converged_all"]
+    assert not _dirty_ids(sdk)
+    assert not sdk._dirty_roots
+
+
 def test_an_operator_shaped_factor_INPUT_is_still_marked(sdk):
     """The operator filter must drop only the roots the sweep RETAINS.
 
