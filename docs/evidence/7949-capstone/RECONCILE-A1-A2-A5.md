@@ -763,8 +763,8 @@ git grep -n apply_hierarchy_edges -- tortoise/ tests/   # THE READING at this he
                                                           # happened added citations, so it is not typed here —
                                                           # exactly the self-counting drift the
                                                           # `plan_hierarchy_edges` row below refuses a total for.
-                                                          # The 7 files are the stable half: this record's own
-                                                          # citations,
+                                                          # The 7 files are the stable half — including this record's
+                                                          # own citations,
                                                           # its index row and tools/pack_relation_census.py
 git grep -n plan_hierarchy_edges -- tortoise/ tests/      # the ENUMERATION is the claim, not a total:
                                                           # 9 + 2 + 3 across the other three test
