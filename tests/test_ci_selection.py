@@ -27117,12 +27117,23 @@ def test_the_cypher_inventory_tool_selects_its_write_safety_guard():
     # files) for a diff nothing grades. The document is still graded — by
     # `tools/cypher_inventory.py --check`, a TOOL step in `cypher-diff.yml`.
     #
-    # Mutation check: removing the CORE_ALSO entry empties `surfaces` for this path and
-    # drops the guard from `test_files` — the first assert is the row that reds.
-    r = _sel(["tools/cypher_inventory.py"])
-    assert "core" in r["surfaces"], r
-    assert "test_cypher_inventory_write_safety.py" in r["test_files"], r
-    assert r["full"] is False, r
+    # ⛔ AND THE HARNESS IS A SEPARATE SUBJECT with its own survivor
+    # (`tests/test_cypher_diff_harness_safety.py`): it was dropped from `CORE_ALSO` in this
+    # PR on the FALSE premise that "no surviving test reads it". A harness-only diff then
+    # took the docs-only early return — tier-1 smoke, survivor ABSENT — so a regression in
+    # `_refuse_a_foreign_graph`'s call site, the ambient-store guard, `_redact` or the
+    # exit-code boundary would merge with no test evidence. Both paths are asserted here.
+    #
+    # Mutation check: removing either CORE_ALSO entry empties `surfaces` for that path and
+    # drops its guard from `test_files` — the first assert of its pair is the row that reds.
+    for subject, guard in (
+        ("tools/cypher_inventory.py", "test_cypher_inventory_write_safety.py"),
+        ("tools/cypher_diff_harness.py", "test_cypher_diff_harness_safety.py"),
+    ):
+        r = _sel([subject])
+        assert "core" in r["surfaces"], (subject, r)
+        assert guard in r["test_files"], (subject, r)
+        assert r["full"] is False, (subject, r)
 
 
 def _pin_reference_scan(lines: list[str], root: Path) -> tuple[int, list[str]]:

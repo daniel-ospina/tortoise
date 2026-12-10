@@ -2079,14 +2079,26 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # return — the destructive-write guard would be unrun on the one diff that
              # changes it. Pinned by
              # tests/test_ci_selection.py::test_the_cypher_inventory_tool_selects_its_write_safety_guard.
-             # ⛔ THE DOC AND HARNESS ENTRIES ARE GONE WITH THE CENSUS SUITE: they existed so
-             # `tests/test_13098_cypher_inventory.py` (deleted by #14948 wave 2) would run on
-             # an edit to `docs/architecture/CYPHER-INVENTORY.src.md` / the rendered document
-             # / `tools/cypher_diff_harness.py`. No surviving test reads any of them, so each
-             # entry would pull all of `core` (~879 files) for a diff nothing grades. The
-             # document is graded where it belongs: `cypher-diff.yml` runs
-             # `tools/cypher_inventory.py --check` as a TOOL step.
              "tools/cypher_inventory.py",
+             # ⛔ THE HARNESS ENTRY STAYS, and the sentence that removed it was FALSE: a
+             # survivor created by the same PR (`tests/test_cypher_diff_harness_safety.py`,
+             # `core`) imports this module and grades its four safety guards. Without the
+             # entry a harness-only diff takes the docs-only early return — tier-1 smoke, 99
+             # files, the survivor ABSENT — so a PR restoring the ambient store default,
+             # dropping `_refuse_a_foreign_graph`'s call site, splitting `_redact` at the
+             # first `@` or removing the exit-code boundary would merge with NO test evidence,
+             # and `cypher-diff.yml` (which this PR left without a pytest step) cannot see any
+             # of them: it always seeds its own graph, always passes both targets explicitly,
+             # uses an `@`-free password, and its mismatch step accepts a crash's exit 1.
+             # Pinned by
+             # tests/test_ci_selection.py::test_the_cypher_inventory_tool_selects_its_write_safety_guard.
+             "tools/cypher_diff_harness.py",
+             # ⛔ THE TWO DOC ENTRIES ARE GONE WITH THE CENSUS SUITE, and that part holds: they
+             # existed so `tests/test_13098_cypher_inventory.py` (deleted by #14948 wave 2)
+             # would run on an edit to `docs/architecture/CYPHER-INVENTORY.src.md` or the
+             # rendered document, and no surviving test reads either. Keeping them would pull
+             # all of `core` (~1000 files) for a diff nothing grades. The document is graded
+             # where it belongs: `cypher-diff.yml` runs `tools/cypher_inventory.py --check`.
              # #13436 P7 (PR #13445) review P1: the write-path-cost instrument and its
              # evidence directory are subjects of `tests/test_measure_13436_write_costs.py`
              # (`core`-registered), and every one of its pins reads one of them — the
