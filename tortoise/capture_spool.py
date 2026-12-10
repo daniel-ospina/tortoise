@@ -668,16 +668,27 @@ class FlushSummary:
     #: off-by-one there is a false PASS (measured: `attempted=5,
     #: capacity_yields=3, filed=0, entry_failed=1` missed the crash).
     capacity_refusals: int = 0
-    #: #14700: the identity of the last IN-FLIGHT refusal this pass saw
-    #: (``{"status", "code", "retry_after"?, "detail"?}``). The same-key
-    #: concurrent-writer ``409`` — NOT the org's policy ``409``, which carries no
-    #: code and is therefore never named here. Reported so the durable record and
-    #: ``session drain``'s stderr can say WHICH refusal the pass is holding instead
-    #: of leaving an unlabelled ``409`` in the log (#14700's measured shape).
+    #: #14700: the identity of the last IN-FLIGHT refusal that **DEFERRED an
+    #: entry** this pass (``{"status", "code", "retry_after"?, "detail"?}``) — the
+    #: same-key concurrent-writer ``409``, NOT the org's policy ``409`` (which
+    #: carries no code and is therefore never named here). Reported so the durable
+    #: record and ``session drain``'s stderr can say WHICH refusal the pass is
+    #: holding instead of leaving an unlabelled ``409`` in the log (#14700's
+    #: measured shape).
+    #:
+    #: ⛔ "THAT DEFERRED", not "that saw": this is stamped only at the deferral
+    #: write-back in :func:`_flush_one`, because the branch in between
+    #: (``_entry_is_filed``) is the peer having filed the entry first — the one
+    #: case where the 409 blocked nothing, and naming the pass ``blocked`` for it
+    #: leaves a false alarm standing for up to ``RETRY_MAX_SECONDS`` (6 h).
     in_flight: dict | None = None
     #: #14700: how many attempts the server refused as IN FLIGHT. A count alone
     #: cannot be acted on (two refusals on two entries and two on one entry read
-    #: identically), so it rides beside :attr:`in_flight`.
+    #: identically), so it rides beside :attr:`in_flight` — which it OUTRUNS by one
+    #: whenever a refusal's entry was already filed by the peer: the count is
+    #: incremented where the refusal is parsed (:func:`_flush_one`), the identity
+    #: only where it deferred. ``in_flight_refusals == 1`` with ``in_flight is
+    #: None`` is therefore a real, tested state, not an inconsistency.
     in_flight_refusals: int = 0
     #: #14350: the operator line naming WHO holds the claim when this pass gave up
     #: (``held_by_claim``). A count alone cannot be acted on — the pid and the

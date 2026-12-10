@@ -1900,9 +1900,13 @@ export interface FlushSummary {
    *  block anything, and naming the pass `blocked` for it is a false alarm that
    *  can outlive the condition by one entry's whole backoff window. */
   inFlight?: InFlightRefusal;
-  /** #14700: how many attempts the server refused as IN FLIGHT (the identity
-   *  above says WHICH cause; this says HOW OFTEN, so a targeted pass and a
-   *  whole-spool pass cannot read alike). */
+  /** #14700: how many attempts the server refused as IN FLIGHT. A count alone
+   *  cannot be acted on (two refusals on two entries and two on one entry read
+   *  identically), so it rides beside `inFlight` — which it OUTRUNS by one
+   *  whenever a refusal's entry was already filed by the peer: this is
+   *  incremented where the refusal is PARSED, `inFlight` only where it DEFERRED.
+   *  `inFlightRefusals === 1` with `inFlight === undefined` is therefore a real,
+   *  tested state, not an inconsistency. (The Python twin's wording, verbatim.) */
   inFlightRefusals?: number;
   discarded: DiscardRecord[];
 }
