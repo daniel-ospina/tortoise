@@ -585,6 +585,9 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         name="tortoise_approve_merge",
         id="surface.approve_merge",
         description="Review a dedup/temporal candidate — action=merge|reject. "
+                    "Optional target_id (#15708) names the survivor of a "
+                    "USER-FORCED merge; the merged-away name/content is preserved "
+                    "as a searchable alias on that survivor. "
                     "Wiring deferred to promotion for live priors. WRITES "
                     "review flags + wires edges. NOT idempotent for every branch: a "
                     "repeat of a DEDUP review records its event again, so it is "

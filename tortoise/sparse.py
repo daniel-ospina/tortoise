@@ -1106,7 +1106,8 @@ def index_text(*parts) -> str:
 #:
 #: The BM25 leg joins this set for the ``Point`` family ONLY — ``quote`` is not
 #: a field any other label's FTS index declares (#11706 review P2-5).
-POINT_INDEX_TEXT_FIELDS: tuple[str, ...] = ("content", "search_keys", "quote")
+POINT_INDEX_TEXT_FIELDS: tuple[str, ...] = (
+    "content", "search_keys", "quote", "_aliasText")
 
 
 def point_index_text(point: dict) -> str:

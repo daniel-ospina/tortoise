@@ -58,7 +58,12 @@ _SNAPSHOT_QUERY = (
     "WHERE (n.is_operator = false OR n.is_operator IS NULL) "
     "RETURN n.id, n.content, n.pointKind, n.status, "
     "       coalesce(n.outdated, false), coalesce(n.search_keys, ''), "
-    "       coalesce(n.has_answer, false), coalesce(n.quote, '')"
+    "       coalesce(n.has_answer, false), coalesce(n.quote, ''), "
+    # #15708: the Point family's FOURTH indexed field. Derived from the forced
+    # merge's `aliases[]`, so the degraded lane answers for wording the user
+    # merged away exactly as the real backend does (`point_index_text` joins the
+    # same tuple, so the two cannot drift).
+    "       coalesce(n._aliasText, '')"
 )
 
 
@@ -721,7 +726,9 @@ def build_snapshot(proj) -> dict | None:
              "has_answer": bool(r[6]),
              # #11682: the verbatim source text — one of the Point FTS
              # index's declared fields, so the mirror must carry it too.
-             "quote": r[7] or ""}
+             "quote": r[7] or "",
+             # #15708: and the alias mirror, for the same reason.
+             "_aliasText": r[8] or ""}
             for r in rows
         ]
     except Exception as e:  # noqa: BLE001, RUF100

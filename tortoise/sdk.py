@@ -30531,8 +30531,20 @@ class TortoiseSDK:
             })
         return out
 
-    def approve_merge(self, candidate_id: str, action: str = "merge") -> dict:
+    def approve_merge(self, candidate_id: str, action: str = "merge",
+                      target_id: str | None = None) -> dict:
         """Review a dedup candidate — a content Point OR an entity (Object/Subject).
+
+        ``target_id`` (#15708, owner-approved 2026-12-09) is the EXPLICIT
+        survivor: it turns the verb from *"apply the pair the queue shows"* into
+        *"merge these two, because a user said so"*. Optional and additive — the
+        surface does not grow (0 new MCP tools, 0 new public SDK methods).
+
+        A user-forced merge is the ONE place a merged-away spelling is preserved
+        even when it looks like a generic description: the user asserted the
+        equivalence, and losing the wording they merged away is the defect
+        ``#14910`` names. ``filter_generic=False`` on every forced arm — the
+        mechanical bounds (count, length) still apply.
 
         action='reject' → the candidate stays separate (reviewed=true, a
         DedupeRejected event) and is no longer surfaced by list_dedup_candidates.
@@ -30580,6 +30592,20 @@ class TortoiseSDK:
         """
         if action not in ("merge", "reject"):
             raise ValueError(f"action must be 'merge' or 'reject', got {action!r}")
+        # ── #15708: the FORCED-survivor validation, before any read ──
+        # Both refusals are shape errors a caller can see without touching the
+        # graph, and both would otherwise write a nonsense verdict (a reject that
+        # names a survivor; a node merged into itself, which `apply_entity_merge`
+        # refuses one layer down with a message about "two distinct entities" that
+        # does not say which input was wrong).
+        if target_id is not None and action != "merge":
+            raise ValueError(
+                "target_id is only valid with action='merge' — a 'reject' names a "
+                "pair it refuses, not a survivor (#15708)")
+        if target_id is not None and str(candidate_id) == str(target_id):
+            raise ValueError(
+                f"Cannot merge {candidate_id!r} into itself — a forced merge "
+                "needs two distinct nodes (#15708)")
         proj = self._get_proj()
         # ── #12047: entity branch FIRST — an Object/Subject id is not a Point id.
         # ⛔ LABEL-SCOPED probes, never `MATCH (n) WHERE n.id = $id AND
@@ -30596,7 +30622,8 @@ class TortoiseSDK:
             if ent_rows:
                 break
         if ent_rows:
-            _entity_verdict = self._approve_entity_merge(candidate_id, action, ent_rows[0])
+            _entity_verdict = self._approve_entity_merge(
+                candidate_id, action, ent_rows[0], target_id=target_id)
             # `None` = "this id is an entity, but there is no entity verdict and it
             # is ALSO a Point" — fall through to the content branch below rather
             # than making a legitimate content verdict unreachable (review).
@@ -30610,9 +30637,21 @@ class TortoiseSDK:
             raise ValueError(f"No point {candidate_id!r}")
         props = rows[0][0]
         is_temporal = bool(props.get("temporal_candidate"))
-        if not (props.get("dedup_candidate") or is_temporal):
+        if not (props.get("dedup_candidate") or is_temporal
+                or target_id is not None):
             raise ValueError(
                 f"Point {candidate_id!r} is not a dedup/temporal candidate")
+        if target_id is not None and is_temporal:
+            # ⛔ A temporal pair is wired at PROMOTION (the live-prior rule), and
+            # a forced `target_id` would be a THIRD survivor for a decision that
+            # already carries one. Refusing is better than silently ignoring one
+            # of the two targets.
+            raise ValueError(
+                f"Point {candidate_id!r} is a temporal candidate — its pair is "
+                "wired at promotion and cannot take a forced target_id "
+                "(#15708); use the dedup/entity surface for a forced merge")
+        #: #15708 — the EXPLICIT survivor, which overrides the queue's pair.
+        forced = target_id is not None
         if is_temporal:
             # Temporal candidates: mark reviewed; the wire/supersede happens
             # at promotion (live-prior rule — never draft→live wiring).
@@ -30641,7 +30680,39 @@ class TortoiseSDK:
                     "wired": False,
                     "deferred_to_promotion": action == "merge",
                     "target_id": props.get("temporal_target_id")}
-        target_id = props.get("dedup_target_id")
+        target_id = target_id or props.get("dedup_target_id")
+        if action == "merge" and forced:
+            # ── #15708: the forced survivor must be a MERGEABLE Point ──
+            # A merge into an operator would make a claim into a logical
+            # connective's home (an operator's slots are the belief model's
+            # input), and a merge into a TERMINAL claim would park preserved
+            # wording on a node every read surface already excludes — the alias
+            # would exist and be unreachable, which is the defect this issue is
+            # about, one door over.
+            from tortoise.live import is_terminal_status as _is_terminal
+
+            _trow = proj.g.query(
+                "MATCH (n:Point {id:$id}) RETURN properties(n)",
+                params={"id": target_id},
+            ).result_set
+            if not _trow:
+                raise ValueError(
+                    f"No point {target_id!r} to merge {candidate_id!r} into "
+                    "(#15708 target_id)")
+            _tprops = _trow[0][0] or {}
+            if _tprops.get("is_operator"):
+                raise ValueError(
+                    f"Point {target_id!r} is an OPERATOR — a claim cannot merge "
+                    "into a logical connective (#15708)")
+            if _is_terminal(
+                    _tprops.get("status"), bool(_tprops.get("outdated")),
+                    is_closed=_tprops.get("isClosed"),
+                    stage_slot=_tprops.get("stage_slot")):
+                raise ValueError(
+                    f"Point {target_id!r} is TERMINAL "
+                    f"(status={_tprops.get('status')!r}) — preserved aliases "
+                    "must land on a live survivor or no read surface will see "
+                    "them (#15708)")
         proj.g.query(
             "MATCH (n:Point {id:$id}) SET n.dedup_reviewed = $a, n.reviewed = true",
             params={"id": candidate_id, "a": action},
@@ -30671,17 +30742,84 @@ class TortoiseSDK:
                     wired = True  # already linked — idempotent approve
             else:
                 deferred = True  # wired at promotion (Variant C)
+        preserved: list[str] = []
+        if action == "merge" and target_id:
+            # ── #15708: KEEP THE WORDING THE USER MERGED AWAY ──
+            # Runs on BOTH merge doors — a forced `target_id` and a reviewer
+            # confirming a queued dedup candidate are the same act (a human said
+            # these two are one claim). The candidate's content and any aliases it
+            # already carried move onto the survivor as searchable aliases; the
+            # candidate keeps its own text (`apply_entity_merge`'s
+            # non-destructive rule, `#12047`/`#783`), so lineage is preserved and
+            # nothing is deleted.
+            preserved = self._preserve_point_merge_alias(target_id, props)
         if action == "reject":
             self._emit_event("DedupeRejected", point=self._get_point(candidate_id))
         else:
             self._emit_event("DedupeRecorded", point=self._get_point(candidate_id))
         return {"candidate_id": candidate_id, "action": action,
                 "wired": wired, "deferred_to_promotion": deferred,
-                "target_id": target_id}
+                "target_id": target_id,
+                **({"aliases": preserved} if preserved else {})}
+
+    def _preserve_point_merge_alias(self, survivor_id: str,
+                                    candidate_props: dict) -> list[str]:
+        """Union a merged-away claim's text into the survivor's ``aliases[]``.
+
+        ``#15708``'s Point half. Automatic paraphrase folding writes ZERO aliases
+        (each source's verbatim quote rides its ``extractedFrom`` edge — the
+        owner ruling that ``Point`` must not accumulate paraphrases); this runs
+        only when a USER forced or confirmed the merge.
+
+        ⛔ Journalled AND live. A bare ``SET`` would be the ``#7951`` class — state
+        a rebuild loses — so the write goes through ``_journal_entity_mutation``
+        with the same values it applied, exactly as ``apply_entity_merge`` does
+        for entities.
+        """
+        from .alias_policy import (
+            derive_alias_text,
+            union_point_merge_aliases,
+        )
+
+        proj = self._get_proj()
+        rows = proj.g.query(
+            "MATCH (n:Point {id:$id}) RETURN n.content, n.aliases",
+            params={"id": survivor_id},
+        ).result_set
+        if not rows:
+            return []
+        survivor_content = rows[0][0] or ""
+        existing = rows[0][1]
+        incoming = [candidate_props.get("content") or ""]
+        if isinstance(candidate_props.get("aliases"), (list, tuple)):
+            incoming.extend(candidate_props.get("aliases") or [])
+        elif isinstance(candidate_props.get("aliases"), str):
+            incoming.append(candidate_props["aliases"])
+        new_aliases = union_point_merge_aliases(
+            existing, incoming, canonical_content=survivor_content)
+        if not new_aliases:
+            return []
+        alias_text = derive_alias_text(new_aliases)
+        proj.g.query(
+            "MATCH (n:Point {id:$id}) SET n.aliases = $aliases, "
+            "n._aliasText = $alias_text",
+            params={"id": survivor_id, "aliases": new_aliases,
+                    "alias_text": alias_text},
+        )
+        self._journal_entity_mutation(
+            "Point", survivor_id, "revise",
+            state={"aliases": new_aliases, "_aliasText": alias_text})
+        return new_aliases
 
     def _approve_entity_merge(self, candidate_id: str, action: str,
-                              row) -> dict | None:
+                              row, target_id: str | None = None) -> dict | None:
         """The entity half of :meth:`approve_merge` (#12047).
+
+        ``target_id`` (#15708) is the forced survivor. It REPLACES the recomputed
+        pair — not a hint the resolver is asked to agree with — because a user
+        naming the survivor is exactly the case the queue could not serve
+        (ambiguous pair, or a pair the scan never offered). The same non-
+        destructive semantics apply, with ``method='user_forced'``.
 
         Split out so the content/temporal Point branch above keeps its exact
         shape (three pinned suites read it) and this branch owns the entity
@@ -30808,10 +30946,51 @@ class TortoiseSDK:
             return {"candidate_id": candidate_id, "action": "reject",
                     "candidate_type": "entity", "wired": False,
                     "deferred_to_promotion": False, "target_id": target_id}
-        # ⛔ A MERGE never takes the lenient path: it needs the survivor the queue
-        # showed, so `EntityScanUnavailable` (a truncated window) propagates and
-        # the caller is told to re-list, rather than folding into a guessed node.
-        pair = entity_pair_for(proj.g, candidate_id)
+        # ── #15708: the FORCED survivor, validated and label-matched ──
+        forced = target_id is not None
+        if forced:
+            # ⛔ SAME LABEL ONLY. A merge is a recorded alias on a survivor, and
+            # an alias that crosses labels would resolve a mention of one kind to
+            # a node of another (the `#12296` kind_conflict veto exists precisely
+            # to refuse that inference). `Subject` <-> `Object` is therefore
+            # refused rather than "made to work".
+            _labels, _props = row
+            _cand_labels = {str(x) for x in (_labels or ())}
+            _trow = None
+            _tlabel = None
+            for _label in ("Object", "Subject"):
+                _trow = proj.g.query(
+                    f"MATCH (n:{_label} {{id: $id}}) RETURN labels(n), "
+                    "properties(n)",
+                    params={"id": str(target_id)},
+                ).result_set
+                if _trow:
+                    _tlabel = _label
+                    break
+            if not _trow:
+                raise ValueError(
+                    f"No entity {target_id!r} to merge {candidate_id!r} into "
+                    "(#15708 target_id)")
+            if _tlabel not in _cand_labels:
+                raise ValueError(
+                    f"Cannot merge a {'/'.join(sorted(_cand_labels))} into a "
+                    f"{_tlabel} — a forced merge needs the SAME label on both "
+                    "sides (#15708)")
+            _tprops = _trow[0][1] or {}
+            if _tprops.get("resolved_from"):
+                raise ValueError(
+                    f"Entity {target_id!r} was itself merged away "
+                    f"(resolved_from={_tprops.get('resolved_from')!r}) — a forced "
+                    "merge needs a LIVE survivor, not a retired carrier "
+                    "(#15708)")
+            pair = {"survivor_id": str(target_id), "method": "user_forced",
+                    "similarity": 1.0}
+        else:
+            # ⛔ A MERGE never takes the lenient path: it needs the survivor the
+            # queue showed, so `EntityScanUnavailable` (a truncated window)
+            # propagates and the caller is told to re-list, rather than folding
+            # into a guessed node.
+            pair = entity_pair_for(proj.g, candidate_id)
         if pair is None:
             # An id can be carried by BOTH a Point and an Object/Subject (the
             # explicit-id doors make that reachable). The entity probes above run
@@ -30851,7 +31030,12 @@ class TortoiseSDK:
                     f"verdict with 'merge' onto the same survivor")
         result = apply_entity_merge(
             self, candidate_id, pair["survivor_id"],
-            method=pair["method"], similarity=pair["similarity"])
+            method=pair["method"], similarity=pair["similarity"],
+            # ⛔ A FORCED merge preserves the wording the user named, so the
+            # generic-description filter (an AUTOMATIC-capture rule) is off. The
+            # queued/reviewer-confirmed arm keeps the default: it is a confirmed
+            # merge too, and `apply_entity_merge`'s own default already says so.
+            filter_generic=not forced,)
         return {"candidate_id": candidate_id, "action": "merge",
                 "candidate_type": "entity", "wired": True,
                 "deferred_to_promotion": False,
