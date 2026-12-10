@@ -105,8 +105,9 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > `->`, which `SEMANTICS_DIRECTIONS` resolves) and `component —hasPart→ interface` (the ruling's own
 > words — an interface is *a part of* a component, never a peer, so the whole→part row rather than
 > `related`; `hasPart` resolves to `<->`, the shipped whole→part convention the `contains` row uses, so
-> the two rows do NOT share a direction). ⚠️ The `realises` row named `feature` until `main`'s `#15684`
-> made `capability` its own kind — process requirement (b) names the capability/component/interface links,
+> the two rows do NOT share a direction). ⚠️ The `realises` row named `feature` until **this change**
+> re-pointed it; `main`'s `#15684` had made `capability` its own kind, which is what let the row name it.
+> Process requirement (b) names the capability/component/interface links,
 > so it now reaches the capability directly. Without them both kinds are island objects,
 > and `tools/pack_relation_census.py` recorded `interface` as **dangling** — declared, and named as an
 > endpoint by no relation or hierarchy. Declared relation population 43 → **45** — measured on the
@@ -161,7 +162,8 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > resolve at REGISTRY LOAD: an unresolved **bare** target is a typo on the declaring pack, and both of
 > `dev`'s declared dependencies are loaded, so leaving it would have isolated the **whole `dev` pack**, not
 > just that row (measured: `errors {'dev': ["kindDefs 'architectureDoc': nearMisses target 'architecture'
-> does not resolve to any known kind"]}`). The description and that one target are the entire edit —
+> does not resolve to any known kind (core or loaded pack)"]}`). The description and that one target are
+> the entire edit —
 > `architectureDoc` stays on the document-genre axis, which is what the ruling protects. Recorded on the
 > ruling itself as well (#15643, comment `7570566341`) so the departure lives beside the boundary it
 > departs from.

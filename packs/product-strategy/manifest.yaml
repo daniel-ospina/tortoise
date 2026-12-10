@@ -270,8 +270,9 @@ ontology:
   # thing → the capability/requirement it embodies", so the component realises
   # the CAPABILITY — the row that link names. ⛔ It pointed at `feature` while
   # `capability` was only a synonym of it; `#15684` made `capability` its own
-  # kind on `main`, so the edge now reaches the capability directly and
-  # `component` is no longer a dead end — the thing this row exists to prevent.
+  # kind on `main`, and THIS change re-points the row at it, so the edge now
+  # reaches the capability directly and `component` is no longer a dead end —
+  # the thing this row exists to prevent.
   # The `feature → capability` row above keeps its own sense.
   #
   # `realises` resolves to `->` in `SEMANTICS_DIRECTIONS`; `hasPart` resolves to
