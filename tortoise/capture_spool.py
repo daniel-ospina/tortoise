@@ -161,7 +161,8 @@ _REFUSAL_CODES = (QUOTA_EXCEEDED_CODE, COHORT_COST_CAP_CODE)
 #: ⛔ Why a CAPACITY refusal is special at all. It is the one RETRIED refusal in
 #: this module that is charged to NOBODY: every other refusal the spool retries is
 #: a verdict about the ENTRY and so is charged to its ``attempts``. (A PERMANENT
-#: refusal is neither charged nor deferred — it is quarantined; #7708.) ⚠️ "Charged
+#: refusal is never RETRIED — it is quarantined, which advances ``attempts`` and then
+#: marks the entry terminal, so no pass POSTs it again; #7708.) ⚠️ "Charged
 #: to the entry" also does NOT mean "not recorded on the box": the two questions are
 #: INDEPENDENT, and ``_record_capture_status``'s docstring is their one home — its
 #: axes list is the rule, not this comment.
@@ -5019,49 +5020,62 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     it, because three restatements had already drifted into two different
     placements for quota (a review finding):
 
-    The two axes, per refusal class (one line each, so this block is readable as
-    RST and as plain text — a grid table here was rejected by docutils because a
+    The two axes are DEFINED here, and every row below is labelled with these two
+    words and no others:
+
+    * ``attempts`` — WHO advances the entry's own ``attempts`` and arms its
+      ``next_attempt_at_ms``, the clock that gates the next POST. ``deferral`` is
+      the ordinary retry write at the bottom of ``_flush_one``; ``quarantine`` is
+      ``_quarantine_entry`` — the same write, on a TERMINAL and KEPT entry;
+      ``none`` is no write to the entry's meta at all. It is the ENTRY's clock,
+      not the ``summary.deferred`` tally — see the ``429`` row.
+    * ``recorded`` — whether the class writes the box's durable ``status.json``
+      cause (``_record_capture_status``), i.e. what the operator is told.
+
+    The rows, one per class (a grid table here was rejected by docutils because a
     first-column cell wrapped):
 
-    * ``402 quota`` — charged to ``attempts``: YES; recorded: YES (the org's state).
-    * ``429 capacity`` — charged: NO (box-level, #14350); recorded: YES.
-    * ``409`` in-flight, or a body advertising a wait — charged: YES; recorded: NO
-      (it clears itself, and it is the ENTRY's business — ``attempts``).
-    * ``409`` untyped with no wait — charged: YES; recorded: YES (a policy no
+    * ``402 quota`` — attempts: deferral; recorded: YES (the org's state).
+    * ``429 capacity`` — attempts: none (box-level, #14350: this entry's meta is
+      not written at all — the PASS counter ``summary.deferred`` does move, but
+      that is a tally of the pass, not a window on the entry); recorded: YES.
+    * ``409`` in-flight, or a body advertising a wait — attempts: deferral;
+      recorded: NO (it clears itself, so it is the entry's own retry clock's
+      business).
+    * ``409`` untyped with no wait — attempts: deferral; recorded: YES (a policy no
       retry clears).
-    * ``409`` typed ``capture_recording_disabled`` — the POLICY arm — deferred: NO;
-      recorded: YES, and TERMINAL: ``_flush_one`` QUARANTINES it
+    * ``409`` typed ``capture_recording_disabled`` — the POLICY arm — attempts:
+      quarantine; recorded: YES, and TERMINAL: ``_flush_one`` QUARANTINES it
       (``_quarantine_entry``: a ledger record FIRST, then ``terminal_failure`` on
-      the entry, kept and re-armable by ``--retry-terminal``). No DEFERRAL is
-      spent — the arm returns before ``summary.deferred`` and before the ordinary
-      backoff write — because no wait clears it, and the four attempt charges the
+      the entry, kept and re-armable by ``--retry-terminal``). No PASS deferral is
+      counted — the arm returns before ``summary.deferred`` and before the ordinary
+      retry write, so the only charge is the one ``_quarantine_entry`` makes —
+      because no wait clears it, and the four attempt charges the
       pre-#14700 code spent on it (doubling from a 30 s first window) were the
       defect: QUARANTINING collapses that cycle to the single window above, so
       three of the four charges are gone and the fourth is the one
       ``_quarantine_entry`` keeps. This row is the one #14700 added, so it is named here rather than
       left to be inferred from the two ``409`` rows above.
-    * ``5xx`` / transport / ``408`` / ``3xx`` — charged: YES; recorded: NO.
-    * a PERMANENT refusal (``422``/``400``/…) — charged: NO and not deferred at
-      all: ``_flush_one`` QUARANTINES it before any of the arms above
-      (``_quarantine_entry``, terminal, kept — #7708). It therefore appears in
-      neither column, which is why the class is named here rather than omitted.
+    * ``5xx`` / transport / ``408`` / ``3xx`` — attempts: deferral; recorded: NO.
+    * a PERMANENT refusal (``422``/``400``/…) — attempts: quarantine; recorded: NO:
+      ``_flush_one`` QUARANTINES it before any of the arms above
+      (``_quarantine_entry``, terminal, kept — #7708), so it contributes no cause
+      of the box's own — which is why the class is named here rather than omitted.
 
-    ⚠️ "CHARGED: NO" ON A **QUARANTINED** ENTRY MEANS NO *DEFERRAL* IS SPENT, not
-    that ``attempts`` is untouched: the arm returns before the deferral write, so
-    nothing re-POSTs the entry on its own, while ``_quarantine_entry`` still
-    advances ``attempts`` and ``next_attempt_at_ms`` ON PURPOSE — a content change
-    that rebuilds the meta starts from a fresh, backoff-gated attempt instead of
+    ⚠️ ``attempts: quarantine`` IS STILL A WINDOW SPENT, and it is the row a reader
+    goes wrong on: nothing re-POSTs the entry on its own — no pass deferral is
+    counted and the entry is terminal — while ``_quarantine_entry`` still advances
+    ``attempts`` and ``next_attempt_at_ms`` ON PURPOSE, so a content change that
+    rebuilds the meta starts from a fresh, backoff-gated attempt instead of
     re-POSTing a still-refused payload at turn cadence. That window is then kept by
     the AUTOMATIC re-arm only (``rearm_policy_parked_entries`` →
     ``clear_terminal_failure(reset_backoff=False)``), while the human
     ``--retry-terminal`` deliberately ZEROES it (``reset_terminal_entries`` takes the
-    default ``reset_backoff=True``, so the same drain retries now). The axis above
-    is the DEFERRAL, which is why the policy row reads ``deferred: NO`` and the
-    permanent-refusal row ``charged: NO and not deferred at all``.
+    default ``reset_backoff=True``, so the same drain retries now).
 
-    So "charged to attempts" does NOT imply "not recorded", and "recorded" does
-    not imply "box-level charging" — the two questions are answered separately,
-    by ``_flush_one`` and by ``_is_recordable_conflict`` respectively.
+    So "attempts: deferral" does NOT imply "not recorded", and "recorded" does
+    not imply "box-level": the two questions are answered separately, by
+    ``_flush_one`` and by ``_is_recordable_conflict`` respectively.
 
     A pass that attempted nothing earns no REFUSAL state of its own: it may still
     COPY A STANDING REFUSAL FORWARD (the carry — when the parked evidence is still
