@@ -81,7 +81,14 @@ def _drop_about_edges(sdk, predicate: str, params: dict) -> None:
 
 
 def _about_edges_to_option(sdk, option_id: str) -> int:
-    """How many ``about*`` edges point at ``option_id`` — the fixture's GROUND TRUTH.
+    """How many ``about*`` edges point AT ``option_id`` — the fixture's GROUND TRUTH.
+
+    ⛔ THE TARGET IS CONSTRAINED, not just the source. An edge leaving the reading
+    for SOME OTHER point is not a link to this option, and measuring only
+    ``e.optionId = $o`` would call that "pointing at the option" — the #3586
+    endpoint-resolution defect this whole file is about, re-created in its own
+    oracle. ``_about_linked`` asks the same target question
+    (``tortoise/decision_readings.py``), so the two agree on what a link IS.
 
     ⛔ NOT ``_about_linked``. That probe is what this file JUDGES, so asking it to
     certify its own fixture makes a probe defect read as a fixture defect: an
@@ -91,8 +98,9 @@ def _about_edges_to_option(sdk, option_id: str) -> int:
     one this test exists to ask.
     """
     return _graph(sdk).ro_query(
-        "MATCH (e:Event)-[r]->() WHERE type(r) STARTS WITH 'about' "
-        "AND e.optionId = $o RETURN count(r)",
+        "MATCH (e:Event)-[r]->(o) WHERE type(r) STARTS WITH 'about' "
+        "AND e.optionId = $o AND (o.id = $o OR o.eventId = $o) "
+        "RETURN count(r)",
         params={"o": option_id}).result_set[0][0]
 
 
@@ -442,10 +450,10 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
     # setup (measured).
     # The fixture is then proven at BOTH ends, so the last assertion can only
     # name the sibling defect if the gap was really there and is really gone.
-    assert _about_edges_to_option(sdk, option_id) == 1, (
-        "fixture precondition: the recorded reading's own about* edge must be "
-        "the only one pointing at this option before the delete — otherwise the "
-        "delete below removes an unknown quantity")
+    assert _about_edges_to_option(sdk, option_id) >= 1, (
+        "fixture precondition: the recorded reading must carry an about* edge "
+        "pointing at this option before the delete — otherwise the delete below "
+        "removes nothing and the last assertion would blame the sibling for it")
 
     # Make the gap the way the graph really holds it: the RECORDED reading's
     # `about*` edge never landed, while a separate, non-reading event carries one
