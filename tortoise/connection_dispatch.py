@@ -2489,6 +2489,130 @@ def _states_a_value(token: str) -> bool:
     return not (len(text) == 4 and 1900 <= int(text) <= 2199)
 
 
+def _cue_clause_states_another_value(text: object, *, claims: _CueClaims,
+                                     earlier: frozenset[str]) -> set[str]:
+    """The numerals a CONTINUITY cue's own clause states that the EARLIER claim does not.
+
+    ⛔ RECORD-ONLY: this does NOT decide anything (see :func:`_triage_one`). It exists so the
+    refusal's evidence sentence can NAME a competing value instead of implying that the pair
+    agreed, and it is read for that sentence and nothing else.
+
+    ``claims`` is :func:`_continuity_cues_in`'s per-clause map, so only the clauses a cue
+    actually matched in are read — a value anywhere else in the statement is a different
+    clause's business.
+
+    ``earlier`` is the EARLIER STATEMENT'S OWN content tokens (``a_tokens``), NOT its
+    ``answer`` set. ⛔ THE ANSWER IS SCOPE-RELATIVE, not pair-relative: ``tokens -
+    subject_vocab - ANSWER_FILLER``, where ``subject_vocab`` is the intersection over EVERY
+    row in the question scope. A numeral therefore leaves ``answer_a`` only when EVERY row
+    shares it — with two rows that means `b` repeats it, with three or more it needs all of
+    them. Measured, all on *"Support is 24 hours for all tiers."*:
+
+        scope {that statement, "Support is unchanged at 48 hours."}
+            answer_a = {'24', 'all', 'tiers'}        (nothing shared, so 24 stays)
+        scope {that statement, "Support is unchanged at 24 hours."}
+            answer_a = {'all', 'tiers'}              (b repeats 24, so it is subtracted)
+        scope {that statement, "Support is unchanged at 24 hours.",
+               "Support is 24 hours for everyone."}
+            answer_a = {'all', 'tiers'}              (all three share 24)
+
+    ⛔ AND THAT IS THE DIRECTION THAT MATTERS HERE: an ``answer_a`` reference DROPS a numeral
+    the earlier statement does state, and this read would then NAME it as another value — a
+    false claim in the record, which is the one thing this function must not produce.
+    ``a_tokens`` is the statement's own tokens whatever the rest of the scope happens to
+    share, and the restatement twin is what pins the difference.
+
+    ⛔ AND THE CLAIM IT SUPPORTS IS SPELLING-LEVEL, WHICH THE EVIDENCE SENTENCE SAYS: this
+    compares TOKENS. *"Support is twenty-four hours."* / *"…unchanged at 24 hours."* and
+    *"The plan is 1,500 hours."* / *"…unchanged at 1500 hours."* state the SAME value and still
+    put their numeral in the list, because a word numeral is not the token `24` and
+    `_tokenise("1,500")` is `["500"]` — the standalone `1` is below :data:`_TOKEN_RE`'s
+    two-character minimum, so the earlier statement carries `500`, not `1500` (measured; both
+    pairs are the reason the sentence says "the earlier claim's TOKENS do not carry" rather
+    than "a value the earlier claim does not state"). For the same reason the caller reads this ONLY to choose a sentence, never to
+    decide.
+
+    ⛔ WHAT THIS WAS ORIGINALLY FOR, AND WHY IT NO LONGER RELEASES THE REFUSAL (review of
+    57565a6d1f and three review cycles of the fix, ALL MEASURED). The finding was that
+    *"Support is 24 hours for all tiers."* / *"Support is unchanged at 48 hours."* is refused
+    as *"about this pair, so nothing was replaced"*, so two DIFFERENT durations for one
+    attribute are recorded as agreement; same shape with *"The policy is 30 days."* /
+    *"The policy has not changed from 60 days."* (⛔ and `origin/main` REFUSES both of those
+    too — that is the defect, not a difference from it; only the PRE-#15630 base reached the
+    rung). The obvious repair — let the pair through to the band and the rung when the cue's
+    clause states another value — was implemented, then measured, then WITHDRAWN: every
+    spelling-level test of "another value" released a RESTATEMENT, and a released continuity
+    pair reaches a `contradiction`-answering rung and the NAND path, which this module records
+    as strictly worse than the refusal. The three shapes that broke it, each reproducing as a
+    WRITTEN NAND where `origin/main` refuses and writes nothing:
+
+        *"…unchanged at 24 hours in 48 markets."*   — a restatement plus a COUNT (the
+            numeral-repeat test did not catch it: no numeral is repeated)
+        *"…unchanged in 48 markets."*               — the same, value elided
+        *"…unchanged for all 48 tiers."*            — the count's head noun is a token `a`
+            carries, so unit ADJACENCY could not tell it from a duration
+        and the value-identity ones, which are worse because the two statements AGREE:
+        *"Support is twenty-four hours."* / *"…unchanged at 24 hours."* (word numeral),
+        *"The plan is 1,500 hours."* / *"…unchanged at 1500 hours."* (digit grouping).
+
+    ⛔ SO THE REFUSAL STAYS DECISIVE — it is the fail-closed side of an asymmetric pair: a
+    refusal costs a missed conflict (recall, in the direction this module says it may lose),
+    while a release can fabricate a constraint between two claims that agree. What the fix
+    delivers instead is that the RECORD tells the truth WHERE IT CAN: the evidence names the
+    numeral when the earlier statement's tokens do not already carry it AND the pair shares
+    answer vocabulary to scope the cue to — so a NAND-audit reader is not told the pair agreed.
+
+    ⛔ AND THAT IS NOT UNCONDITIONAL — the sentence this docstring used to state without a
+    qualifier was over-broad, and the evidence falls back to *"about this pair, so nothing was
+    replaced"* (review of 01f6557924, P2, MEASURED). TWO of the reasons are (i) and (ii)
+    below; a third is that no numeral SURVIVES this read — the sharp edge stated at the END of
+    this docstring is one instance (a ONE-DIGIT value is not a token at all), and
+    :func:`_states_a_value` is the other (*"…unchanged at 24 hours in 2000 markets."*): there the
+    token DOES arrive and is rejected as a year, which that function already accepts as a recall
+    loss above.
+
+    (i) the competing numeral ``a`` states ELSEWHERE in the earlier statement. ``earlier`` is
+    the WHOLE earlier statement's content tokens (``a_tokens``, what :func:`_triage_one`
+    passes), not the earlier VALUE for the same attribute, so a numeral any clause of ``a``
+    carries is not named — the agreement reading this function exists to avoid, over two
+    statements that disagree:
+
+        a="Support is 24 hours; we serve 48 markets."  b="Support is unchanged at 48 hours."
+        a="Support is 24 hours, priced at 48 EUR."     b="Support is unchanged at 48 hours."
+            -> "about this pair, so nothing was replaced" (the 24-vs-48 hours conflict)
+
+    That one is #15672's ATTRIBUTE-ALIGNMENT item ("the reference set is the whole earlier
+    STATEMENT"), not repaired here because doing so is the value comparison named below, not
+    a token test.
+
+    (ii) the numeral sits in a clause of ``b`` that the CUE did not match in — ``claims`` is
+    :func:`_continuity_cues_in`'s per-clause map, so ``a="Support is 24 hours."`` /
+    ``b="Support is unchanged. The limit is 48 hours."`` also falls back even though no
+    clause of ``a`` carries ``48``. That one is the deliberate PER-CLAUSE read the paragraph
+    above defends (a value anywhere else in the statement is a different clause's business),
+    not a residual: the refusal is decisive there for the same reason it is everywhere.
+
+    Reconciling the two values needs a VALUE comparison this module does not have (word
+    numerals, digit grouping, attribute alignment); it is filed as its own issue rather than
+    approximated here.
+
+    ⚠️ AND THE READ HAS A SHARP EDGE THAT IS STATED RATHER THAN HIDDEN: :data:`_TOKEN_RE`
+    wants TWO characters, so a ONE-DIGIT value is not a token at all (`_tokenise("3") == []`,
+    `_tokenise("8 hours") == ["hours"]`). *"The battery lasts 8 hours."* / *"…is unchanged at
+    4 hours."* therefore emits the plain *"so nothing was replaced"* sentence — the record
+    defect this function exists to reduce, still live for every single-digit value, and no
+    test can see the number. A DECIMAL is split the same way (`99.95` → `['99','95']`), so a
+    fragment can be named. Both are consequences of the shared tokeniser (which every cue
+    reader depends on, so it is not widened here); #15672 carries them with the rest of the
+    value comparison.
+    """
+    clauses = _clauses(text)
+    return {token
+            for index in claims
+            for token in clauses[index]
+            if _states_a_value(token) and token not in earlier}
+
+
 def _subject_elided(clause: Sequence[str], *, ignore: Iterable[str] = ()) -> bool:
     """Whether the clause stands on an ANAPHOR where a subject belongs.
 
@@ -2597,9 +2721,41 @@ def _change_markers_in(text: object, *,
         # the elided/value conditions are consulted: measured,
         #   a="…no longer 24 hours… it is now 8 hours" /
         #   b="…for all tiers. Now it also covers Slack."
-        # superseded (base: held) — class (i) again, one `a` over. The subtraction changes
-        # only the ANCHOR branch: `rest` already removes `ignore`, so the *"asserts nothing
-        # else"* and elided arms are untouched. ⚠️ Stated cost: a clause whose ONLY
+        # superseded (base: held) — class (i) again, one `a` over. `rest` already removes
+        # `ignore`, so the *"asserts nothing else"* and elided arms are untouched BY `rest`.
+        # ⛔ AND `inherits` DOES SEE THE UNREDUCED ANCHOR — AND WHETHER THAT MOVES A DECISION
+        # IS MEASURED ON A PACK, NOT ASSUMED (review of 57565a6d1f, P2; then the note this
+        # paragraph used to carry, which called the residual NARROW and priced closing it as a
+        # statement-wide pre-pass; then an over-correction that called it inert outright).
+        # The elided arm ALSO requires `statement_carries`, and that is read ONCE per statement
+        # with the UNREDUCED `anchor` (above the loop), so in principle a continuing clause
+        # whose only anchor overlap is a marker's own spelling still sets `inherits`.
+        # ⛔ MEASURED ON `evals/claim-relations/cases.json`: computing `inherits` with
+        # `anchor - CHANGE_MARKERS tokens` leaves all 83 rows unchanged (78 correct either
+        # way, 0 rows differing; independently reproduced). ⛔ BUT NOT INERT IN GENERAL, and
+        # the structural argument the "inert" note gave does not hold:
+        #   a="Battery lasts 24 hours yet now cheap." /
+        #   b="Warranty is 48 months yet now it is 60."
+        # is supersedes with the unreduced anchor and held with the reduced one, because
+        # `inherits` was set by the marker's OWN spelling (`now`) in the clause being read.
+        # The pack count bounds the change ON THAT PACK; it is not "no decision moves".
+        # ⛔ The gate mostly does not need the elided arm, and THAT reason is structural but
+        # narrower than "every anchor token lives in SOME clause": `anchor` is a subset of
+        # `b`'s tokens, and every such token that survives `_CLAUSE_SPLIT_RE` lives in some
+        # clause — the six connectives that regex consumes but `_STOPWORDS` does not drop
+        # (`while`, `whereas`, `although`, `though`, `yet`, `plus`) are content tokens that
+        # live in NO clause, so a pair whose whole shared vocabulary is one of them has
+        # `_statement_carries` FALSE (measured: `anchor=['yet']` with clause tokens
+        # `[['warranty','is','48','months'], ['sealed']]` → no clause carries → `inherits`
+        # False). So the admissions in the shape above have a THIRD source beside the two the
+        # old note enumerated (a genuinely non-marker anchor token in another clause, and the
+        # empty-anchor fallback named below): the marker's own spelling in the clause being
+        # read — which is the one the reduction moves. `_statement_carries` is also NOT the
+        # "another clause" read its own docstring describes, because `_clause_carries`'
+        # empty-anchor and anchor-intersection branches answer before `statement_carries` is
+        # consulted. ⚠️ That gap between
+        # `_statement_carries`' docstring and what it measures is OPEN and untracked; the
+        # marker SCOPE work is #15663, which is where it belongs. ⚠️ Stated cost: a clause whose ONLY
         # anchor overlap was its own marker/negation tokens no longer carries, so six
         # `a="…is no different"` / `b="…It is no longer 24 hours"` pairs stop superseding.
         # ⚠️ Stated EXCEPTION: when the marker IS the pair's entire shared vocabulary the reduced
@@ -2974,8 +3130,9 @@ class ClaimType:
     #: with another report either. FOUR causes set it: a PASSIVE with no stated source
     #: (*"the office is said to be in Lisbon"*), a source phrase LONGER than
     #: :data:`_SOURCE_MAX_TOKENS`, which is not typed at all rather than compared from a
-    #: truncated identity (#15652 review 12), an UNSTATED subject — a pronoun, whose own
-    #: account the leg cannot name (#15652 review 19) — and a candidate identity that SPANS
+    #: truncated identity (#15652 review 12), an UNSTATED subject — a pronoun, or a reporting
+    #: participle that heads a clause of its own, so no identity is stated — and a candidate
+    #: identity that SPANS
     #: a reporting predicate on the FORWARD frame (#15652 review 19/21).
     anonymous: bool = False
     #: Which arm produced :attr:`anonymous` — :data:`_CAUSE_PASSIVE`, :data:`_CAUSE_TOO_LONG`,
@@ -3098,15 +3255,102 @@ _BE_FORMS: frozenset[str] = frozenset({"is", "are", "was", "were", "am", "been",
 #: 3.6 KB content field). Nothing real needs a longer identity than this.
 _SOURCE_MAX_TOKENS = 6
 
+#: Every preposition the leg knows, used to decide whether a SENTENCE-INITIAL reporting
+#: participle heads a clause of its own (*"recorded **by** Alice"*, *"recorded **in** March"*)
+#: or modifies the noun that follows it (*"recorded minutes"*).
+_PREPOSITIONS: frozenset[str] = frozenset({
+    "about", "above", "across", "after", "against", "along", "alongside", "among", "amid",
+    "around", "as", "at", "atop", "before", "behind", "below", "beneath", "beside", "between",
+    "beyond", "by", "circa", "concerning", "despite", "down", "during", "except", "for",
+    "from", "given", "in", "including", "inside", "into", "like", "near", "notwithstanding",
+    "of", "off", "on", "onto", "out", "outside", "over", "past", "per", "regarding", "since",
+    "than", "through", "throughout", "to", "toward", "towards", "under", "until", "up",
+    "upon", "versus", "via", "with", "within", "without",
+})
+
 #: WHICH arm produced the ANONYMOUS report — carried so the neutral's evidence names the cause
 #: that actually fired instead of listing both (#15652 review 16). Four arms reach it: a PASSIVE
-#: with no stated source, a source phrase LONGER than :data:`_SOURCE_MAX_TOKENS` (whose identity
-#: is deliberately not typed rather than compared from a truncation), a statement whose subject
-#: is UNSTATED (a pronoun), and a FORWARD identity that spans a reporting predicate.
+#: with no stated source (:data:`_CAUSE_PASSIVE`), a source phrase LONGER than
+#: :data:`_SOURCE_MAX_TOKENS` (whose identity is deliberately not typed rather than compared from
+#: a truncation), a statement whose subject is UNSTATED (:data:`_CAUSE_UNSTATED` — a pronoun, or
+#: a reporting participle that heads a clause of its own), and a FORWARD identity that spans a
+#: reporting predicate (:data:`_CAUSE_SPANS_VERB`).
 _CAUSE_PASSIVE = "passive"
 _CAUSE_TOO_LONG = "source-too-long"
 _CAUSE_UNSTATED = "source-unstated"
 _CAUSE_SPANS_VERB = "source-spans-verb"
+
+#: The tokens that OPEN A CLAUSE when they are the FIRST token after a SENTENCE-INITIAL
+#: reporting participle — any preposition (the participle then heads a clause of its own:
+#: *"recorded **by** Alice"*, *"recorded **in** March"*, *"recorded **per** Alice"*) or an
+#: auxiliary — read together with the clause separators. See the empty-phrase arm of
+#: :func:`_attribution_frame`.
+#:
+#: ⛔ ONLY THE FIRST TOKEN, and NOT any preposition in the span: a preposition INSIDE the
+#: subject noun phrase is part of what the participle modifies (*"recorded minutes **of the
+#: meeting** say …"*, *"recorded statements **from the tenant** say …"*, *"recorded interviews
+#: **with staff** say …"*), and treating those as verbal loses a SAME-SOURCE contradiction
+#: that main records (#15652 review 24, measured — one source giving one slot two values; note
+#: that the `of`/`from`/`with` spellings type as VOICES, so this is the one-source arm, not the
+#: two-records arm, and `recorded minutes for the audit` is the one that types `record`).
+#:
+#: ⚠️ THIS IS NOT THE LANGUAGE'S PREPOSITION SET, and the class it misses is a WRITE, not a
+#: curiosity: a preposition the AGENT set deliberately does not carry keeps the
+#: identity-absorbing read, so *"Recorded today **regarding** Alice the lease says the rent is
+#: 1000."* / *"… concerning Bob … 1200."* types `recorded today regarding alice the lease` /
+#: `… bob …` and records a `contradiction` — a NAND between two witnesses — while *"Recorded
+#: today regarding Alice the office is in Lisbon."* / *"… concerning Bob … Porto."* answers
+#: `None`, which is the rung hole this arm exists to close. Both measured on this tree AND on
+#: `origin/main` (pre-existing, not a regression of this arm), declared in the README's residual
+#: 2 and tracked on #15685. Closing them needs a structural read of the participle's own clause,
+#: which changes what the typer treats as `core` — the blast radius #15667 was filed for rather
+#: than folded in.
+#:
+#: ⛔ An ADVERB before an agent preposition is NOT in that class: signal (c) reads the agent set
+#: (`by`/`through`/`via`/`per`) across the span, so *"recorded verbatim by Alice"* abstains
+#: rather than absorbing the clause — pinned by
+#: `test_an_adverb_before_the_agent_does_not_write_between_two_witnesses`.
+#:
+#: ⚠️ The `_AUXILIARIES` half can only fire on a spelling English does not normally produce
+#: (*"recorded is …"*), so it is a guard for non-canonical/ASR input rather than for the two
+#: shapes above; its only possible effect is a MISS, never a write.
+#:
+#: ⚠️ AND THIS FIRST TOKEN IS NOT THE WHOLE RULE: on its own it leaves the agent-preposition
+#: shapes to the rung, because one interposed word defeats it. *"Recorded today by Alice the
+#: office is in Lisbon."* / *"… Bob … Porto."* answers `None` — the same RUNG hole an armed
+#: decider can answer with a NAND — and *"Recorded today through Alice the lease says …"* /
+#: *"… Bob …"* types two identities (``recorded today through alice the lease`` / ``… bob …``).
+#: Both MEASURED on this tree with the first token alone (#15652 review 23/24). See
+#: :data:`_AGENT_PREPOSITIONS`.
+_CLAUSE_HEADING_TOKENS: frozenset[str] = _PREPOSITIONS | _AUXILIARIES
+
+#: The prepositions that introduce an AGENT often enough to prove a sentence-initial reporting
+#: participle heads a clause of its own EVEN WHEN A WORD SITS BETWEEN THEM — *"recorded today
+#: **by** Alice"*, *"recorded and filed **by** Alice"*, *"recorded yesterday **through** the
+#: clerk"*, *"recorded **via** the agency"*, *"recorded **per** Alice"*.
+#:
+#: ⛔ WHY THESE FOUR AND NOT THE OTHER ~55 (#15652 review 23-24, measured both ways): the rule
+#: has to hold at the same time that *"recorded minutes **of the meeting say …"* is
+#: ATTRIBUTIVE. ``of``/``from``/``with``/``for``/``in``/``on``/``after`` cannot join this set —
+#: each heads a NOUN's adjunct in the subject-NP spellings review 24 measured (*"statements
+#: **from** the tenant"*, *"interviews **with** staff"*, *"minutes **for** the audit"*), so
+#: reading them across the span turns a record's own statement back into an unidentified source
+#: and loses a SAME-SOURCE contradiction main records. They still govern when they are the FIRST
+#: token after the participle (:data:`_CLAUSE_HEADING_TOKENS`), which is where they really do
+#: open the clause.
+#:
+#: ⚠️ THESE FOUR ARE NOT IMMUNE EITHER, and the cost is MEASURED rather than argued away: an
+#: agent preposition INSIDE the subject noun phrase is attributive too — *"Recorded minutes **by
+#: the auditor** say the rent is 1000."* / *"… 1200."* is one record with two values, and it
+#: answers `neutral` once this set is scanned across the span (it typed `recorded minutes by the
+#: auditor` before). Same for *"… through the agency"*, *"… via email"*, *"… per the audit"*.
+#: That is a declared MISS (eval README residual 6) and the trade is deliberate: with the first
+#: token alone, *"recorded today by alice the office is in lisbon"* answers `None` — the RUNG
+#: hole an armed decider can answer with a NAND — and *"Recorded today through Alice the lease
+#: says …"* / *"… Bob …"* writes. A rung hole can WRITE; this can only miss.
+_AGENT_PREPOSITIONS: frozenset[str] = frozenset({
+    "by", "through", "via", "per",
+})
 
 
 def _names_a_predicate(tokens: Sequence[str]) -> bool:
@@ -3228,12 +3472,56 @@ def _attribution_frame(words: Sequence[str],
                 # said "the SAME source". The empty phrase is the ANONYMOUS report (the answer
                 # the cut and over-long arms give), so the pair is never handed to a rung that
                 # an armed decider can answer with a write.
-                # ⛔ ONLY WHEN THE PREDICATE HAS A PRECEDING TOKEN: a SENTENCE-INITIAL
-                # participle is ATTRIBUTIVE, not a frame — *"Recorded minutes say …"* IS a
-                # record's statement, and consuming its `recorded` as an unattributable frame
-                # turned a RECORD-vs-RECORD contradiction into a neutral (measured). There the
-                # scan continues, which is the pre-existing arm that reads the real predicate.
-                if not i:
+                # ⛔ A SENTENCE-INITIAL PARTICIPLE MAY BE ATTRIBUTIVE *OR* A REDUCED PASSIVE,
+                # and only the ATTRIBUTIVE one may be skipped (#15652 review 22-23, measured):
+                # *"Recorded minutes say …"* opens a record's statement (the participle
+                # modifies the noun), so consuming it as an unattributable frame turned a
+                # RECORD-vs-RECORD contradiction into a neutral. But *"Recorded by Alice; the
+                # lease says …"* / *"Reported by Alice, the office is …"* heads a clause of its
+                # OWN — skipping it let the backward window run past that clause and collapse
+                # two witnesses into one identity (a NAND, no rung armed), or left the pair to
+                # the rung.
+                # ⛔ THREE SIGNALS, AND THE FIRST TOKEN IS NOT THE WHOLE RULE (#15652 review
+                # 23-24, measured).
+                # (a) The FIRST token after the participle: a preposition or an auxiliary
+                #     there means it heads a clause of its own — *"recorded **by** Alice"*,
+                #     *"recorded **in** March"*, *"recorded **per** Alice"* — and no agent is
+                #     required for that (`in March` is verbal without one).
+                # (b) A CLAUSE SEPARATOR anywhere before the next reporting predicate: the
+                #     punctuation-less ASR spelling of the same shape
+                #     (*"reported by alice the office is in lisbon"*) is caught by (a), and a
+                #     participle closed by a comma (*"Recorded, the lease says …"*) by (b).
+                # (c) An :data:`_AGENT_PREPOSITIONS` member anywhere in that span. ⛔ (a)
+                #     ALONE IS NOT ENOUGH: one interposed word leaves the pair to the rung —
+                #     *"recorded today by alice the office is in lisbon"* answers `None`
+                #     (measured on the first-token rule, which is the row this PR exists to
+                #     close) — and *"Recorded today through Alice the lease says …"* /
+                #     *"… Bob …"* types two identities and writes (measured on main).
+                # ⛔ AUXILIARIES ARE NOT SCANNED ACROSS THE SPAN (review, measured): they
+                # open a clause as the FIRST token — `_CLAUSE_HEADING_TOKENS` carries them —
+                # but an auxiliary further in is the `record`s own predicate (*"Recorded
+                # minutes WILL say …"*, *"recorded statements CAN confirm …"*), which types
+                # `recorded minutes` and contradicts, exactly as the `of`/`from` pins above
+                # do. Reading them across the span turned three of those into neutrals.
+                # ⛔ BUT NOT EVERY PREPOSITION IN THE SPAN: one INSIDE the subject noun phrase
+                # belongs to what the participle modifies (*"recorded minutes **of the
+                # meeting** say …"*, *"recorded statements **from the tenant** say …"*), and
+                # reading the whole span turned those into unidentified sources, losing the
+                # SAME-SOURCE contradiction main records (one source, two values — the `of` and
+                # `from` spellings type as VOICES, so it is that arm and not the two-records
+                # one). That is why (c) reads the agent set, not the table — and the agent set
+                # costs its OWN attributive shapes (*"recorded minutes **by the auditor**
+                # say …"*), a declared MISS in the eval README: a rung hole can WRITE where
+                # this can only miss.
+                later = next((index for index in range(i + 1, len(words))
+                              if words[index] in REPORT_PREDICATES), len(words))
+                headed = (i + 1 < len(words)
+                          and words[i + 1] in _CLAUSE_HEADING_TOKENS)
+                separated = any(breaks[index] if index < len(breaks) else False
+                                for index in range(i + 1, later))
+                reached = any(words[index] in _AGENT_PREPOSITIONS
+                              for index in range(i + 1, later))
+                if not i and not headed and not separated and not reached:
                     continue
                 return "", i + 1, _CAUSE_UNSTATED
             return phrase, i + 1, ""
@@ -3758,8 +4046,10 @@ def attribution_decision(text_a: object, text_b: object, *,
                       '"according to Alice said the lease …"), so the noun phrase was cut in '
                       'the wrong place and no identity is typed from it')
         elif causes == {_CAUSE_UNSTATED}:
-            detail = ('one side\'s subject is UNSTATED (a pronoun: "he said …"), so the '
-                      'report names no source identity at all')
+            detail = ('one side\'s subject is UNSTATED — there is no source identity the '
+                      'leg can compare: a pronoun ("he said …"), or a reporting participle '
+                      'that heads a clause of its own ("recorded by Alice; the lease says …", '
+                      '"recorded in March, the lease says …")')
         else:
             detail = ('one side reports an UNIDENTIFIED source — a passive, a phrase longer '
                       'than the identity window, an unstated subject, or a forward identity '
@@ -4106,6 +4396,17 @@ def _triage_one(
     # fabrication, because `b` never denied anything. `denial` stays PAIR-wide for `state_leg`,
     # where it belongs: a supersession is a claim about both statements.
     denial_in_b = cue_b & _unclaimed_denials(b.get("content"), claims=b_claims)
+    # ⛔ THE NUMERALS A CONTINUITY CLAUSE STATES THAT THE EARLIER CLAIM DOES NOT — recorded in
+    # the refusal's evidence, NOT used to decide (review of 57565a6d1f, P2; see
+    # :func:`_cue_clause_states_another_value` for why releasing the refusal was measured and
+    # withdrawn). Read only when a cue matched — a small minority of the pack's statements
+    # carry one — so the extra clause read rides on the rare path. ⚠️ NO COUNT IS PINNED HERE:
+    # the honest figure depends on the anchor it is measured at (statement-level, the eval
+    # pack's own pairs, the production b-side), and a quoted statistic that drifts with the
+    # anchor is worse than none.
+    another_value_in_b = (_cue_clause_states_another_value(
+        b.get("content"), claims=continuity_claims, earlier=a_tokens)
+        if continuity else frozenset())
     same_source = (bool(change_marker) or bool(continuity)) and _same_source(a, b, scope)
     state_leg = bool(change_marker) and not denial and same_source
     # ⛔ A CONTINUITY ASSERTION NEEDS NO CHANGE MARKER TO REFUSE (#15645 class (v)): *"the
@@ -4114,6 +4415,20 @@ def _triage_one(
     # is direct evidence that nothing was replaced, so it is decisive on its own — and the
     # `not denial_in_b` term keeps the guard narrow: the REPLACING statement that ALSO denies
     # something (`still 4 hours, not 24`) is decided by the band or the rung, not refused here.
+    # ⛔ AND THE REFUSAL IS NOT RELEASED BY A COMPETING VALUE — DELIBERATELY, ON MEASUREMENT
+    # (review of 57565a6d1f, P2, and three review cycles of the fix). Releasing it when the
+    # cue's clause states another value was implemented and WITHDRAWN: every spelling-level
+    # test of "another value" also released a RESTATEMENT, and a released continuity pair
+    # reaches a `contradiction`-answering rung and the NAND path — measured, `dispatch_
+    # connections` WRITES a NAND where `origin/main` refuses and writes nothing, including
+    # over two statements that AGREE ("twenty-four hours" / "unchanged at 24 hours"). The
+    # helper docstring lists every shape that broke it. A refusal costs a missed conflict; a
+    # release fabricates one, and this module's own record calls the fabricated one strictly
+    # worse. What the fix does instead is make the RECORD name the competing value — see the
+    # `another_value_in_b` sentence in the evidence below. ⚠️ AND NOT UNCONDITIONALLY: the
+    # sentence is chosen only when the numeral is novel against `a_tokens` AND the pair shares
+    # answer vocabulary AND the numeral is in the clause the CUE matched; the helper docstring
+    # states the fallback shapes. `another_value_in_b` never decides — it only picks a wording.
     continuity_is_evidence = bool(continuity) and not denial_in_b and same_source
     same_answer = answer_a == answer_b
     if same_answer:
@@ -4151,6 +4466,76 @@ def _triage_one(
         # forbids. ⚠️ Where the reporting side is a DIFFERENT source the leg answers; where
         # the other side is a change argument about ONE source the leg DEFERS
         # (`_identities_distinct`), because *logic contradicts, state supersedes*.
+        #
+        # ── ORDER against #15645's continuity refusal, and WHY ──────────────────────────
+        # ⛔ BOTH guards run; neither replaces the other, and this `elif` chain is the whole
+        # of their interaction. The order is
+        #     attribution (#15646)  →  continuity refusal (#15645)  →  state leg  →  rung
+        # and it is stated here because a pair CAN satisfy both legs, so the order is a
+        # decision and not an accident of how the merge happened to fall out.
+        #
+        # 1. THE TWO LEGS READ DIFFERENT EVIDENCE, so they are not alternatives for one
+        #    question. This leg reads SOURCE IDENTITY and CLAIM TYPE (hedge / report /
+        #    assertion); the `continuity_is_evidence` arm below reads a CONTINUITY CUE in
+        #    `b` scoped to the pair's shared answer vocabulary.
+        #
+        # 2. ATTRIBUTION DEFERS ON A CHANGE ARGUMENT IN TWO SHAPES, and ONLY THE SECOND is
+        #    conditional on framing. ⛔ BOTH ARE GATED ON THE TWO SIDES NOT BEING DEMONSTRABLY
+        #    DISTINCT SOURCES: where they are, the identity test decides first and the report
+        #    arms below answer — which for two authoritative records can be a `contradiction`,
+        #    i.e. a NAND between two REPORTS rather than between two values held at different
+        #    times. Otherwise `attribution_decision` returns `None` when:
+        #      (i) `b` argues a change, the pair carries NO refutation cue, and the sources are
+        #          not demonstrably distinct. This one is UNCONDITIONAL on framing — a FRAMED
+        #          pair that argues a change still defers, because the state leg owns it, and
+        #          that is deliberate. ⚠️ NAMED RESIDUAL, not covered by 3's safety argument:
+        #          it means a FRAMED pair where the later side argues a change
+        #          (*"Alice said the office is in Lisbon"* / *"the office is now in Porto"*)
+        #          is handed to the state leg and can SUPERSEDE the report. That is the
+        #          #14924 division (*logic contradicts, state supersedes*) applied to a
+        #          change argument, it writes no NAND, and it is PRE-EXISTING — not a
+        #          property this ordering establishes or protects;
+        #      (ii) a change is barred by a REFUTATION CUE on either side — read on PRESENCE
+        #          from `_refutation_cues_in`, so a cue inside a non-refuting collocation
+        #          (`not only`) is already dropped, and NOT as the claim-subtracted denial
+        #          the state leg's own bar uses, so a marker's own `no longer` bars here too —
+        #          AND the pair is framed by NOTHING: no source on either side and no
+        #          anonymous report either. Here framing DOES decide: where a source frames a
+        #          barred change — or an anonymous report does, meaning one whose identity is
+        #          not TYPED (a passive, an unstated subject, a phrase longer than the identity
+        #          window, a phrase that runs past a reporting predicate) — the leg answers
+        #          `NEUTRAL` instead of deferring (review 17, measured — deferring there handed
+        #          *"the contract says the fee is not capped"* / *"… now says … capped"* to the
+        #          rung, which wrote a NAND between two values that hold at different times).
+        #    What the deferral buys is stated and measured: without shape (ii)'s unframed arm
+        #    the leg answered `neutral` on *"Support is no longer 24 hours … it is now 8
+        #    hours"* — 9/10 replacements with the arm unconditional, 10/10 with it.
+        #    ⛔ MEASURED, and the reason this ordering is safe: no verdict `origin/main`
+        #    reached by WRITING is lost here — not one.
+        #
+        # 3. WHERE BOTH APPLY, ATTRIBUTION WINS THE VERDICT AND THE LABEL — its evidence is
+        #    more specific (who said it, and is it reported speech) where the refusal is an
+        #    inference from a cue. ⛔ THE SCOPE OF THAT SAFETY CLAIM IS EXACTLY:
+        #    "when this leg ANSWERS, every arm that is not a CONTRADICTION writes nothing"
+        #    (`neutral`), which is the same commitment the refusal makes (`held`, nothing
+        #    written) — so on the pairs this leg ANSWERS the two legs disagree only about the
+        #    RECORDED REASON. It is NOT a claim about the pairs this leg DEFERS (see the
+        #    residual in 2(i)), which are the state leg's to decide.
+        #
+        # 4. THE ONE WRITE-SIDE OVERLAP, stated rather than hidden: this leg can answer
+        #    `contradiction` where the continuity arm would have refused, because a
+        #    continuity cue in `b` does not by itself bar a NAND between two REPORTED
+        #    contents that deny each other — the refusal exists to stop a REPLACEMENT being
+        #    inferred, not to silence a denial. ⚠️ MEASURED ON THE MERGED 83-CASE CORPUS AND
+        #    IT IS EMPTY: all six pairs this leg turns from `held` to `contradiction`
+        #    (`report-002/003/007/009/010/020`) carry ZERO continuity cues in `b`, so no pair
+        #    is decided here that the refusal would have taken. The direction is stated so a
+        #    future case in that overlap is recognisable as an attribution NAND rather than a
+        #    #15645 refusal; what will catch it is the no-model path's `0` false alarms in the
+        #    eval (the armed rows' two are the aesthetic `subjective-*` pairs the #14924 ruling
+        #    calls correct), and `TestTheTwoGuardsCompose`'s overlap row pins WHICH LEG WINS
+        #    a pair both can take (attribution `neutral` where the refusal would have been
+        #    `held`, with the counterfactual measured in the same test).
         pass
     elif continuity_is_evidence:
         # ── the STATE leg, REFUSED by a continuity assertion (#15630, widened by #15645)
@@ -4260,14 +4645,23 @@ def _triage_one(
             # trust the sentence. (Gating the REFUSAL on a non-empty anchor instead was
             # measured and rejected: it lets the empty-anchor marker read through and the
             # cross-subject pair SUPERSEDES, which is worse than an unscoped reason.)
+            # ⛔ THE SENTENCE IS CHOSEN BY WHAT THE CUE'S CLAUSE ESTABLISHED, in this order:
+            # a stated value the earlier claim does not carry (the record must not imply the
+            # pair agreed), then a pair-scoped refusal, then the unscoped arm below.
             "evidence": ("the replacing statement carries a CONTINUITY cue "
-                         f"({sorted(continuity)}) "
-                         + ("about this pair, so nothing was replaced "
-                            "— held, and nothing is written"
-                            if shared_answer_vocab else
-                            "and the pair shares no answer vocabulary to scope it to, "
-                            "so the refusal is recorded as unscoped — held, and "
-                            "nothing is written")),
+                         f"({sorted(continuity)}) " + (
+                             "about this pair AND STATES A NUMERAL THE EARLIER CLAIM'S "
+                             f"TOKENS DO NOT CARRY ({sorted(another_value_in_b)}): held, "
+                             "nothing is written, and whether the two CONFLICT is not "
+                             "decided here — the cue is decisive, and reconciling values "
+                             "needs a comparison this read does not have"
+                             if shared_answer_vocab and another_value_in_b else
+                             "about this pair, so nothing was replaced — held, and nothing "
+                             "is written"
+                             if shared_answer_vocab else
+                             "and the pair shares no answer vocabulary to scope it to, so "
+                             "the refusal is recorded as unscoped — held, and nothing is "
+                             "written")),
         }
         stats["held"] += 1
     elif state_leg:

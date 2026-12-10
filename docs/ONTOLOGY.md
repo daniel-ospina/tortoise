@@ -78,10 +78,24 @@ Each layer answers a different question. All four are live mechanisms.
 > to the state they argue about (aboutObject); the IMPL/NAND **operators**
 > among them move the object's confidence. A **mitigation** is NOT a third
 > operator kind (#4937, the F1 ruling on #2552): it is a Point that attaches
-> to the operator bridge it damps — `(op {is_operator:true})-[:mitigated_by]->
-> (m)` — weakening the relationship's relevance by
-> `w_eff = w × (1 − strength)` (§3.9). It is therefore not a peer in the
-> operator menu, and it contributes no confidence of its own. **Events** — what
+> to the operator bridge whose **bearing** it modulates — `(op
+> {is_operator:true})-[:mitigated_by]->(m)` — so the relationship's effective
+> weight becomes `w_eff = w × m`, where `m` is a signed modulator whose neutral
+> is exactly `1.0` (§3.9, the #14936 amendment: relevance is its own axis, and
+> a connection can be less OR more relevant while both claims stay true). It is
+> therefore not a peer in the operator menu.
+> ⛔ **`m` reads the mitigation's own confidence, and that is not the same thing
+> as the mitigation contributing confidence.** The mitigation **sends no EP
+> message** — it is not an input to the operator's factor and never enters its
+> potential — so the sentence *"it contributes no confidence of its own"* stands
+> unchanged. What it does is READ its own EP confidence as an **attenuation
+> scale** on its own declared effect (`ε = clamp(2 × confidence, 0, 1)`, so an
+> untouched 0.5 gives the full effect, a doubted premise pulls it toward neutral
+> and a refuted one to exactly 1.0). The two numbers answer different questions:
+> the mitigation's Beta prior says how much the REASON is believed; `m` says how
+> much of the declared modulation that belief licenses. Neither is fused into the
+> other, and a boost can never be manufactured out of the reason's confidence
+> alone. **Events** — what
 > happened, for
 > context: occurrences AND the **decision-as-event** (eventKind `decision`,
 > aboutObject → the object(s) it resolved). The graph says *"this state is
@@ -386,17 +400,74 @@ Mitigation edge: `mitigated_by` — Point → Point (operator → mitigation Poi
 > extraction addresses operators only), so such an edge would be dead
 > structure.
 >
-> **Strength semantics (#2315, product decision 2026-09-07 — mitigation is a
-> GRADED DAMPENER, not a refutation):** the mitigation Point's
-> `mitigation_strength` property is the dampening strength in [0.10, 0.50]
-> (0.10 minor caveat … 0.50 major counter-evidence = strongest; >0.50 would
-> invert the claim — use NAND). EP reduces the operator's effective weight
-> by `w_eff = w × (1 − strength)` in `compute_operator_weight`
-> (tortoise/weights.py — single source of the convention; §8 has the
-> operator-mediated (op-123) mitigation-anchor diagram showing where the
-> operator mediates the IMPL/NAND edge between two claims).
-> The strength is NOT fused into the mitigation point's own Beta prior
-> (#2199 decision 3).
+> **Modulator semantics (#14936, owner ruling 2026-12-09 — SUPERSEDING the
+> #2315 graded-dampener band):** a mitigation is a signed **modulator** of the
+> operator's relevance, and `w_eff = w × m` in `compute_operator_weight`
+> (tortoise/weights.py is still the single source of the convention, and §8 still
+> has the operator-mediated (op-123) mitigation-anchor diagram). Baseline
+> **`m = 1.0` is EXACTLY neutral**; `m < 1` lowers the link's relevance and
+> `m > 1` raises it.
+>
+>     charge='decrease'   slight ×0.80 · moderate ×0.625 · strong ×0.50 · decisive ×0.10
+>     charge='increase'   slight ×1.25 · moderate ×1.60  · strong ×2.00 · decisive — REFUSED
+>
+> The declared pair is stored as `mitigation_charge` / `mitigation_magnitude`;
+> the ladder is GEOMETRIC so equal grades are equal and opposite in log space
+> (±0.223 / ±0.470 / ±0.693). The extremes are ASYMMETRIC ON PURPOSE — relevance
+> has a floor (zero bearing) and no ceiling above "fully bearing", so
+> `increase × decisive` has **no valid cell** and the write doors REFUSE it rather
+> than letting a formula return the strongest possible down-shift to a caller who
+> asked for up. The effect is applied AFTER the structural derivation and its
+> clamp, then re-clamped to the band-expanded ceiling (#14936's blocking defect:
+> `NAND_BASE_WEIGHT × 2.0 = 16.0` already exceeded that ceiling, so a boost
+> applied inside the structural product was a silent no-op at the top of the
+> range). Several mitigations on one operator never stack: the strongest
+> DISPLACEMENT (`max |ln m|`) governs, and on a tie the down side wins.
+>
+> ⛔ **WHY THE OLD BAND WAS REPLACED.** The #2315 decision of 2026-09-07 declared
+> a GRADED DAMPENER — `mitigation_strength ∈ [0.10, 0.50]`, `w_eff = w × (1 −
+> strength)` — with the note *">0.50 would invert the claim — use NAND"*. That
+> band could say "somewhat less relevant" and nothing else: it could not say
+> *irrelevant* (≈0) and could not say *especially relevant* (>1). Two claims can
+> both be true and still be irrelevant to each other, so **relevance is its own
+> axis** and needs both directions. The "use NAND instead" clause was answering a
+> different question — whether the two claims contradict — and is now struck from
+> this section: a mitigation never refutes and never contradicts (that remains
+> NAND's job), it moves how much the connection BEARS on the matter.
+>
+> **Legacy rows are migrated, never reinterpreted silently.** A pre-#14936
+> `mitigation_strength` still reads as `decrease` at the nearest ladder step —
+> `s ≤ 0.293 ⇒ slight`, `≤ 0.441 ⇒ moderate`, else `strong`, and never `decisive`
+> — the thresholds being the geometric midpoints of the adjacent steps on the old
+> strength scale. A row whose declared grade came from that mapping keeps the raw
+> number as `legacy_strength`; a new write that declares a charge+pair also stores
+> the number as the DERIVED down-only projection of the pair, so a strength-only
+> reader can never mistake a boost for a dampening.
+>
+> ⚠️ **This is a LIVE belief shift on rows already in a graph, not only on new
+> writes — stated here so nobody meets it downstream as a surprise.** The ladder
+> is four steps where the old band was a continuum, so every stored
+> `mitigation_strength` is re-graded the moment this reads it: `0.10` prices
+> ×0.80 where it priced ×0.90, `0.30` prices ×0.625 where it priced ×0.70, and
+> only `0.50` is unchanged (×0.50 = `strong`). The MCP door's own default moves
+> with it: a `mitigate` carrying no declaration used to mean ×0.50 and now means
+> `decrease × moderate` (×0.625). The two spellings of one declaration are
+> priced by the SAME rule, attenuation included: ε (the mitigating premise's
+> own confidence, `clamp(2 × confidence, 0, 1)`) scales a legacy
+> `mitigation_strength` exactly as it scales a declared pair, so a doubted
+> reason shrinks toward neutral and a REFUTED one is exactly neutral from both
+> spellings. That is what makes
+> `tools/migrate_mitigation_ladder.py` invisible to EP at EVERY confidence
+> (not merely at neutral): it records the grade a row already resolves to, it
+> does not re-price it. No migration is run, and none is required —
+> the number is not rewritten, its READING is what changed — but resolved EP
+> weights on already-written mitigations move, so a caller comparing weights
+> across the change is comparing two different readings of the same row.
+> The declaration is NOT how true the reason is and is NOT fused into the
+> mitigation point's own Beta prior (#2199 decision 3); the mitigation's
+> confidence is read only as the attenuation scale on its own declared effect
+> (§ State-centric model above, which is where the "contributes no confidence of
+> its own" rule is stated and kept).
 
 About edges: `aboutSubject`, `aboutObject`, `aboutEvent`, `aboutPoint`, `aboutDocument`, `aboutSource` (Point/Event → Source — `aboutDocument` targets `:Source`), `aboutAction` (legacy).
 
@@ -552,11 +623,19 @@ node TOPOLOGY (two addresses for one document), not merely the edge.
 **extent**: `startedAt` and `endedAt` bound when it began and ended. A `decision` additionally carries `selectedIn` edges — one per option it chose, zero or more,
 and its legal states are the table in §5, plus the all-absent record a legacy write may still carry.
 
-**An event's lifecycle word is never changed by editing it.** A later event corrects an earlier one: the payload
-and `startedAt` of a past event are never edited, and a revised decision is a NEW decision event. The word moves
-only two ways: a replacement writes it (and `endedAt`, if it had not ended) on the earlier decision so a replaced
-decision is findable AS replaced — supersession's carve-out — or the word is written through its own door, which is
-a state write and not an edit.
+**Editing an event never changes its `status`.** A correction to what happened edits the event's content and times.
+Whether the record still stands is its `status` — `draft`, `live`, `deprecated` or `superseded` — and that is written
+by a lifecycle write, not by an edit; a replacement writes `superseded` on the earlier decision, plus `endedAt` if it
+had not ended, so a replaced decision is findable as replaced. Correcting content that changes what the record
+supports marks the belief network for recalculation.
+
+> ⚠️ **Status note on the clause above (2026-12-09, same change).** The closing requirement — *"Correcting content
+> that changes what the record supports marks the belief network for recalculation"* — is the **target state, not
+> the behaviour**: a content correction lands on `_update_entity`, and that door never calls `_mark_dirty`, so belief
+> that depended on what the record said is left unmarked. `tortoise/ep.py`'s `SCENARIO_DOES_NOT_INVALIDATE_ON`
+> states the same limit for the props door as a measured one. Filed as **#15691**. The approved sentence is left as
+> approved and marked here rather than rewritten — a dated status note is the record; rewriting an owner-approved
+> clause is a new decision.
 
 **The decision state table (`eventKind: decision`).** `status` and `endedAt` decide the
 state, and any combination outside this table is **refused at the write door**
@@ -1076,17 +1155,25 @@ indicator                       # a measured quantity — a DEFINITION: it names
                                 # dev-scoped — a domain pack's metric family is a SUBCLASS of it
                                 # (`dev:doraMetric`), never a second kind for the same concept.
                                 # `metric` is not a kind: metric ≡ indicator.
+outcome                         # the REALISED end state — what actually changed, and why
+                                # (#15642, owner ruling 2026-12-09). Genus: a state. Differentia:
+                                # the one the work PRODUCED, so it is not a `goal` (the INTENDED
+                                # end — it exists before the outcome does), not an `indicator`
+                                # (the MEASURE — a definition), and not a reading of an indicator
+                                # (one measurement: a number, not a change). You can move an
+                                # indicator WITHOUT an outcome, which is why business
+                                # architecture keeps the word.
 ```
 
 > **Legacy extraction path (pinned, #2727):** the Phase-2 entity stage in
 > `tortoise/extractor.py` (`_OBJECT_KIND_VOCAB`) intentionally supports a
-> narrower 13-kind subset only — it omits the four commitment-state kinds
+> narrower 14-kind subset only — it omits the four commitment-state kinds
 > (`strategy`/`plan`/`goal`/`target`), which are extraction surfaces of
 > `extractor_v2.CORE_OBJECT_KEYS` (state-centric); `_intersect_object_kinds`
 > drops them from the prompt vocabulary and `_normalize_object_kind` collapses
 > any that still appear to `other`. The test
 > `test_legacy_extractor_vocab_is_a_documented_subset` pins exactly that gap.
-> **`indicator` is IN that 13-kind subset, not in the omission set** — the legacy
+> **`indicator` and `outcome` are IN that 14-kind subset, not in the omission set** — the legacy
 > vocabulary carries it, so the pinned omission set stays exactly the four
 > commitment-state kinds. A core Object kind added later belongs in this subset
 > too, or it silently widens the documented gap.
@@ -1298,7 +1385,7 @@ At query time, `expand_kind("Project")` returns `["Project", "dev:epic"]`. Queri
 
 | Parent | Core subclasses |
 |--------|-----------------|
-| Object | Project, WorkItem, Problem, tag, user, skill, tool, agent, workflow, agreement, standard, other, strategy, plan, goal, target, indicator |
+| Object | Project, WorkItem, Problem, tag, user, skill, tool, agent, workflow, agreement, standard, other, strategy, plan, goal, target, indicator, outcome |
 | Document | **Not a subclass** — a document is a `:Source` (§4.4). Its vocabulary is the `documentKind` genre axis over `sourceKind: document` (§5) |
 | Subject | organization, team, role, legalPerson, naturalPerson |
 
@@ -1448,7 +1535,7 @@ Operator:      (op-123)                                   ← mitigation anchor
 | Layer | Where | What |
 |-------|-------|------|
 | **Mechanism + direction** | operator (`IMPL`/`NAND`/`coherence`) + the recorded direction | How it acts, and which way it runs: `->` `<-` `<->` `-` |
-| **Semantics** | `semantics` field | The meaning: `addresses`, `supports`, `mutuallySupportive`, `mutuallyExclusive`, `refutes`, `causes`, `produces`, `hasPart`, `dependsOn`, `transacts`, `related`, `ownedBy`, `managedBy` |
+| **Semantics** | `semantics` field | The meaning: `addresses`, `supports`, `mutuallySupportive`, `mutuallyExclusive`, `refutes`, `causes`, `produces`, `hasPart`, `dependsOn`, `transacts`, `related`, `ownedBy`, `managedBy`, `realises`, `serves`, `access` (the last three added by #15642, owner ruling 2026-12-09) |
 | **Predicate + tags** | `operator.label` | The specific verb: `fixes`, `implements`, `deploysTo`, `bearsOn`… plus an optional free tag/note |
 | Epistemic | IMPL/NAND edges | Confidence via EP (0-1 continuum) |
 | Operator | Point (is_operator:true) | Mitigation target |
@@ -1470,10 +1557,54 @@ and the answer is the direction the relation records.
 | `hasPart` | IMPL | `<->` | Composition — the whole REQUIRES its parts, so a part failing should lower the whole and a part being present must not inflate it. ⛔ The mechanism column says `IMPL` because that is the mechanism this table's map DECLARES and the bare-edge leg WRITES, and a bare edge carries its mechanism as its edge TYPE (`IMPL`/`NAND` only). The mechanism that prices necessity is `coherence` and it exists as an OPERATOR (`op_type="coherence"`); carrying it on a bare edge is the #12067 follow-up. ⚠️ Do not pair `semantics="hasPart"` with a `coherence` operator and expect silence: the #9963 disclosure compares the write against THIS map and will (correctly, about the map) report the mismatch |
 | `causes` | IMPL | `->` | *A brought B about* — **untyped, any kind to any kind, no restriction.** ⛔ Not the same assertion as `produces` (next row) and not its replacement: W3C PROV states that generation does **not** assert a general causal relation. `causes` is the Layer-3-preferred spelling for a happening → the artifact it created, aligned to `schema:result` / `prov:wasGeneratedBy` (§3.8's structural Event→Object `produces` is a separate layer and does not conflict) |
 | `produces` | IMPL | `<-` | **Production, entity → entity** — *the TARGET brought the source into existence.* Direction `<-` because the declared edge is `asset → program` while production runs producer → product, so `->` would assert the asset caused the program. Restored as a Layer-2 meaning by #11083 (owner 2026-11-05, cites `#7848`'s `OVERRIDES:`); the pre-#11083 mapping onto `causes` changed the meaning **and** inverted the direction. ⛔ Not a rename of `causes`: a produced thing may be unrelated to the producer causally, and a cause need not produce anything. |
-| `dependsOn` | IMPL | `->` | A precondition — the condition bears on the dependent, one way; the dependent falls when the precondition is absent and is **not** raised by its presence, which is what `coherence` prices. ⛔ This map declares `IMPL` for the same reason the `hasPart` row does (bare-edge carriage), and the same caveat about pairing the meaning with a `coherence` operator applies (#12067) |
+| `dependsOn` | IMPL | `->` | **PREREQUISITE** — *the target must EXIST, or must have HAPPENED, for this to work* ("the deploy cannot run until the build passes"). ⛔ **NARROWED by #15642 (owner ruling 2026-12-09): this is not a generic "needs".** The build does not **serve** the deploy and the deploy does not **access** the build — it **requires** it; provision is `serves` and use is `access`. One way: the dependent falls when the prerequisite is absent and is **not** raised by its presence, which is what `coherence` prices. ⛔ This map declares `IMPL` for the same reason the `hasPart` row does (bare-edge carriage), and the same caveat about pairing the meaning with a `coherence` operator applies (#12067) |
 | `transacts` | — | `-` | A trade or exchange — association only; no confidence either way |
 | `related` | — | `-` | The deliberately ambiguous generic association, kept rare. **OVERRIDES:** the common practice of typing every association — a deliberate owner ruling, not an accident; no belief path reads it |
 | `ownedBy` / `managedBy` | — | `->` | The core structural rows (§3.6) a pack may name as a relation's meaning. ⚠️ `ownedBy`'s `->` is only the DEFAULT: with its target left open (Subject **or** Object) a declaration carries the sense per edge — see §3.6 |
+| `realises` | — | `->` | **Realisation** — a concrete thing → the capability/requirement it EMBODIES ("this feature realises that capability"). `->` is the thing → the capability. ⛔ Not `produces` (that makes the target an output) and not `addresses` (too weak — "aimed at", not "embodies"): the capability OUTLIVES the thing that implements it. Added by #15642, owner ruling 2026-12-09 |
+| `serves` | — | `->` | **Provision, ACTIVE → ACTIVE** — one doer PROVIDES something to another ("the ops team serves the billing process"). ⛔ **DIRECTION IS PINNED: the edge is `provider -> consumer`, one edge.** The consumer's dependency is IMPLIED and never written — *"Y serves X"* and *"X dependsOn Y"* are the SAME fact, so `dependsOn` must not be used as the inverse spelling; `relation_write.plan_relation_edges` refuses a stated `dependsOn` that is the inverse of a stated `serves` over one pair. Added by #15642, owner ruling 2026-12-09 |
+| `access` | — | `->` | **Use, ACTIVE → PASSIVE** — one doer READS or WRITES a thing ("the reconciler reads the ledger"), **and REQUIRES a qualifier**: `read` / `write` / `read-write` (`pack_registry.RELATION_QUALIFIER_VALUES`, validated by `validate_relation_qualifier`). The qualifier IS the point — it is the information `dependsOn` silently lost, and a read is a different fact from a write on the same pair. ⛔ An unqualified `access` is REFUSED, not written with a default: it would be an unqualified "uses", i.e. `dependsOn` under another name. Added by #15642, owner ruling 2026-12-09 |
+
+**The three #15642 relations are STRUCTURAL** — they say what a connection IS, not which way belief
+moves — so their Mechanism cell is `—` for the same reason `related`/`transacts`/`ownedBy`/`managedBy`
+are. That is a decision, not an omission: `realises`/`serves`/`access` describe the operating model
+(who does what for whom), and pricing them as evidence would make an org chart move beliefs.
+
+> **The `access` qualifier vocabulary is CLOSED (#15642).** `read`, `write`, `read-write`. It is a
+> second axis BESIDE the meaning and is not merged into the predicate spelling: `readsLedger` and
+> `writesLedger` are Layer-3 verbs riding one meaning, and the meaning keeps the queryable fact.
+> A qualifier on a meaning that takes none is REFUSED rather than stored as decoration.
+
+> **Direction rule — one fact, one edge (#15642).** `"X dependsOn Y"` and `"Y serves X"` state the
+> same reality from opposite ends. Once both spellings exist, writing both counts the fact twice in
+> retrieval AND in belief propagation. So: **`serves` records provider → consumer; one edge. The
+> consumer's dependency is implied, never written.**
+
+#### The #15642 amendments — owner ruling, 2026-12-09
+
+Four decisions, recorded here because this document is the rulings source (they are implemented in
+`pack_registry.py` / `relation_write.py`, not merely described):
+
+1. **`realises`, `serves`, `access` join the closed Layer-2 vocabulary** (13 → 16). Measured
+   symptom behind it: a real business document produced **4 operators for 33 points (~12 %
+   connectivity)** — the set could say what was decided and why, and nothing about who does what for
+   whom. `dependsOn` absorbed both provision ("I do this for you") and use ("I read your data"),
+   which can distinguish neither.
+2. **`dependsOn` is narrowed to PREREQUISITE.** *"The target must exist, or must have happened, for
+   this to work."* Without the narrowing it becomes the next `architecture`: the label the model
+   reaches for because it is vague rather than because it is right.
+3. **Direction is pinned, and the inverse spelling is forbidden.** `serves` records **provider →
+   consumer**; the consumer's dependency is implied. `dependsOn` must not be used as `serves`'s
+   inverse spelling — one fact, one edge.
+4. **`outcome` is a core Object kind** (§5): the REALISED end state — what actually changed and why —
+   distinct from `goal` (intended end), `indicator` (the measure) and a reading of an indicator (one
+   measurement).
+
+**Not adopted, for the record:** `constraint` (ArchiMate — the standard that invented it — deleted it
+in 2026, folding it into `requirement`, and our ontology already splits it correctly: the limit is a
+`requirement` Object, the instrument behind it a `standard`/`agreement` Object), `principle` (stays
+under `rule`), `stakeholder` (a `:Subject` plus concern statements, linked by `addresses`), `driver`,
+`value`, `meaning`, `assessment`. Evidence: `#14936` (`docs/evidence/14936/`).
 
 **A word that fails the layer test is a LABEL, not a meaning** — #2766's rule, which #11083 applies. `funds` is the worked example: nothing in the machine changes behaviour because a relation is a funding relation, so it stays a **Layer-3 predicate** riding on an existing meaning, and it is deliberately **not** in this table (#7848's correction of 2026-11-08 withdrew the earlier promotion). The movement of money is an **event** (`venture:disbursement`), not an edge.
 

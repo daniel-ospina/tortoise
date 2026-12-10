@@ -1,0 +1,171 @@
+"""Ontology audit of the kind menu: duplicates, hypernyms, and merge candidates (#14936).
+
+WHY
+---
+The owner's framing: duplicate kinds ACROSS packs are intentional (each pack must be
+self-sufficient) and must NOT be deleted; near-duplicates should be either MERGED
+(with synonyms) or DISAMBIGUATED in the description; and FEWER kinds is better unless
+they are genuinely different. One kind (`statement`) is a hypernym offered as a peer,
+which is always a defensible answer for any item.
+
+This tool does the mechanical part of that audit — no model calls, no judgement about
+which side is right:
+  - exact duplicate concepts (same trailing name in two namespaces)
+  - near-duplicate descriptions, clustered, with the similarity that joined them
+  - the hypernym check (a description that subsumes every other kind)
+  - kinds whose description cross-references another kind (declared overlap, in prose)
+and emits a table a human can rule on.
+"""
+from __future__ import annotations
+
+import argparse
+import difflib
+import itertools
+import re
+import sys
+from pathlib import Path
+
+_REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_REPO))
+
+#: description similarity at or above which two kinds are worth a human ruling
+NEAR = 0.55
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--near", type=float, default=NEAR)
+    ap.add_argument("--out", type=Path, default=_REPO / "docs" / "evidence" / "14936" / "kind-ontology-audit.md")
+    args = ap.parse_args(argv)
+
+    import tortoise.extractor_v2 as v2
+
+    master = v2.build_master_list()
+    kinds: dict[str, str] = {}
+    for k, d in (master.get("points") or {}).items():
+        if isinstance(d, str):
+            kinds[k] = d
+    for k, d in (master.get("pack_kinds") or {}).items():
+        if isinstance(d, str):
+            kinds[k] = d
+
+    by_tail: dict[str, list[str]] = {}
+    for k in kinds:
+        by_tail.setdefault(k.split(":")[-1], []).append(k)
+    dup_concepts = {t: ks for t, ks in by_tail.items() if len(ks) > 1}
+
+    pairs = []
+    for a, b in itertools.combinations(sorted(kinds), 2):
+        r = difflib.SequenceMatcher(None, kinds[a].lower(), kinds[b].lower()).ratio()
+        if r >= args.near:
+            pairs.append((round(r, 3), a, b))
+
+    # cross-references: a description naming another KIND (declared overlap, in prose)
+    tails = {k.split(":")[-1]: k for k in kinds if ":" in k}
+    xrefs = []
+    for k, d in kinds.items():
+        for tail, target in tails.items():
+            if target != k and re.search(rf"\b{re.escape(tail)}\b", d, re.I):
+                xrefs.append((k, target, d[:110]))
+
+    lines = [
+        "# Kind-menu ontology audit (#14936)",
+        "",
+        f"**{len(kinds)} kinds** declared across the installed packs. This is a mechanical inventory: it names what a",
+        "human must rule on. It does not decide.",
+        "",
+        "## 1. The hypernym problem",
+        "",
+        "| kind | description | why it always answers |",
+        "|---|---|---|",
+    ]
+    for k, d in kinds.items():
+        if re.search(r"durable belief, claim, or proposition|extraction write kind", d, re.I):
+            lines.append(
+                f"| `{k}` | {d} | **true of every extracted item** — so it is always a defensible "
+                "answer while the other 47 are only sometimes defensible. Offering a superordinate "
+                "class as a peer choice is the ambiguity, not the model. |"
+            )
+
+    lines += [
+        "",
+        "## 2. Same concept, two names (across packs)",
+        "",
+        "⚠️ The owner's ruling: cross-pack duplication is **intentional** (each pack must be self-sufficient) and is",
+        "**not to be deleted**. The question is only whether the two descriptions are consistent, and whether one",
+        "should declare the other as a synonym so a classifier is not punished for picking either.",
+        "",
+        "| concept | kinds | descriptions consistent? |",
+        "|---|---|---|",
+    ]
+    for t, ks in sorted(dup_concepts.items()):
+        ds = [f"`{k}`: {kinds[k][:70]}" for k in sorted(ks)]
+        sameish = len({kinds[k].lower().rstrip(".") for k in ks}) == 1
+        lines.append(f"| `{t}` | {'<br>'.join(ds)} | {'identical' if sameish else '**differ — worth aligning**'} |")
+    if not dup_concepts:
+        lines.append("| — | (none found) | — |")
+
+    lines += [
+        "",
+        f"## 3. Near-duplicate descriptions (similarity ≥ {args.near})",
+        "",
+        "Each row is a **human ruling**: merge (with synonyms), or disambiguate the description. Per the owner: if they",
+        "are only mildly ambiguous and used similarly, leaving them is acceptable.",
+        "",
+        "| similarity | kinds |",
+        "|---|---|",
+    ]
+    for r, a, b in sorted(pairs, reverse=True):
+        lines.append(f"| {r} | `{a}` — {kinds[a][:60]} <br> `{b}` — {kinds[b][:60]} |")
+    if not pairs:
+        lines.append("| — | (none above threshold) | — |")
+
+    lines += [
+        "",
+        "## 4. Kinds whose description names another kind (declared overlap in prose)",
+        "",
+        "| kind | names | description |",
+        "|---|---|---|",
+    ]
+    for k, target, d in xrefs:
+        lines.append(f"| `{k}` | `{target}` | {d} |")
+    if not xrefs:
+        lines.append("| — | — | (none) |")
+
+    lines += [
+        "",
+        "## 5. What the schema cannot express today",
+        "",
+        "- `subclassOf` maps a pack kind to a **core entity type** (Project, WorkItem, Document, Subject, Object,",
+        "  Action, Event, Point, Source) — **not to a parent kind**. So \"bug is a kind of incident\" is currently",
+        "  **inexpressible**; all three problem kinds are forced to be siblings.",
+        "- `synonyms` exists (*\"normalized aliases — deterministic near-miss catch\"*) and is the right field for",
+        "  \"these two labels are the same concept\".",
+        "- `nearMisses` exists (*\"confusable kinds\"*) but the manifest states the engine does **not** render them into",
+        "  the extraction prompt — so a declared confusion is invisible to the model that makes the choice.",
+        "",
+        "## 6. The rows where the model was RIGHT and the gold was WRONG",
+        "",
+        "Owner rulings, recorded here because they change the ceiling the eval measures against:",
+        "",
+        "| row | gold said | model said | owner |",
+        "|---|---|---|---|",
+        "| 15 | `core:decision` | `architecture` | **model right** — *\"Routing is rule-based rather than LLM-based, chosen",
+        "  for determinism…\"* is the **outcome** of a decision, and a decision is an **event of choosing between options**;",
+        "  here there is no act of choosing, only the result. |",
+        "| 1, 2 | `agent-ops:rule` | `architecture` | **model right** — *\"The Coordinator never spawns an agent; it posts a",
+        "  Slack message…\"* is a structural description. |",
+        "",
+        "**⇒ At least 3 of the 25 gated \"misses\" are gold errors**, so the measured ceiling (15/25) is an **undercount**",
+        "of the model's real accuracy.",
+    ]
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text("\n".join(lines) + "\n")
+    print(f"kinds: {len(kinds)} | duplicate concepts: {len(dup_concepts)} | near-pairs ≥{args.near}: {len(pairs)} "
+          f"| cross-references: {len(xrefs)}")
+    print(f"wrote {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -60,6 +60,13 @@ O8_SEMANTICS_VOCABULARY = {
     "related",
     "ownedBy",
     "managedBy",
+    # #15642 (owner ruling 2026-12-09) — the provisioning / use half. Structural
+    # meanings (no mechanism, `—` in §8), so they are labels and not belief
+    # carriers; `access` additionally REQUIRES a `read`/`write`/`read-write`
+    # qualifier, which is a second axis and not a vocabulary member.
+    "realises",
+    "serves",
+    "access",
 }
 
 #: ONTOLOGY §3.9 / §8: "the operator mechanism vocabulary is THREE — support,
