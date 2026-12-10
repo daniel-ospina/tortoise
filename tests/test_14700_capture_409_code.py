@@ -550,6 +550,20 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
         "    message: 'already in flight', retry_after: 30 });\n"
         "  out.flushLine = inflight.lines.filter((l) => l.includes('spool flush ('));\n"
         "}\n"
+        "{\n"
+        "  const dir = mkdtempSync(join(tmpdir(), 'cap409-cut-'));\n"
+        "  writeSpoolEntry(dir, snap('sess-cut'));\n"
+        "  const whole = JSON.stringify({ detail: { code: 'capture_recording_disabled',\n"
+        "    message: 'Session recording is disabled for this graph (override). ' +\n"
+        "      'Enable it via PATCH /v1/graphs/8f14e45f-ea5a-4b3c-9b1d-2a3e5f6a7b8c' } });\n"
+        "  const cut = whole.slice(0, 100);\n"
+        "  const summary = await flushSpool(cfg, { dir, now: 1000,\n"
+        "    fetchImpl: async () => ({ ok: false, status: 409,\n"
+        "      text: async () => cut,\n"
+        "      json: async () => { throw new SyntaxError('unexpected end'); } }) });\n"
+        "  out.cut = { conflict: summary.conflict || null, deferred: summary.deferred,\n"
+        "    discarded: summary.discarded.length };\n"
+        "}\n"
         "console.log(JSON.stringify(out));\n",
         encoding="utf-8",
     )
@@ -591,6 +605,17 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
     assert capacity["attempts"] == 0, (
         "the Pi leg charged a box-level 429 to the entry (#14350)")
     assert capacity["refusalCodes"] == {"capture_capacity_saturated": 1}
+
+    # 4c. A CUT body through the REAL `post()`: `text()` keeps the bytes, so the
+    #     prefix reader can still name the refusal. A shape that only implements
+    #     `json()` cannot exercise this — the bytes are gone before the reader runs,
+    #     which is the review finding this row exists for.
+    #     MUTATION THAT REDS THIS: make `post()` use `res.json()` alone.
+    cut = out["cut"]
+    assert cut["deferred"] == 0, cut
+    assert cut["discarded"] == 1, cut
+    assert cut["conflict"]["code"] == CAPTURE_RECORDING_DISABLED_CODE, cut
+    assert cut["conflict"]["terminal"] is True, cut
 
     # 5. The POLICY arm's health line SURVIVES an empty queue (the entry it refused
     #    is terminal and kept, so `queued == 0` is the refusal's own doing — not
@@ -648,8 +673,10 @@ def test_an_unhashable_recorded_reason_does_not_crash_the_health_line(
 def _graph_layer_policy_body() -> str:
     """The GRAPH-layer `409` body, whole — the LONGEST refusal on this route.
 
-    It interpolates the graph id, which is what pushes it past the transport cap:
-    490 B for `default`, 501 B for a `g_<16hex>` id, 519 B for a UUID-shaped one.
+    It interpolates the graph id, which is what pushes it past the transport cap.
+    On the wire (compact separators): 486 chars / 488 B for `default`, 497 / 499
+    for a `g_<16hex>` id, 515 / 517 for a UUID-shaped one — so the old 500 cap cut
+    EXACTLY the UUID arm, which is what a control-plane graph row carries.
     """
     import json as _json
 
@@ -666,19 +693,24 @@ def _graph_layer_policy_body() -> str:
         "your team owner or admin, who can switch recording on for "
         "this graph in the dashboard's Graphs tab."
     )
+    # ⛔ COMPACT SEPARATORS: starlette's `JSONResponse.render` is the serializer the
+    # client actually receives (`separators=(",", ":")`), and the default form
+    # overstates the length by 4 chars — enough to make a body that FITS look like
+    # one that was cut (measured in review: the `g_<16hex>` arm is 497 chars on the
+    # wire, not 501).
     return _json.dumps(
         {"detail": ha._capture_recording_disabled_body(sentence)},
-        ensure_ascii=False)
+        ensure_ascii=False, separators=(",", ":"))
 
 
 def test_a_TRUNCATED_typed_body_still_names_its_code() -> None:
     """The transport caps the response body; the refusal must survive the cap.
 
-    At the pre-#14700 cap of 500 the GRAPH-layer body (519 B with a UUID-shaped
-    graph id) was cut MID-JSON, `json.loads` raised, and the client fell back to
-    `capture_state_conflict` — so the policy refusal was retried on the capacity
-    cadence and then dropped. That is #14700's defect, on the arm a per-graph
-    override actually produces.
+    At the pre-#14700 cap of 500 the GRAPH-layer body (515 chars / 517 B on the wire
+    with a UUID-shaped graph id) was cut MID-JSON, `json.loads` raised, and the
+    client fell back to `capture_state_conflict` — so the policy refusal was retried
+    on the capacity cadence and then dropped. That is #14700's defect, on the arm a
+    per-graph override actually produces.
 
     MUTATION THAT REDS THIS: drop the `_refusal_code_prefix` fallback from
     `_parsed_refusal_code`'s `except` arm.
@@ -698,26 +730,48 @@ def test_a_TRUNCATED_typed_body_still_names_its_code() -> None:
     assert whole["code"] == CAPTURE_RECORDING_DISABLED_CODE
 
 
-def test_the_transport_cap_is_wider_than_a_real_refusal() -> None:
-    """The response-body cap, pinned at its CALL SITE (a WIRING pin, not behaviour).
+def test_the_transport_hands_the_truncated_body_ON_to_the_client(
+        monkeypatch, tmp_path: Path) -> None:
+    """The REAL `_session_post` HTTPError arm — behavioural, not a source pin.
 
-    `_session_post` hands the refusal body on as `detail`, and the client parses the
-    `code` out of it. At 500 bytes the graph-layer body above was cut mid-JSON. The
-    behavioural row above is the property; this one exists because that row's
-    prefix fallback keeps it green even with the cap restored — and a cap that only
-    works because of a downstream repair is a latent regression for every future
-    consumer of `detail`.
+    ⛔ WHY THIS REPLACED A SOURCE PIN (review finding): `inspect.getsource` +
+    a substring check stayed GREEN under the mutation that actually reverts the
+    fix — `body = body[0:500]` inserted one line before the `PostOutcome`, where
+    `"detail=body[:4096]"` is still present and `"body[:500]"` is still absent. A
+    wiring pin that survives the behaviour changing is worse than none, and its
+    stated excuse ("driving it would need a stubbed response object whose shape has
+    nothing to do with the claim") was simply false: a real `urllib.error.HTTPError`
+    carrying the body is the exact shape the handler is written for.
 
-    ⛔ THIS IS A SOURCE PIN: the handler is inside a `try/except HTTPError` around a
-    real `urllib` call, and driving it would need a stubbed response object whose
-    shape has nothing to do with the claim. Read as "the cap is not 500 again".
+    The body is the UUID-shaped GRAPH-layer refusal, cut at 500 — the one arm the
+    old cap actually truncated (515 chars on the wire). The chain asserted end to
+    end: the transport keeps the bytes, `conflict_refusal` names the code, and the
+    refusal is TERMINAL rather than a capacity retry.
+
+    MUTATION THAT REDS THIS: `body[:500]` at the `PostOutcome` (the detail loses
+    the tail and the code reads as `capture_state_conflict`), or dropping
+    `_refusal_field_prefix` (the truncated body then has no nameable code).
     """
-    import inspect
+    import io
+    from urllib.error import HTTPError
 
     import tortoise.__main__ as cli
+    from tortoise.capture_spool import conflict_refusal
 
-    src = inspect.getsource(cli._session_post)
-    assert "detail=body[:4096]" in src, (
-        "the transport cap is back under a real refusal body — the typed envelope "
-        "can be cut mid-JSON and the client then cannot name the 409 (#14700)")
-    assert "body[:500]" not in src, src
+    body = _graph_layer_policy_body()
+
+    def _raise(*_args, **_kwargs):
+        raise HTTPError("https://h/v1/sessions", 409, "Conflict", {},
+                        io.BytesIO(body.encode()))
+
+    monkeypatch.setattr("urllib.request.urlopen", _raise)
+    outcome = cli._session_post("tt_test", "https://h")({"session_id": "s-transport"})
+
+    assert outcome.ok is False
+    assert outcome.status == 409
+    assert len(outcome.detail) > 500, (
+        "the transport cut the body again — only a UUID-shaped graph id exceeded the "
+        f"old 500 cap, and it must survive it: {len(outcome.detail)}")
+    named = conflict_refusal(outcome)
+    assert named["code"] == CAPTURE_RECORDING_DISABLED_CODE, outcome.detail
+    assert named["terminal"] is True

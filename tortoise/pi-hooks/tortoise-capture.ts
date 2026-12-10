@@ -1563,11 +1563,36 @@ async function post(
         : { ok: true, status: res.status, body: parsed };
     }
     let detail = `HTTP ${res.status}`;
+    // ⛔ THE RAW BODY, best-effort (#14700). Reading `res.json()` alone DROPPED a
+    // body the transport cut mid-JSON: the parse throws, `detail` stays a bare
+    // `HTTP 409`, and every reader of it — including `serverRefusalField`'s prefix
+    // fallback — sees no `{` at all. Measured in review: the body was already
+    // discarded one function before the fallback that exists for it could run, so
+    // that fallback was unreachable on the one arm it was written for. `text()`
+    // then parse keeps the bytes for the reader; a body that IS valid JSON takes
+    // the same path it always did.
     try {
-      const parsed = (await res.json()) as { detail?: unknown };
-      if (parsed && parsed.detail) detail += ` — ${JSON.stringify(parsed.detail)}`;
+      // ⛔ BOTH SHAPES. A real `Response` has `text()`; this file's own test doubles
+      // (and any caller's `FetchLike`) may implement only `json()`. Preferring
+      // `text()` keeps a CUT body readable; falling back to `json()` keeps every
+      // existing double working — and a `post()` that silently dropped a body it
+      // could have read is the defect this arm is about.
+      if (typeof res.text === "function") {
+        const raw = await res.text();
+        let parsed: { detail?: unknown } | undefined;
+        try {
+          parsed = raw ? (JSON.parse(raw) as { detail?: unknown }) : undefined;
+        } catch {
+          parsed = undefined;
+        }
+        if (parsed && parsed.detail) detail += ` — ${JSON.stringify(parsed.detail)}`;
+        else if (raw) detail += ` — ${raw}`;
+      } else {
+        const parsed = (await res.json()) as { detail?: unknown };
+        if (parsed && parsed.detail) detail += ` — ${JSON.stringify(parsed.detail)}`;
+      }
     } catch {
-      // non-JSON error body — the status is enough
+      // an unreadable error body — the status is enough
     }
     // #14700: the advertised wait, from the header (the body may also carry one).
     // Total: an absent/short-circuited `headers` (every test double) answers
@@ -5739,14 +5764,25 @@ function serverRefusalField(detail: string, key: string): string | undefined {
   try {
     node = JSON.parse(detail.slice(start));
   } catch {
-    // ⛔ A TRUNCATED body still yields its field (#14700). The Python transport
-    // caps the response body, and the GRAPH-layer `409` sentence interpolates the
-    // graph id, so the typed envelope can be cut MID-JSON — and both legs must name
-    // the SAME refusal from the SAME bytes. Without this the field read as absent,
-    // the refusal was labelled `capture_state_conflict` and retried on the capacity
+    // ⛔ A TRUNCATED body still yields its field (#14700). The Python transport caps
+    // the response body, and the GRAPH-layer `409` sentence interpolates the graph
+    // id, so the typed envelope can be cut MID-JSON — and both legs must name the
+    // SAME refusal from the SAME bytes. Without this the field read as absent, the
+    // refusal was labelled `capture_state_conflict` and retried on the capacity
     // cadence: #14700's defect, on the arm a per-graph override actually produces.
-    const match = new RegExp(`"${key}"\\s*:\\s*"([^"]{1,200})"`).exec(detail);
-    return match ? match[1] : undefined;
+    //
+    // ⛔ ANCHORED to the envelope `JSON.parse` accepts (`{…}` or `{"detail": {…}}`,
+    // with an optional leading `code` field), NOT an unanchored `"code"` search: an
+    // unanchored read is a WIDER reader than the parser it stands in for — it
+    // matches at a depth the parser refuses, and inside a `message` that quotes
+    // JSON, which is how a body truncated at `{"detail": {"error": {"code": …` came
+    // back `capture_capacity_saturated` while the same body whole came back
+    // `undefined`. A repair that widens what counts as the envelope is not a repair.
+    const anchored = key === "code"
+      ? /^\s*\{\s*(?:"detail"\s*:\s*\{\s*)?"code"\s*:\s*"([^"]*)"/u
+      : /^\s*\{\s*(?:"detail"\s*:\s*\{\s*)?(?:"code"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"message"\s*:\s*"([^"]*)"/u;
+    const match = anchored.exec(detail.slice(start));
+    return match && match[1] !== "" ? match[1] : undefined;
   }
   for (let depth = 0; depth < 2; depth += 1) {
     if (!node || typeof node !== "object" || Array.isArray(node)) return undefined;

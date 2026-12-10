@@ -1277,17 +1277,71 @@ def conflict_refusal(outcome: PostOutcome) -> dict | None:
     return refusal
 
 
-#: A truncated typed body's ``"code": "…"`` — the transport caps the response body,
-#: and a refusal that survives only as a PREFIX must still be nameable (#14700).
-_REFUSAL_CODE_PREFIX = re.compile(r'"code"\s*:\s*"([^"]{1,80})"')
+#: A truncated typed refusal body: the transport caps the response body, and a refusal
+#: that survives only as a PREFIX must still be nameable (#14700).
+#:
+#: ⛔ ANCHORED TO THE ENVELOPE THE PARSER ACCEPTS, and that is the whole point. An
+#: unanchored ``"code"`` search is a different, WIDER reader than the parser it
+#: stands in for: it found a code at a depth the parser deliberately refuses, and it
+#: found one INSIDE a ``message`` that quotes JSON. Measured: a truncated
+#: ``{"detail": {"error": {"code": "capture_capacity_saturated"}, …`` answered
+#: ``capture_capacity_saturated`` while the same body WHOLE answered ``None`` — and
+#: ``{"detail": {"message": "the server said \"code\": \"capture_recording_disabled\"…",
+#: "code": "capture_session_in_flight"`` (truncated) answered the code inside the
+#: SENTENCE, which ``conflict_refusal`` then marked ``terminal: True``. A repair that
+#: widens what counts as the envelope is not a repair.
+#:
+#: So the prefix form accepts exactly the two hops ``_parsed_refusal_*`` accept —
+#: ``{…}`` and ``{"detail": {…}}``, after the transport's ``HTTP <status> — `` prefix
+#: is stripped — and nothing deeper.
+_ENVELOPE_HEAD = r'\A\s*\{\s*(?:"detail"\s*:\s*\{\s*)?'
+_A_QUOTED = r'"(?:[^"\\]|\\.)*"'
+#: A truncated typed refusal body's field, ANCHORED to the envelope the JSON parser
+#: itself accepts (``{…}`` or ``{"detail": {…}}``) — see `_refusal_field_prefix`.
+_REFUSAL_FIELD_PREFIX = {
+    # `code` is the first field the server builds, at either hop.
+    "code": re.compile(_ENVELOPE_HEAD + r'"code"\s*:\s*"'),
+    # `message` follows a `code` field, or stands alone in a body that carries none.
+    "message": re.compile(
+        _ENVELOPE_HEAD + r'(?:' + _A_QUOTED.join((r'"code"\s*:\s*', r'\s*,\s*'))
+        + r')?"message"\s*:\s*"'
+    ),
+}
 
 
-def _refusal_code_prefix(detail: str) -> str | None:
-    """``"code": "…"`` out of a body that is not valid JSON (a cut-off prefix)."""
-    if not detail or '"code"' not in detail:
+def _refusal_field_prefix(detail: str, key: str) -> str | None:
+    """``<key>": "…`` out of a typed refusal body that is NOT valid JSON (cut off).
+
+    ``key`` is ``code`` or ``message`` — the two fields both legs name a refusal by.
+    Returns ``None`` unless the truncated body still starts as an accepted envelope
+    AND reaches ``key``; a body cut before the field, or one whose value has no
+    closing quote, answers ``None`` — the honest answer, and the caller then names
+    the class itself.
+    """
+    pattern = _REFUSAL_FIELD_PREFIX.get(key)
+    if not detail or pattern is None:
         return None
-    match = _REFUSAL_CODE_PREFIX.search(detail)
-    return match.group(1) if match else None
+    # The transport prepends `HTTP <status> — ` on this leg; the Python drain passes
+    # the raw body. Strip to the first brace, then require the ANCHORED form.
+    brace = detail.find("{")
+    if brace < 0:
+        return None
+    head = detail[brace:]
+    match = pattern.match(head)
+    if not match:
+        return None
+    rest = head[match.end():]
+    value = re.match(r'((?:[^"\\]|\\.)*)', rest)
+    if not value:
+        return None
+    text = value.group(1)
+    if not text or len(text) > 2000:
+        return None
+    # A body cut INSIDE the value has no closing quote: refuse rather than hand back
+    # a half sentence that reads like the server's own copy.
+    if rest[len(text):len(text) + 1] != '"':
+        return None
+    return text
 
 
 def _parsed_refusal_code(detail: str) -> str | None:
@@ -1305,12 +1359,14 @@ def _parsed_refusal_code(detail: str) -> str | None:
     except (ValueError, TypeError):
         # ⛔ A TRUNCATED body still yields its code (#14700). The transport caps the
         # response body (`__main__._session_post`), and the GRAPH-layer `409`
-        # sentence interpolates the graph id — 490 B for `default`, 501 B for a
-        # `g_<16hex>` id, 519 B for a UUID-shaped one — so the typed envelope can be
-        # cut MID-JSON. Without this fallback that arm was named
-        # `capture_state_conflict` and retried on the capacity cadence: #14700's
-        # defect, on the refusal a per-graph override actually produces (measured).
-        return _refusal_code_prefix(detail)
+        # sentence interpolates the graph id. On the WIRE (starlette's compact
+        # separators, the form the client actually receives): 486 chars / 488 B for
+        # `default`, 497 / 499 for a `g_<16hex>` id, 515 / 517 for a UUID-shaped one.
+        # So the 500-cap cut exactly ONE arm — the UUID-shaped id, which is what a
+        # control-plane graph row carries — MID-JSON. Without this fallback it was
+        # named `capture_state_conflict` and retried on the capacity cadence:
+        # #14700's defect, on the refusal a per-graph override actually produces.
+        return _refusal_field_prefix(detail, "code")
     node: object = parsed
     # ⛔ TWO hops, and the comment states the shapes actually REACHED: depth 0
     # (``{"code": …}``, a bare detail body) and depth 1
@@ -1340,13 +1396,20 @@ def _parsed_refusal_message(detail: str) -> str | None:
 
     TOTAL: any non-string, absent, empty or unparseable value answers ``None``, and
     the caller then falls back to its own copy rather than raising.
+
+    ⛔ A TRUNCATED body still yields its sentence, through the SAME anchored prefix
+    reader the code uses (#14700). Without it the two fields disagree about one
+    body: measured, a truncated typed body answered
+    ``code=capture_recording_disabled`` and ``message=None``, so the drop record
+    printed the generic fallback instead of the server's remedy sentence — while the
+    Pi twin, whose reader is one function for both fields, recovered both.
     """
     if not detail:
         return None
     try:
         parsed = json.loads(detail)
     except (ValueError, TypeError):
-        return None
+        return _refusal_field_prefix(detail, "message")
     node: object = parsed
     for _ in range(2):
         if not isinstance(node, dict):
@@ -4781,6 +4844,15 @@ def _spool_health_line(
     # can act on; the INACTIVE branch used to run first, so a keyless box with a
     # recorded 402 printed INACTIVE and never BLOCKED — the docstring above
     # stated an order the code did not implement (capture-loss review, #10479).
+    # ⛔ THE `_is_standing_refusal` CALL HERE IS DEFENCE IN DEPTH, NOT A HAZARD
+    # FIXED (#14700 review). With a NON-STRING `reason` this arm is unreachable:
+    # at `queued == 0` the self-heal above has already rewritten the record (and a
+    # rewritten record carries no `status`, so `blocked_status` is `None`), and at
+    # `queued > 0` the first operand short-circuits. Measured: reverting THIS site
+    # to a bare membership leaves the row green, while reverting the self-heal site
+    # reds it — the subject's "both call sites" was a claim, not an observation.
+    # Kept total anyway so a future reordering of the two arms cannot reintroduce
+    # the `TypeError` in the health line.
     if blocked_status is not None and (queued > 0
                                        or _is_standing_refusal(recorded.get("reason"))):
         # #14700: `queued > 0` is the ordinary condition (there is a backlog the
@@ -4874,9 +4946,10 @@ def _is_standing_refusal(reason: object) -> bool:
     hand-edit or a future writer puts there. A bare set membership on it raises
     `TypeError: unhashable type: 'dict'` out of :func:`capture_health_line` —
     measured: the pinned line printed nothing and `doctor` degraded to "check
-    unavailable" on one record. The Pi twin already guards
-    (`typeof recorded?.reason === "string"`), and the two legs must read ONE file
-    the same way.
+    unavailable" on one record. The Pi twin cannot raise on the same file
+    (`STANDING_REFUSAL_REASONS.has(recorded.reason ?? "")` — `Set.has` is total, it
+    answers false for a non-string), so this leg was the ONLY one that could fail,
+    and the two must read ONE file the same way.
     """
     return isinstance(reason, str) and reason in _STANDING_REFUSAL_REASONS
 

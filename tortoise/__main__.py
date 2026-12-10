@@ -9973,17 +9973,20 @@ def _session_post(api_key: str, api_url: str):
                                         # envelope has to survive the transport or the
                                         # client cannot branch on it — and the
                                         # GRAPH-layer `409` sentence interpolates the
-                                        # graph id, so the body measures 490 B for
-                                        # `default`, 501 B for a `g_<16hex>` id and
-                                        # 519 B for a UUID-shaped one. At 500 the last
-                                        # two were cut MID-JSON: `json.loads` raised,
-                                        # the refusal was named
+                                        # graph id. Measured on the WIRE (starlette's
+                                        # compact separators, the bytes a client
+                                        # receives): 486 chars / 488 B for `default`,
+                                        # 497 / 499 for a `g_<16hex>` id, 515 / 517
+                                        # for a UUID-shaped one. The 500-cap therefore
+                                        # cut exactly the UUID arm MID-JSON:
+                                        # `json.loads` raised, the refusal was named
                                         # `capture_state_conflict` and retried on the
                                         # capacity cadence, then dropped — #14700's
                                         # defect on the arm a per-graph override
-                                        # actually produces (and the Pi leg never
-                                        # truncates, so the two legs disagreed about
-                                        # one body).
+                                        # actually produces (a control-plane graph row
+                                        # carries a UUID-shaped id, and the Pi leg
+                                        # never truncates, so the two legs disagreed
+                                        # about one body).
                                         detail=body[:4096],
                                         retry_after_s=advertised))
         except URLError as e:
