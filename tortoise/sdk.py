@@ -43356,7 +43356,7 @@ class TortoiseSDK:
         # `_prune_nonexistent_dirty_roots` all anchor `MATCH (n:Point)`).
         rows = proj.g.query(
             "MATCH (n:Point) WHERE n.id IN $ids "
-            "RETURN n.id, (n.is_operator = true OR n.op_type IS NOT NULL)",
+            f"RETURN n.id, {self._OPERATOR_ISH.format(a='n')}",
             params={"ids": ids},
         ).result_set
         points = {r[0] for r in rows}
@@ -43383,9 +43383,9 @@ class TortoiseSDK:
         op_input_rows = proj.g.query(
             "MATCH (o:Point)-[:IMPL|NAND]->(n:Point) "
             "WHERE n.id IN $ids "
-            "AND (o.is_operator = true OR o.op_type IS NOT NULL) "
+            f"AND {self._OPERATOR_ISH.format(a='o')} "
             "RETURN DISTINCT n.id, "
-            "(n.is_operator IS NOT NULL AND n.is_operator <> false)",
+            f"{self._OPERATOR_SHAPED.format(a='n')}",
             params={"ids": ids},
         ).result_set
         participants |= {r[0] for r in op_input_rows}
@@ -43406,8 +43406,7 @@ class TortoiseSDK:
             "MATCH (n:Point)-[:IMPL|NAND]-(d) "
             f"WHERE n.id IN $ids AND {epistemic_disjunction('d')} "
             "RETURN DISTINCT n.id, "
-            "((d.is_operator IS NULL OR d.is_operator = false) "
-            "AND d.op_type IS NULL) AS d_plain",
+            f"{self._PLAIN_CLAIM.format(a='d')} AS d_plain",
             params={"ids": ids},
         ).result_set
         edge_bearing = {r[0] for r in edge_rows}
@@ -43545,9 +43544,13 @@ class TortoiseSDK:
         """The Point ids a landed props-door write leaves BELIEF-stale (#15691).
 
         ``landed`` carries one ``(label, matched_key_prop, key_value)`` per label
-        whose ``SET n += $props`` actually hit a row — the SAME address the write
-        used, so the resolution is anchored on the statement it is accounting
-        for rather than on a second guess at identity.
+        whose write APPLIED at least one property — it matched a row AND the bag
+        it applied was non-empty. An empty bag is NOT a landing: ``SET n += {}``
+        still returns ``count(n)`` = 1, so a call with no props at all — or only
+        reserved ACTOR keys the intake strips (#2600) — is dropped by
+        ``_update_entity``'s landing gate (#15768 review P2-1). What travels is
+        the SAME address the write used, so the resolution is anchored on the
+        statement it is accounting for rather than on a second guess at identity.
 
         Two sources, and nothing else:
 
@@ -43604,16 +43607,26 @@ class TortoiseSDK:
                     ids.append(row[0])
         return self._claims_only(proj, ids)
 
-    #: The two predicates a root is classified with, both re-used from the sweep
-    #: and from EP so this door cannot drift from either (#15691):
-    #: `_OPERATOR_ISH` is `_unsweepable_dirty_roots`'s PARTICIPANT spelling,
-    #: `_OPERATOR_SHAPED` its #9269 shaped spelling, and `_NON_OPERATOR` is
-    #: `ep._non_operator`, the ONE predicate EP uses to decide a node is a CLAIM.
+    #: The predicates a root is classified with, all SHARED with the sites they
+    #: mirror so this door cannot drift from them (#15691):
+    #: `_OPERATOR_ISH` is `_unsweepable_dirty_roots`'s PARTICIPANT spelling (the
+    #: sweep interpolates this very constant, #15768 review P2-4),
+    #: `_OPERATOR_SHAPED` its #9269 shaped spelling (also interpolated there),
+    #: `_PLAIN_CLAIM` its `d_plain` (also interpolated there), and `_NON_OPERATOR`
+    #: is `ep._non_operator`, the ONE predicate EP uses to decide a node is a
+    #: CLAIM.
+    #: ⛔ They were COPIES at first (predicate-for-predicate; only the grouping
+    #: parens on `_OPERATOR_ISH` differed) while the sweep spelled all of them
+    #: inline — the day one side changed, the door graded a different population,
+    #: in the failure direction this PR exists to remove: dropping a root the
+    #: sweep would clear, or keeping one it retains.
     #: The substitution's targets are chosen with `_NON_OPERATOR`, not the sweep's
     #: stricter `d_plain`: an operator whose targets are `op_type` hybrids is
     #: substitutable, because EP admits those as claims.
     _OPERATOR_ISH = "(({a}.is_operator = true) OR {a}.op_type IS NOT NULL)"
     _OPERATOR_SHAPED = "({a}.is_operator IS NOT NULL AND {a}.is_operator <> false)"
+    _PLAIN_CLAIM = "(({a}.is_operator IS NULL OR {a}.is_operator = false) " \
+                   "AND {a}.op_type IS NULL)"
     _NON_OPERATOR = "({a}.is_operator IS NULL OR {a}.is_operator = false)"
 
     def _claims_only(self, proj, ids: list[str]) -> list[str]:
@@ -61281,9 +61294,22 @@ class TortoiseSDK:
                             point_props, door="update_entity")
                         # #15691: the write LANDED on this Point — record the
                         # identity the statement matched on.
-                        _landed.append(
-                            (label, match_prop,
-                             point_props.get(match_prop) or id_val))
+                        # ⛔ "LANDED" IS "APPLIED SOMETHING", not "the MATCH
+                        # hit" (#15768 review P2-1): `SET n += $p RETURN
+                        # count(n)` returns 1 for an EMPTY `$p`, so the bare
+                        # gate above also admitted a call that wrote nothing —
+                        # no props at all, or only reserved ACTOR keys the
+                        # intake strips (#2600). That cost an epoch advance
+                        # (which invalidates epoch-keyed reuse graph-wide), a
+                        # recompute over the re-flagged roots, and the live
+                        # `_fb_store.invalidate` above it, for a write with no
+                        # content. The non-Point branch already continues on an
+                        # empty key set (`not keys`); this is the SAME rule on
+                        # the Point branch, not a weaker one.
+                        if point_props:
+                            _landed.append(
+                                (label, match_prop,
+                                 point_props.get(match_prop) or id_val))
                     # Post-apply, per matched label — the `_delete_entity`
                     # emitter's ordering contract (a failed/no-op write never
                     # leaves a phantom record).

@@ -141,6 +141,37 @@ def test_marking_is_scoped_to_the_corrected_record(sdk):
     assert unrelated not in _dirty_ids(sdk)
 
 
+# ── The landing gate: APPLIED SOMETHING, not MATCHED ────────────
+
+
+@pytest.mark.parametrize("extra", [{}, {"owner": "u1"}],
+                         ids=["no-props", "reserved-actor-key"])
+def test_a_call_that_applies_no_property_does_not_advance_the_epoch(sdk, extra):
+    """The landing gate is "the write APPLIED something", not "the MATCH hit".
+
+    `SET n += $p RETURN count(n)` returns 1 for an EMPTY `$p`, so the bare
+    `count(n) > 0` gate also admitted a call that wrote nothing — no props at
+    all, or only reserved ACTOR keys the intake strips (#2600, so the write's
+    bag is empty by the time it reaches the statement and a read-back has no
+    `owner`). Recording that as a landing cost an epoch advance (which
+    invalidates epoch-keyed reuse graph-wide), a recompute over the re-flagged
+    roots, and `_mark_dirty`'s degraded-fallback invalidate, for a call with no
+    content. The non-Point branch already continues on an empty key set; this
+    pins the Point branch to the SAME rule.
+    """
+    p1, _p2, _op = _belief_chain(sdk)
+    _clean_slate(sdk)
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge(p1, **extra)
+
+    assert sdk._get_entity(p1) is not None, "the call still succeeds"
+    assert sdk._ep_epoch() == epoch_before, (
+        "a call that applied no property must cost no epoch advance")
+    assert not _dirty_ids(sdk), "and must flag nothing for recalculation"
+    assert not sdk._dirty_roots
+
+
 # ── The boundary that DOES exist: dependents, not field names ────
 
 
