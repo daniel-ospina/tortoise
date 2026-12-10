@@ -479,6 +479,20 @@ export const FLUSH_FOLLOW_UP_DELAY_MS = 250;
  *  one) must be able to say WHY the spool is not moving, without re-POSTing to
  *  find out. */
 export const SPOOL_STATUS_FILE = "status.json";
+/**
+ * How much of a refusal body reaches the SHARED `status.json`.
+ *
+ * ⛔ THE TRANSPORT HAS ALREADY BOUNDED IT, and a SECOND, SMALLER slice here
+ * re-cuts exactly what that bound exists to keep whole (#14700 review, P2-5).
+ * The Python twin hit the same defect one file over and fixed it the same way
+ * (`capture_spool._STATUS_DETAIL_CHARS`, 8192 = its transport's widest arm); both
+ * legs write ONE `status.json`, so 500 here turned a 507-char graph-layer `409`
+ * (the `g_<26hex>` id `_provision_graph` mints — the shape that actually overflows)
+ * that arrived whole on the Python leg into a mid-JSON fragment on this one — and
+ * the reader that parses it (`serverRefusalField`) then had to recover from a cut
+ * this layer made.
+ */
+export const STATUS_DETAIL_CHARS = 8192;
 /** The server's machine-readable plan-allowance category (`hosted_api` 402 body). */
 export const QUOTA_EXCEEDED_CODE = "quota_exceeded";
 /**
@@ -685,7 +699,16 @@ let cachedMachineId: string | undefined;
 export type FetchLike = (
   input: string,
   init?: Record<string, unknown>,
-) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
+) => Promise<{
+  ok: boolean;
+  status: number;
+  json: () => Promise<unknown>;
+  /** A real `Response` carries this, and `post()` prefers it on an ERROR body so a
+   *  refusal the transport cut mid-JSON still reaches the reader (#14700). Optional
+   *  because this file's own doubles implement only `json()` — `post()` handles
+   *  both, and a double that omits it keeps the old path. */
+  text?: () => Promise<string>;
+}>;
 
 // ── Config ────────────────────────────────────────────────────────────────
 
@@ -1563,11 +1586,49 @@ async function post(
         : { ok: true, status: res.status, body: parsed };
     }
     let detail = `HTTP ${res.status}`;
+    // ⛔ THE RAW BODY, best-effort (#14700). Reading `res.json()` alone DROPPED a
+    // body the transport cut mid-JSON: the parse throws, `detail` stays a bare
+    // `HTTP 409`, and every reader of it — including `serverRefusalField`'s prefix
+    // fallback — sees no `{` at all. Measured in review: the body was already
+    // discarded one function before the fallback that exists for it could run, so
+    // that fallback was unreachable on the one arm it was written for. `text()`
+    // then parse keeps the bytes for the reader; a body that IS valid JSON takes
+    // the same path it always did.
     try {
-      const parsed = (await res.json()) as { detail?: unknown };
-      if (parsed && parsed.detail) detail += ` — ${JSON.stringify(parsed.detail)}`;
+      // ⛔ BOTH SHAPES. A real `Response` has `text()`; this file's own test doubles
+      // (and any caller's `FetchLike`) may implement only `json()`. Preferring
+      // `text()` keeps a CUT body readable; falling back to `json()` keeps every
+      // existing double working — and a `post()` that silently dropped a body it
+      // could have read is the defect this arm is about.
+      if (typeof res.text === "function") {
+        const raw = await res.text();
+        let parsed: { detail?: unknown } | undefined;
+        try {
+          parsed = raw ? (JSON.parse(raw) as { detail?: unknown }) : undefined;
+        } catch {
+          parsed = undefined;
+        }
+        // ⛔ ONE COMPOSITION POINT, CAPPED ONCE — and that is the whole point. A cap
+        // on the non-JSON arm alone left the PARSED arm unbounded: measured through
+        // this real client, a well-formed 422 echoing its input (`{"detail": [{"loc":
+        // …, "input": "x"*200000}]}` — the pydantic shape a capture POST produces)
+        // still wrote a 200 226-char discard line, while the same body unparseable
+        // gave 4 292. The string reaches `quarantineEntry`'s discard record,
+        // `terminal_failure.detail` on the entry meta, and the console, so the bound
+        // has to be on the SUFFIX, whichever arm built it. The Python transport
+        // bounds its copy in `__main__._bounded_error_body` (prose 500 /
+        // machine-readable 8192); this leg is ONE flat ceiling because it cannot tell
+        // a typed body from prose until it has read it, and 4096 is above every typed
+        // refusal measured on this route.
+        const suffix = parsed && parsed.detail ? JSON.stringify(parsed.detail) : raw;
+        if (suffix) detail += ` — ${suffix.slice(0, 4096)}`;
+      } else {
+        const parsed = (await res.json()) as { detail?: unknown };
+        const suffix = parsed && parsed.detail ? JSON.stringify(parsed.detail) : undefined;
+        if (suffix) detail += ` — ${suffix.slice(0, 4096)}`;
+      }
     } catch {
-      // non-JSON error body — the status is enough
+      // an unreadable error body — the status is enough
     }
     // #14700: the advertised wait, from the header (the body may also carry one).
     // Total: an absent/short-circuited `headers` (every test double) answers
@@ -5929,7 +5990,34 @@ function serverRefusalField(detail: string, key: string): string | undefined {
   try {
     node = JSON.parse(detail.slice(start));
   } catch {
-    return undefined;
+    // ⛔ A TRUNCATED body still yields its field (#14700). The Python transport caps
+    // the response body, and the GRAPH-layer `409` sentence interpolates the graph
+    // id, so the typed envelope can be cut MID-JSON — and both legs must name the
+    // SAME refusal from the SAME bytes. Without this the field read as absent, the
+    // refusal was labelled `capture_state_conflict` and retried on the capacity
+    // cadence: #14700's defect, on the arm a per-graph override actually produces.
+    //
+    // ⛔ ANCHORED to the envelope `JSON.parse` accepts (`{…}` or `{"detail": {…}}`,
+    // with an optional leading `code` field), NOT an unanchored `"code"` search: an
+    // unanchored read is a WIDER reader than the parser it stands in for — it
+    // matches at a depth the parser refuses, and inside a `message` that quotes
+    // JSON, which is how a body truncated at `{"detail": {"error": {"code": …` came
+    // back `capture_capacity_saturated` while the same body whole came back
+    // `undefined`. A repair that widens what counts as the envelope is not a repair.
+    const head = detail.slice(start);
+    // ⛔ ESCAPE-AWARE AND CLOSING-QUOTE-STRICT (#14700 review). `[^"]*` treats an
+    // ESCAPED quote as the end of the value, so a cut inside a message that quotes
+    // JSON returned half a sentence with a dangling backslash — e.g. the REAL
+    // team-layer body, whose remedy text is `tortoise_manage_sources(action="enable"…)`,
+    // came back as `…tortoise_manage_sources(action=\`. The Python twin's
+    // `(?:[^"\\]|\\.)*` plus its closing-quote check answers `None` for those same
+    // bytes, so the `[^"]*` form made the two legs disagree about one body — the
+    // invariant the comment above asserts.
+    const anchored = key === "code"
+      ? /^\s*\{\s*(?:"detail"\s*:\s*\{\s*)?"code"\s*:\s*"((?:[^"\\]|\\.)*)"/u
+      : /^\s*\{\s*(?:"detail"\s*:\s*\{\s*)?(?:"code"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"message"\s*:\s*"((?:[^"\\]|\\.)*)"/u;
+    const match = anchored.exec(head);
+    return match && match[1] !== "" ? match[1] : undefined;
   }
   for (let depth = 0; depth < 2; depth += 1) {
     if (!node || typeof node !== "object" || Array.isArray(node)) return undefined;
@@ -8608,7 +8696,9 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           state: "blocked",
           reason: summary.quota.code ?? `${summary.quota.status}`,
           status: summary.quota.status,
-          ...(summary.quota.detail ? { detail: summary.quota.detail.slice(0, 500) } : {}),
+          ...(summary.quota.detail
+            ? { detail: summary.quota.detail.slice(0, STATUS_DETAIL_CHARS) }
+            : {}),
           updated_at: new Date().toISOString(),
         };
       } else if (summary.capacity) {
@@ -8618,7 +8708,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           reason: summary.capacity.code ?? `${summary.capacity.status}`,
           status: summary.capacity.status,
           ...(summary.capacity.detail
-            ? { detail: summary.capacity.detail.slice(0, 500) }
+            ? { detail: summary.capacity.detail.slice(0, STATUS_DETAIL_CHARS) }
             : {}),
           updated_at: new Date().toISOString(),
         };
@@ -8646,7 +8736,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           reason: conflictToRecord.code,
           status: conflictToRecord.status,
           ...(conflictToRecord.detail
-            ? { detail: conflictToRecord.detail.slice(0, 500) }
+            ? { detail: conflictToRecord.detail.slice(0, STATUS_DETAIL_CHARS) }
             : {}),
           updated_at: new Date().toISOString(),
         };
@@ -8686,6 +8776,9 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         const priorIsConflict =
           previous?.reason === CAPTURE_STATE_CONFLICT_CODE ||
           previous?.reason === CAPTURE_IN_FLIGHT_CODE;
+        // ⛔ AND `filed === 0` IS THE SUPERSEDE TEST, not a second chance: an
+        // unrelated 503 in a pass that filed NOTHING must not clear a recordable
+        // `409` (review finding).
         next =
           priorIsConflict && summary.filed === 0 && previous
             ? { ...previous, updated_at: new Date().toISOString() }

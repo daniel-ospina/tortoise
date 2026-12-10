@@ -9845,12 +9845,23 @@ def _bounded_error_body(body: str) -> str:
 
     ⛔ A MACHINE-READABLE body is kept INTACT (up to a generous ceiling), because
     cutting it mid-JSON is how a client loses the `code=` that decides what to DO.
-    Measured (#14700 review): the graph-layer "recording is disabled" `409` is
-    `512` bytes with a 36-char graph id, so the old unconditional ``[:500]`` slice
-    made the body unparseable — `_parsed_refusal_code` answered ``None``, the policy
-    refusal fell back to `capture_state_conflict`, and the capture was retried
-    forever with the wrong label. The TEAM sentence (256 bytes) fit, which is why
-    no existing test saw it: the truncation only bites the LONGER of the two arms.
+    Measured (#14700 review) on the WIRE — starlette's `JSONResponse.render`
+    (`ensure_ascii=False`, `separators=(",", ":")`, the `{"detail": …}` envelope a
+    client actually receives): the graph-layer "recording is disabled" `409` is
+    `486` chars / `488` B for `default`, `497` / `499` for the `g_<16hex>` id that
+    `sdk._graph_create` and `supabase_control` mint (it FITS under 500), and
+    `507` / `509` for the `g_<26hex>` id `_provision_graph` mints through
+    `_short_id()` — so the old unconditional ``[:500]`` slice cut the arm a
+    per-graph override on a provisioned graph actually produces.
+    ⛔ The ids are the ones this control plane MINTS (`graph_identity`:
+    `g_[0-9a-f]{8,32}`, "every mint"); a UUID-shaped id is not a graph id here and
+    no row carries one, so it is not the fixture this bound was measured against.
+    What it cost was the `message` (the sentence), and BEFORE the client grew its
+    prefix reader (`capture_spool._refusal_field_prefix`, this stack)
+    `_parsed_refusal_code` answered ``None`` too, so the policy refusal fell back to
+    `capture_state_conflict` and the capture was retried forever with the wrong
+    label. The TEAM-layer typed body is `264` B, which is why no existing test saw
+    it: the truncation only bites the LONGER of the two arms.
 
     A PROSE body stays bounded at 500 characters: nothing parses it, and an
     unbounded diagnostic line is its own problem. The 8 KiB ceiling still bounds a

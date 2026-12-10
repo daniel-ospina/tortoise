@@ -104,6 +104,7 @@ import {
   refusalCode,
   refusalCodeLine,
   CAPTURE_IN_FLIGHT_CODE,
+  CAPTURE_RECORDING_DISABLED_CODE,
   CAPTURE_STATE_CONFLICT_CODE,
   drainClaimPathFor,
   DRAIN_CLAIM_VERSION,
@@ -6195,6 +6196,29 @@ test("#2100: a bare 402 with no machine-readable code is still a quota block", a
   assert.equal(recorded?.status, 402);
 });
 
+test("#14700: the durable record does NOT re-cut a body the transport kept", async () => {
+  // ⛔ THE PYTHON TWIN'S P2-5, ON THIS LEG (review finding): `recordOutcome` wrote
+  // `detail.slice(0, 500)` into the SHARED `status.json`, re-applying — one layer
+  // below the transport — exactly the mid-JSON cut the transport bound exists to
+  // remove. Both legs write ONE file, so a body that arrived whole from the Python
+  // leg arrived as a 500-char fragment from this one, and `refusalCode` had to
+  // recover from a cut this layer made. The ceiling is now the transport's widest
+  // arm (`STATUS_DETAIL_CHARS`), not a second, smaller policy.
+  //
+  // MUTATION THAT REDS THIS: `slice(0, 500)` in the quota/capacity/conflict arms.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-long-402"));
+  const long = "the plan allowance for this box is exhausted; " + "x".repeat(600);
+  const quota = statusFetch(402, { code: "quota_exceeded", message: long });
+  await sessionStartLines(spool, quota.fetchImpl);
+  const recorded = readCaptureStatus(spool);
+  assert.equal(recorded?.state, "blocked", JSON.stringify(recorded));
+  const detail = recorded?.detail ?? "";
+  assert.ok(detail.length > 500, (
+    "the durable record cut the body the transport kept: " + String(detail.length)));
+  assert.equal(refusalCode(recorded?.status, detail), "quota_exceeded", detail);
+});
+
 test("#2100: the SHIPPED ceilings are finite and identical on both legs", () => {
   // The drop-oldest test above supplies its OWN bounds, so both shipped
   // constants could become Infinity and every suite would stay green — the
@@ -7858,6 +7882,49 @@ test("#14700: a 409 is NAMED and does NOT stop the pass the way capacity does", 
   const meta = readSpoolEntry(spool, "sess-racing");
   assert.equal(meta?.filed_key, undefined);
   assert.equal(meta?.attempts, 1);
+});
+
+test("#14700: the REAL `Response` shape — a CUT typed body survives `text()`", async () => {
+  // ⛔ THE BRANCH A SHIPPED `Response` TAKES, pinned by nothing (review finding,
+  // P2-4): every other double in this file defines `json:` ONLY, so `post()` always
+  // took its fallback and the `text()` arm — the one a real `Response` takes — could
+  // be deleted with this suite green. A cut typed body is exactly where the two
+  // differ: `json()` REJECTS on invalid JSON (which is the pre-#14700 shape, leaving
+  // `detail` a bare `HTTP 409`), while `text()` keeps the bytes the refusal reader
+  // exists to read. Measured on the Python leg: the graph-layer body carrying the
+  // `g_<26hex>` id `_provision_graph` mints is 507 chars, so a 500 cap is the cut
+  // this row reproduces (`g_<16hex>` fits — 497 — and a UUID-shaped id is not a graph
+  // id in this product, so neither is the fixture).
+  //
+  // MUTATION THAT REDS THIS: drop the `text()` read from `post()` (always
+  // `res.json()`), or cap `raw` below the body.
+  const remedy = "Session recording is disabled for this graph (override). Enable it via "
+    + "PATCH /v1/graphs/g_a1b2c3d4e5f60718293a4b5c6d with {recording: true} "
+    + "(or {recording: null} to inherit the team default), or via the "
+    + "tortoise_graph_set_recording MCP tool — both need management authority (a "
+    + "team:manage scope, or the legacy full-access team key); otherwise ask your team "
+    + "owner or admin, who can switch recording on for this graph in the dashboard's "
+    + "Graphs tab.";
+  const whole = JSON.stringify({ detail: { code: CAPTURE_RECORDING_DISABLED_CODE, message: remedy } });
+  assert.ok(whole.length > 500, "the fixture must exceed the cut it is about");
+  const cut = whole.slice(0, 500);
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-policy-cut"));
+  const fetchImpl = async () => ({
+    ok: false,
+    status: 409,
+    // A real `Response`: BOTH readers exist, and `json()` rejects on a cut body.
+    text: async () => cut,
+    json: async () => {
+      throw new SyntaxError("Unterminated string in JSON at position 499");
+    },
+  });
+  const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl: fetchImpl as never, now: 1 });
+  assert.equal(summary.conflict?.code, CAPTURE_RECORDING_DISABLED_CODE, summary.conflict);
+  assert.equal(summary.conflict?.terminal, true, summary.conflict);
+  assert.ok((summary.conflict?.detail ?? "").length > 500, (
+    "the transport dropped the body one function before the reader that exists for "
+    + "it could run: " + String(summary.conflict?.detail)));
 });
 
 test("#14700: an UNTYPED 409 that advertises a wait is NOT a box state", async () => {

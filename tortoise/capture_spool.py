@@ -1294,20 +1294,117 @@ def conflict_refusal(outcome: PostOutcome) -> dict | None:
     return refusal
 
 
+#: A truncated typed refusal body: the transport caps the response body, and a refusal
+#: that survives only as a PREFIX must still be nameable (#14700).
+#:
+#: ⛔ ANCHORED TO THE ENVELOPE THE PARSER ACCEPTS, and that is the whole point. An
+#: unanchored ``"code"`` search is a different, WIDER reader than the parser it
+#: stands in for: it found a code at a depth the parser deliberately refuses, and it
+#: found one INSIDE a ``message`` that quotes JSON. Measured: a truncated
+#: ``{"detail": {"error": {"code": "capture_capacity_saturated"}, …`` answered
+#: ``capture_capacity_saturated`` while the same body WHOLE answered ``None`` — and
+#: ``{"detail": {"message": "the server said \"code\": \"capture_recording_disabled\"…",
+#: "code": "capture_session_in_flight"`` (truncated) answered the code inside the
+#: SENTENCE, which ``conflict_refusal`` then marked ``terminal: True``. A repair that
+#: widens what counts as the envelope is not a repair.
+#:
+#: So the prefix form accepts exactly the two hops ``_parsed_refusal_*`` accept —
+#: ``{…}`` and ``{"detail": {…}}``, after the transport's ``HTTP <status> — `` prefix
+#: is stripped — and nothing deeper.
+_ENVELOPE_HEAD = r'\A\s*\{\s*(?:"detail"\s*:\s*\{\s*)?'
+_A_QUOTED = r'"(?:[^"\\]|\\.)*"'
+#: A truncated typed refusal body's field, ANCHORED to the envelope the JSON parser
+#: itself accepts (``{…}`` or ``{"detail": {…}}``) — see `_refusal_field_prefix`.
+_REFUSAL_FIELD_PREFIX = {
+    # `code` is the first field the server builds, at either hop.
+    "code": re.compile(_ENVELOPE_HEAD + r'"code"\s*:\s*"'),
+    # `message` follows a `code` field, or stands alone in a body that carries none.
+    "message": re.compile(
+        _ENVELOPE_HEAD + r'(?:' + _A_QUOTED.join((r'"code"\s*:\s*', r'\s*,\s*'))
+        + r')?"message"\s*:\s*"'
+    ),
+}
+
+
+def _refusal_field_prefix(detail: str, key: str) -> str | None:
+    """``<key>": "…`` out of a typed refusal body that is NOT valid JSON (cut off).
+
+    ``key`` is ``code`` or ``message`` — the two fields both legs name a refusal by.
+    Returns ``None`` unless the truncated body still starts as an accepted envelope
+    AND reaches ``key``; a body cut before the field, or one whose value has no
+    closing quote, answers ``None`` — the honest answer, and the caller then names
+    the class itself.
+    """
+    pattern = _REFUSAL_FIELD_PREFIX.get(key)
+    if not detail or pattern is None:
+        return None
+    # The PI leg composes `HTTP <status> — <body>`; the Python drain passes the raw
+    # body. Strip to the first brace, then require the ANCHORED form.
+    brace = detail.find("{")
+    if brace < 0:
+        return None
+    head = detail[brace:]
+    match = pattern.match(head)
+    if not match:
+        return None
+    rest = head[match.end():]
+    value = re.match(r'((?:[^"\\]|\\.)*)', rest)
+    if not value:
+        return None
+    text = value.group(1)
+    # ⛔ NO LENGTH BOUND. An earlier cut of this guarded `len(text) > 2000`, which
+    # the Pi twin never had — so on a body whose (intact) message exceeded it the two
+    # legs disagreed about ONE refusal: Python answered `None` and the ledger printed
+    # its generic fallback while the Pi leg carried the server's own sentence. The
+    # bound bought nothing either: this leg's transport keeps a machine-readable body
+    # up to `__main__._ERROR_JSON_CHARS` (8192), so a value read here cannot exceed
+    # ~8 KiB — the figure `_STATUS_DETAIL_CHARS` below is derived from — and the
+    # 4096 that bound was reasoned from is the PI leg's suffix cap, not this one's.
+    if not text:
+        return None
+    # A body cut INSIDE the value has no closing quote: refuse rather than hand back
+    # a half sentence that reads like the server's own copy.
+    if rest[len(text):len(text) + 1] != '"':
+        return None
+    return text
+
+
 def _parsed_refusal_code(detail: str) -> str | None:
     """The server's machine-readable ``detail.code``, or ``None``.
 
-    TOTAL: an unparseable body, a JSON scalar, a missing/nested/absent code, or a
-    non-string value all answer ``None`` (the caller then names the class itself).
+    TOTAL, and it never raises: a JSON scalar, a missing/nested/absent code, or a
+    non-string value answers ``None`` (the caller then names the class itself).
     Deliberately narrow to a STRING code — an operator-readable line and a durable
     status field both embed it, so a dict or a number would corrupt their grammar.
+
+    ⛔ BUT "NOT VALID JSON" IS NOT "UNREADABLE" (review finding, P2-1): a body CUT
+    mid-JSON still answers its code when the anchored ``"code"`` value survived the
+    cut whole — that is the ``except`` arm below. ``None`` is the answer when the cut
+    fell INSIDE that value, or when the prefix is not the anchored envelope.
     """
     if not detail:
         return None
     try:
         parsed = json.loads(detail)
     except (ValueError, TypeError):
-        return None
+        # ⛔ A CUT body still yields its code (#14700). The transport bounds the
+        # response body (`__main__._bounded_error_body`: prose 500, machine-readable
+        # 8192), so every typed body measured here now arrives WHOLE — the bound is
+        # what saves the graph-layer arm, and this reader is the defence for a body
+        # the ceiling still cuts (a typed body past 8192) or for a narrower bound
+        # reappearing downstream. The sizes are kept because they are why a flat 500
+        # was wrong: on the WIRE (starlette's compact separators, the `{"detail": …}`
+        # envelope the client receives) it is 486 chars / 488 B for `default`,
+        # 497 / 499 for the `g_<16hex>` id `sdk._graph_create`/`supabase_control`
+        # mint — which FITS — and 507 / 509 for the `g_<26hex>` id
+        # `_provision_graph` mints through `_short_id()`. So 500 cut the arm a
+        # per-graph override on a PROVISIONED graph produces, MID-JSON. (Both are
+        # what `graph_identity` calls "the shape every mint produces"; a UUID-shaped
+        # id is not a graph id in this product and no row carries one.) Without this
+        # fallback that body was named `capture_state_conflict` and retried on the
+        # capacity cadence: #14700's defect, on the refusal a per-graph override
+        # actually produces.
+        return _refusal_field_prefix(detail, "code")
     node: object = parsed
     # ⛔ TWO hops, and the comment states the shapes actually REACHED: depth 0
     # (``{"code": …}``, a bare detail body) and depth 1
@@ -1335,15 +1432,28 @@ def _parsed_refusal_message(detail: str) -> str | None:
     the sentence names the remedy (the dashboard, or
     ``tortoise_manage_sources(enable, agent_sessions)``).
 
-    TOTAL: any non-string, absent, empty or unparseable value answers ``None``, and
-    the caller then falls back to its own copy rather than raising.
+    TOTAL: any non-string, absent or empty value answers ``None``, and the caller
+    then falls back to its own copy rather than raising.
+
+    ⛔ A TRUNCATED body yields its sentence through the SAME anchored prefix reader
+    the code uses (#14700) — but ONLY when the cut falls AFTER the value's closing
+    quote, e.g. a LATER field was the one cut. The reader requires the closing
+    quote (a half sentence printed as the server's own copy is worse than none), so
+    a cut INSIDE the message still answers ``None`` and the caller's generic copy
+    stands. Measured on the graph-layer body carrying the `g_<26hex>` id
+    `_provision_graph` mints (507 chars on the wire): the message's closing quote is
+    the character at index 504, so this reader answers only for cuts of 505 chars or
+    more — the old 500-char cap could never reach it, which is why the sentence and
+    the code disagree about THAT cut unless a later field was what got cut. The case
+    it exists for is exactly that one, and the Pi twin recovers both through one
+    function on both legs.
     """
     if not detail:
         return None
     try:
         parsed = json.loads(detail)
     except (ValueError, TypeError):
-        return None
+        return _refusal_field_prefix(detail, "message")
     node: object = parsed
     for _ in range(2):
         if not isinstance(node, dict):
@@ -4866,7 +4976,7 @@ def _spool_health_line(
     # carries them, and no second walk over `entries/` is needed.
     unrecorded = tuple(_unrecorded_from_metas(scan_metas))
     if (queued == 0 and recorded is not None and recorded.get("state") != "ok"
-            and recorded.get("reason") not in _STANDING_REFUSAL_REASONS):
+            and not _is_standing_refusal(recorded.get("reason"))):
         # Self-healing: the block is over (or the other leg filed everything).
         # Never keep a stale verdict on disk that no evidence supports.
         #
@@ -4907,8 +5017,17 @@ def _spool_health_line(
     # can act on; the INACTIVE branch used to run first, so a keyless box with a
     # recorded 402 printed INACTIVE and never BLOCKED — the docstring above
     # stated an order the code did not implement (capture-loss review, #10479).
+    # ⛔ THE `_is_standing_refusal` CALL HERE IS DEFENCE IN DEPTH, NOT A HAZARD
+    # FIXED (#14700 review). With a NON-STRING `reason` this arm is unreachable:
+    # at `queued == 0` the self-heal above has already rewritten the record (and a
+    # rewritten record carries no `status`, so `blocked_status` is `None`), and at
+    # `queued > 0` the first operand short-circuits. Measured: reverting THIS site
+    # to a bare membership leaves the row green, while reverting the self-heal site
+    # reds it — the subject's "both call sites" was a claim, not an observation.
+    # Kept total anyway so a future reordering of the two arms cannot reintroduce
+    # the `TypeError` in the health line.
     if blocked_status is not None and (queued > 0
-                                       or recorded.get("reason") in _STANDING_REFUSAL_REASONS):
+                                       or _is_standing_refusal(recorded.get("reason"))):
         # #14700: `queued > 0` is the ordinary condition (there is a backlog the
         # refusal is holding). A STANDING refusal renders at ZERO queued too,
         # because that zero is what the refusal produced — the entry is TERMINAL and
@@ -4993,6 +5112,38 @@ def _with_store_sync_terms(base: CaptureHealth, root: Path) -> CaptureHealth:
 _STANDING_REFUSAL_REASONS = frozenset({CAPTURE_RECORDING_DISABLED_CODE})
 
 
+def _is_standing_refusal(reason: object) -> bool:
+    """Is this recorded `reason` a standing state? TOTAL over any JSON value.
+
+    ⛔ `status.json` is SHARED and unvalidated, so `reason` can be anything a
+    hand-edit or a future writer puts there. A bare set membership on it raises
+    `TypeError: unhashable type: 'dict'` — measured, and out of
+    :func:`capture_health_line` it printed nothing and degraded `doctor` to "check
+    unavailable" on one record, so the surface #14700 makes truthful went blind.
+    Under the `contextlib.suppress(Exception)` at the durable-write site the same
+    raise is worse than loud: it made the write a NO-OP that nothing reports.
+
+    The Pi twin cannot raise on the same file
+    (`STANDING_REFUSAL_REASONS.has(recorded.reason ?? "")` — `Set.has` is total and
+    answers false for a non-string), so this leg was the ONLY one that could fail,
+    and the two legs must read ONE shared file the same way.
+    """
+    return isinstance(reason, str) and reason in _STANDING_REFUSAL_REASONS
+
+
+#: How much of a refusal body reaches the SHARED ``status.json``.
+#:
+#: ⛔ THE TRANSPORT HAS ALREADY BOUNDED IT (#14700 review, P2-5).
+#: ``__main__._bounded_error_body`` keeps a machine-readable body up to 8192 chars
+#: precisely so its ``code`` survives; a SECOND, SMALLER slice here re-cut exactly
+#: what that bound exists to keep whole — the durable record then carried a mid-JSON
+#: fragment while the queue's own copy was intact, and the one reader that parses it
+#: (``_parsed_refusal_code``) had to recover from a cut this layer made. So the
+#: record's ceiling is the transport's WIDEST arm: it bounds a caller that bypasses
+#: the transport, and it cannot shorten a body the transport deliberately kept.
+_STATUS_DETAIL_CHARS = 8192
+
+
 def _record_capture_status(root: Path, summary: FlushSummary, *,
                            held_claim: bool = False) -> None:
     """Persist what this flush OBSERVED (agent-infra#2100).
@@ -5067,7 +5218,7 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # non-standing `reason` and wrote `ok` while the capture the policy parked was
     # still terminal and never retried. Three passes, no human, `capture: OK`. So
     # the standing record is CARRIED VERBATIM until a pass PROVES it lifted.
-    # ⛔ AND THE PROOF IS A FILING (`filled > 0`) — the server accepting a capture —
+    # ⛔ AND THE PROOF IS A FILING (`filed > 0`) — the server accepting a capture —
     # which is the same evidence `rearm_policy_parked_entries` re-arms on, so the
     # record and the queue cannot disagree. A quota/capacity refusal met in the same
     # window is not lost: it is this PASS's observation, which is what the drain's
@@ -5087,8 +5238,15 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # survives — the tail clear read an undefined name inside
     # `contextlib.suppress(Exception)` on the first draft of this fix, i.e. it
     # silently did nothing.
+    # ⛔ AND IT GOES THROUGH `_is_standing_refusal`, never the bare set (#14700
+    # review, P1-3): `prior` is the SHARED, unvalidated `status.json`, so `reason`
+    # may be any JSON value and a bare membership raises `TypeError: unhashable
+    # type: 'dict'` — and this writer's only caller wraps it in
+    # `contextlib.suppress(Exception)`, so the raise SKIPPED the durable record
+    # write silently. This is the third membership site; all three must read the
+    # shared file the same way.
     prior_is_standing = (prior is not None
-                         and prior_reason in _STANDING_REFUSAL_REASONS)
+                         and _is_standing_refusal(prior_reason))
     # ⛔ AND THE EVIDENCE IS ASKED FOR AT RECORD TIME, not taken from the pass
     # summary (review finding, P1). `summary.policy_parked` is the PASS-START view
     # the RE-ARM needs (a pass must not re-arm the entries it just parked); the
@@ -5119,7 +5277,7 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
             record["status"] = status
         detail = quota.get("detail")
         if isinstance(detail, str) and detail:
-            record["detail"] = detail[:500]
+            record["detail"] = detail[:_STATUS_DETAIL_CHARS]
     elif capacity is not None:
         # #14350: the box is at its capture ceiling. Recorded as BLOCKED with the
         # server's own 429 so `capture: BLOCKED (n queued, 429 capture capacity
@@ -5140,7 +5298,7 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
             record["status"] = status
         detail = capacity.get("detail")
         if isinstance(detail, str) and detail:
-            record["detail"] = detail[:500]
+            record["detail"] = detail[:_STATUS_DETAIL_CHARS]
     elif summary.conflict_record is not None:
         # #14700: a STATE CONFLICT whose class no client-side wait clears is named
         # with the server's `status` and its `code`, exactly like the two arms
@@ -5173,7 +5331,7 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
             record["status"] = status
         detail = summary.conflict_record.get("detail")
         if isinstance(detail, str) and detail:
-            record["detail"] = detail[:500]
+            record["detail"] = detail[:_STATUS_DETAIL_CHARS]
 
     elif summary.attempted > 0:
         # ⛔ A CONFLICT BLOCK IS NOT ERASED BY A PASS THAT FILED NOTHING. This arm
