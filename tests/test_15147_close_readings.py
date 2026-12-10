@@ -424,6 +424,8 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
     # `_recorded_readings` overwrites per option with no ORDER BY, so a second
     # *reading* of the same option would make this assertion order-dependent.
     _drop_about_edges(sdk, "e.optionId = $o", {"o": option_id})
+    _graph(sdk).query("MATCH (e:Event)-[r]->() WHERE type(r) STARTS WITH 'zz' "
+                      "AND e.optionId = $o DELETE r", params={"o": option_id})
     sibling = sdk._create_event("a sibling note, not this decision's reading",
                                 "Observation")
     sibling_id = sibling.get("eventId") or sibling["id"]
