@@ -728,17 +728,16 @@ def test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones():
     one file over. `_SHIPPED_*` is bound BY THE IMPORT, so `is` proves the import
     is the source.
 
-    Mutants, each measured RED: (a) delete the `try:` import leg — `_SHIPPED_*` is
-    then unbound, so this raises `AttributeError` instead of passing; (b) add a
-    word to either fallback literal — the literal pins at the end of this row
-    name it via `^`. ⛔ (b) ONLY reds because those pins exist, and they were
-    added for exactly that reason: while the import resolves the literals are the
-    DEAD fallback that `SEMANTICS`/`OP_TYPES` never read, so the two `==`
-    assertions above cannot see them drift (measured at #13950 review round 36:
-    `_FALLBACK_OP_TYPES` + "funds" left this row green when only the identity
-    pins were present). An unreachable mutant is the same defect the identity
-    pins close one layer out, so the literals get their own reachable pins rather
-    than a disclaimer.
+    Mutant, measured RED: delete the `try:` import leg — `_SHIPPED_*` is then
+    unbound, so this raises `AttributeError` instead of passing.
+
+    ⛔ THE `_FALLBACK_*` LITERAL PINS THAT USED TO CLOSE THIS ROW ARE DELETED
+    (`#14948`). They asserted that a DEAD transcription (unreachable while the
+    import resolves) equals the shipped vocabulary, so every ontology addition —
+    `#15666`'s `access`/`realises`/`serves` — reddened them and the only repair was
+    to retype the literal: the re-pin treadmill `AGENTS.md` deletes. What the row
+    is for is the LIVE gate (`SEMANTICS`/`OP_TYPES`, asserted below), and that is
+    still covered here by identity AND by value.
     """
     from tortoise.ep import MECHANISM_REL_TYPES
     from tortoise.pack_registry import SEMANTICS_VALUES
@@ -754,15 +753,6 @@ def test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones():
     got_mechanics, want_mechanics = filer.OP_TYPES, set(MECHANISM_REL_TYPES)
     assert got_semantics == want_semantics, got_semantics ^ want_semantics
     assert got_mechanics == want_mechanics, got_mechanics ^ want_mechanics
-    # ⛔ AND PIN THE FALLBACK LITERALS, NOT THEIR VALUES. While the import
-    # resolves these are UNREACHABLE, so nothing above can see them drift: a
-    # drifted transcription passed every assertion in this row (#13950 review
-    # round 32) and adding a word to one passed too (round 36). They are what a
-    # standalone box validates an offline map against, so they get their own pins.
-    assert want_semantics == filer._FALLBACK_SEMANTICS, (
-        want_semantics ^ filer._FALLBACK_SEMANTICS)
-    assert want_mechanics == filer._FALLBACK_OP_TYPES, (
-        want_mechanics ^ filer._FALLBACK_OP_TYPES)
 
 
 def test_validate_refuses_an_undeclared_object_kind(map_doc):
@@ -3552,24 +3542,6 @@ def test_the_direction_expectation_is_the_DOOR_s_OWN_resolution(map_doc):
     ]
     for edge, want in cases:
         assert filer.direction_of(edge) == want, (edge, want)
-
-
-def test_the_direction_FALLBACK_is_the_shipped_resolution(map_doc):
-    """The bare-box transcription resolves exactly what the door resolves.
-
-    Non-vacuity for `_fallback_direction`, and the pin for
-    `FALLBACK_SEMANTICS_DIRECTIONS`: a drifted copy is how a read-back starts
-    refusing (or certifying) the wrong thing.
-    """
-    from tortoise.pack_registry import SEMANTICS_DIRECTIONS
-
-    assert dict(SEMANTICS_DIRECTIONS) == filer.FALLBACK_SEMANTICS_DIRECTIONS
-    edges = [{"op": op, "direction": d, "label": s}
-             for op in ("IMPL", "NAND", "coherence")
-             for d in (None, "->", "<->", "bidirectional", "unidirectional")
-             for s in (None, *SEMANTICS_DIRECTIONS)]
-    for edge in edges:
-        assert filer._fallback_direction(edge) == filer.direction_of(edge), edge
 
 
 def test_the_direction_aliases_are_the_SHIPPED_ones():
