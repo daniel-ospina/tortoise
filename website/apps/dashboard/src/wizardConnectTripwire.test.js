@@ -2020,7 +2020,8 @@ test('#3218/#3232: every config-writing step-1 prompt installs the skills before
 // Codex emitted ONE prompt carrying both calls with no restart cue anywhere in
 // the flow (Pi/Cursor already had the two-block handshake).
 test('#3232: every config-writing prompt crosses the MCP session boundary before it calls the server', () => {
-  const SERVER_CALLS = ['tortoise_health', 'tortoise_create_point']
+  const SERVER_CALLS = ['tortoise_graph_overview', 'tortoise_create_entity']
+  const RETIRED_CALLS = ['tortoise_health', 'tortoise_create_point']
   // R4 (branch neutrality): the copy may state what a RESTARTED session
   // guarantees, never what a client can or cannot do — C2 is documented-flow
   // supported, not reproduced, so a capability claim could outlive the fact.
@@ -2033,15 +2034,19 @@ test('#3232: every config-writing prompt crosses the MCP session boundary before
     const step2 = wizardPromptText(h, 2, 'tk_test', 'included')
     // (a) the cue block (step 1) carries NEITHER server-dependent call — the
     // old Claude/Codex body asked for both before any restart could load them
-    for (const call of SERVER_CALLS) {
+    for (const call of [...SERVER_CALLS, ...RETIRED_CALLS]) {
       assert.equal(step1.indexOf(call), -1,
         `${h}: the pre-restart block must not ask for ${call}`)
     }
-    // (b) the LATER block is the shared verify/file block and carries BOTH
+    // (b) the LATER block is the shared verify/file block and carries BOTH advertised calls
     assert.equal(step2, WIZARD_STEP2_TEXT,
       `${h}: the post-restart block must be the shared verify/file block`)
     for (const call of SERVER_CALLS) {
       assert.ok(step2.includes(call), `${h}: the post-restart block carries ${call}`)
+    }
+    for (const call of RETIRED_CALLS) {
+      assert.equal(step2.indexOf(call), -1,
+        `${h}: the post-restart block must not ask for retired ${call}`)
     }
     // (c) branch neutrality on both blocks
     for (const re of FORBIDDEN) {
@@ -2049,6 +2054,18 @@ test('#3232: every config-writing prompt crosses the MCP session boundary before
         `${h}: the copy must not claim what a client can or cannot do (${re})`)
     }
   }
+})
+
+test('#15764: multi-select keyed harnesses render wizardKeyAffordance (#wizard-paste-row) in at most one group', () => {
+  assert.match(mainJsx, /const keyBlockLeaf = wizardHarnesses\.find\(\(lh\) => !HARNESS_OAUTH\.includes\(lh\)\) \|\| null/,
+    'keyBlockLeaf must select the single first ticked keyed harness')
+  const owner = ownerBranch()
+  const keyAffordanceReads = owner.match(/\bwizardKeyAffordance\b/g) || []
+  assert.equal(keyAffordanceReads.length, 2,
+    'renderHarnessGroup has two keyed arms (codexDesktop + shared) that render wizardKeyAffordance')
+  const guardedReads = owner.match(/leaf === keyBlockLeaf \?[\s\S]{0,600}?wizardKeyAffordance/g) || []
+  assert.equal(guardedReads.length, 2,
+    'every renderHarnessGroup arm rendering wizardKeyAffordance must be gated on leaf === keyBlockLeaf so #wizard-paste-row never duplicates')
 })
 
 // ── #2865: key-less OAuth on the LIVE Claude Desktop / Claude Web leaves ───
