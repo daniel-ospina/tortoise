@@ -14,9 +14,10 @@ row 1, §4) and :mod:`tortoise.goal_judgement` already reads:
 
     (The family is spelled here as prose, never as a literal ``-[:`` pattern: the
     drift guard in ``tests/test_security.py`` inventories LITERAL edge-type
-    spellings out of every docstring in ``tortoise/**/*.py``, so a wildcard
-    spelling would register a type named for the family — ``about`` — that no
-    writer mints and :func:`tortoise.security.validate_rel_type` would reject.)
+    spellings out of the whole text of every ``tortoise/**/*.py`` except
+    ``security.py`` and ``sdk.py`` (which document the concept with examples), so a
+    wildcard spelling would register a type named for the family — ``about`` — that
+    no writer mints and :func:`tortoise.security.validate_rel_type` would reject.)
 
 ⛔ NOTHING HERE IS A NEW NODE KIND, A NEW TABLE OR A FIELD ON THE DECISION. The
 close record is measurement data: the decision event still carries only its
