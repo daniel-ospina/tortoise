@@ -1840,8 +1840,15 @@ DIRECTION_ALIASES = {"unidirectional": "->", "bidirectional": "<->"}
 #: `#14948` (#15732) because its only repair was to retype the literal, and it had
 #: silently drifted by three values (`access`, `realises`, `serves`, #15642) —
 #: fixed here. `tests/test_business_map_filer.py::test_the_FALLBACK_resolves_what_the_DOOR_resolves`
-#: reds on a MISSING or WRONG entry (measured both ways), so the drift cannot
-#: recur unobserved; the de-duplication of the table is tracked on #15767.
+#: reds on a shipped meaning that is MISSING here or that carries the WRONG token
+#: (measured both ways) — but its case set IS the shipped keys, so an entry this
+#: table has and the shipped table does not is the one direction it cannot see:
+#: that fail-OPEN half (a bare box admitting a meaning the door refuses) is graded
+#: by the subset legs in
+#: `test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones`, which is
+#: where both the vocabulary and this map's keys are held to the shipped set. The
+#: de-duplication of the table is tracked on #15767; the `DIRECTIONS` `except` leg
+#: further down is still ungraded and says so at its own definition.
 FALLBACK_SEMANTICS_DIRECTIONS = {
     "addresses": "->", "causes": "->", "dependsOn": "->", "managedBy": "->",
     "ownedBy": "->", "produces": "<-", "refutes": "->", "supports": "->",

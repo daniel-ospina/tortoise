@@ -736,6 +736,11 @@ def test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones():
     import resolves equals the shipped vocabulary, so every ontology addition —
     `#15666`/`#15642`'s `access`/`realises`/`serves` — reddened them and the only
     repair was to retype the literal: the re-pin treadmill `AGENTS.md` deletes.
+    What survives is a SUBSET leg (`shipped >= fallback`; `_FALLBACK_*` and the map's keys are
+    contained in the shipped vocabulary), and a subset cannot redden on an ontology
+    ADDITION — it fails only in the fail-OPEN direction the behavioural loop cannot
+    see (an entry the shipped table does NOT contain, which a bare box would then
+    admit while the door refuses it), so it needs no edit when the ontology grows.
     ⛔ THE DRIFT THEY HAD CAUGHT WAS FIXED IN THE PRODUCT, not waved away: both
     fallback tables in `file_map.py` were three values short, which made a
     standalone box's `validate()` REFUSE a surface-legal map and `_fallback_direction`
@@ -758,6 +763,26 @@ def test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones():
     got_mechanics, want_mechanics = filer.OP_TYPES, set(MECHANISM_REL_TYPES)
     assert got_semantics == want_semantics, got_semantics ^ want_semantics
     assert got_mechanics == want_mechanics, got_mechanics ^ want_mechanics
+
+    # ⛔ THE SUBSET LEGS BELOW ARE NOT THE DELETED PARITY PINS (#14948 / #15732, the
+    # same class as this row's). Equality reddened on every ontology ADDITION and its
+    # only repair was to retype the literal; a subset leg cannot. It fails on one
+    # thing only: an entry the shipped vocabulary does not have — the fail-OPEN half, where
+    # a bare box (the `except` leg in `file_map.py`) ADMITS a meaning or a mechanism
+    # the door refuses. The behavioural loop in
+    # `test_the_FALLBACK_resolves_what_the_DOOR_resolves` cannot see that direction by
+    # construction: its case set is derived FROM the shipped keys. Measured: inject
+    # `"funds"` into `_FALLBACK_SEMANTICS` and the first leg reds with `{'funds'}`
+    # while every other row in this file stays green.
+    assert want_semantics >= filer._FALLBACK_SEMANTICS, (
+        "the bare-box semantics vocabulary carries a meaning the shipped table does "
+        f"not: {sorted(filer._FALLBACK_SEMANTICS - want_semantics)}")
+    assert want_mechanics >= filer._FALLBACK_OP_TYPES, (
+        "the bare-box mechanism vocabulary carries a relation type the shipped table "
+        f"does not: {sorted(filer._FALLBACK_OP_TYPES - want_mechanics)}")
+    assert want_semantics >= set(filer.FALLBACK_SEMANTICS_DIRECTIONS), (
+        "the bare-box direction table carries a meaning the shipped table does not: "
+        f"{sorted(set(filer.FALLBACK_SEMANTICS_DIRECTIONS) - want_semantics)}")
 
 
 def test_validate_refuses_an_undeclared_object_kind(map_doc):
