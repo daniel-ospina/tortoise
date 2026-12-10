@@ -7891,13 +7891,15 @@ test("#14700: the REAL `Response` shape — a CUT typed body survives `text()`",
   // be deleted with this suite green. A cut typed body is exactly where the two
   // differ: `json()` REJECTS on invalid JSON (which is the pre-#14700 shape, leaving
   // `detail` a bare `HTTP 409`), while `text()` keeps the bytes the refusal reader
-  // exists to read. Measured on the Python leg: the graph-layer body is 515 chars,
-  // so a 500 cap is the cut this row reproduces.
+  // exists to read. Measured on the Python leg: the graph-layer body carrying the
+  // `g_<26hex>` id `_provision_graph` mints is 507 chars, so a 500 cap is the cut
+  // this row reproduces (`g_<16hex>` fits — 497 — and a UUID-shaped id is not a graph
+  // id in this product, so neither is the fixture).
   //
   // MUTATION THAT REDS THIS: drop the `text()` read from `post()` (always
   // `res.json()`), or cap `raw` below the body.
   const remedy = "Session recording is disabled for this graph (override). Enable it via "
-    + "PATCH /v1/graphs/8f14e45f-ea5a-4b3c-9b1d-2a3e5f6a7b8c with {recording: true} "
+    + "PATCH /v1/graphs/g_a1b2c3d4e5f60718293a4b5c6d with {recording: true} "
     + "(or {recording: null} to inherit the team default), or via the "
     + "tortoise_graph_set_recording MCP tool — both need management authority (a "
     + "team:manage scope, or the legacy full-access team key); otherwise ask your team "
