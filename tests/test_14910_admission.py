@@ -1,7 +1,7 @@
 """``#14910`` stage 4 — the ADMISSION TEST, measured on the eval's `T-minutiae` tier.
 
 The rule: **a mention becomes a graph entity only if it types into a kind the
-active core/pack declares.** Everything else is kept as EVIDENCE — quote, source,
+active core/pack declares.** Everything else is DEMOTED into a record — quote, source,
 and what it supports — never as a node.
 
 Run:
@@ -114,7 +114,7 @@ class TestTheRule:
 
 
 class TestTheTier:
-    def test_minutiae_become_evidence_and_never_nodes(self) -> None:
+    def test_minutiae_become_demoted_and_never_nodes(self) -> None:
         """``T-minutiae``: lower is better, and the tier's measure is the share of
         its nine non-entity strings that became an entity node. Here: **zero of
         the six** the batch mentioned, because none of them typed into a declared
@@ -122,27 +122,27 @@ class TestTheTier:
         result = admit_entities(_build_log_batch(), source="session:build-812")
         admitted_names = {str(e["name"]) for e in result["entities"]}
         assert admitted_names == {"Tortoise"}
-        evidence_names = {e["name"] for e in result["evidence"]}
+        evidence_names = {e["name"] for e in result["demoted"]}
         assert evidence_names == {"build #812", "TICKET-4471", "14:32:07",
                                   "210 ms", "214 tests"}
         # The measure itself, computed the way the tier computes it.
         became_nodes = sum(1 for m in MINUTIAE if m in admitted_names)
         assert became_nodes == 0
 
-    def test_evidence_keeps_the_quote_the_source_and_what_it_supports(self) -> None:
+    def test_the_demoted_record_keeps_the_quote_the_source_and_what_it_supports(self) -> None:
         """A demoted mention is not a deletion: the quote says what was said, the
         source says where, and `supports` says which claim it appeared in."""
         result = admit_entities(_build_log_batch(), source="session:build-812")
-        row = next(e for e in result["evidence"] if e["name"] == "build #812")
+        row = next(e for e in result["demoted"] if e["name"] == "build #812")
         assert row["quote"].startswith("build #812 started 14:32:07")
         assert row["source"] == "session:build-812"
         assert row["verdict"] == NOT_TYPED
         assert row["supports"] and row["supports"][0]["section"] == "points"
         assert "build #812 started" in row["supports"][0]["content"]
 
-    def test_the_evidence_record_does_not_invent_a_source(self) -> None:
+    def test_the_demoted_record_does_not_invent_a_source(self) -> None:
         result = admit_entities(_build_log_batch(), source=None)
-        assert all(e["source"] is None for e in result["evidence"])
+        assert all(e["source"] is None for e in result["demoted"])
 
     def test_an_undeclared_typing_is_kept_apart_from_an_untyped_one(self) -> None:
         """``docs/ax/ax-principles.md`` §2: never flatten different failures into
@@ -151,7 +151,7 @@ class TestTheTier:
         batch = _build_log_batch()
         batch["entities"].append({"name": "deploy artefact", "kind": "deployAgent"})
         result = admit_entities(batch)
-        verdicts = {e["name"]: e["verdict"] for e in result["evidence"]}
+        verdicts = {e["name"]: e["verdict"] for e in result["demoted"]}
         assert verdicts["build #812"] == NOT_TYPED
         assert verdicts["deploy artefact"] == NOT_DECLARED
         assert result["stats"]["not_typed"] >= 1
@@ -175,7 +175,7 @@ class TestAbstention:
         assert result["applied"] is False
         assert [e["name"] for e in result["entities"]] == ["build #812",
                                                            "TICKET-4471"]
-        assert result["evidence"] == []
+        assert result["demoted"] == []
         assert result["stats"]["abstained"]
         assert any("abstained" in w for w in result["warnings"])
 
@@ -231,7 +231,7 @@ class TestTheRecord:
 
     def test_demotion_is_reported_on_the_warning_channel(self) -> None:
         result = admission_test(_build_log_batch())
-        assert any("kept as EVIDENCE" in w for w in result["warnings"])
+        assert any("were demoted" in w for w in result["warnings"])
 
     def test_the_result_is_deterministic(self) -> None:
         first = admit_entities(_build_log_batch(), source="s")

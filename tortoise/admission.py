@@ -1,20 +1,44 @@
 """The ADMISSION TEST (``#14910`` stage 4) — a mention becomes a graph entity
-only if it types into a kind the active core/pack declares.
+only if (a) it types into a kind the active core/pack declares, and (b) — when
+the raw source is available — it is GROUNDED in that raw source (``#15710``).
 
 **The rule, and why it is the anti-noise rule.** ``#14911``'s ``T-minutiae`` tier
 is a build log: `build #812`, `TICKET-4471`, `14:32:07`, `210 ms`, `214 tests`,
 `lint ok`. Every one of those is *about* something real and none of them is
-knowledge about the business — they are **evidence about a run**. The research
+knowledge about the business — they are **telemetry about a run**. The research
 rule this stage encodes is the packs' own reason to exist: *model only what your
 questions require.* The pack is the competency-question set, so a kind only the
 pack declares is a kind some question needs; a mention that types into none of
 them answers no question the graph is asked.
 
-So: **typed into a declared kind → node. Everything else → evidence** (the quote,
+So: **typed into a declared kind → node. Everything else → demoted** (the quote,
 its source, and what it supports), never a node.
 
+## The three questions this module owns (#15710)
+
+Stage 4 answers three ORTHOGONAL questions, in this order, and each is a
+different failure the record keeps apart (``docs/ax/ax-principles.md`` §2 — never
+flatten different failures into one label):
+
+1. **Declared kind** — does the mention type into a kind the active packs declare?
+   (:func:`classify_kind`; ``#14910``).
+2. **Raw-source grounding** — for a claim/event, does its supporting ``quote``
+   actually appear in the raw source? For a named entity, does its surface form
+   trace to an actual mention in the raw document? (:func:`verify_quote_in_source`,
+   :func:`verify_entity_in_source`; ``#15710``).
+3. **Standalone operational telemetry** — is this item *only* run telemetry, with
+   no epistemic bearing? (:func:`is_standalone_minutiae_point`,
+   :func:`is_minutiae_entity`; ``#15710``).
+
+⛔ **Grounding is about RAW BACKING, never about the label.** A document does not
+need to literally say *"Decision"* or *"Risk"* for Tortoise to classify an
+implicit decision, risk, or causal link — the claim's *content* may be a
+synthesis. What must exist in the raw text is the supporting quote/span. That is
+the owner ruling (2026-12-09) this module implements: classification is ours;
+grounding is about whether the raw text backs it.
+
 ⚠️ **"Nothing is discarded" is true of what this module RETURNS, not of the
-graph.** The evidence record rides the capture receipt (``result["admission"]`` →
+graph.** The demoted record rides the capture receipt (``result["admission"]`` →
 ``sdk._capture_session``'s ``meta``/``resp``); nothing journals it, so a caller
 that drops the response drops the mention with it. That is the honest boundary,
 named here rather than implied, and journalling demotions as Events is the
@@ -52,17 +76,32 @@ is the fail-open direction every gate in this repo takes, and here it is also th
 non-destructive one: a gate that cannot distinguish "untyped garbage" from "this
 box's kind vocabulary did not load" must not delete the graph.
 
-⛔ **Contradiction checks** (``#14910``): no kind is minted here — that is the
-whole point, so ``option``/``criterion``/``evidence`` stay not-kinds and a
-demoted mention becomes an *evidence record*, not a new node type. No MCP/SDK
-surface grows (the record rides the capture's own result). ``dream.py`` is
-untouched. THE RECORD IS THE TRUTH (§2.0): this module never rewrites or deletes
-a stored claim — it filters what THIS capture proposes to create and keeps the
-rejected proposals in the record.
+⛔ **Scoped abstention (``#15710``).** Abstention is scoped to the DECLARED-KIND
+leg only. A positive grounding or telemetry failure is EVIDENCE, not uncertainty,
+so the test NEVER abstains on ``ungrounded_entity``, ``ungrounded_quote`` or
+``standalone_minutiae`` — an all-minutiae batch that minted declared-kind rows
+still lands zero nodes, it does not get a free pass because "nothing survived".
+
+⛔ **Contradiction checks** (``#14910``, ``#15710``): no kind is minted here — that
+is the whole point, so ``option``/``criterion`` stay not-kinds. ⛔ There is NO
+``"evidence"`` bucket and no ``"evidence"`` entity kind (``docs/ONTOLOGY.md``
+§1/§5): a demoted mention is a ``demoted`` RECORD carrying a verdict, never a
+pseudo-kind and never a node type. No MCP/SDK surface grows (the record rides the
+capture's own result). ``dream.py`` is untouched. THE RECORD IS THE TRUTH (§2.0):
+this module never rewrites or deletes a stored claim — it filters what THIS
+capture proposes to create and keeps the rejected proposals in the record.
+
+**No circular import.** This module imports only the stdlib plus
+``tortoise.entity_resolver`` / ``tortoise.batch_normalise`` LAZILY (inside the
+functions that need them) and the same lazy ``domain_loader`` / ``pack_registry``
+the kind universe already used. It never imports ``extractor_v2``.
 """
 from __future__ import annotations
 
+import difflib
 import logging
+import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -75,10 +114,17 @@ __all__ = [
     "NIL_KINDS",
     "NOT_DECLARED",
     "NOT_TYPED",
+    "QUOTE_MAX",
+    "RawSourceIndex",
     "admission_test",
     "admit_entities",
+    "build_raw_source_index",
     "classify_kind",
     "declared_kind_universe",
+    "is_minutiae_entity",
+    "is_standalone_minutiae_point",
+    "verify_entity_in_source",
+    "verify_quote_in_source",
 ]
 
 # ── the vocabulary ─────────────────────────────────────────────────────────
@@ -93,6 +139,20 @@ NOT_TYPED = "not_typed"
 NOT_DECLARED = "not_declared"
 ADMITTED = DECLARED
 
+#: The two grounding/telemetry verdicts. They are NOT kind verdicts: a mention can
+#: be correctly typed and still fail them, which is the whole ``#15710`` gap.
+UNGROUNDED_ENTITY = "ungrounded_entity"
+UNGROUNDED_QUOTE = "ungrounded_quote"
+UNGROUNDED_MISSING_QUOTE = "ungrounded_missing_quote"
+STANDALONE_MINUTIAE = "standalone_minutiae"
+
+#: Verdicts that are a POSITIVE finding, not an absence of one. The scoped
+#: abstention never suppresses these (see the module docstring).
+GROUNDING_VERDICTS: frozenset[str] = frozenset({
+    UNGROUNDED_ENTITY, UNGROUNDED_QUOTE, UNGROUNDED_MISSING_QUOTE,
+    STANDALONE_MINUTIAE,
+})
+
 #: Which TABLE a row lives in — never a kind. See the module docstring.
 LAYER_LABELS: frozenset[str] = frozenset({
     "object", "subject", "point", "event", "source", "document", "action",
@@ -103,6 +163,11 @@ LAYER_LABELS: frozenset[str] = frozenset({
 NIL_KINDS: frozenset[str] = frozenset({
     "", "other", "unknown", "none", "n/a", "null", "nil", "unclassified",
 })
+
+#: How much of a quote a demoted record keeps. 200 is the capture's own ``quote``
+#: bound (``OUTPUT_CONTRACT``: "verbatim source text, <=200 chars"), so a record
+#: is never longer than the quote it came from.
+QUOTE_MAX = 200
 
 
 class KindUniverse(frozenset):
@@ -266,124 +331,681 @@ def classify_kind(kind: object, universe: frozenset[str]) -> str:
     return NOT_DECLARED
 
 
+# ── raw-source grounding (#15710) ──────────────────────────────────────────
+#
+# Deterministic, no model call. The three tiers below are the standard shape from
+# production grounded-extraction pipelines: exact bytes → normalized/punctuation-
+# folded → a LENGTH-GATED localized fuzzy pass that refuses to move a number.
+# Never trust an LLM's own `grounded: true` flag or its reported offsets.
+
+#: Zero-width and bidi-control characters. Stripped before every comparison: a
+#: spoofed `\u200b` inside a word is a homoglyph attack on the verifier itself.
+_ZERO_WIDTH_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060\ufeff\u00ad]")
+
+#: Smart quotes / dashes / nbsp → their ASCII folds, so a quote copied out of a
+#: rendered document matches the raw bytes it came from.
+_FOLD = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"',
+    "\u2013": "-", "\u2014": "-", "\u2015": "-", "\u2212": "-",
+    "\u00a0": " ", "\u2007": " ", "\u202f": " ",
+})
+
+#: Possessive `'s` is stripped BEFORE tokenizing so `Alpha's login` and
+#: `Alpha login` share their tokens (a legitimate coreference, not a phantom).
+_POSSESSIVE_RE = re.compile(r"(?<=\w)'s\b")
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_NUMBER_RE = re.compile(r"\d+(?:[.,:]\d+)*")
+_ACRONYM_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,7}\b")
+_WORD_BOUNDED = r"(?<!\w){}(?!\w)"
+
+#: A short, fixed stoplist. Distinctive content words are what a grounding check
+#: should score: `the`/`of` matching proves nothing about a quote.
+_STOPWORDS: frozenset[str] = frozenset([
+    "a", "an", "the", "and", "or", "but", "if", "then", "than", "that",
+    "this", "these", "those", "of", "for", "to", "in", "on", "at", "by",
+    "with", "from", "as", "is", "are", "was", "were", "be", "been",
+    "being", "it", "its", "we", "our", "us", "you", "your", "they",
+    "their", "them", "he", "she", "his", "her", "him", "i", "me", "my",
+    "not", "no", "nor", "so", "such", "very", "can", "could", "would",
+    "should", "will", "may", "might", "must", "do", "does", "did", "done",
+    "have", "has", "had", "there", "here", "about", "into", "over",
+    "under", "up", "down", "out", "off", "all", "any", "each", "other",
+    "some", "more", "most", "also", "just", "only", "own", "same", "too",
+    "s", "t", "d", "ll", "re", "ve", "m",
+])
+
+_IRREGULAR_STEMS: Mapping[str, str] = {
+    "frozen": "freeze", "ran": "run", "built": "build", "wrote": "write",
+    "written": "write", "chose": "choose", "chosen": "choose", "kept": "keep",
+    "paid": "pay", "sold": "sell", "sent": "send", "spent": "spend",
+    "led": "lead", "met": "meet", "made": "make", "held": "hold",
+    "took": "take", "taken": "take", "gave": "give", "given": "give",
+}
+
+
+class RawSourceIndex(dict):
+    """The raw source, normalized once, in the shapes the verifiers need.
+
+    A ``dict`` subclass (not a dataclass) on purpose: it is compared for equality
+    by :func:`_build_result`'s determinism contract, and a plain mapping is what a
+    caller in another module can inspect without importing a type.
+    """
+
+
+def _norm_grounding_text(value: object) -> str:
+    """The one normalization every grounding comparison uses.
+
+    zero-width/bidi strip → NFKC → smart-quote/dash fold → casefold → possessive
+    strip → whitespace collapse. Order matters: NFKC before the fold so fullwidth
+    digits become ASCII; casefold before possessive strip so ``'s`` is ASCII.
+    """
+    text = _ZERO_WIDTH_RE.sub("", str(value or ""))
+    text = unicodedata.normalize("NFKC", text)
+    text = text.translate(_FOLD).casefold()
+    text = _POSSESSIVE_RE.sub("", text)
+    return " ".join(text.split())
+
+
+def _tokens(value: object) -> list[str]:
+    return _TOKEN_RE.findall(_norm_grounding_text(value))
+
+
+def _light_stem(token: str) -> str:
+    """A deliberately tiny stemmer — enough for `tests`/`tested`/`testing`, and
+    nothing clever enough to invent a match (`#15710` plan §6: a light suffix
+    stemmer plus a small irregular map, never a full Porter stemmer, because an
+    aggressive stem is how a phantom folds onto a real word)."""
+    if token in _IRREGULAR_STEMS:
+        return _IRREGULAR_STEMS[token]
+    if len(token) <= 3:
+        return token
+    for suffix, repl in (("ies", "y"), ("sses", "ss"), ("ing", ""),
+                         ("ed", ""), ("es", ""), ("s", "")):
+        if token.endswith(suffix) and len(token) - len(suffix) >= 3:
+            return token[: -len(suffix)] + repl
+    return token
+
+
+def _distinctive(tokens: Sequence[str]) -> set[str]:
+    return {t for t in tokens
+            if t not in _STOPWORDS and (len(t) > 1 or t.isdigit())}
+
+
+def _tokens_contiguous(haystack: Sequence[str], needle: Sequence[str]) -> bool:
+    if not needle:
+        return False
+    return (" " + " ".join(needle) + " ") in (" " + " ".join(haystack) + " ")
+
+
+def build_raw_source_index(edus: Sequence[Mapping] | None) -> RawSourceIndex | None:
+    """Normalize the raw turns into the lookup shapes the verifiers use.
+
+    ``None`` in → ``None`` out, and ``None`` means **grounding does not run** (the
+    legacy/planner callers that pass no raw source keep their pre-``#15710``
+    behaviour: kind-only admission). That is a deliberate back-compat contract,
+    not an oversight — see :func:`admit_entities`.
+    """
+    if edus is None:
+        return None
+    turns: list[dict] = []
+    parts: list[str] = []
+    acronyms: set[str] = set()
+    for edu in edus:
+        if not isinstance(edu, Mapping):
+            continue
+        text = str(edu.get("text") or edu.get("content") or "")
+        if not text:
+            continue
+        norm = _norm_grounding_text(text)
+        if not norm:
+            continue
+        parts.append(norm)
+        turns.append({"norm": norm, "tokens": _TOKEN_RE.findall(norm)})
+        for match in _ACRONYM_RE.findall(text):
+            acronyms.add(match.casefold())
+    doc = " \n ".join(parts)
+    doc_tokens = _TOKEN_RE.findall(doc)
+    return RawSourceIndex(
+        turns=turns,
+        doc=doc,
+        doc_tokens=doc_tokens,
+        token_set=set(doc_tokens),
+        stem_set={_light_stem(t) for t in doc_tokens},
+        acronyms=acronyms,
+    )
+
+
+#: Below this many characters / tokens the fuzzy tier refuses to run: short
+#: strings collide on edit distance (`AWS` ↔ `AKS`), and a fuzzy match on a
+#: four-word fragment is a guess wearing a measurement's clothes.
+_FUZZY_MIN_CHARS = 20
+_FUZZY_MIN_TOKENS = 4
+_FUZZY_RATIO = 0.88
+_FUZZY_RECALL = 0.85
+_ELLIPSIS_RE = re.compile(r"\.{3,}|\u2026")
+
+
+def _numbers(value: str) -> list[str]:
+    return _NUMBER_RE.findall(value)
+
+
+def _content_grounded(norm_content: str, index: RawSourceIndex) -> tuple[bool, str]:
+    """Ground a claim's CONTENT (used when it has no quote) in the raw source.
+
+    A synthesised content is legitimate; what must not survive is content whose
+    every distinctive word and number is absent from the raw text.
+    """
+    if not norm_content:
+        return False, "empty_content"
+    if norm_content in index["doc"]:
+        return True, "content_exact"
+    ctoks = _TOKEN_RE.findall(norm_content)
+    if _tokens_contiguous(index["doc_tokens"], ctoks):
+        return True, "content_tokens"
+    numbers = _numbers(norm_content)
+    if numbers and not all(n in index["doc"] for n in numbers):
+        return False, "content_number_mismatch"
+    distinct = _distinctive(ctoks)
+    if not distinct:
+        return False, "content_no_distinctive"
+    matched = sum(1 for t in distinct if _light_stem(t) in index["stem_set"])
+    if matched >= 1 and matched / len(distinct) >= 0.50:
+        return True, "content_recall"
+    return False, "ungrounded_content"
+
+
+def verify_quote_in_source(
+    quote: object,
+    content: object,
+    index: RawSourceIndex | None,
+    *,
+    is_event: bool = False,
+    transcript_in_prompt: bool = True,
+) -> tuple[bool, str]:
+    """Does this claim/event's supporting quote actually exist in the raw source?
+
+    Returns ``(grounded, reason)``. The reason names WHICH tier decided, so the
+    record can be read without re-running the check.
+
+    ⛔ ``index is None`` (no raw source supplied) → ``(True, "no_raw_source")``:
+    grounding is skipped cleanly, never "failure by absence of input".
+
+    Tiers, cheapest first:
+
+    1. ``quote_exact`` — normalized substring of the raw document.
+    2. ``quote_tokens`` — a contiguous normalized token slice of a raw turn
+       (survives punctuation the quote dropped or added).
+    3. ``quote_ellipsis`` — ``...``/``…`` segments, each of ≥2 tokens, matching in
+       ascending order (an elided quote is still a quote).
+    4. ``quote_fuzzy`` — LENGTH-GATED (≥20 chars, ≥4 tokens), and it first
+       requires **100% of the quote's numeric tokens** to exist in the raw text;
+       then a localized window at ``len(q) ± 2`` tokens must reach a
+       ``SequenceMatcher`` ratio ≥ 0.88 with distinctive-word recall ≥ 0.85.
+
+    Over-cap degradation: when the raw transcript was NOT shown in the prompt
+    (``transcript_in_prompt=False``, ``_SOURCE_TRANSCRIPT_CAP``), a quote cannot
+    be expected verbatim. Tiers 1-4 still run; if they fail, the quote is accepted
+    as ``quote_over_cap_degraded`` when content+quote share ≥50% of their
+    distinctive words (and invent no number) — an honest degradation, recorded.
+    """
+    if index is None:
+        return True, "no_raw_source"
+    norm_quote = _norm_grounding_text(quote)
+    if not norm_quote:
+        norm_content = _norm_grounding_text(content)
+        ok, _reason = _content_grounded(norm_content, index)
+        if ok:
+            return True, "content_grounded_no_quote"
+        return False, UNGROUNDED_MISSING_QUOTE
+
+    # Tier 1 — exact normalized substring of the whole raw document.
+    if norm_quote in index["doc"]:
+        return True, "quote_exact"
+
+    qtoks = _TOKEN_RE.findall(norm_quote)
+    # Tier 2 — contiguous token slice of any single turn / of the document.
+    if _tokens_contiguous(index["doc_tokens"], qtoks):
+        return True, "quote_tokens"
+
+    # Tier 3 — ellipsis-joined segments, ascending order.
+    segments = [s.strip() for s in _ELLIPSIS_RE.split(norm_quote) if s.strip()]
+    if len(segments) >= 2:
+        ordered = [s for s in segments if len(_TOKEN_RE.findall(s)) >= 2]
+        if len(ordered) >= 2:
+            cursor = 0
+            ok = True
+            for segment in ordered:
+                stoks = _TOKEN_RE.findall(segment)
+                found = None
+                for i in range(cursor, len(index["doc_tokens"]) - len(stoks) + 1):
+                    if index["doc_tokens"][i:i + len(stoks)] == stoks:
+                        found = i
+                        break
+                if found is None:
+                    ok = False
+                    break
+                cursor = found + len(stoks)
+            if ok:
+                return True, "quote_ellipsis"
+
+    # Tier 4 — length-gated localized fuzzy, numbers preserved exactly.
+    if len(norm_quote) >= _FUZZY_MIN_CHARS and len(qtoks) >= _FUZZY_MIN_TOKENS:
+        q_numbers = _numbers(norm_quote)
+        if q_numbers and not all(n in index["doc"] for n in q_numbers):
+            return False, "quote_number_mismatch"
+        distinct_quote = _distinctive(qtoks)
+        for turn in index["turns"]:
+            turn_distinct = _distinctive(turn["tokens"])
+            if not turn_distinct:
+                continue
+            overlap = len(distinct_quote & turn_distinct) / len(distinct_quote)
+            if overlap < 0.70:
+                continue
+            turn_tokens = turn["tokens"]
+            for width in (len(qtoks) - 2, len(qtoks) - 1, len(qtoks),
+                          len(qtoks) + 1, len(qtoks) + 2):
+                if width <= 0:
+                    continue
+                for start in range(0, max(1, len(turn_tokens) - width + 1)):
+                    window = turn_tokens[start:start + width]
+                    if not window:
+                        continue
+                    if q_numbers and not all(n in " ".join(window)
+                                             for n in q_numbers):
+                        continue
+                    ratio = difflib.SequenceMatcher(
+                        None, qtoks, window, autojunk=False).ratio()
+                    if ratio < _FUZZY_RATIO:
+                        continue
+                    window_distinct = _distinctive(window)
+                    recall = (len(distinct_quote & window_distinct)
+                              / len(distinct_quote)) if distinct_quote else 1.0
+                    if recall >= _FUZZY_RECALL:
+                        return True, "quote_fuzzy"
+
+    if transcript_in_prompt is False:
+        # The transcript was omitted from the prompt, so a paraphrase is the
+        # expected failure mode; degrade honestly and record it.
+        norm_content = _norm_grounding_text(content)
+        numbers = _numbers(norm_quote) + _numbers(norm_content)
+        if numbers and not all(n in index["doc"] for n in numbers):
+            return False, "quote_over_cap_number_mismatch"
+        blended = _distinctive(qtoks + _TOKEN_RE.findall(norm_content))
+        if blended:
+            matched = sum(1 for t in blended
+                          if _light_stem(t) in index["stem_set"])
+            if matched / len(blended) >= 0.50:
+                return True, "quote_over_cap_degraded"
+    return False, UNGROUNDED_QUOTE
+
+
+#: The heads that turn a real noun into an INVENTED wrapper: `Checkout` is in the
+#: source, `Checkout Reliability Team` is not. When the wrapper head itself never
+#: appears in the raw text, the phrase is a construction, not a mention.
+_WRAPPER_HEADS: frozenset[str] = frozenset({
+    "team", "service", "group", "department", "division", "org",
+    "organization", "squad", "committee", "board", "system", "platform",
+    "engine", "module", "pipeline", "layer", "tier", "unit", "center",
+    "office",
+})
+
+_NUMBER_WORDS: Mapping[str, str] = {
+    "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
+    "seven": "7", "eight": "8", "nine": "9", "ten": "10", "eleven": "11",
+    "twelve": "12",
+}
+
+
+def _strip_legal_suffix(norm: str) -> str:
+    """Drop a corporate/legal suffix (`Corp`, `Inc`, `Ltd`, …) so `Acme Corp`
+    grounds against a raw `Acme` — and only that direction (the suffix must be a
+    known suffix, never an arbitrary last word)."""
+    try:
+        from .batch_normalise import CORPORATE_SUFFIXES
+    except Exception:  # noqa: BLE001, RUF100 — a gate must not raise
+        return norm
+    tokens = norm.split()
+    if len(tokens) > 1 and tokens[-1] in CORPORATE_SUFFIXES:
+        return " ".join(tokens[:-1])
+    return norm
+
+
+def _acronym_matches(norm: str, index: RawSourceIndex) -> bool:
+    """`SSO` ↔ `Single Sign-On`, in either direction, over the raw tokens."""
+    compact = re.sub(r"[^a-z0-9]", "", norm)
+    if not compact.isalpha() or not (2 <= len(compact) <= 7):
+        return False
+    if compact not in index["acronyms"] and compact.upper() not in index["doc"]:
+        # Not an acronym-shaped token the source used; fall through to the
+        # expansion test only when the SOURCE carries the acronym form.
+        pass
+    doc_tokens = index["doc_tokens"]
+    if len(doc_tokens) < len(compact):
+        return False
+    for start in range(0, len(doc_tokens) - len(compact) + 1):
+        initials = "".join(t[0] for t in doc_tokens[start:start + len(compact)]
+                           if t)
+        if initials == compact:
+            return True
+    return False
+
+
+def _surface_grounded(surface: str, index: RawSourceIndex) -> tuple[bool, str]:
+    norm = _norm_grounding_text(surface)
+    if not norm:
+        return False, "empty_surface"
+    # Tier 1 — word-bounded exact match in the raw document.
+    if re.search(_WORD_BOUNDED.format(re.escape(norm)), index["doc"]):
+        return True, "entity_exact"
+    tokens = _TOKEN_RE.findall(norm)
+    if _tokens_contiguous(index["doc_tokens"], tokens):
+        return True, "entity_tokens"
+    # …and via the entity resolver's own canonical spelling (hyphen/spacing/
+    # punctuation differences are normalization, not a phantom).
+    try:
+        from .entity_resolver import normalize_entity_name
+
+        canonical = _norm_grounding_text(normalize_entity_name(surface))
+        if canonical and canonical != norm and re.search(
+                _WORD_BOUNDED.format(re.escape(canonical)), index["doc"]):
+            return True, "entity_canonical"
+    except Exception:  # noqa: BLE001, RUF100 — a gate must not raise
+        pass
+    # Tier 2 — legal-suffix strip: `Acme Corp` from a raw `Acme`.
+    stripped = _strip_legal_suffix(norm)
+    if stripped != norm and re.search(
+            _WORD_BOUNDED.format(re.escape(stripped)), index["doc"]):
+        return True, "entity_suffix_stripped"
+    # Tier 3 — acronym ↔ expansion.
+    if _acronym_matches(norm, index):
+        return True, "entity_acronym"
+    # Tier 4 — multi-token qualified phrase.
+    content_tokens = [t for t in tokens
+                      if t not in _STOPWORDS]
+    numbers = [_NUMBER_WORDS.get(t, t) for t in content_tokens]
+    content_tokens = numbers or content_tokens
+    if len(content_tokens) >= 2:
+        head = content_tokens[-1]
+        if (head in _WRAPPER_HEADS
+                and head not in index["token_set"]
+                and _light_stem(head) not in index["stem_set"]):
+            # ⛔ The wrapper head never appears: `Checkout Reliability Team`
+            # invented around a real `Checkout`.
+            return False, "invented_wrapper_entity"
+        matched = sum(1 for t in content_tokens
+                      if _light_stem(t) in index["stem_set"])
+        if len(content_tokens) == 2:
+            if matched == 2:
+                return True, "entity_phrase"
+        elif (matched >= 1 and matched / len(content_tokens) >= 0.75
+              and _light_stem(content_tokens[0]) in index["stem_set"]):
+            return True, "entity_phrase"
+    # Tier 5 — a single lowercase non-proper token of some length.
+    if len(content_tokens) == 1:
+        token = content_tokens[0]
+        if len(token) >= 5 and _light_stem(token) in index["stem_set"]:
+            return True, "entity_stem"
+    return False, UNGROUNDED_ENTITY
+
+
+def verify_entity_in_source(
+    name: object,
+    index: RawSourceIndex | None,
+    *,
+    alias_origins: Mapping[str, Sequence[str]] | None = None,
+) -> tuple[bool, str]:
+    """Does this named entity trace to an actual mention in the raw document?
+
+    ``alias_origins`` maps a POST-normalisation name (casefolded) to the surface
+    forms Stage 1 renamed it FROM. Testing those too is what stops a false
+    rejection of a store-reused alias: the graph spells the entity `Acme Corp`,
+    the raw turn says `Acme`, and the batch normaliser already recorded the link.
+
+    ⛔ ``index is None`` → ``(True, "no_raw_source")``: skip cleanly.
+    """
+    if index is None:
+        return True, "no_raw_source"
+    surface = str(name or "").strip()
+    if not surface:
+        return False, "empty_surface"
+    candidates = [surface]
+    if alias_origins:
+        for extra in alias_origins.get(surface.casefold(), ()) or ():
+            extra = str(extra or "").strip()
+            if extra and extra not in candidates:
+                candidates.append(extra)
+    for candidate in candidates:
+        ok, reason = _surface_grounded(candidate, index)
+        if ok:
+            return True, reason
+    return False, UNGROUNDED_ENTITY
+
+
+# ── standalone operational telemetry (#15710) ──────────────────────────────
+#
+# Owner ruling (2026-12-09): operational minutiae must not become an entity AND
+# must not become a Point — UNLESS expressed as the reason WHY something else
+# holds. Raw telemetry belongs in the raw `Source`.
+
+_SIGNAL_BUILD_RUN = re.compile(
+    r"\b(?:ci\s+)?(?:build|pipeline|job|workflow|run)\s*#?\s*\d+\b")
+_SIGNAL_TICKET = re.compile(r"\b[a-z]{2,10}-\d{1,7}\b")
+_SIGNAL_CLOCK = re.compile(r"\b\d{1,2}:\d{2}:\d{2}\b")
+_SIGNAL_TEST_COUNTS = re.compile(
+    r"\b\d+\s+(?:tests?|specs?|cases?|checks?)\b"
+    r"(?:\s+(?:passed|failed|skipped|errors?|green|ok|red))?")
+_SIGNAL_CI_STATUS = re.compile(
+    r"\b(?:lint|typecheck|types?|build|ci|tests?|deploy)\s+"
+    r"(?:ok|passed|failed|green|clean|red|succeeded)\b")
+_SIGNAL_METRIC_UNIT = re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|us|ns)\b")
+
+#: Families 1-5 are telemetry on their own. Family 6 (a bare latency number) is
+#: NOT — a real p95 can be a legitimate business value, so it only counts when
+#: it co-occurs with one of the others.
+_SIGNAL_FAMILIES: tuple[tuple[str, re.Pattern], ...] = (
+    ("build_run", _SIGNAL_BUILD_RUN),
+    ("ticket_ref", _SIGNAL_TICKET),
+    ("clock_hms", _SIGNAL_CLOCK),
+    ("test_counts", _SIGNAL_TEST_COUNTS),
+    ("ci_check_status", _SIGNAL_CI_STATUS),
+    ("bare_metric_unit", _SIGNAL_METRIC_UNIT),
+)
+
+#: A durable business value that merely LOOKS like telemetry stays: a personal
+#: best, an SLO/target, a price, a deadline, a policy, an incident, a regression.
+#: This is the hard-negative list — the escape the over-block would otherwise
+#: cause (`5K time is 27:12`, `p95 SLO is 250 ms`).
+_DURABLE_SUBJECT_RE = re.compile(
+    r"\b(?:target|slo|sla|price|budget|deadline|freeze|policy|incident|"
+    r"outage|regression|spiked|degraded|causes?|personal\s+best|record|cost)\b")
+
+#: Inline causal/decision framing. Telemetry wrapped in one of these is the
+#: REASON for a decision, which the owner ruling explicitly keeps.
+_CAUSAL_RE = re.compile(
+    r"\b(?:because|since|therefore|thus|hence|so\s+that|proves|proven|"
+    r"confirms|confirmed|unblocks|unblocked|approved|approves|decided\s+to|"
+    r"decision|ready\s+to\s+ship|shipped|ship|rolled\s+back|reverted|"
+    r"blocked|blocks)\b")
+
+#: A pure single-status CI log line, e.g. `lint ok`, `build #812 passed`.
+_PURE_STATUS_RE = re.compile(
+    r"^(?:ci\s+)?(?:lint|typecheck|build|ci|tests?|deploy)\s+"
+    r"(?:ok|passed|failed|green|clean|red|succeeded)$")
+
+#: What a claim must CONTAIN to be more than telemetry: a decision, a problem,
+#: a lesson, an impact. Presence of one of these is substance, not noise.
+_SUBSTANCE_RE = re.compile(
+    r"\b(?:decid(?:e|ed|es|ing)|decision|chose|choose|plan(?:ned|s)?|"
+    r"strategy|strategic|risk(?:s|ed)?|problem|issue|bug|cause|caused|"
+    r"root\s+cause|lesson|learned|insight|impact|affect(?:s|ed)?|"
+    r"customer|user|revenue|churn|growth|quality|reliab(?:le|ility)|"
+    r"approve(?:d|s)?|reject(?:ed)?|reason|why|conclusion)\b")
+
+
+def _minutiae_signals(norm_text: str) -> set[str]:
+    """Which telemetry families this text carries (casefolded, normalized)."""
+    return {name for name, pattern in _SIGNAL_FAMILIES
+            if pattern.search(norm_text)}
+
+
+def is_minutiae_entity(name: object, *, allow_durable: bool = True) -> bool:
+    """Is this entity NAME bare operational telemetry rather than a thing?
+
+    `build #812`, `TICKET-4471`, `14:32:07`, `210 ms`, `214 tests`, `lint ok` —
+    each is about a run, not about the business. ``allow_durable`` keeps a value
+    that names a durable subject (`p95 SLO 250 ms`) out of the telemetry net.
+    """
+    norm = _norm_grounding_text(name)
+    if not norm:
+        return False
+    if allow_durable and _DURABLE_SUBJECT_RE.search(norm):
+        return False
+    signals = _minutiae_signals(norm)
+    if not signals:
+        return False
+    # A bare telemetry TOKEN (the name is the telemetry, nothing else).
+    return len(_TOKEN_RE.findall(norm)) <= 6
+
+
+def _operator_partners(item_texts: set[str], operators: object) -> list[str]:
+    """The endpoints an operator joins to the given item texts."""
+    partners: list[str] = []
+    if not isinstance(operators, list):
+        return partners
+    for op in operators:
+        if not isinstance(op, Mapping):
+            continue
+        endpoints: list[str] = []
+        for key in ("src", "dst"):
+            value = str(op.get(key) or "").strip()
+            if value:
+                endpoints.append(value)
+        for key in ("target_edge", "target"):
+            target = op.get(key)
+            if isinstance(target, Mapping):
+                for key in ("src", "dst"):
+                    value = str(target.get(key) or "").strip()
+                    if value:
+                        endpoints.append(value)
+        if not endpoints:
+            continue
+        norms = {_norm_grounding_text(e) for e in endpoints}
+        if norms & item_texts:
+            partners.extend(e for e in endpoints
+                            if _norm_grounding_text(e) not in item_texts)
+    return partners
+
+
+def is_standalone_minutiae_point(
+    point: Mapping,
+    *,
+    operators: object = None,
+    survivors: Sequence[Mapping] = (),
+    events: Sequence[Mapping] = (),
+) -> bool:
+    """Is this POINT standalone operational telemetry with no epistemic bearing?
+
+    TWO conditions must both hold for the point to be blocked:
+
+    1. **Telemetry-dominated** — ≥2 signal families from 1-5, or a pure
+       single-status CI log line.
+    2. **No epistemic bearing** — none of three escape hatches fires:
+
+       a. an ``IMPL``/``NAND``/``MITIGATES``/``coherence`` operator joins it to a
+          surviving non-telemetry item;
+       b. inline causal/decision framing (`because`/`decided to`/`shipped`…) wraps
+          a non-telemetry clause;
+       c. a surviving ``decision``/``humanApproval`` Event shares a non-minute
+          entity with it.
+
+    A durable subject (`target`, `slo`, `price`, `deadline`, `incident`,
+    `regression`, …) is a hard negative: it is business knowledge, never noise.
+    """
+    content = _norm_grounding_text(point.get("content") or point.get("name"))
+    if not content:
+        return False
+    if _DURABLE_SUBJECT_RE.search(content):
+        return False
+    signals = _minutiae_signals(content)
+    families_1_5 = signals - {"bare_metric_unit"}
+    dominated = len(families_1_5) >= 2 or bool(_PURE_STATUS_RE.match(content))
+    if not dominated:
+        return False
+    # Condition 2 — does it BEAR on something?
+    # (b) inline causal/decision framing over substance that is not itself
+    # telemetry: strip the telemetry tokens and see whether substance remains.
+    if _CAUSAL_RE.search(content) and _SUBSTANCE_RE.search(content):
+        return False
+    stripped = content
+    for _name, pattern in _SIGNAL_FAMILIES:
+        stripped = pattern.sub(" ", stripped)
+    stripped = " ".join(stripped.split())
+    if _SUBSTANCE_RE.search(stripped) and len(_distinctive(
+            _TOKEN_RE.findall(stripped))) >= 3:
+        return False
+    # (a) an operator joins it to a surviving, non-telemetry item.
+    item_texts = {content}
+    for key in ("content", "name"):
+        value = _norm_grounding_text(point.get(key))
+        if value:
+            item_texts.add(value)
+    partners = _operator_partners(item_texts, operators)
+    for partner in partners:
+        partner_norm = _norm_grounding_text(partner)
+        if not partner_norm:
+            continue
+        if not _minutiae_signals(partner_norm):
+            return False
+    # (c) a surviving decision/approval Event sharing a non-minutiae entity.
+    names = {_norm_grounding_text(n) for n in (point.get("about_entities") or ())
+             if str(n or "").strip()}
+    names = {n for n in names if n and not is_minutiae_entity(n)}
+    if names:
+        for event in events:
+            if not isinstance(event, Mapping):
+                continue
+            kind = str(event.get("eventKind") or "").strip().casefold()
+            if kind not in {"decision", "humanapproval", "approval"}:
+                continue
+            event_names = {_norm_grounding_text(n)
+                           for n in (event.get("about_entities") or ())}
+            if names & event_names:
+                return False
+    return True
+
+
 # ── the test over one batch ────────────────────────────────────────────────
 
+#: Sentinel used by the scoped-abstention arms to say "keep the batch, say why".
+_KEEP_ALL = "keep_all"
 
-def admission_test(
-    embed_list: Mapping,
-    *,
-    universe: frozenset[str] | None = None,
-    source: str | None = None,
-) -> dict:
-    """Run the admission test over one batch's entities.
 
-    Returns::
-
-        {
-          "admitted": [ entity rows, unchanged ],
-          "evidence": [ {name, kind, verdict, quote, source, supports} ],
-          "stats":    {entities, admitted, demoted, not_typed, not_declared, …},
-          "applied":  bool,     # False = the test abstained (see below)
-          "warnings": [...],
-        }
-
-    **Each demoted mention becomes an EVIDENCE record** carrying three things, so
-    the knowledge is kept rather than dropped:
-
-    * ``quote`` — the verbatim source text the mention came from (the item's own
-      ``quote`` when the extractor captured one, otherwise the item's content,
-      truncated to :data:`QUOTE_MAX`). Never a paraphrase: the evidence's value is
-      that it is what the source said.
-    * ``source`` — the capture's own source key (``session:<id>`` in the v2 lane),
-      when the caller supplies one. Absent stays absent; this module does not
-      invent a provenance.
-    * ``supports`` — WHICH of this batch's claims/events mention it, by content.
-      That is the "what it supports" the acceptance asks for: a demoted mention is
-      attached to the statements it appeared in, so a reader can find the
-      statement and read the mention in place.
-    """
-    rows = [e for e in (embed_list.get("entities") or ())
-            if isinstance(e, Mapping)]
-    stats: dict = {
-        "entities": len(rows), "admitted": 0, "demoted": 0,
+def _stats_skeleton(rows: int, points: int, events: int) -> dict:
+    return {
+        "entities": rows, "admitted": 0, "demoted": 0,
         "not_typed": 0, "not_declared": 0, "abstained": None,
+        # #15710 additive buckets — each a distinct failure, never flattened
+        # into `demoted`'s total without its own name.
+        "ungrounded_entity": 0, "minutiae_entity": 0,
+        "points": points, "points_admitted": 0, "points_demoted": 0,
+        "ungrounded_quote": 0, "standalone_minutiae_points": 0,
+        "events": events, "events_admitted": 0, "events_demoted": 0,
+        "ungrounded_event_quote": 0,
+        "transcript_in_prompt": True,
     }
-    warnings: list[str] = []
-    if not rows:
-        stats["abstained"] = "the batch named no entities"
-        return {"admitted": [], "evidence": [], "stats": stats,
-                "applied": False, "warnings": warnings}
-    if universe is None:
-        universe = declared_kind_universe()
-    if not universe:
-        stats["abstained"] = "the declared kind universe could not be read"
-        warnings.append(
-            "admission test abstained: no declared kind universe could be read, "
-            "so every entity was kept — a gate that cannot see the declarations "
-            "must not delete the graph")
-        return {"admitted": list(rows), "evidence": [], "stats": stats,
-                "applied": False, "warnings": warnings}
-    if getattr(universe, "packs_read", True) is False:
-        # ⛔ THE ONE FAILURE THE EMPTY-SET ARM CANNOT SEE. Core's kinds are
-        # compiled in, so an unreadable PACK catalog still yields a non-empty
-        # universe — and grading against it would demote every pack-typed mention
-        # as `not_declared`, i.e. blame the extractor for a read that failed.
-        stats["abstained"] = ("the pack catalog could not be read — only core "
-                              "kinds were visible")
-        warnings.append(
-            "admission test abstained: the PACK catalog could not be read, so "
-            "only core kinds were visible — every entity was kept, because "
-            "'no installed pack declares this kind' is not a claim this run can "
-            "make")
-        return {"admitted": list(rows), "evidence": [], "stats": stats,
-                "applied": False, "warnings": warnings}
-    admitted: list[Mapping] = []
-    demoted: list[tuple[Mapping, str]] = []
-    for entity in rows:
-        verdict = classify_kind(entity.get("kind"), universe)
-        if verdict == DECLARED:
-            admitted.append(entity)
-            stats["admitted"] += 1
-        else:
-            demoted.append((entity, verdict))
-            stats["demoted"] += 1
-            stats[verdict] += 1
-    if not admitted:
-        # ⛔ THE PREMISE IS ABSENT: not one entity in this batch types into a
-        # declared kind. Either the vocabulary did not load or the whole batch is
-        # untyped, and from here the two are indistinguishable — so the test
-        # ABSTAINS (keeps everything, says why) instead of deleting a capture.
-        stats["abstained"] = (
-            "not one entity in this batch types into a declared kind")
-        warnings.append(
-            "admission test abstained: no entity in this batch carried a "
-            "declared concept kind, which is indistinguishable from an "
-            "unreadable kind vocabulary — every entity was kept and the "
-            "demotion share is reported")
-        return {"admitted": list(rows), "evidence": [], "stats": stats,
-                "applied": False, "warnings": warnings}
-    evidence = [_evidence(entity, verdict, embed_list, source)
-                for entity, verdict in demoted]
-    if demoted:
-        warnings.append(
-            f"admission test: {len(demoted)} of {len(rows)} mention(s) typed "
-            f"into no declared kind and were kept as EVIDENCE, not nodes: "
-            + ", ".join(sorted(str(e.get("name")) for e, _v in demoted
-                               if e.get("name"))[:8]))
-    return {"admitted": admitted, "evidence": evidence, "stats": stats,
-            "applied": True, "warnings": warnings}
 
 
-#: How much of a quote an evidence record keeps. 200 is the capture's own
-#: `quote` bound (``OUTPUT_CONTRACT``: "verbatim source text, <=200 chars"), so
-#: an evidence record is never longer than the quote it came from.
-QUOTE_MAX = 200
-
-
-def _evidence(
-    entity: Mapping, verdict: str, embed_list: Mapping, source: str | None,
+def _demoted_entity(
+    entity: Mapping, verdict: str, reason: str, embed_list: Mapping,
+    source: str | None,
 ) -> dict:
-    """One demoted mention as an evidence record — quote, source, what it supports."""
+    """One demoted mention — quote, source, what it supports, and WHY.
+
+    The ``verdict`` is the class (``not_typed`` / ``not_declared`` /
+    ``ungrounded_entity`` / ``standalone_minutiae``); ``reason`` is the tier that
+    decided it, so a reader never has to re-run the check to know which.
+    """
     name = str(entity.get("name") or "").strip()
     quote = ""
     supports: list[dict] = []
@@ -401,14 +1023,310 @@ def _evidence(
             if content:
                 supports.append({"section": section,
                                  "content": content[:QUOTE_MAX],
-                                 "point_id": item.get("id") or item.get("point_id")})
+                                 "point_id": item.get("id")
+                                 or item.get("point_id")})
     return {
+        "section": "entities",
         "name": name,
         "kind": str(entity.get("kind") or ""),
         "verdict": verdict,
+        "reason": reason,
         "quote": quote,
         "source": source,
         "supports": supports,
+        "_full_content": name,
+    }
+
+
+def _demoted_item(
+    section: str, item: Mapping, verdict: str, reason: str,
+    source: str | None,
+) -> dict:
+    """One demoted point/event. Keeps the FULL content for operator pruning."""
+    content = str(item.get("content") or "").strip()
+    return {
+        "section": section,
+        "name": content[:QUOTE_MAX],
+        "kind": str(item.get("pointKind") or item.get("eventKind") or ""),
+        "verdict": verdict,
+        "reason": reason,
+        "quote": str(item.get("quote") or "")[:QUOTE_MAX],
+        "source": source,
+        "supports": [],
+        "_full_content": content,
+    }
+
+
+def _assess_points_events(
+    embed_list: Mapping,
+    index: RawSourceIndex | None,
+    stats: dict,
+    source: str | None,
+    *,
+    transcript_in_prompt: bool,
+) -> tuple[list, list, list]:
+    """Ground + telemetry-gate the claim/event layers.
+
+    Runs BEFORE the entity pass on purpose: a surviving decision Event is one of
+    the telemetry escape hatches, and an entity is only worth grounding against a
+    batch whose claims already survived.
+    """
+    points = [p for p in (embed_list.get("points") or ())
+              if isinstance(p, Mapping)]
+    events = [e for e in (embed_list.get("events") or ())
+              if isinstance(e, Mapping)]
+    demoted: list[dict] = []
+    if index is None:
+        # No raw source supplied → grounding does not run (back-compat).
+        stats["points_admitted"] = len(points)
+        stats["events_admitted"] = len(events)
+        return list(points), list(events), demoted
+
+    kept_points: list[Mapping] = []
+    for point in points:
+        ok, reason = verify_quote_in_source(
+            point.get("quote"), point.get("content"), index,
+            is_event=False, transcript_in_prompt=transcript_in_prompt)
+        if ok:
+            kept_points.append(point)
+        else:
+            stats["ungrounded_quote"] += 1
+            demoted.append(_demoted_item("points", point, reason, reason, source))
+    kept_events: list[Mapping] = []
+    for event in events:
+        ok, reason = verify_quote_in_source(
+            event.get("quote"), event.get("content"), index,
+            is_event=True, transcript_in_prompt=transcript_in_prompt)
+        if ok:
+            kept_events.append(event)
+        else:
+            stats["ungrounded_event_quote"] += 1
+            demoted.append(
+                _demoted_item("events", event, reason, reason, source))
+
+    # Telemetry gate — needs the survivors (escape hatches a/b/c).
+    operators = embed_list.get("operators")
+    survivors = list(kept_points) + list(kept_events)
+    final_points: list[Mapping] = []
+    for point in kept_points:
+        if is_standalone_minutiae_point(
+                point, operators=operators, survivors=kept_points,
+                events=kept_events):
+            stats["standalone_minutiae_points"] += 1
+            demoted.append(_demoted_item(
+                "points", point, STANDALONE_MINUTIAE,
+                "telemetry-dominated with no epistemic bearing", source))
+        else:
+            final_points.append(point)
+    final_events: list[Mapping] = []
+    for event in kept_events:
+        if is_standalone_minutiae_point(
+                event, operators=operators, survivors=survivors,
+                events=kept_events):
+            stats["standalone_minutiae_points"] += 1
+            demoted.append(_demoted_item(
+                "events", event, STANDALONE_MINUTIAE,
+                "telemetry-dominated with no epistemic bearing", source))
+        else:
+            final_events.append(event)
+    stats["points"] = len(points)
+    stats["points_admitted"] = len(final_points)
+    stats["points_demoted"] = len(points) - len(final_points)
+    stats["events"] = len(events)
+    stats["events_admitted"] = len(final_events)
+    stats["events_demoted"] = len(events) - len(final_events)
+    return final_points, final_events, demoted
+
+
+def _keep_all(rows, points, events, stats, applied=False, **record) -> dict:
+    """The abstention shape: keep every layer unchanged, say why."""
+    stats["admitted"] = len(rows)
+    stats["points_admitted"] = len(points)
+    stats["events_admitted"] = len(events)
+    return {
+        "admitted": list(rows),
+        "admitted_points": list(points),
+        "admitted_events": list(events),
+        "demoted": [],
+        "stats": stats,
+        "applied": applied,
+        **record,
+    }
+
+
+def admission_test(
+    embed_list: Mapping,
+    *,
+    universe: frozenset[str] | None = None,
+    source: str | None = None,
+    edus: Sequence[Mapping] | None = None,
+    alias_origins: Mapping[str, Sequence[str]] | None = None,
+    transcript_in_prompt: bool = True,
+) -> dict:
+    """Run the admission test over one batch.
+
+    Returns::
+
+        {
+          "admitted":        [ entity rows, unchanged ],
+          "admitted_points": [ point rows that survived grounding + telemetry ],
+          "admitted_events": [ event rows that survived ],
+          "demoted":         [ {section, name, kind, verdict, reason, quote,
+                                source, supports, _full_content} ],
+          "stats":           {entities, admitted, demoted, not_typed,
+                              not_declared, ungrounded_entity, minutiae_entity,
+                              points, points_admitted, points_demoted,
+                              ungrounded_quote, standalone_minutiae_points,
+                              events, events_admitted, events_demoted,
+                              ungrounded_event_quote, transcript_in_prompt,
+                              abstained},
+          "applied":         bool,   # False = the test abstained
+          "warnings":        [...],
+        }
+
+    ⛔ **Back-compat contract.** ``edus is None`` (the planner/legacy callers that
+    pass no raw source) SKIPS grounding and the telemetry gate entirely — those
+    callers get exactly the pre-``#15710`` kind-only admission. When ``edus`` is
+    supplied (the real capture path always supplies it), grounding ALWAYS runs.
+
+    ⛔ **Scoped abstention.** An unreadable universe, an unreadable pack catalog,
+    or a batch where NOT ONE entity types into a declared kind → the premise is
+    absent, so every layer is kept and ``applied`` is ``False``. But a positive
+    grounding/telemetry finding is evidence, not uncertainty: the test never
+    abstains to suppress ``ungrounded_entity`` / ``ungrounded_quote`` /
+    ``standalone_minutiae``.
+    """
+    rows = [e for e in (embed_list.get("entities") or ())
+            if isinstance(e, Mapping)]
+    raw_points = [p for p in (embed_list.get("points") or ())
+                  if isinstance(p, Mapping)]
+    raw_events = [e for e in (embed_list.get("events") or ())
+                  if isinstance(e, Mapping)]
+    stats = _stats_skeleton(len(rows), len(raw_points), len(raw_events))
+    stats["transcript_in_prompt"] = bool(transcript_in_prompt)
+    warnings: list[str] = []
+
+    if not rows and not raw_points and not raw_events:
+        stats["abstained"] = "the batch named no entities"
+        return _keep_all(rows, raw_points, raw_events, stats,
+                         abstained=stats["abstained"], warnings=warnings)
+
+    if universe is None:
+        universe = declared_kind_universe()
+    if not universe:
+        stats["abstained"] = "the declared kind universe could not be read"
+        warnings.append(
+            "admission test abstained: no declared kind universe could be read, "
+            "so every entity was kept — a gate that cannot see the declarations "
+            "must not delete the graph")
+        return _keep_all(rows, raw_points, raw_events, stats,
+                         abstained=stats["abstained"], warnings=warnings)
+    if getattr(universe, "packs_read", True) is False:
+        # ⛔ THE ONE FAILURE THE EMPTY-SET ARM CANNOT SEE. Core's kinds are
+        # compiled in, so an unreadable PACK catalog still yields a non-empty
+        # universe — and grading against it would demote every pack-typed mention
+        # as `not_declared`, i.e. blame the extractor for a read that failed.
+        stats["abstained"] = ("the pack catalog could not be read — only core "
+                              "kinds were visible")
+        warnings.append(
+            "admission test abstained: the PACK catalog could not be read, so "
+            "only core kinds were visible — every entity was kept, because "
+            "'no installed pack declares this kind' is not a claim this run can "
+            "make")
+        return _keep_all(rows, raw_points, raw_events, stats,
+                         abstained=stats["abstained"], warnings=warnings)
+
+    index = build_raw_source_index(edus)
+
+    # ── claims/events first (a surviving decision Event is a telemetry escape) ──
+    admitted_points, admitted_events, demoted_items = _assess_points_events(
+        embed_list, index, stats, source,
+        transcript_in_prompt=transcript_in_prompt)
+
+    # ── entities second ──
+    admitted: list[Mapping] = []
+    demoted_entities: list[tuple[Mapping, str, str]] = []
+    declared_count = 0
+    grounding_fired = bool(demoted_items)
+    for entity in rows:
+        kind_verdict = classify_kind(entity.get("kind"), universe)
+        if kind_verdict != DECLARED:
+            demoted_entities.append((entity, kind_verdict, kind_verdict))
+            continue
+        declared_count += 1
+        if index is not None:
+            name = entity.get("name")
+            grounded, reason = verify_entity_in_source(
+                name, index, alias_origins=alias_origins)
+            if not grounded:
+                demoted_entities.append((entity, UNGROUNDED_ENTITY, reason))
+                stats["ungrounded_entity"] += 1
+                grounding_fired = True
+                continue
+            if is_minutiae_entity(name):
+                demoted_entities.append((entity, STANDALONE_MINUTIAE,
+                                         "bare operational telemetry"))
+                stats["minutiae_entity"] += 1
+                grounding_fired = True
+                continue
+        admitted.append(entity)
+
+    for _entity, verdict, _reason in demoted_entities:
+        if verdict == NOT_TYPED:
+            stats["not_typed"] += 1
+        elif verdict == NOT_DECLARED:
+            stats["not_declared"] += 1
+
+    if declared_count == 0 and not grounding_fired:
+        # ⛔ THE PREMISE IS ABSENT: not one entity in this batch types into a
+        # declared kind. Either the vocabulary did not load or the whole batch is
+        # untyped, and from here the two are indistinguishable — so the test
+        # ABSTAINS (keeps everything, says why) instead of deleting a capture.
+        stats["abstained"] = (
+            "not one entity in this batch types into a declared kind")
+        warnings.append(
+            "admission test abstained: no entity in this batch carried a "
+            "declared concept kind, which is indistinguishable from an "
+            "unreadable kind vocabulary — every entity was kept and the "
+            "demotion share is reported")
+        return _keep_all(rows, raw_points, raw_events, stats,
+                         abstained=stats["abstained"], warnings=warnings)
+
+    demoted = [
+        _demoted_entity(entity, verdict, reason, embed_list, source)
+        for entity, verdict, reason in demoted_entities
+    ] + demoted_items
+
+    stats["admitted"] = len(admitted)
+    stats["demoted"] = len(demoted_entities)
+    if demoted_entities:
+        by_kind = ", ".join(sorted({v for _e, v, _r in demoted_entities}))
+        warnings.append(
+            f"admission test: {len(demoted_entities)} of {len(rows)} mention(s) "
+            f"were demoted ({by_kind}) and kept in `demoted`, not as nodes: "
+            + ", ".join(sorted(str(e.get("name")) for e, _v, _r in demoted_entities
+                               if e.get("name"))[:8]))
+    if stats["points_demoted"]:
+        warnings.append(
+            f"admission test: {stats['points_demoted']} point(s) demoted — "
+            f"{stats['ungrounded_quote']} ungrounded quote(s), "
+            f"{stats['standalone_minutiae_points']} standalone telemetry; the "
+            "raw text remains in Source")
+    if stats["events_demoted"]:
+        warnings.append(
+            f"admission test: {stats['events_demoted']} event(s) demoted — "
+            f"{stats['ungrounded_event_quote']} ungrounded quote(s), "
+            f"{stats['standalone_minutiae_points']} standalone telemetry; the "
+            "raw text remains in Source")
+
+    return {
+        "admitted": admitted,
+        "admitted_points": admitted_points,
+        "admitted_events": admitted_events,
+        "demoted": demoted,
+        "stats": stats,
+        "applied": True,
+        "warnings": warnings,
     }
 
 
@@ -417,14 +1335,22 @@ def admit_entities(
     *,
     universe: frozenset[str] | None = None,
     source: str | None = None,
+    edus: Sequence[Mapping] | None = None,
+    alias_origins: Mapping[str, Sequence[str]] | None = None,
+    transcript_in_prompt: bool = True,
 ) -> dict:
     """Stage 4's entry point: the test, plus the entity list to materialise.
 
-    Returns the same record shape as :func:`admission_test` plus
-    ``entities`` — the list the write path should use. When the test abstained,
-    ``entities`` is the batch's own list, unchanged (see the module docstring's
-    "abstain, never destroy").
+    Returns the same record shape as :func:`admission_test` plus ``entities`` —
+    the list the write path should use. When the test abstained, ``entities`` is
+    the batch's own list, unchanged (see the module docstring's "abstain, never
+    destroy").
+
+    The signature is BACKWARD COMPATIBLE: every pre-``#15710`` caller keeps its
+    behaviour, because ``edus=None`` skips grounding and the telemetry gate.
     """
-    result = admission_test(embed_list, universe=universe, source=source)
+    result = admission_test(
+        embed_list, universe=universe, source=source, edus=edus,
+        alias_origins=alias_origins, transcript_in_prompt=transcript_in_prompt)
     result["entities"] = result["admitted"]
     return result

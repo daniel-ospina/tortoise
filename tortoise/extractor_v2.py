@@ -1607,9 +1607,12 @@ RESTATE, DON'T REINVENT: if the conversation states a root cause or a fact,
 preserve it exactly. Do NOT invent a "We believed X" opening unless the input
 supports it.
 
-The narrative should read like: "We believed X. The session revealed Y, which
-changed our approach to Z. The reasoning: A supports it, B undermines it, C
-tempers how much it matters."
+The narrative should read like: "The team decided Y because A; B undermines
+it and C tempers how much it matters." Restate what the session ACTUALLY said
+— never invent a prior belief, a reveal, or meta-commentary the input does not
+state. Every factual element (name, decision, cause, number) must be traceable
+to the input, because a downstream stage verifies each claim's quote against the
+raw source text.
 
 Granularity: the level of a decision (its resulting change in state, the
 tradeoffs and reasons behind) worth remembering in six months, per the
@@ -1985,7 +1988,7 @@ def _relation_narrowing_sentence() -> str:
 
 OUTPUT_CONTRACT = """{
   "entities": [{"name": str, "kind": str, "lifecycle": "created|changed|unchanged|superseded", "supersedes": "existing-id|null", "note": str|null}],
-  "events": [{"content": str, "eventKind": str, "about_entities": [str], "startedAt": "YYYY-MM-DD|YYYY-MM-DDThh:mm:ss|null", "slots": {"subject": [{"name": str, "kind": str, "confidence": float}], "object": [{"name": str, "kind": str, "confidence": float}], "event": [{"name": str, "kind": str, "confidence": float}]}}],
+  "events": [{"content": str, "eventKind": str, "about_entities": [str], "quote": str|null, "startedAt": "YYYY-MM-DD|YYYY-MM-DDThh:mm:ss|null", "slots": {"subject": [{"name": str, "kind": str, "confidence": float}], "object": [{"name": str, "kind": str, "confidence": float}], "event": [{"name": str, "kind": str, "confidence": float}]}}],  # "quote": VERBATIM source text (<=200 chars) from the SOURCE TRANSCRIPT (#15710) — consumed by the Stage-4 grounding check; never forwarded onto the Layer-1 payload
   "points": [{"content": str, "pointKind": "statement", "about_entities": [str], "when": "YYYY-MM-DD|null",
               "slots": {"subject": [...], "object": [...], "event": [...]},
               "tier": "A|B",            # Tier-A state-value marker (E2); omit = Tier-B
@@ -2312,7 +2315,8 @@ these, the VALUE is the fact and must survive verbatim:
 - content = the fact WITH the exact value ("my personal best 5K time is
   27:12", NOT "user has a personal best 5K time").
 - quote = the verbatim source sentence carrying the value (copy exactly,
-  <=200 chars, from the story — S1 preserves facts exactly).
+  <=200 chars, from the SOURCE TRANSCRIPT — never paraphrased from the S1
+  story, whose wording is not the source).
 - pointKind stays "statement". tier is a hint only — no special kind, no
   special retrieval, no per-tier pipeline.
 All other statement Points are tier:"B" (or omit tier).
@@ -2323,9 +2327,14 @@ a concrete value ("27:12", "6pm") into a label ("the value"); the verbatim
 value must be findable in the content or the point's `quote`.
 
 SOURCE ATTRIBUTION (E3): for every point emit `quote` = the EXACT
-conversation text the claim came from (verbatim, <=200 chars) and
-`source_turn_id` = the {index}: marker from the SOURCE TRANSCRIPT that
-asserted it. NEVER emit a speaker/role on the point — speaker is derived
+conversation text the claim came from, COPIED VERBATIM from the SOURCE
+TRANSCRIPT below (not from the S1 story, which is a summary) — <=200 chars,
+verbatim. `source_turn_id` = the {index}: marker from the SOURCE TRANSCRIPT
+that asserted it. ⛔ A downstream verifier checks the quote against the raw
+source text and DROPS the point when it is not there, so a paraphrase is a
+lost claim. Name in `about_entities` only entities the SOURCE TRANSCRIPT
+actually mentions — never a company, team, service or product from general
+knowledge. NEVER emit a speaker/role on the point — speaker is derived
 at read time from the source turn's existing speaker/[role].
 
 SEARCH KEYS (E3): emit 2-4 `search_keys` — paraphrases/synonyms a
@@ -4756,10 +4765,14 @@ Rules:
   a concrete value ("27:12", "6pm") into a label ("the value"); the verbatim
   value must be findable in the content or the point's `quote`.
 - SOURCE ATTRIBUTION (E3): for every point emit `quote` = the EXACT
-  conversation text the claim came from (verbatim, <=200 chars) and
-  `source_turn_id` = the {index}: marker from the SOURCE TRANSCRIPT that
-  asserted it. NEVER emit a speaker/role on the point — speaker is derived
-  at read time from the source turn's existing speaker/[role].
+  conversation text the claim came from, COPIED VERBATIM from the SOURCE
+  TRANSCRIPT (not the S1 story) — <=200 chars, verbatim. `source_turn_id` =
+  the {index}: marker from the SOURCE TRANSCRIPT that asserted it. ⛔ A
+  downstream verifier checks the quote against the raw source text and DROPS
+  the point when it is absent; a paraphrase is a lost claim. Name in
+  `about_entities` only entities the SOURCE TRANSCRIPT mentions — never one
+  from general knowledge. NEVER emit a speaker/role on the point — speaker is
+  derived at read time from the source turn's existing speaker/[role].
 - SEARCH KEYS (E3): emit 2-4 `search_keys` — paraphrases/synonyms a
   questioner might use, plus the verbatim value tokens ("27:12",
   "five-K time"). The fact is findable when asked with different words.
@@ -15777,6 +15790,35 @@ def _prune_held_operators(operators: object,
     return kept, dropped
 
 
+def _prune_held_relations(relations: object,
+                          held_surfaces: set[str]) -> tuple[list, int]:
+    """Drop every entity↔entity RELATION that names a held surface.
+
+    ``#15710``: a demoted entity is not materialised, and a relation whose
+    ``src``/``dst`` is that entity is an edge to a node this capture will not
+    write. ``_strip_carriers`` and ``_prune_held_operators`` already cover the
+    claim and operator halves of the same hold; without this third half the
+    relation survives to the write path and dangles (#10999).
+    """
+    if not isinstance(relations, list):
+        return [], 0
+    held = {_norm(h) for h in held_surfaces if str(h or "").strip()}
+    if not held:
+        return list(relations), 0
+    kept: list = []
+    dropped = 0
+    for rel in relations:
+        if not isinstance(rel, dict):
+            kept.append(rel)
+            continue
+        endpoints = [str(rel.get(k) or "").strip() for k in ("src", "dst")]
+        if any(_norm(e) in held for e in endpoints if e):
+            dropped += 1
+            continue
+        kept.append(rel)
+    return kept, dropped
+
+
 def _mention_ref(claim: dict) -> str:
     """The claim's identity **as the write keeps it** — one window, one home.
 
@@ -17455,9 +17497,16 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # merged list is the shape the E4 union guard accepts (a `{**complete_list,
     # ...}` rebind is the shape it reds, by design).
     complete_list = dict(complete_list)
-    admission: dict = {"stats": {}, "evidence": [], "warnings": [],
+    admission: dict = {"stats": {}, "demoted": [], "admitted_points": [],
+                      "admitted_events": [], "warnings": [],
                       "applied": False}
-    if complete_list and (complete_list.get("entities") or []):
+    # #15710: the gate now also covers the CLAIM and EVENT layers, so it must run
+    # when the batch named no entities at all (an all-telemetry build log is
+    # exactly that shape). Triggering on `entities` alone was how `T-minutiae`
+    # kept minting standalone `Point`s: `admission_applied: false` on the one
+    # corpus that measures it.
+    if complete_list and any(complete_list.get(_k) for _k in
+                             ("entities", "points", "events")):
         try:
             from tortoise.admission import admit_entities, declared_kind_universe
 
@@ -17466,12 +17515,56 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 from tortoise.pack_state import graph_installed_namespaces
 
                 _installed = graph_installed_namespaces(sdk)
+            # Stage 1 may have renamed an entity to its store-canonical spelling
+            # BEFORE this stage runs, so grounding must also test the surface the
+            # batch arrived with — otherwise a legitimate store-reused alias is
+            # rejected as a phantom (`#15710` plan §1.2, validated).
+            _alias_origins: dict[str, tuple[str, ...]] = {}
+            for _cluster in (batch_norm.get("clusters") or ()):
+                if not isinstance(_cluster, dict):
+                    continue
+                _canon = str(_cluster.get("canonical") or "").strip()
+                if not _canon:
+                    continue
+                _alias_origins[_canon.casefold()] = tuple(
+                    _n for _n in (_cluster.get("names") or ())
+                    if isinstance(_n, str) and _n.strip())
+            # ⛔ Read the SAME cap the prompt renderer reads, never `len(edus)`:
+            # over `_SOURCE_TRANSCRIPT_CAP` the transcript is OMITTED from the
+            # prompt, so a verbatim quote cannot be expected and grounding must
+            # degrade honestly instead of blocking every claim in a long session.
+            _transcript_in_prompt = bool(edus) and bool(
+                _render_source_transcript(edus))
             _adm = admit_entities(
                 complete_list,
                 universe=declared_kind_universe(active=_installed),
-                source=f"session:{session_id}")
+                source=f"session:{session_id}",
+                edus=edus,
+                alias_origins=_alias_origins,
+                transcript_in_prompt=_transcript_in_prompt)
             admission = {k: _adm.get(k) for k in
-                         ("stats", "evidence", "warnings", "applied")}
+                         ("stats", "demoted", "admitted_points",
+                          "admitted_events", "warnings", "applied")}
+            if _adm.get("applied"):
+                # ── CLAIM / EVENT LAYER (#15710) ──
+                # Grounding and the telemetry boundary are decided per ITEM, so
+                # the section is replaced with exactly what survived — item
+                # assignment on the merged list, never a rebind (the E4 union
+                # guard reds a rebind, see below). A blocked point/event's
+                # content is collected so any operator endpoint naming it is
+                # pruned: `execute_embed`'s #2552 mint pass materialises an
+                # unresolvable endpoint as a fabricated statement Point.
+                _blocked_contents: set[str] = set()
+                for _item in (_adm.get("demoted") or ()):
+                    if not isinstance(_item, dict):
+                        continue
+                    _full = str(_item.get("_full_content") or "").strip()
+                    if _full:
+                        _blocked_contents.add(_full)
+                if isinstance(complete_list.get("points"), list):
+                    complete_list["points"] = list(_adm["admitted_points"])
+                if isinstance(complete_list.get("events"), list):
+                    complete_list["events"] = list(_adm["admitted_events"])
             if _adm.get("applied"):
                 # ONE list, so the demoted mentions cannot leak back in through
                 # a later stage that reads `complete_list["entities"]`.
@@ -17507,8 +17600,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 #   emptying the reference silently turned an admissible MERGE
                 #   into a NOOP (`stats["merges"]` 1 → 0) — the write path losing
                 #   a verdict nobody asked it to reconsider.
-                _demoted_rows = [e for e in (_adm.get("evidence") or [])
-                                 if isinstance(e, dict)]
+                _demoted_rows = [e for e in (_adm.get("demoted") or [])
+                                 if isinstance(e, dict)
+                                 and e.get("section") == "entities"]
                 _entities_now = [x for x in (complete_list.get("entities") or [])
                                  if isinstance(x, dict)]
 
@@ -17579,7 +17673,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     # row of a different kind that WAS stripped keeps its evidence
                     # (and its quote), or the strip warning below would point at a
                     # record that no longer exists.
-                    admission["evidence"] = [
+                    admission["demoted"] = [
                         e for e in _demoted_rows if _row_key(e) not in _restored_keys]
                     _restored_names = sorted(k[0] for k in _restored_keys)
                     _adm_stats_r = admission.setdefault("stats", {})
@@ -17605,20 +17699,20 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     # (measured: warnings named `Tortoise` as EVIDENCE while
                     # `evidence` was empty and `Tortoise` was a written node).
                     _remaining = [str(e.get("name") or "").strip()
-                                  for e in (admission.get("evidence") or [])
+                                  for e in (admission.get("demoted") or [])
                                   if str(e.get("name") or "").strip()]
                     admission["warnings"] = [
                         w for w in (admission.get("warnings") or [])
                         if not (isinstance(w, str)
-                                and "kept as EVIDENCE, not nodes" in w)]
+                                and "were demoted" in w)]
                     if _remaining:
                         admission["warnings"].append(
                             f"admission test: {len(_remaining)} of "
                             f"{(admission.get('stats') or {}).get('entities', len(_remaining))}"
-                            " mention(s) typed into no declared kind and were "
-                            "kept as EVIDENCE, not nodes: "
+                            " mention(s) were demoted and kept in `demoted`, "
+                            "not as nodes: "
                             + ", ".join(sorted(_remaining)[:8]))
-                if _strip_names:
+                if _strip_names or _blocked_contents:
                     # ⛔ BOTH halves, and all-or-nothing: `_strip_carriers` and
                     # `_prune_held_operators` are the two helpers EVERY hold in
                     # this module uses (#11021 `route_mentions`, #11653
@@ -17629,37 +17723,36 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         complete_list.get("points"), _strip_names)
                     _kept_evs, _n_evs = _strip_carriers(
                         complete_list.get("events"), _strip_names)
+                    # The operator/relation hold covers the BLOCKED CLAIM contents
+                    # too: a demoted point's text can be an operator endpoint (an
+                    # unresolvable one is minted as a fabricated statement Point by
+                    # `execute_embed`'s #2552 pass), and a relation whose endpoint
+                    # is a stripped entity dangles at the write path.
+                    _held_all = set(_strip_names) | set(_blocked_contents)
                     _kept_ops, _n_ops = _prune_held_operators(
-                        complete_list.get("operators"), _strip_names)
-                    # ⛔ THE OPERATOR HALF IS NOT OPTIONAL. `execute_embed`'s
-                    # mint-before-wire pass (#2552) materialises an unresolvable
-                    # operator endpoint as a fabricated statement Point, and its
-                    # entity guard reads `emitted_entity_names` — built from the
-                    # ADMITTED payload entities. Demoting a mention therefore
-                    # DISARMS the guard that refused to mint it, and an operator
-                    # naming that mention comes back as a claim node: the stage
-                    # whose whole purpose is "this mention never becomes a node"
-                    # would manufacture one out of it (measured: a demoted
-                    # `build #812` operator endpoint minted as a statement Point
-                    # under a resolved lookup; the embedded backend's #10997 S3
-                    # hold masks it, which is why no test reds).
+                        complete_list.get("operators"), _held_all)
+                    _kept_rels, _n_rels = _prune_held_relations(
+                        complete_list.get("relations"), _held_all)
                     for _sec, _kept in (("points", _kept_pts),
                                         ("events", _kept_evs),
-                                        ("operators", _kept_ops)):
+                                        ("operators", _kept_ops),
+                                        ("relations", _kept_rels)):
                         if isinstance(complete_list.get(_sec), list):
                             complete_list[_sec] = _kept
                     _adm_stats = admission.setdefault("stats", {})
                     _adm_stats["points_refs_stripped"] = _n_pts
                     _adm_stats["events_refs_stripped"] = _n_evs
                     _adm_stats["operators_dropped"] = _n_ops
-                    if _n_pts or _n_evs or _n_ops:
+                    _adm_stats["relations_dropped"] = _n_rels
+                    if _n_pts or _n_evs or _n_ops or _n_rels:
                         admission.setdefault("warnings", []).append(
-                            "admission test: a NOT-TYPED demotion owes both "
-                            "Layer-1 reference sets and the operator mint guard "
-                            f"(`about_entities ⊆ entities`) — stripped {_n_pts} "
-                            f"point(s) / {_n_evs} event(s) and dropped {_n_ops} "
-                            "operator(s) that named one; each mention is in "
-                            "`evidence` with the quote it came from")
+                            "admission test: a demotion owes both Layer-1 "
+                            "reference sets and the operator/relation mint "
+                            "guard (`about_entities ⊆ entities`) — stripped "
+                            f"{_n_pts} point(s) / {_n_evs} event(s) and dropped "
+                            f"{_n_ops} operator(s) / {_n_rels} relation(s) that "
+                            "named one; each demoted mention is in `demoted` "
+                            "with the quote it came from")
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
             errors.append(
                 f"admission test failed: {type(e).__name__}: {e} — every "
@@ -18146,9 +18239,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # one bound to an existing id and by WHICH rung, so "the batch normalised"
     # is a record rather than a claim.
     result["batch_normalisation"] = batch_norm
-    # #14910 stages 3+4: the ADMISSION record (what was kept as evidence instead
-    # of becoming a node, with its quote and source) and the CONNECTION record
-    # (each connection with the band and rung that decided it, plus the NAND
+    # #14910 stages 3+4 / #15710: the ADMISSION record (what was demoted instead
+    # of becoming a node, with its verdict, quote and source) and the CONNECTION
+    # record (each connection with the band and rung that decided it, plus the NAND
     # triage beside its cosine baseline). Both additive, both always present, so
     # "the mechanism acted" is a record rather than a claim.
     result["admission"] = admission
@@ -18162,6 +18255,20 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         result["stats"]["admission_admitted"] = _adm_stats.get("admitted", 0)
         result["stats"]["admission_demoted"] = _adm_stats.get("demoted", 0)
         result["stats"]["admission_applied"] = bool(admission.get("applied"))
+        # #15710 additive buckets: each grounding/telemetry failure gets its own
+        # name so an operator cannot read a demotion spike as one cause.
+        result["stats"]["admission_ungrounded_entities"] = _adm_stats.get(
+            "ungrounded_entity", 0)
+        result["stats"]["admission_ungrounded_quotes"] = (
+            int(_adm_stats.get("ungrounded_quote") or 0)
+            + int(_adm_stats.get("ungrounded_event_quote") or 0))
+        result["stats"]["admission_minutiae_blocked"] = (
+            int(_adm_stats.get("minutiae_entity") or 0)
+            + int(_adm_stats.get("standalone_minutiae_points") or 0))
+        result["stats"]["admission_points_demoted"] = _adm_stats.get(
+            "points_demoted", 0)
+        result["stats"]["admission_events_demoted"] = _adm_stats.get(
+            "events_demoted", 0)
         _cd_stats = connection_dispatch.get("stats") or {}
         for _k in ("nand", "families"):
             if _k == "families":

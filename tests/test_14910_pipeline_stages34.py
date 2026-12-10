@@ -57,12 +57,25 @@ def _fake_model(embed):
     return _Model
 
 
-def _capture_with(sdk, monkeypatch, embed):
+#: ``#14911``'s ``T-minutiae`` build log, verbatim from the corpus, with the
+#: one real entity the document also names. The quote below must GROUND in this
+#: text (`#15710`): a synthetic quote that is absent from the raw source is an
+#: ungrounded quote, which is a different finding from the one this arm tests.
+BUILD_LOG = (
+    "build #812 started 14:32:07. TICKET-4471 queued. lint ok. typecheck ok. "
+    "214 tests passed, 0 failed, 3 skipped. p99 latency 210 ms. deployed to "
+    "staging at 14:41:55. Build #812 is green. Tortoise ships memory "
+    "re-injection.")
+
+
+def _capture_with(sdk, monkeypatch, embed,
+                  conversation: list[dict] | None = None):
     import tortoise.sdk as sdk_mod
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     monkeypatch.setattr(sdk_mod, "_V2SessionMock", _fake_model(embed))
     return sdk._capture_session(
-        [{"role": "user", "content": "Tortoise ships memory re-injection."}])
+        conversation
+        or [{"role": "user", "content": "Tortoise ships memory re-injection."}])
 
 
 def test_the_parent_edge_is_written_when_the_story_states_it(sdk, monkeypatch):
@@ -123,7 +136,8 @@ def test_a_build_log_mention_does_not_become_a_node(sdk, monkeypatch):
         "operators": [], "chain_notes": [], "link_before_create": [],
         "relations": [],
     }
-    res = _capture_with(sdk, monkeypatch, embed)
+    res = _capture_with(sdk, monkeypatch, embed,
+                        [{"role": "user", "content": BUILD_LOG}])
     assert res.get("errors") == [], res.get("errors")
     proj = sdk._get_proj()
     names = {r[0] for r in proj.g.ro_query(
@@ -133,12 +147,26 @@ def test_a_build_log_mention_does_not_become_a_node(sdk, monkeypatch):
     assert "TICKET-4471" not in names, names
     admission = res["admission"]
     assert admission["applied"] is True
-    demoted = {e["name"] for e in admission["evidence"]}
-    assert demoted == {"build #812", "TICKET-4471"}, admission["evidence"]
-    evidence = next(e for e in admission["evidence"] if e["name"] == "build #812")
+    # Only the ENTITY layer's demotions are named here; the claim layer's are
+    # asserted below.
+    demoted = {e["name"] for e in admission["demoted"]
+               if e["section"] == "entities"}
+    assert demoted == {"build #812", "TICKET-4471"}, admission["demoted"]
+    evidence = next(e for e in admission["demoted"] if e["name"] == "build #812")
     assert evidence["quote"].startswith("build #812 started 14:32:07")
-    assert evidence["source"], "an evidence record carries its source"
-    assert evidence["supports"], "an evidence record says what it supports"
+    assert evidence["source"], "a demoted record carries its source"
+    assert evidence["supports"], "a demoted record says what it supports"
+    # ⛔ #15710: the build-log status line is standalone telemetry, so it does
+    # not mint a `Point` either — the raw text remains in Source.
+    assert admission["stats"]["standalone_minutiae_points"] == 1, admission
+    assert res["stats"]["admission_points_demoted"] == 1, res["stats"]
+    # Nothing from the claim layer reaches the payload: the demoted point is not
+    # minted. (`MATCH (p:Point)` would also find the capture's own Source turn,
+    # which is the raw text the owner ruling says the telemetry belongs in.)
+    assert admission["admitted_points"] == [], admission["admitted_points"]
+    assert any(e.get("section") == "points" and
+               e.get("verdict") == "standalone_minutiae"
+               for e in admission["demoted"]), admission["demoted"]
 
 
 def test_the_capture_records_what_the_two_stages_decided(sdk, monkeypatch):
@@ -155,7 +183,8 @@ def test_the_capture_records_what_the_two_stages_decided(sdk, monkeypatch):
         "operators": [], "chain_notes": [], "link_before_create": [],
         "relations": [],
     }
-    res = _capture_with(sdk, monkeypatch, embed)
+    res = _capture_with(sdk, monkeypatch, embed,
+                        [{"role": "user", "content": "Tortoise p99 was 210 ms."}])
     assert res.get("errors") == [], res.get("errors")
     for key in ("admission", "connection_dispatch"):
         assert key in res, key
