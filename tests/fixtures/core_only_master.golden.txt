@@ -8,7 +8,6 @@ OBJECTS (core)
 - core:user — A user
 - core:skill — A skill
 - core:tool — A tool, CLI, or utility
-- core:agent — An agent
 - core:workflow — A reusable procedural sequence
 - core:agreement — An agreement
 - core:standard — A standard, spec, or canonical reference
@@ -26,6 +25,7 @@ SUBJECTS (core)
 - core:role — A role — a defined function or position held by a person or a team
 - core:legalPerson — A legal person — an entity with legal standing (company, foundation, org)
 - core:naturalPerson — A natural person — an individual human being
+- core:agent — An agent — a non-human actor (a software/AI agent) whose assertions can be attributed; not a person and not a tool: the identity that asserted, not the mechanism that ran
 
 POINTS
 - statement — A rationale — a justification, or an argument for or against, another entity (including Points); or bearing on the relevance between entities via the operator (a mitigation or a relevance boost)

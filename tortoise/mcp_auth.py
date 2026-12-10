@@ -1927,7 +1927,33 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
 
         tenant_scope = _record_tenant_scope(
             org, control_plane_ids=is_supabase_enabled())
-        with tenant_scope:
+        # #15707 axis 3: bind the RECORDING audit context for this request —
+        # the caller-declared harness/client/model/session the harness sent as
+        # headers. It is a SCOPE beside `tenant_scope` for the same reason that
+        # one is: a bare `set` cannot be un-set, and a credential-attested org
+        # resolution is per-request. `from_headers` returns None when the
+        # request declares nothing, which binds nothing — so an MCP client that
+        # sends neither an `X-Tortoise-*` header NOR a protocol
+        # `Mcp-Session-Id` binds no recorder for THIS request; a
+        # `Mcp-Session-Id` alone is a declaration, and it records transport +
+        # session.
+        #
+        # ⛔ That is the REQUEST side only, and it is half the additivity
+        # contract — this middleware is not what writes the journal line. The
+        # SDK resolves the recorder on its own, per write: `_emit_event` ->
+        # `_recorded_by_envelope()` -> `recording_context.resolve()`, whose
+        # last step falls back to `from_env()`. So a journal line stays
+        # byte-identical to what shipped before this ONLY when the MCP server
+        # PROCESS declares no recorder either: if it exports
+        # `TORTOISE_HARNESS` / `TORTOISE_CLIENT` / `TORTOISE_MODEL` /
+        # `TORTOISE_SESSION_ID` (any capture field other than transport),
+        # `resolve()` returns that context and every write of a request that
+        # declared neither header DOES carry `recorded_by`. The environment is
+        # a declaration too — just not this request's.
+        from tortoise.recording_context import from_headers, use_recording_context
+        recording_scope = use_recording_context(
+            from_headers(request.headers, transport="mcp-http"))
+        with tenant_scope, recording_scope:
             return await call_next(request)
 
 
@@ -1967,8 +1993,15 @@ class TransportModeMiddleware(BaseHTTPMiddleware):
         _current_actor_user_id.set(None)
         from tortoise.transport import _selfhost_transport
         _selfhost_transport.set(True)
+        # #15707 axis 3: the same recording-audit capture as the tenant lane
+        # above — a self-host deployment's HTTP MCP client declares itself the
+        # same way, and this lane has no org resolution to hang it on.
+        from tortoise.recording_context import from_headers, use_recording_context
+        recording_scope = use_recording_context(
+            from_headers(request.headers, transport="mcp-http"))
         try:
-            return await call_next(request)
+            with recording_scope:
+                return await call_next(request)
         finally:
             _selfhost_transport.set(False)
 

@@ -3897,7 +3897,6 @@ def _hand_built_master() -> dict:
             "core:user": "A user",
             "core:skill": "A skill",
             "core:tool": "A tool, CLI, or utility",
-            "core:agent": "An agent",
             "core:workflow": "A reusable procedural sequence",
             "core:agreement": "An agreement",
             "core:standard": "A standard, spec, or canonical reference",
@@ -3927,6 +3926,13 @@ def _hand_built_master() -> dict:
                                 "standing (company, foundation, org)",
             "core:naturalPerson": "A natural person — an individual human "
                                   "being",
+            # #15707 (owner ruling 2026-12-09, 4C): `agent` is an actor
+            # identity — a §5 SUBJECT kind, not an Object kind. Order matches
+            # `extractor_v2.SUBJECTS` (the production master's insertion order).
+            "core:agent": "An agent — a non-human actor (a software/AI agent) "
+                          "whose assertions can be attributed; not a person "
+                          "and not a tool: the identity that asserted, not "
+                          "the mechanism that ran",
         },
         "points": {
             "statement": "A rationale — a justification, or an argument for "

@@ -9833,6 +9833,49 @@ def _parse_transcript(text: str) -> list:
     return turns
 
 
+#: How much of a PROSE error body to keep. Nothing reads these by structure.
+_ERROR_BODY_CHARS = 500
+#: How much of a MACHINE-READABLE error body to keep — generous on purpose, see
+#: :func:`_bounded_error_body`.
+_ERROR_JSON_CHARS = 8192
+
+
+def _bounded_error_body(body: str) -> str:
+    """The refusal body, truncated ONLY where truncation cannot make it unreadable.
+
+    ⛔ A MACHINE-READABLE body is kept INTACT (up to a generous ceiling), because
+    cutting it mid-JSON is how a client loses the `code=` that decides what to DO.
+    Measured (#14700 review) on the WIRE — starlette's `JSONResponse.render`
+    (`ensure_ascii=False`, `separators=(",", ":")`, the `{"detail": …}` envelope a
+    client actually receives): the graph-layer "recording is disabled" `409` is
+    `486` chars / `488` B for `default`, `497` / `499` for the `g_<16hex>` id that
+    `sdk._graph_create` and `supabase_control` mint (it FITS under 500), and
+    `507` / `509` for the `g_<26hex>` id `_provision_graph` mints through
+    `_short_id()` — so the old unconditional ``[:500]`` slice cut the arm a
+    per-graph override on a provisioned graph actually produces.
+    ⛔ The ids are the ones this control plane MINTS (`graph_identity`:
+    `g_[0-9a-f]{8,32}`, "every mint"); a UUID-shaped id is not a graph id here and
+    no row carries one, so it is not the fixture this bound was measured against.
+    What it cost was the `message` (the sentence), and BEFORE the client grew its
+    prefix reader (`capture_spool._refusal_field_prefix`, this stack)
+    `_parsed_refusal_code` answered ``None`` too, so the policy refusal fell back to
+    `capture_state_conflict` and the capture was retried forever with the wrong
+    label. The TEAM-layer typed body is `264` B, which is why no existing test saw
+    it: the truncation only bites the LONGER of the two arms.
+
+    A PROSE body stays bounded at 500 characters: nothing parses it, and an
+    unbounded diagnostic line is its own problem. The 8 KiB ceiling still bounds a
+    hostile or buggy server: `_parse_error_body` has already read the whole body
+    into memory, so this bounds the COPY that reaches logs and `status.json`.
+    """
+    if not isinstance(body, str):
+        return str(body)[:_ERROR_BODY_CHARS]
+    stripped = body.lstrip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        return body[:_ERROR_JSON_CHARS]
+    return body[:_ERROR_BODY_CHARS]
+
+
 def _session_post(api_key: str, api_url: str):
     """Build the POST callable the capture spool replays through (#3963).
 
@@ -9851,6 +9894,7 @@ def _session_post(api_key: str, api_url: str):
         UNRECORDED_OUTCOME_KEY,
         UNRECORDED_OUTCOME_VALUE,
         PostOutcome,
+        header_retry_after,
     )
 
     def handle(payload: dict) -> PostOutcome:
@@ -9957,8 +10001,19 @@ def _session_post(api_key: str, api_url: str):
                 body = e.read().decode("utf-8", "replace") if e.fp else ""
             except Exception as read_exc:
                 body = f"<error body unreadable: {read_exc}>"
+            # #14700: the WAIT may live only in the header (a pre-#14704 server
+            # sends `Retry-After` with a bare prose body), and it is what tells the
+            # in-flight conflict from the recording-disabled POLICY — one clears by
+            # waiting, the other does not. `header_retry_after` is total, and a
+            # header read must never be the thing that fails an entry.
+            try:
+                advertised = header_retry_after(e.headers.get("Retry-After")) \
+                    if e.headers is not None else None
+            except Exception:
+                advertised = None
             return _refused(PostOutcome(ok=False, status=e.code,
-                                        detail=body[:500]))
+                                        detail=_bounded_error_body(body),
+                                        retry_after_s=advertised))
         except URLError as e:
             return _refused(PostOutcome(ok=False, status=None,
                                         detail=str(getattr(e, "reason", e))))
@@ -10196,6 +10251,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
         flush_spool,
         outcome_unrecorded,
         read_spool_meta,
+        refusal_label,
     )
     if not capture_consent_enabled():
         # Durable + one-time: a stale copied hook discards this stderr
@@ -10285,9 +10341,17 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
         # TRANSIENT (network / 5xx / retryable 4xx): the capture is DURABLE in
         # the spool — report the deferral honestly and exit 0 (the data is not
         # lost; the hook must never be blocked by a capture failure).
+        # ⛔ #14700: this line is THE retry line of the hook-driven capture path
+        # (`claude-hooks/session-end.sh`, `codex-hooks/session-end.sh` read this
+        # stderr into the capture-error breadcrumb), and it used to print a bare
+        # status — `... will retry (409)` — which is the exact unlabelled shape the
+        # issue measured. `refusal_label` is total (a server-sent `detail.code`
+        # first, else the class), so it cannot lose its `code=` and a 409 here names
+        # itself (`capture_session_in_flight` / `capture_state_conflict`) instead of
+        # reading like a rate.
         print(
             f"capture deferred: session {session_id} is spooled and will retry "
-            f"({outcome.status if outcome.status is not None else 'network error'})",
+            f"({refusal_label(outcome.status, outcome.detail)})",
             file=_sys.stderr,
         )
         print(f"Spooled session: {session_id}")
@@ -10789,7 +10853,13 @@ def _cmd_session_drain(api_key: str, api_url: str,
         capture_consent_enabled,
         record_capture_declined,
     )
-    from tortoise.capture_spool import flush_spool, reset_terminal_entries, spool_dir
+    from tortoise.capture_spool import (
+        flush_spool,
+        refusal_code_list,
+        refusal_label,
+        reset_terminal_entries,
+        spool_dir,
+    )
     if not capture_consent_enabled():
         record_capture_declined()
         print(f"spool drain: capture declined — {CAPTURE_DECLINED_HINT}",
@@ -10841,6 +10911,62 @@ def _cmd_session_drain(api_key: str, api_url: str,
               f") — pass ended{yields}; nothing charged to any entry's attempts, "
               f"resumes on the next opportunity",
               file=_sys.stderr)
+    if summary.conflict is not None:
+        # #14700: a CONFLICT is named, and named APART from capacity. Before this,
+        # a 409 reached this screen as one more `deferred` — the same shape a full
+        # box produces — and the retry log line carried no `code` at all
+        # (`HTTP 409 retry_after=30s`, measured 2026-11-25), so "we are over
+        # quota" and "two producers raced this session" were the same sentence.
+        #
+        # ⛔ `code` is printed unconditionally: `conflict_refusal` guarantees one
+        # (`capture_session_in_flight` from a typed server, `capture_state_conflict`
+        # otherwise), so an unlabelled conflict line is not reachable from here —
+        # and the sentence says out loud what a 409 is NOT, because the operator's
+        # next action differs: wait for the racing writer to finish (in flight) or
+        # reverse the recording policy (state conflict), never "buy a plan".
+        # ⛔ THREE DIFFERENT COUNTS, and they must not be derived from one another
+        # (review finding): a refusal was SEEN (`conflict_refusals`), the entry
+        # went onto its backoff clock (`conflict_deferred`), or a concurrent writer
+        # filed the same content first (`conflict_skipped`) — in which case
+        # promising a retry would be false. They are CONFLICT-SCOPED: subtracting
+        # the pass-wide `deferred` (which also counts 5xx and quota deferrals)
+        # attributed another entry's deferral to the conflict and suppressed the
+        # skipped clause, in both legs. `refusal_label` is the ONE code-bearing
+        # formatter, so the label cannot be lost here either.
+        seen = summary.conflict_refusals
+        # ⛔ THE CODE PRINTED IS THE RECORDABLE ONE, not the last entry the loop
+        # happened to see (review finding) — and, only when nothing is recordable,
+        # the last one seen. `summary.conflict` is LAST-WINS
+        # (`_flush_one` overwrites it per entry), while `conflict_record` is the
+        # class no client-side wait clears — the one the box is actually IN, and
+        # the one the operator must act on. Printing the last-observed conflict
+        # made a MIXED pass name the benign in-flight race on a box whose durable
+        # `status.json` correctly said the recording-disabled policy: the "one
+        # label for two causes" confusion #14700 exists to remove, in the
+        # direction where the advice ("it clears itself") is wrong. The recordable
+        # class already exists at print time (`capture_spool`'s `conflict_record`
+        # arm) — it simply was not the value rendered. A conflict that is not
+        # recorded either clears itself (in-flight, or a wait) or RESOLVED inside
+        # the pass through the `conflict_skipped` branch (a peer drainer filed the
+        # same content first), so the last-observed one is then the honest answer.
+        conflict = summary.conflict_record or summary.conflict
+        # #14700: the POLICY arm is TERMINAL — the entry was recorded and KEPT, not
+        # re-armed for a retry, so a line promising "deferred on their own backoff
+        # clock" would be false for it. Named on the same line as the code that
+        # decided it.
+        terminal = (" — TERMINAL: kept on disk, not retried (re-arm with "
+                    "'tortoise session drain --retry-terminal')"
+                    if conflict.get("terminal") else "")
+        print(f"spool drain: capture conflict "
+              f"({refusal_label(conflict.get('status'),
+                                str(conflict.get('detail') or ''))}"
+              f") — {seen} refusal{'s' if seen != 1 else ''}, "
+              f"{summary.conflict_deferred} deferred on their own backoff clock"
+              + (f", {summary.conflict_skipped} already filed by a concurrent "
+                 f"writer (skipped)" if summary.conflict_skipped else "")
+              + "; NOT a capacity refusal, nothing was dropped"
+              + terminal,
+              file=_sys.stderr)
     # #4197: a store-only 2xx delivered by THIS drain is the same silent loss
     # the ledger exists to close — turns stored, no import receipt (by design),
     # the capture-failure breadcrumb cleared by the 2xx, and no local record
@@ -10859,7 +10985,12 @@ def _cmd_session_drain(api_key: str, api_url: str,
     if summary.attempted or summary.discarded or summary.probe_refusals \
             or summary.held_by_backoff or summary.terminal:
         print(
-            f"spool drain: filed {summary.filed}, deferred {summary.deferred}, "
+            f"spool drain: filed {summary.filed}, deferred {summary.deferred} "
+            # #14700: WHICH refusal — `deferred N` alone counted refusals without
+            # naming one, so a 409 (a policy no wait clears) and a 429 (the box at
+            # its ceiling) read identically here. Total by construction, so no
+            # deferral is ever counted without a label.
+            f"({refusal_code_list(summary.refusal_codes)}), "
             f"skipped {summary.skipped} "
             f"({summary.held_by_backoff} waiting on backoff), "
             f"held back {summary.held_back}, "
@@ -12335,6 +12466,7 @@ def _cmd_sessions_import(args) -> int:
                 _terminal_marker,
                 capture_key,
                 read_spool_meta,
+                refusal_label,
                 spool_dir,
                 write_spool_entry,
             )
@@ -12401,8 +12533,19 @@ def _cmd_sessions_import(args) -> int:
                     # treats a window beyond now + RETRY_MAX as corrupt and files
                     # it IMMEDIATELY, so claiming a drain is pointless there
                     # would be the opposite lie.
+                    #
+                    # ⛔ #14700: THE RETRY LINE NAMES ITS CAUSE. `refusal_code`
+                    # is total (a server-sent `detail.code` wins, else the class
+                    # supplies one), so this loop can never print the shape the
+                    # issue measured — `HTTP 409 retry_after=30s` with nothing to
+                    # triage — and the sentence says which family of refusal it
+                    # is, because a 409's next action (wait for the racing writer)
+                    # is not a 429's (wait for a slot) and is not a 402's (buy
+                    # points).
                     print(f"Spooled session: {session_id} — a retry is waiting "
-                          "on the backoff window; a later drain will file it.",
+                          "on the backoff window (last: "
+                          f"{refusal_label(status, detail)}); "
+                          "a later drain will file it.",
                           file=_sys.stderr)
                 else:
                     # Name the command: only the claude/pi SessionStart hook
