@@ -41161,13 +41161,47 @@ class TortoiseSDK:
         return raw_entry(rows[0][0], source_id=(rows[0][0] or {}).get("url"))
 
     def _provenance(self, point_id: str) -> dict:
-        """Provenance chain — "Who decided this?" Point → Subject → delegation."""
+        """Provenance chain — "Who decided this?" Point → Subject → delegation.
+
+        ⛔ BOTH ARMS PUBLISH FROM A FILTERED VIEW (#14630, closed here at the
+        callee; the #15707 decision relay 2026-12-09 item 1 is the owner ruling:
+        *"Fetch `labels(p)` alongside `properties(p)` and route BOTH `point` and
+        every `delegation` neighbour through `publishable_payload(props,
+        labels)`"*).
+
+        The POINT arm was the half that survived every earlier attempt. The
+        defect, measured by the owner on #14630 and reproduced on this tree:
+        one response withheld `content` from `entity` and published it under
+        `evidence.provenance.point` — because `_get_point` returns EVERY stored
+        property and this arm copied `content` out of it unconditionally. For a
+        hybrid `(:Point:Source)` (a shape the repo treats as production-real:
+        `hosted_backup`'s "add a SERVED label" remedy, an SDK/direct-edge write)
+        `content`/`text` are undeclared on the `:Source` half, so the
+        deny-by-default rule withholds them — in the OTHER arm of the same
+        response. One of the two arms had to move, and the ruling moved this one.
+
+        For a PLAIN `:Point` (every product writer) `label_set_publishable` is
+        true, `publishable_payload` returns the map unchanged, and this arm is
+        byte-identical to what it published before — `content` is a Point's own
+        body and stays published.
+        """
         point = self._get_point(point_id)
         if not point:
             return {"error": f"Point {point_id} not found"}
         author = point.get("authoredBy", "")
-        chain = {"point": {"id": point_id, "content": (point.get("content") or "")[:200],
-                           "authoredBy": author}}
+        proj = self._get_proj()
+        # The label SET, never the single branch label: a `:Point` that also
+        # carries `:Source` must be graded on both, and `labels()` order is
+        # allocation-dependent so a one-label rule cannot be right.
+        _labels_rows = proj.g.query(
+            "MATCH (p:Point {id:$pid}) RETURN labels(p)",
+            params={"pid": point_id},
+        ).result_set
+        _point_view = publishable_payload(
+            point, (list(_labels_rows[0][0] or []) if _labels_rows else ["Point"]))
+        chain = {"point": {"id": point_id,
+                           "content": (_point_view.get("content") or "")[:200],
+                           "authoredBy": _point_view.get("authoredBy", "")}}
         # #3998 (D30): the raw is OPTIONAL. Attach the source's index entry —
         # including the absent-raw state — so a memory whose raw was deleted is
         # still readable AND SAYABLE. `offline`/`access_revoked` are conditions
@@ -41183,7 +41217,6 @@ class TortoiseSDK:
             chain["raw"] = _raw
         if not author:
             return chain
-        proj = self._get_proj()
         # #3633 route-then-refuse: `authoredBy` is written as a resolved
         # Subject ID by `file_human_approval`, but older Points (and direct
         # `create_point(authoredBy=<name>)` callers) carry a NAME, and the

@@ -1369,15 +1369,15 @@ def test_belief_gates_PRESENCE_on_the_stored_map_not_the_redacted_one(tmp_path):
         assert body["currentUnavailable"] is None, body
         assert body["current"]["mean"] == pytest.approx(0.9), body
         # …and the `content` did not become the published name.
-        # ⚠️ NOT a wire-wide ``secret not in out.text`` here, and the reason is a
-        # DIFFERENT rule: this fixture is a ``:Point:Source``, and a ``:Point``'s
-        # ``content`` is its OWN published body — the provenance arm
-        # (``sdk._provenance`` → ``_get_point``) returns it by contract, so a
-        # substring assertion would be measuring the Point rule, not this one.
-        # What this test pins is that the PRESENCE gate no longer reads the
-        # redacted map; the ``:Source``-half disclosure is pinned by the
-        # ``:Object:Source`` / ``:Subject:Source`` arms above, where ``content``
-        # is denied under every label the node carries.
+        # ⚠️ Still not a wire-wide ``secret not in out.text`` HERE, because this
+        # test's subject is the PRESENCE gate, not disclosure. (The disclosure
+        # half of a hybrid ``:Point:Source`` used to be ungraded everywhere —
+        # this comment claimed it was "the Point rule, by contract", and #15707
+        # / 4C overruled exactly that: both arms of ``_provenance`` now route
+        # through ``publishable_payload(props, labels)``, pinned by
+        # ``test_the_CALLEE_point_arm_withholds_a_hybrid_sources_payload_too``.
+        # A plain ``:Point``'s ``content`` is still its own published body; a
+        # node that ALSO carries ``:Source`` denies every undeclared key.)
         assert body["entity"]["name"] == url, body
 
 
@@ -2838,3 +2838,60 @@ def test_the_CALLEE_delegation_arm_filters_so_every_door_inherits_it(tmp_path):
     assert by_via["ownedBy"]["props"].get("objectKind") == "product", \
         by_via["ownedBy"]
     assert by_via["ownedBy"]["props"].get("name") == "Widget", by_via["ownedBy"]
+
+
+def test_the_CALLEE_point_arm_withholds_a_hybrid_sources_payload_too(tmp_path):
+    """#14630, the OTHER arm — the one every earlier attempt left publishing.
+
+    The delegation arm was filtered (this file's siblings above); the POINT arm
+    was not, and the owner measured the inconsistency on #14630 through a public
+    door:
+
+        GET /v1/entities/probe-belief-wire/belief -> 200
+        $.evidence.provenance.point.content -> the stored content, verbatim
+
+    — the same payload withholding `content` from `entity` while publishing it
+    under `evidence.provenance.point`. The cause is that `_get_point` returns
+    EVERY stored property (documented), and the arm copied `content` out of it
+    with no label question at all, so a hybrid `(:Point:Source)` — the shape the
+    presence test above builds as production-real — published an undeclared key.
+
+    ⛔ The ruling that settles WHICH arm moves: #15707's 4C decision relay
+    (2026-12-09), item 1 — *"Fetch `labels(p)` alongside `properties(p)` and
+    route BOTH `point` and every `delegation` neighbour through
+    `publishable_payload(props, labels)`"*. So the rule is graded in both
+    directions here: the hybrid's `content` is withheld, and a PLAIN Point's
+    `content` is still its own published body (deleting the filter's
+    publishable arm would red the second row).
+    """
+    url = "https://example.test/point-arm-14630"
+    secret = "HYBRID POINT BODY THAT MUST NOT RIDE THE PROVENANCE POINT ARM"
+    hybrid_id = "hybrid-point-14630"
+    with _graph(str(tmp_path / "g.db")) as ha:
+        sdk = _sdk(ha)
+        try:
+            # `:Point` FIRST, `:Source` second: the allocation order the leak was
+            # measured with. `content` is undeclared on the `:Source` half.
+            sdk._get_proj().g._query(
+                "CREATE (n:Point:Source {id:$i, url:$u, content:$c})",
+                params={"i": hybrid_id, "u": url, "c": secret},
+                read_only=False)
+            plain = sdk._create_point(
+                "statement", "a plainly sourced claim")
+            plain_id = plain["id"]
+
+            hybrid_chain = sdk._provenance(hybrid_id)
+            plain_chain = sdk._provenance(plain_id)
+        finally:
+            sdk.close()
+
+    assert hybrid_chain["point"]["id"] == hybrid_id, hybrid_chain
+    assert "content" not in hybrid_chain["point"] or \
+        hybrid_chain["point"]["content"] == "", hybrid_chain
+    assert secret not in repr(hybrid_chain), (
+        "a hybrid (:Point:Source) published its stored body through the "
+        "provenance POINT arm (#14630)")
+    # …and the ordinary case is untouched: a plain :Point's content IS its
+    # published body, so the fix must not withhold it (a false block of its own).
+    assert plain_chain["point"]["content"] == "a plainly sourced claim", \
+        plain_chain
