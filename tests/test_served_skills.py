@@ -77,8 +77,7 @@ KNOWN_STALE_TOOL_NAMES = {
         # mostly still RESOLVE through the #3883 warning shim and each warning names the
         # container, so an agent following a MIRROR is redirected rather than broken —
         # EXCEPT the archived doors (`tortoise_query`, `tortoise_ingest`) and
-        # `tortoise_fts_query`, which resolve nowhere and were BROKEN — they are no
-        # longer named by any served skill either, as the note below records.
+        # `tortoise_fts_query`, which resolve nowhere and were BROKEN.
         # Re-cutting those three mirrors from upstream SHRINKS this map; the ratchet must
         # never grow for any other reason. ⛔ THE ROWS THAT SAID SO ARE GONE: the `#15762`
         # re-cut shrank the `how-to-use-tortoise` entry (which carried the archived-door
