@@ -39,11 +39,15 @@ def cell(text: str) -> str:
     is reachable but unobserved, and is handled here so it cannot become the next
     finding:
 
-    * MEASURED (#15722): a newline ends the table row and orphans the rest. All 9
-      findings on the committed artifact were this shape, in the hard-wrapped
-      section 6 rows: MD055 x6 — `Missing trailing pipe` on the two rows' opening
-      lines, and `Missing leading pipe` on their continuation lines — plus MD056 x3,
-      `Expected: 4; Actual: 1` ("Too few cells"), on the continuation lines.
+    * MEASURED (#15722): the rows were hard-wrapped across source lines, so the
+      artifact carried continuation lines with no leading pipe. All 9 findings sat in
+      the hard-wrapped section 6 rows: MD055 x6 and MD056 x3
+      (`Expected: 4; Actual: 1` — "Too few cells", on all three continuation lines).
+      The MD055 findings come in BOTH pipe directions — a continuation line with no
+      pipe at all draws a missing-LEADING finding, and a line that ends without one
+      draws a missing-TRAILING finding. ⛔ Do not try to split the 6 by direction in
+      prose: the split is the linter's, it moves with the wrap, and a summary of it
+      is what was wrong here twice. Re-lint the artifact instead.
     * REACHABLE, NOT OBSERVED: an unescaped `|` in the text splits the cell, which
       is MD056 with TOO MANY cells (the mirror signature — never `Actual: 1`).
       `pack_registry` refuses whitespace and `:` in a kind name but not `|`, and no
