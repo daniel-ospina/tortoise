@@ -406,14 +406,23 @@ def _about_linked(sdk, reading_id: str, option_id: str) -> bool:
     documents (``Event.id == eventId`` for current writes, ``eventId``-only
     legacy nodes included).
 
-    ⛔ THE ``WITH e`` IS LOAD-BEARING (#6976). The anchor is chosen by the first
-    clause's ``WHERE``; the second ``MATCH`` re-binds ``e`` as a pattern
-    endpoint, and on the canonical 6.0.1 instance an unbarred re-binding DROPS
-    the predicate — the count then includes *other* events' ``about*`` edges, so
-    this probe would report a link the reading never had. The barrier keeps this
-    an ask about ``$r``'s OWN edges. The static rail that measures it is
-    ``test_relationships_bounded.py::test_no_query_loses_its_id_predicate`` (the
-    unit lane's 4.20.4 engine binds the shape, so no behavioural test can).
+    ⛔ THE ``WITH e`` IS LOAD-BEARING, NOT FORMATTING (#6976). The anchor is
+    chosen by the first clause's ``WHERE``; the second ``MATCH`` re-binds ``e``
+    as a pattern endpoint, and on the canonical 6.0.1 instance an unbarred
+    re-binding DROPS the predicate — the count then includes *other* events'
+    ``about*`` edges, so this probe would report a link the reading never had.
+    The barrier keeps this an ask about ``$r``'s OWN edges. Measured on
+    FalkorDB 6.0.1 (graph module 60001) with two readings and the ``about*``
+    edge on the OTHER one: the unbarriered query returns ``count=1`` for the
+    reading that carries none (``count=21`` once twenty more events each carry
+    an ``about*`` edge to the same option — the count is the FOREIGN edges),
+    and ``0`` with the barrier. The static rail that keeps this barrier is
+    ``tests/test_relationships_bounded.py::test_no_query_loses_its_id_predicate``;
+    the embedded engine the unit lane runs this test on BINDS the unbarriered
+    shape (measured by removing the barrier), as does the pinned docker engine
+    4.20.6, so no lane can see the defect behaviourally —
+    ``tests/test_15147_close_readings.py::test_about_linked_reads_only_its_own_event``
+    states the contract as a behaviour and says so in its own docstring.
     """
     rows = sdk._get_proj().g.ro_query(
         "MATCH (e:Event) WHERE e.id = $r OR e.eventId = $r "
