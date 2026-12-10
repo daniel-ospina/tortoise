@@ -1977,7 +1977,7 @@ def _materialise(tmp_path: Path, record) -> Path:
 
 
 def test_the_real_machine_record_agrees_with_the_pins():
-    """The record pins its document AND the code lines it cites.
+    """The record pins its document; its cites to files OTHER than the probe are prose, not graded (deleted 2026-12-10, per #15510).
 
     Round-14 review: this PR added two comment lines inside `DOOR_PINNED_ON`,
     which moved the `TORTOISE_STATE_VALUE_VERBATIM` entry `:504` -> `:506` (`:518` once
@@ -1990,7 +1990,7 @@ def test_the_real_machine_record_agrees_with_the_pins():
     (`tools/capstone_preregistration_check.py`) never reads `read_back`, and
     no test or tool cited `capstone_measure.py:506` — measured with the probe's own
     filename, which is the only spelling that can be a cite of it: `grep -rn
-    'capstone_measure\.py:506' tests/ tools/ docs/` printed this docstring and nothing
+    'capstone_measure\\.py:506' tests/ tools/ docs/` printed this docstring and nothing
     else (a bare `:506` count is not that measurement — it also matches a sha256
     fragment, an unrelated `sdk.py:506` in a transcript, and the sentences around this
     one once a sibling states the number, which is why the count here is scoped to the
@@ -1998,16 +1998,14 @@ def test_the_real_machine_record_agrees_with_the_pins():
     drift cannot be the one place drift goes unwatched, so its
     `capstone_measure.py` cites are pinned here EXACTLY - the entry line, and the
     census range's own opening and closing lines - never as a window a shift can
-    slide inside. The field carries FOUR cites to files other than the probe, and ONE of
-    them - the live `extractor_v2.py` read of the same switch, whose number nothing in
-    `tests/`, `tools/` or `docs/` re-checked - is pinned here beside the probe cites for
-    the same reason; that gap was recorded as a residual by a fresh-context review at
-    `33109a66184a` and is closed by the arm below rather than left to the next merge. The
-    other three (`sparse.py:226`, `projection/entities.py:1480`,
-    `subject_binding.py:189`) are named in the arm's comment and are STILL unpinned: this
-    pins one of four, not four of four, and an earlier cut of this docstring said "ONE" as
-    if the `extractor_v2.py` cite were the field's only other-file cite - caught by a
-    fresh-context review at `11a18e9da`. Kept inside THIS test rather than added as a new test in
+    slide inside. The field also carries cites to files other than the probe. The ONLY
+    one this file ever graded was the `extractor_v2.py` read of the same switch, and that
+    arm is GONE (this 2026-12-10 cut, per #15510): it was a `file:line` citation check, the species that reddens
+    on any unrelated insert above the cited line and whose only repair is re-pinning. It
+    had already re-staled — the record's `extractor_v2.py` cite no longer matched the
+    read — and that cite is now navigational prose rather than a claim anything grades;
+    #15511 owns the sweep that past-tenses the rest. The other files' cite numbers were
+    never pinned at all. Kept inside THIS test rather than added as a new test in
     `tests/test_7949_capstone_measure.py`, because the thing pinned is THIS
     file's own subject (`check.check_machine_record` over the machine record),
     and THIS file's durations row states no case count, so a pin here moves no
@@ -2043,7 +2041,7 @@ def test_the_real_machine_record_agrees_with_the_pins():
     # citing `:527` — left this arm GREEN with both statements false (#11706 review,
     # measured). ⛔ And EVERY binding is checked, not the first: `re.search` was measured
     # GREEN on a field that carried a swapped (false) pair AND an appended correct pair,
-    # which is the same first-match hole this test's `extractor_v2` arm documents further
+    # which is the same first-match hole the deleted `extractor_v2` arm documented further
     # down. Each symbol may be named more than once (a legitimate second citation), so the
     # requirement is that no binding of it points anywhere but its own line.
     for symbol, expected_line, entry in (
@@ -2086,86 +2084,23 @@ def test_the_real_machine_record_agrees_with_the_pins():
             f"capstone_measure.py:{expected_line} reads "
             f"{probe[expected_line - 1].strip()!r}, not the pinned entry")
 
-    # ⛔ THE FIELD'S CITES TO FILES OTHER THAN THE PROBE ARE FOUR, AND THIS ARM PINS ONE OF
-    # THEM. The arms above pin every `capstone_measure.py` cite in this field; the field also
-    # says the switch is "read PER EMITTED POINT at `extractor_v2.py:10508`", and until this
-    # arm nothing bound that number to anything — `grep 9944` over `tests/ tools/ docs/` at
-    # the head it was measured at (`8212c41eff`, where the field still carried `9944`)
-    # returned the field itself and no pin. That is the exact asymmetry #10274
-    # exists to remove, and it was recorded as a residual by a fresh-context review at
-    # `33109a66184a`: the number was right at that head, and the next merge could rot it
-    # silently. `tortoise/extractor_v2.py` is the most-edited file any row here cites, so it
-    # is the likeliest of all these numbers to move.
-    # ⛔ ONE OF FOUR, STATED AS ONE OF FOUR. Enumerating `([A-Za-z0-9_./]+\.py):(\d+)` over
-    # this field gives `sparse.py:226`, `projection/entities.py:1480`,
-    # `subject_binding.py:189`, `extractor_v2.py:10508` and the probe cite
-    # `probes/capstone_measure.py:527` — so three other-file cites remain UNPINNED by this
-    # arm. Measured, scoped so the query cannot match its own prose —
-    # `grep -rnE 'sparse\.py:226|entities\.py:1478|subject_binding\.py:189' tests/ --include='*.py'`
-    # returns exactly six hits: four are the sentences around this one, and the other two
-    # are PROSE COMMENTS in `tests/test_7949_c2_door.py:96-97` — no `assert`, so no pin.
-    # (An earlier cut of this comment said a bare `grep -rn '226\|1208\|189'` over this file
-    # "is empty" — it matched FIVE times, one of them the sentence making the claim, so it
-    # could never be true. A fresh-context review at `9eb23a55` measured that; the claim is
-    # now scoped to something that reproduces.)
-    # They are correct at this head; they rot unwatched. An earlier cut of this comment
-    # called the `extractor_v2.py` cite "the SECOND", as if only two existed, which is the
-    # overclaim a fresh-context review at `11a18e9da` measured and is corrected here rather
-    # than widened: pinning those three is a follow-up, and pretending they are covered is
-    # the defect class this whole bundle exists to remove.
-    #
-    # The NUMBER is read OUT of the citing field and never typed here — a typed number is
-    # the defect this arm catches, which is why `_CROSS_FILE_PROBE_CITES` types none either.
-    # ⛔ AND THE SYMBOL ALONE IS NOT ENOUGH, measured in this very file: the switch's name
-    # occurs FOUR times in `extractor_v2.py` — a comment line naming it, its `def` (`def
-    # _state_value_verbatim_enforced() -> bool:`), a second read assigned to `armed =`, and
-    # the per-emitted-point read assigned to `_value_fidelity_judged`. A cite re-staled onto
-    # the DEFINITION would satisfy a bare `symbol in line` check while pointing at the place
-    # the switch is DECLARED, which cannot be a "read PER EMITTED POINT"; a cite re-staled
-    # onto the `armed =` site would point at a different read than the one this sentence
-    # names. So the shape (not a `def`) and the receiving variable are asserted beside the
-    # symbol. Non-vacuity measured at this head: re-staling the field to the pre-fix
-    # `:9929` reds this arm, because that line is not this read.
-    # ("occurs THREE times" was this comment's earlier count, and the count a review at
-    # `9eb23a55` caught. `grep -c _state_value_verbatim_enforced tortoise/extractor_v2.py`
-    # is 4 — the four sites above, which is what this sentence now says. Corrected to the
-    # measured count because the sentence claims it was measured in this very file and must
-    # therefore survive the grep; an earlier cut of THIS parenthetical still said "the three
-    # the sentence enumerates" while the sentence above it lists four.)
-    _switch_nums = [int(_n) for _n in re.findall(r"extractor_v2\.py:(\d+)(?!\d)", read_back)]
-    assert _switch_nums, (
-        "the record must name where TORTOISE_STATE_VALUE_VERBATIM is read "
-        "(`extractor_v2.py:NNNN`) — dropping the cite is how a live read becomes unmeasured")
-    # ⛔ EVERY `extractor_v2.py:NNNN` IN THE FIELD, not just the first. `re.search` bound only
-    # the first match, so a SECOND, EARLIER cite of the same file could rot to a stale number
-    # while the arm stayed green (measured by a fresh-context review at `11a18e9da`: with
-    # `(see extractor_v2.py:9944)` inserted ahead of a re-staled `extractor_v2.py:9929`, the
-    # `re.search` form passed). The set below is every number the field names, so no mention
-    # can hide behind another.
-    _extractor = (REPO_ROOT / "tortoise" / "extractor_v2.py").read_text(
-        encoding="utf-8").splitlines()
-    for _switch_num in _switch_nums:
-        # A lookahead bounds the DIGITS; the file length bounds the POSITION. `:5180`-style
-        # re-stales pointed past the end of their file and indexed out; a length guard turns
-        # that into the message below instead of an IndexError that names no defect.
-        assert 1 <= _switch_num <= len(_extractor), (
-            f"the record cites extractor_v2.py:{_switch_num}, but that file has "
-            f"{len(_extractor)} lines — the cite points at a line that does not exist")
-        _switch_line = _extractor[_switch_num - 1].strip()
-        assert "_state_value_verbatim_enforced()" in _switch_line, (
-            f"the record cites extractor_v2.py:{_switch_num} as the "
-            "TORTOISE_STATE_VALUE_VERBATIM read, but that line reads "
-            f"{_switch_line!r}, which is not the switch being read. Re-derive the number from "
-            "the tree (grep the symbol); do NOT move the symbol to fit the cite")
-        assert not _switch_line.startswith("def "), (
-            f"the record cites extractor_v2.py:{_switch_num} as a READ, but that line is the "
-            f"DEFINITION ({_switch_line!r}) — a definition is where the switch is declared, "
-            "never where it is read per emitted point")
-        assert "_value_fidelity_judged" in _switch_line, (
-            f"the record cites extractor_v2.py:{_switch_num} as the read 'PER EMITTED POINT … "
-            "handed to the rule as armed=', but that line reads "
-            f"{_switch_line!r} — the per-point read assigns `_value_fidelity_judged`; the other "
-            "call site (assigned to `armed =`) is a different read this sentence does not name")
+    # ⛔ NO `extractor_v2.py:NNNN` ARM. The arm that graded the record's
+    # `extractor_v2.py:<line>` cite against the tree lived here and was DELETED in this
+    # 2026-12-10 cut, per #15510's decision (`#15487`/`#15498`/`#15499` were its specimens): it was a `file:line`
+    # citation check — a pass/fail that depends on WHERE something is written rather
+    # than on what the product produces — so it reddened on any unrelated insert above
+    # the cited line and its only repair was re-pinning (owner ruling in AGENTS.md:
+    # *a test that reads a doc, a citation, a line number … delete it*).
+    # It had in fact RE-STALED, which is the point rather than bad luck: the record's
+    # cite no longer lands on the read it names, because `extractor_v2.py` moved under it.
+    # ⛔ NO NUMBERS ARE QUOTED HERE, DELIBERATELY. An earlier cut of this note named the
+    # record's line and the read's line to show the drift; a later commit on `main` moved
+    # both again, so the note asserting "at this head it cites N, the read is at M" was
+    # itself false at the head it was reviewed on. The fact being recorded — the cite
+    # rots because the file moves — does not need the pair to be current, and quoting one
+    # only re-creates the very decay it documents. That number is now navigational prose
+    # in the record, not a claim any check grades; the sweep that past-tenses such prose
+    # is #15511.
 
     # ⛔ A SET OVER THE RANGES CITED, not a count and not a phrase. The first cut of this
     # arm asserted `count(":2726-2728") == 2`, which false-failed a CORRECT additive edit

@@ -57,6 +57,53 @@ def _close(sdk, decision_id):
             for row in decision_readings.stored_close_readings(sdk, decision_id)}
 
 
+def _drop_about_edges(sdk, predicate: str, params: dict) -> None:
+    """Delete the ``about*`` edge(s) matching ``predicate`` — the #3586 gap.
+
+    ⛔ ONE raw write for BOTH callers: the untyped-receiver ratchet in
+    ``tools/sdk_privatise.py --check`` counts every ``.query(`` site and REFUSES
+    an increase, so the deletion this file needs twice shares one here rather
+    than adding a second (the same reason the sibling relationships file
+    consolidates its two ``_set_point_props`` writers). ``predicate`` is
+    test-authored Cypher over the already-bound ``e`` — never caller data — and
+    every VALUE is still a parameter.
+
+    ⛔ NOT the private ``_query`` alias. It is the SAME guarded path, so routing a
+    NEW raw write through it leaves the ratchet reporting "equal to the baseline,
+    so nothing was added" while a raw write WAS added — the residue metric would
+    answer CLEAN about a file that grew. CONSOLIDATE a site; never rename one to
+    hide it from the count.
+    """
+    _graph(sdk).query(
+        "MATCH (e:Event)-[r]->() WHERE type(r) STARTS WITH 'about' "
+        f"AND {predicate} DELETE r",
+        params=params)
+
+
+def _about_edges_to_option(sdk, option_id: str) -> int:
+    """How many ``about*`` edges point AT ``option_id`` — the fixture's GROUND TRUTH.
+
+    ⛔ THE TARGET IS CONSTRAINED, not just the source. An edge leaving the reading
+    for SOME OTHER point is not a link to this option, and measuring only
+    ``e.optionId = $o`` would call that "pointing at the option" — the #3586
+    endpoint-resolution defect this whole file is about, re-created in its own
+    oracle. ``_about_linked`` asks the same target question
+    (``tortoise/decision_readings.py``), so the two agree on what a link IS.
+
+    ⛔ NOT ``_about_linked``. That probe is what this file JUDGES, so asking it to
+    certify its own fixture makes a probe defect read as a fixture defect: an
+    always-False probe reds a caller-grain precondition with a message pointing
+    at a fixture that is intact (measured). The graph answers the fixture
+    question at both ends; the only question put to the probe is the caller-grain
+    one this test exists to ask.
+    """
+    return _graph(sdk).ro_query(
+        "MATCH (e:Event)-[r]->(o) WHERE type(r) STARTS WITH 'about' "
+        "AND e.optionId = $o AND (o.id = $o OR o.eventId = $o) "
+        "RETURN count(r)",
+        params={"o": option_id}).result_set[0][0]
+
+
 def test_a_concluded_decision_records_one_reading_per_option(sdk):
     """The close record IS the ranking: value, unit, as-of, source, basis.
 
@@ -341,6 +388,102 @@ def test_a_reading_whose_source_link_never_landed_is_reported_every_time(sdk):
     assert again["provenance_unlinked"] == [kept["eventId"]]
 
 
+def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
+    """⛔ ANOTHER event's ``about*`` edge must not answer for the RECORDED reading.
+
+    ``_about_linked`` asks whether the recorded reading carries *its* link, and a
+    reply that read a sibling's edge as the reading's own would retire the gap
+    report the probe exists to produce (#15725). The graph is made the way it can
+    really hold the gap: this test REMOVES the recorded reading's ``about*`` edge,
+    leaving the state a no-oped write leaves (the ``#3586`` silent-miss arm),
+    while a DIFFERENT event carries an ``about*`` edge to the SAME option.
+
+    ⛔ A CONTRACT ASSERTION, NOT THIS SHAPE'S FAIL-BEFORE — stated rather than
+    implying a guard the lane does not hold:
+
+      * the RAW statement is engine-sensitive. On FalkorDB 6.0.1 (graph module
+        60001) an unbarred re-binding DROPS the ``e.id`` predicate, so the count
+        grows by one per sibling event carrying an ``about*`` edge to the same
+        option. Because the ``DELETE`` above strips the reading's OWN edge, this
+        fixture reproduces the minimal repro's numbers exactly: ``1`` for the
+        unlinked reading, ``21`` with twenty more sibling events, ``0`` barriered.
+      * the DISPATCHED probe is not engine-sensitive at all. ``_about_linked``
+        asks through ``sdk._get_proj().g.ro_query``, and ``_GuardedGraph``
+        applies ``cypher_guard._predicate_drop_barrier`` on engines >= 6.0.0 —
+        so deleting the ``WITH e`` source line cannot change this test's answer
+        on ANY engine: on >= 6.0.0 the guard re-adds the barrier, and on the
+        4.20.x lane engines ``_predicate_barrier_required`` is ``False`` and no
+        barrier is re-added — the test still passes there because THAT engine
+        binds the shape (the first bullet), not because the guard acted.
+        Measured both
+        ways, and at both layers: on the lane engine the test still passes with
+        the barrier deleted, and on a throwaway 6.0.1 container (module 60001)
+        the unbarriered statement returns ``count=0`` for the unlinked reading
+        when it is DISPATCHED through ``_GuardedGraph``, while the same
+        statement sent RAW returns ``count=1``. The same holds for the docker
+        pin (``tools/test_lane.py``'s ``LANE_IMAGE_PIN``, 4.20.6).
+        ⚠️ This fixture itself is EMBEDDED and cannot be moved: ``sdk`` passes an
+        explicit ``db_path``, and an explicit path wins over ``TORTOISE_DB_URI``
+        (``tortoise/sdk.py``). Pointing a lane at 6.0.1 changes nothing here
+        (measured: that container's ``GRAPH.LIST`` stays empty), so the figures
+        above are the STATEMENT's, measured outside this test.
+      * the real fail-before for the WRITTEN shape is therefore the STATIC rail,
+        ``tests/test_relationships_bounded.py::
+        test_no_query_loses_its_id_predicate``, which inventories source Cypher
+        that the guard cannot rewrite.
+
+    So this test pins the probe's contract at the grain a caller sees — the
+    ``unlinked`` list ``close_readings`` returns — not the private helpers behind
+    it, and not a runtime failure no engine here produces. It has teeth in BOTH
+    directions (measured): stubbing ``_about_linked`` to always-True (a sibling's
+    edge answering for the reading) or to always-False (the other option's real
+    link reported as a gap) each reddens it.
+    """
+    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    decision_id = filed["decision_id"]
+    option_id = filed["option_ids"][0]
+
+    # ⛔ NOT `decision_readings.close_readings(sdk, decision_id)` after
+    # `write_question` — the decision is ALREADY closed by it (its own payload
+    # reports `written: 2`), so that call returns `reason="already recorded"`
+    # with an EMPTY `written` list: it seeds nothing while reading as fixture
+    # setup (measured).
+    # The fixture is then proven at BOTH ends, so the last assertion can only
+    # name the sibling defect if the gap was really there and is really gone.
+    assert _about_edges_to_option(sdk, option_id) >= 1, (
+        "fixture precondition: the recorded reading must carry an about* edge "
+        "pointing at this option before the delete — otherwise the fixture never "
+        "held the link the delete is supposed to remove, and every assertion "
+        "below PASSES having exercised nothing (measured: with the edge absent "
+        "and the delete a no-op, this test goes green)")
+
+    # Make the gap the way the graph really holds it: the RECORDED reading's
+    # `about*` edge never landed, while a separate, non-reading event carries one
+    # to the same option. A non-reading sibling is deliberate —
+    # `_recorded_readings` overwrites per option with no ORDER BY, so a second
+    # *reading* of the same option would make this assertion order-dependent.
+    _drop_about_edges(sdk, "e.optionId = $o", {"o": option_id})
+    assert _about_edges_to_option(sdk, option_id) == 0, (
+        f"the delete left {_about_edges_to_option(sdk, option_id)} about* "
+        "edge(s) to the option — the last assertion would then blame the "
+        "sibling for a fixture that never held the gap")
+
+    sibling = sdk._create_event("a sibling note, not this decision's reading",
+                                "Observation")
+    sibling_id = sibling.get("eventId") or sibling["id"]
+    assert sdk._get_proj().create_about_edge(
+        sibling_id, option_id, "aboutObject", target_label="Object")
+
+    gap = decision_readings.close_readings(sdk, decision_id)
+    assert gap["unlinked"] == [option_id], (
+        f"close_readings reported {gap['unlinked']!r} for a record whose ONLY gap "
+        f"is {option_id!r}. Both directions land here and neither is the same "
+        "defect: too PERMISSIVE (the probe read the SIBLING's about* edge as "
+        "this reading's own — the id predicate did not bind) leaves the gap "
+        "out, while too STRICT (a reading that IS linked reported unlinked) "
+        "adds the other option (#15725)")
+
+
 def test_the_deliberation_window_never_inverts(sdk):
     """``startedAt <= endedAt`` — the end is stamped by the selection, not before it.
 
@@ -463,9 +606,7 @@ def test_a_reading_whose_about_link_never_landed_is_reported_every_time(sdk):
     # A HALF-written record, plus an `about*` gap on the row that survived.
     _graph(sdk).query("MATCH (e:Event {eventId: $i}) DETACH DELETE e",
                       params={"i": lost["eventId"]})
-    _graph(sdk).query(
-        "MATCH (e:Event {eventId: $i})-[r:aboutEvent]->() DELETE r",
-        params={"i": kept["eventId"]})
+    _drop_about_edges(sdk, "e.eventId = $i", {"i": kept["eventId"]})
 
     completed = decision_readings.close_readings(sdk, decision_id)
     assert [row["option_id"] for row in completed["written"]] == [lost["optionId"]]

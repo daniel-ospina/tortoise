@@ -1955,6 +1955,21 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "bolt://api\.premiselabs\.co:6379/live-v5"\)$',
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "bolt://localhost:16379/tortoise"\)$',
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://:pw@127\.0\.0\.1:6379/tortoise_test"\)$'],
+
+    # #15700: the offline measurement's env-scrub test sets a DEAD URI
+    # (`127.0.0.1:1`, constructed so nothing can dial it) INSIDE the
+    # `also_restore` block, to prove that a name the RUN ITSELF installs is
+    # restored rather than left pointing at a container the same run removed —
+    # the #2062 poisoning, one function over. DELIBERATE_URI intent: the
+    # mutation IS the subject, and the scrub under test pops it on the way out;
+    # `monkeypatch`-scoped, so no lane state can leak either way. ⛔ VALUE-pinned,
+    # like its neighbour above: a name-only row would authorise ANY value in this
+    # file — including a live deployment's URI — so a later test targeting
+    # `live-v5` would pass the census silently. The `delenv` half is a bare
+    # variable name and is not a censused site at all.
+    "test_15700_baseline_script.py": [
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"docker://:pw@127\.0\.0\.1:1/dead"\)',
+    ],
 }
 
 # Carve-out TEST-MODULE stems (Task 5 wires these into TEST_NO_REDIRECT_STEMS;
@@ -2338,6 +2353,34 @@ def test_every_carve_out_stem_resolves_to_one_module():
     assert (_TESTS_ROOT / "bench" / "test_smoke_embedded.py") in _exempt_paths(), (
         "`test_smoke_embedded` resolves to tests/bench/ — the resolved exempt "
         "set must contain it (#9061)")
+
+
+def test_the_15700_row_covers_only_its_triaged_value():
+    """#15770: the row is VALUE-pinned, in both directions.
+
+    ⛔ A name-only row (`monkeypatch.setenv("TORTOISE_DB_URI"`) would authorise
+    ANY value in that file — including a live deployment's URI — so a later test
+    there could target `live-v5` and pass the census silently, while this table
+    claims to be value-scoped (the neighbouring spool row has the same pin for
+    the same reason). Pinned both ways: the triaged line must match, and a live
+    target (or a raw `os.environ` assignment) must not.
+    """
+    row = DELIBERATE_URI_MUTATIONS["test_15700_baseline_script.py"]
+
+    def declared(line: str) -> bool:
+        return any(re.search(pattern, line) for pattern in row)
+
+    assert declared(
+        'monkeypatch.setenv("TORTOISE_DB_URI", '
+        '"docker://:pw@127.0.0.1:1/dead")')
+    for line in (
+        'monkeypatch.setenv("TORTOISE_DB_URI", '
+        '"bolt://api.premiselabs.co:6379/live-v5")',
+        'monkeypatch.setenv("TORTOISE_DB_URI", '
+        '"bolt://localhost:16379/tortoise")',
+        'os.environ["TORTOISE_DB_URI"] = "docker://:pw@127.0.0.1:1/dead"',
+    ):
+        assert not declared(line), line
 
 
 def test_declaration_keys_are_unambiguous():

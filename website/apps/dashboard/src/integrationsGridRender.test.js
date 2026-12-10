@@ -612,11 +612,15 @@ test('#14907 w3: the done step is the success screen and holds NO navigation', (
     'the way back to the sources belongs to the connection report, which is gone')
   assert.doesNotMatch(branch, /!githubConnected/,
     'the incomplete-setup variant is gone with its sentence')
-  // …and the page really is the success screen: the owner's prompt, and one
-  // control that copies it. `DECIDE_PROMPT` is the constant, not a literal, so a
-  // re-typed copy of the prompt reds this.
-  assert.match(branch, /<WizardPromptCard\s+text=\{DECIDE_PROMPT\}/,
-    'the end page hands over the owner\'s decide prompt (one copyable block)')
+  // #15763 (OVERRIDES #14907 DECISION 12): the end page hands over the 3-chip
+  // starter prompt switcher (`DECIDE_PROMPT_OPTIONS`, defaulting to `DECIDE_PROMPT`)
+  // plus the 1-line persistent-memory payoff note (`DECIDE_PAYOFF_NOTE`).
+  assert.match(branch, /DECIDE_PROMPT_OPTIONS/,
+    'the end page renders the starter prompt switcher options')
+  assert.match(branch, /<WizardPromptCard\s*\n?\s*text=\{activeDecide\.text\}/,
+    'the end page hands over the selected starter decide prompt in one copyable block')
+  assert.match(branch, /\{DECIDE_PAYOFF_NOTE\}/,
+    'the end page renders the persistent-memory payoff note')
 })
 
 test('#3513: the sr-only announcement no longer hardcodes the step count', () => {
