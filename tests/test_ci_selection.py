@@ -22196,8 +22196,8 @@ def test_the_required_aggregate_cannot_be_silenced():
     # skipped — which its own table passes (#5219). So a pool/self-hosted label on this job is
     # the #10911 wedge (a context that sits `queued` on a job the one required check waits on),
     # and it is the runner rule of the arm this PR reduced, whose subject was the JOB and not the
-    # deleted step. MEASURED: `_HOSTED_RUNNERS` has no other reader (`git grep` at this head), and
-    # no test read `jobs["changes"]` at all before this arm was restored (#15731 review round 4).
+    # deleted step. MEASURED: no other test read `_HOSTED_RUNNERS` (`git grep` at this head), and
+    # no test asserted this job's RUNNER at all before this arm was restored (#15731 review round 4).
     assert jobs["changes"].get("runs-on") in _HOSTED_RUNNERS, (
         "`changes` must stay on a GitHub-hosted runner — a stub shell there emits empty selector "
         "outputs, which the required aggregate reads as legs it may skip: "
