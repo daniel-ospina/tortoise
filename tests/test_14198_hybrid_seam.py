@@ -202,13 +202,27 @@ class TestTheUnifiedQuestion:
         answer is interpreted under, so a future change to the A/B wiring reds here
         instead of silently flipping which value the graph treats as current.
         """
+        calls: list[dict] = []
         out = dispatch_connections(
             batch("The office is in Lisbon.", "We moved the office to Porto.",
                   source_a="capture", source_b="capture", entity="office"),
-            escalate=stub_label("replacement"))
+            escalate=stub_label("replacement", calls=calls))
         pair = out["supersede_pairs"][0]
         assert pair["superseded_content"] == "The office is in Lisbon.", pair
         assert pair["supersedes_by_content"] == "We moved the office to Porto.", pair
+        # ⛔ AND THE HALF THAT CAN ACTUALLY GO WRONG (#15808 review 3, measured): the two
+        # fields above are copied from the scope independently of the question TEXT, so
+        # they stay correct even if the question is asked with its sides SWAPPED — which
+        # is the one change that inverts the meaning of every one-token answer. Tie the
+        # question to the write, or this test is a false PASS on the exact failure mode it
+        # documents.
+        nli = next(c for c in calls if str(c["item_id"]).startswith("nli:"))
+        assert f"A: {pair['superseded_content']}\n" in nli["text"], (
+            "the side named A in the question is not the side the write marks "
+            f"superseded: {nli['text']!r}")
+        assert f"B: {pair['supersedes_by_content']}\n" in nli["text"], (
+            "the side named B in the question is not the one the write names as its "
+            f"replacement: {nli['text']!r}")
 
     def test_a_replacement_across_TWO_sources_is_downgraded_in_code(self) -> None:
         """⛔ The prompt TELLS the model that different sources never replace each

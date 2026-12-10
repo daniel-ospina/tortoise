@@ -799,23 +799,29 @@ def _ask(
     2. **``jev``** — the seam's closed ``choice`` through
        :func:`batch_normalise.closed_choice`, which asks
        :data:`~batch_normalise.CHOICE_ROUNDS` times and accepts
-       :data:`~batch_normalise.CHOICE_AGREE` agreeing answers. ⛔ The offered set
-       INCLUDES :data:`NONE`, so "none of these" is always answerable — without
-       it the choice would have to pick a candidate;
+       :data:`~batch_normalise.CHOICE_AGREE` agreeing answers. ⛔ The candidate-name
+       choices (``part_of`` and ``declared``) append :data:`NONE`, so "none of these"
+       is always answerable there. ⛔ The unified FOUR-WAY question does NOT —
+       :func:`_triage_one` passes :data:`TRIAGE_LABELS`, four labels, no escape —
+       because ``neutral`` IS its "nothing" answer (it writes nothing). Do not "fix"
+       that by appending ``NONE`` to :data:`TRIAGE_LABELS`: it changes what every rung
+       may answer to the question the 2-stage judge was validated on.
 
-       ⛔ **THIS RUNG DOES NOT RUN THE STAGE-2 CONFIRM, and no artefact said so.**
-       ``llm_choice``'s confirm-on-write lives in :func:`llm_choice.ask` — i.e. in
-       the ``escalate`` slot — so a ``contradiction``/``replacement`` answered by a
-       ``decider`` is written UNCONFIRMED. Its 2-of-3 agreement is NOT the same
-       question: it measures self-consistency of the same one-token ask, where
-       Stage 2 poses a different, rule-checking confirmation — a model that
+       ⛔ **A ``decider`` BUILT ON ``s2_decision_seam.classify_decider`` DOES NOT RUN
+       THE STAGE-2 CONFIRM** — the only decider the capture path constructs, so this
+       is the wiring that matters. Stage 2 lives in :func:`llm_choice.ask`, and
+       ``classify_decider`` does not route through it; a ``decider`` built on
+       :func:`llm_choice.as_decider` DOES (``as_decider`` calls ``ask`` with
+       ``confirm_on_write`` defaulting True). So a ``contradiction``/``replacement``
+       from the capture's decider is written UNCONFIRMED. Its 2-of-3 agreement is NOT
+       the same question: it measures self-consistency of the same one-token ask,
+       where Stage 2 poses a different, rule-checking confirmation — a model that
        consistently mislabels a hedge passes 2-of-3 and writes. The rung is opt-in
-       (``TORTOISE_S3_DISPATCH_JEV``) and the shipped default (``escalate`` only)
-       IS confirmed; the ``jev`` rows in ``evals/claim-relations`` are the RETIRED
-       matcher's, so this seam has no precision measurement for it. Whether
-       2-of-3 is an acceptable substitute for the recorded confirm-on-write
-       invariant (``#14198``) is an OWNER DECISION — filed as ``#15834``, not
-       invented here;
+       (``TORTOISE_S3_DISPATCH_JEV``) and the shipped default (``escalate`` only) IS
+       confirmed; the ``jev`` rows in ``evals/claim-relations`` are the RETIRED
+       matcher's, so this seam has no precision measurement for it. Whether 2-of-3 is
+       an acceptable substitute for the recorded confirm-on-write invariant
+       (``#14198``) is an OWNER DECISION — filed as ``#15834``, not invented here;
     3. **``escalated``** — the caller's LLM rung;
     4. **``held``** — nothing answered. Reported, never guessed.
 

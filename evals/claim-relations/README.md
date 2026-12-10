@@ -96,9 +96,11 @@ flags → the `jev+llm` row, and Jev answers every pair, so the escalation rung 
 consulted: what runs is Jev, i.e. the `jev` row. ⚠️ Before `#15646` those two
 profiles had DIFFERENT false alarms (`report-001` only on the decider rung), which is
 why the report half of the guard was once attributed to Jev rather than to the escalate
-rung. That distinction is now MOOT for the corpus this PR measures: every armed row
-records the same two false alarms, both aesthetic, and no row records a report. Read the
-row for the configuration you are arming; do not inherit the pre-`#15646` reading of it.
+rung. ⚠️ That distinction is MOOT for the corpus `#15646` measured — every armed row
+THERE recorded the same two false alarms, both aesthetic. ⛔ It is NOT moot at this
+head: under `#14198`'s seam the `llm-escalate` row records **five**, three of them
+report-class (`report-005`, `report-015`, `report-021` — see the table below). Read the
+row for the configuration you are arming; do not inherit the pre-`#14198` reading of it.
 
 ⚠️ **A credential that is PRESENT but cannot succeed is refused too, not scored.**
 The variable check is necessary and not sufficient: an expired or scope-limited key, a
@@ -177,10 +179,12 @@ re-measured row at the head this became the default: **15–16/17 caught, 10/10
 replaced, 2 false alarms (both `subjective-003/004`, the aesthetic pairs the `#14924`
 ruling says ARE correctly recorded), 24 calls, `$0.00049`, ~19 s** — the two catch
 figures are two runs of the same command (`15/17` at this head, `16/17` on the
-authoring lane), not a range invented to cover a miss: the slot's TRIAGE asks ONCE per
-pair (a proposed write then pays the one confirm call), so
-a non-answer falls closed to `held`, which is the wobble the paragraph under the table
-already explains. Its false-alarm count did NOT move between those runs.
+authoring lane), not a range invented to cover a miss: the retired slot asked ONCE per
+pair with no confirm pass, so a non-answer fell closed to `held`, which is the wobble
+the paragraph under the table already explains. Its false-alarm count did NOT move
+between those runs. ⛔ Do NOT read a confirm call into those 24 calls: this paragraph
+describes an artifact that had none, which is why its cost is ~18x below the current
+row's.
 
 ⛔ **THE CORPUS GREW TWICE, AND THE COLUMNS ARE NOT COMPARABLE ACROSS THOSE STEPS** —
 41 cases at `#15645`'s parent, **54** after `#15645` (the thirteen `continuity-0NN`

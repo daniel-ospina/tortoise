@@ -276,12 +276,17 @@ def is_nli_choice(offered: Sequence[str]) -> bool:
     :func:`_canonical_label` is what makes the second half of that true.
 
     ⛔ THE ESCAPE LABEL IS PART OF THE QUESTION, not a fifth axis. ``connection_dispatch``'s
-    own convention is "a choice set is ALWAYS ``[… candidates …] + [NONE]``"
+    documented convention is "a choice set is ALWAYS ``[… candidates …] + [NONE]``"
     (:data:`connection_dispatch.NONE`), and a closed choice that cannot answer "none of
     these" has to pick a candidate. So the four-label question OFFERED WITH the escape
     label is still this question — measured at review head: without this, a five-label
     offer fell to the generic prompt and a ``contradiction`` came back **unconfirmed**
     (1 call), the same fail-open shape as the spelling axis, one dimension over.
+    ⛔ NO CALLER IN THIS TREE OFFERS THAT SHAPE TODAY: ``_triage_one`` passes the four
+    labels, and the candidate-name choices append ``NONE`` to a DIFFERENT question
+    (they are not the four-way one, so they never reach Stage 2). This branch is
+    therefore protection for a future or alternate caller, stated as such rather than
+    as a description of what ``connection_dispatch`` already does.
 
     A two-label or three-label question — every unit test's stub, ``impl``'s
     ``["supports", none]``, the legacy three-label NLI set — is NOT one, and keeps the
