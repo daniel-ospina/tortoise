@@ -723,3 +723,89 @@ def test_an_arming_fault_never_disables_the_write_gate(monkeypatch):
     meters, make_room = quota._graph_storage_write_seams(sdk, ORG)
     assert "graph_storage" in meters, "the meter must survive an arming fault"
     assert make_room is None
+
+
+# ── 7. the production doors hand the gate a COLD SDK ────────────────────────
+
+
+def test_the_write_door_opens_the_projection_the_live_meter_needs(monkeypatch):
+    """⛔ The points/objects/subject doors build a SDK whose `_proj` is None.
+
+    They then run the gate BEFORE the points count — which is itself the first
+    thing that opens the projection (`_count_resource` → `sdk._get_proj()`). A
+    meter that may only read an ALREADY-OPEN projection therefore fell back to
+    the durable ledger on exactly the doors #15822 exists to fix (review cycle 4,
+    P1). The write seam attaches it, and the meter then reports the LIVE figure.
+    """
+    from tortoise import quota
+
+    class _ColdSDK:
+        """The production shape: `_proj` is None until someone opens it."""
+
+        def __init__(self) -> None:
+            self._proj = None
+            self.opened = 0
+
+        def _get_proj(self):
+            self.opened += 1
+            self._proj = _FakeProj(_FakeGraph({"Point": ["a"]}),
+                                   _FakeDB({}))
+            return self._proj
+
+    live = GraphStorageReading(
+        graph_name=ORG, total_mb=123.0, indices_mb=0.0, samples=1, repeats=1,
+        readings_mb=(123.0,), min_mb=123.0, max_mb=123.0, spread_mb=0.0,
+        measured_at=NOW.isoformat(), ok=True, error=None)
+    monkeypatch.setattr(
+        "tortoise.graph_storage.measure_org_live_storage",
+        lambda org, **_kw: (live, {GRAPH: 123.0}))
+    # Make the ledger fallback DISTINGUISHABLE: if the seam failed to attach, the
+    # meter would report 999 MB instead of the live 123 MB.
+    monkeypatch.setattr(
+        "tortoise.allowance_gate._graph_storage_mb",
+        lambda org: (_ for _ in ()).throw(AssertionError(
+            "the gate fell back to the durable ledger on a cold SDK")))
+
+    sdk = _ColdSDK()
+    meters, _make_room = quota._graph_storage_write_seams(sdk, ORG)
+    assert sdk.opened == 1, "the write door did not attach the projection"
+    reading = meters["graph_storage"](ORG)
+    assert reading is not None and reading.used == 123.0
+    assert reading.per_graph_mb == {GRAPH: 123.0}
+
+
+# ── 8. one pass per graph, not one per request ──────────────────────────────
+
+
+def test_a_second_pass_declines_on_the_live_lock_and_inside_the_cooldown(wiring):
+    """⛔ Precondition D: a write storm must not pay an eviction per request.
+
+    Two rules, both on the write door: a peer pass holding the per-`(org, graph)`
+    lock makes this one DECLINE rather than queue, and a pass that already ran
+    inside `TORTOISE_EVICTION_COOLDOWN_S` does not run again. Nothing asserted
+    either behaviour before (review cycle 4, P3) — a regression is a
+    per-request eviction, i.e. a self-inflicted outage that no test would catch.
+    """
+    from types import SimpleNamespace
+
+    from tortoise.projection_eviction import _lock_for
+
+    hook, graph = wiring["hook"], wiring["graph"]
+    dimension = SimpleNamespace(dimension="graph_storage")
+
+    lock = _lock_for((ORG, GRAPH))
+    assert lock.acquire(blocking=False), "the fixture cannot take its own lock"
+    try:
+        before = list(graph.deleted)
+        assert hook(dimension, ORG, 70.0, 105.0) is False
+        assert graph.deleted == before, "a peer pass ran under a live lock"
+    finally:
+        lock.release()
+
+    # The first real attempt evicts; the second, immediately after, is inside the
+    # 30 s cooldown and must not touch the graph again.
+    hook(dimension, ORG, 70.0, 105.0)
+    after_first = list(graph.deleted)
+    assert after_first, "the first pass evicted nothing, so the cooldown is vacuous"
+    assert hook(dimension, ORG, 70.0, 105.0) is False
+    assert graph.deleted == after_first, "a second pass ran inside the cooldown"

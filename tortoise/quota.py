@@ -1418,7 +1418,30 @@ _USAGE_SIGNAL_WARNING_EMITTED = False
 def _graph_storage_write_seams(
         sdk: object, org_id: str | None) -> tuple[dict, object | None]:
     """``(meters, make_room)`` for the write gate (#15822)."""
-    from .allowance_gate import make_live_graph_storage_meter
+    from .allowance_gate import make_live_graph_storage_meter, meter_is_live
+
+    # ⛔ THE GATE MEETS A COLD SDK ON THE POINTS/OBJECTS/SUBJECT DOORS (review
+    # cycle 4, P1). Those doors build a `TortoiseSDK` — whose `_proj` is `None`
+    # until something opens it — and run the gate BEFORE the points count, which
+    # is itself the first thing that opens the projection (`_count_resource` →
+    # `sdk._get_proj()`), one dimension later. `measure_org_live_storage` may
+    # only read a projection this process ALREADY opened (opening one there
+    # would run DDL — and mint a graph — from a meter), so without this attach
+    # the live meter fell back to the durable ledger on exactly the doors
+    # #15822 exists to fix. It costs NO extra connect: the count opens the same
+    # projection in the same gate call. ⛔ The READ-ONLY health report never
+    # calls this seam (`org_quota_state` builds its meter directly), so its
+    # "must not construct a projection" invariant is untouched.
+    if sdk is not None and org_id and meter_is_live():
+        attach = getattr(sdk, "_get_proj", None)
+        if callable(attach):
+            try:
+                attach()
+            except Exception:
+                _logger.warning(
+                    "live graph-storage meter: the write door could not open "
+                    "the projection, so this gate reads the durable ledger — "
+                    "team=%s", org_id, exc_info=True)
 
     meters = {_GRAPH_STORAGE_DIMENSION: make_live_graph_storage_meter(sdk)}
     if sdk is None or not org_id:
