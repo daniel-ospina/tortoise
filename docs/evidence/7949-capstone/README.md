@@ -11,6 +11,20 @@ aboutObjects: "#7949, #9080, #9075, #9076, #9077, #9073, #9116, #5199, #5333, #7
 
 # Capstone evidence — `#7949` / `#9080` (extractor-v4, E1–E5)
 
+> ⚠️ **STATUS (`#15731`, 2026-12): every reference in this document to
+> `tests/test_7949_capstone_measure.py`, `tests/test_7949_capstone_verdict_check.py`,
+> `tests/test_capstone_preregistration_9075.py`, `tests/test_7949_c2_door.py`,
+> `tests/test_e1_e2_measurement.py`, `tests/test_7949_e5_section10_writeback.py`,
+> `tests/test_7949_e5_population_reconcile.py`, `tests/test_capstone_a_rows_10982.py`,
+> `tools/capstone_preregistration_check.py` and the "Capstone pre-registration gate" CI step is
+> HISTORICAL.** Those files and that step were DELETED under the `#14948` ruling (*"measuring the
+> artifact is not measuring the product — delete it"*), so nothing they did is enforced any more: no
+> CI step refuses a stale `document_sha256` or a second scored log, nothing re-derives the corpus
+> facts or the hedge denominator, and nothing reds when a cite below stops resolving. **The
+> measurements themselves are untouched** — this note is about what still CHECKS them, not about
+> what they say. The surviving reader for this bundle is `tests/test_9889_capstone_probes.py`
+> (registered `core`).
+
 **Measured at:** `027c8c1ab` on branch `feat/9080-tm` (2026-10-20, after merging `origin/main` at `78ef670d3`) — that
 is the stamp of the shipped REFUSAL log (`capstone.log`), and it is kept because the file is
 kept. ⚠️ **`027c8c1ab` is branch-only, and the honest statement of what that costs is narrower than
@@ -128,8 +142,8 @@ as **as-of its own stamp**, and use the durable route for the content: `git show
 ⚠️ That commit is the file's ADD commit on `origin/main` — `e0fc940b5` itself does **not** contain the
 log (it is the head the run was stamped at, written by a later commit), which is the trap a reader
 hits first if they try `git show e0fc940b5:…`. `tools/capstone_preregistration_check.py --dir
-docs/evidence/7949-capstone` exits 0 against the bytes in the tree, which is why this is disclosed
-HERE instead of "fixed" there.
+docs/evidence/7949-capstone` exited 0 against the bytes in the tree at its own head (the checker was
+DELETED by `#15731`), which is why this is disclosed HERE instead of "fixed" there.
 
 ⛔ **AND THAT RECORD WAS AMENDED SIX MINUTES AFTER THIS RUN — quoting its current hash alone says
 the opposite.** The scored run at `9152448d7` (`# generated: 2026-11-02T12:16:06Z`) read the record
@@ -181,9 +195,10 @@ is scoped to **9889** (`ON_ARM_LOG = "on-arm.log"`) and never reads this bundle'
 `docs/evidence/9889/e1-e2-scores.json` describes that bundle's arms only (`#11201`). The
 earlier stamp of this bundle printed `arm: TORTOISE_VET=1 TORTOISE_CLASSIFY_LATER=1` while setting
 neither: a re-run following a recipe that exported only `TORTOISE_DB_URI` measured the **OFF**
-population under a log declaring both ON. Pinned by
+population under a log declaring both ON. Was pinned by
 `tests/test_7949_capstone_measure.py::test_the_measured_arm_is_forced_in_process_and_restored`,
-`::test_a_flag_that_does_not_read_back_refuses_the_run` and `::test_the_run_happens_inside_the_forced_arm`.
+`::test_a_flag_that_does_not_read_back_refuses_the_run` and `::test_the_run_happens_inside_the_forced_arm`
+— DELETED with that suite by `#15731`, so nothing reds on this now.
 
 `probes/capstone_measure.py` is the instrument this row needed and PR #9089 did not have.
 `capstone_run.py` drives the real entry point and then reads its step witnesses off the receipt it
@@ -254,10 +269,10 @@ the bare call-site ones by the README/probe address pins in
 `test_7949_capstone_verdict_check.py` — when both went with the rest of the `file.py:line`
 pins (AGENTS.md: a pin on an absolute line number measures the artifact ABOUT the product, and
 its only repair is a re-typed number).
-Two of them are still re-checked, because a surviving pin derives them from the tree:
+Two of them were re-checked until `#15731` deleted the pin, because it derived them from the tree:
 `test_7949_capstone_measure.py::test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers`
-reads the S2.2 and S2.3 `extractor_v2.py` spans out of `_EXTRACTOR_SITES` and reds if this
-README stops carrying them ANYWHERE. ⚠️ That is a whole-file membership check, not a
+read the S2.2 and S2.3 `extractor_v2.py` spans out of `_EXTRACTOR_SITES` and redded if this
+README stopped carrying them ANYWHERE. ⚠️ That was a whole-file membership check, not a
 table-scoped one: the same two spans also print elsewhere in this document, so a step-table
 row alone dropping or misprinting them would NOT red it. Every other number this table prints —
 the bare `:NNNN` call-site cites and the `sdk.py` fold cite alike — is re-checked by nothing: the symbol each row names is the claim, and the
@@ -306,8 +321,8 @@ scores E4 at **5/15** from the NEWEST on-pin receipt — `w2b-relations-2026-11-
 `capstone-measured-<head>.log` — it SUPERSEDES this one, which is the bundle's documented rule. Two
 pins in
 `tests/test_7949_capstone_measure.py` (`…blocker_cells_are_the_emitters_own`,
-`…discloses_what_the_run_did_not_emit`) RED if the artifact and its emitter diverge again or if the
-disclosure disappears. This was found in review and is recorded rather than absorbed: a cell edited
+`…discloses_what_the_run_did_not_emit`) redded if the artifact and its emitter diverged again or if
+the disclosure disappeared; both were DELETED with that suite by `#15731`. This was found in review and is recorded rather than absorbed: a cell edited
 silently would be indistinguishable from emitter output, which is the same stale-pointer class V12
 exists to refuse — and a reader who took `#8503`/`#9738` from a log claiming to be the run's output
 would be reading exactly the closed pointers this PR removes.
@@ -759,7 +774,7 @@ counted twice:
 
 | | what it counts | derived by |
 |---|---|---|
-| **29** | **sentences** in the corpus fixture matching the pre-registration's own 24 `hedge_scope_lexemes` (of 343 sentences) | `capstone_preregistration_check.derive_corpus_facts` |
+| **29** | **sentences** in the corpus fixture matching the pre-registration's own 24 `hedge_scope_lexemes` (of 343 sentences) | `capstone_preregistration_check.derive_corpus_facts` (DELETED by `#15731`) |
 | **25** | **planted qualifiers** in the sealed gold, which is what `score_qualifiers` classifies | `gold/<session>.gold.json → planted_qualifiers` |
 
 | session | marker sentences | planted qualifiers |
@@ -798,8 +813,9 @@ dependency table, not this section's).
 
 > ⚠️ **What is NOT claimed.** E5's *other* two halves stay green and separate: the scorer regenerates
 > the committed artefact byte-identically (verified above), and §10's write-back pin
-> (`tests/test_7949_e5_section10_writeback.py`) still passes. Neither is E5's registered outcome, and
-> reporting either as the verdict is the substitution this bundle exists to refuse.
+> (`tests/test_7949_e5_section10_writeback.py`, DELETED by `#15731`) passed at its own head. Neither is
+> E5's registered outcome, and reporting either as the verdict is the substitution this bundle exists
+> to refuse.
 
 ## E1 / E2 — the `#9889` record: E1 still UNDECIDED (n=1 per arm), E2 would score 8 of 14 on a RE-RUN
 
@@ -933,19 +949,23 @@ step read as a pass that ran and was merely hidden. Keeping any of them alongsid
 would leave two artifacts claiming to be THE measurement. **Superseding is how a row moves: re-run the probe, DELETE
 the file it replaces, disclose the chain — never edit a number.** The "exactly one" rule is not a
 convention: `tests/test_7949_capstone_measure.py::test_the_shipped_measurement_log_is_structurally_clean`
-asserts EXACTLY ONE scored log (and validates the newest by its `# generated:` stamp, not by filename
+asserted EXACTLY ONE scored log (and validated the newest by its `# generated:` stamp, not by filename
 order — `capstone-measured-6020cbd5.log` sorted BEFORE the `8a8bbcba` file it replaced), and
-`tools/capstone_preregistration_check.py::check_single_measured_log` refuses a second one in the
-required CI gate with a message that names the files and the repair.
+`tools/capstone_preregistration_check.py::check_single_measured_log` refused a second one in the
+required CI gate with a message that named the files and the repair. ⚠️ **STATUS (`#15731`): both
+halves of that enforcement were DELETED with the rest of the `#7949`/`#9075` suite** — the asserting
+test and the checker with its CI step — so the one-scored-log rule is RECORDED HERE AND ENFORCED BY
+NOTHING. The stamp-ordering requirement above is what the deleted test measured.
 
-⛔ **A scored table must NOT be written into `capstone.log`**, and this is mechanical, not a
-preference: `tools/capstone_preregistration_check.py::_log_declares_no_measurement` exempts a log
+⛔ **A scored table must NOT be written into `capstone.log`**, and this was mechanical, not a
+preference: `tools/capstone_preregistration_check.py::_log_declares_no_measurement` exempted a log
 from the ordering rule only while it carries **no** `numerator`/`denominator` **and** its
 `run.status != "COMPLETED"`. `capstone.log`'s add-commit predates the pre-registration, so the
 moment it carries a number it fails the ordering comparison — permanently, because the rule reads
 the file's OLDEST add-commit and that never moves. The new name is a new path, added after the
-record, and it passes. (Verified: `tools/capstone_preregistration_check.py --dir
-docs/evidence/7949-capstone` → `OK — … the ordering holds`, three evidence logs.)
+record, and it passes. (Verified at the pre-deletion head: `tools/capstone_preregistration_check.py --dir
+docs/evidence/7949-capstone` → `OK — … the ordering holds`, three evidence logs. The checker and its
+CI step are DELETED by `#15731`; nothing re-checks this now.)
 
 ### The ordering rule this bundle's registration states is SUPERSEDED
 
@@ -964,9 +984,14 @@ this note and not the registration's item 2.
 ⛔ **The registration is NOT edited to say this, and its own terms are why.** `preregistration.json`
 pins the document by BYTES (`document_sha256`), asserted for **this** bundle by
 `tests/test_capstone_preregistration_9075.py::test_the_real_record_pins_the_real_document` (its
-`PREREG_DIR` is `docs/evidence/7949-capstone`, so an edited registration reds there at any checkout
+`PREREG_DIR` is `docs/evidence/7949-capstone`, so an edited registration redded there at any checkout
 depth — the test reads no history), and enforced in the required CI step by the gate's own
 `DOCUMENT_SHA_PIN` arm in `tools/capstone_preregistration_check.py::check_machine_record`.
+⚠️ **STATUS (`#15731`): BOTH were DELETED with the `#7949`/`#9075` suite and its CI step, so nothing
+enforces this rule now.** The surviving `tests/test_s3_prior_ablation.py`
+`test_the_frozen_pre_registration_is_still_the_document_its_record_pins` pins the **`5087`**
+document, NOT this one — the ⚠️ paragraph below records why that substitution is worse than citing
+nothing.
 ⛔ **Scoped, because the record's own change control is narrower than "never edit":** §8 permits a
 post-log change, but only as a RECORDED one — a `## Deviations` entry carrying the date, the original
 value, the new value and the reason, with `document_sha256` re-cut in the SAME commit. That is not
@@ -980,7 +1005,7 @@ two commits inside one PR exactly as criterion 2 asks, and lands is refused by a
 registration never states. **This section is the changes record that closes that gap** — item 2 is
 what the registering author wrote, base ancestry is what the gate enforces today, and
 `tests/test_capstone_preregistration_9075.py::test_the_bundle_records_the_superseded_ordering_rule_its_registration_states`
-keeps this record here (and the registration unedited).
+kept this record here (and the registration unedited) — DELETED by `#15731`.
 
 ⚠️ **This sentence must cite a test that pins THIS bundle's bytes, not merely a test that exists.**
 An earlier revision of it cited
@@ -993,7 +1018,9 @@ warning. The (now deleted, 2026-12-06) `test_every_test_name_the_evidence_bundle
 resolved a citation's *existence* and structurally could not see its *subject*, so this one is held by
 `tests/test_capstone_preregistration_9075.py::test_the_supersession_record_cites_the_pin_that_guards_this_bundles_bytes`
 instead — and reproduce it by hand by appending a byte to `PRE-REGISTRATION.md` and running the cited
-test (it must FAIL) before changing this line.
+test (it must FAIL) before changing this line. ⚠️ **STATUS (`#15731`): BOTH the guard and the test
+that pinned this sentence were DELETED**, so the sentence is now held by nothing — which is the very
+hazard it warns about, stated rather than left implicit.
 
 ## The gate: two questions, two exits
 
@@ -1026,10 +1053,11 @@ the row's word would let any red row name any corpus. So a **non-green** row may
 declare `artifact_corpus_sha256`, and V7 then requires (a) it equals the row's own
 `corpus_sha256`, (b) that digest **appears in the cited artifact's text**, and (c) the row's note
 says so. A **GREEN** row never takes that path: it must still equal the log's corpus exactly. The
-arms are pinned in `tests/test_7949_capstone_verdict_check.py`
+arms were pinned in `tests/test_7949_capstone_verdict_check.py`
 (`test_a_non_green_row_on_another_corpus_must_declare_that_revision`,
 `test_a_declared_corpus_the_artifact_never_records_is_refused`,
-`test_the_declaration_arm_never_relaxes_GREEN`).
+`test_the_declaration_arm_never_relaxes_GREEN`) — DELETED by `#15731`, so V7 itself is now the only
+reader of this rule.
 
 ## V12 — the gate that used to print `OK` over closed blockers (#10537)
 
@@ -1144,10 +1172,14 @@ witnessed steps is printed — an honest finding for `#7949`, never a guess.
 ## Reproduce
 
 ```bash
-# the gate's own tests + the measurement probe's pure contract (DB-free, pure):
+# the surviving reader for this bundle (DB-free, pure):
 TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest \
-    tests/test_7949_capstone_verdict_check.py tests/test_7949_capstone_measure.py \
+    tests/test_9889_capstone_probes.py \
     -q -p no:cacheprovider
+# ⚠️ HISTORICAL: the two suites this block used to name — `tests/test_7949_capstone_verdict_check.py`
+# and `tests/test_7949_capstone_measure.py` — were DELETED by `#15731` (the `#14948` ruling), so the
+# command now errors with "file or directory not found". Restore them from a pre-`#15731` commit if
+# you need to re-run the pins themselves.
 
 # THE MEASURED RUN — a provider key and a searchable backend are required. #9116's
 # seam has LANDED: the receipt carries stats["step_witness"], and the probe reads
@@ -1208,12 +1240,14 @@ this bundle's probes now drive the private `sdk._capture_session`) →
 re-derived from the tree at the head it was stamped at, paired with the symbol it names — plus a
 short quote for the `sdk.py` cites. ⛔ THE SWEEP THAT RESOLVED THEM WAS DELETED 2026-12-06, with
 the rest of the line-number pins (`AGENTS.md`: a pin on an absolute line number measures the
-artifact about the product) — and it is NOT replaced by a general check. TWO NARROW LEGS DO STILL
-GRADE SOMETHING HERE, and naming them keeps this box from over-claiming in the other direction:
-`tests/test_7949_capstone_measure.py` pins the cite each cause string carries (a pin on the
+artifact about the product) — and it is NOT replaced by a general check. Two narrow legs DID still
+grade something here until `#15731` deleted them along with the rest of the suite, and naming them kept
+this box from over-claiming in the other direction:
+`tests/test_7949_capstone_measure.py` pinned the cite each cause string carries (a pin on the
 EMITTER, not on these numbers), and `test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers`
-grades the S2.2/S2.3 `extractor_v2.py` spans below against `_EXTRACTOR_SITES` (see the ⚠️ paragraph
-below, above the step table). Every OTHER number here is graded by nothing: **the symbol is authoritative
+graded the S2.2/S2.3 `extractor_v2.py` spans below against `_EXTRACTOR_SITES` (see the ⚠️ paragraph
+below, above the step table). ⚠️ **STATUS (`#15731`): neither leg exists any more**, so NOTHING here is
+graded and the over-claim this paragraph exists to prevent is now live unless read with that in mind. Every number here is graded by nothing: **the symbol is authoritative
 and the line is a convenience that may be stale**, and it resolves only when a reader greps the
 symbol at the head they care about. Where a cite could not be pinned without drift it was written
 symbol-only.
@@ -1225,9 +1259,10 @@ says which tree to look in. A bare `` `:NNNN` `` / `` `:NNNN-NNNN` `` continuati
 step table and the S2.2/S2.3 paragraphs use for the second and later cites into a file they have
 already named — names no file, so that sweep did not match it and could not resolve it. That leg
 is deleted now, with the rest of the line-number pins (2026-12-06). The per-
-surface numbers are still checked, from the other side: `_EXTRACTOR_SITES` derives each of them
-from the tree and `test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers` requires
-this document and the `docs/00_index.md` row to print exactly those numbers. Every OTHER bare
+surface numbers WERE still checked, from the other side, until `#15731` deleted that pin too:
+`_EXTRACTOR_SITES` derived each of them from the tree and
+`test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers` required this document and the
+`docs/00_index.md` row to print exactly those numbers. Nothing requires it now. Every bare
 continuation is navigational only and owes a hand re-derivation whenever a line moves above it —
 which is why the number, never the symbol, is the half that rots: `#9675`'s index row records
 the same lesson (cite the symbol, not the line).

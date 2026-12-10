@@ -275,13 +275,15 @@ it touches no count, no denominator and no bar.
     evidence that its bars came from a document that preceded it is the one it already carried — its
     `prereg=` line and, on the contribution branch, the commit ordering. ⛔ **That ordering is not
     readable from merged history** (the squash merge collapsed both add-commits into one), so the
-    ordering half of `capstone_preregistration_check.py` now examines **no** log of the recorded run —
+    ordering half of `capstone_preregistration_check.py` examined **no** log of the recorded run —
     that log is under `withdrawn/`, outside its non-recursive glob — and the provenance is withdrawn
-    (see `withdrawn/WITHDRAWN.md`; #10463 records it PROVISIONAL). The ordering half does still read
+    (see `withdrawn/WITHDRAWN.md`; #10463 records it PROVISIONAL). The ordering half also examined
     the re-measurement's own log (`s3-ablation-a83c23a8.log`, top level): that run's add-commit is
     strictly after the registration's, which is the ordering the re-measurement claims and this log
-    is where it is shown. **No number moves**; the guards can only refuse a
-    run.
+    is where it is shown. **No number moves**; the guards could only refuse a
+    run. ⚠️ **STATUS (#15731, 2026-12): that checker was DELETED** under the `#14948` ruling ("measuring
+    the artifact is not measuring the product") with the `#7949`/`#9075` suite and its CI step, so both
+    ordering reads above are HISTORICAL — nothing examines either log now.
 
 No bar, denominator, corpus or metric definition was touched by any of this, and the run was **not**
 repeated to get a friendlier number. The one-log rule is enforced from the FILE, not from the flag
@@ -396,8 +398,9 @@ second census.
 The pre-registration is **frozen by digest**, so its one known inaccuracy is recorded here rather
 than corrected in place. `preregistration.json` pins `PRE-REGISTRATION.md`'s bytes
 (`sha256:70264efe…`), the probe compares that pin against the document **at the `--prereg` commit**
-(`git show <sha>:…`), and `tools/capstone_preregistration_check.py` compares the same pin against
-the worktree file in CI. No single digest satisfies both sides of an in-place edit, and the run was
+(`git show <sha>:…`), and `tools/capstone_preregistration_check.py` compared the same pin against
+the worktree file in CI — that checker and its CI step were DELETED by `#15731`, so only the
+`--prereg`-commit half is enforced now. No single digest satisfies both sides of an in-place edit, and the run was
 taken against the frozen text: editing it would re-cut the registration this falsification is
 reported against, which is the deviation the practice this bundle follows forbids. The bars
 survive because they are parsed out of the **commit**, never this file.
