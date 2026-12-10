@@ -15570,7 +15570,7 @@ ROWED_BY_THIS_FOLD = (
     # #5058 (this PR) — the cost-attribution pins. Registered in `surfaces[core]`,
     # `surfaces[api]`, `surfaces[eval]` and `durations:` (so `manifest-integrity` is green
     # and a diff to any of the three surfaces reaches it), but a `durations:` row nobody
-    # lists here is graded by NOTHING: the coverage floor is a ratio with ~70 files of
+    # lists here is graded by NOTHING: the coverage floor is a ratio with large
     # headroom, and the ENTRY-RULE pin iterates this EXPLICIT tuple — which is the only
     # place a row's EXISTENCE is graded. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not
     # a local reading (a file a PR ADDS cannot have a junit figure yet, `#3400/#4348`).
@@ -16077,8 +16077,8 @@ def test_the_entry_rule_bites_on_the_two_rows_this_fold_registered():
     Reconstructed from the LIVE map by dropping rows, the same way the #2148 pin above
     reconstructs its own pre-fix state: the assertion is then about the map this PR
     shipped, and a later reader can re-derive it without an invented fixture.
-    `--integrity` cannot stand in for this: the coverage check is a 0.90 RATIO with ~70
-    files of headroom, so it was green over both missing rows.
+    `--integrity` cannot stand in for this: the coverage check is a 0.90 RATIO with large
+    headroom, so it was green over both missing rows.
 
     ⛔ ONE row at a time, never both together. `pre_fix = {k: v for k, v in real.items()
     if k not in added}` removes both names UNCONDITIONALLY, so both are absent from the
