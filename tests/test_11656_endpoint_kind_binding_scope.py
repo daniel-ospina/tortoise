@@ -378,18 +378,29 @@ class TestTheInventoryTheScopeCites:
 
         bearing = _kind_bearing(_declared_relations())
         structural = [r["predicate"] for r in bearing if "structural" in relation_write_paths(r)]
-        assert sorted(structural) == ["dependsOn", "hasPart", "ownedBy", "realises"], sorted(structural)
+        # The SET, not the multiset: the SHAPE this guard grades is WHICH predicates
+        # bind the structural path, and a new ROW on one of them (declaring
+        # `hasPart` a second time — as `#15643` does for
+        # `component → interface`) must not red here with the routing intact.
+        assert set(structural) == {"dependsOn", "hasPart", "ownedBy", "realises"}, sorted(set(structural))
         assert all("operator" in relation_write_paths(r) for r in bearing), "every one rides the operator path"
 
-    def test_haspart_is_declared_exactly_once(self):
+    def test_haspart_is_declared_as_a_predicate_not_only_as_a_semantics_value(self):
         """⛔ The review's P1: revision 1 claimed "4 packs, 4 different pairs".
 
-        `hasPart` appears as a *predicate* once. The four rows revision 1 counted carry `semantics: hasPart`
-        on four different predicates — a meaning, not a declaration.
+        `hasPart` appears as a declared *predicate* on two rows at this head — `dev:theme → dev:epic`
+        (the one #11656 measured) and `product-strategy:component → product-strategy:interface`, added
+        by `#15643`'s part-of row. The number is not the invariant: what reds here is a row that
+        states its meaning through `semantics: hasPart` while declaring a DIFFERENT predicate, which
+        is the miscount revision 1 made (`semantics` read as `predicate`).
         """
         haspart = [r for r in _declared_relations() if r.get("predicate") == "hasPart"]
-        assert len(haspart) == 1, [(r["_ns"], r.get("fromKind"), r.get("toKind")) for r in haspart]
-        assert (haspart[0]["fromKind"], haspart[0]["toKind"]) == ("dev:theme", "dev:epic")
+        pairs = {(r["_ns"], r["fromKind"], r["toKind"]) for r in haspart}
+        assert ("dev", "dev:theme", "dev:epic") in pairs, sorted(pairs)
+        assert len(pairs) == len(haspart), (
+            "a `hasPart` predicate row is declared twice over the same pair "
+            f"— a duplicate declaration, not a second connection: {sorted(pairs)}"
+        )
 
         # The miscount's source: `semantics: hasPart` rides SEVERAL DIFFERENT predicates — **five** rows over
         # **four** distinct predicates at this head (`decomposesInto`, `contains` ×2, `partOf`,
@@ -473,8 +484,11 @@ class TestTheInventoryTheScopeCites:
         bearing = _kind_bearing(_declared_relations())
         counts = Counter(r.get("predicate") for r in bearing)
         repeated = {p: n for p, n in counts.items() if n > 1}
+        # `hasPart` and `realises` became multiplicity cases at `#15643`'s second rows
+        # (`component → interface`, `component → feature`); the figures below are the
+        # population at this head.
         assert repeated == {"addresses": 8, "contains": 2, "targets": 2, "assignedTo": 2,
-                            "hasTarget": 2}, repeated
+                            "hasTarget": 2, "hasPart": 2, "realises": 2}, repeated
 
         addresses = [r for r in bearing if r.get("predicate") == "addresses"]
         pairs = {(r["fromKind"], r["toKind"]) for r in addresses}
