@@ -4047,6 +4047,13 @@ def test_the_flag_alone_is_not_a_witness_and_has_its_own_cause():
         assert classify_token not in vet_cause, (classify_token, vet_cause)
     for vet_token in ("vet_enabled", "_run_vet_pass", "if vet_enabled"):
         assert vet_token not in classify_cause, (vet_token, classify_cause)
+    # ⛔ THE POSITIVE DIRECTION TOO, or "names neither pass" would satisfy every
+    # assertion above: the negative arms only say a cause never names the OTHER pass,
+    # which a cause naming no pass at all also satisfies. The `_IDLE_CITES[key] in
+    # cause` arms below compare a cause against its OWN source text and so cannot
+    # close this direction.
+    assert "vet_enabled" in vet_cause, vet_cause
+    assert "classify_later" in classify_cause, classify_cause
 
     # Different text, so neither cause can stand in for the other: a version
     # emitting the SAME sentence for both surfaces would satisfy every

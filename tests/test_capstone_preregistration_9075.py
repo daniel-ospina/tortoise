@@ -1977,7 +1977,7 @@ def _materialise(tmp_path: Path, record) -> Path:
 
 
 def test_the_real_machine_record_agrees_with_the_pins():
-    """The record pins its document; its `file:line` cites are prose, not graded (#15510).
+    """The record pins its document; its cites to files OTHER than the probe are prose, not graded (#15510).
 
     Round-14 review: this PR added two comment lines inside `DOOR_PINNED_ON`,
     which moved the `TORTOISE_STATE_VALUE_VERBATIM` entry `:504` -> `:506` (`:518` once
