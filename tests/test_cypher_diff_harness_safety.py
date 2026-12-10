@@ -21,7 +21,12 @@ and a real Postgres in `.github/workflows/cypher-diff.yml` on every push to main
    store that shell pointed at. Parametrised per axis because the guard is
    `if not graph_uri or not record_dsn`: with both omitted, a regression that restores the
    OTHER axis from the environment is invisible (measured).
-3. **A DSN must never reach stdout.** `_redact` split on the FIRST `@`, so
+3. **The exit code is a verdict, and a crash must not be able to forge one.** `1` means "the
+   diff is NON-EMPTY" — which is exactly what `.github/workflows/cypher-diff.yml`'s mismatch
+   step asserts (`if [ "$rc" -ne 1 ] … exit 1`), so an escaping exception used to SATISFY
+   the assertion the job exists for. `2` = could not run, `3` = no verdict (`--list`,
+   `--bench`); `0` means "the two forms agree", which a timing run must never say.
+4. **A DSN must never reach stdout.** `_redact` split on the FIRST `@`, so
    `postgresql://u:p@ssw0rd@h/db` printed `ssw0rd` — the tail of a working credential, in
    CI logs, on every run. `@` is legal unencoded in a password and libpq/redis-py split
    userinfo at the LAST one.
@@ -169,3 +174,91 @@ def test_a_password_containing_an_at_sign_is_redacted_whole() -> None:
     assert "ssw0rd" not in leaked, f"the password tail reached the output: {leaked}"
     assert "p@ssw0rd" not in leaked
     assert leaked == "postgresql://postgres:***@127.0.0.1:15499/db"
+
+
+# --------------------------------------------------------------------------- #
+# THE EXIT-CODE CONTRACT — a false PASS class.
+# --------------------------------------------------------------------------- #
+
+
+def _stubbed_agreement(monkeypatch):
+    """Stub the stores and the two query legs so `main()` never touches a real backend."""
+    monkeypatch.setattr(
+        harness, "seed_graph", lambda *_a, **_k: {"graph": "g", "points": 6})
+    monkeypatch.setattr(harness, "seed_record", lambda *_a, **_k: {"points": 6})
+    ids = [("p-null-content",), ("p-retired",), ("p-null-created",)]
+    monkeypatch.setattr(harness, "run_cypher", lambda *_a, **_k: (ids, ["id"]))
+    monkeypatch.setattr(harness, "run_sql", lambda *_a, **_k: (ids, ["id"]))
+
+
+def test_an_unexpected_failure_is_could_not_run_not_a_difference(monkeypatch, capsys) -> None:
+    """Exit **1** means "the diff is NON-EMPTY", so a crash must not be able to reach it.
+
+    `bench()` used to be called outside every inner `try` and `main()` had no outer
+    boundary, so any exception there escaped as the interpreter's own exit 1 — this
+    tool's word for a FINDING — and `cypher-diff.yml`'s mismatch step passes only on
+    `rc == 1`, because 1 is the evidence the harness CAN fail. So a crash satisfied the
+    assertion the job exists for. Arm (a) is the real reproducer, not a synthetic raise:
+    `--bench 10 --bench-iters 0` reaches `statistics.median([])` inside `bench()`.
+    """
+    import statistics
+
+    _stubbed_agreement(monkeypatch)
+    argv = ["--graph-uri", "docker://:p@127.0.0.1:1",
+            "--record-dsn", "postgresql://u:p@127.0.0.1/db"]
+    bench_argv = [*argv, "--bench", "10", "--bench-iters", "0"]
+
+    # (a) the real defect: median([]) inside bench() — must be 2, never 1
+    monkeypatch.setattr(harness, "bench", lambda *_a, **_k: statistics.median([]))
+    assert harness.main([*bench_argv, "--candidate", "point-listing"]) == 2
+    err = capsys.readouterr().err
+    assert "could not run" in err, err
+    assert "StatisticsError" in err, err
+    assert 2 != 1, "the whole finding: a crash must not share the code that means 'different'"
+
+    # (b) the boundary is not exception-type-specific
+    def boom(*_a, **_k):
+        raise RuntimeError("the driver changed its mind")
+
+    monkeypatch.setattr(harness, "bench", boom)
+    assert harness.main([*bench_argv, "--candidate", "point-listing"]) == 2
+    assert "RuntimeError" in capsys.readouterr().err
+
+    # (c) …and it does NOT absorb a verdict: a real difference is still 1
+    monkeypatch.setattr(harness, "diff", lambda *_a, **_k: {
+        "equal": False, "differences": [{"kind": "row-count"}],
+        "columns": {"cypher": ["id"], "sql": ["id"]}, "fingerprint": "f"})
+    assert harness.main([*argv, "--candidate", "point-listing", "--json"]) == 1
+
+
+def test_a_listing_is_not_a_verdict(capsys) -> None:
+    """`--list` prints candidates and compares nothing, so it is not exit 0 either."""
+    assert harness.main(["--list"]) == harness.EXIT_NO_VERDICT
+    assert harness.EXIT_NO_VERDICT != 0
+
+
+def test_the_benchmark_reports_no_verdict_and_still_checks_the_corpus(monkeypatch) -> None:
+    """`--bench` is a MEASUREMENT: it must not exit 0, and it must still refuse a corpus
+    that lacks a declared edge.
+
+    Exit 0 is this tool's word for "the two forms are the same answer". `--bench` diffed
+    nothing and used to return 0 — before the corpus-edge check too — so a caller keying
+    on 0 read a timing run as agreement.
+    """
+    _stubbed_agreement(monkeypatch)
+    monkeypatch.setattr(harness, "bench", lambda *_a, **_k: {"candidate": "point-listing"})
+    argv = ["--graph-uri", "docker://:p@127.0.0.1:1",
+            "--record-dsn", "postgresql://u:p@127.0.0.1/db",
+            "--bench", "10"]
+
+    # (a) the corpus edge is present -> the bench runs, and it does NOT report equal
+    assert harness.main([*argv, "--candidate", "point-listing"]) == harness.EXIT_NO_VERDICT
+    assert harness.EXIT_NO_VERDICT != 0
+
+    # (b) the corpus edge is ABSENT -> refused with 2, and `bench` never ran
+    monkeypatch.setattr(harness, "run_cypher", lambda *_a, **_k: ([], ["id"]))
+    monkeypatch.setattr(harness, "run_sql", lambda *_a, **_k: ([], ["id"]))
+    ran = []
+    monkeypatch.setattr(harness, "bench", lambda *_a, **_k: ran.append(1) or {})
+    assert harness.main([*argv, "--candidate", "point-listing"]) == 2
+    assert ran == [], "a corpus missing a declared edge must be refused BEFORE it is measured"

@@ -200,6 +200,36 @@ def _advertised_sitemaps() -> set[str]:
     return reached
 
 
+REDIRECTS = WEBSITE / "_redirects"
+
+
+def test_the_other_conventional_entry_point_redirects_to_the_index() -> None:
+    """`/sitemap_index.xml` is the OTHER convention tools probe, and it must not 404.
+
+    `#11615` was the conventional entry point answering 404; Yoast and most site auditors
+    probe `/sitemap_index.xml` instead. `website/_redirects` sends it to the canonical
+    index — and the e2e layer provably cannot catch its removal, because
+    `tests/e2e/test_blog.py` states redirects are FOLLOWED by design ("a 301 onto a
+    sitemap document is accepted"), so a row directing the conventional path away keeps
+    every remaining sitemap assertion green.
+    """
+    rules: dict[str, str] = {}
+    for line in _read(REDIRECTS).splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) >= 2:
+            rules[parts[0]] = parts[1]
+    assert rules.get("/sitemap_index.xml") == "/sitemap.xml", (
+        "`/sitemap_index.xml` no longer lands on the canonical index — the second "
+        "convention a crawler probes now 404s (#11615); _redirects rows: "
+        f"{sorted(k for k in rules if 'sitemap' in k)}")
+    assert "/sitemap.xml" not in rules, (
+        "`/sitemap.xml` is a REAL static file (#11615), so redirecting it away is the "
+        "404 the index guard exists to prevent")
+
+
 def test_the_sitemap_index_is_a_same_host_index() -> None:
     """`/sitemap.xml` exists, is an INDEX, and names only documents on its own host.
 

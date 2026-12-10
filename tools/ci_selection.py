@@ -901,8 +901,11 @@ SOURCE_PATTERNS = {
                    # #3436: the remaining top-level page, listed for the
                    # same reason as every other page entry in this tuple — they
                    # are covered by the site-wide element-id uniqueness guard
-                   # (tests/test_website_docs_consistency.py), whose scope is
-                   # DERIVED as `website/*.html`. Their absence was verified
+                   # (`test_no_page_declares_the_same_id_on_two_elements` in
+                   # `tests/test_own_site_fragment_targets.py`, which `#14948` wave 2 moved
+                   # there from the deleted `test_website_docs_consistency.py`), whose scope
+                   # is DERIVED as `website/*.html` + the dashboard's `public/*.html`.
+                   # Their absence was verified
                    # before listing: `select(["website/invite-accept.html"])`
                    # returned surfaces=[] with the guard absent from
                    # test_files, so a duplicate id could land on the invite
@@ -929,14 +932,16 @@ SOURCE_PATTERNS = {
                    # The investor one-pager (#8568). Same reasoning as the
                    # design-partner entry directly above: `noindex`, so it is out
                    # of the #3950 blog guard's scope — but NOT out of the
-                   # element-id uniqueness guard, whose scope is every served
+                   # element-id uniqueness guard in
+                   # `tests/test_own_site_fragment_targets.py`, whose scope is every served
                    # document. Without this entry a PR touching only this page
                    # selects no surface and the id guard never executes on it.
                    "website/investors.html",
-                   # The shared href extractor both blog-guard layers call
-                   # (tests/test_website_docs_consistency.py here, and
-                   # tests/e2e/test_legal_pages.py in the separate `legal-e2e`
-                   # job, which CI runs on every PR regardless of selection).
+                   # The shared href extractor the site guards call
+                   # (`tests/test_own_site_fragment_targets.py` and
+                   # `tests/e2e/test_legal_pages.py`; the third consumer,
+                   # `tests/test_website_docs_consistency.py`, was deleted by `#14948` wave 2,
+                   # and the e2e job runs on every PR regardless of selection).
                    # Without this entry, editing ONLY the extractor selects core
                    # and does NOT run the static guard — so the file implementing
                    # the guard's rule could be changed without running the test that
