@@ -111,9 +111,20 @@ def test_the_pair_counter_is_a_dedup_of_the_written_rows():
     """
     result = json.loads((REPO / "docs" / "evidence" / "15629-armed-capture"
                          / "replay-result.json").read_text())
+    probe = _load_probe()
+    # ⛔ THE COUNTER IS EXERCISED, NOT JUST READ BACK. An earlier cut compared the two
+    # fields of the COMMITTED artifact only — which is a fact about that JSON, not about
+    # the code: measured, setting `written_spurious_pairs[mech] = 0` in `summarise()`
+    # left this arm GREEN, because the artifact on disk still held the old numbers.
+    # So the summary is REBUILT here from the artifact's own rows.
+    rows_by_mech = {mech: [dict(r, mechanism=mech) for r in result["rows"]
+                           if r["mechanism"] == mech]
+                    for mech in result["mechanisms"]}
+    rebuilt = probe.summarise([r for rows in rows_by_mech.values() for r in rows],
+                              list(result["mechanisms"]))
     for mech in result["mechanisms"]:
-        rows = result["written_spurious"][mech]
-        pairs = result["written_spurious_pairs"][mech]
+        rows = rebuilt["written_spurious"][mech]
+        pairs = rebuilt["written_spurious_pairs"][mech]
         assert pairs <= len(rows), (
             f"{mech}: {pairs} distinct pairs from {len(rows)} written rows — a dedup "
             "cannot report MORE pairs than it was given rows")
@@ -122,6 +133,10 @@ def test_the_pair_counter_is_a_dedup_of_the_written_rows():
         assert pairs == len({frozenset((str(r["a"]), str(r["b"]))) for r in rows}), (
             f"{mech}: {pairs} distinct pairs, but the written rows carry "
             f"{len({frozenset((str(r['a']), str(r['b']))) for r in rows})}")
+        # …and the committed artifact is what the code produces from those same rows, so
+        # the JSON cannot drift from the probe without this reddening.
+        assert rebuilt["written_spurious"][mech] == result["written_spurious"][mech], mech
+        assert pairs == result["written_spurious_pairs"][mech], mech
         # A write on the COUNTED population is the number the audit's baseline grades,
         # so it must be attributable per source rather than inferred.
         for source in ("dispatch", "graph_only"):
