@@ -4123,6 +4123,19 @@ def test_the_flag_on_cause_is_per_surface_so_a_swap_cannot_pass():
     cites = measure._IDLE_CITES
     assert set(cites) == set(measure._WITNESS_KEYS), sorted(cites)
     assert set(cites) == {"vet", "classify_later"}
+    # ⛔ THE ANCHORS MUST EXIST IN THE TREE, or a cause could name code that was
+    # renamed or deleted and still pass: they are literals HERE and prose THERE, so
+    # without this arm the pair of them drifts free of `extractor_v2.py` together.
+    # (That is the same hole the deleted `_extractor_lineno` closed by resolving the
+    # ordinal — resolving the SNIPPET closes it without carrying a number that
+    # re-stales on the next insert above it, #15323.)
+    _extractor_src = (_REPO / "tortoise" / "extractor_v2.py").read_text(
+        encoding="utf-8")
+    for key, anchors in _IDLE_CITE_ANCHORS.items():
+        for anchor in anchors:
+            assert anchor in _extractor_src, (
+                f"_IDLE_CITES[{key!r}] cites {anchor!r}, which is in no line of "
+                "tortoise/extractor_v2.py — the cause names code that does not exist")
     for key, text in cites.items():
         # ⛔ the entry names its own pass's CODE (snippets a reader can grep), not a
         # line ordinal: an ordinal moves with every insert above it and reddens on

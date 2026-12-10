@@ -10412,9 +10412,14 @@ def _same_slot_substitution(a: str, b: str) -> bool:
     ⛔ The SUBJECT slot is excluded: `tokens_a[0]` is what the claim is ABOUT,
     and a changed subject is a different claim, not a new value — that is the
     doc-01/doc-05 reversal pair, which the issue keeps out of the lexical
-    path. A NAMED token (`_proper_nouns`), a pronoun or a MODAL in the
-    differing slot is refused for the same reason (#5139/#14691; `_MODAL_OPERATORS`
-    is an operator, not a value).
+    path. ⛔ THE GUARD COMPARES THE FIRST CONTENT TOKEN, which is all a lexical
+    read can do: a multi-word subject whose HEAD changes while its modifier is
+    shared ("the regional manager …" / "the regional director …") is NOT caught
+    here and closes as a value swap. Do not read this as "the subject is
+    compared" — narrowing the claim to what the code does is deliberate, and the
+    gap is tortoise#15720 with its reproduction. A NAMED token (`_proper_nouns`),
+    a pronoun or a MODAL in the differing slot is refused for the same reason
+    (#5139/#14691; `_MODAL_OPERATORS` is an operator, not a value).
 
     Three more refusals, each closing a measured false positive:
 
@@ -10441,10 +10446,19 @@ def _same_slot_substitution(a: str, b: str) -> bool:
         # The slot must sit at the same token offsets; a shifted one is a
         # re-flow the comparison cannot read as a value swap.
         return False
-    swapped = [(ta, tb) for (_, ta), (_, tb) in zip(tokens_a, tokens_b, strict=True)
-               if ta != tb]
-    if not swapped or len(swapped) > _VALUE_SLOT_MAX_TOKENS:
+    # ⛔ ONE CONTIGUOUS SLOT, not "at most N differing tokens". The count alone
+    # admitted a pair that differs in TWO SEPARATE places — "we shipped the blue box
+    # to the east hub" against "we shipped the red box to the west hub" — which is
+    # two facts about one frame, not one claim in two values, and closing it would
+    # terminalise an older claim that is still true. The differing indices must
+    # therefore be ADJACENT as well as few.
+    differing = [i for i, ((_, ta), (_, tb))
+                 in enumerate(zip(tokens_a, tokens_b, strict=True)) if ta != tb]
+    if not differing or len(differing) > _VALUE_SLOT_MAX_TOKENS:
         return False
+    if differing[-1] - differing[0] + 1 != len(differing):
+        return False  # two slots, not one — two claims, not two values
+    swapped = [(tokens_a[i][1], tokens_b[i][1]) for i in differing]
     if tokens_a[0][1] != tokens_b[0][1]:
         return False  # the SUBJECT changed — a different claim, not a value
     only_a = {t for _, t in tokens_a} - {t for _, t in tokens_b}

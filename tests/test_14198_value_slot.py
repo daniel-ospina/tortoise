@@ -92,6 +92,21 @@ NOT_A_VALUE_SLOT = [
      "a LANGUAGE difference is not a value"),
     ("the gym is open at 6", "the yoga studio opens at 7",
      "no shared frame at all"),
+    # ⛔ The two refusals the guards at `_value_slot`'s tail make that NOTHING else
+    # witnessed until #15678's review: each mutation (delete the guard) left the whole
+    # suite green, so either could have been removed as dead code and the pair it
+    # protects would have terminalised a claim whose OBJECT changed.
+    ("we shipped it to staging", "we shipped them to staging",
+     "a PRONOUN is not a value — the referent is what changed (`_ENTITY_PRONOUNS`)"),
+    ("Plover is owned by the Platform team",
+     "Plover is owned by the Billing team",
+     "a NAMED token is an ENTITY in the slot, not a value (`_proper_nouns`)"),
+    # ⛔ And the contiguity half of "one slot": a COUNT of differing tokens admitted
+    # this pair while its two differences sit in two separate slots — two facts about
+    # one frame, so closing the older claim terminalises a claim that is still true.
+    ("we shipped the blue box to the east hub",
+     "we shipped the red box to the west hub",
+     "TWO slots differ — two claims, not one value in two"),
 ]
 
 

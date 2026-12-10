@@ -122,7 +122,18 @@ Each row was applied to `tortoise/extractor_v2.py`, run, and reverted
 2. **The bare-count MISS is not fixed here** (see §1) — it is not the ladder.
 3. **The doc-01/doc-05 decision pair stays two rivals**, by design: a changed
    subject is not a value (asserted in the negatives). That pair needs the
-   emitter/prompt side, as the issue's residual 1 says.
+   emitter/prompt side, as the issue's residual 1 says. ⛔ **The guard is narrower
+   than "a changed subject": it compares the FIRST content token**, so a
+   multi-word subject whose HEAD changes — "the regional **manager** approved the
+   pricing plan" against "the regional **director** approved the pricing plan" —
+   is still read as a value slot, because the first content token (`regional`) is
+   shared. Measured at this head, and filed as tortoise#15720: closing it needs a
+   subject/predicate boundary the lexical read does not have (no POS data here),
+   and the wrong direction to guess in is a false block. Same limit produces the
+   time-bound pair "Alice ate breakfast" / "Alice ate dinner", which is two true
+   facts and reads as one slot; both are residuals of a LEXICAL same-slot read.
 4. **A lower-cased name in a non-subject slot** is not caught: `_proper_nouns`
    reads capitalisation, so "owned by alice" / "owned by bob" would read as a
-   value swap. A capitalised spelling is refused. Stated, not hidden.
+   value swap. A capitalised spelling is refused, and both that refusal and the
+   pronoun refusal are now WITNESSED in `NOT_A_VALUE_SLOT` (#15678 review: each
+   guard could be deleted with the whole suite green before).
