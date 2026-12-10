@@ -7056,16 +7056,28 @@ def _declared_mutations(
         # disagreeing about the property's shape.
         from .alias_policy import derive_alias_text
 
-        _derived_alias_text = derive_alias_text(props.get("aliases"))
-        if _derived_alias_text is not None:
+        if "aliases" in props:
+            _derived_alias_text = derive_alias_text(props.get("aliases"))
             _raw_aliases = props["aliases"]
             if isinstance(_raw_aliases, str):
                 _raw_aliases = [_raw_aliases]
             _alias_list = [a for a in _raw_aliases
-                           if isinstance(a, str) and a.strip()]
-            if _alias_list:
+                           if isinstance(a, str) and a.strip()] \
+                if isinstance(_raw_aliases, (list, tuple)) else []
+            if _alias_list and _derived_alias_text is not None:
                 props = {**props, "aliases": _alias_list,
                          "_aliasText": _derived_alias_text}
+            else:
+                # ⛔ AND THE KEY IS DROPPED WHEN NOTHING WOULD BE WRITTEN. The
+                # graph writer states aliases only when the array is non-empty
+                # (`entities._union_entity_aliases` / `stated_point_aliases`), so
+                # recording `aliases: ""`/`[]`/`7` would make the two stores
+                # disagree about the property AND about its SHAPE — the invariant
+                # this whole block exists to hold, one case short of it before
+                # this line. Dropping the key is also what keeps `props ||` doing
+                # the right thing: a record carrying no alias key leaves an earlier
+                # array alone, exactly as the node keeps its stored array.
+                props = {k: v for k, v in props.items() if k != "aliases"}
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused, drop=effect.drop)
         if derived:

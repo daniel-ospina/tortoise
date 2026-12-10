@@ -8024,6 +8024,56 @@ def _entity_verdict_facts(sdk, entities: list[dict]) -> dict:
     return out
 
 
+def _prune_alias_candidates(batch_norm: dict,
+                            demoted_names: set[str]) -> None:
+    """Drop admission-refused spellings from Stage-1's alias candidates.
+
+    ``#15708``. Stage 1 runs BEFORE Stage 4 admission, so by the time the verdict
+    is known a demoted mention's spelling can already sit in
+    ``batch_norm["entity_aliases"]`` or ``batch_norm["reuse_aliases"]``. An alias
+    is a lookup key, and writing one for a refused name hands a blocked phantom a
+    DURABLE ADDRESS on an existing store node — strictly worse than the phantom,
+    because the entity search would then offer it against every future mention.
+
+    A pure function of its arguments so this rule is testable without an LLM:
+    the caller owns WHEN it runs (immediately after Stage 4), this owns WHAT it
+    does.
+
+    ⛔ FOLD AS WIDE AS THE READERS DO, and say so accurately. ``_norm`` folds case
+    and inner whitespace (it is the HOLD identity the D3 re-key uses);
+    ``normalize_entity_name`` adds punctuation and a leading article. A demoted
+    ``"Acme Corp."`` must not leave the alias ``"Acme Corp"`` on a real node, and
+    each fold alone misses a shape the other catches — so the prune asks BOTH.
+    """
+    from tortoise.alias_policy import normalize_entity_aliases
+    from tortoise.entity_resolver import normalize_entity_name as fold_full
+
+    demoted_folds = {_norm(n) for n in demoted_names}
+    demoted_folds |= {fold_full(n) for n in demoted_names}
+
+    def is_demoted(name: object) -> bool:
+        text = str(name or "")
+        return _norm(text) in demoted_folds or fold_full(text) in demoted_folds
+
+    kept: dict[str, list[str]] = {}
+    for canon, variants in (batch_norm.get("entity_aliases") or {}).items():
+        if is_demoted(canon):
+            continue
+        survivors = [v for v in (variants or ()) if not is_demoted(v)]
+        admitted = normalize_entity_aliases(survivors, canonical_name=canon)
+        if admitted:
+            kept[canon] = admitted
+    batch_norm["entity_aliases"] = kept
+    reuse: list[dict] = []
+    for row in (batch_norm.get("reuse_aliases") or ()):
+        admitted = normalize_entity_aliases(
+            [a for a in (row.get("aliases") or ()) if not is_demoted(a)],
+            canonical_name=row.get("name"))
+        if admitted:
+            reuse.append({**row, "aliases": admitted})
+    batch_norm["reuse_aliases"] = reuse
+
+
 def _apply_entity_resolution(embed_list: dict, resolution_map: dict) -> dict:
     """D3: rewrite the embed list's entity names + about_entities/slot refs
     to the canonical existing name (deep copy — the caller keeps the raw
@@ -17982,46 +18032,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         for _row in (admission.get("demoted") or [])
         if isinstance(_row, dict) and _row.get("section") == "entities"}
     _demoted_entity_names.discard("")
-    if _demoted_entity_names and (
-            batch_norm.get("entity_aliases") or batch_norm.get("reuse_aliases")):
-        from tortoise.alias_policy import normalize_entity_aliases as _norm_aliases
-
-        # ⛔ FOLD AS WIDE AS THE READERS DO, and state the width accurately.
-        # `_norm` folds case and inner whitespace (and is the HOLD identity the
-        # re-key block below uses); `normalize_entity_name` folds punctuation and
-        # a leading article on top of that. A demoted `"Acme Corp."` must not
-        # leave the alias `"Acme Corp"` on a real node, and one fold alone misses
-        # one of the two shapes — so the prune asks BOTH and matches if either
-        # does. (An earlier revision's comment claimed `_norm` folded punctuation;
-        # it does not.)
-        from tortoise.entity_resolver import normalize_entity_name as _fold_full
-
-        _demoted_folds = {_norm(_n) for _n in _demoted_entity_names}
-        _demoted_folds |= {_fold_full(_n) for _n in _demoted_entity_names}
-
-        def _is_demoted(_name: str) -> bool:
-            return (_norm(_name) in _demoted_folds
-                    or _fold_full(_name) in _demoted_folds)
-        _kept: dict[str, list[str]] = {}
-        for _canon, _variants in (batch_norm.get("entity_aliases") or {}).items():
-            if _is_demoted(str(_canon)):
-                continue
-            _survivors = [v for v in (_variants or ())
-                          if not _is_demoted(str(v))]
-            _admitted = _norm_aliases(_survivors, canonical_name=_canon)
-            if _admitted:
-                _kept[_canon] = _admitted
-        batch_norm["entity_aliases"] = _kept
-        batch_norm["reuse_aliases"] = [
-            {**_r, "aliases": _norm_aliases(
-                [a for a in (_r.get("aliases") or ())
-                 if not _is_demoted(str(a))],
-                canonical_name=_r.get("name"))}
-            for _r in (batch_norm.get("reuse_aliases") or [])
-            if _norm_aliases(
-                [a for a in (_r.get("aliases") or ())
-                 if not _is_demoted(str(a))],
-                canonical_name=_r.get("name"))]
+    if _demoted_entity_names:
+        _prune_alias_candidates(batch_norm, _demoted_entity_names)
 
     # ── entity resolution (D3): deterministic-first, bounded LLM fallback.
     # Runs BETWEEN S4 and S5; rewrites the embed list's entity names +

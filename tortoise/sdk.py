@@ -31073,9 +31073,20 @@ class TortoiseSDK:
             # the supersession doors consult), never a literal here.
             _dead_statuses = _SUPERSESSION_DEAD_SETS.get(_tlabel) or frozenset()
             _tstatus = str(_tprops.get("status") or "")
-            if _tstatus and _tstatus in _dead_statuses:
+            # ⛔ THE CARRIER IS A DEAD STATE TOO (#15708 review, P3). An
+            # `:Object`/`:Subject` redacted by the supersession door carries
+            # `supersededBy` (and usually `supersededAt`) and may carry NO
+            # `status` at all — `#10192`'s own note records that such a row IS
+            # persisted and that the record answers `superseded` for it, and
+            # `live._terminal_excluded` drops it from recall. A status-only test
+            # therefore merged into a node no read surface serves: the exact
+            # unreachability this check exists to prevent, on the one shape the
+            # legacy fold still produces.
+            if (_tstatus and _tstatus in _dead_statuses) \
+                    or _tprops.get("supersededBy"):
                 raise ValueError(
-                    f"Entity {target_id!r} is TERMINAL (status={_tstatus!r}) — "
+                    f"Entity {target_id!r} is TERMINAL "
+                    f"(status={_tstatus or _tprops.get('supersededBy')!r}) — "
                     "preserved aliases must land on a live survivor or no read "
                     "surface will see them (#15708)")
             pair = {"survivor_id": str(target_id), "method": "user_forced",

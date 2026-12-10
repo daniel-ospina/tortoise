@@ -262,30 +262,60 @@ def test_the_record_text_leg_indexes_a_captured_alias() -> None:
     assert "_aliasText" in bare_rendered, bare_rendered
     assert "Beta Corp" in bare_rendered, bare_rendered
 
+    # A payload that writes NO alias (blank string, empty list, a non-string)
+    # must not reach the record as a value either: the graph writer states the
+    # property only when the array is non-empty, so recording `aliases: ""`
+    # would make the two stores disagree about the property AND its shape.
+    for worthless in ("", "   ", [], 7):
+        plan = rp.replay_plan(
+            [{"type": "ObjectRegistered", "id": "o-none", "name": "Gamma",
+              "aliases": worthless}],
+            org_id="o", graph_id="g")
+        rendered = json.dumps(
+            [getattr(st, "params", ()) for st in getattr(plan, "statements",
+                                                         plan)], default=str)
+        assert "\"aliases\"" not in rendered, (worthless, rendered)
+        assert "_aliasText" not in rendered, (worthless, rendered)
 
-def test_a_demoted_mention_never_becomes_a_durable_alias(sdk_factory):
+
+def test_a_demoted_mention_never_becomes_a_durable_alias():
     """Wave 1A's Stage-4 demotion prunes Stage-1's alias candidates.
 
     The ordering is the hazard: Stage 1 runs BEFORE admission, so a blocked
-    phantom's spelling can sit in `entity_aliases`. Writing it would give the
-    phantom a durable address on a real node — strictly worse than the phantom.
+    phantom's spelling can sit in `entity_aliases` and `reuse_aliases`. Writing
+    it would give the phantom a durable address on a real node — strictly worse
+    than the phantom, because the entity search would then offer it against
+    every future mention.
+
+    ⛔ THIS CALLS THE PRODUCTION PRUNE (`extractor_v2._prune_alias_candidates`),
+    not a copy of it. An earlier revision re-implemented the rule inline and
+    asserted on that, which is a test of the test: deleting or narrowing the
+    production prune left it green (the false-PASS shape).
     """
-    sdk = sdk_factory()
-    survivor = _node_id(sdk.create_entity("object", "Acme",
-                                          objectKind="core:organization"))
-    # Simulate the prune the extractor applies between Stage 4 and D3.
-    batch = {"entity_aliases": {"Acme": ["the vendor", "Acme Corp"]},
-             "reuse_aliases": [{"id": survivor, "name": "Acme",
+    batch = {"entity_aliases": {"Acme": ["the vendor", "Acme Holdings"],
+                                "The Vendor": ["Acme"]},
+             "reuse_aliases": [{"id": "acme-1", "name": "Acme",
+                                "aliases": ["they", "Acme Holdings"]},
+                               {"id": "acme-2", "name": "Acme 2",
                                 "aliases": ["they"]}]}
-    demoted = {"the vendor", "they"}
-    kept = {
-        canon: [a for a in variants if a not in demoted]
-        for canon, variants in batch["entity_aliases"].items()}
-    kept = {k: alias_policy.normalize_entity_aliases(
-        v, canonical_name=k) for k, v in kept.items()}
-    assert kept["Acme"] == ["Acme Corp"], kept
-    assert alias_policy.normalize_entity_aliases(
-        [a for a in ["they"] if a not in demoted], canonical_name="Acme") == []
+    v2._prune_alias_candidates(batch, {"the vendor", "they"})
+
+    assert batch["entity_aliases"] == {"Acme": ["Acme Holdings"]}, batch
+    # The demoted KEY is gone — that cluster materialises nothing.
+    assert "The Vendor" not in batch["entity_aliases"], batch
+    # A reuse row survives only with its admissible spellings; the row with
+    # none left is dropped rather than written empty.
+    assert batch["reuse_aliases"] == [
+        {"id": "acme-1", "name": "Acme", "aliases": ["Acme Holdings"]},
+    ], batch
+
+    # ⛔ AND THE FOLD IS WIDE. A demoted `Acme Corp.` must not leave the alias
+    # `Acme Corp` on a node — `_norm` alone folds only case+whitespace, so the
+    # `normalize_entity_name` half of the union is what catches the punctuation
+    # variant. Nothing else in the suite pins that half.
+    punct = {"entity_aliases": {"Acme": ["Acme Corp"]}, "reuse_aliases": []}
+    v2._prune_alias_candidates(punct, {"Acme Corp."})
+    assert punct["entity_aliases"] == {}, punct
 
 
 # ── 2. user-forced ENTITY merge ───────────────────────────────────────────
@@ -336,6 +366,19 @@ def test_a_forced_entity_merge_keeps_the_merged_away_name(sdk_factory):
                                        objectKind="core:project"))
     with pytest.raises(ValueError):
         sdk.approve_merge(other, "merge", target_id=retired)
+
+    # …and a node redacted by the SUPERSESSION carrier alone (no `status`) is
+    # terminal too: the legacy fold still produces that shape, and no read
+    # surface serves it (`live._terminal_excluded`).
+    carried = _node_id(sdk.create_entity("object", "Acme Carrier",
+                                         objectKind="core:project"))
+    sdk._get_proj().g.query(
+        "MATCH (n:Object {id:$id}) SET n.supersededBy = 'Acme Next'",
+        params={"id": carried})
+    third = _node_id(sdk.create_entity("object", "Acme Third",
+                                       objectKind="core:project"))
+    with pytest.raises(ValueError):
+        sdk.approve_merge(third, "merge", target_id=carried)
     with pytest.raises(ValueError):
         sdk.approve_merge(subject, "merge", target_id=acme)
 
