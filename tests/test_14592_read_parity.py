@@ -1369,15 +1369,15 @@ def test_belief_gates_PRESENCE_on_the_stored_map_not_the_redacted_one(tmp_path):
         assert body["currentUnavailable"] is None, body
         assert body["current"]["mean"] == pytest.approx(0.9), body
         # …and the `content` did not become the published name.
-        # ⚠️ NOT a wire-wide ``secret not in out.text`` here, and the reason is a
-        # DIFFERENT rule: this fixture is a ``:Point:Source``, and a ``:Point``'s
-        # ``content`` is its OWN published body — the provenance arm
-        # (``sdk._provenance`` → ``_get_point``) returns it by contract, so a
-        # substring assertion would be measuring the Point rule, not this one.
-        # What this test pins is that the PRESENCE gate no longer reads the
-        # redacted map; the ``:Source``-half disclosure is pinned by the
-        # ``:Object:Source`` / ``:Subject:Source`` arms above, where ``content``
-        # is denied under every label the node carries.
+        # ⚠️ Still not a wire-wide ``secret not in out.text`` HERE, because this
+        # test's subject is the PRESENCE gate, not disclosure. (The disclosure
+        # half of a hybrid ``:Point:Source`` used to be ungraded everywhere —
+        # this comment claimed it was "the Point rule, by contract", and #15707
+        # / 4C overruled exactly that: both arms of ``_provenance`` now route
+        # through ``publishable_payload(props, labels)``, pinned by
+        # ``test_the_CALLEE_point_arm_withholds_a_hybrid_sources_payload_too``.
+        # A plain ``:Point``'s ``content`` is still its own published body; a
+        # node that ALSO carries ``:Source`` denies every undeclared key.)
         assert body["entity"]["name"] == url, body
 
 
@@ -2769,3 +2769,192 @@ def test_layer_list_pages_over_a_TOTAL_order_at_the_call_site(label):
         assert f"ORDER BY n.{order_prop}, id(n) SKIP $skip LIMIT $limit" in query, query
         # and NOT the non-total form, which is the mutant this row exists for
         assert f"ORDER BY n.{order_prop} SKIP" not in query, query
+
+
+def test_the_CALLEE_delegation_arm_filters_so_every_door_inherits_it(tmp_path):
+    """#14630: the filter belongs where the chain is BUILT, not per route.
+
+    ``hosted_api._filter_delegation_payloads`` has filtered this route's own copy
+    since #14593, and #14630 was filed for the other door — ``_provenance`` itself,
+    reached through ``tortoise_provenance`` and
+    ``tortoise_check_confidence(include_provenance=True)``, both of which
+    published a neighbouring ``:Source``'s whole map including its raw ``text``.
+    The callee shape was held back as an MCP surface change owed to the surface
+    owner; the #15707 decision relay (2026-12-09, 4C) is that ruling
+    (\"Callee-side `publishable_payload(props, labels)` across `_provenance`\").
+
+    So this grades the SDK door itself, with no REST route in the path: a
+    ``references`` neighbour that is not publishable must arrive WITHOUT its
+    stored body, while a publishable neighbour's own map still arrives whole.
+    Deleting the `publishable_payload` call in `_provenance` reds this test and
+    leaves the route-level siblings above GREEN — which is exactly why the
+    defect survived them.
+    """
+    url = "https://example.test/callee-delegation-14630"
+    secret = "ZZ-CALLEE-DELEGATION-MARKER-14630-ZZ"
+    obj_id = "obj-callee-14630"
+    with _graph(str(tmp_path / "g.db")) as ha:
+        sdk = _sdk(ha)
+        try:
+            subj = sdk._create_subject("Reviewer", "person")
+            sdk._create_source(url, "web")
+            sdk._get_proj().g._query(
+                "MATCH (s:Source {url:$u}) SET s.text = $t",
+                params={"u": url, "t": secret}, read_only=False)
+            assert sdk._create_edge(
+                "references", subj["id"], url)["created"] is True
+            obj = sdk.create_entity(
+                type="object", name="Widget", objectKind="product")
+            obj_id = obj["node"]["id"]
+            assert sdk._create_edge(
+                "ownedBy", subj["id"], obj_id)["created"] is True
+            point = sdk._create_point(
+                "statement", "a claim with a documented author",
+                authoredBy=subj["id"])
+
+            out = sdk.check_confidence(
+                point["id"], include_provenance=True,
+                # The seed has one evidence point and no calibration run; this
+                # row grades the PROVENANCE arm, not the calibration governor.
+                require_calibration=False)
+        finally:
+            sdk.close()
+
+    delegation = out["provenance"]["delegation"]
+    by_via = {d["via"]: d for d in delegation}
+    # The fixture really reached BOTH neighbours, so neither assertion is vacuous.
+    assert set(by_via) == {"references", "ownedBy"}, delegation
+    assert "text" not in by_via["references"]["props"], by_via["references"]
+    assert secret not in repr(out), (
+        "the :Source body rode the SDK provenance chain (#14630)")
+    # …and the publishable neighbour is still published WHOLE: filtering is not
+    # "strip every neighbour", which would be a false block of its own. ⛔ THE KEY
+    # MUST BE ONE THE `:Source` DECLARED SET DOES NOT CARRY (#15744 review F1):
+    # `name` IS declared (`_SOURCE_NODE_PROPS`), so it survives an over-filter and
+    # the assertion could not red on the very mutant it names. `objectKind` is an
+    # Object marker and never a `:Source` prop, so `filter_source_props` drops it
+    # — meaning `filter_source_props(r[2])` (the label decision dropped) or
+    # `label_set_publishable → False` both red here.
+    assert by_via["ownedBy"]["props"].get("objectKind") == "product", \
+        by_via["ownedBy"]
+    assert by_via["ownedBy"]["props"].get("name") == "Widget", by_via["ownedBy"]
+
+
+def test_the_CALLEE_point_arm_withholds_a_hybrid_sources_payload_too(tmp_path):
+    """#14630, the OTHER arm — the one every earlier attempt left publishing.
+
+    The delegation arm was filtered (this file's siblings above); the POINT arm
+    was not, and the owner measured the inconsistency on #14630 through a public
+    door:
+
+        GET /v1/entities/probe-belief-wire/belief -> 200
+        $.evidence.provenance.point.content -> the stored content, verbatim
+
+    — the same payload withholding `content` from `entity` while publishing it
+    under `evidence.provenance.point`. The cause is that `_get_point` returns
+    EVERY stored property (documented), and the arm copied `content` out of it
+    with no label question at all, so a hybrid `(:Point:Source)` — the shape the
+    presence test above builds as production-real — published an undeclared key.
+
+    ⛔ The ruling that settles WHICH arm moves: #15707's 4C decision relay
+    (2026-12-09), item 1 — *"Fetch `labels(p)` alongside `properties(p)` and
+    route BOTH `point` and every `delegation` neighbour through
+    `publishable_payload(props, labels)`"*. So the rule is graded in both
+    directions here: the hybrid's `content` is withheld, and a PLAIN Point's
+    `content` is still its own published body (deleting the filter's
+    publishable arm would red the second row).
+    """
+    url = "https://example.test/point-arm-14630"
+    secret = "HYBRID POINT BODY THAT MUST NOT RIDE THE PROVENANCE POINT ARM"
+    hybrid_id = "hybrid-point-14630"
+    with _graph(str(tmp_path / "g.db")) as ha:
+        sdk = _sdk(ha)
+        try:
+            sdk._create_subject("ada-hybrid", subjectKind="naturalPerson")
+            # `:Point` FIRST, `:Source` second: the allocation order the leak was
+            # measured with. `content` AND `authoredBy` are undeclared on the
+            # `:Source` half, so the filter drops both.
+            sdk._get_proj().g._query(
+                "CREATE (n:Point:Source {id:$i, url:$u, content:$c, "
+                "authoredBy:'ada-hybrid'})",
+                params={"i": hybrid_id, "u": url, "c": secret},
+                read_only=False)
+            plain = sdk._create_point(
+                "statement", "a plainly sourced claim")
+            plain_id = plain["id"]
+
+            hybrid_chain = sdk._provenance(hybrid_id)
+            plain_chain = sdk._provenance(plain_id)
+        finally:
+            sdk.close()
+
+    assert hybrid_chain["point"]["id"] == hybrid_id, hybrid_chain
+    assert "content" not in hybrid_chain["point"] or \
+        hybrid_chain["point"]["content"] == "", hybrid_chain
+    assert secret not in repr(hybrid_chain), (
+        "a hybrid (:Point:Source) published its stored body through the "
+        "provenance POINT arm (#14630)")
+    # …and the ordinary case is untouched: a plain :Point's content IS its
+    # published body, so the fix must not withhold it (a false block of its own).
+    assert plain_chain["point"]["content"] == "a plainly sourced claim", \
+        plain_chain
+    # ⛔ `authoredBy` IS OMITTED, NEVER BLANKED (#15744 review P3). The filter
+    # drops `authoredBy` on the non-publishable arm, and publishing `""` there
+    # would ASSERT "no author" in the same response whose `subject` block NAMES
+    # one — a meaning the data does not support. Both halves are graded, so
+    # neither "publish the key anyway" nor "drop it everywhere" can pass.
+    assert "authoredBy" not in hybrid_chain["point"], hybrid_chain["point"]
+    assert hybrid_chain["subject"]["name"] == "ada-hybrid", hybrid_chain
+    # …and the plain-Point contract is unchanged: `""` is the documented value
+    # there, because the map IS publishable and the key exists.
+    assert plain_chain["point"]["authoredBy"] == "", plain_chain
+
+
+def test_the_CALLEE_point_arm_withholds_when_the_label_read_finds_no_row(
+        tmp_path, monkeypatch):
+    """#14630, the arm's FAIL-CLOSED branch — an absent label read must not assume ``Point``.
+
+    The point arm is two statements: `_get_point` returns the properties, then
+    `labels(p)` is read. A node that vanishes between them — a concurrent
+    delete, a stale replica if one is ever configured — leaves the label set
+    UNKNOWN, and ``label_set_publishable`` denies an empty set on purpose
+    ("DENY BY DEFAULT INCLUDES ABSENCE"). The arm must therefore withhold.
+
+    ⛔ WHY THIS IS A SECOND TEST. The sibling above grades a FOUND row, so it
+    cannot see the default: reverting ``else []`` to ``else ["Point"]`` left the
+    whole suite green, and that default is the one branch that fails OPEN — for
+    a hybrid ``(:Point:Source)`` an assumed publishable label publishes the
+    stored body this PR exists to withhold. The vanish is produced without
+    stubbing the read path: ``_get_point`` is wrapped so it still returns what
+    it read, then deletes the node, so the labels read that follows genuinely
+    matches nothing.
+    """
+    url = "https://example.test/point-arm-vanish-14630"
+    secret = "VANISHING HYBRID BODY THAT MUST NOT RIDE THE POINT ARM"
+    hybrid_id = "hybrid-point-vanish-14630"
+    with _graph(str(tmp_path / "g.db")) as ha:
+        sdk = _sdk(ha)
+        try:
+            sdk._get_proj().g._query(
+                "CREATE (n:Point:Source {id:$i, url:$u, content:$c})",
+                params={"i": hybrid_id, "u": url, "c": secret},
+                read_only=False)
+            real_get_point = sdk._get_point
+
+            def _vanishing_get_point(pid, **kwargs):
+                props = real_get_point(pid, **kwargs)
+                if pid == hybrid_id and props:
+                    sdk._get_proj().g._query(
+                        "MATCH (p:Point {id:$i}) DETACH DELETE p",
+                        params={"i": pid}, read_only=False)
+                return props
+
+            monkeypatch.setattr(sdk, "_get_point", _vanishing_get_point)
+            chain = sdk._provenance(hybrid_id)
+        finally:
+            sdk.close()
+
+    assert chain["point"]["id"] == hybrid_id, chain
+    assert secret not in repr(chain), (
+        "the point arm published a stored body from a node whose label set it "
+        "could not read — an absent label read must fail CLOSED (#14630)")

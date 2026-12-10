@@ -257,6 +257,7 @@ from .projection.entities import (  # #3998: the declared :Source surface
     _SOURCE_NODE_PROP_NAMES,
     filter_source_props,
     label_set_publishable,
+    publishable_payload,
 )
 # #13626: the ONE write-gate ask for the DERIVED entity vectors. It is the same helper
 # the folds use, imported rather than re-spelled: `#13610` says there is exactly one
@@ -41165,13 +41166,71 @@ class TortoiseSDK:
         return raw_entry(rows[0][0], source_id=(rows[0][0] or {}).get("url"))
 
     def _provenance(self, point_id: str) -> dict:
-        """Provenance chain — "Who decided this?" Point → Subject → delegation."""
+        """Provenance chain — "Who decided this?" Point → Subject → delegation.
+
+        ⛔ BOTH ARMS PUBLISH FROM A FILTERED VIEW (#14630, closed here at the
+        callee; the #15707 decision relay 2026-12-09 item 1 is the owner ruling:
+        *"Fetch `labels(p)` alongside `properties(p)` and route BOTH `point` and
+        every `delegation` neighbour through `publishable_payload(props,
+        labels)`"*).
+
+        The POINT arm was the half that survived every earlier attempt. The
+        defect, measured by the owner on #14630 and reproduced on this tree:
+        one response withheld `content` from `entity` and published it under
+        `evidence.provenance.point` — because `_get_point` returns EVERY stored
+        property and this arm copied `content` out of it unconditionally. For a
+        hybrid `(:Point:Source)` (a shape the repo treats as production-real:
+        `hosted_backup`'s "add a SERVED label" remedy, an SDK/direct-edge write)
+        `content`/`text` are undeclared on the `:Source` half, so the
+        deny-by-default rule withholds them — in the OTHER arm of the same
+        response. One of the two arms had to move, and the ruling moved this one.
+
+        For a PLAIN `:Point` (every product writer) `label_set_publishable` is
+        true, `publishable_payload` returns the map unchanged, and this arm is
+        byte-identical to what it published before — `content` is a Point's own
+        body and stays published.
+        """
         point = self._get_point(point_id)
         if not point:
             return {"error": f"Point {point_id} not found"}
         author = point.get("authoredBy", "")
-        chain = {"point": {"id": point_id, "content": (point.get("content") or "")[:200],
-                           "authoredBy": author}}
+        proj = self._get_proj()
+        # The label SET, never the single branch label: a `:Point` that also
+        # carries `:Source` must be graded on both, and `labels()` order is
+        # allocation-dependent so a one-label rule cannot be right.
+        # ⛔ `ro_query`, the vendor's PUBLIC read verb (`proj.g._query` is the
+        # private one the guard map calls an escape lane, and the privatisation
+        # ratchet counts neither, so the choice is the guarded spelling). It
+        # carries the same four pre-dispatch refusals as `query` — §17.1
+        # authority, the #3595 `=~` refusal, and the #8479 numeric-domain pair.
+        _labels_rows = proj.g.ro_query(
+            "MATCH (p:Point {id:$pid}) RETURN labels(p)",
+            params={"pid": point_id},
+        ).result_set
+        # ⛔ AN ABSENT LABEL READ IS *NOT* PUBLISHABLE — `label_set_publishable`
+        # denies an empty set on purpose ("DENY BY DEFAULT INCLUDES ABSENCE"),
+        # and a `["Point"]` default here would be the one branch that fails
+        # OPEN: if the node vanished between `_get_point` and this read (a
+        # concurrent delete; a stale replica if one is ever configured), the
+        # assumed label would publish the stored body this PR exists to
+        # withhold. `[]` grades to not-publishable, so the arm withholds
+        # instead of disclosing.
+        _point_labels = (list(_labels_rows[0][0] or []) if _labels_rows else [])
+        _point_view = publishable_payload(point, _point_labels)
+        _point_entry: dict = {"id": point_id,
+                              "content": (_point_view.get("content") or "")[:200]}
+        # ⛔ NEVER PUBLISH ``authoredBy: ""`` OVER A NAMED AUTHOR (#15744 review
+        # P3). On the non-publishable arm the filter drops ``authoredBy`` (it is
+        # undeclared on the ``:Source`` half) while the SAME response still
+        # resolves the author and names it in ``subject`` — an empty string
+        # there would ASSERT "no author" beside a named one, a meaning the data
+        # does not support. So the key is OMITTED on that arm. On a PUBLISHABLE
+        # arm it keeps its documented value (``""`` when the node stores none —
+        # ``tests/test_p1_differentiators.py`` pins that), because there the map
+        # IS the node's own published record and the key is not a denial.
+        if label_set_publishable(_point_labels):
+            _point_entry["authoredBy"] = _point_view.get("authoredBy", "")
+        chain = {"point": _point_entry}
         # #3998 (D30): the raw is OPTIONAL. Attach the source's index entry —
         # including the absent-raw state — so a memory whose raw was deleted is
         # still readable AND SAYABLE. `offline`/`access_revoked` are conditions
@@ -41187,7 +41246,6 @@ class TortoiseSDK:
             chain["raw"] = _raw
         if not author:
             return chain
-        proj = self._get_proj()
         # #3633 route-then-refuse: `authoredBy` is written as a resolved
         # Subject ID by `file_human_approval`, but older Points (and direct
         # `create_point(authoredBy=<name>)` callers) carry a NAME, and the
@@ -41242,11 +41300,35 @@ class TortoiseSDK:
             "RETURN type(r), labels(n), properties(n)",
             params={"sid": sub["id"]},
         ).result_set
+        # ⛔ #14630 — THE NEIGHBOUR'S MAP IS PUBLISHED, NOT COPIED. This arm
+        # selected `properties(n)` verbatim, so a `references` edge from the
+        # author to a `:Source` returned that Source's whole stored map — its raw
+        # `text`/`content`/`body` document body — inside a reply to a caller that
+        # only asked "who decided this?". `tortoise_provenance` and
+        # `tortoise_check_confidence(include_provenance=True)` are the same chain,
+        # so the leak was reachable through the MCP door, not only the REST route
+        # (`hosted_api._filter_delegation_payloads` had been filtering its own
+        # copy since #14593).
+        #
+        # The fix is at the CALLEE because this is the ONE place the chain is
+        # built: a per-door filter has to be re-remembered by every future door,
+        # which is how this arm stayed unfiltered while its siblings filtered
+        # (#14593 review P1 recorded the same omission on the list routes).
+        # `publishable_payload` is the composition of the ONE decision
+        # (`label_set_publishable` grades the WHOLE label set, so a hybrid
+        # `(:Subject:Source)` cannot answer a publishable first label and ride
+        # through) and the ONE filter (`_SOURCE_NODE_PROPS`) — called, never
+        # re-spelled here.
+        #
+        # Approval: the callee shape was contested on #14630 as an MCP surface
+        # change owned by Daniel, and the #15707 decision relay (2026-12-09, 4C)
+        # IS that owner ruling — "Callee-side `publishable_payload(props, labels)`
+        # across `_provenance`, `_entity_provenance`, ...".
         chain["delegation"] = [
             {"via": r[0],
              "node_type": (r[1][0] if r[1] else None),
              "labels": list(r[1] or []),
-             "props": r[2]}
+             "props": publishable_payload(r[2] or {}, r[1] or [])}
             for r in rels]
         return chain
 
@@ -61845,7 +61927,7 @@ class TortoiseSDK:
         # domain of Point -> Source (§3.3), and §4.6 says of these very
         # classes: "Derived Events and Objects reach their source through their
         # own links rather than `extractedFrom`". Their declared predicate is
-        # `references` (Source -> Event/Object/Source), written by
+        # `references` (Source -> Event/Object/Subject/Source), written by
         # `link_source_to_entity`. Routing subject/object/event through
         # `_link_source` would invent an edge domain the ontology does not
         # declare.
@@ -61958,12 +62040,16 @@ class TortoiseSDK:
         # ⛔ SILENCE IS EARNED BY A LINK, NOT BY A SPEC (#15163 review F7). This
         # used to read `{} if _source_spec or _source_gap` — suppressing the
         # advisory whenever the caller had PASSED a source, before anything was
-        # wired. So a write whose spec could not be attached (a Subject, whose
-        # label `references` has no target for) returned with no advisory at all:
-        # the caller who followed the advertised remedy got a silent reply and no
-        # provenance. Keyed on the MEASUREMENT now — the advisory is withheld
-        # only when a link was actually written, or when an unaddressable spec
-        # already produced its own `provenance_gaps` record.
+        # wired. So a write whose spec could not be attached (a blank url, or a
+        # door with no provenance writer for the type) returned with no advisory
+        # at all: the caller who followed the advertised remedy got a silent
+        # reply and no provenance. ⛔ `:Subject` used to be the named example
+        # here — it is not one any more (#15707 / 4C admitted it to the
+        # `references` target set), so the sentence names the shapes that CAN
+        # still fail rather than a type that no longer does. Keyed on the
+        # MEASUREMENT now — the advisory is withheld only when a link was
+        # actually written, or when an unaddressable spec already produced its
+        # own `provenance_gaps` record.
         _wired = bool(_provenance and _provenance.get("linked"))
         return {
             "node": node,
@@ -62000,15 +62086,13 @@ class TortoiseSDK:
 
     #: The ONE `no_source` sentence — one home, so the entity doors and the
     #: claim door cannot drift into advising different fixes (#8171).
-    #: ⛔ ``#15144`` armed this on every type because the write doors now accept
-    #: ``source={'url': …}`` inline. ⛔ BUT NOT FOR A ``Subject`` (#15163 review
-    #: F7, MEASURED): ``references`` is declared ``Source -> Event | Object |
-    #: Source`` (ONTOLOGY §3.4), so the inline spec CANNOT be attached to a
-    #: Subject write — it lands, no ``:Source`` is minted, and the promise this
-    #: sentence makes would be false. ``_no_source_advisory`` therefore swaps BOTH
-    #: halves for that ONE type — the structured ``remedy`` AND the sentence (its own
-    #: ``_NO_SOURCE_SUBJECT_MESSAGE``) — to the chain the model DOES allow; this
-    #: sentence keeps the shape the other three types honour.
+    #: ``#15144`` armed this on every type because the write doors now accept
+    #: ``source={'url': …}`` inline. ⛔ ``#15707`` made it TRUE for the last type
+    #: it was false for: ``:Subject`` joined the ``references`` target set
+    #: (owner ruling 2026-12-09, 4C), so the sentence's "an entity gets a
+    #: references link" is performable there too — the swapped sentence variant
+    #: and its ``references_chain`` remedy were DELETED rather than left as advice
+    #: that no longer closes a gap.
     _NO_SOURCE_MESSAGE: ClassVar[str] = (
         "No source and no provenance on this write, so it cannot be served as "
         "evidence: nothing can walk from this node up to what it was read "
@@ -62016,30 +62100,6 @@ class TortoiseSDK:
         "source={'url': '<the document/transcript url>', 'quote': '<the "
         "verbatim span>'} — and this door mints/merges the :Source and wires "
         "it (a Point gets extractedFrom; an entity gets a references link). "
-        "If the claim is something YOU are asserting, extractedFrom="
-        "'session:<session_id>' on a Point sources it from the session "
-        "(sourceKind=agentSession)."
-    )
-
-    #: The same note for the ONE type the sentence above would be FALSE for (#15163
-    #: review F7 residual, MEASURED). ``references`` is declared ``Source ->
-    #: Event | Object | Source`` (ONTOLOGY §3.4), so an inline ``source`` on a
-    #: ``:Subject`` mints no ``:Source`` at all — the sentence's "an entity gets a
-    #: references link" is unperformable there, and a human/LLM reader acts on the
-    #: PROSE, not on the structured ``remedy`` beside it. Swapping only the
-    #: ``remedy`` left the two halves of one payload disagreeing, which is why this
-    #: variant exists: the type that cannot be sourced inline gets the chain the
-    #: model DOES allow, in the sentence itself.
-    _NO_SOURCE_SUBJECT_MESSAGE: ClassVar[str] = (
-        "No source and no provenance on this write, so it cannot be served as "
-        "evidence: nothing can walk from this node up to what it was read "
-        "from (S6). ⛔ An inline `source` CANNOT be attached to a :Subject — "
-        "`references` is declared Source -> Event | Object | Source (ONTOLOGY "
-        "3.4), so a subject write mints no :Source and wires nothing. The "
-        "traversable chain is through an Event: create the Event this subject "
-        "took part in with subject='<this name>' and "
-        "source={'url': '<the document/transcript url>'}, which wires "
-        "(Source)-[:references]->(Event) and (Subject)-[:performs]->(Event). "
         "If the claim is something YOU are asserting, extractedFrom="
         "'session:<session_id>' on a Point sources it from the session "
         "(sourceKind=agentSession)."
@@ -62132,10 +62192,9 @@ class TortoiseSDK:
         honest answer was an advisory saying there was nothing to do. This makes
         attaching a source the EASY DEFAULT: one argument on the write, wired by
         the door, for every type the model allows a ``references`` link to reach
-        — Event, Object and Source/document (ONTOLOGY §3.4). ⛔ NOT a Subject:
-        ``references`` has no ``Subject`` target, so that one type gets the
-        ``Source -> Event <- Subject`` chain in its gap instead of a promise
-        this door cannot keep (#15163 review F7, measured).
+        — Subject, Event, Object and Source/document (ONTOLOGY §3.4's declared
+        set, widened to subjects by #15707's 4C ruling; the doc edit itself
+        rides #15733).
 
         ``source`` accepts a bare string (the URL — a re-spelling, folded
         silently) or a mapping. The URL is what makes it addressable; a mapping
@@ -62280,41 +62339,14 @@ class TortoiseSDK:
                 "message": (f"this door has no provenance writer for "
                             f"type={entity_type!r}; the source was not attached"),
             }}
-        if label == "Subject":
-            # ⛔ A MODEL CONSTRAINT, not a writer failure (#15163 review F7,
-            # MEASURED). `references` is declared `Source -> Event | Object |
-            # Source` (ONTOLOGY §3.4), so there is no predicate from a `:Source`
-            # to a `:Subject` and the projection's validator refuses the label
-            # BY DESIGN. Routing this through the `except` below was the defect:
-            # the caller got "the :Source link could not be written (ValueError:
-            # Invalid entity_label: Subject…)" — a stack-trace fragment naming no
-            # route forward, for a shape that can never work however often it is
-            # retried. The gap names the chain the model DOES allow, and both
-            # halves of it are written by served code: this door wires
-            # `(Source)-[:references]->(Event)`, and `_upsert_event` wires
-            # `(Subject)-[:performs]->(Event)` from `event.subject`
-            # (projection/entities.py).
-            return {"linked": None, "gap": {
-                "code": "source_unwired",
-                "message": (
-                    "`references` is declared Source -> Event | Object | Source "
-                    "(ONTOLOGY §3.4), so a :Source cannot be attached to a "
-                    ":Subject — the node landed and its provenance is MISSING, "
-                    "not absent-by-design. The traversable chain is through an "
-                    "Event: (Source)-[:references]->(Event) with "
-                    "(Subject)-[:performs]->(Event)."),
-                "remedy": {
-                    "kind": "references_chain",
-                    "call": "create_entity",
-                    "argument": "source",
-                    "shape": {"type": "event",
-                              "subject": "<subject name>",
-                              "name": "<event name>",
-                              "source": {"url": "<url>"}},
-                    "chain": ["(:Source {url}) -[:references]-> (:Event)",
-                              "(:Subject) -[:performs]-> (:Event)"],
-                },
-            }}
+        # ⛔ THE SUBJECT REFUSAL IS DELETED, NOT REPLACED (#15707, owner ruling
+        # 2026-12-09 / 4C). It stood here because `references` was declared
+        # `Source -> Event | Object | Source`, so a :Subject could not be a
+        # target however often the caller retried. `link_source_to_entity` now
+        # admits `Subject` (the backfill has been writing those edges for
+        # longer than the validator allowed them), so the same bare
+        # `MERGE`-without-anchor an Object link takes is what this branch takes
+        # — one code path, no per-type special case.
         try:
             self._link_source_to_entity(
                 spec["url"], node_id, label,
@@ -62367,50 +62399,25 @@ class TortoiseSDK:
             # `span_stored: False` for every entity, so the quote/span keys are
             # not offered where they cannot land (#15163 F7 residual).
             _remedy.pop("optional", None)
-        if entity_type in ("object", "event"):
+        if entity_type in ("object", "event", "subject"):
             # ⛔ `extractedFrom` IS WIRED ONLY ON A POINT (and on a document via
-            # `_ENTITY_SOURCE_LABELS`). On an object or an event the alternative
+            # `_ENTITY_SOURCE_LABELS`). On a subject/object/event the alternative
             # below would swap this note for `extracted_from_inert` and leave the
             # gap where it was, so it is SCOPE-MARKED rather than advertised as
-            # available on this type (#15163 F7 residual).
+            # available on this type (#15163 F7 residual). ``subject`` joined this
+            # set in #15707: an inline `source` now wires a Subject, but
+            # `extractedFrom` still does not.
             _remedy["alternative"]["scope"] = {"type": "point"}
-        if entity_type == "subject":
-            # ⛔ THE REMEDY MUST BE ONE THIS DOOR CAN HONOUR (#15163 review F7,
-            # MEASURED). `references` is declared `Source -> Event | Object |
-            # Source` (ONTOLOGY §3.4) — there is no edge from a `:Source` to a
-            # `:Subject`, so `source={'url': …}` on a subject write mints no
-            # `:Source` and wires nothing. Naming it here would be the exact
-            # noise the pre-#15144 silence refused to add, one layer up. The
-            # chain below is the one the model DOES allow and the projection
-            # writers DO perform: `_upsert_event` wires `(Subject)-[:performs]
-            # ->(Event)` from `event.subject` (projection/entities.py) and this
-            # door wires `(Source)-[:references]->(Event)`.
-            _remedy = {
-                "kind": "references_chain",
-                "call": "create_entity",
-                "argument": "source",
-                "shape": {"type": "event", "subject": "<subject name>",
-                          "name": "<event name>",
-                          "source": {"url": "<url>"}},
-                "why": (
-                    "`references` is Source -> Event | Object | Source "
-                    "(ONTOLOGY §3.4), so a :Source cannot be attached to a "
-                    ":Subject directly; the traversable chain is Source -> "
-                    "Event <- Subject"),
-                "chain": ["(:Source {url}) -[:references]-> (:Event)",
-                          "(:Subject) -[:performs]-> (:Event)"],
-            }
         return {"advisories": [{
             "code": "no_source",
             "node_id": node_id,
             "entity_type": entity_type,
-            # ⛔ The PROSE splits with the remedy (#15163 review F7 residual): a
-            # payload whose `remedy` says `references_chain` while its `message`
-            # tells the caller to pass `source={'url': …}` describes two
-            # different fixes, and readers act on the sentence.
-            "message": ((self._NO_SOURCE_SUBJECT_MESSAGE
-                         if entity_type == "subject" else
-                         self._NO_SOURCE_MESSAGE) + hint),
+            # ⛔ ONE SENTENCE, ONE REMEDY. The `references_chain` swap that stood
+            # here existed only because a :Subject could not be a `references`
+            # target; #15707 (4C) made it one, so the ordinary `inline_source`
+            # remedy IS performable on every type this advisory fires for and the
+            # two-part payload can no longer disagree.
+            "message": self._NO_SOURCE_MESSAGE + hint,
             "remedy": _remedy,
             "advisory": True,
         }]}
@@ -62443,14 +62450,10 @@ class TortoiseSDK:
         corrected its remedy). ``extractedFrom`` is the only source the point
         door materialises and only a document write wires it — but the entity
         doors now take ``source={'url': …}`` inline and mint the ``:Source``
-        themselves, so the note is no longer inert advice for an ``object``, an
-        ``event`` or a ``document``. ⛔ For a ``subject`` it IS still inert: no
-        ``:Source``-ward predicate reaches a Subject (``references`` is
-        ``Source -> Event | Object | Source``, ONTOLOGY §3.4), so
-        ``_no_source_advisory`` swaps that type's remedy to the ``Source ->
-        Event <- Subject`` chain the model does allow rather than promise an
-        attachment this door cannot make. A declared-but-inert ref is reported
-        by the ``extracted_from_inert`` branch below, unchanged.
+        themselves, so the note is not inert advice for an ``object``, an
+        ``event``, a ``document`` or — since #15707 (4C) admitted ``Subject`` to
+        the ``references`` target set — a ``subject``. A declared-but-inert ref
+        is reported by the ``extracted_from_inert`` branch below, unchanged.
         """
         _ref = props.get("extractedFrom")
         _source_label = self._ENTITY_SOURCE_LABELS.get(entity_type or "")
@@ -62464,44 +62467,20 @@ class TortoiseSDK:
                 "ref is stored as a plain property and NO :Source is "
                 "created, so the provenance cannot be traversed. "
                 "`extractedFrom` is declared Point -> Source (ONTOLOGY 3.3); a "
-                "derived Event or Object reaches its source through its own "
+                "derived Event, Object or Subject reaches its source through its own "
                 "`references` link (link_source_to_entity, 3.4). ")
             # ⛔ THE REMEDY AND THE SENTENCE SPLIT TOGETHER, PER TYPE, and both
             # follow `_wire_inline_source` — the ONE place that knows which
-            # shapes this door writes (#15163 review round 8, MEASURED). Naming
-            # the inline `source=` for a `:Subject` was the F7 defect one screen
-            # up, left standing here: that branch returns `source_unwired` for a
-            # subject (no Source->Subject predicate exists, ONTOLOGY §3.4), so
-            # the advice closed nothing. The remedy also carried no `kind`,
-            # while `no_source`'s does and consumers branch on that key — a
-            # structured half nobody can branch on is prose with extra steps.
+            # shapes this door writes (#15163 review round 8, MEASURED). The
+            # remedy also carried no `kind`, while `no_source`'s does and
+            # consumers branch on that key — a structured half nobody can branch
+            # on is prose with extra steps. ⛔ ``subject`` now takes the SAME
+            # `inline_source` remedy as the other entity types: #15707 (4C) made
+            # a Subject a `references` target, so the advice is performable.
             _remedy: dict | None
-            if entity_type == "subject":
-                _message += (
-                    "No entity door wires a DECLARED ref, and an inline "
-                    "`source=` mints nothing for a :Subject either "
-                    "(`references` is Source -> Event | Object | Source, "
-                    "ONTOLOGY §3.4). The traversable chain is through an "
-                    "Event: (Source)-[:references]->(Event) with "
-                    "(Subject)-[:performs]->(Event).")
-                _remedy = {
-                    "kind": "references_chain",
-                    "call": "create_entity",
-                    "argument": "source",
-                    "shape": {"type": "event", "subject": "<subject name>",
-                              "name": "<event name>",
-                              "source": {"url": "<url>"}},
-                    "why": (
-                        "`references` is Source -> Event | Object | Source "
-                        "(ONTOLOGY §3.4), so a :Source cannot be attached to "
-                        "a :Subject directly; the traversable chain is Source "
-                        "-> Event <- Subject"),
-                    "chain": ["(:Source {url}) -[:references]-> (:Event)",
-                              "(:Subject) -[:performs]-> (:Event)"],
-                }
-            elif entity_type in ("object", "event", "document"):
-                # The `_ENTITY_SOURCE_LABELS` types: `_wire_inline_source`
-                # writes `(Source)-[:references]->(node)` for these.
+            if entity_type in ("subject", "object", "event", "document"):
+                # The `_ENTITY_SOURCE_LABELS` types plus `subject`: `_wire_inline_
+                # source` writes `(Source)-[:references]->(node)` for these.
                 _message += (
                     "No entity door wires a DECLARED ref — pass it inline as "
                     "source={'url': …} instead, which does wire this node, or "
@@ -62533,12 +62512,10 @@ class TortoiseSDK:
         # #15144 armed the note on every type because the doors now take
         # `source={'url': …}` inline. #15163 review F7 MEASURED that the promise
         # was still false for ONE type: `references` is Source -> Event | Object
-        # | Source (ONTOLOGY §3.4), so a subject write mints no :Source and
-        # wires nothing. The answer is not to go silent again (the gap is real
-        # and a node nothing can walk up from cannot be served as evidence, §S6)
-        # — it is to name, ON THAT TYPE, the chain the model DOES allow. That
-        # swap lives in `_no_source_advisory`, so the one sentence stays one
-        # sentence and the exception stays one place.
+        # | Source (ONTOLOGY §3.4), so a subject write minted no :Source and
+        # wired nothing. #15707 (4C) closed the CAUSE instead of the sentence:
+        # `Subject` is a `references` target now, so the note is true on every
+        # type it is given for and the per-type prose swap is gone.
         #
         # NOTE: no analogous hint for `sourceKind`. It IS still present in
         # `props` here, but it is not materializable — the WRITE's passthrough
@@ -67598,8 +67575,9 @@ class TortoiseSDK:
 
         Args:
             source_url: the Source node's url (auto-created if missing)
-            entity_id: the Source/Event/Object node id the source references
-            entity_label: the entity label (Source|Event|Object) for the MATCH.
+            entity_id: the Source/Event/Object/Subject node id the source references
+            entity_label: the entity label (Source|Event|Object|Subject) for the
+                MATCH.
                 The retired ``"Document"`` is accepted as a DEPRECATED ALIAS and
                 resolved to ``Source`` (D10, ONTOLOGY v3.15 §4.4).
                 ⚠️ The alias is NOT equivalent to ``"Source"`` for the caller:
@@ -67610,19 +67588,27 @@ class TortoiseSDK:
                 "this target was read from that source".
             source_kind: sourceKind to set on auto-created Source (default: "document")
 
+        ⛔ ``Subject`` joined the target set in #15707 (owner ruling 2026-12-09,
+        4C). The write doors had been REFUSING it with a `references_chain`
+        remedy that routed callers through an Event, while the backfill
+        (`tests/test_references_edge.py`) had been writing
+        ``(Source)-[:references]->(:Subject)`` all along — so the model gated a
+        link the tree already stores. ``docs/ONTOLOGY.md`` §3.4's widening rides
+        #15733.
+
         Anchor (#5199): a DERIVATION link (``Event`` | ``Document``) records the
         source version its target was read from as an optional ``sourceVersion``,
         read HERE from the source's own ``contentHash`` so no caller passes it and
         this signature is unchanged. Written ``ON CREATE`` only. ``Object``
-        (identity/mention) and ``Source`` (containment) links carry no
-        ``sourceVersion`` — the ruling scopes the claim to the ANCHOR, not to a
-        general emptiness claim on those edges, so do not restate it as "these
-        links are property-free". See ``docs/architecture/STORAGE-ARCHITECTURE.md``
-        §9.6.
+        (identity/mention), ``Subject`` (identity, same class) and ``Source``
+        (containment) links carry no ``sourceVersion`` — the ruling scopes the
+        claim to the ANCHOR, not to a general emptiness claim on those edges, so
+        do not restate it as "these links are property-free". See
+        ``docs/architecture/STORAGE-ARCHITECTURE.md`` §9.6.
 
         Raises:
-            ValueError: if entity_label is not one of Source, Event, Object
-                (Action was dissolved in Ontology v3.0).
+            ValueError: if entity_label is not one of Source, Event, Object,
+                Subject (Action was dissolved in Ontology v3.0).
 
         A ``Source`` target that resolves to the SAME node as ``source_url``
         writes NO ``references`` self-loop (#5151): since D10 a document is a

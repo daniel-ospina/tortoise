@@ -64,10 +64,52 @@ _MARKER = re.compile(r"@[A-Za-z0-9_.]+@")
 LIVE_TOOLS = frozenset(t.name for t in TOOL_REGISTRY)
 
 
-def _lookup(obj, dotted):
-    """Walk `obj` by a dotted path; an integer segment indexes a list, `#` is its length."""
-    for part in dotted.split("."):
-        if part == "#":
+def _lookup(obj, dotted, seed=None):
+    """Walk `obj` by a dotted path; an integer segment indexes a list, `#` is its length.
+
+    A `?key=value` segment **selects** instead of indexing: it takes the ONE row
+    of a list whose `key` equals `value`, and refuses otherwise. That is the
+    ordinal-free form for a collection whose ORDER the tool's contract does not
+    pin — `_list_sources` orders by `points DESC`, so two rows tied at 0 points
+    come back in whatever order the engine chooses, and an `0.` pin grades that
+    choice rather than the row the line is about (#15717 leg 3). Prefer it
+    whenever the `why` line names a *row* ("the seeded source") rather than a
+    *position* ("the best hit").
+
+    ⛔ THE SELECTOR IS FAIL-CLOSED ON BOTH ENDS. No matching row raises
+    `LookupError` — never a silent fallback to element 0, which would turn every
+    future payload change into a pass. And a key shared by MORE THAN ONE row
+    raises too: `picked[0]` on an ambiguous key is the collection's order wearing
+    a selector's clothes, i.e. the same defect one level in (#15717 review round
+    1, raised independently by both reviewers). Add a discriminator; do not let
+    the engine choose.
+
+    ⛔ The path is split on `.` FIRST and each segment is then `_fill`-ed, so a
+    selector VALUE may itself contain dots — which is what lets the identity
+    field be the key (`?url=@source@`) instead of a short proxy such as
+    `sourceKind`, whose uniqueness is the caller's assumption rather than the
+    seed's guarantee.
+    """
+    for raw in dotted.split("."):
+        part = _fill(raw, seed) if seed is not None else raw
+        if part.startswith("?"):
+            key, _, wanted = part[1:].partition("=")
+            if not isinstance(obj, list):
+                raise TypeError(
+                    f"{dotted!r}: '?{key}=' selects from a list, got "
+                    f"{type(obj).__name__} — write the list segment first")
+            picked = [row for row in obj
+                      if isinstance(row, dict) and row.get(key) == wanted]
+            if not picked:
+                raise LookupError(
+                    f"{dotted!r}: no row with {key}={wanted!r} in {obj!r}"[:500])
+            if len(picked) > 1:
+                raise LookupError(
+                    f"{dotted!r}: {key}={wanted!r} names {len(picked)} rows — "
+                    f"this selector must name exactly one; add a discriminator "
+                    f"(rows: {picked!r})"[:500])
+            obj = picked[0]
+        elif part == "#":
             obj = len(obj)
         elif isinstance(obj, list):
             obj = obj[int(part)]
@@ -94,6 +136,37 @@ def _fill(obj, seed):
     return obj
 
 
+def test_lookup_selector_names_a_row_not_a_position():
+    """`?key=value` is the ordinal-free `expect` form (#15717 leg 3).
+
+    The gate this pins is the one that made the eval red: a positional path grades
+    the row's ORDER, so a legitimate new row at position 0 reads as a contract
+    change. A selector names the row — and it is fail-closed on BOTH ends, the
+    review round 1 finding both reviewers raised independently: an ABSENT row must
+    not fall back to element 0, and an AMBIGUOUS key must not silently take
+    `picked[0]`, which is the collection's order again.
+    """
+    rows = [
+        {"url": "decision:1a25d5aa461-17cf586b1526", "sourceKind": "document"},
+        {"url": "https://example.test/a", "sourceKind": "web"},
+    ]
+    assert _lookup(rows, "?sourceKind=web.url") == "https://example.test/a"
+    assert _lookup(rows, "0.url") == "decision:1a25d5aa461-17cf586b1526", (
+        "the positional path names whatever is FIRST — the row that made #15717 red")
+    with pytest.raises(LookupError):
+        _lookup(rows, "?sourceKind=batch.url")
+    with pytest.raises(TypeError):
+        _lookup({"sourceKind": "web"}, "?sourceKind=web.url")
+
+    # a marker in a selector VALUE is filled AFTER the path is split, so a URL's
+    # own dots do not shred the path — this is what makes identity the key
+    two_web = [*rows, {"url": "https://other.test/b", "sourceKind": "web"}]
+    seed = {"source": "https://other.test/b"}
+    assert _lookup(two_web, "?url=@source@.sourceKind", seed) == "web"
+    with pytest.raises(LookupError):
+        _lookup(two_web, "?sourceKind=web.url")  # ambiguous: refuses, never picked[0]
+
+
 @pytest.mark.parametrize("case", CASES, ids=[c["tool"] for c in CASES])
 def test_the_tool_answers_what_its_contract_states(seeded, case):
     door, seed, _sdk = seeded
@@ -102,7 +175,7 @@ def test_the_tool_answers_what_its_contract_states(seeded, case):
     assert status == 200, f"{case['tool']}: transport status {status}, not a tool answer: {out!r}"
     assert case["expect"], f"{case['tool']}: a line with no `expect` asserts nothing"
     for dotted, wanted in case["expect"].items():
-        got = _lookup(out, _fill(dotted, seed))
+        got = _lookup(out, dotted, seed)
         assert got == _fill(wanted, seed), (
             f"{case['tool']}: expected {dotted}={wanted!r}, got {got!r}\n"
             f"  why this line exists: {case['why']}\n  answer was: {out!r}"[:2000])
