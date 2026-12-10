@@ -866,11 +866,9 @@ version: 1
 # `tests/test_10893_last_used_not_in_the_path.py`) is `main`'s OWN landing and sits on BOTH sides, so
 # none of them is a delta at all. `durations` and `surfaces` COMPARED EQUAL at the head that
 # passage was measured at (every per-surface set identical in both directions, and every shared
-# `durations` key held the same VALUE) — ⛔ ALL OF THAT, AND EVERY DIRECTION FIGURE IN THIS
-# PARAGRAPH, IS A PAST-TENSE READING AND NOT THIS HEAD'S. This head's delta is whatever the
-# reverse set difference shows — here two suite files retired by `#14948`/ #15732 and nothing
-# added — and it is stated in ONE place only (the set-difference paragraph above), never
-# restated as a direction down here. The weights under it are the
+# `durations` key held the same VALUE) — ⛔ ALL OF THAT, AND EVERY DIRECTION FIGURE IT CARRIES,
+# IS A PAST-TENSE READING AND NOT THIS HEAD'S. This head's delta is the reverse set
+# difference: two suite files retired by `#14948`/ #15732, nothing added. The weights under it are the
 # sweep's own reading (`durations_captured_at` `2026-12-07T04:38:02Z` on both sides), so NEITHER `surfaces` NOR
 # `durations` ON THAT BASE differed only by this delta's own row (measured at the base it was cut
 # against: the
