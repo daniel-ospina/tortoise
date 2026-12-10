@@ -230,7 +230,9 @@ BLOCKER_STATE_WORDS = ("OPEN", "CLOSED")
 #: limit stated in `_record_carries_a_measurement`.
 #:
 #: ⛔ TWO MEMBERS ARE NOT RUN-BLOCK TOP-LEVEL KEYS, and the distinction is
-#: load-bearing for the drift arm that reads the emitter's ``"run": {`` literal:
+#: load-bearing for the drift arm that used to read the emitter's ``"run": {`` literal
+#: (``tests/test_7949_capstone_verdict_check.py``, DELETED with the `#7949`/`#9075`
+#: document-pin suite, #15731):
 #: `errors` rides INSIDE each ``sessions[]`` entry and `corpus_sha256` inside
 #: `e1_e2_artifact`. They stay in this set (a record carrying only them DOES carry
 #: a measurement, which is what the exemption turns on), and the arm excludes them
@@ -246,13 +248,12 @@ _MEASUREMENT_RUN_KEYS = (
     "errors",
     "corpus_sha256",
     # #10982: the A-row census is written INTO the run block by the emitter
-    # (`capstone_measure.py:5174`), beside `e3_census`/`e4_receipt`. ⛔ THE NUMBER IS
-    # REQUIRED, not decoration: `tests/test_7949_capstone_measure.py`'s
-    # `_CROSS_FILE_PROBE_CITES` reads THIS pair out of THIS file and asserts that line of the
-    # probe carries `"a_row_census": a_census,` — symbol-only prose matches nothing and reds it.
-    # It re-stales on EVERY insertion above it inside the PR that added these rows — a COUNT
-    # would be wrong by the next commit — and it is RE-DERIVED from the tree on each one
-    # (`grep -n '"a_row_census": a_census,'`), never eyeballed. Omitting it
+    # (`capstone_measure.py:5174`), beside `e3_census`/`e4_receipt`. ⚠️ STATUS (#15731,
+    # 2026-12): the cross-file arm that used to read THIS pair out of THIS file
+    # (`tests/test_7949_capstone_measure.py::_CROSS_FILE_PROBE_CITES`) was DELETED with the
+    # `#7949`/`#9075` document-pin suite, so nothing re-derives the line above for you —
+    # re-read it off the probe (`grep -n '"a_row_census": a_census,'`) before editing this
+    # comment, and never eyeball a count. Omitting the key
     # here reopened the exact construction #10601 review round 2 closed: a
     # `REFUSED` table with every other key nulled and a CLOSED blocker named was
     # EXEMPTED from V12 while `a_row_census` still held produced numbers
@@ -272,11 +273,13 @@ _MEASUREMENT_RUN_KEYS = (
 
 #: The RUN-block keys that carry NO measureMENT: the run's identity, its graph name,
 #: the step DECLARATION it was gated over, and the reasons for steps it did not take.
-#: Declared so that a NEW measurement key on the emitter reds
-#: ``tests/test_7949_capstone_verdict_check.py``'s drift arm INSTEAD of silently
-#: escaping the set above — which is exactly how ``a_row_census`` (#10982) reopened
-#: the construction #10601 review round 2 closed. A hand-listed pin cannot see a key
-#: nobody hand-listed; this list is the other half of that pin.
+#: Until #15731 a drift arm (``tests/test_7949_capstone_verdict_check.py``, DELETED with the
+#: ``#7949``/``#9075`` document-pin suite) redded a NEW measurement key on the emitter
+#: instead of letting it silently escape the set above — which is exactly how
+#: ``a_row_census`` (#10982) reopened the construction #10601 review round 2 closed. Nothing
+#: watches that boundary for you now: a key added to the emitter belongs in ONE of these two
+#: lists, and the import-time refusal below is the only mechanical half that survives. A
+#: hand-listed pin cannot see a key nobody hand-listed; this list is still the other half.
 #:
 #: ⛔ ``door`` IS ``arm``'s SIBLING, not a measurement (#11298 merge, #11331). ``arm``
 #: was already parked here because it is the arm's ATTESTATION — the seam values
@@ -296,17 +299,18 @@ _MEASUREMENT_RUN_KEYS = (
 #: return ``True`` unconditionally and V12's exemption would be unreachable. Parking
 #: it here is therefore the only REACHABLE side — and this list is the PERMISSIVE
 #: side, never the fail-closed one: for a real measurement key the fail-closed
-#: direction is the set above, which is where the drift arm's refusal sends you.
+#: direction is the set above, which is where the drift arm's refusal sent you (that arm is
+#: DELETED, #15731).
 #: Parking a REAL measurement key here is still the residual this list states below.
 #:
 #: ⛔ RESIDUAL, stated so no reader treats this pin as complete: membership in one list or
-#: the other is the ONLY question the drift arm asks, so a REAL measurement key PARKED in
-#: this list silences it — measured, `"e6_receipt"` added to the emitter AND declared here
-#: leaves the arm green while the exemption still fails open for that record shape. The
-#: stale-entry and double-declaration arms bound the hole (a phantom name reds, and a key
-#: declared in BOTH lists is refused at import) but neither can tell a measurement key
-#: from an identity one. Parking one here is therefore a REVIEWABLE act in a diff, not a
-#: silent one — which is the most a hand-listed pin can promise, and why the behavioural
+#: the other was the ONLY question the drift arm asked, so a REAL measurement key PARKED in
+#: this list silenced it — measured, `"e6_receipt"` added to the emitter AND declared here
+#: left the arm green while the exemption still failed open for that record shape. ⛔ That arm
+#: is now DELETED (#15731), so nothing asks the question at all; the arms it left behind are
+#: the import-time refusal below and `_record_carries_a_measurement`, and neither can tell a
+#: measurement key from an identity one. Parking one here is therefore a REVIEWABLE act in a
+#: diff, not a silent one — which is the most a hand-listed pin can promise, and why the behavioural
 #: remedy ((key, reason) pairs asserting a non-measurement value carries no number) is
 #: recorded as open rather than claimed here (#10982 review).
 _NON_MEASUREMENT_RUN_KEYS = (
@@ -324,8 +328,8 @@ _NON_MEASUREMENT_RUN_KEYS = (
 )
 
 #: The two lists above answer OPPOSITE questions about one emitter block, so a key
-#: declared in BOTH would make the drift arm in
-#: ``tests/test_7949_capstone_verdict_check.py`` accept it either way while
+#: declared in BOTH would have made the drift arm in
+#: ``tests/test_7949_capstone_verdict_check.py`` (DELETED, #15731) accept it either way while
 #: ``_record_carries_a_measurement`` still counted it — a silent disagreement no
 #: reader of either list can see. Refused at import: this module is a tool whose
 #: verdict CI reads, so a self-contradictory table must fail loudly at its own
@@ -335,7 +339,7 @@ if set(_MEASUREMENT_RUN_KEYS) & set(_NON_MEASUREMENT_RUN_KEYS):
         "_MEASUREMENT_RUN_KEYS and _NON_MEASUREMENT_RUN_KEYS disagree about "
         f"{sorted(set(_MEASUREMENT_RUN_KEYS) & set(_NON_MEASUREMENT_RUN_KEYS))} — a key is "
         "either a measurement (fail closed) or it is not; declaring both hides the fact "
-        "that the exemption and the drift arm read differently")
+        "that the exemption and the record-reader read differently")
 
 #: The nested blocks ``check()`` reads as OBJECTS. Declared so the type guard is
 #: derived from one list rather than repeated per call site.
@@ -957,7 +961,8 @@ def _git(repo: Path, *args: str, timeout: float = GIT_TIMEOUT) -> subprocess.Com
     measured at 85.1 s against 0.008 s for a PRESENT sha in the same checkout,
     and `GIT_NO_LAZY_FETCH=1`, `rev-parse --verify`, `rev-list --max-count=1`
     and `cat-file --batch-check` all cost the same 82-84 s (#13800). Ten tests in
-    `tests/test_7949_capstone_verdict_check.py` build a record around a
+    the since-deleted `tests/test_7949_capstone_verdict_check.py` (deleted with the
+    `#7949`/`#9075` document-pin suite, #15731) built a record around a
     deliberately unresolvable sha, so an unbounded probe turned all ten into
     `pytest-timeout` reds that named no citation at all — a false red on a green
     tree, on the clone shape this repo recommends.

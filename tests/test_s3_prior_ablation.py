@@ -87,12 +87,13 @@ def _threshold_mismatches(pins_bars: dict, pins_floors: dict, log_text: str) -> 
     Only the thresholds the LOG names are compared, because a log can only be held to what it
     recorded — the committed log predates the full-bars emission below and names five of the seven.
     The two it does not name are held through the RECORD, not through this function:
-    `preregistration.json` restates every bar, and `tools/capstone_preregistration_check.py` — which
-    CI now runs on this bundle — compares that map against the document's pins in both directions,
-    so a bar moved in either copy (or dropped from the record, or invented by it) reds the gate.
+    `preregistration.json` restates every bar. The record↔document comparison used to be graded in
+    both directions by `tools/capstone_preregistration_check.py`, which is GONE with the rest of the
+    `#7949`/`#9075` document pins (#15731, owner ruling: measuring the artifact is not measuring the
+    product) — so nothing compares the two copies today. What survives is the half below:
     `corroboration_min_sessions` decides the published `not-majority-of-sessions` qualifier;
-    `sessions_total` is emitted-only. `test_the_machine_record_restates_every_frozen_bar` pins the
-    first half here, `tests/test_capstone_preregistration_9075.py` holds the second (#10468 P2).
+    `sessions_total` is emitted-only, and `test_the_machine_record_restates_every_frozen_bar` holds
+    the record's bars to `BARS` (#10468 P2).
     """
     seen = _log_thresholds(log_text)
     problems = []
@@ -381,7 +382,9 @@ def test_the_machine_record_restates_every_frozen_bar(probe):
     Without this the two bars the log cannot hold — `corroboration_min_sessions` and
     `sessions_total` — would be held to nothing but the document digest, which a re-cut
     registration moves by design (#10468 review `f0b6842eb`, P2). The gate half (a record that
-    moves, drops or invents a bar reds) lives in `tests/test_capstone_preregistration_9075.py`.
+    moves, drops or invents a bar redded) lived in `tests/test_capstone_preregistration_9075.py`,
+    deleted with the rest of the `#7949`/`#9075` document pins (#15731); what this test still holds
+    is the record's bars against `BARS`, below.
     """
     import json
 
@@ -1327,7 +1330,8 @@ def test_a_post_arm_refusal_REALLY_leaves_the_measured_sessions(probe, monkeypat
 # several rounds. It is withdrawn in the README rather than deleted from the document, and that is
 # not a preference: `preregistration.json` pins the document's BYTES, the probe compares that pin
 # against the document AT THE `--prereg` COMMIT, and `tools/capstone_preregistration_check.py`
-# compares it against the worktree file in CI. No single digest satisfies both sides of an in-place
+# compared the record against the worktree file in CI — that checker and its CI step were deleted
+# with the rest of the `#7949`/`#9075` document pins (#15731). No single digest satisfies both sides of an in-place
 # edit, so correcting the sentence there would break the record↔document cross-check permanently
 # and re-cut the registration this falsification is reported against. Both halves are pinned: the
 # erratum must exist, and the frozen bytes must still be the ones the record pins.

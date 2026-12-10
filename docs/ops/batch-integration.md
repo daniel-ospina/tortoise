@@ -1293,8 +1293,8 @@ by the same bound; see `docs/ops/ci-wall-clock.md` §7, "What the cap does NOT e
 
 `CI_PR_LABELS` and `CI_FOLD_RUNNER_LABELS` ride **both** matrix emitters (`Emit push matrix`,
 `Tier-2 duration split`) at STEP scope. Job scope is barred — `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
-refuses any `env:` on the `changes` job, above the capstone gate step, because such a key can hook the
-gate's interpreter — and a lever carried by one emitter is dead on exactly the event a fold uses (#10186's shape).
+refuses any `env:` on the `changes` job, above both matrix emitters, because such a key can hook the
+`python3` that computes them — and a lever carried by one emitter is dead on exactly the event a fold uses (#10186's shape).
 
 **What is live today is the ordering, not the class.** Until capacity is dedicated, a fold is prioritised
 inside the queue: `.mergify.yml` `priority_rules` puts `label = batch-fold` **first**, at `9000` against

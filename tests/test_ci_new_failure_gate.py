@@ -63,9 +63,10 @@ EXEMPTION_PY = REPO / "scripts" / "ci_exemption.py"
 #: step in that job can export `BASH_ENV` and make the required check exit 0 over a
 #: red leg") until that CI-shape pin was deleted as a re-cut treadmill. The property
 #: is unchanged, and its live owner is
-#: `tests/test_ci_selection.py::test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced`
+#: `tests/test_ci_selection.py::test_the_required_aggregate_cannot_be_silenced`
 #: (that test refuses an `env:`/`shell:`/`continue-on-error:` hook on the aggregate's one
-#: step, and a second invoking step anywhere); this digest is the second half, and it covers
+#: step); the arm that also refused a SECOND invoking step left with the `#9075` step it
+#: graded (#15731). This digest is the second half, and it covers
 #: a DIFFERENT file (the verdict's author, not the workflow step). The blocking path is
 #: pinned by execution (the `_decision_stub` cases below run in CI), so this digest is
 #: the second half: it makes every edit to the verdict's author DELIBERATE rather than

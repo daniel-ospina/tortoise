@@ -228,9 +228,9 @@ jobs:
     # ⛔ #6897: this job carries NO `env:` of its own — the runner-split opt-in
     # is attached to the TWO matrix EMITTER steps instead (`push-matrix` and
     # `split` below). Job scope would reach every emitter by construction, and
-    # an earlier cut of #10186 did exactly that, but this job also owns the
-    # capstone pre-registration gate step: any `env:` key at job scope sits
-    # ABOVE that gate and can hook its interpreter or shell, so
+    # an earlier cut of #10186 did exactly that: a job-scope key sits ABOVE both
+    # emitters and can hook the `python3` that COMPUTES them (`BASH_ENV`, a
+    # `PYTHONPATH` `sitecustomize.py`, `LD_PRELOAD`, `PATH`), dropping a leg. So
     # `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
     # refuses a job-scope `env:` outright; the pin that then read this rule
     # reported 44 failures at head `3eaf43fda` — 43 silencing-idiom cases plus the same predicate's ordering-half arm. Step scope on BOTH emitters is the
@@ -377,7 +377,7 @@ jobs:
         # `CI_SHARD_ROUTING` repo variable — passed to the selector HERE, at
         # STEP scope, and again on the tier-2 `split` step below (both
         # emitters carry the lever; job scope is barred because it sits above
-        # the capstone gate step — see the note on this job). Resolved inside
+        # both emitters, not a step — see this job's note). Resolved inside
         # the selector (`resolve_shard_routing`) rather than in an expression,
         # so the mode has exactly one implementation and
         # `tests/test_ci_selection.py` can pin it. Unset/any other value =
