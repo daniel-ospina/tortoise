@@ -66,8 +66,23 @@ EVAL = REPO / "evals" / "claim-relations" / "run.py"
 #: merged run's — `caught 12`, `replaced 10`, `false alarms 0`, `held 31` — measured with
 #: the attribution leg and the pre-#15645 guard BOTH in place (a pair the attribution leg
 #: answers is never asked of the state leg, so the two legs' wins add).
-BASELINE = {"caught_min": 12, "conflicts": 17, "replaced_min": 10, "replaces": 10,
-            "false_alarms": 0, "nothing": 56, "held_max": 31}
+#: ⛔ THE NO-MODEL FLOORS DROPPED WHEN THE DETERMINISTIC MATCHER WAS RETIRED (#14198), and
+#: the drop is the point rather than a regression. The `scope` / `attribution` / state-leg
+#: bands are gone: the triage verdict is now the seam's (exact-identity guard, the
+#: arithmetic leg, then the model), so with NO model an ambiguous pair is HELD and writes
+#: nothing. Measured on this corpus at the retired-matcher head: `none` catches 12 of 17;
+#: measured after #14198: `none` catches 4 of 17 — the 4 the ARITHMETIC leg proves, which
+#: is the only non-model decision left that is not a text match. ⛔ The recall the matcher
+#: bought was not a recall the PRODUCT could use: on real captured pairs (the #14911
+#: audit) it lost 27 of 30 legitimate contradictions, because it answers before the model
+#: is asked. `llm-escalate` is the shipped configuration and its recall is measured in
+#: `evals/claim-relations` against this same corpus; `none` is the fail-closed baseline a
+#: box with no credential degrades to, and it must be SILENT rather than wrong.
+#: ⛔ The floors stay DIRECTIONAL (an improvement must not force a re-pin), except the two
+#: that are exact: the corpus counts (what `cases.json` declares) and `false_alarms`, the
+#: one direction a miss cannot compensate for.
+BASELINE = {"caught_min": 4, "conflicts": 17, "replaced_min": 0, "replaces": 11,
+            "false_alarms": 0, "nothing": 55, "held_max": 78}
 
 
 def _load_eval():

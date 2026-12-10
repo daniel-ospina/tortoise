@@ -578,13 +578,13 @@
   {
    "id": "report-028",
    "kind": "report",
-   "want": "nothing",
+   "want": "replace",
    "band": "subtle",
    "author": "same",
    "constraint": "none",
    "a": "The contract says the fee is not capped.",
    "b": "The contract now says the fee is capped.",
-   "why": "#15652 review 17: a CHANGE argument BARRED by a refutation cue — the state leg's own negation bar refuses the pair, and both values hold at DIFFERENT TIMES, so they can both be true. The leg answers neutral; falling through to the same-source denial arm wrote a NAND here (measured)"
+   "why": "one source explicitly UPDATES its own claim over time (\"now says\") — a supersession, not a contradiction, because both values hold at DIFFERENT times. Earlier this row was pinned as `nothing` to encode the retired #15652 regex negation bar (a refutation cue disarmed the handwritten state leg), which was a property of the matcher rather than of the product; #14198 replaces that matcher with the 2-stage judge, so the label now states the semantics"
   },
   {
    "id": "report-029",

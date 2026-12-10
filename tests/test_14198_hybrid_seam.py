@@ -1,0 +1,320 @@
+"""#14198 — the lean 2-stage hybrid contradiction & supersession seam.
+
+What this file pins is the PRODUCT, at the grain the mechanism is defined in:
+
+* the two deterministic guards (exact ordered identity, the arithmetic leg) and what
+  they may PRE-EMPT;
+* the unified four-way question, and the provenance invariant enforced in code;
+* the 2-stage judge's cost and safety direction — Stage 2 only where a write would be
+  minted, and a failed confirmation never falling back to the proposed write.
+
+⛔ It deliberately does NOT pin the retired ``#15646`` attribution parser or the
+``#15645`` clause-scoped continuity reader. Those were replaced because the audit on
+``#14911`` measured them losing 27 of 30 legitimate real-captured contradictions: a
+rule set enumerating English answers before the model is asked, and every spelling it
+misses is a silent MISS. A test for those helpers would test the thing that was
+removed.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from tortoise import llm_choice
+from tortoise.connection_dispatch import (
+    NLI_CONSTRAINT,
+    NLI_CONTRADICTION,
+    NLI_ENTAILMENT,
+    NLI_NEUTRAL,
+    NLI_SUPERSEDE,
+    TRIAGE_LABELS,
+    _ordered_identity,
+    dispatch_connections,
+    question_scope,
+    triage_pairs,
+)
+
+# ── the seam's model, scripted ─────────────────────────────────────────────
+
+
+class FakeModel:
+    """The one shape ``llm_choice`` asks of a chat model: ``complete`` + last_* stats."""
+
+    model = "fake-flash"
+    last_cost_usd = None
+    last_prompt_tokens = 11
+    last_completion_tokens = 2
+    last_route = "fake"
+
+    def __init__(self, replies: list[str]) -> None:
+        self.replies = list(replies)
+        self.calls: list[dict[str, Any]] = []
+
+    def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+        self.calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+        return self.replies.pop(0) if self.replies else ""
+
+
+def stub_label(label: str, *, calls: list | None = None):
+    """An ``escalate`` rung answering ONE label, recording what it was asked."""
+
+    def escalate(item_id: str, text: str, offered):
+        if calls is not None:
+            calls.append({"item_id": item_id, "text": text, "offered": list(offered)})
+        return label if label in offered else None
+
+    return escalate
+
+
+def batch(a: str, b: str, *, source_a: str | None = None,
+          source_b: str | None = None, entity: str = "billing policy") -> dict:
+    """Two assertions about ONE shared entity — the capture shape the seam reads."""
+    def point(content: str, source: str | None) -> dict:
+        row = {"content": content, "about_entities": [entity]}
+        if source is not None:
+            row["source_ref"] = source
+        return row
+
+    return {
+        "points": [point(a, source_a), point(b, source_b)],
+        "events": [], "entities": [{"name": entity, "kind": ""}],
+        "operators": [], "relations": [],
+    }
+
+
+# ── Guard 1: exact ORDERED identity ────────────────────────────────────────
+
+
+class TestTheIdentityGuardIsOrdered:
+    def test_the_same_statement_folded_is_an_entailment_and_costs_no_call(self) -> None:
+        out = dispatch_connections(
+            batch("The battery is replaceable.", "the battery is replaceable"),
+            escalate=stub_label(NLI_CONTRADICTION, calls=[]))
+        verdict = out["nand"][0]
+        assert verdict["verdict"] == NLI_ENTAILMENT, verdict
+        assert verdict["rung"] == "identity"
+        assert out["operators"] == [], "an identical statement minted an operator"
+
+    def test_the_ordered_fold_keeps_the_word_order(self) -> None:
+        assert (_ordered_identity("Vendor A is cheaper than vendor B.")
+                != _ordered_identity("Vendor B is cheaper than vendor A."))
+        assert (_ordered_identity("The battery is replaceable.")
+                == _ordered_identity("the  battery IS replaceable"))
+
+    def test_an_opposite_comparative_REACHES_the_model(self) -> None:
+        """⛔ The defect this replaces: ``answer_a == answer_b`` compared token SETS, so
+        an opposite comparison was ONE answer and the pair was recorded ``neutral``
+        without a model ever seeing it (``conflict-003``)."""
+        calls: list[dict] = []
+        out = dispatch_connections(
+            batch("Vendor A is cheaper than vendor B.",
+                  "Vendor B is cheaper than vendor A."),
+            escalate=stub_label(NLI_CONTRADICTION, calls=calls))
+        assert calls, "the opposite comparative never reached the rung"
+        assert [c["offered"] for c in calls] == [list(TRIAGE_LABELS)]
+        assert out["nand"][0]["verdict"] == NLI_CONTRADICTION
+        assert [o["op_type"] for o in out["operators"]] == ["NAND"]
+
+
+# ── Guard 2: the arithmetic leg decides BEFORE any model ───────────────────
+
+
+class TestTheArithmeticLegGoesFirst:
+    def test_a_provable_incompatibility_is_never_asked_of_the_model(self) -> None:
+        calls: list[dict] = []
+        out = dispatch_connections(
+            batch("Fund A takes 60% of the 2027 budget.",
+                  "Fund B takes 70% of the 2027 budget.",
+                  entity="2027 budget"),
+            escalate=stub_label(NLI_NEUTRAL, calls=calls))
+        verdict = out["nand"][0]
+        assert verdict["verdict"] == NLI_CONSTRAINT, verdict
+        assert verdict["rung"] == "constraint"
+        assert verdict["constraint"]["constraint"], "the constraint is not NAMED"
+        # ⛔ Only the NLI question is asserted on: the `impl` family asks the same rung
+        # its OWN question about the same two assertions, which is a different decision.
+        assert [c for c in calls if str(c["item_id"]).startswith("nli:")] == [], (
+            "the model was asked the NLI question about a pair arithmetic proved "
+            "already impossible")
+
+
+# ── Guard 3/5: the unified question and the provenance invariant ────────────
+
+
+class TestTheUnifiedQuestion:
+    def test_the_question_carries_provenance_and_the_four_labels(self) -> None:
+        calls: list[dict] = []
+        dispatch_connections(
+            batch("The billing policy is monthly.", "The billing policy is annual.",
+                  source_a="capture-a", source_b="capture-a"),
+            escalate=stub_label(NLI_CONTRADICTION, calls=calls))
+        nli = [c for c in calls if str(c["item_id"]).startswith("nli:")]
+        assert len(nli) == 1, calls
+        assert nli[0]["offered"] == list(TRIAGE_LABELS)
+        assert "Provenance:" in nli[0]["text"]
+        assert "SAME standing source" in nli[0]["text"]
+        assert nli[0]["text"].count("A: ") == 1 and nli[0]["text"].count("B: ") == 1
+
+    def test_a_statements_PROPORTED_belief_reaches_the_model(self) -> None:
+        """⛔ THE MEASURED DEFECT, as a test: ``believed`` was in the retired
+        ``REPORT_PREDICATES`` set, so *"was believed to be X"* was typed as reported
+        speech and answered ``neutral`` before any model saw it. It must reach the rung
+        now, and the rung's answer must be what is recorded."""
+        calls: list[dict] = []
+        out = dispatch_connections(
+            batch("The fee was believed to be capped.",
+                  "The fee is not capped."),
+            escalate=stub_label(NLI_CONTRADICTION, calls=calls))
+        assert calls, "a 'believed' statement was still killed before the model"
+        assert out["nand"][0]["verdict"] == NLI_CONTRADICTION
+
+    def test_a_replacement_on_ONE_source_becomes_a_supersession(self) -> None:
+        out = dispatch_connections(
+            batch("The office is in Lisbon.", "We moved the office to Porto.",
+                  source_a="capture", source_b="capture", entity="office"),
+            escalate=stub_label("replacement"))
+        assert out["nand"][0]["verdict"] == NLI_SUPERSEDE
+        assert len(out["supersede_pairs"]) == 1
+        assert [o["op_type"] for o in out["operators"] if o["op_type"] == "NAND"] == []
+
+    def test_a_replacement_across_TWO_sources_is_downgraded_in_code(self) -> None:
+        """⛔ The prompt TELLS the model that different sources never replace each
+        other; this GATES it, because a one-token answer cannot be audited for
+        following an instruction (#14924 owner ruling)."""
+        out = dispatch_connections(
+            batch("The 2024 lease says the office is in Lisbon.",
+                  "The 2026 lease now says the office is in Porto.",
+                  source_a="lease-2024", source_b="lease-2026", entity="office"),
+            escalate=stub_label("replacement"))
+        verdict = out["nand"][0]
+        assert verdict["verdict"] == NLI_CONTRADICTION, verdict
+        assert verdict["provenance_downgraded"] is True
+        assert out["supersede_pairs"] == [], "two sources superseded each other"
+        assert [o["op_type"] for o in out["operators"]] == ["NAND"]
+
+    def test_a_one_sided_source_is_not_sameness(self) -> None:
+        out = dispatch_connections(
+            batch("The office is in Lisbon.", "We moved the office to Porto.",
+                  source_a="capture", entity="office"),
+            escalate=stub_label("replacement"))
+        assert out["nand"][0]["verdict"] == NLI_CONTRADICTION
+
+    def test_no_model_means_HELD_and_nothing_written(self) -> None:
+        out = dispatch_connections(
+            batch("Vendor A is cheaper than vendor B.",
+                  "Vendor B is cheaper than vendor A."))
+        assert out["nand"][0]["verdict"] == "held"
+        assert out["operators"] == []
+
+
+# ── the 2-stage judge: cost direction and fail-closed confirmation ──────────
+
+
+class TestTheTwoStageJudge:
+    TEXT = "A: The battery is replaceable.\nB: The battery is not replaceable."
+
+    @staticmethod
+    def _ask(replies: list[str], **kwargs):
+        model = FakeModel(replies)
+        stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False}
+        answer = llm_choice.ask(TestTheTwoStageJudge.TEXT, list(TRIAGE_LABELS),
+                                model=model, stats=stats,
+                                item_id="nli:points:0-points:1", **kwargs)
+        return answer, stats, model
+
+    @pytest.mark.parametrize("label", [NLI_ENTAILMENT, NLI_NEUTRAL])
+    def test_a_NO_OP_answer_costs_ONE_call(self, label: str) -> None:
+        answer, stats, model = self._ask([label])
+        assert answer == label
+        assert len(model.calls) == 1, [c["max_tokens"] for c in model.calls]
+        assert stats["calls"] == 1 and not stats.get("confirm_calls")
+        assert model.calls[0]["max_tokens"] == llm_choice.ANSWER_MAX_TOKENS
+
+    @pytest.mark.parametrize("label", [NLI_CONTRADICTION, "replacement"])
+    def test_a_PROPOSED_WRITE_is_confirmed_by_a_second_call(self, label: str) -> None:
+        answer, stats, model = self._ask(
+            [label, f"REASON: the second statement denies the first.\nLABEL: {label}"])
+        assert answer == label
+        assert len(model.calls) == 2
+        assert model.calls[1]["max_tokens"] == llm_choice.CONFIRM_MAX_TOKENS
+        assert stats["calls"] == 1 and stats["confirm_calls"] == 1
+        assert stats["input_tokens"] == 22 and stats["output_tokens"] == 4
+
+    def test_the_confirm_call_CAN_veto_the_write(self) -> None:
+        answer, stats, _model = self._ask(
+            [NLI_CONTRADICTION,
+             "REASON: both can be true at different times.\nLABEL: neutral"])
+        assert answer == NLI_NEUTRAL, "the confirmation did not veto the proposed write"
+        assert stats["confirm_overrides"] == 1
+
+    def test_a_label_named_in_the_REASON_is_not_the_answer(self) -> None:
+        answer, _stats, _model = self._ask(
+            [NLI_CONTRADICTION,
+             "REASON: this is not a contradiction, the two can both hold.\n"
+             "LABEL: neutral"])
+        assert answer == NLI_NEUTRAL
+
+    @pytest.mark.parametrize("reply", [
+        "",                                    # nothing at all
+        "I think it is a contradiction.",      # prose, no LABEL line
+        "REASON: a contradiction.\nLABEL: maybe",   # an invented label
+        "LABEL:",                              # an empty label line
+    ])
+    def test_an_unparseable_confirmation_FAILS_CLOSED(self, reply: str) -> None:
+        answer, _stats, model = self._ask([NLI_CONTRADICTION, reply])
+        assert len(model.calls) == 2
+        assert answer is None, (
+            "an unparseable confirmation fell back to the proposed write")
+
+    def test_a_three_label_question_keeps_the_single_call(self) -> None:
+        """⛔ Only the FOUR-label NLI question is a two-stage question — every other
+        shape (``impl``, the legacy three-label set, a unit-test stub) is unchanged."""
+        model = FakeModel([NLI_CONTRADICTION])
+        answer = llm_choice.ask(self.TEXT,
+                                [NLI_ENTAILMENT, NLI_CONTRADICTION, NLI_NEUTRAL],
+                                model=model, item_id="nli:0-1")
+        assert answer == NLI_CONTRADICTION
+        assert len(model.calls) == 1
+
+    def test_confirm_on_write_False_runs_stage_one_alone(self) -> None:
+        answer, _stats, model = self._ask([NLI_CONTRADICTION], confirm_on_write=False)
+        assert answer == NLI_CONTRADICTION
+        assert len(model.calls) == 1
+
+    def test_a_failed_stage_two_does_not_fall_back_to_the_write(self) -> None:
+        class Exploding(FakeModel):
+            def complete(self, *, system, user, max_tokens):
+                if self.calls:
+                    raise RuntimeError("provider 500")
+                return super().complete(system=system, user=user, max_tokens=max_tokens)
+
+        model = Exploding([NLI_CONTRADICTION])
+        stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False}
+        answer = llm_choice.ask(self.TEXT, list(TRIAGE_LABELS), model=model,
+                                stats=stats, item_id="nli:0-1")
+        assert answer is None
+        assert stats["failed"] == 1
+        assert not stats.get("confirm_calls"), "a failed confirm was counted as a call"
+
+
+# ── the guards compose: nothing but the guards decides before the model ─────
+
+
+class TestNothingElseInterceptsAPair:
+    def test_a_hedged_pair_still_reaches_the_model(self) -> None:
+        calls: list[dict] = []
+        out = dispatch_connections(
+            batch("We might move the office to Porto.",
+                  "The office is in Lisbon."),
+            escalate=stub_label(NLI_NEUTRAL, calls=calls))
+        assert calls, "a hedge was decided before the model"
+        assert out["nand"][0]["verdict"] == NLI_NEUTRAL
+
+    def test_the_seam_is_asked_once_per_pair(self) -> None:
+        calls: list[dict] = []
+        triage_pairs(question_scope(batch("The policy is monthly.",
+                                          "The policy is annual."),
+                                    [{"name": "billing policy", "kind": ""}]),
+                     escalate=stub_label(NLI_CONTRADICTION, calls=calls))
+        assert len(calls) == 1
