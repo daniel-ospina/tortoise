@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-pathfilter-15007-tooling-1796927723-p478751-444d6b20",
+  "_sha": "62744c129df865a3cc67c1da80a5ec66cab527f5",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/pathfilter-15007-tooling.log"
+    },
+    {
+      "kind": "branch",
+      "value": "chore/15007-pathfilter-ci-tooling"
+    },
+    {
+      "kind": "sha",
+      "value": "12b0ed93cbfd239d1384b8cedcae0147e4013bf5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/pathfilter-15007-tooling"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 11400,
+  "duration_s": 10704,
+  "ended_at": 1796938427,
+  "exit_code": 0,
+  "heartbeat_at": 1796938427,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-pathfilter-15007-tooling-1796927723-p478751-444d6b20",
+  "lease_until": 1796949827,
+  "pid": 478751,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796927723,
+  "state": "DONE",
+  "tag": "pathfilter-15007-tooling",
+  "worktree": "/home/cmux/tortoise/.worktrees/pathfilter-15007-tooling"
+}
