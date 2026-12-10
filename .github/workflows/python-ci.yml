@@ -228,13 +228,13 @@ jobs:
     # ⛔ #6897: this job carries NO `env:` of its own — the runner-split opt-in
     # is attached to the TWO matrix EMITTER steps instead (`push-matrix` and
     # `split` below). Job scope would reach every emitter by construction, and
-    # an earlier cut of #10186 did exactly that, but this job also owns the
-    # capstone pre-registration gate step: any `env:` key at job scope sits
-    # ABOVE that gate and can hook its interpreter or shell, so
+    # an earlier cut of #10186 did exactly that: a job-scope key sits ABOVE both
+    # emitters and can hook the `python3` that COMPUTES them (`BASH_ENV`, a
+    # `PYTHONPATH` `sitecustomize.py`, `LD_PRELOAD`, `PATH`), dropping a leg. So
     # `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
-    # refuses a job-scope `env:` outright; the pin that then read this rule
-    # reported 44 failures at head `3eaf43fda` — 43 silencing-idiom cases plus the same predicate's ordering-half arm. Step scope on BOTH emitters is the
-    # shape that keeps the gate clean AND the lever live;
+    # refuses a job-scope `env:` outright. Step scope on BOTH emitters is the
+    # shape that keeps the job clean AND the lever live — the rule was first
+    # measured on the job-scope form at head `3eaf43fda`.
     # `tests/test_ci_selection.py::test_the_fold_lever_reaches_every_matrix_emitter_in_the_changes_job`
     # discovers the emitters from their `run:` commands, so a third one added
     # later cannot silently miss it (the opt-in arm, `test_the_opt_in_reaches_every_matrix_emitter_in_the_changes_job`, was cut by #14439 and restored by #14481).
@@ -377,7 +377,7 @@ jobs:
         # `CI_SHARD_ROUTING` repo variable — passed to the selector HERE, at
         # STEP scope, and again on the tier-2 `split` step below (both
         # emitters carry the lever; job scope is barred because it sits above
-        # the capstone gate step — see the note on this job). Resolved inside
+        # both emitters, not a step — see this job's note). Resolved inside
         # the selector (`resolve_shard_routing`) rather than in an expression,
         # so the mode has exactly one implementation and
         # `tests/test_ci_selection.py` can pin it. Unset/any other value =
@@ -483,33 +483,6 @@ jobs:
       # longer withholds the tests. python-ci-gate lists `manifest-integrity`
       # in its needs, so a drift still reds the required aggregate check, by
       # name, while the suite runs and reports real signal.
-      - name: "Capstone pre-registration gate — the ordering half (#9075)"
-        # #9075 review r6 P1: the gate's git half was UNREACHABLE from every automated path. The
-        # ordering/exemption bounds need add-commit epochs, the `test` job checks out at
-        # `fetch-depth: 1` (so the gate reports them UNPROVABLE), and no workflow invoked the gate
-        # at all — so a grandfathered log could be edited in place with a measurement number and
-        # every gate stayed green. This step gives it the history it reads: `changes` is the one job
-        # that checks out at `fetch-depth: 0`, it already owns pyyaml, and the run is ~2s.
-        #
-        # `--no-corpus` on purpose: the corpus half imports `tortoise` (and therefore the package
-        # dependencies this job does not install). It runs in the `test` job, through
-        # `tests/test_capstone_preregistration_9075.py`, which is `core`+`tier1` — and the report
-        # SAYS the half was skipped (`corpus pins NOT checked`), so a partial run can never read as
-        # a verified one. The step fails closed: exit 1 on an ordering violation, 2 on an
-        # unreadable document/record (which includes a base ref that does not resolve — #10463
-        # review cycle 1, finding 1: that arm must NOT exit 0).
-        #
-        # `--base-ref origin/${{ github.base_ref }}` (#10463): the ordering claim is now "the
-        # pre-registration was PUBLISHED on the base before the evidence log's add-commit", so the
-        # base is an INPUT, not an inference. Without it the tool falls back to `origin/main`, which
-        # would answer the wrong question on a PR that targets another branch. `github.base_ref` is
-        # the branch this PR merges INTO, which is exactly the ref the claim is about.
-        #
-        # ⛔ `|| 'main'` is LOAD-BEARING, not decoration (review cycle 2, finding 2): on a `push`
-        # event `github.base_ref` is EMPTY, so the bare form renders `origin/` — a ref that can never
-        # resolve — and this step is unconditional, so it would exit 2 on EVERY push to `main`, i.e.
-        # red main on a branch name rather than on an ordering. On a push the base IS `main`.
-        run: python3 tools/capstone_preregistration_check.py --dir docs/evidence/7949-capstone --no-corpus --dir docs/evidence/5087-hypothesis --base-ref "origin/${{ github.base_ref || 'main' }}"
       - name: Secrets scan (evidence artifacts, #1349)
         # Evidence commits (T8/T15/T16) must never carry live keys. The
         # provenance writer redacts (primary defense); this grep is the
@@ -5900,11 +5873,13 @@ jobs:
   # pinned to the repo's recorded version — instead of once in a job that cannot
   # block. Net CI cost is unchanged; the verdict is not.
   #
-  # ⛔ PLACED AT THE END OF THE FILE ON PURPOSE. Several docs cite this workflow
-  # by LINE (`python-ci.yml:5629` is the aggregate's `needs:`, the load-bearing
-  # surface I5 names), and `tests/test_ci_new_failure_gate.py` asserts every cite
-  # LANDS on the line it names. Appending here shifts nothing above it; inserting
-  # beside the other gate jobs would renumber all of them.
+  # ⛔ PLACED AT THE END OF THE FILE ON PURPOSE. Several docs used to cite this
+  # workflow by LINE (the aggregate's `needs:` above all, the load-bearing surface
+  # I5 names), and `tests/test_ci_new_failure_gate.py` asserted every cite LANDED on
+  # the line it named. ⚠️ #15731 deleted that pin under the #14948 ruling and
+  # de-numbered its cites to `python-ci-gate.needs`; the register still grades
+  # `docs/ops/ci-wall-clock.md`'s cites. Appending here shifts nothing above it;
+  # inserting beside the other gate jobs would renumber all of them.
   ruff:
     # #15475 added this job without the fork-PR guard #15267/#15408 made a property of EVERY
     # `pull_request`-reachable job that steps an `actions/checkout`. It is pool-eligible through

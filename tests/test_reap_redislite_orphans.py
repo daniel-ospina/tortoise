@@ -374,7 +374,7 @@ def test_an_expression_valued_carve_out_is_admitted(tmp_path):
     """NON-VACUOUS: reds if `_opts_in` falls back to literal spellings only.
 
     `python-ci.yml`'s two matrix legs opt in the way a text scan cannot spell:
-    `TORTOISE_TEST_CARVE_OUT: ${{ env.CARVE_OUT }}` (`python-ci.yml:1789` in
+    `TORTOISE_TEST_CARVE_OUT: ${{ env.CARVE_OUT }}` (`python-ci.yml:1762` in
     `test`, `:2730` in `test-slow`). They are admitted today by the
     reaper-invocation half, so this hole is INVISIBLE on the real tree — which is
     exactly why it needs its own fixture: a job that sets the expression and does
