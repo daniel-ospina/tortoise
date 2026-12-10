@@ -3517,7 +3517,10 @@ def _attribution_frame(words: Sequence[str],
                 #     *"recorded today by alice the office is in lisbon"* answers `None`
                 #     (measured on the first-token rule, which is the row this PR exists to
                 #     close) — and *"Recorded today through Alice the lease says …"* /
-                #     *"… Bob …"* types two identities and writes (measured on main).
+                #     *"… Bob …"* types two identities and writes on the PRE-ARM tree
+                #     (`874a93da30`) — ⛔ NOT on today's `origin/main`, which merged this arm
+                #     as `0916465ecf` and answers `neutral` there (measured on both trees;
+                #     disabling this signal reproduces the write).
                 # ⛔ AUXILIARIES ARE NOT SCANNED ACROSS THE SPAN (review, measured): they
                 # open a clause as the FIRST token — `_CLAUSE_HEADING_TOKENS` carries them —
                 # but an auxiliary further in is the `record`s own predicate (*"Recorded
