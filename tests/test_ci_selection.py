@@ -15547,19 +15547,11 @@ ROWED_BY_THIS_FOLD = (
     # named here, which a review caught. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not a local
     # reading (`#3400/#4348`).
     "test_own_site_fragment_targets.py",
-    # #14691 (PR #14723) — the T6 structure bundle's falsifiers. A file this fold ADDED,
-    # and its first cut shipped with NO surface row and NO `durations:` row at all: the
-    # required `manifest-integrity` leg redded (`manifest drift:
-    # ['test_14691_structure_evidence.py']`), and the larger half is the `#13826` shape
-    # recorded above — selection is surface->membership, so a file in no surface is
-    # selected by no diff class and the file's falsifiers would have run in NO CI leg,
-    # leaving the bundle's five verdicts guarded by nothing but prose. Listed here for
-    # the reason every row above states: the ENTRY-RULE pin iterates this EXPLICIT
-    # tuple, so a file nobody listed has no `durations:` row and nothing reds. ⛔ The row
-    # is the flat `DEFAULT_FAST_WEIGHT`, not a local reading — the refresher samples
-    # push-to-main runs, so a file a PR ADDS cannot have a junit figure yet
-    # (`#3400/#4348`).
-    "test_14691_structure_evidence.py",
+    # #14948 — `test_14691_structure_evidence.py`'s row is GONE with the file: the T6
+    # structure bundle's prose-vs-JSON pin measured an evidence REPORT rather than the
+    # product, which is the class `#14948` deletes (#15732 carries the deletion).
+    # `test_14691_noise_evidence.py` below is a DIFFERENT file and is KEPT — it is
+    # #14948's stated exception (the customer-facing noise proof, T1–T5).
     # #14691 (PR #14812) — the T1-T5 noise bundle's falsifiers, the SIBLING of the row
     # above and named for the same reason. It IS registered in both `surfaces[core]` and
     # `durations:` (so `manifest-integrity` is green and selection reaches it), but its

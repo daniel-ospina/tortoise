@@ -4188,9 +4188,8 @@ surfaces:
   # `id="appeal"` from `docs.html` in a website-only PR would merge green and only `main`'s push
   # matrix would red afterwards. ⛔ Deleting the row again is caught, not silent:
   # `test_the_own_site_fragment_guard_is_selected_by_every_tree_it_scans` reds naming the tree.
-  - test_14691_structure_evidence.py
-  # #14691 T1-T5 (new file, this PR): the noise bundle. Same reason as the T6 row above — an
-  # unregistered file is never selected on a `tortoise/`-only diff, and the unconditional
+  # #14691 T1-T5: the noise bundle. An unregistered file is never selected on a
+  # `tortoise/`-only diff, and the unconditional
   # `manifest-integrity` leg refuses a file with no row. What it covers, hermetically (no DB,
   # no docker, no LLM, no network): the five verdicts out of the bundle's own `out/t1-t5-score.json`,
   # T1's re-ingestion deltas and its restatement/dedup split, T2's two-wordings-two-points result,
@@ -8815,26 +8814,6 @@ surfaces:
   # `tier1`) for the identical docs-only reason as the step-list guard above: a
   # `docs/`-only diff takes `select()`'s early return and runs `tier1` only.
   - test_extractor_v4_doc_citations.py
-  # #7948: §13's `aboutObject` read-site census — the table that is the WHOLE
-  # evidence base for the KEEP ruling on the stored edge. It parses `tortoise/`
-  # with `ast` (the rescan of every module that names the edge is the only cost —
-  # the count of them is deliberately not restated here: a numeral in this file
-  # rots the moment a module adds the name, which is what #9398 kept shipping) and
-  # §13 of the storage document, and reds when a reader is undeclared or a row
-  # cites a symbol that does not read. Registered on `core` because the code
-  # diffs that can ADD a reader are core/sdk diffs, and on `tier1` (below)
-  # because the document side of this pin is edited by docs-only PRs — which
-  # take `select()`'s early return and run `tier1` only. Both arms are also the
-  # only reason `tools/ci_selection.py --integrity` can classify the file at
-  # all (`classify_test_file` is exact-name membership, #1262).
-  # #7948: the executable census behind §13's `aboutObject` read-site table — the
-  # evidence the "KEEP the stored edges" ruling rests on. Registered `core` because
-  # its subject code is the graph read path (`ranking.py`, `sdk.py`, `subgraph.py`,
-  # …) which matches no narrower named surface — the same classification home as the
-  # sibling document guards above — AND in `tier1`, because the table it guards lives
-  # in a DOC (`docs/architecture/STORAGE-ARCHITECTURE.md` §13) and a docs-only diff
-  # takes `select()`'s early return. Static/`ast`-only: no DB, no network.
-  - test_7948_about_object_read_sites.py
   # #8500: the FOURTH guard over the same document — the S4 divergence. The doc
   # says *"There is no S4"*, the shipped pipeline runs one whenever a story
   # exists, and the drift marker recording that (#8498) is PROSE: nothing failed
@@ -13821,13 +13800,6 @@ tier1:
 # Pinned by
 # `tests/test_embed_decision_step_11086.py::test_a_docs_only_edit_to_the_design_record_selects_the_step_pins`.
 - test_embed_decision_step_11086.py
-# #7948: the storage document's §13 read-site census (`core` above) — same no-DB,
-# `ast`-only shape, and the same docs-only PR is exactly the change that can
-# leave the table short of a reader (which is how it went wrong four times).
-# #7948: §13's `aboutObject` read-site census (`core` above) — a static `ast` scan of
-# `tortoise/` plus the two architecture docs, so a docs-only PR must run it: the
-# doc-only diff is exactly what can make the table stale or the counts disagree.
-- test_7948_about_object_read_sites.py
 # #8500: the same document's S4-divergence guard (`core` above) — same no-DB,
 # `ast`-only shape, and the same docs-only PR is exactly the change that can
 # falsify a claim it pins (or tidy the marker away).
@@ -15014,7 +14986,6 @@ durations:
   test_runner_autoscale.py: 13.6  # the load-dependent shape the header warns about. It has to exist as a ROW, not merely as a default: the parent commit's map sat one unweighted fast file above the 0.90 floor, so this file entering the pool unweighted reds `--integrity`'s `duration_coverage_issues`. `tools/ci_timing.py --refresh-durations` replaces this from junit once a sweep collects it — ci-timing junit-census+top-15 2026-10-26 (run 40259128208); was 2.0 — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 9.3
   test_link_agent_infra_scripts.py: 8.1  # new in #9475 (#3400/#4348 trap): the `scripts` pointer becomes machine-local, so this file is ADDED to the fast pool by the PR that introduces it and can never carry a CI junit measurement yet (the refresher samples push-to-main runs only); it does not reproduce, which is the #8254/`test_7948` provenance lesson: a weight is a SHARD-LAYOUT input, so a number that does not model CI decides which files run together (#3419, #9003 review). It also has to exist as a row, not merely as a default: at the parent commit the map sat at 99/991 missing = 0.900109, i.e. ONE unweighted fast file of headroom, so this file entering the pool unweighted would red `--integrity`'s `duration_coverage_issues` at 100/992 = 0.89919. With the row: 99/992 = 0.900202. `tools/ci_timing.py --refresh-durations` replaces this from junit once a sweep collects it — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 4.8
   test_record_tenancy_guc.py: 0.3  # new in #9554 (R6); It is registered `core` because both its inputs are `core`-selected. The floor counterfactual that was written here when the row was added ("without it 894/994 … BELOW the 0.90 floor") is STALE — main has grown the pool since, so it is re-measured rather than carried: at `8bef1296c` `fast_pool` is 1005, WITH the row coverage is 906/1005 = 0.901493 (99 files missing) and WITHOUT it 905/1005 = 0.900498 (100 missing, the file still in the pool but unweighted) — still above the inclusive 0.90 floor, so the row is not what makes the gate pass. ⚠️ Read that PAIR as a snapshot of a moving denominator, not as a current statement: `fast_pool` grew by three weighted files between the 1002 this note first measured and the 1005 above, which is why the numbers are the part of this note most likely to be wrong. `tools/ci_selection.py --integrity` is the authority; do not re-derive the floor from this sentence alone; an unweighted entry is exactly what the refresher cannot repair, and because it is the headroom that stops the NEXT unweighted fast file from being the one that reds (`tests/test_ci_selection.py::test_duration_coverage_guard_boundary_and_realistic`). DB-free: fake connections only, no graph, no Postgres. `tools/ci_timing.py --refresh-durations` replaces this from junit once a sweep collects it — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1
-  test_7948_about_object_read_sites.py: 108.7  # the #2818/#3419 convention (`tests/test_ci_selection.py::test_2818_new_file_row_carries_the_flat_default_until_a_sweep_collects_it`), and the LEADING marker is what lets `tools/ci_timing.py::render_refreshed_manifest` clear this note once a sweep measures it. What the weight covers: §13's whole `aboutObject` census — `ast`-only passes over `tortoise/**/*.py` (all ~242 modules are parsed, and the door→reader attribution walks a symbol index of them) plus regex sweeps of three markdown documents; nothing is imported from the package, no DB, no network, no graph fixture; quoting a single local sum as provenance was how this comment came to state numbers three runs could not reproduce. Coverage, stated in BOTH states because they differ by exactly this row: WITH it (`fast_pool` 977) 95 keys missing = 0.902764, headroom for TWO more unweighted fast files above the 0.90 floor; WITHOUT it, 96 missing = 0.901740, headroom for ONE. `duration_coverage_issues` is `[]` in both states, so this row closes a gap rather than a gate. A locally derived weight would misstate a SHARD-LAYOUT input; refresh from the first post-merge sweep — ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 84.5 — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 177.4
   test_9362_sweep_mirror_order.py: 9.0  # new in #9362; Do NOT substitute a local timing: the map is a SHARD-LAYOUT input modelling CI, and the local whole-file reading here (135.6s) is ~124s of SESSION cost that lands on whichever test runs first (measured both ways: `-k stale_epoch` alone 125.2s, `-k peer_already_cleared` alone 123.9s, and the same two cost ~1s each when not first — the #3400 attribution the map's header warns about), so a locally derived row would misstate the file by whatever order the shard happens to run. It matters here rather than being cosmetic: at b76de57c the map sat at 96/961 missing = coverage 0.900104 against the 0.90 floor with ZERO headroom, so one more unweighted fast file reds `--integrity`'s `duration_coverage_issues`. `tools/ci_timing.py --refresh-durations` is the sole writer and replaces this from junit — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 6.5
   test_9121_onboarding_residual_pins.py: 7.4  # new in #9121; Measured 2026-10-19: 15 cases, source-structural only (no graph fixture). `test_9079_onboarding_declared_lane.py` already carries a measured row in the #3400-trap block below (3.6) — do NOT add a second key here; a duplicate mapping key is refused by `tools/registry_integrity.py` and silently keeps the LAST value (#5373) — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 6.1
   test_9157_eager_init_declared.py: 0.3  # new in #9157; `tools/ci_timing.py --refresh-durations` replaces this from junit once a sweep collects it — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.4
@@ -17550,7 +17521,6 @@ durations:
   # edges, the bare-kind full scan answering an empty list), and `REPORT.md`'s headline numbers
   # being the artifacts' numbers. No graph, no docker, no network, no model call — it imports the
   # bundle's scorer by path and reads committed JSON.
-  test_14691_structure_evidence.py: 4.5  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 3.2
   # #14691 T1-T5 (new file, this PR): the ENTRY RULE applies — the value is the header's flat
   # `DEFAULT_FAST_WEIGHT`, not a local reading (a hand-picked number is this host's wall clock,
   # and `fast_pool()` feeds the shard balancer). `--integrity` cannot see a missing row, so this

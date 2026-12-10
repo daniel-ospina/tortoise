@@ -61,9 +61,11 @@ WHAT THIS PINS
    two `#:`-comment/string mentions added by #15454 reddened it without any read
    site changing, and its only repair was to keep re-cutting a doc claim. That is
    the documentation-measuring class `AGENTS.md` deletes (`#15350` family). Nothing
-   about the RULING is lost: it is the read sites that decide it, and those are
-   graded by `tests/test_7948_about_object_read_sites.py`, which resolves each row
-   against the tree. ⚠️ The two documents' quoted-command VERDICT was corrected in
+   about the RULING is lost: it is the read sites that decide it. ⚠️ The `#7948`
+   census that used to grade each §13 row against the tree was DELETED by `#14948`
+   (#15732) — it measured the document rather than the product — so §13's table is
+   now prose, un-gated; this file never depended on it (it pins the SCOPE of the
+   headline sentences only). ⚠️ The two documents' quoted-command VERDICT was corrected in
    the same change (#15474): both now state the 2026-09-23 result AND that a
    re-run at `1ee18759234e` exits 0 with two PROSE hits, no read site.
 2. `test_no_document_asserts_the_unscoped_claim` — the presence arm above cannot
@@ -83,10 +85,11 @@ WHAT THIS PINS
    tokens, so that guard could never fire (fail-open; #9426 review P2).
 
 NOT promised:
-- No count is asserted here. The #7948 census table is #7948's to pin
-  (`tests/test_7948_about_object_read_sites.py`); this file pins the SCOPE of the
-  headline sentences only, so it is independent of how many rows the table ends
-  up carrying and does not have to be re-cut when that number moves. That is why
+- No count is asserted here. The #7948 census table was #7948's to pin; that pin is
+  gone (`#14948`, #15732), so nothing now asserts how many rows §13 carries. This file
+  pins the SCOPE of the
+  headline sentences only, so it does not have to be re-cut when that number moves.
+  That is why
   arm 2 pins the CLAIM SHAPE (`the primary search path does not read`) and not
   the surrounding numerals.
 - The presence arms assert PRESENCE only, so an edit that says more than the

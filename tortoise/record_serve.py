@@ -570,10 +570,12 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
         # EXCLUSION — a register whose three legal grounds all excuse a REAL read
         # site by a fact about the pattern's schema (type-restricted, endpoints
         # outside every `aboutObject` triple, structural degree/existence test),
-        # stated in `tests/_about_call_time_census.py` and in §13 of
-        # `docs/architecture/STORAGE-ARCHITECTURE.md`. A fourth, prose-based ground
-        # ("this string is never executed") would widen a gate to accommodate a
-        # comment; §13 enumerates real readers and this entry is not one of them.
+        # stated in §13 of `docs/architecture/STORAGE-ARCHITECTURE.md`. A fourth,
+        # prose-based ground ("this string is never executed") would widen a gate to
+        # accommodate a comment; §13 enumerates real readers and this entry is not one
+        # of them. ⚠️ The census gate and its `_about_call_time_census.py` derivation
+        # were deleted by `#14948` (#15732) — they measured the document, not the
+        # product — so §13's table is now prose, un-gated.
         cypher="not a query — the cache's neighbour answer is a two-leg operator "
                "hop over `IMPL|NAND|hasPart` edges plus a direct `IMPL|NAND` leg, "
                "labelled from the operator node's `op_type`/`label` and an `idx` "
