@@ -211,8 +211,9 @@ ontology:
         consumers, carrying its own owner, type and specification. This is the
         access-point sense of "interface" — not a contract/type and not a
         reified connection. Identity is (owning component, published
-        specification), so a changed specification is a new interface. Its
-        protocol styles are openapi, asyncapi, graphql and grpc.
+        specification), so a changed specification is a new interface. `api` is
+        a type word for this kind, never a second kind; its protocol styles are
+        openapi, asyncapi, graphql and grpc.
       synonyms:
       - access point
       nearMisses:

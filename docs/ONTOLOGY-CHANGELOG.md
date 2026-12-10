@@ -89,8 +89,11 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > GUARD, which is a correction rather than a new claim about a kind. (The oracle A/B below is a
 > different instrument: `tools/kind_oracle.py` builds its own menu from `build_master_list()` and
 > never reads the extraction prompt, so it is unaffected either way.) A declaration nothing
-> enforces is not an enforcement point, so the styles live in a manifest comment beside the
-> `interface` declaration, with `api` named as its type word in the kind's own description. The
+> enforces is not an enforcement point, so the styles and the `api` type word are named in the
+> `interface` declaration's own `description` (extractor-facing prose: it tells the model what a
+> protocol style IS and that `api` is a type word, never a competing label), while the DESIGN
+> rationale — why no `typeValues` key, no enforcing reader yet — lives in the comment header beside
+> the declaration, where it does not ship. The
 > enforcing reader remains the write door, which is the open follow-up. The ruling itself
 > does not need a key: what keeps `api` off the offered-label list is that `dev:api` declares no
 > `kindDef`, and that is unchanged.
