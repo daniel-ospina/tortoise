@@ -14894,8 +14894,8 @@ def test_the_changes_job_carries_no_job_scope_env():
     job = wf["jobs"]["changes"]
     extra = sorted(set(job.get("env") or {}))
     assert not extra, (
-        "the `changes` job must carry no job-scope `env:` at all above the capstone "
-        f"gate step (#10186); found {extra}")
+        "the `changes` job must carry no job-scope `env:` at all (#10186); "
+        f"found {extra}")
     emitters = [s for s in job["steps"]
                 if "--emit-push-matrix" in str(s.get("run") or "")
                 or "--split" in str(s.get("run") or "")]

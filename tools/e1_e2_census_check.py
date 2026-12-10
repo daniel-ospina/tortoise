@@ -6,8 +6,9 @@ numerator has a denominator, the denominators are the same corpus, the anti-gami
 control is present, every dropped value names its cause, the coverage deficit is
 stated, and no criterion is called PASS without a pre-registered threshold. It
 does **not** re-derive the numbers — the probe owns them — and it cannot detect a
-forged log (a plausible number would pass), which is the same stated limit the
-sibling capstone gate carries. What it CAN do, and does, is refuse a log whose
+forged log (a plausible number would pass), which was the same stated limit the
+sibling capstone gate carried — `tools/capstone_preregistration_check.py`, deleted by
+`#15731`. What it CAN do, and does, is refuse a log whose
 numbers disagree with each other: every criterion line is reconciled against the
 ``arm=`` lines it summarizes — ``e1`` (V3), ``e1-control`` (V5), ``e2-state`` (V6)
 and ``e2-atomic`` (V7) — each E2 criterion's verdict is checked against its own
