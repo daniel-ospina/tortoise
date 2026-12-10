@@ -16870,6 +16870,21 @@ class TortoiseSDK:
                     EmbeddingModel.start_warm_up()
             except Exception:  # noqa: BLE001, RUF100 — warm-up is never fatal
                 pass
+        # #13094 (PR 1): the record tenant rides the PROJECTION too, not only this
+        # SDK. Every `proj`-taking reader in `event_store` / `choice_sets` /
+        # `webhook_delivery` resolves it through
+        # `event_record.resolve_tenant_for_proj(proj)`, and those readers run BELOW
+        # the door where the SDK handle is not in scope — a tenant bound only on
+        # `self` is invisible exactly where the cutover's read half needs it. The
+        # `proj` a caller holds is the same object, but `webhook_delivery`'s
+        # dispatcher receives one from `hosted_api` and `choice_sets` folds with
+        # one from anywhere.
+        #
+        # ⚠️ A PLAIN ATTRIBUTE COPY, and it stays `None` on an unbound SDK
+        # (`FalkorProjection` defines no `_record_tenant`), so the ambient-scope /
+        # env-pair answer still applies wherever nothing carried a value — the
+        # #9188 fail-closed direction, not a widened one.
+        self._proj._record_tenant = getattr(self, "_record_tenant", None)
         return self._proj
 
     def _get_event_log(self):
@@ -17939,6 +17954,13 @@ class TortoiseSDK:
                 f"(got {org_id!r}, {graph_id!r})"
             )
         self._record_tenant = (org_id, graph_id)
+        # #13094 (PR 1): the projection carries it too, so `proj`-taking readers
+        # resolve the same tenant this bind just named (`_get_proj` sets it on
+        # creation; a projection that already existed when this is called — the
+        # hosted lane builds the SDK, binds, THEN writes — is updated here).
+        # Guarded because a bind may run before any projection exists.
+        if getattr(self, "_proj", None) is not None:
+            self._proj._record_tenant = self._record_tenant
         # #12943 (reopened): the tenant and the CACHE graph are two answers, and
         # until this line nothing compared them. The hosted REST lane takes both
         # from one credential, so they cannot drift THERE — but this method is

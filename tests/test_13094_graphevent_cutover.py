@@ -1,0 +1,634 @@
+"""#13094 PR 1 — the RUNTIME CUTOVER ladder, proven at the coarsest sensible grain.
+
+The question this file answers is the product question, not the design's: **when
+the feed's home moves, does the product still work, and do the two P0 hazards
+stay closed?** Five behaviours, one test each (AGENTS.md's test ruling: one test
+per functionality at the largest sensible grain — the code IS the design, so
+nothing here pins a helper's signature or a statement's shape).
+
+1. The full ``record_only`` lifecycle: writes land in the record and NOT in the
+   graph, and every serving reader (`read_after`, `latest_for_node`, the choice
+   set journal, the org export's snapshot) answers from the record — including
+   **falsifier (b)**, a payload-only emit (no JSONL half) still being served.
+2. `#9208` degraded LATCHING when the record is the only home and refuses the
+   write — versus a clean duplicate, which loses nothing and must not latch.
+3. **P0 hazard 1**: retention purges must not raise `first_seq` off an empty
+   label and 410 every subscriber cursor.
+4. **Falsifier (c)**: a rebuild-shaped watermark re-establishment in
+   ``record_only`` carries `:GraphEventMeta.last_seq` and writes ZERO
+   `:GraphEvent` nodes (`#4664` unchanged).
+5. **P0 hazard 2**: the backup sweep accepts the cutover's planned
+   `GraphEvent → 0` without weakening any other label's guard.
+
+A shared in-memory Postgres double stands in for `public.graph_event`. It speaks
+only the statements this module issues, dispatched by their distinctive clause,
+so a new statement fails loudly here rather than silently answering nothing.
+"""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from tortoise import backup_sweep, choice_sets, event_store
+from tortoise import event_record as er
+
+
+# ── the record double ───────────────────────────────────────────────────────
+class _Rows:
+    def __init__(self, rows):
+        self.result_set = list(rows)
+
+
+class _Store:
+    """In-memory `public.graph_event`, keyed by (org_id, graph_id)."""
+
+    def __init__(self):
+        self.rows: dict[tuple[str, str], list[dict]] = {}
+        self.statements: list[tuple[str, tuple | None]] = []
+        self.tenant: str | None = None
+        self.fail_insert: BaseException | None = None
+        self.closed = 0
+
+    # — statements —
+    def _bucket(self, org: str, graph: str) -> list[dict]:
+        return self.rows.setdefault((org, graph), [])
+
+    def insert(self, params) -> int:
+        org, graph, seq, ts, type_, event_id, payload = params
+        bucket = self._bucket(org, graph)
+        if any(r["event_id"] == event_id for r in bucket):
+            return 0  # ON CONFLICT (org_id, graph_id, event_id) DO NOTHING
+        bucket.append({"seq": int(seq), "ts": ts, "type": type_,
+                       "event_id": event_id, "payload": json.loads(payload)})
+        return 1
+
+    def select(self, sql: str, params) -> list[tuple]:
+        if "GROUP BY type" in sql:
+            org, graph = params[0], params[1]
+            types = params[2] if "ANY(%s)" in sql else None
+            out: dict[str, list[int]] = {}
+            for r in self._bucket(org, graph):
+                if types is not None and r["type"] not in types:
+                    continue
+                agg = out.setdefault(r["type"], [0, None, None])
+                agg[0] += 1
+                agg[1] = r["seq"] if agg[1] is None else max(agg[1], r["seq"])
+                agg[2] = r["seq"] if agg[2] is None else min(agg[2], r["seq"])
+            return [(t, a[0], a[1], a[2]) for t, a in out.items()]
+        if "count(*) OVER ()" in sql:
+            org, graph, limit = params[0], params[1], params[2]
+            bucket = sorted(self._bucket(org, graph),
+                            key=lambda r: (r["seq"], r["event_id"]), reverse=True)
+            total = len(bucket)
+            return [(r["seq"], r["ts"], r["type"], r["event_id"], r["payload"], total)
+                    for r in bucket[:limit]]
+        if "(seq, event_id) > (%s, %s)" in sql:
+            org, graph, types, last_seq, last_id, page = params
+            bucket = sorted(
+                (r for r in self._bucket(org, graph)
+                 if r["type"] in types
+                 and (r["seq"], r["event_id"]) > (int(last_seq), last_id)),
+                key=lambda r: (r["seq"], r["event_id"]))
+            return [(r["seq"], r["event_id"], r["type"], r["payload"])
+                    for r in bucket[:page]]
+        if "ORDER BY seq DESC, event_id DESC LIMIT %s" in sql:
+            org, graph = params[0], params[1]
+            if "AND type = %s" in sql:                      # latest_for_node
+                type_, scan = params[2], params[3]
+                bucket = sorted(
+                    (r for r in self._bucket(org, graph) if r["type"] == type_),
+                    key=lambda r: (r["seq"], r["event_id"]), reverse=True)
+                return [(r["seq"], r["ts"], r["type"], r["event_id"], r["payload"])
+                        for r in bucket[:scan]]
+            raise AssertionError(f"unhandled DESC page: {sql}")   # pragma: no cover
+        if "seq > %s" in sql:
+            org, graph, after = params[0], params[1], params[2]
+            types = params[3] if "ANY(%s)" in sql else None
+            limit = params[-1]
+            bucket = sorted(
+                (r for r in self._bucket(org, graph)
+                 if r["seq"] > int(after)
+                 and (types is None or r["type"] in types)),
+                key=lambda r: (r["seq"], r["event_id"]))
+            return [(r["seq"], r["ts"], r["type"], r["event_id"], r["payload"])
+                    for r in bucket[:limit]]
+        raise AssertionError(f"unhandled record SELECT: {sql}")     # pragma: no cover
+
+    # — DB-API —
+    def cursor(self):
+        return _Cursor(self)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        self.closed += 1
+
+
+class _Cursor:
+    def __init__(self, store: _Store):
+        self.store = store
+        self.rowcount = 0
+        self._out: list[tuple] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.store.statements.append((sql, params))
+        self._out = []
+        self.rowcount = 0
+        if "set_config('app.current_org_id'" in sql:
+            self.store.tenant = params[0]
+            return
+        if "FROM pg_roles" in sql:
+            return
+        if sql.startswith(("SAVEPOINT", "ROLLBACK TO SAVEPOINT",
+                           "RELEASE SAVEPOINT")):
+            return
+        if sql.lstrip().upper().startswith("INSERT INTO PUBLIC.GRAPH_EVENT"):
+            if self.store.fail_insert is not None:
+                raise self.store.fail_insert
+            self.rowcount = self.store.insert(params)
+            return
+        if sql.lstrip().startswith("SELECT"):
+            self._out = self.store.select(sql, params)
+            return
+        raise AssertionError(f"unhandled record statement: {sql}")   # pragma: no cover
+
+    def fetchone(self):
+        # `scope_connection`'s read-back: the tenant it set, and a role that
+        # does not bypass RLS (the shape the record's app role has).
+        return (self.store.tenant, False)
+
+    def fetchall(self):
+        return list(self._out)
+
+
+class _Graph:
+    """The minimum graph handle the cutover's paths touch — and it remembers."""
+
+    def __init__(self, *, meta_last_seq=3, meta_first_seq=1, events=()):
+        self.queries: list[str] = []
+        self.meta_last_seq = meta_last_seq
+        self.meta_first_seq = meta_first_seq
+        self.events = list(events)
+        self.created_graph_events = 0
+
+    def _rows(self, sql: str):
+        if "MATCH (m:GraphEventMeta) RETURN max(m.last_seq)" in sql:
+            return [(self.meta_last_seq,)]
+        if "MATCH (m:GraphEventMeta) RETURN max(m.last_seq), min(m.first_seq)" in sql:
+            return [(self.meta_last_seq, self.meta_first_seq)]
+        if "RETURN max(e.seq), min(e.seq)" in sql:
+            seqs = [e["seq"] for e in self.events]
+            return [(max(seqs) if seqs else None, min(seqs) if seqs else None)]
+        if "MATCH (e:GraphEvent) RETURN max(e.seq)" in sql:
+            seqs = [e["seq"] for e in self.events]
+            return [(max(seqs) if seqs else None,)]
+        if "MATCH (n:GraphEvent) RETURN count(n)" in sql:
+            return [(len(self.events),)]
+        if "MATCH (e:GraphEvent {event_id:$id}) RETURN count(e)" in sql:
+            return [(0,)]
+        if "SET m.first_seq" in sql:
+            return [(None,)]
+        if "MERGE (m:GraphEventMeta)" in sql:
+            return [(self.meta_last_seq,)]
+        return []
+
+    def query(self, cypher, params=None, timeout=None):
+        self.queries.append(cypher)
+        if cypher.lstrip().startswith("CREATE (e:GraphEvent"):
+            self.created_graph_events += 1
+            self.events.append({"seq": params["seq"], "event_id": params["event_id"],
+                                "type": params["type"], "ts": params["ts"],
+                                "payload": params["payload"]})
+            return _Rows([])
+        return _Rows(self._rows(cypher))
+
+    ro_query = query
+
+
+def _proj(graph: _Graph | None = None, name: str = "cutover-graph"):
+    fake = graph or _Graph()
+    proj = SimpleNamespace(graph_name=name, _path=f"/tmp/{name}.db", _host=None,
+                           db=None, g=fake, _record_tenant=("org-13094", "graph-13094"))
+    setattr(proj, event_store._SCHEMA_ATTR, True)
+    return proj
+
+
+@pytest.fixture()
+def store(monkeypatch):
+    """A record double wired into BOTH record doors, on the `record_only` rung."""
+    st = _Store()
+    monkeypatch.setenv(er.MODE_ENV, er.MODE_RECORD_ONLY)
+    monkeypatch.setattr(er, "open_record_for_read", lambda dsn=None: st)
+    from tortoise import record_writer as rw
+
+    monkeypatch.setattr(rw, "_default_connect", lambda dsn, **kw: st)
+    monkeypatch.setenv(rw.RECORD_DSN_ENV, "postgresql://u:p@127.0.0.1:5432/record")
+    # The single-tenant pair the `record_only` write door resolves the tenant
+    # from when nothing carries one (`append_event`'s `mirror_tenant` default).
+    # …and the DECLARATION that makes that pair a valid answer: without it the
+    # process is multi-tenant (the fail-closed default) and the pair is ignored.
+    monkeypatch.setenv(rw.RECORD_ORG_ENV, "org-13094")
+    monkeypatch.setenv(rw.RECORD_GRAPH_ENV, "graph-13094")
+    monkeypatch.setenv(rw.RECORD_SINGLE_TENANT_ENV, "1")
+    event_store.clear_degraded()
+    er.clear_deficits()
+    yield st
+    event_store.clear_degraded()
+    er.clear_deficits()
+
+
+def _emit(proj, seq, type_, payload, event_id):
+    return event_store.append_event(proj, seq, type_, payload, event_id)
+
+
+TS = datetime(2026, 12, 10, 12, 0, tzinfo=UTC).isoformat()
+
+
+# ── 1. the full lifecycle, record_only ──────────────────────────────────────
+def test_the_record_only_lifecycle_serves_every_reader_from_the_record(
+        store, monkeypatch):
+    """One test, the whole rung: writes, feed, per-node belief, choice sets,
+    export — and the graph is left with ZERO `:GraphEvent` nodes.
+
+    **Falsifier (b)** lives here: the third emit is PAYLOAD-ONLY (no JSONL
+    half, the turn hard-delete lane's shape), and it must still be served — the
+    failure this falsifies is a cutover that re-points the feed at
+    `public.journal_event`, where such an emit has no row at all.
+    """
+    proj = _proj()
+    assert _emit(proj, 1, "PointAdded",
+                 {"id": "p-1", "actor": "u-1"}, "ev-1") is True
+    assert _emit(proj, 2, "ConfidenceChanged",
+                 {"id": "p-1", "confidence": 0.7}, "ev-2") is True
+    # payload-only: no `point`, no `id`-carrying journal record — the store still
+    # holds it, and on this rung the STORE is the only home there is.
+    assert _emit(proj, 3, "PointRetracted", {"retracted": True}, "ev-3") is True
+    assert proj.g.created_graph_events == 0, (
+        "record_only must not write a `:GraphEvent` node — the graph is not the "
+        "home on this rung")
+
+    # the feed reader `poll_events` answers from — all three, in seq order
+    page = event_store.read_after(proj, 0)
+    assert [row["event_id"] for row in page] == ["ev-1", "ev-2", "ev-3"]
+    assert page[0]["payload"] == {"id": "p-1", "actor": "u-1"}
+    assert isinstance(page[0]["ts"], str), (
+        "the record's `timestamptz` must come back in the FEED's ISO-8601 wire "
+        "shape, or a consumer that string-slices `ts` breaks on the cutover")
+    # …and a cursor mid-feed pages forward, not from the start
+    assert [r["event_id"] for r in event_store.read_after(proj, 1)] == ["ev-2", "ev-3"]
+    # …and a type filter is a page, not a full read
+    assert [r["event_id"] for r in event_store.read_after(
+        proj, 0, types=["ConfidenceChanged"])] == ["ev-2"]
+
+    # the OBSERVER's question: a node's newest transition
+    latest = event_store.latest_for_node(proj, "ConfidenceChanged", "p-1")
+    assert latest is not None and latest["event_id"] == "ev-2"
+    assert latest["payload"]["confidence"] == 0.7
+    assert event_store.latest_for_node(proj, "ConfidenceChanged", "p-other") is None
+
+    # the choice-set journal: a full fold, read from the record
+    _emit(proj, 4, choice_sets.SET_CREATED,
+          {"id": "set-1", "members": []}, "ev-4")
+    rows = choice_sets.read_journal(proj)
+    assert [r.event_id for r in rows] == ["ev-4"], (
+        "the choice-set journal must see its own rows on the record home — an "
+        "empty fold would report every set as empty")
+
+    # the org export's snapshot: events from the record, residual graph nodes
+    # not double-counted
+    from tortoise import hosted_api
+
+    fake_sdk = SimpleNamespace(
+        _get_proj=lambda: proj,
+        close=lambda: None,
+    )
+    monkeypatch.setattr(hosted_api, "_make_sdk",
+                        lambda **kw: fake_sdk)
+    monkeypatch.setattr(proj.g, "query", _export_graph_query(proj.g))
+    summary, _points, _entities, events, _edges = \
+        hosted_api._export_graph_snapshot("cutover-graph")
+    assert [e["event_id"] for e in events] == ["ev-4", "ev-3", "ev-2", "ev-1"], (
+        "the export must ship the record's newest-first window")
+    assert summary["events"] == 4
+    assert "GraphEvent" not in summary, "events_total must not appear when nothing was cut"
+
+
+def _export_graph_query(graph: _Graph):
+    """The export walks `MATCH (n)` / `MATCH (a)-[r]->(b)`; answer both, with a
+    RESIDUAL `:GraphEvent` node present to prove it is not double-counted."""
+    def query(cypher, params=None, timeout=None):
+        if cypher.strip().startswith("MATCH (n) RETURN labels(n), properties(n)"):
+            return _Rows([
+                (["Point"], {"id": "p-1", "pointKind": "statement"}),
+                # a pre-strip leftover: the record already answered the events
+                (["GraphEvent"], {"seq": 1, "event_id": "ev-1",
+                                  "type": "PointAdded", "payload": "{}"}),
+                (["GraphEventMeta"], {"last_seq": 4}),
+            ])
+        if cypher.startswith("MATCH (a)-[r]->(b)"):
+            return _Rows([])
+        return graph.query(cypher, params=params, timeout=timeout)
+    return query
+
+
+# ── 1b. the ladder's WRITE half: every mirroring rung really mirrors ───────
+def test_each_write_rung_writes_the_home_it_names(store, monkeypatch):
+    """A rung selected by `TORTOISE_RECORD_GRAPH_EVENT_MODE` ALONE must act.
+
+    ⛔ THE REGRESSION THIS PINS (review P0). The mirror gate used to read the LEGACY
+    flag only, so `MODE=mirror`/`MODE=record_read` returned before the record write
+    was ever attempted: the graph was written, no record row appeared, no deficit
+    was recorded, nothing latched, and `append_event` returned True — while every
+    reader on those rungs asks the record. The feed then served EMPTY, silently,
+    on the two rungs whose entire job is to fill the record before the switch.
+
+    One test, all four rungs, because the property is a TABLE: which home receives
+    the write is a function of the rung and nothing else.
+    """
+    def rows():
+        return list(store.rows.get(("org-13094", "graph-13094"), []))
+
+    cases = {
+        # mode          graph rows written?   record rows written?
+        er.MODE_GRAPH: (1, 0),
+        er.MODE_MIRROR: (1, 1),
+        er.MODE_RECORD_READ: (1, 1),
+        er.MODE_RECORD_ONLY: (0, 1),
+    }
+    for mode, (graph_writes, record_rows) in cases.items():
+        monkeypatch.setenv(er.MODE_ENV, mode)
+        store.rows.clear()
+        proj = _proj()
+        assert _emit(proj, 1, "PointAdded", {"id": "p-1"}, "ev-1") is True, mode
+        assert proj.g.created_graph_events == graph_writes, (
+            f"{mode}: the graph home received {proj.g.created_graph_events} "
+            f"write(s), expected {graph_writes}")
+        assert len(rows()) == record_rows, (
+            f"{mode}: the record home received {len(rows())} row(s), expected "
+            f"{record_rows} — a rung that names the record and does not fill it "
+            f"serves an empty feed to every reader")
+        assert event_store.degraded(proj) is None, mode
+
+
+# ── 1c. `record_read` is not exempt from P0 hazard 1 ───────────────────────═
+def test_the_record_floor_holds_on_the_record_READ_rung_too(store, monkeypatch):
+    """`record_read` keeps writing the graph, so its purges still run.
+
+    ⛔ THE SECOND HALF OF P0 HAZARD 1 (review P2). Guarding only `record_only` left
+    this rung exposed: a retention purge that empties the label makes
+    `min(:GraphEvent.seq)` NULL, so the floor would be raised to `last_seq + 1`
+    and `poll_events` would answer 410 for cursors whose events `read_after`
+    serves from the RECORD. The floor must follow the READ home.
+    """
+    monkeypatch.setenv(er.MODE_ENV, er.MODE_RECORD_READ)
+    proj = _proj()
+    _emit(proj, 1, "PointAdded", {"id": "p-1"}, "ev-1")
+    _emit(proj, 2, "PointAdded", {"id": "p-2"}, "ev-2")
+
+    # the purges DO run on this rung (the graph copy is still trimmed)
+    assert event_store.purge_expired(proj, retention_days=30) == 0
+    event_store._refresh_first_seq(proj)
+    assert any("SET m.first_seq" in q for q in proj.g.queries), (
+        "the floor write did not run on the record_read rung")
+    # …and the serving read answers from the record, not from the emptied label
+    assert [r["event_id"] for r in event_store.read_after(proj, 0)] == \
+        ["ev-1", "ev-2"]
+
+
+# ── 2. the degraded latch vs the clean duplicate ───────────────────────────═
+def test_the_9208_latch_fires_on_a_refused_record_write_only(store):
+    """`#9208`: when the record is the ONLY home, a refusal is a LOST event.
+
+    The distinction this pins is the one the whole route turns on: on the
+    graph-writing rungs a refused mirror loses nothing (the graph holds the row),
+    so it is a named deficit. Here there is no other copy — so the same refusal
+    must latch the state `poll_events` refuses to answer over, and a DUPLICATE
+    must not (the row is already there).
+    """
+    proj = _proj()
+    assert _emit(proj, 1, "PointAdded", {"id": "p-1"}, "ev-1") is True
+    assert event_store.degraded(proj) is None, "a clean write must not latch"
+
+    # a retried event_id: the record's PK says it is already there
+    store.statements.clear()
+    assert _emit(proj, 1, "PointAdded", {"id": "p-1"}, "ev-1") is False
+    state = event_store.degraded(proj)
+    assert state is None, (
+        "a DUPLICATE lost nothing and must NOT latch the feed degraded")
+
+    store.fail_insert = RuntimeError("new row violates row-level security policy")
+    assert _emit(proj, 2, "PointAdded", {"id": "p-2"}, "ev-2") is False
+    state = event_store.degraded(proj)
+    assert state is not None, (
+        "a refused write in record_only lost the event entirely — it MUST latch")
+    assert state["stage"] == "record-write"
+    assert state["lost"] == 1
+    assert "row-level security" in state["error"]
+
+
+# ── 2b. the webhook dispatch binds the tenant its TARGET names ─────────────
+def test_a_dispatch_never_guesses_a_tenant_for_a_graph_it_only_knows_by_name(
+        monkeypatch):
+    """The dispatch opens its SDK from a graph NAME, so it carries no credential.
+
+    ⛔ THE SHAPE THIS REFUSES (review P1). The dream drain dispatches for the graph
+    it just drained — which can be a CUSTOM graph whose `(org_id, graph_id)` it
+    holds (`_DREAM_RECORD_TENANTS`). Falling through to the org's DEFAULT row
+    there would serve the default graph's events to the custom graph's
+    subscriptions and advance their cursors with the wrong `seq`s. So: the
+    caller's tenant wins; a known graph id is resolved; a graph known only by NAME
+    binds NOTHING (a record rung then refuses per subscription, which is the
+    fail-closed direction); and only a target with neither takes the default arm.
+    """
+    import types as _types
+
+    from tortoise import hosted_api
+
+    bound: list[tuple] = []
+    sdk = _types.SimpleNamespace(_bind_record_tenant=lambda *a: bound.append(a))
+    default_calls: list[tuple] = []
+    monkeypatch.setattr(hosted_api, "_bind_default_graph_record_tenant",
+                        lambda _sdk, org: default_calls.append(org))
+    monkeypatch.setattr(hosted_api, "_resolve_record_tenant",
+                        lambda org: (org.get("org_id"), org.get("graph_id")))
+
+    # the caller's own pair wins, verbatim
+    hosted_api._bind_dispatch_record_tenant(
+        sdk, "org-13094", "g_custom", record_tenant=("org-13094", "g_other"))
+    assert bound == [("org-13094", "g_other")]
+    assert default_calls == []
+
+    # a real control-plane graph id is resolved from the row
+    hosted_api._bind_dispatch_record_tenant(sdk, "org-13094", "g_custom")
+    assert bound[-1] == ("org-13094", "g_custom")
+
+    # a graph known only by NAME binds NOTHING — never the org default
+    before, defaults_before = len(bound), len(default_calls)
+    hosted_api._bind_dispatch_record_tenant(
+        sdk, "org-13094", None, by_name=True)
+    assert len(bound) == before, (
+        "a by-name target bound a tenant — the only one it could reach is the "
+        "org default, which is a DIFFERENT graph")
+    assert len(default_calls) == defaults_before
+
+    # …and the default arm still answers for the org-wide target
+    hosted_api._bind_dispatch_record_tenant(sdk, "org-13094", None)
+    assert default_calls == ["org-13094"]
+
+
+# ── 3. P0 hazard 1: retention must not 410 every cursor ────────────────────
+def test_retention_purges_cannot_410_a_subscriber_on_the_record_home(store):
+    """P0 hazard 1, executed.
+
+    After the strip the graph holds no `:GraphEvent` nodes. The old purge path
+    called `_refresh_first_seq`, whose `min(:GraphEvent.seq)` is NULL on an empty
+    label → `first_seq = last_seq + 1` → `poll_events` answers 410 for EVERY
+    cursor, permanently. Both purges must therefore be no-ops on this rung, and
+    the floor must stay at the record's own minimum.
+    """
+    proj = _proj()
+    _emit(proj, 1, "PointAdded", {"id": "p-1"}, "ev-1")
+    _emit(proj, 2, "PointAdded", {"id": "p-2"}, "ev-2")
+
+    before = proj.g.meta_first_seq
+    assert event_store.purge_expired(proj, retention_days=30) == 0
+    assert event_store.purge_overflow(proj, max_events=1) == 0
+    assert proj.g.meta_first_seq == before, (
+        "a purge on the record home must not touch the graph's floor")
+    assert not any("SET m.first_seq" in q for q in proj.g.queries), (
+        "the purge path must not re-derive `first_seq` from an empty graph label")
+
+    # …and the floor the RECORD implies is the record's own minimum, so a
+    # subscriber parked below the head is served rather than expired.
+    event_store._refresh_first_seq(proj)
+    floor_writes = [q for q in proj.g.queries if "SET m.first_seq" in q]
+    assert floor_writes, "the record rung must derive the floor from the record span"
+    assert store.rows[("org-13094", "graph-13094")], "the feed is intact"
+    assert [r["event_id"] for r in event_store.read_after(proj, 0)] == ["ev-1", "ev-2"]
+
+
+# ── 4. falsifier (c): a rebuild leaves the shape EMPTY, watermark carried ───
+def test_a_rebuild_leaves_zero_graph_events_and_carries_the_watermark(store):
+    """`#4664` unchanged by the cutover.
+
+    A rebuild must not RESURRECT `:GraphEvent` (that is why the table is not in
+    `NODE_TABLES`), and the counter it carries in `:GraphEventMeta` must survive:
+    on the record rung the events are in `public.graph_event`, so the watermark
+    is re-derived from the RECORD's span — never from an empty graph label, which
+    would be `last_seq + 1` and a fabricated truncation.
+    """
+    g = _Graph(meta_last_seq=9, events=())      # a post-strip graph: no rows
+    proj = _proj(g)
+    _emit(proj, 7, "PointAdded", {"id": "p-7"}, "ev-7")
+    _emit(proj, 9, "PointAdded", {"id": "p-9"}, "ev-9")
+
+    carried = event_store.reestablish_watermark(proj, 9)
+    assert carried == 9, (
+        "the watermark must carry `:GraphEventMeta.last_seq` / the record's max "
+        "— not be reset, which would 410 and re-issue used seqs")
+    assert g.created_graph_events == 0
+    assert "CREATE (e:GraphEvent" not in " ".join(g.queries), (
+        "a rebuild-shaped pass must not write the shape it is supposed to leave "
+        "empty (#4664)")
+    # the schema DDL is not issued on this rung either: there is no label to index
+    g.queries.clear()
+    event_store.ensure_event_schema(SimpleNamespace(graph_name="x", g=g,
+                                                    db=None, _host=None))
+    assert g.queries == [], (
+        "ensure_event_schema must be a no-op in record_only — three CREATE "
+        "statements for a retired label are the cost the cutover removes")
+
+
+# ── 5. P0 hazard 2: the backup sweep's transition guard ────────────────────
+def test_the_backup_sweep_accepts_the_planned_collapse_and_keeps_every_other_guard(
+        monkeypatch):
+    """P0 hazard 2, executed at the decision the guard actually makes.
+
+    The strip removes 42–61% of a graph's nodes and 100% of `:GraphEvent`, which
+    would trip BOTH loss guards and make the sweep delete a good backup on the
+    one night the graph legitimately shrank. The exemption must be exactly the
+    planned shape — and `Point` must stay guarded in the same sweep.
+    """
+    prev = {"GraphEvent": 600, "Point": 400, "Object": 40}
+    now = {"Point": 100, "Object": 40}          # GraphEvent retired, Point wiped
+
+    # (a) not on the rung: nothing is exempt, the drop is a finding
+    monkeypatch.setenv(er.MODE_ENV, er.MODE_MIRROR)
+    assert backup_sweep._graph_events_retired_by_cutover(prev, now) == 0
+
+    # (b) on the rung, the planned collapse is exempt
+    monkeypatch.setenv(er.MODE_ENV, er.MODE_RECORD_ONLY)
+    retired = backup_sweep._graph_events_retired_by_cutover(prev, now)
+    assert retired == 600
+
+    # …and the total-drop guard splits the two shapes: the cutover ALONE leaves
+    # the other labels intact (1000 -> 440 after the 600-row retirement is NOT a
+    # >50% loss), while a simultaneous Point wipe (1000 -> 140) still is.
+    effective_prev = 1000 - retired
+    assert effective_prev == 400
+    cutover_only_count = 440  # only GraphEvent retired: 400 Point + 40 Object
+    assert not (cutover_only_count < effective_prev * 0.5), (
+        "the cutover's own arithmetic must land the sweep on the non-firing side")
+    assert effective_prev * 0.5 > 140, (
+        "a real wipe alongside the cutover must still trip the >50% guard")
+
+    # (c) EVERY other label keeps its guard — a real Point wipe still fires
+    breaches = backup_sweep._check_per_label_drift(
+        prev_counts={"Point": 400}, current_counts={"Point": 100})
+    assert breaches and "Point" in breaches, (
+        "the exemption is scoped to :GraphEvent — a genuine wipe of another "
+        "label in the same sweep must still be a data-loss candidate")
+
+    # (d) a graph whose WHOLE population was the change feed reaches node_count
+    # == 0, and that is the planned collapse too — not a `drop_pct: 100` wipe
+    all_feed_prev = {"GraphEvent": 600}
+    assert backup_sweep._graph_events_retired_by_cutover(all_feed_prev, {}) == 0, (
+        "an EMPTY current census is a failed count, never a retirement")
+    assert backup_sweep._graph_events_retired_by_cutover(all_feed_prev, {"Meta": 1}) == 600, (
+        "a graph whose content was the change feed must explain its own collapse")
+
+    # (e) the exemption refuses a shape it cannot prove: a FAILED census must not
+    # read as "everything was retired"
+    assert backup_sweep._graph_events_retired_by_cutover(prev, {}) == 0
+    assert backup_sweep._graph_events_retired_by_cutover(prev, {"GraphEvent": 5}) == 0
+    assert backup_sweep._graph_events_retired_by_cutover({}, now) == 0
+
+
+# ─— the ladder itself, as one behavioural table ─────────────────────────────
+def test_the_mode_ladder_resolves_one_way_and_refuses_a_typo(monkeypatch):
+    """Which home answers, per rung — the flag is the ONLY thing that moves it.
+
+    An unrecognised rung is REFUSED rather than defaulted: a typo that quietly
+    stayed on `graph` would leave an operator believing a cutover happened.
+    """
+    cases = {
+        er.MODE_GRAPH: (False, False, False),
+        er.MODE_MIRROR: (True, False, False),
+        er.MODE_RECORD_READ: (True, True, False),
+        er.MODE_RECORD_ONLY: (False, True, True),
+    }
+    for mode, (mirrors, reads, only) in cases.items():
+        env = {er.MODE_ENV: mode}
+        assert er.mirrors_to_record(env=env) is mirrors, mode
+        assert er.reads_from_record(env=env) is reads, mode
+        assert er.is_record_only(env=env) is only, mode
+    # the pre-existing switch keeps working on its own (backwards compatibility)
+    assert er.event_store_mode(env={er.MIRROR_ENV: "1"}) == er.MODE_MIRROR
+    # an explicit rung beats the legacy switch
+    assert er.event_store_mode(
+        env={er.MIRROR_ENV: "1", er.MODE_ENV: er.MODE_GRAPH}) == er.MODE_GRAPH
+    with pytest.raises(ValueError, match="must be one of"):
+        er.event_store_mode(env={er.MODE_ENV: "record-read"})

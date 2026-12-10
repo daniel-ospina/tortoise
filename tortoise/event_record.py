@@ -98,6 +98,12 @@ __all__ = [
     "MIRRORED",
     "MIRRORED_COLUMNS",
     "MIRROR_ENV",
+    "MODES",
+    "MODE_ENV",
+    "MODE_GRAPH",
+    "MODE_MIRROR",
+    "MODE_RECORD_ONLY",
+    "MODE_RECORD_READ",
     "NOT_ARMED",
     "NO_VERDICT",
     "REFUSED",
@@ -106,11 +112,22 @@ __all__ = [
     "clear_deficits",
     "compare",
     "deficits",
+    "event_store_mode",
+    "is_record_only",
     "mirror_armed",
     "mirror_event",
+    "mirrors_to_record",
+    "open_record_for_read",
+    "reads_from_record",
+    "record_journal_rows",
+    "record_latest_for_node",
+    "record_recent_events",
     "record_refusal",
     "record_rows",
     "record_span",
+    "resolve_tenant_for_proj",
+    "write_event",
+    "writes_to_graph",
 ]
 
 #: The record table this module owns. Named once: the migration, the
@@ -127,6 +144,33 @@ MIRRORED_COLUMNS: tuple[str, ...] = ("seq", "ts", "type", "event_id", "payload")
 
 #: The per-box arming switch. Default OFF; read per call, never cached.
 MIRROR_ENV = "TORTOISE_RECORD_GRAPH_EVENT_MIRROR"
+
+#: The CUTOVER ladder (#13094 PR 1). One explicit mode, four rungs, each a
+#: strictly wider departure from "the graph is the only home":
+#:
+#:   ``graph``       — write the graph, read the graph. Byte-identical to an
+#:                     unarmed deployment; the DEFAULT.
+#:   ``mirror``      — write BOTH (the graph stays the authority), read graph.
+#:                     The pre-cutover dual-write, and the rung
+#:                     ``TORTOISE_RECORD_GRAPH_EVENT_MIRROR=1`` selects on its
+#:                     own for backwards compatibility.
+#:   ``record_read`` — write BOTH, read the RECORD. The graph keeps its rows, so
+#:                     flipping back to ``mirror``/``graph`` is a flag change
+#:                     and loses nothing — the rollback rung.
+#:   ``record_only`` — write the RECORD only, read the RECORD. This is the shape
+#:                     the strip leaves behind (steps 3–5): zero ``:GraphEvent``
+#:                     nodes, ``:GraphEventMeta`` still the seq allocator.
+#:
+#: ⛔ THE LADDER IS DELIBERATELY ONE-WAY IN ITS DATA FLOW, NOT IN ITS FLAG: every
+#: rung that reads the record still drains the graph's writes when it can, so no
+#: rung is a point of no return. Only ``record_only`` stops writing the graph,
+#: and it is the rung the cutover tool (PR 2) gates on a measured census.
+MODE_ENV = "TORTOISE_RECORD_GRAPH_EVENT_MODE"
+MODE_GRAPH = "graph"
+MODE_MIRROR = "mirror"
+MODE_RECORD_READ = "record_read"
+MODE_RECORD_ONLY = "record_only"
+MODES: tuple[str, ...] = (MODE_GRAPH, MODE_MIRROR, MODE_RECORD_READ, MODE_RECORD_ONLY)
 
 #: The INSERT. `ON CONFLICT ... DO NOTHING` on the PRIMARY KEY
 #: `(org_id, graph_id, event_id)` is the store's OWN idempotence contract
@@ -247,6 +291,116 @@ def clear_deficits(graph: str | None = None) -> None:
             del _DEFICITS[key]
 
 
+# ── The cutover ladder ────────────────────────────────────────────────────
+def _raw_mode(value: Mapping[str, str] | None) -> str | None:
+    """The mode variable's RAW value, from the injected map or the process env.
+
+    Read through ONE helper so `event_store_mode` cannot resolve differently
+    from the predicates below it — the `#8487` rule (`env_flag_from_value` is the
+    truthiness half; this is the string half, which a truthiness flag cannot
+    express).
+    """
+    if value is None:
+        import os
+
+        return os.environ.get(MODE_ENV)
+    return value.get(MODE_ENV)
+
+
+def event_store_mode(*, env: Mapping[str, str] | None = None) -> str:
+    """Which rung of the cutover ladder this box is on. See :data:`MODE_ENV`.
+
+    Resolution order, and each clause has its own reason:
+
+    1. an EXPLICIT, recognised ``TORTOISE_RECORD_GRAPH_EVENT_MODE`` wins. An
+       unrecognised value is a ``ValueError``, never a silent fall-back: a
+       typo'd rung that quietly stayed on ``graph`` would leave an operator
+       believing a cutover had happened.
+    2. unset (or blank) + ``TORTOISE_RECORD_GRAPH_EVENT_MIRROR`` truthy →
+       ``mirror``. This is the BACKWARDS-COMPATIBILITY clause: the arming switch
+       shipped first (PR #14937) and a box that set only it must keep behaving
+       as it did, not silently stop mirroring because a second variable exists.
+    3. otherwise ``graph`` — the default, byte-identical to pre-#13094.
+
+    ``env`` is the injection seam for tests and goes through the same
+    ``env_flag_from_value`` as a real read, so an injected switch cannot resolve
+    differently from a process one (#8487).
+    """
+    raw = _raw_mode(env)
+    if raw is not None and str(raw).strip():
+        value = str(raw).strip().lower()
+        if value not in MODES:
+            raise ValueError(
+                f"{MODE_ENV} must be one of {MODES}, got {raw!r}. An unrecognised "
+                "rung is REFUSED rather than defaulted: silently staying on "
+                "`graph` would leave an operator believing a cutover happened.")
+        return value
+    return MODE_MIRROR if mirror_armed(env=env) else MODE_GRAPH
+
+
+def mirrors_to_record(*, env: Mapping[str, str] | None = None) -> bool:
+    """Do writes reach `public.graph_event`? True on ``mirror``/``record_read``.
+
+    ⛔ ``record_only`` is NOT here: that rung calls :func:`write_event`, which is
+    the same INSERT without the arming gate, because in that mode the record IS
+    the write home rather than a copy beside one.
+    """
+    return event_store_mode(env=env) in (MODE_MIRROR, MODE_RECORD_READ)
+
+
+def reads_from_record(*, env: Mapping[str, str] | None = None) -> bool:
+    """Do the serving readers ask the record instead of the graph's nodes?"""
+    return event_store_mode(env=env) in (MODE_RECORD_READ, MODE_RECORD_ONLY)
+
+
+def writes_to_graph(*, env: Mapping[str, str] | None = None) -> bool:
+    """Does the append path still write a ``:GraphEvent`` node?
+
+    False only on ``record_only``. It gates the graph DDL, the graph dedupe
+    read-back and the ``CREATE`` itself, so on that rung the graph holds ZERO
+    ``:GraphEvent`` nodes — which is exactly what the strip leaves behind, and
+    the fact `backup_sweep`'s transition guard is told about.
+    """
+    return event_store_mode(env=env) != MODE_RECORD_ONLY
+
+
+def is_record_only(*, env: Mapping[str, str] | None = None) -> bool:
+    """Is the record the ONLY home for new events (`record_only`)?"""
+    return event_store_mode(env=env) == MODE_RECORD_ONLY
+
+
+def resolve_tenant_for_proj(proj: Any,
+                            explicit: tuple[str, str] | None = None,
+                            ) -> tuple[str, str] | None:
+    """The record tenant for a read/write that arrived with a PROJECTION.
+
+    Precedence, and why each clause exists:
+
+    1. ``explicit`` — the caller carried it from the same request that chose the
+       graph (the hosted REST lane's by-value carrier).
+    2. ``proj._record_tenant`` — `sdk._get_proj` / `_bind_record_tenant` put the
+       SDK's binding on the projection, so every `proj`-taking reader in
+       ``event_store`` / ``choice_sets`` / ``webhook_delivery`` resolves the same
+       tenant the SDK's WRITE resolved without threading an argument through
+       five layers.
+    3. ``record_writer.record_tenant_effective(None)`` — the ambient scope / the
+       single-tenant env pair. That is the row `event_store`'s readers already
+       resolved for writes, so a read and a write in one process cannot disagree.
+
+    Returns ``None`` when no usable pair is found. ⛔ The CALLER must fail closed
+    on ``None`` in a record-reading mode: an empty list is not an answer for a
+    feed whose home moved (a silent `[]` is the subscriber-gap this route is
+    ordered around).
+    """
+    from .record_writer import is_usable_tenant, record_tenant_effective
+
+    if explicit is not None:
+        return explicit if is_usable_tenant(explicit) else None
+    carried = getattr(proj, "_record_tenant", None)
+    resolved = record_tenant_effective(carried)
+    return resolved if is_usable_tenant(resolved) else None
+
+
 # ── Arming ──────────────────────────────────────────────────────────────────
 def mirror_armed(*, env: Mapping[str, str] | None = None) -> bool:
     """Is this box asked to mirror the change feed into the record?
@@ -297,8 +451,44 @@ def mirror_event(seq: int, type_: str, event_id: str, payload: Any,
 
     ``connect`` is the seam for tests: a callable ``(dsn) -> connection``.
     """
-    if not mirror_armed(env=env):
+    if not mirrors_to_record(env=env):
         return MirrorOutcome(NOT_ARMED)
+    return _write_event(seq, type_, event_id, payload, ts=ts, tenant=tenant,
+                        graph=graph, connect=connect)
+
+
+def write_event(seq: int, type_: str, event_id: str, payload: Any,
+                *, ts: str, tenant: tuple[str, str] | None = None,
+                graph: str = "", connect: Any = None) -> MirrorOutcome:
+    """Write ONE row into `public.graph_event` as the AUTHORITY (`record_only`).
+
+    The same INSERT, scope prologue and named-refusal ladder as
+    :func:`mirror_event`, WITHOUT the arming gate — because on the
+    ``record_only`` rung the record is not a copy beside an authoritative graph
+    row, it is the only home the event has. `event_store.append_event` therefore
+    treats a ``REFUSED`` outcome here as a LOST event and latches its own `#9208`
+    degraded state, where a refused MIRROR is only a named deficit (the graph
+    still holds that row).
+
+    ⛔ THE TWO OUTCOMES ARE NOT INTERCHANGEABLE AT THE CALL SITE. `NOT_ARMED` is
+    impossible from this door (no flag is consulted); `DUPLICATE` is the store's
+    own idempotence on a retried ``event_id`` and means "already there", which
+    the caller reports as a skip, not a loss.
+
+    ⚠️ Like the mirror, this records its own refusals and does not raise for a
+    CONNECT/SCOPE/INSERT failure (the refusal is returned and named); only a
+    failure inside the arming-free prologue — the ``record_writer`` import and
+    ``record_dsn`` — can raise, and the caller's handler records that too
+    (`event_store._write_record_append`).
+    """
+    return _write_event(seq, type_, event_id, payload, ts=ts, tenant=tenant,
+                        graph=graph, connect=connect)
+
+
+def _write_event(seq: int, type_: str, event_id: str, payload: Any,
+                 *, ts: str, tenant: tuple[str, str] | None,
+                 graph: str, connect: Any) -> MirrorOutcome:
+    """The shared INSERT behind :func:`mirror_event` and :func:`write_event`."""
     resolved = _tenant(tenant)
     if resolved is None:
         return _refused(graph, "no_tenant", type_, event_id,
@@ -395,6 +585,20 @@ def record_refusal(graph: str, stage: str, type_: str, event_id: str,
 def _refused(graph: str, stage: str, type_: str, event_id: str,
              detail: str) -> MirrorOutcome:
     state = _record_deficit(graph, stage, type_, event_id, detail)
+    # ⛔ THE CONSEQUENCE IS NOT THE SAME ON EVERY RUNG, and the log line is what an
+    # operator reads first. On a graph-writing rung the graph holds the row, so
+    # "nothing is lost YET" is true. On ``record_only`` the record IS the home:
+    # the row exists NOWHERE, and a line saying otherwise would send the operator
+    # looking for a copy that does not exist (#13094 PR 1).
+    if is_record_only():
+        logger.error(
+            "event_record: the change feed's RECORD REFUSED one row "
+            "(stage=%s, type=%s, event_id=%r) — %s; this box is on "
+            "record_only, where the record is the ONLY home, so this event "
+            "exists NOWHERE — it must be re-emitted (%s refused in this graph "
+            "so far, #13094)",
+            stage, type_, event_id, detail, state["lost"])
+        return MirrorOutcome(REFUSED, refusal=stage, detail=detail)
     logger.warning(
         "event_record: the change feed's record mirror REFUSED one row "
         "(stage=%s, type=%s, event_id=%r) — %s; the graph holds it (it is the "
@@ -616,8 +820,30 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
             record = dict(zip(cols, row, strict=False))
             if record.get("ts") is not None:
                 record["ts"] = _feed_iso(record["ts"])
+            if "payload" in record:
+                record["payload"] = _feed_payload(record["payload"])
             out.append(record)
     return out
+
+
+def _feed_payload(value: Any) -> Any:
+    """`payload` in the FEED's wire shape — a dict, as `read_after` returns it.
+
+    `public.graph_event.payload` is `jsonb`, so psycopg2 hands it back as a dict
+    already; `read_after` additionally PARSES a JSON string because the graph
+    stores `payload` as text (`event_store.append_event` writes
+    `json.dumps(payload)`). This normalizes the string arm so a record read is
+    field-for-field the same shape as a graph read — the same argument
+    :func:`_feed_iso` makes for `ts`, and the one `compare()` relies on when it
+    asks whether the two populations agree. An unparseable string is passed
+    through unchanged, exactly as `read_after` does.
+    """
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except (json.JSONDecodeError, TypeError):
+            return value
+    return value
 
 
 def _feed_iso(value: Any) -> Any:
@@ -652,19 +878,16 @@ def record_span(conn: Any, *, org_id: str, graph_id: str,
     `:GraphEventMeta` and only a `max` (round-5 review, P3) — the two watermarks are
     different labels and only one of them is this feed.
 
-    ⛔ TWO STATEMENTS, AND THEREFORE TWO SNAPSHOTS (round-33 review, P3). The earlier
-    docstring said "one statement and not three", and that was FALSE of this body: the
-    totals and the per-type breakdown are separate `execute` calls, and the read path
-    never raises its isolation (`scope_connection` sets only the tenant GUC), so under
-    READ COMMITTED each statement takes its own snapshot. An armed mirror appending
-    between them can therefore make `count` disagree with `sum(by_type.values())` by the
-    rows appended in between — a census reading of two populations presented as one.
-    The residual is STATED rather than closed: closing it means either one statement or
-    an explicit snapshot, and either is a behaviour change this stage does not need
-    (nothing consumes the pair yet — see the "not on the serving path" note in
-    `record_rows`). A step-3 consumer that needs the two halves to agree must read them
-    in one statement or set the isolation itself, and the docstring says so instead of
-    claiming the problem away.
+    ⛔ ONE STATEMENT, AND THEREFORE ONE SNAPSHOT (round-33 review, P3 — repaired
+    rather than disclosed). The earlier body ran the totals and the per-type
+    breakdown as two `execute` calls, and the read path never raises its
+    isolation (`scope_connection` sets only the tenant GUC), so under READ
+    COMMITTED each statement took its own snapshot: an armed mirror appending
+    between them could make `count` disagree with `sum(by_type.values())` by the
+    rows appended in between — a census reading of two populations presented as
+    one. Grouping by `type` and aggregating in Python makes the whole span come
+    from a single snapshot, so the two halves always agree. The shape of the
+    return value is unchanged.
     """
     params: list[Any] = [org_id, graph_id]
     where = "org_id = %s AND graph_id = %s"
@@ -673,19 +896,173 @@ def record_span(conn: Any, *, org_id: str, graph_id: str,
         params.append(list(types))
     with _scoped_read(conn, org_id), conn.cursor() as cur:
         cur.execute(
-            f"SELECT count(*), max(seq), min(seq) FROM public.{GRAPH_EVENT_TABLE} "
-            f"WHERE {where}",
-            tuple(params),
-        )
-        count, max_seq, min_seq = cur.fetchone()
-        cur.execute(
-            f"SELECT type, count(*) FROM public.{GRAPH_EVENT_TABLE} "
+            f"SELECT type, count(*), max(seq), min(seq) FROM public.{GRAPH_EVENT_TABLE} "
             f"WHERE {where} GROUP BY type",
             tuple(params),
         )
-        by_type = {row[0]: row[1] for row in cur.fetchall()}
-    return {"count": int(count), "max_seq": max_seq, "min_seq": min_seq,
+        grouped = cur.fetchall()
+    by_type = {row[0]: int(row[1]) for row in grouped}
+    count = sum(by_type.values())
+    maxes = [row[2] for row in grouped if row[2] is not None]
+    mins = [row[3] for row in grouped if row[3] is not None]
+    return {"count": count,
+            "max_seq": max(maxes) if maxes else None,
+            "min_seq": min(mins) if mins else None,
             "by_type": by_type}
+
+
+# ── The serving readers (the cutover's read half) ───────────────────────────
+#
+# ⛔ THESE ARE THE ONLY DOORS THE SERVICE USES ONCE ``reads_from_record()`` IS
+# TRUE, and each mirrors the graph reader it replaces FIELD FOR FIELD — the same
+# keys, the same `ts` wire shape, the same parsed `payload` — so the cutover is a
+# flag change rather than a schema change for every caller.
+def open_record_for_read(record_dsn: str | None = None) -> Any:
+    """Open a BOUNDED record connection for a serving read.
+
+    Delegates to :func:`tortoise.record_serve.open_record` — the ONE record
+    connection door, which resolves the DSN through the arming module, applies
+    the connect bound and sets the statement timeout transaction-locally. A
+    second opener here would be a second place for the bound to drift, which is
+    the defect (#11691) that made `open_record` the single door to begin with.
+
+    The returned handle is NOT a context manager (matching `open_record`): a
+    caller closes it in a `finally`, exactly as `sdk`/`record_projection` do.
+    """
+    from .record_serve import open_record
+
+    return open_record(record_dsn)
+
+
+def record_latest_for_node(conn: Any, *, org_id: str, graph_id: str,
+                           type_: str, node_id: str,
+                           scan: int | None = None) -> dict | None:
+    """`event_store.latest_for_node`'s record twin (#13094 PR 1).
+
+    The newest event of ``type_`` whose payload names ``node_id``, ordered by
+    ``seq DESC`` — the store's own total order, never wall-clock ``ts``. Served
+    from ``idx_graph_event_type_seq`` (the migration's type-filtered range
+    index), so the window is an INDEX RANGE rather than the graph's
+    label-scan-then-filter; the same ``scan`` bound is applied and carries the
+    same meaning (`None` = "not in the newest ``scan`` matching events", never
+    "this node never changed").
+
+    ``payload`` is matched on the PARSED value, never a substring of the stored
+    text: an id that is a prefix of another would otherwise report another
+    node's transition as this one's. A row whose payload will not parse is
+    SKIPPED, not fatal — exactly as the graph reader does.
+
+    The returned dict carries the node's five property names (``seq``, ``ts``,
+    ``type``, ``event_id``, ``payload``) so a caller cannot tell which door
+    answered.
+    """
+    if scan is None:
+        from .event_store import LATEST_FOR_NODE_SCAN
+
+        scan = LATEST_FOR_NODE_SCAN
+    if not isinstance(scan, int) or isinstance(scan, bool) or scan < 1:
+        raise ValueError(f"scan must be a positive whole number, got {scan!r}")
+    with _scoped_read(conn, org_id), conn.cursor() as cur:
+        cur.execute(
+            f"SELECT seq, ts, type, event_id, payload FROM public.{GRAPH_EVENT_TABLE} "
+            "WHERE org_id = %s AND graph_id = %s AND type = %s "
+            "ORDER BY seq DESC, event_id DESC LIMIT %s",
+            (org_id, graph_id, type_, scan),
+        )
+        rows = cur.fetchall()
+    for seq, ts, row_type, event_id, payload in rows:
+        parsed = _feed_payload(payload)
+        if not isinstance(parsed, dict):
+            continue
+        if parsed.get("id") != node_id:
+            continue
+        return {"seq": seq, "ts": _feed_iso(ts), "type": row_type,
+                "event_id": event_id, "payload": parsed}
+    return None
+
+
+def record_journal_rows(conn: Any, *, org_id: str, graph_id: str,
+                        types: Sequence[str],
+                        page: int = DEFAULT_PAGE) -> list[dict[str, Any]]:
+    """EVERY row of ``types`` in journal order — `choice_sets.read_journal`'s twin.
+
+    ⛔ KEYSET-PAGED BY ``(seq, event_id)``, NOT OFFSET-PAGED. ``seq`` is an
+    ORDERING COORDINATE with a plain index and NOT a unique key (the migration
+    says why: the graph has an index, not a constraint, and `read_after` dedupes
+    a repeated pair app-side), so two rows CAN share a `seq`. An offset page would
+    also shift under a concurrent append. ``(seq, event_id) > (last_seq,
+    last_id)`` is a total order over the population because ``event_id`` is the
+    PRIMARY KEY half — so the walk cannot skip a row, and it costs one index
+    range per page.
+
+    Ordering matches the graph reader verbatim (``ORDER BY seq, event_id``), and
+    the result is the WHOLE population rather than a page: `read_journal` folds
+    "last record wins" over all of it, so a paged-away row is a silently wrong
+    set. ``page`` is a batch size, never a result cap.
+
+    A payload that will not parse is returned as-is and the CALLER skips it (the
+    graph reader warns and skips); this door does not silently drop rows, because
+    a dropped row here changes a fold's answer rather than just hiding one
+    record.
+    """
+    wanted = list(types)
+    if not wanted:
+        return []
+    out: list[dict[str, Any]] = []
+    last_seq = -1
+    last_id = ""
+    while True:
+        with _scoped_read(conn, org_id), conn.cursor() as cur:
+            cur.execute(
+                f"SELECT seq, event_id, type, payload FROM public.{GRAPH_EVENT_TABLE} "
+                "WHERE org_id = %s AND graph_id = %s AND type = ANY(%s) "
+                "AND (seq, event_id) > (%s, %s) "
+                "ORDER BY seq ASC, event_id ASC LIMIT %s",
+                (org_id, graph_id, wanted, last_seq, last_id, page),
+            )
+            batch = cur.fetchall()
+        if not batch:
+            return out
+        for seq, event_id, row_type, payload in batch:
+            out.append({"seq": seq, "event_id": event_id, "type": row_type,
+                        "payload": _feed_payload(payload)})
+        last_seq = batch[-1][0]
+        last_id = batch[-1][1]
+        if len(batch) < page:
+            return out
+
+
+def record_recent_events(conn: Any, *, org_id: str, graph_id: str,
+                         limit: int) -> tuple[list[dict[str, Any]], int]:
+    """The newest ``limit`` events plus the tenant's TOTAL, in ONE snapshot.
+
+    `hosted_api._export_graph_snapshot`'s twin. Returns ``(rows, total)`` where
+    ``rows`` is newest-by-``seq`` and ``total`` is the count of EVERY row for the
+    tenant — both from a single statement (`count(*) OVER ()` is computed before
+    the ``LIMIT`` truncates), so the export cannot report a total that disagrees
+    with the window it shipped.
+
+    ⛔ ``limit`` IS A BATCH/WINDOW BOUND, and the caller is the one that decides
+    to truncate: the export endpoint owns ``_EXPORT_MAX_EVENTS`` and reports
+    ``events_truncated``/``events_total`` from these two numbers. Clamping here
+    would make the endpoint's own truncation report a window nobody asked for.
+    """
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError(f"limit must be a positive whole number, got {limit!r}")
+    with _scoped_read(conn, org_id), conn.cursor() as cur:
+        cur.execute(
+            f"SELECT seq, ts, type, event_id, payload, count(*) OVER () "
+            f"FROM public.{GRAPH_EVENT_TABLE} "
+            "WHERE org_id = %s AND graph_id = %s "
+            "ORDER BY seq DESC, event_id DESC LIMIT %s",
+            (org_id, graph_id, limit),
+        )
+        raw = cur.fetchall()
+    total = int(raw[0][5]) if raw else 0
+    rows = [{"seq": row[0], "ts": _feed_iso(row[1]), "type": row[2],
+             "event_id": row[3], "payload": _feed_payload(row[4])}
+            for row in raw]
+    return rows, total
 
 
 # ── The census that gates a cutover ─────────────────────────────────────────

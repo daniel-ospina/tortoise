@@ -324,7 +324,8 @@ def test_a_tenant_that_is_behind_is_still_a_sweep_target(sdk_factory,
 
     _seed_events(sdk, n=1)  # one new event → the cursor is behind again
     assert ha._webhook_retry_targets() == [
-        {"org_id": "t1", "graph_name": "g_default"}]
+        {"org_id": "t1", "graph_name": "g_default",
+         "graph_id": "default"}]
 
 
 def test_the_head_read_does_not_starve_a_graph_written_without_the_counter(
@@ -534,7 +535,8 @@ def test_the_default_graph_is_swept_even_without_a_graph_node(monkeypatch):
     _patch_enumeration(monkeypatch, db)
 
     assert ha._webhook_retry_targets() == [
-        {"org_id": "t1", "graph_name": "g_default"}]
+        {"org_id": "t1", "graph_name": "g_default",
+         "graph_id": "default"}]
     assert db.selected == ["g_default"], db.selected
 
 
@@ -554,7 +556,8 @@ def test_a_graph_that_does_not_exist_is_never_selected_or_read(monkeypatch):
     ]})
 
     assert ha._webhook_retry_targets() == [
-        {"org_id": "t1", "graph_name": "g_default"}]
+        {"org_id": "t1", "graph_name": "g_default",
+         "graph_id": "default"}]
     assert "g_ghost" not in db.selected, (
         "an absent graph was selected — a read against it materializes it")
     assert "g_invalid" not in db.selected
@@ -579,7 +582,7 @@ def test_an_unreadable_graph_costs_only_that_graph(monkeypatch):
     ]})
 
     assert ha._webhook_retry_targets() == [
-        {"org_id": "t1", "graph_name": "g_b"}]
+        {"org_id": "t1", "graph_name": "g_b", "graph_id": "g_b"}]
 
 
 def test_a_failed_org_enumeration_skips_the_pass(monkeypatch):
@@ -631,7 +634,8 @@ def test_an_idle_tenant_is_retried_by_the_sweep_and_its_cursor_advances(
     transport = FakeTransport([200, 200])
     monkeypatch.setattr(wd, "WebhookTransport", lambda *a, **k: transport)
     monkeypatch.setattr(ha, "_webhook_retry_targets", lambda: [
-        {"org_id": "t1", "graph_name": "g_default"}])
+        {"org_id": "t1", "graph_name": "g_default",
+         "graph_id": "default"}])
     monkeypatch.setattr(ha, "_make_sdk", lambda **_kw: _FakeSDK(proj))
     _inline_daemon(monkeypatch)
 
@@ -652,7 +656,8 @@ def test_a_graph_already_in_flight_is_skipped_not_queued(monkeypatch):
     """A pass longer than the interval must not re-enter the same graph."""
     ha._WEBHOOK_SWEEP_INFLIGHT.add("g_default")
     monkeypatch.setattr(ha, "_webhook_retry_targets", lambda: [
-        {"org_id": "t1", "graph_name": "g_default"}])
+        {"org_id": "t1", "graph_name": "g_default",
+         "graph_id": "default"}])
     _inline_daemon(monkeypatch)
     monkeypatch.setattr(ha, "_make_sdk", lambda **_kw: pytest.fail(
         "an in-flight graph was dispatched again"))
