@@ -7873,19 +7873,91 @@ test("#14700: a 429 still takes the capacity path and charges nothing", async ()
   assert.equal(meta?.attempts ?? 0, 0, "a box-level refusal must not be charged");
 });
 
-test("#14700: the conflict is recorded DURABLY under its own word", async () => {
-  // MUTATION THAT REDS THIS: leave the 409 to the `attempted > 0` arm (which
-  // writes `ok`) → the only durable trace of a repeatedly conflicting session is
-  // a `deferred: 1` in a console line the firing hook discards.
-  const spool = tmpSpool();
-  writeSpoolEntry(spool, snapshot("sess-durable"));
-  const refused = statusFetch(409, IN_FLIGHT_409);
-  await sessionStartLines(spool, refused.fetchImpl);
-  const recorded = readCaptureStatus(spool);
+test("#14700: the in-flight 409 is NOT promoted to a box state, the untyped one is", async () => {
+  // The 409 is an ENTRY verdict — `flushSpool` charges it to `attempts`, unlike a
+  // capacity refusal — so a healthy box that merely raced another writer must not
+  // report `capture: BLOCKED` (measured: the race happens on ~35% of captured
+  // sessions, because two producers are installed on one box; `tortoise doctor`
+  // maps `blocked` to ❌ and exits 1). What IS durably recorded is the class no
+  // wait clears: the untyped `capture_state_conflict`.
+  //
+  // MUTATIONS THAT RED THIS: record `summary.conflict` unconditionally (the
+  // pre-review shape) → the first assertion flips to `blocked`; or drop the
+  // conflict arm entirely → the second half records `ok` and the standing policy
+  // block is invisible again.
+  const racing = tmpSpool();
+  writeSpoolEntry(racing, snapshot("sess-race"));
+  await sessionStartLines(racing, statusFetch(409, IN_FLIGHT_409).fetchImpl);
+  assert.notEqual(
+    readCaptureStatus(racing)?.state,
+    "blocked",
+    "a self-clearing per-session race must not be the box's durable state",
+  );
+
+  const policy = tmpSpool();
+  writeSpoolEntry(policy, snapshot("sess-policy"));
+  await sessionStartLines(
+    policy,
+    statusFetch(409, "Session recording is disabled for this team/graph").fetchImpl,
+  );
+  const recorded = readCaptureStatus(policy);
   assert.equal(recorded?.state, "blocked");
   assert.equal(recorded?.status, 409);
-  assert.equal(recorded?.reason, CAPTURE_IN_FLIGHT_CODE);
-  assert.ok(String(recorded?.detail ?? "").includes("capture_session_in_flight"));
+  assert.equal(recorded?.reason, CAPTURE_STATE_CONFLICT_CODE);
+});
+
+test("#14700: the two legs render the SAME words for both conflict reasons", async () => {
+  // Both legs read one shared `status.json`, and `refusalLabel` is what turns its
+  // `reason` into the health line's cause word. The #14350 capacity row pinned this
+  // for one reason; #14700 adds two more, and without this row the two legs can
+  // diverge silently (the Python leg's words are pinned by
+  // `tests/test_14700_capture_409_conflict_label.py`).
+  //
+  // MUTATION THAT REDS THIS: change either `refusalLabel` arm's wording.
+  const rows: Array<[string, number, string]> = [
+    [CAPTURE_IN_FLIGHT_CODE, 409, "capture: BLOCKED (1 queued, 409 capture in flight)"],
+    [CAPTURE_STATE_CONFLICT_CODE, 409, "capture: BLOCKED (1 queued, 409 capture state conflict)"],
+  ];
+  for (const [reason, status, expected] of rows) {
+    const spool = tmpSpool();
+    writeSpoolEntry(spool, snapshot(`sess-${reason}`));
+    writeCaptureStatus(spool, {
+      version: 1,
+      state: "blocked",
+      reason,
+      status,
+      updated_at: new Date().toISOString(),
+    });
+    assert.equal(captureHealthLine(spool, { apiKey: "k" }).line, expected, reason);
+  }
+});
+
+test("#14700: a mixed pass keeps the BOX cause — the legs do not disagree", async () => {
+  // Entry A 409, entry B 402 in ONE pass. Python has always been an `if/elif`
+  // chain (quota > capacity > conflict); this leg's capacity and conflict arms
+  // were independent `if`s that overwrote it, so the shared `status.json` said
+  // `409 capture in flight` when the Pi leg ran last and `402 quota` when Python
+  // did — one box, two causes.
+  //
+  // MUTATION THAT REDS THIS: make the conflict arm an unconditional `if` again.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-a"));
+  writeSpoolEntry(spool, snapshot("sess-b"));
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+    if (body.session_id === "sess-a") {
+      return { ok: false, status: 409, json: async () => ({ detail: IN_FLIGHT_409 }) };
+    }
+    return {
+      ok: false,
+      status: 402,
+      json: async () => ({ detail: { code: "quota_exceeded" } }),
+    };
+  };
+  await sessionStartLines(spool, fetchImpl);
+  const recorded = readCaptureStatus(spool);
+  assert.equal(recorded?.reason, "quota_exceeded", "the box cause outranks the entry one");
+  assert.equal(recorded?.status, 402);
 });
 
 test("#14350: an EXPIRED lease is never RESURRECTED by its own holder", async () => {

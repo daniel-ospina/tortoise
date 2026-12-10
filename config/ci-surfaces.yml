@@ -3682,6 +3682,16 @@ surfaces:
   # required: an unregistered test file also reds the `manifest-integrity` leg
   # (`tools/ci_selection.py --integrity`).
   - test_14350_drain_convergence.py
+  # #14700: the SAME dual registration, for the same reason. The refusal LABEL this
+  # file pins is produced on two surfaces: the mechanism (`flush_spool`'s conflict
+  # arm, `capture_spool.py` → `core`) and the lines an operator actually reads —
+  # `spool drain: capture conflict (…)`, `capture deferred: … will retry (…)` and
+  # `a retry is waiting on the backoff window (last: …)` in `tortoise/__main__.py`,
+  # an EXACT `api` SOURCE_PATTERN that REPLACES the `core` fallback in `select()`.
+  # Without this row an api-only diff would run no guard for the label contract, so
+  # the unlabelled shape #14700 exists to remove could come back silently. The
+  # `core` row below is the other half; BOTH are required.
+  - test_14700_capture_409_conflict_label.py
   # its SessionStart hook live in `tortoise/__main__.py`, an EXACT `api`
   # SOURCE_PATTERNS match. A match REPLACES the `core` fallback in `select()`, so
   # a `__main__.py`-only diff selected `api` and NOT this guard — the #1349/#2938

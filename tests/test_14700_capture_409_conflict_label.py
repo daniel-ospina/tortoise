@@ -230,37 +230,48 @@ def test_a_429_still_takes_the_capacity_path_and_charges_nothing(tmp_path):
 # ── (3) The refusal is DURABLE and labelled on the box's own line ──────────
 
 
-def test_the_conflict_is_recorded_durably_with_status_code_and_reason(tmp_path):
-    """MUTATION THAT REDS THIS: leave the 409 on the `ok` fall-through (the
-    pre-#14700 behaviour: it wrote NOTHING) → the only trace of a repeated
-    conflict is a `deferred: 1` in a console line the firing hook discards."""
+def test_the_in_flight_conflict_is_NOT_promoted_to_a_box_state(tmp_path):
+    """A 409 is an ENTRY verdict — `_flush_one` charges it to `attempts`, unlike a
+    capacity refusal — so a healthy box that merely raced another writer must not
+    report `capture: BLOCKED` (and `tortoise doctor` maps `blocked` to a hard ❌,
+    exit 1). Measured cost of getting this wrong: the race happens on ~35% of
+    captured sessions (16 of 45 workers in one day, two producers installed on one
+    box), so it would become the box's steady state.
+
+    MUTATION THAT REDS THIS: record `summary.conflict` unconditionally (the
+    pre-review shape) → the in-flight race becomes a standing BLOCKED.
+    """
     root = tmp_path / "spool"
     write_spool_entry(root, _snapshot("racing"))
-    flush_spool(
+    summary = flush_spool(
         root,
         _Server("racing", PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY)).post,
         now=1000.0,
     )
-
+    # The refusal IS named on the summary and IS the pass's end state...
+    assert summary.conflict is not None
+    assert summary.conflict["code"] == CAPTURE_IN_FLIGHT_CODE
+    assert summary.conflict_pending is True
+    # ...and it is NOT the box's durable verdict: the entry's own `attempts` and
+    # backoff clock carry it (both durable, both already there).
     record = read_capture_status(root)
-    assert record is not None, "the conflict must be DURABLE, not only a console line"
-    assert record["state"] == "blocked"
-    assert record["status"] == 409
-    assert record["reason"] == CAPTURE_IN_FLIGHT_CODE
-    assert "capture_session_in_flight" in record["detail"]
-
-    line = capture_health_line(root)
-    assert line.state == "blocked" and line.queued == 1 and line.status == 409
-    # The cause word is the CONFLICT's, never the capacity one.
-    assert line.line == "capture: BLOCKED (1 queued, 409 capture in flight)"
-    assert "capacity" not in line.line
+    assert record is None or record.get("state") != "blocked", (
+        "a self-clearing per-session race was written as the box's state")
+    assert read_spool_meta(root, "racing").get("attempts") == 1
+    assert "409" not in capture_health_line(root).line
 
 
-def test_an_untyped_409_is_recorded_under_its_own_class_name(tmp_path):
-    """The policy conflict is a standing block, not a race — the operator's
-    action is to reverse the policy. MUTATION THAT REDS THIS: record every 409
-    as the in-flight code (or as capacity) → the line sends them to wait for a
-    slot that does not exist."""
+def test_an_untyped_409_is_recorded_durably_under_its_own_class_name(tmp_path):
+    """The class no wait clears IS a standing block, and it is the one #14700's
+    requirement 4 is about: a 409 that keeps refusing must leave a record with its
+    status, code and reason instead of a `deferred: 1` in a console line the firing
+    hook discards.
+
+    MUTATION THAT REDS THIS: record every 409 as the in-flight code (or skip the
+    record for the whole class) → a box whose recording is switched off reports a
+    healthy drain for ever, or tells the operator to wait for a slot that does not
+    exist.
+    """
     root = tmp_path / "spool"
     write_spool_entry(root, _snapshot("policy"))
     flush_spool(
@@ -269,9 +280,73 @@ def test_an_untyped_409_is_recorded_under_its_own_class_name(tmp_path):
         now=1000.0,
     )
     record = read_capture_status(root)
-    assert record is not None and record["reason"] == CAPTURE_STATE_CONFLICT_CODE
-    assert capture_health_line(root).line == \
-        "capture: BLOCKED (1 queued, 409 capture state conflict)"
+    assert record is not None, "a standing conflict must be DURABLE, not only a console line"
+    assert record["state"] == "blocked"
+    assert record["status"] == 409
+    assert record["reason"] == CAPTURE_STATE_CONFLICT_CODE
+    assert "Session recording is disabled" in record["detail"]
+    line = capture_health_line(root)
+    # The cause word is the CONFLICT's, never the capacity one.
+    assert line.line == "capture: BLOCKED (1 queued, 409 capture state conflict)"
+    assert "capacity" not in line.line
+
+
+def test_a_conflict_a_concurrent_writer_RESOLVED_is_not_recorded_blocked(tmp_path):
+    """The CONFLICT twin of `test_a_pass_that_RECOVERS_from_a_capacity_refusal_is_
+    not_recorded_BLOCKED` (#14350): if the same content was filed by a peer while
+    our POST was in flight, the conflict RESOLVED inside the pass and is not the
+    box's end state. `summary.skipped` records that — and `conflict_pending` must
+    stay False, or the durable record describes a box that is fine.
+
+    MUTATION THAT REDS THIS: drop the `conflict_pending` gate from
+    `_record_capture_status` (key it on `summary.conflict is not None`).
+    """
+    from tortoise.capture_spool import capture_key
+
+    root = tmp_path / "spool"
+    snap = _snapshot("raced")
+    write_spool_entry(root, snap)
+
+    def post(payload):  # the peer files the same content first, then we get a 409
+        meta = read_spool_meta(root, "raced")
+        meta["filed_key"] = capture_key("raced", snap.turns)
+        from tortoise.capture_spool import _write_meta
+
+        _write_meta(root, meta)
+        return PostOutcome(ok=False, status=409, detail=POLICY_BODY)
+
+    summary = flush_spool(root, post, now=1000.0)
+    assert summary.conflict is not None and summary.skipped == 1
+    assert summary.conflict_pending is False, "a resolved conflict is not the pass's end state"
+    assert summary.deferred == 0
+    record = read_capture_status(root)
+    assert record is None or record.get("state") != "blocked"
+
+
+def test_a_mixed_pass_records_the_BOX_cause_not_the_entry_one(tmp_path):
+    """One pass, two entries: a 409 and a 402. The shared `status.json` must carry
+    the BOX cause (quota), which is the only one an operator can act on — the
+    precedence both legs must implement (quota > capacity > conflict).
+
+    MUTATION THAT REDS THIS: let the conflict arm overwrite the quota record (the
+    Pi leg's pre-review shape) → the two legs disagree about one box, and the
+    operator stops being told to buy points.
+    """
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("conflicted"))
+    write_spool_entry(root, _snapshot("out-of-quota"))
+
+    def post(payload):
+        sid = payload["session_id"]
+        if sid == "conflicted":
+            return PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY)
+        return PostOutcome(ok=False, status=402, detail='{"detail": {"code": "quota_exceeded"}}')
+
+    summary = flush_spool(root, post, now=1000.0)
+    assert summary.conflict is not None and summary.quota is not None
+    record = read_capture_status(root)
+    assert record["reason"] == "quota_exceeded"
+    assert record["status"] == 402
 
 
 # ── (4) No refusal line can be unlabelled ─────────────────────────────────
@@ -315,3 +390,16 @@ def test_a_huge_retry_after_is_total_and_does_not_raise():
     assert refusal is not None and refusal["code"] == CAPTURE_IN_FLIGHT_CODE
     assert "retry_after" not in refusal
     assert "retry_after" not in refusal_label(409, body)
+
+
+@pytest.mark.parametrize("status", [10 ** 400, float("inf"), float("nan"), True, None])
+def test_refusal_naming_is_total_on_every_status(status):
+    """`refusal_code`/`refusal_label` are the guarantee that a retry line cannot be
+    unlabelled, so they must absorb anything. MUTATION THAT REDS THIS: write the
+    finite check as `not math.isfinite(status)` — that RAISES `OverflowError` on a
+    huge int (measured on 3.12) and the caller prints `spool write failed: int too
+    large to convert to float` instead of the retry line."""
+    code = refusal_code(status, "")
+    assert code == "capture_no_response" and code
+    line = refusal_label(status, "")
+    assert line == "no response code=capture_no_response"

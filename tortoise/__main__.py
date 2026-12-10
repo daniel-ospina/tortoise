@@ -10196,6 +10196,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
         flush_spool,
         outcome_unrecorded,
         read_spool_meta,
+        refusal_label,
     )
     if not capture_consent_enabled():
         # Durable + one-time: a stale copied hook discards this stderr
@@ -10285,9 +10286,17 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
         # TRANSIENT (network / 5xx / retryable 4xx): the capture is DURABLE in
         # the spool — report the deferral honestly and exit 0 (the data is not
         # lost; the hook must never be blocked by a capture failure).
+        # ⛔ #14700: this line is THE retry line of the hook-driven capture path
+        # (`claude-hooks/session-end.sh`, `codex-hooks/session-end.sh` read this
+        # stderr into the capture-error breadcrumb), and it used to print a bare
+        # status — `... will retry (409)` — which is the exact unlabelled shape the
+        # issue measured. `refusal_label` is total (a server-sent `detail.code`
+        # first, else the class), so it cannot lose its `code=` and a 409 here names
+        # itself (`capture_session_in_flight` / `capture_state_conflict`) instead of
+        # reading like a rate.
         print(
             f"capture deferred: session {session_id} is spooled and will retry "
-            f"({outcome.status if outcome.status is not None else 'network error'})",
+            f"({refusal_label(outcome.status, outcome.detail)})",
             file=_sys.stderr,
         )
         print(f"Spooled session: {session_id}")
@@ -10789,7 +10798,12 @@ def _cmd_session_drain(api_key: str, api_url: str,
         capture_consent_enabled,
         record_capture_declined,
     )
-    from tortoise.capture_spool import flush_spool, reset_terminal_entries, spool_dir
+    from tortoise.capture_spool import (
+        flush_spool,
+        refusal_label,
+        reset_terminal_entries,
+        spool_dir,
+    )
     if not capture_consent_enabled():
         record_capture_declined()
         print(f"spool drain: capture declined — {CAPTURE_DECLINED_HINT}",
@@ -10854,14 +10868,22 @@ def _cmd_session_drain(api_key: str, api_url: str,
         # and the sentence says out loud what a 409 is NOT, because the operator's
         # next action differs: wait for the racing writer to finish (in flight) or
         # reverse the recording policy (state conflict), never "buy a plan".
-        retry_after = summary.conflict.get("retry_after")
-        retry_clause = "" if retry_after is None else f" retry_after={retry_after:g}s"
-        plural = "y" if summary.conflict_refusals == 1 else "ies"
-        print(f"spool drain: capture conflict (HTTP 409 code="
-              f"{summary.conflict.get('code')}{retry_clause}"
-              f") — {summary.conflict_refusals} entr{plural} deferred on "
-              f"their own backoff clock; NOT a capacity refusal, nothing was "
-              f"dropped",
+        # ⛔ THREE DIFFERENT COUNTS, and the line must not conflate them (review
+        # finding): a refusal was SEEN (`conflict_refusals`), the entry went onto
+        # its backoff clock (`deferred`), or a concurrent writer filed the same
+        # content first (`skipped`) — in which case promising a retry would be
+        # false. `refusal_label` is the ONE code-bearing formatter, so the label
+        # cannot be lost here either.
+        seen = summary.conflict_refusals
+        skipped = max(0, seen - summary.deferred)
+        print(f"spool drain: capture conflict "
+              f"({refusal_label(summary.conflict.get('status'),
+                                str(summary.conflict.get('detail') or ''))}"
+              f") — {seen} refusal{'s' if seen != 1 else ''}, "
+              f"{summary.deferred} deferred on their own backoff clock"
+              + (f", {skipped} already filed by a concurrent writer (skipped)"
+                 if skipped > 0 else "")
+              + "; NOT a capacity refusal, nothing was dropped",
               file=_sys.stderr)
     # #4197: a store-only 2xx delivered by THIS drain is the same silent loss
     # the ledger exists to close — turns stored, no import receipt (by design),

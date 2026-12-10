@@ -479,12 +479,14 @@ def run_sweep(
 #: different things and the worker cannot tell them apart AT THIS DECISION POINT:
 #: `postCapture` keeps no headers, its own rule forbids matching prose, and although
 #: the in-flight 409's body carries a machine-readable `code` (#14700), nothing in
-#: this module CONSULTS one — `capture_spool.capacity_refusal` and
-#: `capture_spool.conflict_refusal` are `_parsed_refusal_code`'s two callers (a
-#: CAPACITY refusal: the `429`, or a body naming `capture_capacity_saturated`;
-#: and a STATE CONFLICT: any `409`, #14700), and this module consults NEITHER
-#: — so its verdict here is unchanged by either. Both classifiers trigger on the
-#: STATUS and use the code only to NAME it. So the benign
+#: this module CONSULTS one — `capture_spool.capacity_refusal`,
+#: `capture_spool.conflict_refusal` and the naming helpers `refusal_code` /
+#: `refusal_label` all read the server's code through `_parsed_refusal_code`, and
+#: this module consults NONE of them, so its verdict here is unchanged by any of
+#: them. Their TRIGGERS are not the same shape and must not be stated as if they
+#: were: the CAPACITY classifier fires on a `429` OR on a body naming
+#: `capture_capacity_saturated`, while the CONFLICT classifier (#14700) fires on
+#: the STATUS `409` alone and uses the code only to NAME the class. So the benign
 #: in-flight duplicate (`_CAPTURE_SESSION_IN_FLIGHT_DETAIL`, now the `message` of a
 #: typed body, carrying `Retry-After`) AND "Session recording is disabled for this
 #: team" — an org policy the user CAN reverse and which never clears by retrying —
