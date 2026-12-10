@@ -282,7 +282,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 92217633f0877ae7f67e7317a9c8649b04b1c337
+cut_at_commit: 701c209bd7b8711ce5c64cd50a4426fcd50034dc
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -1016,29 +1016,10 @@ response_fields:
     :Subject carrying subjectKind) — and `kind_other_layer` when the kind is declared only on another AXIS (an Event
     kind at an entity door), where the write LANDS as asked and the message names the door that writes the declaring
     layer. Neither code ever blocks or refuses (#1934 warn-not-block). The routing authority is the classifier''s
-    section plus the §5 Subject vocabulary — never the write-gate vocabularies, so a kind only those know (`agent`)
+    section plus the §5 Subject vocabulary — never the write-gate vocabularies, so a kind only those know (`tool`)
     is reported and left on the layer the caller chose. ⚠️ A re-route mints a LABEL-scoped id, so when a same-name
     node already exists on the label the write left, the graph holds BOTH afterwards and the message names both
     ids instead of claiming nothing was lost (#2489: no repair path)'
-    (ONTOLOGY §3.4 as widened by the #15707 4C ruling; the doc edit itself rides #15733), so a `:Subject` IS a
-    references target and its write mints the `:Source` like the other three. The older `references_chain` remedy
-    (an `:Event` hop, `(Source)-[:references]->(:Event)` with `(Subject)-[:performs]->(:Event)`) is RETIRED and is
-    emitted by no path. A shape that is wired somewhere but NOT by this type carries `scope={type: point}` — the
-    `extractedFrom` alternative on `subject`/`object`/`event`, which would swap this note for `extracted_from_inert`
-    and leave the gap where it was. The `optional` quote/span keys are NOT offered on an entity door, because no
-    entity stores a span. `extracted_from_inert` fires on ANY type when an extractedFrom WAS declared but the type
-    is not one this door wires, and its `remedy` is `kind`-tagged like `no_source`''s: `inline_source` for
-    `subject`/`object`/`event` (the performable shape is the inline `source=`, not the declared ref). Two
-    codes from the kind↔layer partition (#9964) ride the same key: `kind_layer_routed` when the kind the write names
-    is declared EXCLUSIVELY on the other entity layer — the KIND decides the LABEL, so the node is written as a
-    `:Subject`/`:Object` with the kind re-declared on that layer''s canonical prop (objectKind=''core:organization''
-    at type=''object'' lands as a :Subject carrying subjectKind) — and `kind_other_layer` when the kind is declared
-    only on another AXIS (an Event kind at an entity door), where the write LANDS as asked and the message names
-    the door that writes the declaring layer. Neither code ever blocks or refuses (#1934 warn-not-block). The routing
-    authority is the classifier''s section plus the §5 Subject vocabulary — never the write-gate vocabularies, so
-    a kind only those know (`tool`) is reported and left on the layer the caller chose. ⚠️ A re-route mints a LABEL-scoped
-    id, so when a same-name node already exists on the label the write left, the graph holds BOTH afterwards and
-    the message names both ids instead of claiming nothing was lost (#2489: no repair path)'
   unchanged_when_off: n/a — not flag-gated; the key is ABSENT on a write the door can source, so a sourced response
     stays byte-identical
 - response: tortoise_create_entity
