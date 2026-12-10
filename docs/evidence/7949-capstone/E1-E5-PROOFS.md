@@ -11,6 +11,22 @@ aboutObjects: "#7949, #9080, #9116, #9736, #9738, #9775, #5333, #8503, #9596, #7
 
 # E1–E5 — which criterion is PROVEN by an executable test, and which is not
 
+> ⛔ **ARCHIVAL — the `#7949`/`#9075` document-pin set this audit names was DELETED by `#15731`**
+> (under the `#14948` ruling): `tests/test_7949_capstone_measure.py`,
+> `tests/test_7949_capstone_verdict_check.py`, `tests/test_7949_e5_section10_writeback.py`,
+> `tests/test_7949_e5_population_reconcile.py`, `tests/test_capstone_a_rows_10982.py`,
+> `tests/test_capstone_preregistration_9075.py`, `tests/test_e1_e2_measurement.py` and
+> `tools/capstone_preregistration_check.py`. **Every sentence below that says one of THOSE paths
+> pins, enforces, refuses or reds something describes a check that NO LONGER RUNS.** ⚠️ **The
+> audit's OTHER pins are LIVE and this banner does not touch them** — `tests/test_extractor_v2.py`,
+> `tests/test_value_gate_4899.py`, `tests/test_graph_census_7949.py`,
+> `tests/test_8501_capture_path_anchor.py` and `tests/eval/write_path/test_score_qualifiers.py` all
+> exist and are CI-registered, so their rows are still real checks today.
+> **This document records an AUDIT at `3fbca18ed`:** every "green" and "pinned by" below states
+> what executed **at that head**. Where the pin is one of the deleted eight, the verdict stands and
+> the coverage is gone — a change it would have caught now reds nothing. Where the pin survives,
+> both stand.
+
 **Question this file answers.** The scoreboard beside it
 (`capstone-measured-9152448d.log` — re-measured 2026-11-02; the superseded `e0fc940b5`, `8a8bbcba2`, `6020cbd5f` stamps live in `#7949`'s comments)
 says what was **measured**. This file answers a different, stricter question, which
@@ -35,6 +51,14 @@ measured rather than asserted.
 
 `none` in column 2 means no test executes the property — not "the number is
 unknown". The blockers are named with the artefact that has to move first.
+
+⛔ **READ THIS BEFORE THE TABLE.** Every `green` below was run at `3fbca18ed`, the audit's own head,
+and two of the pins the table names were **DELETED by `#15731`** with the `#7949`/`#9075` benchmark-
+document pin suite: `tests/test_e1_e2_measurement.py` (E1's nearest pin, and the E2/E2a evidence
+quotes) and `tests/test_7949_e5_section10_writeback.py` (the `ADDED HERE` write-back pin). Those rows
+record what an executing test proved **at that head**; the verdicts they carry are unchanged, but the
+pins themselves no longer run, so a change they would have caught now reds nothing. The other rows'
+pins still exist and still run.
 
 | item | end-to-end test at `3fbca18ed` | green / red | what it proves | mutation that reds it |
 |---|---|---|---|---|
@@ -286,17 +310,18 @@ published `2/15`. Pinned by `tests/test_7949_capstone_measure.py`
 ## Reproduce
 
 ```bash
-# the new proof, and the three mutants behind its red (apply one, run, revert).
-# ⚠️ The carve-out is REQUIRED: `tests/_embedded.py` refuses a URI-less run by
-# default (epic #1647 P4), so the bare command errors before this test is even set
-# up. The pin itself is hermetic (no DB, no network, no model) — the carve-out is
-# the suite gate, not a dependency of this test.
-TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_7949_e5_section10_writeback.py -q -p no:cacheprovider
+# ⛔ #15731 DELETED `tests/test_7949_e5_section10_writeback.py` with the `#7949`/`#9075`
+# benchmark-document pin suite, so the command this block used to carry (the §10 write-back
+# proof and the three mutants behind its red) no longer exists and has been REMOVED rather
+# than left to die with an unexplained "file not found". Consequence: §10's replicated-run
+# table is now ungraded — a retyped digit in it reds nothing. The measurements it compared
+# are unchanged and still cited above; nothing here re-derives them.
 
-# the pre-existing proofs cited above
+# the pre-existing proofs cited above — ⛔ `tests/test_e1_e2_measurement.py` was deleted by
+# the same change, so its leg (`test_the_shipped_arm_moves_the_share_by_exactly_zero`) is
+# gone from this command too; what remains are the proofs that still exist at this head:
 TORTOISE_TEST_CARVE_OUT=1 \
-uv run pytest tests/test_e1_e2_measurement.py::test_the_shipped_arm_moves_the_share_by_exactly_zero \
-              tests/test_extractor_v2.py::TestMasterList::test_operational_value_carve_out_surfaces \
+uv run pytest tests/test_extractor_v2.py::TestMasterList::test_operational_value_carve_out_surfaces \
               tests/test_8501_capture_path_anchor.py \
               tests/test_graph_census_7949.py \
               tests/eval/write_path/test_score_qualifiers.py -q -p no:cacheprovider

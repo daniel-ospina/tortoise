@@ -11,6 +11,29 @@ aboutObjects: "#7949, #9080, #9075, #9076, #9077, #9073, #9116, #5199, #5333, #7
 
 # Capstone evidence — `#7949` / `#9080` (extractor-v4, E1–E5)
 
+> ⛔ **THIS BUNDLE IS ARCHIVAL. `#15731` deleted the `#7949`/`#9075` pin set that graded it** (under
+> the `#14948` ruling *"measuring the artifact is not measuring the product"*):
+> `tools/capstone_preregistration_check.py`, `tests/test_7949_capstone_measure.py`,
+> `tests/test_7949_capstone_verdict_check.py`, `tests/test_7949_c2_door.py`,
+> `tests/test_7949_e5_population_reconcile.py`, `tests/test_7949_e5_section10_writeback.py`,
+> `tests/test_capstone_a_rows_10982.py`, `tests/test_capstone_preregistration_9075.py` and
+> `tests/test_e1_e2_measurement.py`.
+> **So every sentence in this document that says ONE OF THOSE PATHS "guards", "pins", "grades",
+> "reds" or "refuses" something describes a pin that NO LONGER EXISTS** — the numbers below are the
+> committed evidence of the runs that produced them, not a live re-derivation, and nothing reds if
+> one of those claims is contradicted. ⚠️ Pins OUTSIDE that set are unaffected by this banner —
+> `tests/test_extractor_v2.py`, `tests/test_value_gate_4899.py`, `tests/test_graph_census_7949.py`,
+> `tests/test_8501_capture_path_anchor.py`, `tests/test_10988_a4_label_coverage.py` and the
+> `tests/eval/write_path/` scorers all exist and still run, so this banner must not be read as
+> retiring them. Two tools this bundle cites still EXIST but are **ungraded**:
+> `tools/capstone_verdict_check.py` and `tools/e1_e2_census_check.py` — the pins that read them went
+> with the suite, and this PR's own `tools/ci_selection.py` records that no surviving test reads
+> either file, so a change to one takes the docs-only early return. The paragraphs are kept in
+> their original tense on purpose:
+> this is the record as it was committed, and rewriting each one to the past tense would make the
+> document claim a maintenance history it does not have. The same retirement applies to any *command*
+> in this bundle that invokes a deleted path (see the ARCHIVAL NOTE beside the reproduce block).
+
 **Measured at:** `027c8c1ab` on branch `feat/9080-tm` (2026-10-20, after merging `origin/main` at `78ef670d3`) — that
 is the stamp of the shipped REFUSAL log (`capstone.log`), and it is kept because the file is
 kept. ⚠️ **`027c8c1ab` is branch-only, and the honest statement of what that costs is narrower than
@@ -749,6 +772,14 @@ python3 -c "print(open('/tmp/e5-rescore.json','rb').read() == \
 > pin suite under the `#14948` ruling (*"measuring the artifact is not measuring the
 > product"*). The probe now exits with that message rather than an `ImportError`, and the
 > numbers above are the committed evidence of that run — they are NOT a live re-derivation.
+> ⛔ **The same retirement covers every other present-tense sentence in this bundle about that
+> module** — `check_single_measured_log`, `_log_declares_no_measurement`, the
+> `DOCUMENT_SHA_PIN`/`check_machine_record` arm, and the
+> `--dir docs/evidence/7949-capstone` command: they record the gate **as it stood while it
+> existed**. Nothing here is a live check, and nothing reds if one of those behaviours is
+> contradicted. The paragraphs are kept rather than rewritten to the past tense individually so
+> the measured record stays as it was committed. The deleted **test files** that graded this
+> bundle are enumerated in the banner at the top of this document.
 > Re-deriving them means porting the two calls the probe makes: `parse_pins` (which still
 > exists, in `tools/s3_prior_ablation.py`) and `derive_corpus_facts`, which survives
 > nowhere.
