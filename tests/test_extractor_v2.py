@@ -4243,11 +4243,14 @@ class TestClassifyStage:
         register's key format is pinned directly by
         ``test_kind_freeze_register_is_section_aware`` below.
 
-        ⛔ A zero count is only meaningful when the pass was ARMED, so the two
-        preconditions are asserted too: the classify-later pass is enabled, and
-        the classifier did type at least one item (so the register has an entry
-        to leak). A run that disables the pass outright is NOT caught here —
-        ``test_kind_preservation_restamp_observable`` is what fails there.
+        ⛔ A zero count is only meaningful when the pass was ARMED. It is not
+        asserted separately here, and deliberately so: `classify_later.enabled`
+        and `s2.assigned_knn` were tried and REMOVED — no mutant can redden
+        either without first reddening `ent["kind"] == "core:plan"` above
+        (measured: forcing `classify_later = False` reds the entity-kind row
+        with `core:other`), so they were un-attributable assertions. The
+        pass-disabled class itself is covered by
+        `test_kind_preservation_restamp_observable` (`assert ... >= 1` there).
         """
         s2 = {"entities": [
             {"name": "plan", "kind": "unclassified",
@@ -4271,14 +4274,8 @@ class TestClassifyStage:
         assert ent["kind"] == "core:plan"
         assert pt["pointKind"] == "statement"
         # ⛔ the discriminating assertion: a section-blind register would stamp
-        # the untyped point from the entity's kind and count 1 (measured). The
-        # two preconditions pin the CONFIGURATION the zero is read under (the
-        # pass is switched on, and the classifier typed an item so the register
-        # has an entry) — they do NOT prove the pass executed: both stay true
-        # under a pass disabled at the `if`, which is why that class is covered
-        # by `test_kind_preservation_restamp_observable`, not here (measured).
-        assert out["classify_later"]["enabled"] is True
-        assert out["classify_later"]["s2"]["assigned_knn"] >= 1
+        # the untyped point from the entity's kind and count 1 (measured under
+        # the both-sites mutant).
         assert out["classify_later"]["restamp_overrides"] == 0
 
     def test_kind_freeze_register_is_section_aware(self):
