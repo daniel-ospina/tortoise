@@ -80,9 +80,16 @@ def test_the_offline_receipt_measures_the_four_axes_within_isolation(receipt):
             assert row["identity_dimensions"], row["category"]
             assert row["supersede_allowed"] is False, row["category"]
         else:
-            # A changed VALUE is the one case UPDATE exists for.
-            assert row["decision"] == "UPDATE", row["category"]
+            # A changed VALUE is the one case a value revision exists for. ⛔ The
+            # OUTCOME WORD is not asserted: the tool discloses that a value
+            # revision is "recorded, not graded", and Work Unit 2 renames this
+            # outcome (`UPDATE` -> `SUPERSEDE`). Pinning the word would red on a
+            # designed change and invite a re-pin.
+            assert isinstance(row["decision"], str) and row["decision"], row["category"]
     assert receipt["axes"]["never_across"]["rivals_supersedable"] == 0
+    # The other half of D12/O4: a rival may be neither folded NOR superseded, and
+    # a fold-only predicate cannot see a silent retirement.
+    assert receipt["metrics"]["never_across_rivals_superseded"] == 0
 
     # Isolation: no external target was contacted. The temp-graph check is
     # derived from the FILESYSTEM, not from the receipt's own self-report.
@@ -123,6 +130,15 @@ def test_the_receipt_keeps_precision_separate_from_recall(receipt):
                  "reingest_llm_calls"):
         assert isinstance(metrics[name], int), name
 
+    # ⛔ A fold the shipped handler SKIPPED links nothing. Recounted here from the
+    # rows so a regression in the tool's own bookkeeping cannot pass: the recall
+    # metric must never improve on a witness-loss state.
+    corpus = receipt["axes"]["paraphrase_reingest"]["corpus_pair"]
+    attachable = sum(1 for r in corpus["second_ingest"]
+                     if not r["minted"] and not r["skipped_fold"])
+    assert corpus["source_attachments"] == attachable
+    assert corpus["folded"] == attachable
+
     # The two id spellings answer different questions and are both reported:
     # the shipped handler gates the fold on the surviving Point's `pt_` prefix,
     # so a single spelling would hide either a fold the product cannot perform
@@ -135,6 +151,36 @@ def test_the_receipt_keeps_precision_separate_from_recall(receipt):
     # so a before/after comparison can never move for a run-to-run reason.
     assert baseline._axis_exact_reingest() == receipt["axes"]["exact_reingest"]
     assert baseline._axis_never_across() == receipt["axes"]["never_across"]
+
+
+def test_an_offline_run_gives_the_callers_environment_back():
+    """The scrub is scoped — an in-process caller keeps its own backends.
+
+    ⛔ This is the #2062 class, measured on this file's first review: the tool
+    pops `TORTOISE_DB_URI` and 16 more names, and this test suite is an
+    IN-PROCESS caller. Without a restore, every module collected later in the
+    same pytest process loses the lane URI and the docker leg silently
+    certifies embedded behaviour (and `embedded_only` tests stop skipping).
+    """
+    import os
+
+    keep = {
+        "TORTOISE_DB_URI": "docker://:pw@127.0.0.1:19001/probe",
+        "TORTOISE_RECORD_DSN": "postgresql://u:p@127.0.0.1:5432/probe",
+        "TORTOISE_SESSION_LLM_MOCK": "",
+    }
+    os.environ.update(keep)
+    try:
+        receipt = baseline.run_offline()
+        # The scrub really happened DURING the run, and is reported.
+        assert set(receipt["isolation"]["ambient_scrubbed"]) >= {
+            "TORTOISE_DB_URI", "TORTOISE_RECORD_DSN"}
+        # …and every value is back afterwards, exactly as it was.
+        for name, value in keep.items():
+            assert os.environ.get(name) == value, name
+    finally:
+        for name in keep:
+            os.environ.pop(name, None)
 
 
 def test_the_claim_ledger_still_separates_same_from_different():
@@ -184,6 +230,20 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     assert traded["safe"] is False
     assert traded["regressions"] == ["never_across_unsafe_folds"]
 
+    # A metric that VANISHES is a regression, not "ungraded": a refactor that
+    # renames a recall metric must not pass the gate silently.
+    dropped = _receipt()
+    del dropped["metrics"]["paraphrase_duplicate_points"]
+    vanished = baseline.compare(_receipt(paraphrase_duplicate_points=2), dropped)
+    assert vanished["safe"] is False
+    assert "paraphrase_duplicate_points" in vanished["regressions"]
+
+    # Two receipts from different instruments are not a before/after at all.
+    other_mode = _receipt()
+    other_mode["mode"] = "container"
+    mismatch = baseline.compare(_receipt(), other_mode)
+    assert mismatch["comparable"] is False and mismatch["safe"] is False
+
 
 def test_a_shared_or_live_graph_is_refused_before_anything_runs():
     """Isolation is a refusal, not a convention (#5084's shared instances)."""
@@ -195,6 +255,39 @@ def test_a_shared_or_live_graph_is_refused_before_anything_runs():
         with pytest.raises(baseline.IsolationError):
             baseline.assert_isolated_target(uri)
 
+    # A private port on a REMOTE host is not this lane's throwaway graph either:
+    # the port check alone certified it (measured in review).
+    for uri in (
+        "docker://:pw@prod-falkor.example.com:16420/scratch",
+        "docker://:pw@10.0.0.5:16420/scratch",
+    ):
+        with pytest.raises(baseline.IsolationError):
+            baseline.assert_isolated_target(uri)
+
     # This lane's own ephemeral port is the shape the tool accepts.
     baseline.assert_isolated_target(
         "docker://:falkordb@127.0.0.1:16420/xv15700_probe")
+
+
+def test_the_env_scrub_restores_names_the_run_itself_sets():
+    """A variable SET inside the scrub must not survive it either.
+
+    The `--container` lane installs the lane URI and ports inside the block. A
+    restore that only replays names it POPPED left a DEAD `TORTOISE_DB_URI`
+    pointing at a container the same run had removed — the #2062 poisoning one
+    function over. `also_restore` is the mechanism that fixes it.
+    """
+    import os
+
+    for name in ("TORTOISE_DB_URI", "TORTOISE_TEST_DOCKER_PORT"):
+        os.environ.pop(name, None)
+    try:
+        with baseline._no_ambient_backends(
+                also_restore=("TORTOISE_DB_URI", "TORTOISE_TEST_DOCKER_PORT")):
+            os.environ["TORTOISE_DB_URI"] = "docker://:pw@127.0.0.1:1/dead"
+            os.environ["TORTOISE_TEST_DOCKER_PORT"] = "1"
+        assert "TORTOISE_DB_URI" not in os.environ
+        assert "TORTOISE_TEST_DOCKER_PORT" not in os.environ
+    finally:
+        for name in ("TORTOISE_DB_URI", "TORTOISE_TEST_DOCKER_PORT"):
+            os.environ.pop(name, None)

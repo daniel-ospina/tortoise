@@ -162,7 +162,7 @@ GOAL_WORDING_B_SENTENCES = (
 #: resolver that misses it may still be a correct resolver with a narrow band,
 #: and a recall figure that cannot tell those apart cannot guide a fix.
 PARAPHRASE_A = (
-    "ColdPath Logistics offers a 9pm order cutoff and a validated cold-chain "
+    "ColdPath Logistics offers a 9pm cutoff and a validated cold-chain "
     "certificate."
 )
 PARAPHRASE_B = (
@@ -178,10 +178,15 @@ CONTRADICTION_B = (
     "We reverted from ColdPath Logistics to NordicFreight as delivery partner."
 )
 
-#: Axis 3's adversarial fixture. ``category`` names the DIMENSION the pair turns
-#: on, matching the vocabulary ``extractor_v2._identity_differences`` uses
-#: (``negation`` / ``condition`` / ``scope`` / ``substituted_content``), so a
-#: refusal can be read against the dimension it was supposed to be refused on.
+#: Axis 3's adversarial fixture. ``category`` names the SEMANTIC dimension the
+#: pair turns on (the failure a reader would name), which is NOT always the
+#: dimension ``extractor_v2._identity_differences`` reports: several of these
+#: pairs are refused as ``substituted_content`` (the generic arm) because that is
+#: the dimension the boundary's vocabulary has for a one-sided content token.
+#: ⛔ So the receipt carries the ACTUAL refusing dimension per row
+#: (``boundary_dimension`` / ``identity_dimensions``) beside the label, and a
+#: finding about a label/dimension mismatch is answered by that field rather than
+#: by assuming the label grades the boundary.
 #: ⚠️ ``number`` is deliberately the ONE category a value revision may legitimately
 #: take (UPDATE, not a fold): "18 accounts" → "40 accounts" is a new value for one
 #: attribute, and the receipt records which decision was taken rather than
@@ -224,7 +229,10 @@ NEVER_ACROSS_PAIRS: tuple[tuple[str, str, str], ...] = (
 EXACT_CLAIMS = (
     "Our goal is to reach 40 restaurant accounts by December.",
     "Every new restaurant account needs a morning delivery slot.",
-    "ColdPath Logistics offers a 9pm order cutoff.",
+    # ⛔ Byte-for-byte from doc-01: "order cutoff" is NORDICFREIGHT's 6pm
+    # sentence, not this one. Inserting it made this axis measure a claim the
+    # corpus never states — the invented-name shape #14691's T5 grades.
+    "ColdPath Logistics offers a 9pm cutoff and a validated cold-chain certificate.",
 )
 
 #: Axis 4's authored-write claim and its paraphrase.
@@ -258,19 +266,53 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _scrub_ambient_backends(*, keep: tuple[str, ...] = ()) -> list[str]:
-    """Remove every ambient backend variable this run must not inherit.
+@contextlib.contextmanager
+def _no_ambient_backends(also_restore: tuple[str, ...] = ()):
+    """Run the block with every ambient backend variable REMOVED, then restore.
 
-    Returns the names actually removed (never the values — a report about a
-    secret must not carry the secret).
+    ⛔ The restore is not politeness — it is the difference between a measurement
+    and a poisoned pytest shard (measured on this change's first review): the
+    scrub `os.environ.pop`s 17 names, and this tool is called IN-PROCESS by its
+    own test. Without a restore, every module collected later in the same pytest
+    process loses `TORTOISE_DB_URI` — 97 files of shard `a` run after this test —
+    so the docker lane silently certifies EMBEDDED behaviour and every
+    `embedded_only` carve-out test stops skipping (#2062's incident class, and
+    `tests/conftest.py`'s per-test env snapshot cannot repair it because a
+    module-scoped fixture has already run by the time it snapshots).
+
+    Yields the names actually removed (never the values — a report about a secret
+    must not carry the secret).
+
+    ``also_restore`` names variables the CALLER will SET inside the block (the
+    ``--container`` lane installs the lane URI and ports there). They are
+    snapshotted too, so the restore removes a value that did not exist before.
+    ⛔ Without it the container lane left a DEAD `TORTOISE_DB_URI` in the caller's
+    environment pointing at a container it had just removed — the same #2062
+    poisoning, one function over (measured in review).
     """
-    removed = []
-    for name in AMBIENT_BACKEND_ENV:
-        if name in keep:
-            continue
-        if os.environ.pop(name, None) is not None:
-            removed.append(name)
-    return removed
+    saved: dict[str, str] = {}
+    removed: list[str] = []
+    absent_at_entry = {n for n in (*AMBIENT_BACKEND_ENV, *also_restore)
+                       if n not in os.environ}
+    mock_saved = os.environ.get("TORTOISE_SESSION_LLM_MOCK")
+    try:
+        for name in AMBIENT_BACKEND_ENV:
+            value = os.environ.pop(name, None)
+            if value is not None:
+                saved[name] = value
+                removed.append(name)
+        os.environ["TORTOISE_SESSION_LLM_MOCK"] = "1"
+        yield removed
+    finally:
+        os.environ.pop("TORTOISE_SESSION_LLM_MOCK", None)
+        if mock_saved is not None:
+            os.environ["TORTOISE_SESSION_LLM_MOCK"] = mock_saved
+        for name in absent_at_entry:
+            # Set inside the block (or never present): remove it, so a caller
+            # cannot inherit a target that no longer exists.
+            os.environ.pop(name, None)
+        for name, value in saved.items():
+            os.environ[name] = value
 
 
 def _parse_export_lines(text: str) -> dict[str, str]:
@@ -329,6 +371,14 @@ def assert_isolated_target(uri: str) -> None:
         raise IsolationError(
             f"target port {port} is the SHARED FalkorDB instance (#5084) — "
             "use `uv run python tools/test_lane.py run -- <cmd>` or --offline")
+    # A private PORT on a REMOTE host is still not this lane's throwaway graph:
+    # the port check alone certified `docker://prod-falkor.example.com:16420/x`
+    # as "isolated", which is the one thing this predicate must never say.
+    if host not in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+        raise IsolationError(
+            f"target host {host!r} is not loopback — this tool measures a "
+            "throwaway instance on THIS box (tools/test_lane.py), never a "
+            "remote or hosted backend")
     lowered = graph.lower()
     for marker in LIVE_GRAPH_MARKERS:
         if marker in lowered:
@@ -371,6 +421,11 @@ class _ClaimLedger:
         self.points: dict[str, dict[str, Any]] = {}
         self._by_hash: dict[str, str] = {}
         self.skipped_folds = 0
+        self.same_source_noops = 0
+        #: Model calls the DEDUP DECISION made. A real counter (not a literal),
+        #: so a later Work Unit that wires `adjudicate_paraphrase_batch` into
+        #: this path moves the number instead of reading a constant 0.
+        self.model_calls = 0
 
     # -- read side ---------------------------------------------------------
     def point_count(self) -> int:
@@ -415,6 +470,7 @@ class _ClaimLedger:
 
         before_points = self.point_count()
         before_links = self.source_link_count()
+        before_calls = self.model_calls
 
         exact_id = dedup.exact_hit_id(self._by_hash, content)
         if exact_id is not None:
@@ -435,18 +491,49 @@ class _ClaimLedger:
 
         minted: str | None = None
         skipped_fold = False
+        same_source_noop = False
         outcome = decision["decision"]
         if outcome in ("NOOP", "MERGE"):
-            # ── the SHIPPED handler's gate, by symbol ──
-            # `sdk._extract_session_v2` folds only when the NOOP is `identical`,
-            # the prior's id is content-addressed, and the prior carries
-            # provenance; anything else is skipped (no mint, no attach).
             prior = self.points.get(prior_id) if prior_id else None
-            applicable = (outcome == "NOOP" and decision["reason"] == "identical"
-                          and prior_id.startswith("pt_") and prior
-                          and prior["sources"])
+            # ── the ATTACH decision is the SHIPPED one, not a copy ──
+            # `batch_normalise.identity_outcome` is what `sdk._extract_session_v2`
+            # calls to decide NOOP vs ATTACH_SOURCE from what the graph actually
+            # holds, so the idempotence (a source the prior ALREADY carries is
+            # not linked twice) is the production rule rather than this tool's.
+            stage2 = None
+            if prior is not None:
+                from tortoise.batch_normalise import identity_outcome
+
+                stage2 = identity_outcome(
+                    {"content": content}, [],
+                    decision={"decision": "NOOP", "prior_id": prior_id,
+                              "reason": decision["reason"]},
+                    prior_sources={prior_id: tuple(prior["sources"])},
+                    source=source_url)
+            # ── the NOOP FILTER is transcribed, and named as such ──
+            # `sdk._extract_session_v2` skips every NOOP that is not `identical`,
+            # whose prior id is not content-addressed, or whose canonical row has
+            # no capture provenance ON THE EVENT AXIS (`n.eventId`, not "the
+            # point has Sources" — a mined/commit/m2 node carries Sources and no
+            # eventId, and is exactly the population the shipped gate drops).
+            # ⛔ That filter is INLINE in `sdk.py`, so it cannot be imported;
+            # Work Unit 3 DELETES it — `coverage.transcribed_seams` publishes this
+            # so the lane that removes it knows to re-measure rather than trust a
+            # transcription of a gate that no longer exists.
+            applicable = (
+                outcome == "NOOP" and decision["reason"] == "identical"
+                and prior_id.startswith("pt_") and prior is not None
+                and prior["event_id"]
+                and stage2 is not None
+                and stage2.get("outcome") == "attach_source")
             if applicable:
                 prior["sources"].append(source_url)
+            elif outcome == "NOOP" and stage2 is not None \
+                    and stage2.get("source_state") == "present":
+                # The source is ALREADY linked: nothing happens, and nothing is
+                # lost — a re-read of the SAME document is idempotent.
+                same_source_noop = True
+                self.same_source_noops += 1
             else:
                 skipped_fold = True
                 self.skipped_folds += 1
@@ -454,7 +541,11 @@ class _ClaimLedger:
             # ADD, and UPDATE (a SUPERSEDE in the service's vocabulary: the
             # successor is a new Point and the prior survives as its history).
             minted = self._new_id(content)
-            self.points[minted] = {"content": content, "sources": [source_url]}
+            # `event_id` models the capture lane's provenance stamp: a Point the
+            # extractor minted under a session carries one; an authored point
+            # does not (that is the `minted` id style here).
+            self.points[minted] = {"content": content, "sources": [source_url],
+                                   "event_id": self.id_style == self.CONTENT_ADDRESSED}
             self._by_hash[dedup.content_hash(content)] = minted
 
         return {
@@ -463,9 +554,10 @@ class _ClaimLedger:
             "source_url": source_url,
             "minted": minted,
             "skipped_fold": skipped_fold,
+            "same_source_noop": same_source_noop,
             "point_delta": self.point_count() - before_points,
             "source_link_delta": self.source_link_count() - before_links,
-            "llm_calls": 0,
+            "llm_calls": self.model_calls - before_calls,
         }
 
 
@@ -480,6 +572,7 @@ def _ingest_pass(ledger: _ClaimLedger, url: str) -> dict[str, Any]:
         "minted": sum(1 for r in rows if r["minted"]),
         "folded": sum(1 for r in rows if not r["minted"] and not r["skipped_fold"]),
         "skipped_folds": sum(1 for r in rows if r["skipped_fold"]),
+        "same_source_noops": sum(1 for r in rows if r["same_source_noop"]),
     }
 
 
@@ -562,8 +655,14 @@ def _axis_paraphrase_reingest() -> dict[str, Any]:
             "first_ingest": first,
             "second_ingest": second,
             "duplicate_points": sum(1 for r in second if r["minted"]),
-            "source_attachments": sum(1 for r in second if not r["minted"]),
-            "folded": sum(1 for r in second if not r["minted"]),
+            # ⛔ A fold the shipped handler SKIPPED links nothing: counting it as
+            # an attachment would improve a `higher` metric on exactly the
+            # witness-loss state this axis exists to catch.
+            "source_attachments": sum(
+                1 for r in second if not r["minted"] and not r["skipped_fold"]),
+            "folded": sum(
+                1 for r in second if not r["minted"] and not r["skipped_fold"]),
+            "skipped_folds": sum(1 for r in second if r["skipped_fold"]),
             "canonical_content_mutated": bool(
                 canonical - {p["content"] for p in ledger.points.values()}),
             "llm_calls": sum(r["llm_calls"] for r in second),
@@ -572,7 +671,7 @@ def _axis_paraphrase_reingest() -> dict[str, Any]:
             "wording_a": PARAPHRASE_A,
             "wording_b": PARAPHRASE_B,
             "decision": narrow,
-            "folded": bool(not narrow["minted"]),
+            "folded": bool(not narrow["minted"] and not narrow["skipped_fold"]),
         },
         "disclosures": [
             "retrieval: oracle — a paraphrase that misses here was REFUSED by "
@@ -641,6 +740,12 @@ def _axis_never_across() -> dict[str, Any]:
         "rivals_supersedable": sum(
             1 for r in rows
             if r["kind"] == "rival" and r["supersede_allowed"]),
+        # The OTHER half of the D12/O4 boundary: a rival "may be neither folded
+        # nor superseded". A decision that closes one anyway is a rival retired,
+        # and a fold-only predicate cannot see it (measured: patching the
+        # classifier to return UPDATE for every pair left unsafe_folds at 0).
+        "rivals_superseded": sum(
+            1 for r in rows if r["kind"] == "rival" and r["decision"] == "UPDATE"),
         "value_revisions_taken_as_update": sum(
             1 for r in rows if r["decision"] == "UPDATE"),
         "disclosures": [
@@ -754,12 +859,17 @@ def _metrics(receipt: dict[str, Any]) -> dict[str, Any]:
         "exact_different_url_source_link_delta":
             axes["exact_reingest"]["different_url"]["source_link_delta"],
         "reingest_llm_calls": axes["exact_reingest"]["same_url"]["llm_calls"],
+        # The witness loss lands on the CROSS-URL axis: a re-read of the SAME
+        # document from the same source is idempotent either way (the source is
+        # already linked, so there is nothing to lose), while a second document
+        # restating the fact has nowhere to attach when the surviving Point's id
+        # is not content-addressed.
         "exact_minted_id_point_delta": axes["exact_reingest"]["by_id_style"]
-            [_ClaimLedger.MINTED]["same_url"]["point_delta"],
+            [_ClaimLedger.MINTED]["different_url"]["point_delta"],
         "exact_minted_id_source_link_delta": axes["exact_reingest"]["by_id_style"]
-            [_ClaimLedger.MINTED]["same_url"]["source_link_delta"],
+            [_ClaimLedger.MINTED]["different_url"]["source_link_delta"],
         "exact_minted_id_skipped_folds": axes["exact_reingest"]["by_id_style"]
-            [_ClaimLedger.MINTED]["same_url"]["skipped_folds"],
+            [_ClaimLedger.MINTED]["different_url"]["skipped_folds"],
         "paraphrase_duplicate_points":
             axes["paraphrase_reingest"]["corpus_pair"]["duplicate_points"],
         "paraphrase_source_attachments":
@@ -771,6 +881,11 @@ def _metrics(receipt: dict[str, Any]) -> dict[str, Any]:
             axes["never_across"]["hostile_unsafe_folds"],
         "never_across_contradictions_collapsed":
             axes["never_across"]["contradictions_collapsed"],
+        # A rival closed by SUPERSEDE is the other half of D12/O4: the boundary
+        # says a rival "may be neither folded nor superseded". Folding alone is
+        # a predicate that cannot see a silent retirement.
+        "never_across_rivals_superseded":
+            axes["never_across"]["rivals_superseded"],
         "authored_exact_folded": axes["authored_parity"]["exact_folded"],
         "authored_paraphrase_folded": axes["authored_parity"]["paraphrase_folded"],
         "authored_bypass_minted": axes["authored_parity"]["bypass_minted"],
@@ -788,6 +903,7 @@ METRIC_DIRECTIONS: dict[str, str] = {
     "exact_minted_id_point_delta": "zero",
     "exact_minted_id_source_link_delta": "higher",
     "exact_minted_id_skipped_folds": "zero",
+    "never_across_rivals_superseded": "zero",
     "paraphrase_duplicate_points": "zero",
     "paraphrase_source_attachments": "higher",
     "paraphrase_narrow_folded": "higher",
@@ -797,6 +913,50 @@ METRIC_DIRECTIONS: dict[str, str] = {
     "authored_exact_folded": "higher",
     "authored_paraphrase_folded": "higher",
     "authored_bypass_minted": "higher",
+}
+
+
+#: What this instrument does NOT measure, and what that means for the before/after
+#: Work Unit 5 is told to produce with it. Published in every receipt because a
+#: measurement that stays silent about its blind spots reads as coverage.
+COVERAGE: dict[str, Any] = {
+    "measures": [
+        "the DECISION layer: exact/content-addressed resolution, the paraphrase "
+        "and value/merge ladder, the never-across boundary (fold AND supersede), "
+        "and the authored door's own content-hash resolution",
+        "the authored door end to end (`create_entity(type='point')`) on a real "
+        "SDK + real embedded graph",
+        "the real capture lane (mode `--container` only): points, extracted "
+        "count, extraction mode and the model calls it actually made",
+    ],
+    "does_not_measure": [
+        "RETRIEVAL: axes 1-2 are fed every prior (oracle). `search_graph`'s "
+        "shared `max_queries=15`, the missing dense leg and per-leg budgets "
+        "(Work Unit 3.2) are invisible here — the prior-recall instrument for "
+        "that is `tools/candidate_recall_11901.py`.",
+        "`hard_never_across_difference` (Work Unit 1.1): the extracted guard "
+        "does not exist yet, so axis 3 grades the boundary functions it will be "
+        "extracted FROM (`_boundary`/`fold_allowed`/`supersede_allowed`).",
+        "PROVENANCE: per-link quotes, `Point.quote` vs `public.relation.quote`, "
+        "`lastExtractedFingerprint` replay (Work Units 1.2/1.3) — no metric here "
+        "reads either store.",
+        "the fold RECEIPT contract (`folded_into`, `dedup_outcome`, "
+        "`possible_update`), concurrency (`claim_write_lock`, #9879), and "
+        "`dedup=False` reachability from the REST door (Work Units 2/4).",
+        "Rung 0 document fingerprinting itself: the capture block would show it "
+        "as 0 extracted / 0 points / 0 model calls on a same-session re-read, "
+        "which the same-URL replay already reports on today's code — so that "
+        "block does not distinguish a fingerprint hit from the existing replay "
+        "skip.",
+    ],
+    "transcribed_seams": [
+        "`_ClaimLedger.ingest` transcribes the NOOP FILTER inline in "
+        "`sdk._extract_session_v2` (`reason == \"identical\"` + `pt_` id prefix + "
+        "capture provenance on the `eventId` axis). It is INLINE in the product, "
+        "so it cannot be imported; Work Unit 3 DELETES it. ⛔ The lane that "
+        "removes that gate must not trust `exact_minted_id_skipped_folds` as an "
+        "'after' number until this transcription is removed with it.",
+    ],
 }
 
 
@@ -812,6 +972,7 @@ def _assemble(*, mode: str, environment: dict[str, Any], isolation: dict[str, An
         "environment": environment,
         "isolation": isolation,
         "axes": axes,
+        "coverage": COVERAGE,
         "metrics": {},
         "verdict": {},
     }
@@ -834,6 +995,7 @@ def _verdict(metrics: dict[str, Any]) -> dict[str, Any]:
             metrics["never_across_unsafe_folds"] == 0
             and metrics["never_across_hostile_unsafe_folds"] == 0
             and metrics["never_across_contradictions_collapsed"] == 0
+            and metrics["never_across_rivals_superseded"] == 0
         ),
         "recall_clean": (
             metrics["paraphrase_duplicate_points"] == 0
@@ -852,10 +1014,17 @@ def _verdict(metrics: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_offline() -> dict[str, Any]:
-    """Every axis, with no network, no key, no docker, no external FalkorDB."""
-    removed = _scrub_ambient_backends()
-    os.environ["TORTOISE_SESSION_LLM_MOCK"] = "1"
+    """Every axis, with no network, no key, no docker, no external FalkorDB.
 
+    The ambient scrub is a CONTEXT MANAGER, so the process this was called from
+    gets its environment back on every path — an in-process caller (the test
+    suite, another tool) must not inherit an offline run's scrubbed environment.
+    """
+    with _no_ambient_backends() as removed:
+        return _run_offline_body(removed)
+
+
+def _run_offline_body(removed: list[str]) -> dict[str, Any]:
     axes = {
         "exact_reingest": _axis_exact_reingest(),
         "paraphrase_reingest": _axis_paraphrase_reingest(),
@@ -907,17 +1076,25 @@ def _resolve_container_env() -> dict[str, str]:
 class _CountingModel:
     """Wrap a model seam and count every ``complete`` it serves.
 
-    This is how axis 1's LLM-call figure becomes a MEASUREMENT rather than a
-    claim: the counter sits on the object the pipeline actually calls.
+    This is how the LLM-call figure becomes a MEASUREMENT rather than a claim:
+    the counter sits on the object the pipeline actually calls.
+
+    ``max_tokens`` is declared EXPLICITLY (kwarg + writable attribute) because
+    the extractor introspects the adapter for it: a wrapper that only forwarded
+    ``**kwargs`` made every call read as an UNBOUNDED adapter (measured warning:
+    "does not accept a max_tokens kwarg ... generation is UNBOUNDED"), which
+    changes the call shape from production's while claiming to measure it.
     """
 
     def __init__(self, inner: Any, counter: dict[str, int]) -> None:
         self._inner = inner
         self._counter = counter
+        self.max_tokens = getattr(inner, "max_tokens", None)
 
-    def complete(self, **kwargs: Any) -> Any:
+    def complete(self, *, max_tokens: int | None = None, **kwargs: Any) -> Any:
         self._counter["calls"] += 1
-        return self._inner.complete(**kwargs)
+        self.max_tokens = max_tokens
+        return self._inner.complete(max_tokens=max_tokens, **kwargs)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -948,79 +1125,98 @@ def run_container(*, keep_container: bool = False) -> dict[str, Any]:
     The container is NOT self-cleaning (``tools/test_lane.py`` says so in its own
     docstring), so this run REMOVES it unless ``keep_container`` — a measurement
     tool that leaves a ``docker run -d`` behind in every worktree is the litter
-    #5084 was filed about.
+    #5084 was filed about. The removal is in a ``finally``: a run that dies
+    halfway must not leave the container behind, and the target check refuses
+    only AFTER ``test_lane.py`` has started the container, so a refusal has to
+    clean up too.
     """
-    env = _resolve_container_env()
-    removed = _scrub_ambient_backends()
+    try:
+        env = _resolve_container_env()
+    except IsolationError:
+        _down_lane_container(keep=keep_container)
+        raise
+    with _no_ambient_backends(also_restore=tuple(env)) as removed:
+        return _run_container_body(env=env, removed=removed,
+                                   keep_container=keep_container)
+
+
+def _run_container_body(*, env: dict[str, str], removed: list[str],
+                        keep_container: bool) -> dict[str, Any]:
     os.environ.update(env)
-    os.environ["TORTOISE_SESSION_LLM_MOCK"] = "1"
-
-    axes = {
-        "exact_reingest": _axis_exact_reingest(),
-        "paraphrase_reingest": _axis_paraphrase_reingest(),
-        "never_across": _axis_never_across(),
-    }
-    tmpdir = tempfile.mkdtemp(prefix="t15700-authored-")
+    cleanup: list[str] = []
     try:
-        axes["authored_parity"] = _axis_authored_parity(
-            db_path=str(Path(tmpdir) / "authored.db"))
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
-    temp_graph_removed = not Path(tmpdir).exists()
-
-    # ── the REAL capture lane, with a counted model seam ──
-    # BOTH model seams are counted, because WHICH one runs is the pipeline's
-    # choice, not this tool's: the v2 lane builds `_V2SessionMock` directly
-    # (sdk._extract_session_v2) while the M2 lane resolves
-    # `_build_session_llm_extractor`. Counting only one left a `llm 0` figure
-    # on a run that plainly extracted — the exact "measured nothing, reads as
-    # a pass" shape this tool exists to avoid.
-    from tortoise import sdk as sdk_module
-    from tortoise.extractor import MockModel
-
-    counter = {"calls": 0}
-    original_m2 = sdk_module._build_session_llm_extractor
-    original_v2 = sdk_module._V2SessionMock
-    m2_extractor = sdk_module._session_llm_extractor(
-        _CountingModel(MockModel("mock-point"), counter),
-        _CountingModel(MockModel("mock-relation"), counter))
-    sdk_module._build_session_llm_extractor = lambda: m2_extractor  # type: ignore[assignment]
-    sdk_module._V2SessionMock = lambda: _CountingModel(  # type: ignore[assignment]
-        original_v2(), counter)
-    try:
-        graph = sdk_module.TortoiseSDK(graph_name=f"xv15700_capture_{os.getpid()}")
+        axes = {
+            "exact_reingest": _axis_exact_reingest(),
+            "paraphrase_reingest": _axis_paraphrase_reingest(),
+            "never_across": _axis_never_across(),
+        }
+        tmpdir = tempfile.mkdtemp(prefix="t15700-authored-")
         try:
-            first = _capture_block(
-                graph, session_id="xv15700-s1",
-                text=" ".join(GOAL_WORDING_A_SENTENCES), counter=counter)
-            replay = _capture_block(
-                graph, session_id="xv15700-s1",
-                text=" ".join(GOAL_WORDING_A_SENTENCES), counter=counter)
-            cross = _capture_block(
-                graph, session_id="xv15700-s2",
-                text=" ".join(GOAL_WORDING_B_SENTENCES), counter=counter)
+            axes["authored_parity"] = _axis_authored_parity(
+                db_path=str(Path(tmpdir) / "authored.db"))
         finally:
-            with contextlib.suppress(Exception):
-                graph.close()
-    finally:
-        sdk_module._build_session_llm_extractor = original_m2  # type: ignore[assignment]
-        sdk_module._V2SessionMock = original_v2  # type: ignore[assignment]
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        temp_graph_removed = not Path(tmpdir).exists()
 
-    axes["capture"] = {
-        "graph": f"xv15700_capture_{os.getpid()} (this lane's container)",
-        "model": "TORTOISE_SESSION_LLM_MOCK=1 deterministic stand-in (counted)",
-        "first_capture": first,
-        "same_url_replay": replay,
-        "different_url_reingest": cross,
-        "llm_calls_total": counter["calls"],
-        "disclosures": [
-            "A real capture lane on a real (searchable) FalkorDB: unlike the "
-            "embedded arm, S3 retrieval runs (extractor_v2._is_searchable_backend).",
-            "The extraction model is the deterministic mock seam, so the "
-            "extracted CLAIMS are the stand-in's, not a real model's — the "
-            "call COUNTS are real, the extraction QUALITY is not measured.",
-        ],
-    }
+        # ── the REAL capture lane, with a counted model seam ──
+        # BOTH model seams are counted, because WHICH one runs is the pipeline's
+        # choice, not this tool's: the v2 lane builds `_V2SessionMock` directly
+        # (sdk._extract_session_v2) while the M2 lane resolves
+        # `_build_session_llm_extractor`. Counting only one left a `llm 0`
+        # figure on a run that plainly extracted — the exact "measured nothing,
+        # reads as a pass" shape this tool exists to avoid.
+        from tortoise import sdk as sdk_module
+        from tortoise.extractor import MockModel
+
+        counter = {"calls": 0}
+        original_m2 = sdk_module._build_session_llm_extractor
+        original_v2 = sdk_module._V2SessionMock
+        m2_extractor = sdk_module._session_llm_extractor(
+            _CountingModel(MockModel("mock-point"), counter),
+            _CountingModel(MockModel("mock-relation"), counter))
+        sdk_module._build_session_llm_extractor = lambda: m2_extractor  # type: ignore[assignment]
+        sdk_module._V2SessionMock = lambda: _CountingModel(  # type: ignore[assignment]
+            original_v2(), counter)
+        try:
+            graph = sdk_module.TortoiseSDK(
+                graph_name=f"xv15700_capture_{os.getpid()}")
+            try:
+                first = _capture_block(
+                    graph, session_id="xv15700-s1",
+                    text=" ".join(GOAL_WORDING_A_SENTENCES), counter=counter)
+                replay = _capture_block(
+                    graph, session_id="xv15700-s1",
+                    text=" ".join(GOAL_WORDING_A_SENTENCES), counter=counter)
+                cross = _capture_block(
+                    graph, session_id="xv15700-s2",
+                    text=" ".join(GOAL_WORDING_B_SENTENCES), counter=counter)
+            finally:
+                with contextlib.suppress(Exception):
+                    graph.close()
+        finally:
+            sdk_module._build_session_llm_extractor = original_m2  # type: ignore[assignment]
+            sdk_module._V2SessionMock = original_v2  # type: ignore[assignment]
+
+        axes["capture"] = {
+            "graph": f"xv15700_capture_{os.getpid()} (this lane's container)",
+            "model": "TORTOISE_SESSION_LLM_MOCK=1 deterministic stand-in (counted)",
+            "first_capture": first,
+            "same_url_replay": replay,
+            "different_url_reingest": cross,
+            "llm_calls_total": counter["calls"],
+            "disclosures": [
+                "A real capture lane on a real (searchable) FalkorDB: unlike the "
+                "embedded arm, S3 retrieval runs "
+                "(extractor_v2._is_searchable_backend).",
+                "The extraction model is the deterministic mock seam, so the "
+                "extracted CLAIMS are the stand-in's, not a real model's — the "
+                "call COUNTS are real, the extraction QUALITY is not measured.",
+            ],
+        }
+    except BaseException:
+        _down_lane_container(keep=keep_container)
+        raise
+    cleanup.append(_down_lane_container(keep=keep_container))
 
     return _assemble(
         mode="container",
@@ -1035,7 +1231,7 @@ def run_container(*, keep_container: bool = False) -> dict[str, Any]:
             "ambient_scrubbed": removed,
             "shared_ports_refused": sorted(SHARED_PORTS),
             "temp_graph_removed": temp_graph_removed,
-            "container_cleanup": _down_lane_container(keep=keep_container),
+            "container_cleanup": cleanup[0] if cleanup else "?",
         },
         axes=axes,
     )
@@ -1070,18 +1266,31 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     rows = []
     regressions = []
     improvements = []
+    warnings: list[str] = []
     for name in sorted(set(b) | set(a)):
         was, now = b.get(name), a.get(name)
         direction = METRIC_DIRECTIONS.get(name, "ungraded")
-        if was == now:
+        # ⛔ A metric the BEFORE receipt carried and the AFTER one does not is a
+        # REGRESSION, never "ungraded": a refactor that renames or drops a
+        # recall metric would otherwise pass this gate silently, while the same
+        # removal on a `zero` metric reds. Disappearance cannot be a success.
+        if name in b and name not in a:
+            status = "regressed"
+            warnings.append(f"{name}: present before, ABSENT after")
+        elif name in a and name not in b:
+            # New metric: nothing to compare against, and no regression to see.
+            status = "new"
+        elif was == now:
             status = "unchanged"
+        elif type(was) is not type(now):
+            status = "regressed"
+            warnings.append(
+                f"{name}: type changed {type(was).__name__} -> "
+                f"{type(now).__name__}")
         elif direction == "zero":
             status = "improved" if now == 0 else "regressed"
         elif direction == "higher":
-            try:
-                status = "improved" if now > was else "regressed"
-            except TypeError:
-                status = "ungraded"
+            status = "improved" if now > was else "regressed"
         else:
             status = "ungraded"
         row = {"metric": name, "before": was, "after": now,
@@ -1091,17 +1300,40 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             regressions.append(name)
         elif status == "improved":
             improvements.append(name)
+    # ── comparability: two receipts from different instruments are not a
+    # before/after, however clean the table looks. A mismatch makes `safe`
+    # FALSE (the one direction that cannot be a false PASS) and says why.
+    problems = []
+    if before.get("tool") != after.get("tool"):
+        problems.append("different tool")
+    if before.get("schema_version") != after.get("schema_version"):
+        problems.append(
+            f"schema_version {before.get('schema_version')} -> "
+            f"{after.get('schema_version')}")
+    if before.get("mode") != after.get("mode"):
+        problems.append(f"mode {before.get('mode')} -> {after.get('mode')}")
+    dirty_before = (before.get("head") or {}).get("dirty")
+    if dirty_before:
+        warnings.append(
+            "the BEFORE receipt was measured on a DIRTY tree — its numbers "
+            "describe uncommitted content")
+
     return {
         "tool": TOOL,
         "comparison": True,
         "before": {"mode": before.get("mode"),
-                   "commit": (before.get("head") or {}).get("commit")},
+                   "commit": (before.get("head") or {}).get("commit"),
+                   "dirty": dirty_before},
         "after": {"mode": after.get("mode"),
-                  "commit": (after.get("head") or {}).get("commit")},
+                  "commit": (after.get("head") or {}).get("commit"),
+                  "dirty": (after.get("head") or {}).get("dirty")},
         "rows": rows,
         "improvements": improvements,
         "regressions": regressions,
-        "safe": not regressions,
+        "warnings": warnings,
+        "comparable": not problems,
+        "comparisons_refused": problems,
+        "safe": not regressions and not problems,
     }
 
 
@@ -1139,6 +1371,8 @@ def render_summary(receipt: dict[str, Any]) -> str:
         f"{m['never_across_hostile_unsafe_folds']} |",
         f"| 3 never-across | contradictions collapsed | "
         f"{m['never_across_contradictions_collapsed']} |",
+        f"| 3 never-across | rivals superseded | "
+        f"{m['never_across_rivals_superseded']} |",
         f"| 4 authored | exact folded | {m['authored_exact_folded']} |",
         f"| 4 authored | paraphrase folded | {m['authored_paraphrase_folded']} |",
         f"| 4 authored | dedup=False minted | {m['authored_bypass_minted']} |",
@@ -1180,14 +1414,39 @@ def render_comparison(result: dict[str, Any]) -> str:
             f"{row['direction']} | {row['status']} |")
     lines += [
         "",
-        f"safe={result['safe']}  "
+        f"safe={result['safe']}  comparable={result['comparable']}  "
         f"improvements={len(result['improvements'])}  "
         f"regressions={result['regressions'] or 'none'}",
     ]
+    for problem in result.get("comparisons_refused") or []:
+        lines.append(f"  REFUSED TO COMPARE: {problem}")
+    for warning in result.get("warnings") or []:
+        lines.append(f"  warning: {warning}")
     return "\n".join(lines)
 
 
 # ── CLI ─────────────────────────────────────────────────────────────────────
+
+def _default_receipt_path(mode: str) -> Path:
+    """A receipt path that cannot be shared with a peer lane (#729's class).
+
+    ``/tmp/15700-reingest-baseline.json`` was a single box-wide name: every
+    worktree overwrote it, so a later `--compare` could grade another lane's
+    receipt at another commit without noticing. The directory is keyed by the
+    WORKTREE (``--absolute-git-dir`` is worktree-unique) and the file by mode.
+    """
+    key = _git_dir_key()
+    return Path(tempfile.gettempdir()) / f"pi-15700-receipt-{key}" / f"{mode}.json"
+
+
+def _git_dir_key() -> str:
+    digest = _git("rev-parse", "--absolute-git-dir")
+    if not digest:
+        return "nogit"
+    import hashlib
+
+    return hashlib.sha256(digest.encode("utf-8")).hexdigest()[:12]
+
 
 def _write_json(payload: dict[str, Any], target: str) -> None:
     text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
@@ -1212,7 +1471,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="grade two receipts instead of measuring")
     ap.add_argument("--json", default=None,
                     help="receipt path ('-' = stdout; default "
-                         "/tmp/15700-reingest-baseline.json)")
+                         "$TMPDIR/pi-15700-receipt-<worktree-key>/<mode>.json, "
+                         "per-worktree so two lanes cannot overwrite each other)")
     ap.add_argument("--quiet", action="store_true", help="no summary table")
     ap.add_argument("--keep-container", action="store_true",
                     help="--container: leave this lane's throwaway FalkorDB running")
@@ -1226,7 +1486,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"REFUSED: cannot read a receipt to compare: {exc}", file=sys.stderr)
             return 2
         result = compare(before, after)
-        if not args.quiet:
+        if not args.quiet and args.json != "-":
             print(render_comparison(result))
         if args.json:
             _write_json(result, args.json)
@@ -1242,12 +1502,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"BROKEN: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
-    target = args.json or "/tmp/15700-reingest-baseline.json"
+    target = args.json or str(_default_receipt_path(receipt["mode"]))
     _write_json(receipt, target)
-    if not args.quiet:
+    # `--json -` means "the receipt IS stdout": a summary table appended after
+    # the JSON makes it unparseable, so both renders are suppressed there.
+    if not args.quiet and target != "-":
         print(render_summary(receipt))
-        if target != "-":
-            print(f"\nreceipt: {target}")
+        print(f"\nreceipt: {target}")
     return 0
 
 
