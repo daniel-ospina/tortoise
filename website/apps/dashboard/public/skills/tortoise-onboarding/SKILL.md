@@ -1272,9 +1272,10 @@ Tortoise.
    learned first so the user can correct misunderstandings, then ask only for
    material gaps that could change the decision.
 5. **Persist context as discovered, separating facts from assumptions.** File
-   verified facts with sources (`extractedFrom` / `source=`) and mark inferred
-   assumptions clearly so missing information never becomes fabricated
-   certainty.
+   verified facts with sources (`props={"source": {"url": ...}}` or
+   `tortoise_register_source` + `tortoise_link_entities(relation="extractedFrom", ...)`)
+   and mark inferred assumptions clearly so missing information never becomes
+   fabricated certainty.
 6. **Hand off to `tortoise-decide`**, then close by noting that the business
    context, evidence, and decision are now saved in Tortoise so future sessions
    and new evidence can build on them and reassess confidence automatically.
@@ -1301,7 +1302,9 @@ connection):
      wired to the **options** they judge (never to the decision Event).
    Rank candidates read-only with `tortoise_rank_options(decision=<decision_id>)`
    (which includes the decision's draft options without mutating committed
-   beliefs), and record the selection via `tortoise_choices` / `selectedIn`.
+   beliefs), group mutually exclusive alternatives with `tortoise_choices` if
+   applicable, and record the chosen option(s) via
+   `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`.
    (Legacy `pointKind="decision"`/`"option"` writes remain recognized by
    `decide-completed` for backward compatibility, but new decisions should use
    the Event + entity model above.)
@@ -1310,7 +1313,7 @@ connection):
 4. **Wire criteria → options** with `tortoise_link_entities` (`target_ids=[…]` selects the operator writer):
    - `criterion -[IMPL]-> option` — the criterion argues FOR the option,
    - `criterion -[NAND]-> option` — the criterion argues AGAINST the option.
-   A ranking needs ≥1 IMPL edge before `tortoise_check_confidence(recompute=True)` can
+   A ranking needs ≥1 IMPL edge before `tortoise_rank_options(decision=<decision_id>)` can
    produce signal.
 5. **Mitigate, don't NAND, for fit.** When a finding is true but matters
    less — or matters MORE — express it on the OPERATOR with
@@ -1370,10 +1373,13 @@ connection):
    replaced it with that modulator — it was never this multiplier's rule.
 6. **Options can IMPL/NAND each other** — two go well together (IMPL), three
    are mutually exclusive (NAND).
-7. **Rank + sanity-check.** Run `tortoise_check_confidence(recompute=True)` (anchors =
-   the decision/options) → present the ranked options with EP confidence AND the
-   *why*: the top edges that moved each option. Run `tortoise_graph_overview(section="structure_check")`
-   to confirm no orphaned operators.
+7. **Rank, sanity-check, and close.** Run `tortoise_rank_options(decision=<decision_id>)`
+   (read-only scenario over committed neighbourhood + this decision's drafts) →
+   present the ranked options with scenario confidence AND the *why*: the top
+   edges that moved each option. Run `tortoise_graph_overview(section="structure_check")`
+   to confirm no orphaned operators. Once the user chooses, record the winner(s)
+   via `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`
+   and stamp `endedAt` on the decision Event with `tortoise_update_knowledge`.
 
 ## 8. Capture-announcement COPY CONTRACT (W6 implements the trigger)
 

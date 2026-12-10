@@ -7091,8 +7091,8 @@ def tortoise_create_entity(type: str, name: str, props: Any = None,
     # `tortoise_diary_write` — the door `type="diary"` absorbs — never did, so
     # observing for the diary arm would be a product behaviour change smuggled
     # into a retirement (a diary entry flipping the dashboard to Connected).
-    # `subject`/`object`/`event`/`document` never observed either and must not
-    # start. See `_OBSERVING_ENTITY_TYPES` for the recorded set.
+    # `subject`/`object`/`document`/`diary` never observed and must not start;
+    # `event` observes ONLY persisted decision events (#15763) — see below.
     #
     # #3926: gate on the typed failure result, never on key presence — a user
     # prop named "error" must not suppress the observation.
@@ -11031,15 +11031,14 @@ def _maybe_onboarding_auto_complete(*,
       first memory").
     - ``decide-completed`` (label: "Make your first decision"): filed ONLY
       when the caller observed a decision-shaped write —
-      ``tortoise_file_decision`` succeeded, or ``tortoise_create_point``
+      ``tortoise_file_decision`` / ``tortoise_write_question`` succeeded,
+      ``tortoise_create_point`` / ``tortoise_create_entity(type="point")``
       PERSISTED a pointKind in ``DECISION_SHAPED_POINT_KINDS`` (``decision``
-      or ``option``). BOTH documented decide protocols are observed: the
-      generic MCP-tool protocol (``tortoise/onboarding/SKILL.md`` §7) files
-      one ``decision`` point per option, and the ``tortoise-decide`` skill
-      files each option as ``option`` — the same node under two labels
-      (#3916). A plain point write (e.g. the setup prompt's ``statement``)
-      observes no decision and must not claim one; ``criterion``/``evidence``
-      alone observe none either (a reason is not a decision).
+      or ``option``), or ``tortoise_create_entity(type="event")`` PERSISTED an
+      eventKind matching ``DECISION_SHAPED_EVENT_KINDS`` (``decision`` or
+      ``core:decision``, #15763). Ordinary events (meeting, deployment, etc.),
+      plain ``statement`` points, and ``criterion``/``evidence`` alone observe
+      no decision (a reason is not a decision).
     - ``catalog-presented`` (label: "Review the catalog"): NEVER inferred
       from a write. Its presentation is observed by the agent catalog
       checkpoint (``hosted_api._CHECKPOINT_STEPS``), or asserted by an
