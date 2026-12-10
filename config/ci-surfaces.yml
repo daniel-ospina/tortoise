@@ -14108,19 +14108,17 @@ slow_files:
 - test_abuse_integration.py
 - test_battery_r1_seed.py
 - test_battery_setup.py
-# ⛔ #10983 (C2) review round 11: `test_7949_c2_door.py` was here and is NOT
-# any more. It is named by TWO surfaces (`api` for `hosted_api.py`, `core` for
-# `extractor_v2.py` + the capstone bundle), and `classify_test_file` is
-# FIRST-match while `select()` subtracts EVERY `slow_files` entry from the fast
-# pool (`files -= slow`) without ever re-adding it to `slow_selected`. A
-# `slow_files` home therefore makes the pin run on NEITHER leg for one of the
-# two diffs that can move the door — the #6234 hole, pinned by
-# `test_every_slow_file_a_second_surface_names_runs_for_that_surface`. It stays
-# in the fast pool, exactly like `test_capture_install.py` (16.6s) and
-# `test_session_verify.py` (116.1s) — a 2-capture file of ~158s is the same
-# shape and the same compromise, stated rather than hidden.
-# ⓘ The two real captures are not left DB-less by the move: the FAST job
-# provisions its own FalkorDB (#6673), so they run against a graph there.
+# ⓘ HISTORY, not a criterion. `#10983` (C2) review round 11 kept
+# `test_7949_c2_door.py` in the FAST pool rather than `slow_files` because it was
+# named by TWO surfaces (`api` for `hosted_api.py`, `core` for `extractor_v2.py` +
+# the capstone bundle): `classify_test_file` is FIRST-match while `select()`
+# subtracts EVERY `slow_files` entry from the fast pool (`files -= slow`) without
+# re-adding it to `slow_selected`, so a `slow_files` home makes such a file run on
+# NEITHER leg for one of the diffs that can move it — the #6234 hole, still pinned
+# by `test_every_slow_file_a_second_surface_names_runs_for_that_surface`.
+# ⚠️ That file was DELETED by `#15731` (the `#7949`/`#9075` document-pin suite, per
+# the `#14948` ruling), so there is no row for it here any more. The `#6234` rule
+# above is why nothing was moved into `slow_files` on the way out.
 - test_capture_session.py
 - test_ci_selection.py
 - test_client_surface.py

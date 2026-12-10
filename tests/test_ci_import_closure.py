@@ -546,10 +546,14 @@ def test_artifact_names_cover_the_three_legs_whose_upload_is_not_the_job_name():
     the step's `with: name:` evaluates to, which `upload-artifact` documents as an
     arbitrary user label.
     """
-    # python-ci.yml:3706 has no `name:`; :3856 uploads the LITERAL — no `test-`.
+    # The `test-record-postgres` job has no `name:`; its upload step writes the
+    # LITERAL `pytest-log-record-postgres` — no `test-` prefix. (Constructs, not
+    # line numbers: the numbers this comment carried were thousands of lines
+    # wrong by #15731 and nothing graded them.)
     assert "pytest-log-record-postgres" in artifact_names_for_job(
         "test-record-postgres")
-    # same shape: job :3167 (no `name:`), literal upload at :3327.
+    # same shape: the `test-d14-hosted-api` job declares no `name:` either, and
+    # its upload step writes the literal `pytest-log-d14-hosted-api`.
     assert "pytest-log-d14-hosted-api" in artifact_names_for_job(
         "test-d14-hosted-api")
     # bare matrix name = shard 0: `name:` suffix '' but artifact label 'a'.
@@ -559,7 +563,7 @@ def test_artifact_names_cover_the_three_legs_whose_upload_is_not_the_job_name():
 def test_the_bare_carve_out_artifact_label_matches_the_selector():
     """The `-a` above is NOT a guess about shard 0 — it is read off the selector.
 
-    `python-ci.yml:3133` names the upload with `matrix.label`, while the job's
+    `python-ci.yml:3897` names the upload with `matrix.label`, while the job's
     display name uses `matrix.suffix`; `carve_shard_entries` sets `suffix=''` and
     `label='a'` for shard 0. Pin the two together, so a future re-labelling of
     shard 0 breaks HERE (one line) instead of silently mis-naming three legs.
@@ -1719,8 +1723,8 @@ def test_an_always_on_legs_failure_is_scored_not_absolved(monkeypatch, capsys,
     """P2: the always-on legs are unioned into today's selection — AND into the
     derived one, which is where the shipped code dropped them (F2 at `a746139ba`).
 
-    `test-record-postgres` runs four files on EVERY PR (`python-ci.yml:3706`, the
-    literals at `:3819-3822`), and the harness reads its junit as ground truth. A
+    `test-record-postgres` runs four files on EVERY PR (its own job in
+    `python-ci.yml`, the literals listed in the `ALWAYS_ON_LEG_FILES` block), and the harness reads its junit as ground truth. A
     docs-only or `tools/`-only diff takes the tier-1 early return, so those files
     were outside `current_rel` before — and `misses_for` called the failure
     `not_in_current`, i.e. it blamed the existing selector for a test the selector

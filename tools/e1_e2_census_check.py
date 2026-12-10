@@ -56,6 +56,8 @@ finding. ⛔ Nothing in the tree closes that: `check_machine_record` (in
 ``pins.denominator_floors`` and never opens a log. It is an OPEN, stated residual —
 not one this module can delegate.
 
+⛔ STATUS (#15731, 2026-12): `tools/capstone_preregistration_check.py` was DELETED under the `#14948` ruling ("measuring the artifact is not measuring the product"), so the reference above is HISTORICAL — it names the tool that used to own this rule, not a live sibling. Nothing enforces it in CI any more; re-read it from git at a pre-#15731 commit if needed.
+
 Printing is not enough on its own: every finding below fails the run, because a
 log that omits its denominator is exactly the artifact this epic exists to refuse.
 That includes OMITTING IT ENTIRELY: the disclosure set is REQUIRED (four arms by

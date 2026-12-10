@@ -67,6 +67,7 @@ marked green off closed children, with no artifact at all. This closes that.
         registration), and it fires only for GREEN rows — which is why a bundle
         can pass here and still red there (#9089 review P2). Do not grow a third
         copy of this rule: change `check_ordering` and let this row reference it.
+        ⛔ STATUS (#15731, 2026-12): `tools/capstone_preregistration_check.py` was DELETED under the `#14948` ruling ("measuring the artifact is not measuring the product"), so the reference above is HISTORICAL — it names the tool that used to own this rule, not a live sibling. Nothing enforces it in CI any more; re-read it from git at a pre-#15731 commit if needed.
     V6  non-green requires a named blocker (``#NNN``) — *name the blocking issue*;
         a ``refusal`` row must cite a capstone log that carries that row
     V12 a cited blocker that the blocker-state record reports **CLOSED** is a

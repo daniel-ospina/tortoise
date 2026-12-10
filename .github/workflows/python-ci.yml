@@ -5873,11 +5873,13 @@ jobs:
   # pinned to the repo's recorded version — instead of once in a job that cannot
   # block. Net CI cost is unchanged; the verdict is not.
   #
-  # ⛔ PLACED AT THE END OF THE FILE ON PURPOSE. Several docs cite this workflow
-  # by LINE (`python-ci.yml:5629` is the aggregate's `needs:`, the load-bearing
-  # surface I5 names), and `tests/test_ci_new_failure_gate.py` asserts every cite
-  # LANDS on the line it names. Appending here shifts nothing above it; inserting
-  # beside the other gate jobs would renumber all of them.
+  # ⛔ PLACED AT THE END OF THE FILE ON PURPOSE. Several docs used to cite this
+  # workflow by LINE (the aggregate's `needs:` above all, the load-bearing surface
+  # I5 names), and `tests/test_ci_new_failure_gate.py` asserted every cite LANDED on
+  # the line it named. ⚠️ #15731 deleted that pin under the #14948 ruling and
+  # de-numbered its cites to `python-ci-gate.needs`, so the remaining line numbers in
+  # the tree are ungraded prose. Appending here still shifts nothing above it;
+  # inserting beside the other gate jobs would renumber all of them.
   ruff:
     # #15475 added this job without the fork-PR guard #15267/#15408 made a property of EVERY
     # `pull_request`-reachable job that steps an `actions/checkout`. It is pool-eligible through
