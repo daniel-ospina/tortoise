@@ -132,6 +132,16 @@ Each row was applied to `tortoise/extractor_v2.py`, run, and reverted
    and the wrong direction to guess in is a false block. Same limit produces the
    time-bound pair "Alice ate breakfast" / "Alice ate dinner", which is two true
    facts and reads as one slot; both are residuals of a LEXICAL same-slot read.
+   ⛔ **And the contiguity rule is a PROXY for "one slot", so it narrows the class
+   without closing it**: two ADJACENT but distinct slots differ in a run of ≤
+   `_VALUE_SLOT_MAX_TOKENS` tokens, so "the pipeline runs staging nightly" /
+   "the pipeline runs production weekly" still reads as one substitution and
+   closes a claim that is still true (differing indices are adjacent, `[2, 3]`).
+   Every shape this PR's own positives and the probe exercise differs in exactly
+   ONE content token, so bounding the run to one would close it — at the cost of
+   refusing a genuine multi-token value change, which is a false block. That
+   trade-off is a decision, not a fix: filed under tortoise#15720 with the
+   reproduction rather than guessed at here.
 4. **A lower-cased name in a non-subject slot** is not caught: `_proper_nouns`
    reads capitalisation, so "owned by alice" / "owned by bob" would read as a
    value swap. A capitalised spelling is refused, and both that refusal and the
