@@ -9833,6 +9833,38 @@ def _parse_transcript(text: str) -> list:
     return turns
 
 
+#: How much of a PROSE error body to keep. Nothing reads these by structure.
+_ERROR_BODY_CHARS = 500
+#: How much of a MACHINE-READABLE error body to keep — generous on purpose, see
+#: :func:`_bounded_error_body`.
+_ERROR_JSON_CHARS = 8192
+
+
+def _bounded_error_body(body: str) -> str:
+    """The refusal body, truncated ONLY where truncation cannot make it unreadable.
+
+    ⛔ A MACHINE-READABLE body is kept INTACT (up to a generous ceiling), because
+    cutting it mid-JSON is how a client loses the `code=` that decides what to DO.
+    Measured (#14700 review): the graph-layer "recording is disabled" `409` is
+    `512` bytes with a 36-char graph id, so the old unconditional ``[:500]`` slice
+    made the body unparseable — `_parsed_refusal_code` answered ``None``, the policy
+    refusal fell back to `capture_state_conflict`, and the capture was retried
+    forever with the wrong label. The TEAM sentence (256 bytes) fit, which is why
+    no existing test saw it: the truncation only bites the LONGER of the two arms.
+
+    A PROSE body stays bounded at 500 characters: nothing parses it, and an
+    unbounded diagnostic line is its own problem. The 8 KiB ceiling still bounds a
+    hostile or buggy server: `_parse_error_body` has already read the whole body
+    into memory, so this bounds the COPY that reaches logs and `status.json`.
+    """
+    if not isinstance(body, str):
+        return str(body)[:_ERROR_BODY_CHARS]
+    stripped = body.lstrip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        return body[:_ERROR_JSON_CHARS]
+    return body[:_ERROR_BODY_CHARS]
+
+
 def _session_post(api_key: str, api_url: str):
     """Build the POST callable the capture spool replays through (#3963).
 
@@ -9969,7 +10001,7 @@ def _session_post(api_key: str, api_url: str):
             except Exception:
                 advertised = None
             return _refused(PostOutcome(ok=False, status=e.code,
-                                        detail=body[:500],
+                                        detail=_bounded_error_body(body),
                                         retry_after_s=advertised))
         except URLError as e:
             return _refused(PostOutcome(ok=False, status=None,
@@ -10812,6 +10844,7 @@ def _cmd_session_drain(api_key: str, api_url: str,
     )
     from tortoise.capture_spool import (
         flush_spool,
+        refusal_code_list,
         refusal_label,
         reset_terminal_entries,
         spool_dir,
@@ -10891,7 +10924,8 @@ def _cmd_session_drain(api_key: str, api_url: str,
         # formatter, so the label cannot be lost here either.
         seen = summary.conflict_refusals
         # ⛔ THE CODE PRINTED IS THE RECORDABLE ONE, not the last entry the loop
-        # happened to see (review finding). `summary.conflict` is LAST-WINS
+        # happened to see (review finding) — and, only when nothing is recordable,
+        # the last one seen. `summary.conflict` is LAST-WINS
         # (`_flush_one` overwrites it per entry), while `conflict_record` is the
         # class no client-side wait clears — the one the box is actually IN, and
         # the one the operator must act on. Printing the last-observed conflict
@@ -10900,10 +10934,18 @@ def _cmd_session_drain(api_key: str, api_url: str,
         # label for two causes" confusion #14700 exists to remove, in the
         # direction where the advice ("it clears itself") is wrong. The recordable
         # class already exists at print time (`capture_spool`'s `conflict_record`
-        # arm) — it simply was not the value rendered. When nothing is recordable
-        # every conflict self-clears, so the last-observed one is then the honest
-        # answer and there is nothing to choose between them.
+        # arm) — it simply was not the value rendered. A conflict that is not
+        # recorded either clears itself (in-flight, or a wait) or RESOLVED inside
+        # the pass through the `conflict_skipped` branch (a peer drainer filed the
+        # same content first), so the last-observed one is then the honest answer.
         conflict = summary.conflict_record or summary.conflict
+        # #14700: the POLICY arm is TERMINAL — the entry was recorded and KEPT, not
+        # re-armed for a retry, so a line promising "deferred on their own backoff
+        # clock" would be false for it. Named on the same line as the code that
+        # decided it.
+        terminal = (" — TERMINAL: kept on disk, not retried (re-arm with "
+                    "'tortoise session drain --retry-terminal')"
+                    if conflict.get("terminal") else "")
         print(f"spool drain: capture conflict "
               f"({refusal_label(conflict.get('status'),
                                 str(conflict.get('detail') or ''))}"
@@ -10911,7 +10953,8 @@ def _cmd_session_drain(api_key: str, api_url: str,
               f"{summary.conflict_deferred} deferred on their own backoff clock"
               + (f", {summary.conflict_skipped} already filed by a concurrent "
                  f"writer (skipped)" if summary.conflict_skipped else "")
-              + "; NOT a capacity refusal, nothing was dropped",
+              + "; NOT a capacity refusal, nothing was dropped"
+              + terminal,
               file=_sys.stderr)
     # #4197: a store-only 2xx delivered by THIS drain is the same silent loss
     # the ledger exists to close — turns stored, no import receipt (by design),
@@ -10931,7 +10974,12 @@ def _cmd_session_drain(api_key: str, api_url: str,
     if summary.attempted or summary.discarded or summary.probe_refusals \
             or summary.held_by_backoff or summary.terminal:
         print(
-            f"spool drain: filed {summary.filed}, deferred {summary.deferred}, "
+            f"spool drain: filed {summary.filed}, deferred {summary.deferred} "
+            # #14700: WHICH refusal — `deferred N` alone counted refusals without
+            # naming one, so a 409 (a policy no wait clears) and a 429 (the box at
+            # its ceiling) read identically here. Total by construction, so no
+            # deferral is ever counted without a label.
+            f"({refusal_code_list(summary.refusal_codes)}), "
             f"skipped {summary.skipped} "
             f"({summary.held_by_backoff} waiting on backoff), "
             f"held back {summary.held_back}, "
