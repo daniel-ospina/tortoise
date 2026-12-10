@@ -4243,13 +4243,16 @@ class TestClassifyStage:
         register's key format is pinned directly by
         ``test_kind_freeze_register_is_section_aware`` below.
 
-        ⛔ A zero count is only meaningful when the pass was ARMED. It is not
-        asserted separately here, and deliberately so: `classify_later.enabled`
-        and `s2.assigned_knn` were tried and REMOVED — no mutant can redden
-        either without first reddening `ent["kind"] == "core:plan"` above
-        (measured: forcing `classify_later = False` reds the entity-kind row
-        with `core:other`), so they were un-attributable assertions. The
-        pass-disabled class itself is covered by
+        ⛔ The two config preconditions were tried and REMOVED
+        (`classify_later["enabled"] is True`, `classify_later["s2"]["assigned_knn"]
+        >= 1`): the same two are already asserted in
+        `test_flag_on_happy_path_assigns_pack_kinds`, and no BEHAVIOURAL mutant
+        can redden either without first reddening `ent["kind"] == "core:plan"`
+        above (measured: forcing `classify_later = False` reds the entity-kind
+        row with `core:other`). Only a report-only mutant — flipping the
+        `classify_later` census echo while the pass still runs — reddens them
+        alone, which is evidence about the record, not about behaviour. The
+        pass-disabled class is covered by
         `test_kind_preservation_restamp_observable` (`assert ... >= 1` there).
         """
         s2 = {"entities": [
