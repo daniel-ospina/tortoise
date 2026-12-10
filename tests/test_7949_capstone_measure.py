@@ -3994,10 +3994,11 @@ def test_the_flag_alone_is_not_a_witness_and_has_its_own_cause():
     `if classify_later and embed_list:` around `if items:` and
     `if classify_later and complete_list:` around `if items:`, and its fail-open
     `except` sits below each. The cause text names those sites by SYMBOL; the LINE
-    NUMBERS it also prints are navigational prose that nothing grades — #15510
-    deleted the pin species that graded them, because a line number re-stales on
-    every unrelated insert above it and its only repair was re-pinning (`ef231735b`
-    shifted every one of them by +4). A cause templated for the
+    NUMBERS it also prints are navigational prose that nothing grades — this
+    2026-12-10 cut deleted the last arms that graded them (#15510 had already deleted
+    the rest of that species), because a line number re-stales on every unrelated
+    insert above it and its only repair was re-pinning (`ef231735b` shifted every one
+    of them by +4). A cause templated for the
     surface NAME while citing the VET lines told a reader of the classify block
     that the VET pass's gate idled it — false: an idle classify block comes from no
     embed list or no classify ITEMS, and `embed_list` is only its first gate
@@ -5149,8 +5150,8 @@ def test_no_document_quotes_the_superseded_runs_e1_aux_numbers_as_current():
 #     `_EXTRACTOR_SITES` was the `extractor_v2.py` span table the flag-on/zero-activity
 #     causes were held to, and five helpers existed only to build it —
 #     `_extractor_lineno`, `_extractor_block`, `_extractor_cite`, `_extractor_range`,
-#     `_extractor_items_gate`, plus the module constant `_EXTRACTOR`. It had ALREADY
-#     re-staled, which is the point rather than bad luck: the causes cited
+#     `_extractor_items_gate`, plus the module constant `_EXTRACTOR`. The numbers it
+#     graded had ALREADY re-staled, which is the point rather than bad luck: the causes cited
 #     `extractor_v2.py:16752` for a flag that sits at `:16759`, and the record's
 #     `extractor_v2.py:12905` for a read that sits at `:12912` — every one of them
 #     +7, so the only "repair" was another hand-re-typed number. The BEHAVIOURAL
