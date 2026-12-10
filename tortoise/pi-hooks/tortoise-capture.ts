@@ -8371,16 +8371,21 @@ function reportFlush(
     // also counts 5xx/quota deferrals, so subtracting it here attributed another
     // entry's deferral to the conflict and suppressed the skipped clause.
     // ⛔ The CODE rendered is the RECORDABLE one, not the last entry the loop saw
-    // (review finding, both legs). `summary.conflict` is last-wins, while
+    // (review finding, both legs) — and, only when nothing is recordable, the last
+    // one seen. `summary.conflict` is last-wins, while
     // `conflictRecord` is the class no client-side wait clears — the one the box
     // is actually in. Rendering the last-observed conflict made a MIXED pass
     // name the benign in-flight race while `status.json` correctly said the
     // recording-disabled policy. ⛔ Both legs must NAME the same class — one
     // code-bearing formatter (`refusalCodeLine` / `refusal_label`) over the
     // RECORDABLE conflict (`summary.conflictRecord` /
-    // `summary.conflict_record`), and the same three CONFLICT-SCOPED counts — so
-    // a RECORDED conflict can never be mislabelled, and neither leg can name a
-    // class the other would not.
+    // `summary.conflict_record`) or, when NOTHING is recordable, the last-observed
+    // `summary.conflict` (`?? summary.conflict` / `or summary.conflict`): a conflict
+    // that is not recorded either clears itself (in-flight, or a wait) or RESOLVED
+    // inside this pass through the skipped branch (a peer drainer filed the same
+    // content), so last-wins is then the honest answer — and the same three
+    // CONFLICT-SCOPED counts — so a RECORDED conflict can never be mislabelled,
+    // and neither leg can name a class the other would not.
     //
     // ⚠️ SCOPE: this does NOT promise agreement with `status.json` for every
     // pass. `status.json`'s `reason` is decided by the ARM PRECEDENCE in
