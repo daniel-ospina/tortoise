@@ -9,9 +9,10 @@ contradiction decision is a seam with two slots, and neither hardcodes a vendor
 * ``escalate`` — **this** slot: ``(item_id, text, offered) -> str | None``, the
   caller's own model, asked when the closed-choice rung declines — ⛔ **and, when
   no decider is supplied at all, asked for EVERY ambiguous decision**
-  (``connection_dispatch._ask`` calls it whenever it is supplied). That
-  escalate-only shape is what ``TORTOISE_S3_DISPATCH_ESCALATE=1`` alone arms on the
-  capture path, so it is the maximum-network configuration, not the rarer one.
+  (``connection_dispatch._ask`` calls it whenever it is supplied). That escalate-only
+  shape is what ``TORTOISE_S3_DISPATCH_ESCALATE`` arms on the capture path (ON by
+  default since `#15629`, with an explicit ``=0`` as the escape hatch), so it is the
+  maximum-network configuration, not the rarer one.
 
 The slot had no implementation: ``connection_dispatch.triage_pairs`` consumes
 ``escalate`` and ``extractor_v2`` never supplied it, so the rung was

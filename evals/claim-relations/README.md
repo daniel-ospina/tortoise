@@ -112,10 +112,22 @@ printing the no-model baseline under the model's name.
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
 none          12/17     10/10       0/56      31      0          -      free  0.4-4 s
 jev           16/17     10/10       2/56       7     72          -  unpriced   17-32 s
-llm           15-16/17  10/10       2/56       7     72    0.00148    priced   48-52 s
-llm-escalate  14-15/17  10/10       2/56     7-19  12-24   0.00025-0.0005 priced   12-19 s
-jev+llm       16/17     10/10       2/56       7     72          -  unpriced   19-31 s
+llm           15-16/17  10/10       2/56       7     72    0.00148    priced   48-53 s
+llm-escalate  15-16/17  10/10       2/56     7-19  12-24   0.00025-0.0005 priced   12-19 s
+jev+llm       16/17     10/10       2/56       7     72          -  unpriced   18-31 s
 ```
+
+⛔ **`llm-escalate` IS NOW THE SHIPPED DEFAULT** (`#15629`, owner decision on
+`#14924` option B): `TORTOISE_S3_DISPATCH_ESCALATE` resolves ON when unset and the
+explicit `=0` is the escape hatch. **That row is the one to quote for a capture**;
+`jev+llm` is what both flags arm, and `llm` is a slot no production flag wires. The
+re-measured row at the head this became the default: **15–16/17 caught, 10/10
+replaced, 2 false alarms (both `subjective-003/004`, the aesthetic pairs the `#14924`
+ruling says ARE correctly recorded), 24 calls, `$0.00049`, ~19 s** — the two catch
+figures are two runs of the same command (`15/17` at this head, `16/17` on the
+authoring lane), not a range invented to cover a miss: the slot asks ONCE per pair, so
+a non-answer falls closed to `held`, which is the wobble the paragraph under the table
+already explains. Its false-alarm count did NOT move between those runs.
 
 ⛔ **THE CORPUS GREW TWICE, AND THE COLUMNS ARE NOT COMPARABLE ACROSS THOSE STEPS** —
 41 cases at `#15645`'s parent, **54** after `#15645` (the thirteen `continuity-0NN`

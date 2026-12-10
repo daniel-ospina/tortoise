@@ -1217,6 +1217,33 @@ def _capture_consent_default_on(monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_dispatch_escalate(monkeypatch):
+    """`#15629`: the escalate rung is PRODUCT-default-ON and TEST-default-OFF.
+
+    The owner's `#14924` option-B decision arms `TORTOISE_S3_DISPATCH_ESCALATE`
+    when it is unset, and that is what ships. This fixture is a SUITE default,
+    not a product one: a real user's environment never sets the variable, so a
+    real capture still runs the rung.
+
+    ⛔ WHY IT EXISTS. `extractor_v2` now constructs the rung on the capture path
+    by DEFAULT, so every test that drives `extract_session_v2` over a batch with
+    two comparable points would — on a box that exports a provider key — issue
+    one PAID model call per ambiguous pair and let a remote model decide a verdict
+    the test asserts (`held` vs `escalated`). That is a non-hermetic suite: green
+    in CI (no keys ⇒ the rung fails closed) and different on a developer's box.
+    Same class as `no_provider_keys` (#3695/#5477), and it is the reason this
+    fixture pins the EXPLICIT `"0"` rather than deleting the variable — deleting
+    it is now the ARMED state.
+
+    A test that wants the armed path declares it: `monkeypatch.delenv(...)` (the
+    product default) or `setenv(..., "1")`. Function-scoped and
+    `monkeypatch`-based, so the disarm cannot leak past the test that used it.
+    """
+    monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "0")
+    yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _serialize_embedded_construction():
     """#3546: install ONE process-wide embedded construction lock, once.

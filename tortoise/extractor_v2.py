@@ -1251,14 +1251,15 @@ def _s3_dispatch_jev_enabled() -> bool:
     wire: the ambiguous band's rung is a JEV closed ``choice`` through
     ``s2_decision_seam.classify_decider`` (the ladder's ``jev`` rung — 3 rounds,
     2-of-3 via ``batch_normalise.closed_choice``), and that is a NETWORK call on
-    the capture path for every ambiguous parent/predicate decision. Unarmed — and
-    ⛔ with ``TORTOISE_S3_DISPATCH_ESCALATE`` also unarmed, since #15629 added a
-    second rung — the dispatch is BAND-ONLY: the easy majority is decided
-    deterministically and an ambiguous decision is ``held`` (reported, never
-    guessed) — which is the same shape the eval measured, where no JEV credential
-    resolved at all. An earlier cut of this sentence said "unarmed, the dispatch is
-    BAND-ONLY" unconditionally, which stopped being true the moment the escalate
-    flag existed.
+    the capture path for every ambiguous parent/predicate decision. ⛔ Unarmed here
+    does NOT mean band-only: since #15629 the ESCALATE rung
+    (``TORTOISE_S3_DISPATCH_ESCALATE``) is ON by default and answers those pairs
+    with the box's own chat model. Only with THIS flag and
+    ``TORTOISE_S3_DISPATCH_ESCALATE=0`` together is the dispatch BAND-ONLY — the
+    easy majority decided deterministically, an ambiguous decision ``held``
+    (reported, never guessed). An earlier cut of this sentence read "unarmed, the
+    dispatch is BAND-ONLY" unconditionally, which stopped being true the moment the
+    escalate rung existed and again when it became the default.
 
     ⛔ Callers must be able to tell which shape ran, so the rung that answered is
     on every decision record (``connection_dispatch.stats.bands``) rather than
@@ -1272,10 +1273,21 @@ def _s3_dispatch_jev_enabled() -> bool:
 def _s3_dispatch_escalate_enabled() -> bool:
     """``#15629``: arm the dispatch's ``escalate`` rung — the caller's own model.
 
-    OFF by default, and it is a SEPARATE flag from ``TORTOISE_S3_DISPATCH_JEV``
-    on purpose: the Jev flag's meaning ("construct the seam's decider") stays
-    exactly what it was, so every existing armed configuration behaves
-    identically and an unarmed capture stays byte-identical to ``main``.
+    ⛔ **DEFAULT ON.** This rung ships armed (owner decision, ``#14924`` option B,
+    executed on ``#15629``): the ambiguous band is where the traffic on a real
+    capture is, and unarmed the dispatch writes nothing from it. Resolved through
+    :func:`env_flag` (#4097, the declared tristate contract) — unset/blank → **ON**;
+    an explicit falsy spelling (``0`` / ``false`` / ``no`` / ``off``) → OFF; an
+    explicit truthy spelling → ON; garbage → the default, never coerced. The
+    explicit ``=0`` IS the escape hatch, and it restores the pre-``#15629``
+    behaviour exactly: no rung constructed, no call made, every ambiguous pair
+    ``held``, writes nothing.
+
+    It is a SEPARATE flag from ``TORTOISE_S3_DISPATCH_JEV`` on purpose, and THAT one
+    stays OPT-IN: a Jev credential is not guaranteed on a customer box, this rung
+    needs only the box's ordinary chat model, and Jev buys nothing over it on the
+    eval corpus (both 16/17 caught, both 2 false alarms). Arming the decider must
+    never happen as a side effect of arming this slot.
 
     Armed, the dispatch is handed a second rung: the pairs the cheap checks
     cannot settle are put to the box's own chat model
@@ -1289,30 +1301,43 @@ def _s3_dispatch_escalate_enabled() -> bool:
     cheap checks cannot settle AND the closed-choice rung declines", which read as
     though escalate-only were the rarer shape; it is the opposite.
 
+    ⛔ **THE EVIDENCE IS THE ``llm-escalate`` ROW, and this slot is now the DEFAULT
+    rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus:
+    **15–16 of 17 disagreements caught, 10 of 10 replacements, 2 false alarms of 56,
+    $0.00049 for 24 calls, ~19 s** — the same catch rate as the Jev decider at a
+    third of the ``llm`` row's cost, and BOTH false alarms are the aesthetic pairs
+    (``subjective-003/004``), which the ``#14924`` ruling says ARE correctly
+    recorded as disagreements. The two catch figures are two runs of the same
+    command (``15/17`` at this head, ``16/17`` on the authoring lane), not a range
+    invented to cover a miss: the slot asks ONCE per pair, so a non-answer falls
+    closed to ``held``. ⚠️ An earlier cut of this docstring quoted stale figures for
+    this rung ("8–9 of 11 caught with 3 false alarms", "29 calls,
+    $0.00060"); those were measured on the 41-case corpus, a DIFFERENT population,
+    and they are replaced here rather than carried. The row is ±1 case between runs
+    because the slot asks ONCE per pair and the provider is not deterministic — a
+    missing answer falls closed to ``held``, so it can never turn into a wrong
+    write.
+
     Arming it on a box with no chat-model key fails CLOSED at call time
     (``llm_choice.ask`` returns ``None``) and the pair stays ``held``, which writes
     nothing.
+
     ⛔ The two flags are independent and BOTH are needed for the full ladder
-    (decider then escalate). ``TORTOISE_S3_DISPATCH_ESCALATE=1`` alone arms only
-    the ESCALATE slot — and ⛔ **it is NOT the ``llm`` row ``evals/claim-relations``
-    reports, which an earlier cut of this docstring claimed.** That row puts the
-    chat model in the DECIDER slot (``llm_choice.as_decider`` — 3 rounds, 2-of-3
-    agreement, ``rung: "jev"``), a slot NO production flag wires at all: the only
-    decider the capture path constructs is ``s2_decision_seam.classify_decider``.
-    The escalate slot is ALSO the ``jev+llm`` row's second leg, and that corpus never
-    reaches it because Jev answers every pair it is asked — so ``jev+llm`` is not
-    this flag's evidence either. ⛔ **Its evidence is the ``llm-escalate`` row**,
-    added after an earlier cut of this docstring claimed the rung "has no eval row of
-    its own": it does, and it is this flag's shape — the chat model in the ESCALATE
-    slot ALONE, one call per pair, 29 calls, `$0.00060`, 8–9 of 11 caught with 3
-    false alarms (``evals/claim-relations/README.md``, and the row is ±1 case between
-    runs because the provider is not deterministic at temperature 0). What is
-    additionally measured for the wiring is ``tests/test_15629_eval_mechanism_param.py``:
-    the slot is supplied when armed, nothing is supplied when unarmed, an arming
-    failure reaches the capture's warnings, and the rung's spend reaches the dispatch
-    receipt.
+    (decider then escalate). ⛔ **This slot is NOT the ``llm`` row
+    ``evals/claim-relations`` reports**, which an earlier cut of this docstring
+    claimed. That row puts the chat model in the DECIDER slot
+    (``llm_choice.as_decider`` — 3 rounds, 2-of-3 agreement, ``rung: "jev"``), a
+    slot NO production flag wires at all: the only decider the capture path
+    constructs is ``s2_decision_seam.classify_decider``. The escalate slot is ALSO
+    the ``jev+llm`` row's second leg, and that corpus never reaches it because Jev
+    answers every pair it is asked — so ``jev+llm`` is not this flag's evidence
+    either. What is additionally measured for the wiring is
+    ``tests/test_15629_eval_mechanism_param.py``: the slot is supplied when armed,
+    the explicit ``=0`` supplies neither rung, an arming failure reaches the
+    capture's warnings, the rung's spend reaches the dispatch receipt, and an armed
+    capture on a box with no chat-model key writes nothing.
     """
-    return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_ESCALATE"))
+    return env_flag("TORTOISE_S3_DISPATCH_ESCALATE", True)
 
 
 def _s4_delta_enabled() -> bool:
@@ -17694,11 +17719,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         try:
             from tortoise.connection_dispatch import dispatch_connections
 
-            # The ladder's model rung is ARMED only when the flag is set (see
-            # `_s3_dispatch_jev_enabled`): unarmed, the dispatch is band-only and
-            # an ambiguous decision is `held`. The decider is constructed here and
-            # called inside the dispatch, so an absent credential fails closed
-            # (`classify_tail` counts `unavailable` and assigns nothing).
+            # The ladder's CLOSED-CHOICE rung is armed only when `TORTOISE_S3_DISPATCH_JEV`
+            # is set (see `_s3_dispatch_jev_enabled`). ⛔ Leaving it unset does NOT make
+            # the dispatch band-only: the ESCALATE rung below is ON by default (#15629),
+            # so an ambiguous decision goes to the box's chat model and is `held` only
+            # when that rung cannot answer. Band-only needs BOTH flags off. The decider
+            # is constructed here and called inside the dispatch, so an absent
+            # credential fails closed (`classify_tail` counts `unavailable` and assigns
+            # nothing).
             _s3_decider = None
             if _s3_dispatch_jev_enabled():
                 try:
@@ -17711,10 +17739,12 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         f"({type(_dec_exc).__name__}: {_dec_exc}) — every "
                         "ambiguous decision stays held")
             # `#15629`: the ESCALATE rung — the caller's own chat model, behind its
-            # own flag (`_s3_dispatch_escalate_enabled`). Unarmed (the default) this
-            # is `None` and the dispatch is exactly what it was: the rung list on
-            # every decision record still says which rung answered, so a reader can
-            # tell the two shapes apart without this flag being inferred.
+            # own flag (`_s3_dispatch_escalate_enabled`). ⛔ ARMED BY DEFAULT since the
+            # owner's #14924 option-B decision, with an explicit `=0` as the escape
+            # hatch that restores the pre-#15629 behaviour exactly: no rung
+            # constructed, every ambiguous pair `held`. The rung list on every
+            # decision record still says which rung answered, so a reader can tell the
+            # two shapes apart without this flag being inferred.
             #
             # ⛔ The rung gets a caller-owned ``stats`` dict and its spend is folded
             # into ``connection_dispatch["stats"]`` below, because the ``escalate``

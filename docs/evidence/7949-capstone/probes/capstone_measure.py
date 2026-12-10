@@ -495,7 +495,7 @@ DOOR_PINNED_OFF = ("TORTOISE_SESSION_EXTRACTOR", "TORTOISE_EXTRACTOR",
                    # i.e. it moves the population this run measures under a header
                    # that would still claim the door held. Default-OFF, so pinning
                    # it OFF matches today's behaviour and needs no value.
-                   "TORTOISE_PARTIAL_GAP_FILL", "TORTOISE_S4_EMBED_JSON", "TORTOISE_S3_DISPATCH_ESCALATE")  # #14343 S4 embed JSON; #15629 escalate rung
+                   "TORTOISE_PARTIAL_GAP_FILL", "TORTOISE_S4_EMBED_JSON")  # #14343 S4 embed JSON
 
 #: Seams pinned to an EXPLICIT value because their ABSENT state is not neutral.
 #: ``TORTOISE_S4_DELTA`` is DEFAULT-ON (``env_flag(..., True)``); an ambient
@@ -524,7 +524,17 @@ DOOR_PINNED_ON = (("TORTOISE_S4_DELTA", "1"), ("TORTOISE_JSON_MODE", "1"),
                   # fire), which changes the population under a header that would
                   # still claim the door held. Pinned to the SHIPPED default, exactly
                   # as `TORTOISE_S4_DELTA`.
-                  ("TORTOISE_STATE_VALUE_VERBATIM", "1"))
+                  ("TORTOISE_STATE_VALUE_VERBATIM", "1"),
+                  # ⛔ `TORTOISE_S3_DISPATCH_ESCALATE` MOVED HERE from
+                  # ``DOOR_PINNED_OFF`` when `#15629` made the escalate rung
+                  # DEFAULT-ON (owner decision, `#14924` option B): an ABSENT value is
+                  # now the ARMED one, so a pop spends a chat-model call per ambiguous
+                  # pair and WRITES under a header that still reads ``<unset>`` — the
+                  # ``TORTOISE_VALUE_GATE`` failure above, one flip later, caught before
+                  # a re-take. NOT in ``ARM_OFF``: that tuple is mirrored by
+                  # ``e1_e2_scores._ARM_OFF_VARS``, which re-validates the COMMITTED
+                  # campaign logs and refuses an arm missing any key it lists.
+                  ("TORTOISE_S3_DISPATCH_ESCALATE", "0"))
 
 #: Every key a complete read-back carries — the pinned-off set plus the
 #: pinned-to set. A ``door_header``/``door_record`` handed an INCOMPLETE dict is
@@ -1843,27 +1853,27 @@ _IDLE_CITES: dict[str, str] = {
         "The extractor emits exactly this shape when the flag is ON and the list "
         "the VET pass would have worked on is empty: `vet_enabled` is computed "
         "BEFORE the `if not edus:` early return that emits {'enabled': "
-        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:16752, the "
-        "flag; :16756, the early return; :16787, its vet surface), and each VET "
-        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:20646), "
-        "`if vet_enabled and complete_list:` (:17336) — so "
+        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:16784, the "
+        "flag; :16788, the early return; :16819, its vet surface), and each VET "
+        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:20683), "
+        "`if vet_enabled and complete_list:` (:17368) — so "
         "a block that says enabled=true proves the FLAG, never that the pass "
         "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass` "
-        "returns {} on its fail-open path, :16412 and :16413)."
+        "returns {} on its fail-open path, :16445 and :16446)."
     ),
     "classify_later": (
         "The extractor emits exactly this shape when the flag is ON and the "
         "CLASSIFY pass had nothing to work on: `classify_later` is computed at "
-        "tortoise/extractor_v2.py:16721 (and set False when its classifier cannot "
-        "be constructed, :16746), the `if not edus:` early return emits "
+        "tortoise/extractor_v2.py:16753 (and set False when its classifier cannot "
+        "be constructed, :16778), the `if not edus:` early return emits "
         "{'enabled': classify_later, 's2': {}, 'union': {}, "
-        "'restamp_overrides': 0, 'slot_rekeys': 0} (:16783-16786), and each "
+        "'restamp_overrides': 0, 'slot_rekeys': 0} (:16815-16818), and each "
         "classify pass is gated on the LIST and then on a NON-EMPTY item set — "
-        "`if classify_later and embed_list:` (:17205) around `if items:` "
-        "(:17208), `if classify_later and complete_list:` (:17351) around "
-        "`if items:` (:17361) — so a block that says enabled=true proves the "
+        "`if classify_later and embed_list:` (:17237) around `if items:` "
+        "(:17240), `if classify_later and complete_list:` (:17383) around "
+        "`if items:` (:17393) — so a block that says enabled=true proves the "
         "FLAG, never that the pass ran. A FAILED classify pass leaves the same "
-        "empty stats (its fail-open `except` at :17221 / :17372)."
+        "empty stats (its fail-open `except` at :17253 / :17404)."
     ),
 }
 
