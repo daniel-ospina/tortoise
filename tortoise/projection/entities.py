@@ -902,6 +902,11 @@ _CONNECTOR_HASH_EXCLUDED: frozenset = frozenset({
     "source", "sourceUrl",
     "embedding",
     "event_id", "ts", "initiated_by", "agent_id", "actor_user_id",
+    # #15707 axis 3: the recording-audit trailer is envelope METADATA — a
+    # re-published connector item whose harness/model changed is the SAME item,
+    # so its content digest must not move (the same rule `actor_user_id` and
+    # `ts` follow one line up).
+    "recorded_by",
     "corrects", "_merge_run_id", "__runId",
 })
 
@@ -1950,6 +1955,15 @@ class _EntityHandlers:
         # rejects in `sdk._sanitize_props` / mcp `_SERVER_MANAGED_PROPS` are
         # where a tenant is told no.
         "contains_session",
+        # #15707 axis 3: the recording audit trail is ENVELOPE metadata (beside
+        # `actor_user_id`, which is not here because `#2600` scopes it to the
+        # event payload). It must never become a node property: a per-node copy
+        # would be a second home for one fact, would have to be folded through
+        # live/replay/record, and would drift. Owners' ruling 2026-12-09 is
+        # explicit — envelope + `audit_events.detail`, never `recordedBy` on a
+        # node.
+        "recorded_by",
+        "recording_context",
         # #10017 R2: the cache TIER is a placement declaration, never a node
         # property. Same shape as `contains_session` above — it rides a record
         # envelope, and `_persist_extra_props`' skip set is the only thing

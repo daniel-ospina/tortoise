@@ -7690,6 +7690,20 @@ async def _async_audit(
     # record user_agent=None instead of crashing.
     ua = (request.headers.get("user-agent")
           if getattr(request, "headers", None) is not None else None)
+    # #15707 axis 3: the recording audit trail rides the EXISTING
+    # `audit_events.detail` JSONB (owner ruling 2026-12-09 — no new column, no
+    # new table, and `org_id` is the tenant column, never `team_id`). This
+    # function is the ONE audit writer for the hosted lane, so both the REST
+    # door and the MCP capture path that reaches it through a request stand-in
+    # get the same trailer from one place. It OVERWRITES a caller-supplied
+    # `recorded_by` — an audit trail a caller can write is not an audit trail
+    # (`#2600`'s strip-and-ignore posture). Nothing is added when no recording
+    # identity resolves, so an unattributed write's detail stays byte-identical.
+    from tortoise import recording_context as _recording_context
+    _rec_ctx = _recording_context.resolve(actor_user_id=actor_user_id)
+    if _rec_ctx is not None:
+        detail = dict(detail or {})
+        detail["recorded_by"] = _rec_ctx.to_dict()
     await asyncio.to_thread(
         _audit_logger.append,
         org_id=org_id,

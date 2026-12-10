@@ -9163,6 +9163,37 @@ _current_actor_user_id: ContextVar[str | None] = ContextVar(
     "_current_actor_user_id", default=None)
 
 
+def _recorded_by_envelope() -> dict | None:
+    """#15707 axis 3 — the recording-audit dict for THIS write, or ``None``.
+
+    Resolved from `tortoise.recording_context` (a bound MCP/REST context first,
+    then the process environment), with the `#2600` server-resolved actor folded
+    in when there is one. ``None`` is the common case and it is deliberate: a
+    write with no harness/client/model/session identity keeps the journal
+    envelope byte-identical to what shipped before this feature, so nothing
+    that never declared a recorder starts recording one.
+
+    ⛔ The value NEVER becomes an epistemic `Source`. An agent that records a
+    fact read from an external document has that document as its `Source` and
+    this dict as its recorder; collapsing the two is provenance laundering and
+    is what the parent issue exists to stop.
+
+    Lazy import on purpose: `_emit_event` is on the write path for every
+    mutation, and a module-level import here would make one broken module take
+    every write down with it (the `#9208` posture the surrounding code states).
+    """
+    try:
+        from . import recording_context
+        ctx = recording_context.resolve(
+            actor_user_id=_current_actor_user_id.get())
+    except Exception:
+        return None
+    if ctx is None:
+        return None
+    recorded = ctx.to_dict()
+    return recorded or None
+
+
 def _is_uuid_shape(value: object) -> bool:
     """UUID-shaped string gate for actor aliasing (#2600). ``created_by`` is
     NOT always a human id: production mints store literal ``"api"``,
@@ -9337,6 +9368,17 @@ _SIGNUP_TOKEN_RECOVER_LOCK = threading.Lock()
 #: author-label residual — documented).
 _RESERVED_ACTOR_PROPS = frozenset(
     {"actor_user_id", "owner", "initiated_by", "agent_id"})
+
+#: #15707 axis 3: the recording-audit names are SERVER-OWNED, exactly like the
+#: `#2600` actor keys above. A caller that supplies one is STRIPPED AND IGNORED
+#: (never a 4xx — same posture as `_RESERVED_ACTOR_PROPS`, whose strip the
+#: owner ruling extends), because an audit trail a caller can write is not an
+#: audit trail. Kept in the same frozenset as the actor keys so the MCP
+#: boundary's mirror (`mcp_server._reject_server_managed_props`) cannot drift
+#: from it.
+_RESERVED_RECORDING_PROPS = frozenset(
+    {"recorded_by", "recordedBy", "recording_context"})
+_RESERVED_ACTOR_PROPS = _RESERVED_ACTOR_PROPS | _RESERVED_RECORDING_PROPS
 
 
 from tortoise.record_projection import (  # noqa: E402
@@ -17463,6 +17505,15 @@ class TortoiseSDK:
                     graph_payload = {}
             if actor is not None:
                 graph_payload["actor_user_id"] = actor
+            # #15707 axis 3: the recording audit trail, LAST (beside the
+            # `#2600` actor write above, as the owner ruling specifies) and
+            # ONLY when a context actually resolves. `RecordingContext.resolve`
+            # deliberately returns None for "nothing but an actor", so a
+            # write with no harness/client/model/session identity keeps the
+            # envelope byte-identical to what shipped before this.
+            recorded_by = _recorded_by_envelope()
+            if recorded_by is not None:
+                graph_payload["recorded_by"] = recorded_by
             # #9208: bound BEFORE the try so the handler below cannot raise
             # `NameError` on the one path where `_get_proj()` (or the import)
             # is itself what failed — an exception in an exception handler
@@ -17655,6 +17706,12 @@ class TortoiseSDK:
         # (after event.update(extra)), matching the graph branch order.
         if _jsonl_actor is not None:
             event["actor_user_id"] = _jsonl_actor
+        # #15707 axis 3: the same LAST write on the JSONL envelope. Two
+        # journals, one fact — a divergence here is exactly the class `#9078`
+        # was about, so both are stamped from ONE resolution.
+        _jsonl_recorded_by = _recorded_by_envelope()
+        if _jsonl_recorded_by is not None:
+            event["recorded_by"] = _jsonl_recorded_by
         # #13331 — ONE CHOKEPOINT (epic #7879 surface S2). The append, the
         # record projection and the cache fold are now ONE call, so this door
         # cannot order them differently from the SDK's or the miner's. The
