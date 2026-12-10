@@ -3070,11 +3070,12 @@ class _EdgeHandlers:
 
         ⚠️ Deliberately NOT narrowed to "``references`` is a Source→Source
         predicate": its target set is legitimately ``Event`` | ``Object`` |
-        ``Source`` | ``Subject`` (docs/ONTOLOGY.md §3.4, widened to subjects by
-        #15707's 4C ruling), so a Source-only declaration would
-        reject legal links. The degenerate class is SAME-NODE, not same-label —
-        which is why the guard tests identity and the ``Event``/``Object`` labels
-        (where an equal ``id`` string addresses a DIFFERENT node) are untouched.
+        ``Source`` | ``Subject`` (docs/ONTOLOGY.md §3.4's own set, widened to
+        subjects by #15707's 4C ruling — the doc edit itself rides #15733), so a
+        Source-only declaration would reject legal links. The degenerate class
+        is SAME-NODE, not same-label — which is why the guard tests identity and
+        the ``Event``/``Object`` labels (where an equal ``id`` string addresses a
+        DIFFERENT node) are untouched.
 
         Raises:
             ValueError: if entity_label is not one of Source, Event, Object,

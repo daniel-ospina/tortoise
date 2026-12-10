@@ -62187,8 +62187,9 @@ class TortoiseSDK:
         honest answer was an advisory saying there was nothing to do. This makes
         attaching a source the EASY DEFAULT: one argument on the write, wired by
         the door, for every type the model allows a ``references`` link to reach
-        — Subject, Event, Object and Source/document (ONTOLOGY §3.4, widened to
-        subjects by #15707's 4C ruling).
+        — Subject, Event, Object and Source/document (ONTOLOGY §3.4's declared
+        set, widened to subjects by #15707's 4C ruling; the doc edit itself
+        rides #15733).
 
         ``source`` accepts a bare string (the URL — a re-spelling, folded
         silently) or a mapping. The URL is what makes it addressable; a mapping
