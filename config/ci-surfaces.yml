@@ -1258,8 +1258,11 @@ surfaces:
   # Pinned by
   # tests/test_stdlib_shadow_guard.py::test_the_guard_is_selected_on_every_surface_that_can_shadow.
   #
-  # SCOPE of that pin, stated exactly: it covers the six `SOURCE_PATTERNS`
-  # surfaces plus the `core` fallback. `classify` has no `SOURCE_PATTERNS` entry,
+  # SCOPE of that pin, stated exactly: it covers every `SOURCE_PATTERNS`
+  # surface plus the `core` fallback. (It said "six" until #15007 added the
+  # seventh, `ci_tooling` — re-derive the count from
+  # `len(SOURCE_PATTERNS)` rather than trusting a literal here.) `classify` has no
+  # `SOURCE_PATTERNS` entry,
   # so a classify-owned diff already resolves `['classify','core']` and the `core`
   # registration co-selects this guard — the entry below is redundant belt-and-
   # braces there, and deleting it would red nothing.
@@ -4080,14 +4083,28 @@ surfaces:
   # selector. There is NO `tools/` and NO `tests/` row in `SOURCE_PATTERNS`;
   # everything below except the manifest is reached WITHOUT a pattern row, and the
   # reasons are load-bearing:
-  #   * `config/ci-surfaces.yml` — the ONE `SOURCE_PATTERNS` row. It is the input
+  #   * `config/ci-surfaces.yml` — the FIRST of the two `SOURCE_PATTERNS` rows. It is
+  #     the input
   #     `test_ci_manifest.py` validates and `test_ci_selection.py` re-derives every
   #     rule of. The `CORE_ALSO` row beside it keeps `core` SELECTED as well, so the
   #     pair is a UNION, not a replacement — a named-surface match replaces the
   #     `config/` -> `core` fallback, so without it the manifest edit would LOSE
   #     the ~1,023-file `core` selection it has always taken. Measured with the row:
   #     `select(['config/ci-surfaces.yml'])` -> `['ci_tooling', 'core']`; without it
-  #     -> `['ci_tooling']` and 100 files.
+  #     -> `['ci_tooling']` and 101 files.
+  #   * `.ci-checks/` — the SECOND `SOURCE_PATTERNS` row, and the surface's one
+  #     ISOLATING subject: the directory is in `NON_PYTHON_PREFIXES` and no other
+  #     surface claims it, so `select(['.ci-checks/check-test-isolation.sh'])` is
+  #     `['ci_tooling']` ALONE. `tests/test_stdlib_shadow_guard.py::
+  #     test_the_guard_is_selected_on_every_surface_that_can_shadow` requires exactly
+  #     that of every pattern surface, which is also why the guard itself is a
+  #     member below. ⚠️ NOT a pure widening: a `.ci-checks/`-only diff used to take
+  #     the tier-1 early return (99 files, no slow leg); it now resolves this
+  #     surface (101 files, `slow_run=True`), and the two answers differ in BOTH
+  #     directions — the five members are added, and three `carve_out` members that
+  #     tier-1 carries (`test_config.py`, `test_guard.py`, `test_reaper_orphan.py`)
+  #     are subtracted by the tier-2 path. Benign (`carve_out_run` is False on both
+  #     sides), but stated rather than claimed away.
   #   * any `tests/**/test_*.py` change — `select()`'s test-file loop adds this
   #     surface, because TWO members grade the TREE rather than a file in it:
   #     `test_uri_requiring_selection.py` re-derives the `uri_requiring` declaration
@@ -4096,17 +4113,23 @@ surfaces:
   #     case-count pins. Adding or removing a test module is the diff class that can
   #     invalidate them, and it cannot be told apart statically from one that
   #     cannot. ⛔ Deliberately NOT a `SOURCE_PATTERNS["tests/"]` row: that matches
-  #     BEFORE the `tests/` -> `core` fallback, so a `tests/conftest.py` edit would
-  #     select five files instead of the whole `core` pool.
+  #     BEFORE the `tests/` -> `core` fallback, so an UNSHARED helper under `tests/`
+  #     would select five files instead of the whole `core` pool (measured with that
+  #     row injected: `tests/foo_helper.py` -> `['ci_tooling']`, 101 files, vs
+  #     `['core']`, 1023 today). A `tests/conftest.py`-style `SHARED_MODULES` member
+  #     would NOT be hurt — it returns the FULL matrix before the loop's answer is
+  #     used — so the harm is real but it is the unshared helper that shows it.
   #   * `.github/**`, `scripts/**`, and every `tools/` path that owns one of these
   #     suites (`tools/ci_selection.py`, `tools/collision_preflight.py`,
   #     `tools/ci_timing.py`) — no row, because each ALREADY reaches the FULL matrix
   #     (a `TOOL_CARVEOUTS` member, a `SHARED_MODULES` member, or an unknown path),
   #     which is a strict SUPERSET of this surface. ⚠️ Scoped to what was measured:
   #     `.github/**` is not uniformly full — `.github/pull_request_template.md` is a
-  #     non-code doc and takes the tier-1 early return — but no suite here grades a
-  #     PR template, and every `.github/workflows/*`, `.github/actions/`,
-  #     `scripts/**` and team-tool path measured `full=True`. ⛔ A blanket
+  #     non-code doc (`NON_CODE_DOC_PATHS`) and takes the tier-1 early return, and
+  #     `tests/test_ci_selection.py` PINS that shape
+  #     (`test_non_code_doc_paths_have_no_content_reader`), so a `.github/` row here
+  #     would red a suite this surface owns. Every `.github/workflows/*`,
+  #     `.github/actions/` and `scripts/**` path measured `full=True`. ⛔ A blanket
   #     `"tools/"` row would be WORSE in both directions: it PRE-EMPTS the
   #     unknown-path branch and DOWNGRADES `tools/ci_selection.py` — whose
   #     full-matrix gate is a recorded decision in `TOOL_CARVEOUTS` — from the whole

@@ -1866,7 +1866,7 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # fast members). That is a NARROWING, and this row is why it does not
              # happen: the pair makes a manifest edit a UNION (measured:
              # `select(['config/ci-surfaces.yml'])` -> `['ci_tooling', 'core']`;
-             # without this row, `['ci_tooling']` and 100 files).
+             # without this row, `['ci_tooling']` and 101 files).
              # Pinned by
              # tests/test_ci_selection.py::test_a_manifest_only_diff_runs_the_tooling_suites_and_keeps_core.
              "config/ci-surfaces.yml",
@@ -5424,18 +5424,23 @@ def select(changed_files: list[str], event: str, manifest: dict,
             # path BEFORE that fallback and leave a NON-shared helper under
             # `tests/` selecting five files instead of the whole `core` pool
             # (measured with that row injected: `tests/foo_helper.py` ->
-            # `['ci_tooling']`, 100 files, vs `['core']`, 1023 today. A
+            # `['ci_tooling']`, 101 files, vs `['core']`, 1023 today. A
             # `tests/conftest.py`-style `SHARED_MODULES` member would NOT be hurt —
             # it returns the FULL matrix before the loop's answer is used — so the
             # harm is real but it is the unshared helper that shows it).
-            # ⚠️ STATED COST of this arm, because it is not uniform: for a
-            # `core`-classified test edit it restores the merge-base cost exactly,
-            # but a test edit on ANY OTHER surface now also arms the slow leg —
-            # measured `select(['tests/eval/ask/test_x.py'])`: merge base
-            # `['eval']`, 168 files, `slow_run=False`; here `['ci_tooling', 'eval']`,
-            # 172 files, `slow_run=True` (155.5 s). That is the price of the
-            # census's whole-tree observation, and it is stated rather than
-            # hidden because a test-only PR now pays a slow leg it did not.
+            # ⚠️ STATED COST of this arm, because it is not uniform:
+            #   * a `core`-classified test edit goes from 1025 files / 42 slow to
+            #     1027 / 42 — i.e. it gains `test_ci_timing.py` + `test_ci_manifest.py`
+            #     (142.1 s) that the merge base did NOT run, because those two were
+            #     `sdk`-registered only. So it is NOT "restored to the base exactly":
+            #     it is the base's cost PLUS those two.
+            #   * a test edit on ANY OTHER surface now also arms the slow leg —
+            #     measured `select(['tests/eval/ask/test_x.py'])`: merge base
+            #     `['eval']`, 168 files, `slow_run=False`; here
+            #     `['ci_tooling', 'eval']`, 172 files, `slow_run=True` (155.5 s).
+            # Both are the price of the census's whole-tree observation, stated
+            # rather than hidden because a test-only PR now pays a slow leg (and two
+            # suites) it did not.
             if c[len("tests/"):].rsplit("/", 1)[-1].startswith("test_"):
                 matched.add("ci_tooling")
 

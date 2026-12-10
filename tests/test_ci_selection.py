@@ -23578,7 +23578,7 @@ def _audit_manifest(**surfaces: list[str]) -> dict:
     """A manifest carrying every surface the real one has (empty unless
     overridden) so assertions can address any surface."""
     base: dict[str, list[str]] = {
-        s: [] for s in ("api", "battery", "classify", "core", "ep",
+        s: [] for s in ("api", "battery", "classify", "ci_tooling", "core", "ep",
                         "eval", "onboarding", "sdk")}
     base.update(surfaces)
     return {"surfaces": base, "tier1": []}
