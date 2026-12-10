@@ -1262,16 +1262,6 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # the fixture-param monkeypatch auto-restores (no lane leak).
     "test_9192_tenant_armed_by_request.py": [
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
-    # #9080/#7949 capstone: the probe's G2/G3 gates ARE an env decision —
-    # `backend_is_searchable()` must refuse the embedded lane (S3 never searches
-    # there) and accept docker/redis, and no gate may be tested by inheriting the
-    # developer's ambient URI. So the suite sets the two supported URI shapes and
-    # strips the variable for the "no backend configured" case: the env control IS
-    # the test input (DELIBERATE_URI for the setenv sites,
-    # DELIBERATE_EMBEDDED_LANE for the delenv sites), and every site is a
-    # function-scoped `monkeypatch`, auto-undone at teardown (no lane leak).
-    "test_7949_capstone_verdict_check.py": [
-        r'monkeypatch\.(?:setenv|delenv)\(\s*"TORTOISE_DB_URI"'],
     # #9889: the three capstone probes read `TORTOISE_DB_URI` for the graph URI
     # they census, so `main()` cannot run without one — the `setenv` sites point it
     # at the deliberately-UNREACHABLE `docker://:@127.0.0.1:1/tortoise_test`
@@ -1349,20 +1339,6 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # lane flip. Do not cite it as a measured leak (review finding, baf951165).
     "test_cli_config_show.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"'],
-    # #10610 `test_the_readmes_floor_provenance_claim_matches_the_code`: the ONE
-    # site in this module, and the mutation is the TEST'S INPUT, not a lane it
-    # claims coverage on. DELIBERATE_URI: the pin drives the producer's real
-    # `main()` (the sentence it checks is about a RUN, so a helper-only call
-    # cannot see the split it pins) with `backend_ready()` and the record
-    # readers stubbed, and the URI is pinned to a DELIBERATELY UNREACHABLE
-    # docker DSN (`127.0.0.1:1`) — so a run whose refusal fails to fire before
-    # the backend is touched still cannot fall back to an embedded graph on the
-    # shared default path. Function-scoped `monkeypatch`, auto-undone at
-    # teardown, so no lane flip reaches a later test and nothing here claims a
-    # docker-half green. Read it as: this module forces the docker lane for one
-    # process and asserts a REFUSAL, never a measurement.
-    "test_7949_capstone_measure.py": [
-        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"docker://:@127\.0\.0\.1:1/'],
     # #11112/#11113 `turn_parity_census`: the FOUR sites here are the helpers that
     # build a REAL embedded store (`_embedded_store_with_tortoise`, its EMPTY
     # twin — a default bind, i.e. one `(:Meta)` and ZERO Points, nothing seeded
