@@ -314,11 +314,15 @@ def test_no_source_is_advised_where_the_remedy_works(tmp_path):
 
     MUTATION THAT MUST RED (measured): restore the DELETED Subject refusal in
     `_wire_inline_source` (`if label == "Subject": return {…"gap": …}`), or the
-    deleted `_NO_SOURCE_SUBJECT_MESSAGE` / `references_chain` swap in
-    `_no_source_advisory`, or the advisory suppression back to
-    `{} if _source_spec or _source_gap` — the subject arm then reports a remedy it
-    cannot honour, wires nothing, or goes silent, and the graph assertions below
-    fail. (There is no Subject branch left to revert: that is the change.)
+    deleted `references_chain` remedy swap in `_no_source_advisory`, or the
+    advisory suppression back to `{} if _source_spec or _source_gap` — the
+    subject arm then reports a remedy it cannot honour, wires nothing, or goes
+    silent, and the graph assertions below fail. (There is no Subject branch left
+    to revert: that is the change.) ⛔ The MESSAGE half is graded by the
+    `source={'url':` assertion below, not by this docstring: a revert that
+    restored only the retired `_NO_SOURCE_SUBJECT_MESSAGE` sentence, keeping the
+    unified remedy, would otherwise leave every row here green (#15744 review
+    P3 — a claimed mutation leg no assertion could red).
     """
     sdk = _sdk(tmp_path)
     proj = sdk._get_proj()
@@ -335,6 +339,14 @@ def test_no_source_is_advised_where_the_remedy_works(tmp_path):
             f"type={t}: an unsourced write is a provenance gap on EVERY type — "
             "the door can now fix it, so staying silent would hide it")
         remedy = adv.get("remedy") or {}
+        # ⛔ THE SENTENCE IS GRADED, NOT JUST THE STRUCTURED REMEDY (#15744
+        # review P3). The retired per-type `_NO_SOURCE_SUBJECT_MESSAGE` said an
+        # inline source "CANNOT be attached to a :Subject"; a revert that
+        # restored only that sentence would leave the remedy assertions above
+        # green, so the prose is asserted to name the inline shape itself.
+        assert "source={'url':" in (adv.get("message") or ""), (
+            f"type={t}: the advisory's SENTENCE must name the inline source "
+            "shape this door honours on every type now")
         seen.add(t)
         url = f"https://example.com/{t}-{index}"
 
