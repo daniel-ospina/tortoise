@@ -45,6 +45,7 @@ import pytest
 from tortoise.capture_receipts import capture_outcome, may_keep_entry
 from tortoise.capture_spool import (
     CAPTURE_CAPACITY_CODE,
+    DRAIN_CAPACITY_YIELDS,
     CAPTURE_IN_FLIGHT_CODE,
     CAPTURE_STATE_CONFLICT_CODE,
     PostOutcome,
@@ -223,7 +224,8 @@ def test_a_429_still_takes_the_capacity_path_and_charges_nothing(tmp_path):
     # reaches the second entry, which is the box-level behaviour a conflict must
     # NOT inherit.
     assert set(server.posts) == {"a"}
-    assert summary.capacity_yields == 3, "the documented yield budget is unchanged"
+    assert summary.capacity_yields == DRAIN_CAPACITY_YIELDS, \
+        "the documented yield budget is unchanged"
     meta = read_spool_meta(root, "a")
     assert meta is not None and meta.get("attempts") in (None, 0), \
         "a box-level refusal must not be charged to the entry"
