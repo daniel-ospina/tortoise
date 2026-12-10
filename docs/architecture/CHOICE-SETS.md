@@ -768,13 +768,13 @@ pair operators** (§6.1). The cascade's preview must therefore count the pair de
 
 ---
 
-## Appendix A — the replacement text for every skill locus
+## Appendix A — the replacement text for every skill locus (four shipped, one installed)
 
 Same text in every locus, so they cannot diverge again.
 
 **Removed — BOTH rows, because the loci teach different things.** Neither survives; all four shipped loci get the same inserted text, and the installed copy inherits whichever copy its installer read (the fleet fork or the served mirror).
 
-In the **author** repo (`daniel-ospina/tortoise-skills-and-integrations`), and byte-for-byte in the dashboard mirror derived from it and the plugin bundle re-synced from that mirror:
+In the **author** repo (`daniel-ospina/tortoise-skills-and-integrations`), **byte-for-byte** in the dashboard mirror derived from it, and **line-for-line** in the plugin bundle re-synced from that mirror — every line identical except the five fence opens the bundle tags ```` ```text ```` where the mirror leaves a bare ```` ``` ````, at exactly the sites pinned for this skill in `SKILL_FENCE_TAG_SITES` (`tests/test_claude_plugin_bundle.py` asserts every other line is identical, and permits this difference to disappear — a bundle re-synced after the tag is fixed upstream is byte-identical, the only permitted direction). "Byte-for-byte" is therefore right for the mirror and false for the bundle: a `sha256sum` of the two will not match, so compare them with `diff`:
 
 > `| **mutuallyExclusive** | NAND | bidirectional (A↔B) | "A and B can't both be true" — "Feature competesWith Competitor" |`
 
