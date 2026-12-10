@@ -11,6 +11,14 @@ aboutObjects: "#7949, #10984, #10985, #10987, #11001, #11021, #10997, #10996, #1
 
 # RECONCILE — are A1 / A2 / A5 discharged by the 2026-11-06 merges?
 
+> ⛔ **ARCHIVAL NOTE — the `#7949` document-pin set this record cites was DELETED by `#15731`**
+> (under the `#14948` ruling): `tests/test_7949_capstone_measure.py` and
+> `tests/test_e1_e2_measurement.py` in particular. **Every sentence below that attributes ANY
+> verification to one of THOSE PATHS — whichever verb it uses: "pins", "grades", "reds", "passes",
+> "runs" — describes verification that NO LONGER HAPPENS** — the measurements
+> they held stay here as committed evidence and nothing re-derives them. ⚠️ `tests/test_referentiality_11021.py`
+> and `probes/capstone_measure.py` are LIVE and this note does not touch them.
+
 **This document is a de-duplication record, not an implementation.** Its whole job is to stop two lanes
 building the same thing: three of epic `#7949`'s children — **`#10984` (A1 declared part-whole relations)**,
 **`#10985` (A2 S3 attaches instead of minting)**, **`#10987` (A5 Subjects are populated)** — were
@@ -181,7 +189,7 @@ gap is **closed**, and `#10984`'s blocker `#11001` is **CLOSED** (2026-11-06T19:
    `return create_operator(payload)`, while a `[^[:alnum:]_.]` class (which EXCLUDES the dot) exits 1
    on the receiver-qualified `sdk.create_edge(payload)` — each is blind to one half (both measured), and
    a wrap across two lines drops the pathspec and greps the whole tree. The tokenized pin in
-   `tests/test_7949_capstone_measure.py` is the complete check; this command is its
+   `tests/test_7949_capstone_measure.py` was the complete check (deleted by `#15731`); this command is its
    hand-reproducible form.
    ⛔ **Do not use the bare token count.** `grep -c -E 'create_edge|create_about_edge|create_operator'`
    printed **0** at this record's base and prints **4** on `origin/main`, because `#11205`'s explanation
@@ -200,8 +208,8 @@ gap is **closed**, and `#10984`'s blocker `#11001` is **CLOSED** (2026-11-06T19:
    `origin/main` carried a figure correct for `main`, and this branch's head had ALREADY moved
    the writer a further +25 lines past it while its three cites still said `21336` — 54 SHORT of
    where the writer actually sat, i.e. stale at its own head, which is the drift this note
-   exists to catch (`tests/test_7949_capstone_measure.py`'s reconcile-cite arm is what reds on
-   it). FIVE statements move together and never one alone: the prose cite above, the bare
+   exists to catch — `tests/test_7949_capstone_measure.py`'s reconcile-cite arm WAS what redded on
+   it, and that arm went with the `#7949` pin suite in `#15731`). FIVE statements move together and never one alone: the prose cite above, the bare
    parenthetical here, the `sed` below, `probes/capstone_measure.py:281`'s docstring, which
    carried that same short number, and `README.md`'s "reached from the capture path at
    `sdk.py:<n>`" sentence, which names the same call and was the statement an earlier cut of this
@@ -947,8 +955,10 @@ Suites run at `80c912244`, through `tools/test_lane.py run` (private lane contai
   same reason the child says: writing a second producer is the failure the epic forbids.
 - **It adds no test and no CI gate on purpose.** The facts it relies on are of **three** kinds, and
   each is pinned where it belongs — or is explicitly **not** a pin:
-  1. **Pinned numbers** — the E1 shares by `tests/test_e1_e2_measurement.py`
-     (`MEASURED_BEFORE_SHARE = 0.60`, `MEASURED_SHIPPED_REDUCTION = 0.0`) and the 0-of-25 corpus arm by
+  1. **Pinned numbers** — the E1 shares were pinned by `tests/test_e1_e2_measurement.py`
+     (`MEASURED_BEFORE_SHARE = 0.60`, `MEASURED_SHIPPED_REDUCTION = 0.0`), which `#15731` deleted
+     with the `#7949` pin suite — the two values stand here as evidence and nothing re-checks them;
+     the 0-of-25 corpus arm is still pinned by
      `tests/test_referentiality_11021.py`.
   2. **A tracker fact** — the merge states, with the re-derivation command written out in §5.
   3. **⛔ A MEASUREMENT RECORD, not a pin** — the §3 census figures (`Subject: 19`, `aboutSubject: 21`,

@@ -2,7 +2,7 @@
 title: "Pre-registration — extractor v4 capstone: corpus, split, scoring and thresholds for E1–E5 (#9075)"
 type: evidence
 domain: platform
-doc_status: live
+doc_status: final
 created: 2026-10-18
 subjects.team: epistemic-team
 issue: "#9075"
@@ -11,6 +11,20 @@ aboutObjects: "#9075, epic #7949, docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md
 ---
 
 # Pre-registration — extractor v4 capstone (E1–E5)
+
+> ⛔ **ARCHIVAL — the gate this registration was enforced by was DELETED by `#15731`** (under the
+> `#14948` ruling *"measuring the artifact is not measuring the product"*):
+> `tools/capstone_preregistration_check.py`, and the pins that rode it —
+> `tests/test_capstone_preregistration_9075.py`, `tests/test_7949_capstone_measure.py`,
+> `tests/test_7949_capstone_verdict_check.py`, `tests/test_7949_c2_door.py`,
+> `tests/test_capstone_a_rows_10982.py`, `tests/test_7949_e5_section10_writeback.py`,
+> `tests/test_7949_e5_population_reconcile.py`, `tests/test_e1_e2_measurement.py`.
+> **Every sentence below that attributes ANY verification to one of THOSE PATHS — whichever
+> verb it uses: "resolves", "enforces", "refuses", "reds", "pins", "grades", "passes",
+> "runs" — describes verification that NO LONGER HAPPENS** — §7 in particular records how the
+> registration *was* enforced, not how it is. The registered thresholds and the numbers they
+> bound stay as the committed evidence they were; nothing re-derives them, and nothing reds if
+> the document drifts from the tree.
 
 **What this is.** The epic (`#7949`) states the method constraint verbatim: *"Pre-register before
 running — corpus, split, scoring — the discipline that made `#3011` usable."* This file is that
@@ -211,8 +225,9 @@ one door with an optional HTTP boundary in front of it. The probe drives `sdk.ca
 the SDK side of that one door. The `m2` lane (`_extract_session_llm` → `tortoise/extractor.py`) is the
 **opt-in, non-default** extractor and is *not* the door.
 
-Every citation above is resolved from the tree by `tests/test_7949_c2_door.py`, not typed — a renamed
-or relocated function reds that suite.
+Every citation above WAS resolved from the tree by `tests/test_7949_c2_door.py`, not typed — a renamed
+or relocated function redded that suite. The suite was deleted by `#15731`, so nothing re-resolves
+these citations now.
 
 #### 1.6.2 The seam set, as the CODE resolves it at this head
 
@@ -821,7 +836,11 @@ including in a historical aside. The history is stated in words (§1.4) for exac
 
 ---
 
-## 7. How this registration is enforced
+## 7. How this registration was enforced (the gate is deleted — see the banner)
+
+**Nothing in this section runs today**: `#15731` deleted `tools/capstone_preregistration_check.py`
+and the CI step that invoked it. What follows is the record of the machinery, kept because the
+thresholds it froze are still the thresholds the evidence is read against.
 
 ```bash
 uv run python tools/capstone_preregistration_check.py --dir docs/evidence/7949-capstone
@@ -867,8 +886,9 @@ Exit 0 only when **all** of these hold:
      (A4 names `#10988`/`#1022`) — and the floor clause beside it (`` … above the floor of
      `>= 30` … ``) may never be what satisfies the numeric arm. A floor is a REFUSAL boundary
      (§3.7), so a row that has no bar must not pass the "has a bar" check on the floor's number.
-     `tools/capstone_preregistration_check.py` enforces both halves: it strips the comparator THE
-     FLOOR OWNS and refuses any comparator left outside it, and it requires a `#NNNN` reference.
+     `tools/capstone_preregistration_check.py` enforced both halves while it existed (`#15731`
+     deleted it): it stripped the comparator THE
+     FLOOR OWNS and refused any comparator left outside it, and it required a `#NNNN` reference.
      ⛔ **The exemption is the row's PINNED value AND its own floor unit, and the clause must END
      the cell at that unit** (§10.13): `` floor of `>= 30` typed statements `` is `A4`'s floor,
      while a rate spelled after the same unit (`typed statements per claim`, `…, share`, `… ratio`)
@@ -2899,8 +2919,8 @@ to answer.
   `preregistration.json`'s `door.acceptance_arm.read_back` names the `#10360` switch,
   `TORTOISE_STATE_VALUE_VERBATIM`, as read "PER EMITTED POINT at `extractor_v2.py:NNNN`", and
   `tests/test_capstone_preregistration_9075.py::test_the_real_machine_record_agrees_with_the_pins`
-  opens that line and requires it to be the `_value_fidelity_judged = _state_value_verbatim_enforced()`
-  assignment. At the `#12067` head it was `:10536`; at this head that line is
+  opened that line and required it to be the `_value_fidelity_judged = _state_value_verbatim_enforced()`
+  assignment (that pin was deleted by `#15731`). At the `#12067` head it was `:10536`; at this head that line is
   `# #9906: an INTRA-BATCH duplicate (the same normalized content` — a comment, not a read.
 - **New value — measured at this head, by opening the line:** `tortoise/extractor_v2.py:10619` is
   `_value_fidelity_judged = _state_value_verbatim_enforced()`. Re-derived by SYMBOL, not by adding

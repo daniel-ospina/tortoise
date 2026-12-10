@@ -3103,16 +3103,16 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # Pinned by tests/test_ci_selection.py::
              # test_the_step1_eval_evidence_doc_selects_core_not_tier1.
              "docs/ax/how-to-use-tortoise-step1-eval.md",
-             # ⛔ #15749 review: TWO rows were DROPPED here, not re-justified —
-             # `tools/e1_e2_census_check.py` and `tools/capstone_verdict_check.py`.
-             # The pins that read them (`test_e1_e2_measurement.py`,
-             # `tests/test_7949_capstone_verdict_check.py`) were deleted with the
-             # #7949/#9075 pin suite in #15731; no surviving test reads either file,
+             # ⛔ #15749 review: THREE rows were DROPPED here, not re-justified:
+             # `tools/e1_e2_census_check.py`, `tools/capstone_verdict_check.py` and
+             # `tools/capstone_preregistration_check.py` (the last no longer exists). The pins
+             # that read them (`test_e1_e2_measurement.py`, `tests/test_7949_capstone_verdict_check.py`,
+             # `tests/test_capstone_a_rows_10982.py`) died in #15731; no test reads any of them,
              # and the comments that stood here named readers that do not (measured:
              # `rg -c` over `tests/test_9889_capstone_probes.py` and
              # `tests/test_referentiality_11021.py` → 0 and 0). A row whose
-             # justification is false reads as coverage, so both went; a change to
-             # either tool now takes the docs-only early return like any other
+             # justification is false reads as coverage, so all three went; a change to
+             # any of the tools now takes the docs-only early return like any other
              # `tools/` path that no test reads.
              # #4030: `supabase/config.toml` is the committed LOCAL-stack config,
              # and every env var it resolves by `env(NAME)` substitution must be

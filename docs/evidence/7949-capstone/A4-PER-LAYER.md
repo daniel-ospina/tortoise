@@ -11,6 +11,13 @@ aboutObjects: "#7949, #10988, #4432, #1022, #10982, #11083"
 
 # A4 measured — per-layer label coverage on the fleet graph (`#10988`)
 
+> ⛔ **ARCHIVAL NOTE — one pin this document names was DELETED by `#15731`** (under the `#14948`
+> ruling): `tests/test_capstone_a_rows_10982.py` went with the `#7949`/`#9075` pin suite, so every
+> sentence below that attributes ANY verification to it — whichever verb, "models", "pins",
+> "grades", "reds", "passes" — describes verification that NO LONGER HAPPENS.
+> ⚠️ **The document's own CI twin is LIVE** — `tests/test_10988_a4_label_coverage.py` exists and is
+> registered, so its rows are still real checks today.
+
 **Tier: `Tier E` for the graph read (read-only, no capture, no spend — `04-plan.md` §2 W2c); `CI` for the
 contract twin that pins the shape (`tests/test_10988_a4_label_coverage.py`).**
 
@@ -163,8 +170,8 @@ different populations and the numbers are not interchangeable: the 109 comes fro
 of the hosted `live-v4` graph (`00-align.md` · `00-plan.md` — a *lane-brief reading with no committed
 artifact*, `01-align.md` of epic `#5087`) — `statement 15,534 · NULL 3,658 · typed 109`, and the
 `constraint` 88 + `preference` 21 breakdown that the `#10982` FIXTURE models
-(`tests/test_capstone_a_rows_10982.py`'s `_FakeProjection` histogram, re-used as the CI twin's
-`_CLAIM_ROWS`) — ⛔ **not a decomposition `#10982` measured:** `gh issue view 10982` carries neither word
+(`tests/test_capstone_a_rows_10982.py`'s `_FakeProjection` histogram — that fixture was deleted with
+the `#7949` pin suite by `#15731`; the CI twin keeps the same rows as its own `_CLAIM_ROWS`) — ⛔ **not a decomposition `#10982` measured:** `gh issue view 10982` carries neither word
 in its body or comments, and no artefact in this repo re-derives the pair from the 11-04 reading.
 ⛔ **Neither kind appears on this graph in §3.1's typed
 cell, which is where a labelled kind would show:** the hosted `list_pointkinds` histogram enumerates every

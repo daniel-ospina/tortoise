@@ -228,13 +228,13 @@ jobs:
     # ⛔ #6897: this job carries NO `env:` of its own — the runner-split opt-in
     # is attached to the TWO matrix EMITTER steps instead (`push-matrix` and
     # `split` below). Job scope would reach every emitter by construction, and
-    # an earlier cut of #10186 did exactly that, but this job also owns the
-    # capstone pre-registration gate step: any `env:` key at job scope sits
-    # ABOVE that gate and can hook its interpreter or shell, so
+    # an earlier cut of #10186 did exactly that. A job-scope key is inherited
+    # by the emitter steps' `python3 tools/ci_selection.py` and can hook its
+    # interpreter or shell (`BASH_ENV`, `PYTHONPATH`, `LD_PRELOAD`), so
     # `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
-    # refuses a job-scope `env:` outright; the pin that then read this rule
+    # refuses a job-scope `env:` outright (the capstone gate step it named was deleted by #15731); the pin that then read this rule
     # reported 44 failures at head `3eaf43fda` — 43 silencing-idiom cases plus the same predicate's ordering-half arm. Step scope on BOTH emitters is the
-    # shape that keeps the gate clean AND the lever live;
+    # shape that keeps the selector honest AND the lever live;
     # `tests/test_ci_selection.py::test_the_fold_lever_reaches_every_matrix_emitter_in_the_changes_job`
     # discovers the emitters from their `run:` commands, so a third one added
     # later cannot silently miss it (the opt-in arm, `test_the_opt_in_reaches_every_matrix_emitter_in_the_changes_job`, was cut by #14439 and restored by #14481).
@@ -376,8 +376,8 @@ jobs:
         # #6897: the OPT-IN for the pool split arrives as the
         # `CI_SHARD_ROUTING` repo variable — passed to the selector HERE, at
         # STEP scope, and again on the tier-2 `split` step below (both
-        # emitters carry the lever; job scope is barred because it sits above
-        # the capstone gate step — see the note on this job). Resolved inside
+        # emitters carry the lever; job scope is barred because such a key is
+        # inherited by both emitters' `python3` — see the note on this job). Resolved inside
         # the selector (`resolve_shard_routing`) rather than in an expression,
         # so the mode has exactly one implementation and
         # `tests/test_ci_selection.py` can pin it. Unset/any other value =

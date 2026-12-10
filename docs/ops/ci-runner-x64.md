@@ -1032,10 +1032,10 @@ carried it); `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_sc
 the emitters from their `run:` commands and requires each to carry it, so a third cannot miss it.
 
 ⛔ **Not job scope, and that is a pin, not a preference.** An earlier cut of this lever sat on the
-`changes` JOB; that job also owns the capstone pre-registration gate step, and
-`tests/test_ci_selection.py`'s job-scope rule refuses ANY `env:` key above that gate, because one
-there can hook the gate's interpreter — `BASH_ENV`, a `PYTHONPATH` `sitecustomize.py`,
-`LD_PRELOAD`, `PATH` — so `python3` exits 0 with the real check never running. Measured at
+`changes` JOB, and `tests/test_ci_selection.py`'s job-scope rule refuses ANY `env:` key there: a key
+inherited by the two matrix-emitter steps that run `python3 tools/ci_selection.py` can hook that
+interpreter — `BASH_ENV`, a `PYTHONPATH` `sitecustomize.py`, `LD_PRELOAD`, `PATH` — so the selector
+exits 0 with no work done (`#15731` deleted the capstone gate step this rule was written for). Measured at
 head `3eaf43fda`, the job-scope form red
 a REQUIRED fast shard (run `41002293616`, `test (e)`). `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
 now forbids the job-scope form, so "put it back on the job" is a red check, not a simplification.

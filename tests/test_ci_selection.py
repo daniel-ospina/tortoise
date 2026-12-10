@@ -14630,8 +14630,8 @@ def test_the_fold_lever_reaches_every_matrix_emitter_in_the_changes_job():
     exactly the event type a fold uses. `split` OVERRIDES `push-matrix`'s output
     on tier-2 PRs, so wiring one and not the other is the #10186 defect exactly.
 
-    Job scope stays barred (`test_the_changes_job_carries_no_job_scope_env`): the
-    capstone gate lives in this job.
+    Job scope stays barred (`test_the_changes_job_carries_no_job_scope_env`): a
+    job-scope key is inherited by both emitters' `python3`.
 
     The EXACT expression is pinned for `CI_PR_LABELS`, not a substring: a value
     that merely CONTAINS the word `labels` (a raw label list, a step output of
@@ -14862,10 +14862,13 @@ def test_a_warning_names_an_unusable_declaration(capsys):
 def test_the_changes_job_carries_no_job_scope_env():
     """#10186 review ISSUE 1 (blocking): the lever may NOT live at JOB scope.
 
-    `changes` also owns the capstone pre-registration gate step, and ANY `env:` key in a
-    scope above that step can hook the gate's interpreter or shell (`BASH_ENV`, a
-    `PYTHONPATH` `sitecustomize.py`, `LD_PRELOAD`, `PATH`) so `python3` exits 0
-    with the real check never running. A job-scope lever therefore reds a
+    A job-scope `env:` key is inherited by the two matrix-emitter steps that run
+    `python3 tools/ci_selection.py`, and one there can hook that interpreter or shell
+    (`BASH_ENV`, a `PYTHONPATH` `sitecustomize.py`, `LD_PRELOAD`, `PATH`) so the
+    selector exits 0 with no work done. The rule was written while `changes` also
+    owned the capstone pre-registration gate step — a second 0-exit-0 hook target —
+    and it outlived that step: #15731 deleted the gate and this rule still bars job
+    scope. A job-scope lever therefore reds a
     required FAST shard: measured at head `3eaf43fda`, the pin that then read this
     rule reported 44 failures.
 

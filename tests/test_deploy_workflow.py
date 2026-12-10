@@ -4370,8 +4370,8 @@ def test_the_superseded_census_note_only_claims_what_its_path_set_returns():
     # This file is `tier1` (its `- test_deploy_workflow.py` entry under `tier1:` in
     # `config/ci-surfaces.yml`), so it runs in python-ci's `test`
     # job, and that job's ONLY checkout is a bare `actions/checkout@v4`
-    # (`.github/workflows/python-ci.yml`'s `test:` job header at `:680`, its checkout step at
-    # `:968`) — the default `fetch-depth: 1`. No step in that job unshallows it; the workflow's `fetch-depth: 0`
+    # (`.github/workflows/python-ci.yml`'s `test:` job header, its `actions/checkout@v4`
+    # step) — the default `fetch-depth: 1`. No step in that job unshallows it; the workflow's `fetch-depth: 0`
     # belongs to the separate `changes` job (`:279`), which does not share a working tree.
     # `047c91f7a` is far behind `origin/main` — `git rev-list --count 047c91f7a..origin/main`
     # read 388 at 2026-11-06, and that figure only GROWS, so it is not the claim: the claim is
