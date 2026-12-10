@@ -7998,11 +7998,24 @@ function reportFlush(
     // code-bearing formatter (`refusalCodeLine` / `refusal_label`) over the
     // RECORDABLE conflict (`summary.conflictRecord` /
     // `summary.conflict_record`), and the same three CONFLICT-SCOPED counts — so
-    // this line can never contradict the shared `status.json` the health line
-    // renders. The counts are THIS leg's own pass (two legs running different
-    // passes may legitimately print different numbers), and so is the
-    // `spool flush (<where>):` prefix; the byte-identical cross-leg surface is
-    // `capture_health_line`, not this sentence.
+    // a RECORDED conflict can never be mislabelled, and neither leg can name a
+    // class the other would not.
+    //
+    // ⚠️ SCOPE: this does NOT promise agreement with `status.json` for every
+    // pass. `status.json`'s `reason` is decided by the ARM PRECEDENCE in
+    // `recordOutcome` (quota > capacity > conflict), while this sentence names
+    // the conflict whenever `summary.conflict` is set — so on a pass whose
+    // quota arm wins, the record says `402 quota` and this line still names the
+    // 409. That is intended (the operator is told about both), and it is the
+    // very pass the `a mixed pass keeps the BOX cause` row constructs. The two
+    // surfaces agree exactly when the conflict arm wins the record.
+    //
+    // The counts are THIS leg's own pass (two legs running different passes may
+    // legitimately print different numbers), and so is the `spool flush
+    // (<where>):` prefix; the byte-identical cross-leg surface is
+    // `capture_health_line` (pinned by
+    // `test_14350_drain_convergence.py::test_the_HEALTH_LINE_is_BYTE_IDENTICAL_on_both_legs`),
+    // not this sentence.
     const shown = summary.conflictRecord ?? summary.conflict;
     log(
       `spool flush (${where}): capture conflict (${refusalCodeLine(
