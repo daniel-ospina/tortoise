@@ -247,16 +247,18 @@ SUM. `test` cleared it with room to spare until the 2026-11-09 refresh — the r
 map took it over, and #11602 bought the room back by raising `fast_shards` 9 → 10; #11576 then
 raised it 10 → 11 for the same reason one merge later (the history is at the end of this
 parenthetical). At **`fast_shards: 12`** — the shipped shape — the row reads: 5 m
-last-failed pre-phase + the emitted **32 m** per-shard
+last-failed pre-phase + the emitted **31 m** per-shard
 watchdog + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
 (`Set up job` 182 s = 3 m 02 s, 10:21:30 → 10:24:32, plus 4 m 14 s of uncapped setup steps to the
 suite's first line — the 10:24:32 → 10:28:58 window of 266 s MINUS the embedder's own measured 12 s,
 whose 6 m cap is already a term above; run 42000057137, job `test (d)`, `actions/jobs/127165076497`)
-plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed save = **58.6 m against
-90, x 1.5 = 88.0** — 2.0 m of headroom, where the refreshed map at 9 shards stood at
+plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed save = **57.6 m against
+90, x 1.5 = 86.4** — 3.6 m of headroom, where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
-`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **32 m** at
-the 2026-12-07 head (`--emit-push-matrix` reads 32 m on all twelve shards — the sweep re-packed the
+`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m**
+since `#14948` (wave 2) deleted 256.3 s of census/documentation-pin suites from the fast pool
+(`--emit-push-matrix` reads 31 m on all twelve shards); it read **32 m** at the 2026-12-07 head
+(the sweep re-packed the
 worst shard from 27 m, and the pre-phase watchdog 10 m → 5 m is what keeps the SUM where it was); the last re-cut recorded
 further down read 25 m, and the pack moves with every registration, so the CURRENT figure is the
 emission and the history below is history. The term that moved is

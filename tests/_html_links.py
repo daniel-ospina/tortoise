@@ -2,8 +2,11 @@
 
 One implementation, used by BOTH layers that must agree about what a "way in" is:
 
-  * ``tests/test_website_docs_consistency.py`` — the static guard, and
-  * ``tests/e2e/test_legal_pages.py`` — the production check.
+  * ``tests/e2e/test_legal_pages.py`` — the production check, and
+  * ``tests/test_own_site_fragment_targets.py`` — the own-site id sweep.
+
+(``tests/test_website_docs_consistency.py``, the static page-copy guard this module was
+originally written for, was deleted by ``#14948`` (wave 2).)
 
 Both halves of that question live here: which hrefs a browser would render
 (``extract_anchor_hrefs``) and which of them lead INTO the blog (``is_blog_entry``
@@ -228,8 +231,9 @@ class _AnchorHrefParser(HTMLParser):
       (``RCDATA_CONTENT_ELEMENTS``, present on the interpreter this repo pins);
       they are listed in ``_RAW`` anyway so the answer does not depend on that
       table, and because the outcome pins cannot see the difference on a stdlib
-      that has it, the RULE is pinned directly in
-      ``tests/test_website_docs_consistency.py``.
+      that has it, the RULE was pinned directly in
+      ``tests/test_website_docs_consistency.py`` — deleted with that suite by
+      ``#14948`` (wave 2), which leaves this module holding the rule alone.
     * **Link** — only ``<a>`` is collected, so ``<link rel="prefetch">`` is not a
       way in. Only the FIRST ``href`` on a tag counts, since the tokenizer keeps
       the first of a duplicate pair. An ``href`` with no value, or an empty one,
@@ -982,9 +986,10 @@ class _AnchorHrefParser(HTMLParser):
         A wedged parse records nothing further, for the reason ``_collect``
         stops: the model is known wrong past that point. What makes that safe is
         the page-level ratchet — `_all_website_pages()` is checked for the
-        seam's declared limits in `tests/test_website_docs_consistency.py`, so a
-        covered page that wedges fails loudly instead of silently reporting
-        fewer ids.
+        seam's declared limits in `tests/test_website_docs_consistency.py` — but
+        that suite was deleted by `#14948` (wave 2), so a covered page that
+        wedges now reports fewer ids with NO aggregate witness. Stated, not
+        implied covered.
         """
         if self._suppress or self.wedged_reason:
             return
@@ -1300,8 +1305,8 @@ class _AnchorHrefParser(HTMLParser):
         ⛔ SO THE HIDING IS SPLIT BY WHO CAN DECIDE IT. Markup-decidable hiding is
         refused by the CONSUMER, not here: a heading carrying `style`, `hidden` or
         `aria-hidden` may not bound the docs page's slice
-        (`_heading_may_bound_the_slice` in `tests/test_website_docs_consistency.py`),
-        so the slice runs LONG and the golden reds loudly. Hiding that needs a
+        (`_heading_may_bound_the_slice`, deleted with
+        `tests/test_website_docs_consistency.py` by `#14948` wave 2). Hiding that needs a
         STYLESHEET — the `class` case — stays the residual named above, because
         refusing it would red a correct page whose heading carries a `class` (the
         round-5 false-red control). A page that hides copy with CSS is still making a

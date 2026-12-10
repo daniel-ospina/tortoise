@@ -81,12 +81,13 @@ const ROOT_HTML = new Set(
 // from disk like `ROOT_HTML`, which means this suite reds on a row that is SERVED BUT NOT
 // 301'd, or that 301s in a CHAIN — and NOT on a file that is DELETED: measured 2026-11-12,
 // deleting `website/sitemap-product.xml` leaves this suite green (`pass 1, fail 0`) because
-// the row disappears together with the file (#12097 review P3). The pin for the DELETION is
-// `test_the_retired_hosts_crawler_surface_covers_every_sitemap_in_the_tree` in
-// `tests/test_website_docs_consistency.py`, which names `CRAWLER_SURFACE` members explicitly
-// and reds `served but not 301'd off the retired host` — not this file.
+// the row disappears together with the file (#12097 review P3). That python-side pin
+// (`test_the_retired_hosts_crawler_surface_covers_every_sitemap_in_the_tree` in
+// `tests/test_website_docs_consistency.py`) was deleted with that suite by `#14948`
+// (wave 2), so THIS file's derived one-hop rows are now the only witness for the
+// `CRAWLER_SURFACE` population.
 // ⛔ `*.xml` IS NOT "A SITEMAP" — the predicate is the ROOT ELEMENT, mirroring
-// `_is_sitemap_document` in `tests/test_website_docs_consistency.py`. A plain root
+// `_is_sitemap_document` in `tests/test_website_sitemap_contract.py`. A plain root
 // `feed.xml` is served, but it is not a crawler surface: keying the rows on the extension
 // made the harness DEMAND a `CRAWLER_SURFACE` row for it, and adding that row then red the
 // python pin with "301'd but not served (a 301 onto a 404)" — two guards disagreeing about
@@ -356,7 +357,7 @@ async function assertOneHop(src, { expectStatus = 301, expectLocation = null, ex
   // to `CONTACT_AT_ROOT` without a row here would be a behaviour change with no
   // assertion over it — the silent-gap class. So the rows are compared with the
   // POPULATION (the literal in the middleware) instead of trusted, the same shape as
-  // the crawler-surface pin in `tests/test_website_docs_consistency.py`. Mutation-
+  // the crawler-surface pin in `tests/test_website_sitemap_contract.py`. Mutation-
   // measured: adding `"/contact-us"` to the set reds here and nowhere else.
   const contactSet = new Set(
     (
@@ -525,7 +526,7 @@ async function assertOneHop(src, { expectStatus = 301, expectLocation = null, ex
   // (root element, not extension — see `isSitemapDocument`), `robots.txt`, and every
   // Function-served sitemap must leave the retired host in ONE hop; a page branch does not
   // catch them, because they are not pages. The static half is the SAME population
-  // `tests/test_website_docs_consistency.py` compares `CRAWLER_SURFACE` against (both use
+  // `tests/test_website_sitemap_contract.py` compares its served set against (both use
   // `_is_sitemap_document`'s predicate); the Function half is the one that list cannot
   // express.
   for (const from of [...ROOT_ASSETS, ...FUNCTION_SITEMAPS].sort()) {

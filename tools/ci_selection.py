@@ -415,7 +415,12 @@ SOURCE_PATTERNS = {
                    # (`signup.html`, `main.jsx`) are already listed in this
                    # surface.
                    # #3332: the public pages that own a guard test in this surface.
-                   # docs.html + faq.html -> test_website_docs_consistency.py;
+                   # ⛔ `docs.html` + `faq.html` lost their reader: #14948 (wave 2) deleted
+                   # `test_website_docs_consistency.py` (page-COPY pins). They are still
+                   # listed, so a copy-only diff selects `onboarding` (~150 files) that
+                   # grades none of it — re-cutting the entry is #15007's cost work, not a
+                   # correctness fix, and dropping it here would also move
+                   # `test_public_site_surface_change_selects_onboarding_and_skips_slow`.
                    # product.html + welcome.html -> test_website_static.py;
                    # index.html + privacy.html -> test_waitlist_form.py;
                    # signup.html + signin.html -> test_signup_form_safety.py;
@@ -506,7 +511,9 @@ SOURCE_PATTERNS = {
                    # `website/` is in NON_PYTHON_PREFIXES, so `_keep_changed` drops every
                    # non-Python path no pattern names; measured before these entries:
                    # `select(["website/sitemap.xml"])` -> `surfaces: []` and
-                   # `test_website_docs_consistency.py` NOT selected, so a diff that
+                   # the sitemap contract (`test_website_docs_consistency.py` then,
+                   # `test_website_sitemap_contract.py` since #14948 wave 2) NOT selected,
+                   # so a diff that
                    # deleted the conventional `/sitemap.xml` (the 404 that opened #11615),
                    # dropped a `Sitemap:` line from robots.txt, or added a `<loc>` for a
                    # page that no longer exists merged with the guard ABSENT — and then
@@ -651,8 +658,9 @@ SOURCE_PATTERNS = {
                    "website/apps/dashboard/scripts/gen-wizard-prompts-snapshot.mjs",
                    "website/apps/dashboard/scripts/gen-wizard-rendered-copy-snapshot.mjs",
                    # File granularity, NOT `website/blog/` or `website/functions/`:
-                   # test_website_docs_consistency pins that `website/blog/index.html`
-                   # is NOT guard-reachable, so the directory would over-select.
+                   # the (since-deleted, #14948 wave 2) docs guard pinned that
+                   # `website/blog/index.html` is NOT guard-reachable, so the directory
+                   # would over-select; keep file granularity until that is re-derived.
                    "website/blog/blog.js",
                    "website/consent.js",
                    "website/functions/_middleware.ts",
@@ -794,8 +802,8 @@ SOURCE_PATTERNS = {
                    # path and derives the console's mount path from its directory,
                    # `test_pages_bindings.py` rglob-scans the ENTIRE tree for env
                    # reads (`_env_names_read_by_the_bff`), and
-                   # `test_website_docs_consistency.py` resolves routes from both
-                   # function roots. The directory is therefore the correct
+                   # the (since-deleted, #14948 wave 2) docs guard resolved routes from
+                   # both function roots. The directory is therefore the correct
                    # granularity — not the two files that happened to break.
                    #
                    # #4171: this block previously named
@@ -865,8 +873,11 @@ SOURCE_PATTERNS = {
                    # green: the same silent-drop class this entry exists to close.
                    "tortoise/hosted_api.py",
                    # #3950: the blog-discoverability guard
-                   # (test_website_docs_consistency.py
-                   # ::test_every_in_scope_page_links_to_the_blog) covers EVERY
+                   # (the `test_every_in_scope_page_links_to_the_blog` arm of
+                   # `test_website_docs_consistency.py` — DELETED by #14948 wave 2, so these
+                   # page entries now select `onboarding` for a copy-only diff with no
+                   # page-level reader; the entry stays until #15007 re-cuts the
+                   # population) covered EVERY
                    # public+indexable+served page, not just docs/faq — the count
                    # is deliberately not stated, because each add or retirement
                    # would re-stale the number. An unlisted
@@ -1098,9 +1109,10 @@ SOURCE_PATTERNS = {
                    # `test_files`. Same #1349/#3332/#3616 silent-drop class as the
                    # derivation inputs directly above (`website/_redirects`,
                    # `tests/_html_links.py`), and the reverse ratchet in
-                   # `tests/test_website_docs_consistency.py::
-                   # test_every_guard_input_is_selectable_by_ci` pins it so the
-                   # entry cannot be dropped again.
+                   # the `test_every_guard_input_is_selectable_by_ci` arm of the
+                   # (now-deleted) `tests/test_website_docs_consistency.py` pinned it
+                   # so the entry could not be dropped again. That pin went with the
+                   # suite (#14948 wave 2), so the entry is now unguarded.
                    "tortoise/quadrature.py",
                    # #9607 review P2 (round 5): the SIBLING instance of the entry
                    # above, one file over. `test_website_docs_consistency.py`
@@ -1742,8 +1754,10 @@ FUNCTION_SITEMAP_DIR = "website/functions/"
 def is_function_sitemap_path(path: str) -> bool:
     """True for a Pages Function that SERVES a sitemap (`website/functions/**/sitemap.xml.ts`).
 
-    #11766 review P1. `tests/test_website_docs_consistency.py::_function_sitemap_paths`
-    derives this population FROM THE TREE, so a NEW Function sitemap is policed the moment it
+    #11766 review P1. The `_function_sitemap_paths` helper (in the now-deleted
+    # `tests/test_website_docs_consistency.py`; `tests/test_website_sitemap_contract.py`
+    # holds the same derivation today) enumerates this population FROM THE TREE, so a NEW
+    # Function sitemap is policed the moment it
     lands — but `select()` matches `SOURCE_PATTERNS` with `startswith` and has NO glob support,
     and `website/functions/` is deliberately NOT registrable as a prefix (the module pins that
     the directory over-selects: `website/blog/index.html` must stay unguarded). Only the one

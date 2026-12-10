@@ -1522,7 +1522,9 @@ def test_the_crawler_surface_selects_the_guard_that_reads_it():
     `website/` is in NON_PYTHON_PREFIXES, so `_keep_changed` drops every non-Python path
     no `SOURCE_PATTERNS` row names. MEASURED before the entries, with the CI's own
     selector: `select(["website/sitemap.xml"], "pull_request", load_manifest())` ->
-    `surfaces: []`, and `test_website_docs_consistency.py` was NOT in `test_files` — so
+    `surfaces: []`, and the sitemap contract (`test_website_docs_consistency.py` then;
+    `test_website_sitemap_contract.py` since `#14948` wave 2 deleted that suite) was NOT
+    in `test_files` — so
     the diff that deletes the conventional `/sitemap.xml` (the 404 that opened #11615),
     drops a `Sitemap:` line from robots.txt, or adds a `<loc>` for a page that no longer
     exists would merge with the guard ABSENT, and then RED the next website diff. That is
@@ -1574,8 +1576,8 @@ def test_the_crawler_surface_selects_the_guard_that_reads_it():
             f"{changed} selects {r['surfaces']} — a crawler file under website/ matches "
             "no SOURCE_PATTERNS row and falls to the docs-only early return, so the "
             "sitemap contract never runs on the one diff that can break it (#11615)")
-        assert "test_website_docs_consistency.py" in r["test_files"], (
-            f"{changed} does not select test_website_docs_consistency.py, which holds "
+        assert "test_website_sitemap_contract.py" in r["test_files"], (
+            f"{changed} does not select test_website_sitemap_contract.py, which holds "
             "the sitemap/robots contract")
         assert r["slow_run"] is False, f"{changed} must not pull a slow leg"
 
@@ -1583,10 +1585,12 @@ def test_public_site_surface_change_selects_onboarding_and_skips_slow():
     """#3332: a public *site surface* change selects `onboarding`.
 
     Each path listed in SOURCE_PATTERNS is a file some guard test in the
-    onboarding surface reads — most importantly test_website_docs_consistency.py
-    (checks each public page against its canonical source: POINT_STATUS_VALUES in
-    tortoise/sdk.py, the EP mechanism, the ontology link) and test_website_static.py
-    (pins product.html's pricing surface). Before #3332 every `website/` path was
+    onboarding surface reads — most importantly `test_website_sitemap_contract.py`
+    (the crawler surface: a same-host sitemap index and a closed served/advertised
+    graph) and `test_website_static.py` (pins product.html's pricing surface).
+    ⛔ `test_website_docs_consistency.py` — which checked each public page's COPY
+    against its canonical source — was deleted by `#14948` (wave 2) as a wording
+    pin; no guard reads page copy now. Before #3332 every `website/` path was
     filtered out by NON_PYTHON_PREFIXES *before* SOURCE_PATTERNS was consulted, so
     changed == [] -> tier-1 smoke: those guard tests never ran for the files
     they guard.
@@ -1603,9 +1607,7 @@ def test_public_site_surface_change_selects_onboarding_and_skips_slow():
     assert not slow_leg_by_surface(load_manifest()).get("onboarding"), (
         "`onboarding` now owns slow-leg files, so an onboarding-pinned docs/drafts "
         "path DOES flip slow_run. Re-measure and update the 'Known remaining "
-        "hole' paragraph in test_website_docs_consistency.py's "
-        "test_every_guard_input_is_selectable_by_ci, which currently records the "
-        "opposite."
+        "surface grows a slow leg."
     )
     for changed in (["website/docs.html"], ["website/faq.html"],
                     ["website/apps/dashboard/public/welcome.html"],
@@ -1620,7 +1622,13 @@ def test_public_site_surface_change_selects_onboarding_and_skips_slow():
         assert r["slow_run"] is False
         assert r["carve_out_run"] is False
         assert r["slow_selected"] == []
-        assert "test_website_docs_consistency.py" in r["test_files"], changed
+        # ⛔ #14948 (wave 2) deleted `test_website_docs_consistency.py`, the page-copy
+        # pins these paths selected. What is asserted now is the SURFACE, plus one
+        # onboarding-registered guard a website diff still reaches —
+        # `test_website_static.py` (product.html's pricing surface). A page-COPY edit is
+        # no longer graded by anything, deliberately: a wording pin reds on any copy
+        # change and its only repair is re-wording it.
+        assert "test_website_static.py" in r["test_files"], changed
 
 
 def test_product_root_marker_guard_runs_on_a_legal_pages_only_diff():
@@ -2345,9 +2353,11 @@ def test_source_patterns_all_name_something_real():
     path still matches its OWN pattern, so it "runs" its surface fine — there is
     simply nothing left that can edit it. This is a third FORWARD check
     (entry -> exists), NOT the reverse direction (guarded path -> has an entry),
-    which is still hand-pinned per guard wherever an author remembered to (see
-    `test_website_docs_consistency.py::test_every_guard_input_is_selectable_by_ci`).
-    The reverse direction remains the open half of this class.
+    which is still hand-pinned per guard wherever an author remembered to. The one
+    file-wide witness for it
+    (`test_website_docs_consistency.py::test_every_guard_input_is_selectable_by_ci`) went
+    with that suite in `#14948` (wave 2), so the reverse direction is now the open half of
+    this class with NO aggregate witness — stated here rather than left implied covered.
 
     Existence is checked against the tracked set with the SAME predicate `select()`
     uses — `startswith`. That is the whole point of a forward check: an entry is
@@ -2664,7 +2674,8 @@ def test_unrelated_website_change_stays_tier1():
 
     The witness is `website/robots.txt` NO LONGER (#11615): its `Sitemap:` lines are the
     discovery half of the sitemap/robots contract asserted by
-    `test_website_docs_consistency.py`, so a change to it must select that guard. When
+    `test_website_sitemap_contract.py` (it was `test_website_docs_consistency.py` until
+    `#14948` wave 2 deleted that suite), so a change to it must select that guard. When
     this subject next gains a guard, move the witness again rather than deleting the
     test — the property under test (an unguarded website path stays tier-1) is what keeps
     unrelated website diffs cheap, and a file chosen because "nothing reads it" is only
@@ -4791,7 +4802,9 @@ def test_e1_e2_evidence_bundle_change_selects_core_not_the_docs_only_return():
 def test_quadrature_change_keeps_the_core_pool_and_runs_the_formula_guard():
     # #9607 review P2: the quadrature fix has TWO halves and only ONE of them was
     # pinned. `SOURCE_PATTERNS["onboarding"]` admits `tortoise/quadrature.py`, so
-    # the /docs formula guard (`test_website_docs_consistency.py`) runs; the
+    # the `onboarding` surface is selected (its /docs formula guard was
+    # `test_website_docs_consistency.py`, DELETED by `#14948` wave 2 — the surface
+    # entry outlives its reader and is recorded in the assertion below); the
     # `CORE_ALSO` entry keeps the `core` pool that a named-surface match REPLACES
     # (#2938). Dropping the `CORE_ALSO` half is SILENT: the guard still runs, so a
     # reachability assert alone stays green while the core pool disappears
@@ -4802,8 +4815,8 @@ def test_quadrature_change_keeps_the_core_pool_and_runs_the_formula_guard():
     # silently — same class as #9621, filed as #9646).
     #
     # Each assert names a file registered ONLY in the surface its half adds
-    # (`load_manifest()`: `test_website_docs_consistency.py` is `onboarding`,
-    # `test_record_schema_placement.py` is `core`), so a lost half cannot be
+    # (`load_manifest()`: `test_website_static.py` is `onboarding`-only,
+    # `test_record_schema_placement.py` is `core`-only), so a lost half cannot be
     # masked by the other one.
     #
     # The descriptive `test_files` assert comes BEFORE the bare `surfaces` assert
@@ -4816,28 +4829,30 @@ def test_quadrature_change_keeps_the_core_pool_and_runs_the_formula_guard():
     # Mutation check, both measured: removing "tortoise/quadrature.py" from
     # `CORE_ALSO` fails the `test_record_schema_placement.py` assert (682 files ->
     # 125, the `onboarding` set alone); removing it from
-    # `SOURCE_PATTERNS["onboarding"]` fails the `test_website_docs_consistency.py`
-    # assert (682 -> 633, the `core` pool alone) — counts are dated anchors.
+    # `SOURCE_PATTERNS["onboarding"]` fails the `onboarding` surface assert
+    # (682 -> 633, the `core` pool alone) — counts are dated anchors.
     #
     # The coverage asserts tolerate the FULL matrix: `test_files` is then the STRING
     # "ALL", so a bare `in` test reads False. Promoting `tortoise/quadrature.py` to
     # `SHARED_MODULES` is a strictly WIDER selection, and reding this pin for it
     # would hand the next developer a red gate for better coverage (#9623 review
-    # P3). `full` is therefore treated as "runs everything", mirroring
-    # `tests/test_website_docs_consistency.py::_guard_reachable_for`'s treatment of
-    # the sentinel; the `surfaces` asserts hold under `full` too, which returns
-    # every surface.
+    # P3). `full` is therefore treated as "runs everything"; the `surfaces` asserts
+    # hold under `full` too, which returns every surface.
     r = _sel(["tortoise/quadrature.py"])
 
     def runs(name: str) -> bool:
         return r["full"] is True or name in r["test_files"]
 
-    assert runs("test_website_docs_consistency.py"), (
-        "the /docs formula guard is not selected by a change to the module it "
-        "derives its expected factors from (SOURCE_PATTERNS entry missing?)", r)
+    # ⛔ #14948 (wave 2) deleted the `/docs` formula guard
+    # (`tests/test_website_docs_consistency.py::test_docs_states_the_formulas_quadrature_
+    # actually_computes`) — it was a PROSE pin on `website/docs.html`. The surface assert
+    # stays because the `SOURCE_PATTERNS["onboarding"]` entry for `tortoise/quadrature.py`
+    # is still in the manifest; a surface a quadrature-only diff selects with no reader is
+    # a cost question, not a correctness one, and it is recorded rather than silently
+    # dropped here.
     assert "onboarding" in r["surfaces"], (
-        "the guard ran from some other surface — a quadrature-only diff must "
-        "select `onboarding`, which is where the guard is registered",
+        "a quadrature-only diff must select `onboarding` while the SOURCE_PATTERNS entry "
+        "for `tortoise/quadrature.py` stands",
         r["surfaces"])
     assert runs("test_record_schema_placement.py"), (
         "the core-registered pool is missing from a quadrature-only selection "
@@ -4850,47 +4865,41 @@ def test_quadrature_change_keeps_the_core_pool_and_runs_the_formula_guard():
 def test_commit_schema_change_keeps_the_core_pool_and_runs_the_docs_guard():
     # #9607 review P2 (round 5): the SIBLING of the quadrature arm one test up, and
     # the reason an enumeration claiming to be exhaustive was wrong. The /docs
-    # guard imports `Point` / `point_content_id` from `tortoise/commit_schema.py`
-    # (in `tests/test_website_docs_consistency.py` — cited WITHOUT a line number on
-    # purpose, as `test_a_fold_never_moves_the_canary_producer_row`'s docstring
-    # does for its runbook row: that import lives in a block every branch appends
-    # to, so a `path:line` decays silently the moment one import is added above it.
-    # Measured 2026-11-09: #11623's sitemap contract added
-    # `from xml.etree import ElementTree` at the TOP of that file, the import moved
-    # 56 -> 57, and the harness pin redded on `main` with this paragraph unchanged.
-    # The sentinel that verifies the import still exists lives in
-    # `tests/test_ci_runner_x64_install.py`'s `symbol_citations`) and derives an
-    # asserted expectation from it — `test_commit_schema_requires_a_source_on_every_extracted_
-    # claim` is the evidence under the FAQ's PUBLISHED traceability sentence — but
-    # a commit_schema-only diff selected `surfaces=['core']`, where that guard is
-    # not registered. So relaxing `Point.source_ref` reds the contract tests, gets
-    # its author to edit them, and never runs the pin on the page that publishes
-    # the claim.
+    # guard imported `Point` / `point_content_id` from `tortoise/commit_schema.py`
+    # and derived an asserted expectation from it — the evidence under the FAQ's
+    # PUBLISHED traceability sentence — but a commit_schema-only diff selected
+    # `surfaces=['core']`, where that guard was not registered. So relaxing
+    # `Point.source_ref` red the contract tests, got its author to edit them, and
+    # never ran the pin on the page publishing the claim.
+    # ⛔ THAT GUARD IS GONE: `#14948` (wave 2) deleted
+    # `tests/test_website_docs_consistency.py` (page-COPY pins). The onboarding
+    # surface is still asserted below while the SOURCE_PATTERNS entry stands, and
+    # the commit-path provenance contract itself is covered by
+    # `tests/test_commit_schema.py`.
     #
     # Same two halves as quadrature, and for the same reason (#2938): the
     # `SOURCE_PATTERNS["onboarding"]` entry makes the guard run, and the
     # `CORE_ALSO` entry keeps the `core` pool the match would otherwise REPLACE.
     # Each half is named by a file registered ONLY in the surface it adds
-    # (`test_website_docs_consistency.py` is `onboarding`-only,
+    # (`test_website_static.py` is `onboarding`-only,
     # `test_record_schema_placement.py` is `core`-only), so neither can mask the
     # other.
     #
     # Mutation check, both measured: removing "tortoise/commit_schema.py" from
     # `CORE_ALSO` fails the `test_record_schema_placement.py` assert (the selection
     # collapses to the `onboarding` set alone); removing it from
-    # `SOURCE_PATTERNS["onboarding"]` fails the `test_website_docs_consistency.py`
-    # assert (the selection is the `core` pool alone).
+    # `SOURCE_PATTERNS["onboarding"]` fails the `onboarding` surface assert (the
+    # selection is the `core` pool alone).
     r = _sel(["tortoise/commit_schema.py"])
     files = r["test_files"]
-    docs_guard_runs = r["full"] is True or "test_website_docs_consistency.py" in files
     core_pool_runs = r["full"] is True or "test_record_schema_placement.py" in files
-    assert docs_guard_runs, (
-        "the /docs guard is not selected by a change to `tortoise/commit_schema.py`, "
-        "whose `Point` contract it asserts the FAQ sentence against "
-        "(SOURCE_PATTERNS entry missing?)", r)
+    # ⛔ #14948 (wave 2) deleted the `/docs` guard this arm's onboarding half named
+    # (`tests/test_website_docs_consistency.py::test_commit_schema_requires_a_source_on_
+    # every_extracted_claim`), so only the `core` half is still graded. The commit-path
+    # provenance contract itself is covered by `tests/test_commit_schema.py`.
     assert "onboarding" in r["surfaces"], (
-        "a commit_schema-only diff must select `onboarding`, where the guard is "
-        "registered", r["surfaces"])
+        "a commit_schema-only diff must select `onboarding` while the SOURCE_PATTERNS "
+        "entry for `tortoise/commit_schema.py` stands", r["surfaces"])
     assert core_pool_runs, (
         "the core-registered pool is missing from a commit_schema-only selection "
         "(CORE_ALSO entry removed?)", r)
