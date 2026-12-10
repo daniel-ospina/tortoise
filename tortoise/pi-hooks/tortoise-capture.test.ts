@@ -8032,6 +8032,21 @@ test("#14700: a standing conflict survives a pass that FILED nothing", async () 
     "a standing conflict was erased by a pass that filed nothing",
   );
   assert.equal(recorded?.reason, CAPTURE_STATE_CONFLICT_CODE);
+  assert.equal(recorded?.status, 409);
+
+  // The OTHER half of the carry condition: `&& summary.filed === 0`. A pass that
+  // FILES must clear the standing block — otherwise the carry becomes a permanent
+  // latch and a healthy box reports BLOCKED for as long as anything is queued.
+  // A NEW entry, because the 503 pass put the first one on its backoff clock: an
+  // immediate re-pass ATTEMPTS nothing and never reaches the arm under test.
+  writeSpoolEntry(spool, snapshot("sess-fresh"));
+  const filing = statusFetch(200);
+  await sessionStartLines(spool, filing.fetchImpl);
+  assert.equal(
+    readCaptureStatus(spool)?.state,
+    "ok",
+    "a pass that FILED must clear the carried conflict",
+  );
 });
 
 test("#14700: the RECORD does not depend on queue order (policy, then in-flight)", async () => {
