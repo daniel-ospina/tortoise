@@ -570,13 +570,15 @@ _UNRESOLVED = {
     # door's lane.
     "_claims_only",
     # #15691: `_never_clearable_roots` is the classification half — it answers
-    # which candidate ids no pass can clear. `_unsweepable_dirty_roots` cannot be
-    # reused for it: that one derives its candidates from `self._dirty_roots`, not
-    # from an argument. It issues TWO statements, both anchored on the id batch:
-    # `UNWIND $ids MATCH (n:Point {id: pid}) WHERE NOT <ep._non_operator>
-    #  RETURN DISTINCT n.id` and
+    # which candidate ids no converged pass can clear. `_unsweepable_dirty_roots`
+    # cannot be reused for it: that one derives its candidates from
+    # `self._dirty_roots`, not from an argument. It issues TWO statements, both
+    # anchored on the id batch:
+    # `UNWIND $ids MATCH (n:Point {id: pid}) WHERE ((n.is_operator = true) OR
+    #  n.op_type IS NOT NULL) RETURN DISTINCT n.id` and
     # `UNWIND $ids MATCH (o:Point)-[:IMPL|NAND]->(n:Point {id: pid}) WHERE
-    #  <operator-ish o> AND <shaped n> RETURN DISTINCT n.id` — reads, with no
+    #  o.is_operator = true OR (n.is_operator IS NOT NULL AND
+    #  n.is_operator <> false) RETURN DISTINCT n.id` — reads, with no
     # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and no record appended.
     # It decides what `_mark_dirty` should stamp; the stamp happens in
     # `_mark_dirty` under the calling door's lane.

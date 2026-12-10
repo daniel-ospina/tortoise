@@ -285,15 +285,16 @@ def test_a_hybrid_operator_shape_IS_marked_and_drains(sdk):
     assert not sdk._dirty_roots
 
 
-def test_a_legacy_op_type_only_operator_is_never_a_root(sdk):
+def test_a_legacy_op_type_only_operator_marks_nothing_and_strands_nothing(sdk):
     """A migrated operator may carry `op_type` and have LOST `is_operator`.
 
-    `ep._non_operator` is absence-or-false, so such a node looks like a CLAIM to
-    EP — but the sweep counts it as a PARTICIPANT (``op_type IS NOT NULL``), so it
-    is retained across every pass, and no affected arm reaches it (the
-    direct-edge arms require ``op_type IS NULL`` and nothing operator-ish feeds
-    it). Persisted, it would be a permanent root. Measured before the trap
-    covered this shape: three converged local passes left the flag set.
+    EP seeds factors only from ``is_operator = true``, so no pass will ever run a
+    legacy operator's factor — while the SWEEP still counts it as a participant
+    (``op_type IS NOT NULL``) and never clears it. Persisted, it is a permanent
+    root (measured: three converged local passes left the flag set), and the
+    claims it feeds strand the same way. So a correction on a record about one
+    marks NOTHING: there is no belief EP computes over it to recompute, and a
+    marking would only strand. Recorded as a residual, not a silent no-op.
     """
     legacy, pa, pb = "legacy-op-15691", "la-15691", "lb-15691"
     g = sdk._get_proj().g
@@ -316,19 +317,13 @@ def test_a_legacy_op_type_only_operator_is_never_a_root(sdk):
 
     sdk.update_knowledge("summit-legacy", subject="the summit was held in March")
 
-    assert sdk._ep_epoch() > epoch_before, "the operator's targets must recompute"
+    assert sdk._get_entity("summit-legacy")["subject"] == "the summit was held in March"
     assert legacy not in _dirty_ids(sdk), (
         "a participant no sweep can clear must never be persisted as a root")
     assert legacy not in sdk._dirty_roots
-    assert {pa, pb} & _dirty_ids(sdk), "the substitution marks the factor's claims"
-    # ⚠️ PINNED RESIDUAL, not a claim of health: a factor fed by a LEGACY
-    # (`op_type`-only) operator is never SELECTED by EP, so its claims stay dirty
-    # after a converged pass — the pre-existing selector/consumer inconsistency
-    # cycle 5 named (the sweep counts them as participants, so it does not clear
-    # them by classification either). This door neither creates nor closes it: it
-    # is the same shape an `update_point` write on those claims produces. Pinned
-    # so that whoever closes it gets a red here rather than silence.
-    assert sdk._dream(mode="full")["converged_all"]
-    assert {pa, pb} <= _dirty_ids(sdk), (
-        "if this now drains, EP learned to select a legacy operator's factor — "
-        "drop this residual note rather than keeping a stale expectation")
+    assert not _dirty_ids(sdk), (
+        "its targets must not be marked either: EP never selects the factor, so a "
+        "root there would strand (measured before this rule)")
+    assert sdk._ep_epoch() == epoch_before, (
+        "nothing can recompute, so nothing is marked — the legacy-operator gap")
+    assert not sdk._dirty_roots

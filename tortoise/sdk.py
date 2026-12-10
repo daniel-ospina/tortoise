@@ -43606,12 +43606,14 @@ class TortoiseSDK:
 
     #: The two predicates a root is classified with, both re-used from the sweep
     #: and from EP so this door cannot drift from either (#15691):
-    #: `_OPERATOR_ISH` is `_unsweepable_dirty_roots`'s PARTICIPANT spelling, and
-    #: `_NON_OPERATOR` is `ep._non_operator`, the ONE predicate EP uses to decide
-    #: that a node is a CLAIM. The substitution's targets are chosen with the
-    #: second, not with the sweep's `d_plain`: an operator whose targets are
-    #: `op_type` hybrids is still substitutable, because EP admits those.
+    #: `_OPERATOR_ISH` is `_unsweepable_dirty_roots`'s PARTICIPANT spelling,
+    #: `_OPERATOR_SHAPED` its #9269 shaped spelling, and `_NON_OPERATOR` is
+    #: `ep._non_operator`, the ONE predicate EP uses to decide a node is a CLAIM.
+    #: The substitution's targets are chosen with `_NON_OPERATOR`, not the sweep's
+    #: stricter `d_plain`: an operator whose targets are `op_type` hybrids is
+    #: substitutable, because EP admits those as claims.
     _OPERATOR_ISH = "(({a}.is_operator = true) OR {a}.op_type IS NOT NULL)"
+    _OPERATOR_SHAPED = "({a}.is_operator IS NOT NULL AND {a}.is_operator <> false)"
     _NON_OPERATOR = "({a}.is_operator IS NULL OR {a}.is_operator = false)"
 
     def _claims_only(self, proj, ids: list[str]) -> list[str]:
@@ -43627,26 +43629,30 @@ class TortoiseSDK:
         TARGETS, so ``_mark_dirty``'s reverse-BFS still re-reaches it and its
         factor still recomputes.
 
-        What stays a root is every id ``ep._non_operator`` admits as a CLAIM —
-        the plain claims, the ``create_point(op_type=…)`` hybrids, and the #9269
-        OPERATOR-SHAPED nodes that are another operator's input — because a pass
-        can AFFECT those, which is the sweep's other clearing path. The
-        substitution's own targets are classified again, so the answer is a
-        property of what leaves here rather than of the path it took.
+        What stays a root is every id that a converged pass can actually CLEAR:
+        the claims (``ep._non_operator`` admits them), the #9269 OPERATOR-SHAPED
+        nodes an operator FEEDS (the sweep clears those by classification), and
+        the nodes a REAL operator (``is_operator = true``) feeds — EP seeds
+        factors only from those, so a pass affects them. The substitution also
+        reads only real operators, for the same reason: marking a legacy
+        operator's targets could never reach its factor.
 
-        ⚠️ RESIDUAL, stated rather than papered over: the substitution reads
-        ``(o)-[:IMPL|NAND]->(c:Point)``, while ``_reverse_bfs_neighbors`` reads the
-        operator's inputs across EVERY epistemic label. An operator whose whole
-        factor is non-``:Point`` (``:Subject``/``:Object`` inputs) therefore
-        resolves to NOTHING here and marks nothing — the same pre-existing
-        ``:Point``-anchored root gap ``_mark_dirty`` has always had (#7927), which
-        this change neither widens nor closes. Marking the non-``:Point`` id
-        instead would only add an in-memory-only root (``_mark_dirty``'s persist
-        is ``MATCH (n:Point …)``) that the sweep drops WITHOUT recomputing the
-        factor — a fresh zombie, not a fix. A second accepted residual rides
-        along unchanged: a marked CLAIM with no ``IMPL|NAND`` edge at all is the
-        isolated-claim class the sweep deliberately retains (#6211 territory),
-        exactly as it already is for a ``update_point`` write on that claim.
+        ⚠️ RESIDUALS, stated rather than papered over:
+
+        * the substitution reads ``(o)-[:IMPL|NAND]->(c:Point)``, while
+          ``_reverse_bfs_neighbors`` reads an operator's inputs across EVERY
+          epistemic label. An operator whose whole factor is non-``:Point``
+          (``:Subject``/``:Object`` inputs) therefore resolves to NOTHING and
+          marks nothing — the pre-existing ``:Point``-anchored root gap
+          (#7927), neither widened nor closed here. Marking the non-``:Point`` id
+          would only add an in-memory-only root (``_mark_dirty``'s persist is
+          ``MATCH (n:Point …)``) that the sweep drops WITHOUT recomputing the
+          factor;
+        * a LEGACY ``op_type``-only operator (no ``is_operator``) is outside EP's
+          selection altogether — no pass will ever run its factor — so a write on
+          a record about one marks NOTHING here. Marking its targets would strand
+          them permanently (measured), and the correction could not change a
+          belief EP never computes. Same class, same reason.
         """
         if not ids:
             return ids
@@ -43655,20 +43661,19 @@ class TortoiseSDK:
             return ids
         out = [pid for pid in ids if pid not in trapped]
         seen = set(out)
+        # `o.is_operator = true` — a REAL operator. A legacy `op_type`-only feeder
+        # never reaches EP's factor selection, so its targets would be roots no
+        # pass clears (measured: three local passes AND one full pass left them).
         for row in proj.g.query(
                 "UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->(c:Point) "
-                f"WHERE {self._NON_OPERATOR.format(a='c')} "
+                "WHERE o.is_operator = true "
+                f"AND {self._NON_OPERATOR.format(a='c')} "
                 "RETURN DISTINCT c.id",
                 params={"ops": sorted(trapped, key=str)}).result_set:
             if row[0] and row[0] not in seen:
                 seen.add(row[0])
                 out.append(row[0])
-        # The substitution can itself land on a shape no pass clears (a hybrid
-        # target that no operator feeds), so classify once more: the answer must
-        # be a property of what leaves here, not of the path it took.
-        trapped_after = self._never_clearable_roots(proj, out)
-        return out if not trapped_after else [
-            pid for pid in out if pid not in trapped_after]
+        return out
 
     def _never_clearable_roots(self, proj, ids: list[str]) -> set[str]:
         """The subset of ``ids`` that no converged pass can clear (#15691).
@@ -43681,22 +43686,24 @@ class TortoiseSDK:
 
         For an OPERATOR-ish id that means:
 
-            trapped = OPERATOR_ISH(ids) − {operator-ish nodes an OPERATOR-ish
-                                           node FEEDS by IMPL|NAND}
+            trapped = OPERATOR_ISH(ids) − {operator-ish nodes a converged pass
+                                           can clear}
 
-        * an operator-ish node that another operator-ish node FEEDS is clearable,
-          by one of the two clearing paths: the sweep classifies it as the #9269
-          shaped class (which is what subtracting ``shaped_inputs`` from
-          ``participants`` does), or ``ep._non_operator`` admits it as a CLAIM
-          (``is_operator`` absent or false — the modern plain Point, the
-          ``create_point(op_type=…)`` HYBRID and the legacy ``op_type``-only
-          operator all qualify), so a pass AFFECTS it. BOTH are measured to
-          drain.
-        * every OTHER operator-ish node is a participant the sweep retains
-          (``is_operator = true OR op_type IS NOT NULL``) that no affected arm can
-          admit — a top-level operator, a legacy ``op_type``-only operator, an
-          edge-less operator-shaped node (the sweep also retains a root with no
-          ``IMPL|NAND`` edge at all, #3139). Those are the trap.
+        A pass clears an operator-ish node only two ways, and both are measured:
+
+        * ``ep._non_operator`` admits it as a CLAIM **and** a REAL operator
+          (``is_operator = true`` — the only shape EP seeds a factor from)
+          feeds it, so the pass AFFECTS it. This is the
+          ``create_point(op_type=…)`` hybrid used as a factor input;
+        * it is the #9269 OPERATOR-SHAPED class, which the sweep clears by
+          classification regardless of its feeder (subtracting ``shaped_inputs``
+          from ``participants`` is what puts it into the swept set).
+
+        Every OTHER operator-ish node — a top-level operator, a legacy
+        ``op_type``-only operator (EP seeds nothing from it, and its inputs are
+        still counted as participants, so nothing clears them), an edge-less
+        operator-shaped node (#3139) — is a root no converged pass can clear, so
+        it is never persisted.
         """
         if not ids:
             return set()
@@ -43708,12 +43715,14 @@ class TortoiseSDK:
         ).result_set}
         if not op_ish:
             return set()
-        fed = {r[0] for r in proj.g.query(
+        clearable = {r[0] for r in proj.g.query(
             "UNWIND $ids AS pid MATCH (o:Point)-[:IMPL|NAND]->(n:Point {id: pid}) "
-            f"WHERE {self._OPERATOR_ISH.format(a='o')} RETURN DISTINCT n.id",
+            f"WHERE o.is_operator = true "
+            f"OR ({self._OPERATOR_SHAPED.format(a='n')}) "
+            "RETURN DISTINCT n.id",
             params={"ids": sorted(op_ish, key=str)},
         ).result_set}
-        return op_ish - fed
+        return op_ish - clearable
 
     def _mark_dirty(self, point_ids: list[str], *, ep_version: int | None = None,
                     pre_stamped: set[str] | None = None) -> None:
