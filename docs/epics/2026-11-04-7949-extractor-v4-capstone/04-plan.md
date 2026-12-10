@@ -24,7 +24,7 @@ in-scope items, E2E-1…8, D-S1…D-S5) · `03-test-design.md` / **#11454** (18 
 > artifact is a half-page section cannot catch more than a grouped gate can. **The purpose the skill states —
 > "quality is caught at each step, not at a single terminal coherence review" — is preserved:** four gates, not
 > one. Recorded so this is not mistaken for a skip.
-
+>
 > ⚠️ **STATUS (#15731, 2026-12): every `tools/capstone_preregistration_check.py` citation in this plan
 > is HISTORICAL.** The checker and its CI step were DELETED with the rest of the `#7949`/`#9075`
 > document-pin suite under the `#14948` ruling ("measuring the artifact is not measuring the product"),
