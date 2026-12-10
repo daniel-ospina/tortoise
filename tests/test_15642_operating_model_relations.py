@@ -307,6 +307,31 @@ def test_the_record_channel_asks_the_MEANING_for_the_qualifier():
     assert (kept, dropped) == ([], 1), (kept, dropped, warnings)
     assert any("requires a qualifier" in w for w in warnings), warnings
 
+    # ⛔ FOLDED IN THE RULE'S ONE HOME (#15737 review P1). The MODEL authors
+    # `semantics:`, so `Access`/`ACCESS` reach this arm as written; an
+    # exact-spelling lookup fell back to the verb, stripped the qualifier, and
+    # the plan then refused the record for lacking it — F1 behind a case
+    # variant, with two warnings naming contradictory causes.
+    for spelling in ("Access", "ACCESS", " access "):
+        warnings = []
+        kept, dropped = v2._assemble_relations(
+            {"relations": [{"src": a, "dst": b, "predicate": "hasPart",
+                            "semantics": spelling, "qualifier": "read"}]},
+            entities, warnings)
+        assert (dropped, [r.get("qualifier") for r in kept]) == (0, ["read"]), (
+            spelling, kept, warnings)
+
+    # And the CONSERVATIVE direction is pinned on this arm too, not only in the
+    # plan: a VERB that requires a qualifier is not excused by a meaning that
+    # takes none, so the record is dropped with the reason that names it.
+    warnings = []
+    kept, dropped = v2._assemble_relations(
+        {"relations": [{"src": a, "dst": b, "predicate": "access",
+                        "semantics": "hasPart"}]},
+        entities, warnings)
+    assert (kept, dropped) == ([], 1), (kept, dropped, warnings)
+    assert any("requires a qualifier" in w for w in warnings), warnings
+
 
 # ── 2. `access` and its qualifier ──────────────────────────────────────────
 
@@ -473,6 +498,15 @@ def test_the_pack_qualifier_rule_is_keyed_on_the_MEANING_not_the_verb():
     assert any("requires a qualifier" in e for e in divergent), (
         "a `semantics: hasPart` gloss excused a `predicate: access` that "
         f"requires a qualifier — the load gate is defeatable: {divergent}")
+    # ⛔ THE RULE FOLDS (#15737 review P1): a case variant of the MEANING is the
+    # same declaration, so it must be neither false-blocked nor an escape. The
+    # model authors `semantics:`, and `Access` used to answer "declares nothing".
+    assert _errors({"semantics": "Access", "qualifier": "read"}) == [], (
+        "a case variant of the meaning was not recognised, so a CORRECT "
+        "declaration was refused as 'takes no qualifier'")
+    case_missing = _errors({"semantics": "ACCESS"})
+    assert any("requires a qualifier" in e for e in case_missing), (
+        f"a case variant of the meaning escaped the require arm: {case_missing}")
 
 
 def test_the_writer_qualifier_rule_is_keyed_on_the_MEANING_not_the_verb():

@@ -694,6 +694,21 @@ RELATION_QUALIFIER_VALUES: frozenset[str] = frozenset({
 RELATION_QUALIFIER_REQUIRED: frozenset[str] = frozenset({"access"})
 
 
+#: Case-folded views of the two closed sets, built ONCE so that every leg
+#: asking :func:`qualifier_subject` folds IDENTICALLY. The extractor's own
+#: predicate gate already treats a case variant as the same word ("a case
+#: variant is the same word to every other stage") and the model is the author
+#: of ``semantics:``, so `Access` must not answer a different question than
+#: `access` — that made the record arm strip a qualifier the plan then demanded,
+#: and false-blocked a correct pack declaration (#15737 review P1).
+_QUALIFIER_REQUIRED_FOLDED: dict[str, str] = {
+    word.casefold(): word for word in RELATION_QUALIFIER_REQUIRED
+}
+_SEMANTICS_VALUES_FOLDED: dict[str, str] = {
+    word.casefold(): word for word in SEMANTICS_VALUES
+}
+
+
 def validate_relation_qualifier(
     predicate: str, qualifier: object,
 ) -> tuple[str | None, str | None]:
@@ -777,12 +792,26 @@ def qualifier_subject(declared_meaning: object, predicate: object) -> str:
     REFUSE.
     """
     meaning = _canonical_meaning(declared_meaning, caller="qualifier_subject")
+    if isinstance(meaning, str):
+        meaning = meaning.strip() or None
     verb = str(predicate or "").strip()
+    # ⛔ FOLDED HERE, in the rule's ONE home — never in a caller. The model
+    # authors `semantics:`, so a case variant (`Access`, `ACCESS`) or stray
+    # padding reaches these legs as written; an exact-spelling membership test
+    # answered "declares nothing" and fell back to the verb, which made the
+    # record arm strip a qualifier the plan then demanded and false-blocked a
+    # correct pack declaration (#15737 review P1). Canonicalising the ANSWER
+    # also means every refusal names the declared spelling.
     for layer in (verb, meaning):
-        if layer in RELATION_QUALIFIER_REQUIRED:
-            return layer
-    if meaning in SEMANTICS_VALUES:
-        return meaning
+        if not layer:
+            continue
+        canonical = _QUALIFIER_REQUIRED_FOLDED.get(layer.casefold())
+        if canonical is not None:
+            return canonical
+    if meaning:
+        canonical_meaning = _SEMANTICS_VALUES_FOLDED.get(meaning.casefold())
+        if canonical_meaning is not None:
+            return canonical_meaning
     return verb
 
 
