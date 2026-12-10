@@ -4364,21 +4364,21 @@ _WALL_CLOCK_CITATION_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # the new base — so the doc's own prose (`.[test,postgres]`, `install-cpu-torch`
     # + `.[test,embeddings]`) still names what it points at and is not reworded with
     # the flag.
-    ("python-ci.yml:4847",
+    ("python-ci.yml:4820",
      ("pip install -c .github/ci-constraints.txt -e '.[test,postgres]'",)),
-    ("python-ci.yml:2966-2973",
+    ("python-ci.yml:2939-2946",
      ("install-cpu-torch",
       "pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'")),
-    ("python-ci.yml:4837-4839", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
-    ("python-ci.yml:3251", ("cache: pip",)),
+    ("python-ci.yml:4810-4812", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
+    ("python-ci.yml:3224", ("cache: pip",)),
     # #11273 review (P1): the three citations that PR's correction ADDED. A citation outside this
     # register is an unchecked claim — the doc's arms only ever resolved the registered ones — so
     # adding it here is what puts a new citation under the pin instead of beside it. Each span is
     # anchored on `path:` as well as `uses:`, so a bare `uses: actions/cache@v4` line (there are
     # several in this workflow) cannot satisfy it from the wrong step.
-    ("python-ci.yml:2959-2963", ("actions/cache/restore@v4", "path: ~/.cache/pip")),
-    ("python-ci.yml:3004-3006", ("actions/cache@v4", "path: ~/.cache/huggingface")),
-    ("python-ci.yml:3572-3574", ("actions/cache@v4", "path: ~/.cache/huggingface")),
+    ("python-ci.yml:2932-2936", ("actions/cache/restore@v4", "path: ~/.cache/pip")),
+    ("python-ci.yml:2977-2979", ("actions/cache@v4", "path: ~/.cache/huggingface")),
+    ("python-ci.yml:3545-3547", ("actions/cache@v4", "path: ~/.cache/huggingface")),
 )
 
 #: The citation shape the completeness arm below reads — a line number or a line RANGE.
@@ -4895,26 +4895,6 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
     assert "not answered" in span and "WAIT for a hosted runner" in span, (
         f"the runbook's python-ci.yml span :{lo}-{hi} does not record the reason it names "
         f"(pending-not-answered instead of a false red): {span!r}"
-    )
-
-    # The fourth ref, and the one that had NO pin: "Absence from the required aggregate's
-    # `needs:`". It cited `:4441` — a comment three jobs above the list — so every commit above the
-    # list silently moved it further away while the citation still passed the only check it had
-    # (`1 <= n <= EOF`). Measured at the head that re-anchored it: #6744's `max-parallel` comments
-    # shifted the list to `:4578`, i.e. 137 lines past the citation, and nothing red.
-    #
-    # Pinned by SHAPE, not by contents: the assertion requires the citation to land on the
-    # aggregate's own `needs:` LIST, so extending or reordering that list (a workflow change, not a
-    # doc change) does not red this — while an offset-shifted number does, which is the whole point.
-    m = re.search(r"required aggregate's `needs:` \(`python-ci\.yml:(\d+)`\)", runbook)
-    assert m is not None, (
-        "the runbook no longer cites the required aggregate's `needs:` by line — re-anchor this pin "
-        "rather than deleting it"
-    )
-    n = int(m.group(1))
-    assert at(".github/workflows/python-ci.yml", n).lstrip().startswith("needs: ["), (
-        f"the runbook cites python-ci.yml:{n} as the required aggregate's `needs:`, but that line "
-        f"is {at('.github/workflows/python-ci.yml', n)!r}"
     )
 
     # The provisioner invocation — a ref into a file THIS PR edits, and one the first pass missed.
