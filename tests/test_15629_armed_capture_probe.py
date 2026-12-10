@@ -33,6 +33,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 PROBE = REPO / "docs" / "evidence" / "15629-armed-capture" / "replay.py"
+BUNDLE = REPO / "docs" / "evidence" / "15629-armed-capture"
 AUDIT = REPO / "docs" / "evidence" / "14911-nand-audit" / "nand-classification.json"
 
 
@@ -144,6 +145,27 @@ def test_the_pair_counter_is_a_dedup_of_the_written_rows():
             assert cell.get("nand", 0) + cell.get("supersede", 0) <= len(rows), (
                 f"{mech}/{source}: more class-c writes in the per-population cell than "
                 "the probe reported as spurious rows")
+    # ⛔ `pairs <= len(rows)` IS THE LOOSER HALF, and on the committed artifact alone it
+    # reads identically to `pairs == len(rows)`: measured, no mechanism in this run
+    # collapses (0/0, 1/1, 4/4), so replacing the dedup set in `summarise()` with
+    # `len(written)` left this arm GREEN. The `alias-02` shape the docstring reasons
+    # about is not in this run, so the artifact cannot supply the evidence. The pair that
+    # DOES discriminate is built here instead — two written rows of the same class-c
+    # audit row, i.e. the same `(a, b)` twice — which is exactly what a re-run of one
+    # pair looks like on the wire, and asserts the collapse against `summarise()` itself.
+    # A raw row count reports 2 and reds here; the dedup reports 1.
+    twin = {"class": "c", "subtype": "alias", "tier": 1, "run": "r",
+            "verdict": "contradiction", "rung": "nand", "source": "dispatch",
+            "doc_id": "doc", "a": "alias-02", "b": "alias-02"}
+    collapsed = probe.summarise(
+        [dict(twin, mechanism="none", write="nand", doc_id="doc-1"),
+         dict(twin, mechanism="none", write="nand", doc_id="doc-2")],
+        ["none"])
+    assert len(collapsed["written_spurious"]["none"]) == 2, (
+        "non-vacuity: the synthetic rows must both be class-c WRITES")
+    assert collapsed["written_spurious_pairs"]["none"] == 1, (
+        "two written rows carrying the same (a, b) are ONE false contradiction — a pair "
+        "counter that reports 2 is counting rows, not pairs")
 
 
 def test_render_refuses_a_summary_without_the_population_split():
@@ -156,3 +178,49 @@ def test_render_refuses_a_summary_without_the_population_split():
     with pytest.raises(SystemExit) as exc:
         probe.render(summary)
     assert "REFUSED" in str(exc.value), exc.value
+
+
+def test_a_bundle_only_diff_selects_this_suite():
+    """⛔ THE GUARD MUST RUN ON ITS OWN SUBJECT (#15629 review, advisory A1).
+
+    This file's subject is the committed bundle — `replay.py`, `replay-result.json`
+    and the README's tables. `docs/` is a flat `NON_PYTHON_PREFIXES` entry, so before
+    the `CORE_ALSO` row every one of those diffs selected NO surface. MEASURED on the
+    pre-fix manifest:
+    `--changed-files docs/evidence/15629-armed-capture/replay.py` -> `surfaces: []`
+    and the probe ABSENT from `test_files`, and the same for `replay-result.json` and
+    `README.md`. Every arm in this file therefore ran when someone edited the TEST and
+    NEVER when someone edited the artifacts they pin — so a PR that rewrote the
+    probe's population split, or hand-edited a number in the committed result, shipped
+    with the falsifiers asleep. Same #1349/#3332/#3616 silent-drop class the selector
+    closes elsewhere, and the fail-OPEN direction is the worse one here: the probe's
+    job is to decide whether the escalate rung ships armed.
+
+    ⛔ THE SUBJECT IS A PREFIX, and the assertion walks EVERY committed file the bundle
+    carries rather than one representative — a new artifact added to the bundle is the
+    same class again, and a single-file pin would let it in silently. No count is stated
+    here: the bundle's size is `git ls-files docs/evidence/15629-armed-capture/`.
+    """
+    from tools import ci_selection
+
+    manifest = ci_selection.load_manifest()
+    subjects = sorted(
+        p.relative_to(REPO).as_posix() for p in BUNDLE.rglob("*")
+        # `__pycache__` is local bytecode from importing the probe, not part of the
+        # bundle and not committed — walking it would assert about a dev-machine artefact.
+        if p.is_file() and "__pycache__" not in p.parts)
+    # non-vacuity: the walk must actually find the bundle's committed files
+    assert {"docs/evidence/15629-armed-capture/replay.py",
+            "docs/evidence/15629-armed-capture/replay-result.json",
+            "docs/evidence/15629-armed-capture/README.md",
+            } <= set(subjects), subjects
+    blind = []
+    for path in subjects:
+        selection = ci_selection.select([path], "pull_request", manifest)
+        files = selection.get("test_files")
+        selected = files == "ALL" or "test_15629_armed_capture_probe.py" in (files or [])
+        if "core" not in (selection.get("surfaces") or []) or not selected:
+            blind.append((path, selection.get("surfaces")))
+    assert not blind, (
+        "a diff to these bundle files selects no surface, so this file's falsifiers "
+        f"never run on their own subject: {blind}")
