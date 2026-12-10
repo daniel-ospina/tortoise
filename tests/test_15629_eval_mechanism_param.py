@@ -78,10 +78,11 @@ EVAL = REPO / "evals" / "claim-relations" / "run.py"
 #: is asked. `llm-escalate` is the shipped configuration and its recall is measured in
 #: `evals/claim-relations` against this same corpus; `none` is the fail-closed baseline a
 #: box with no credential degrades to, and it must be SILENT rather than wrong.
-#: ⛔ The floors stay DIRECTIONAL (an improvement must not force a re-pin), except the two
-#: that are exact: the corpus counts (what `cases.json` declares) and `false_alarms`, the
-#: one direction a miss cannot compensate for.
-BASELINE = {"caught_min": 4, "conflicts": 17, "replaced_min": 0, "replaces": 11,
+#: ⛔ The floors stay DIRECTIONAL (an improvement must not force a re-pin), except the
+#: three that are exact: the corpus counts (what `cases.json` declares), `false_alarms`,
+#: the one direction a miss cannot compensate for — and `replaced`, which is exact in the
+#: other direction (with no model it must be zero; a `>= 0` floor there could not fail).
+BASELINE = {"caught_min": 4, "conflicts": 17, "replaced": 0, "replaces": 11,
             "false_alarms": 0, "nothing": 55, "held_max": 78}
 
 
@@ -174,7 +175,13 @@ class TestNoneReproducesTheNoModelBaseline:
         # The BAND's reading is bounded, never pinned to a point: a regression reds,
         # an improvement does not force a re-pin (see `BASELINE`).
         assert report["caught_count"] >= BASELINE["caught_min"]
-        assert report["replaced_count"] >= BASELINE["replaced_min"]
+        # ⛔ NOT a `>= 0` floor, which cannot fail and is therefore a gate in name only
+        # (`#14198` review): with no model the supersession direction must produce
+        # EXACTLY ZERO, so it is asserted as the fail-closed invariant it is. A `>= 0`
+        # reading of this direction is what `test_14924_nand_constraint` carries too.
+        assert report["replaced_count"] == BASELINE["replaced"], (
+            "the no-model baseline minted a supersession — a supersession is a model's "
+            "judgement, so a box with no credential must hold, never replace")
         assert report["held_count"] <= BASELINE["held_max"]
         # A false alarm is the one direction that must never move: asserting
         # something about a `want: nothing` pair is a product defect, not a trade.

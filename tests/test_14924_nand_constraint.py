@@ -3208,18 +3208,22 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
             f"{self.FLOOR_CAUGHT} — re-derive the figure in evals/claim-relations/README.md, "
             "or fix the regression; a figure nothing runs is a measurement wearing the "
             "language of a gate")
-        # ⛔ NO `replaced_count` FLOOR HERE, and not because nobody got round to it: a
-        # `>= 0` floor on a count is incapable of failing, i.e. a gate in name only — the
-        # same "measurement wearing the language of a gate" the assertions above exist to
-        # prevent. The no-model arm cannot decide a supersession at all (that is a model's
-        # judgement now, see the class comment), so the recall floor for this direction
-        # lives where the direction is actually measured: `evals/claim-relations/README.md`
-        # `llm-escalate` (`replaced 11/11`). What is pinned HERE is the WRITE direction —
-        # zero fabricated conflicts, case by case, above.
+        # ⛔ NO `replaced_count` FLOOR HERE, and not because nobody got round to it: at the
+        # base this was `>= 10` against a measured 10/10 (a live gate), but the no-model
+        # arm cannot decide a supersession at all once the matcher is retired, so a floor
+        # of 0 would be a `>= 0` reading of a count — incapable of failing, i.e. a gate in
+        # name only. Both halves are asserted instead, because both CAN fail: the corpus
+        # still carries the direction, and NOTHING replaces without a model. The recall
+        # floor for the armed direction lives where it is measured
+        # (`evals/claim-relations/README.md`, `llm-escalate`, `replaced 11/11`).
         assert report["replace_items"] > 0, (
             "the corpus stopped carrying replace pairs — the supersession direction is "
             "then measured by nothing in evals/claim-relations, which is how a whole "
             "eval direction goes dark without a red")
+        assert report["replaced_count"] == 0, (
+            f"the no-model arm replaced {report['replaced_count']} pair(s): a "
+            "supersession is a model's judgement, so a box with no credential must "
+            "hold, never replace")
 
 
 class TestTheKindEvidenceIsNotOrEdWithAnEntityName:

@@ -84,9 +84,11 @@ refusal a keyless run would reprint the no-model baseline under a model's name.
 ⛔ **`llm` and `llm-escalate` are different sights of the same model, and the
 difference is the one an operator arming the capture needs.** `llm` puts it in the
 DECIDER slot, where the ladder asks 3 times and requires 2-of-3 agreement;
-`llm-escalate` puts it in the ESCALATE slot, which asks ONCE — the shape
-`TORTOISE_S3_DISPATCH_ESCALATE=1` alone actually arms on a capture. Measuring only
-the first would describe a mechanism nobody can arm.
+`llm-escalate` puts it in the ESCALATE slot, which asks ONCE per proposed write — the
+shape `TORTOISE_S3_DISPATCH_ESCALATE=1` alone actually arms on a capture. Measuring only
+the first would describe a mechanism nobody can arm. ⛔ "Asks once" is the TRIAGE call:
+a proposed `contradiction`/`replacement` then pays ONE MORE call, the reasoned confirm
+(`#14198`), which is why the armed row's call count is ~124 for 83 cases.
 
 ⛔ **WHICH ROW TO QUOTE, because the two flags give two profiles.**
 `TORTOISE_S3_DISPATCH_ESCALATE=1` alone → the `llm-escalate` row. **Both**
@@ -125,10 +127,26 @@ else, which is the fail-closed direction the product wants from a box with no cr
 Measured on this box with `deepseek-flash` (the provider accepted `deepseek-v4-flash`
 and served `deepseek-flash`), two consecutive runs of the same command:
 **13-15/17 caught, 11/11 replaced, 5/55 false alarms, 0 held, 124-125 calls,
-`$0.0087` priced, 61-66 s**. Two of the five false alarms are `subjective-003/004` —
-the aesthetic pairs the `#14924` ruling calls correctly recorded — so **three** are
-genuine, and all three are report-vs-world pairs (`report-005` and its neighbours),
-where a witness/record contradicts an unattributed world claim.
+`$0.0087` priced, 61-66 s**. ⛔ **EVERY COUNT IN THAT ROW IS A PER-RUN RANGE AND THE
+RUN COUNT IS TWO** — an earlier cut of this paragraph said "four consecutive runs" and
+quoted an aggregate `74-76/83 = 89-92 %` that no single run produced; the row above is
+the artefact, and it is what a re-run should be compared against.
+
+The five false alarms, BY CLASS — because naming them "report-vs-world and its neighbours"
+hid the one that matters (measured, ids from the run's own `false_alarm` list):
+
+| case | shape | what it is |
+|---|---|---|
+| `subjective-003/004` | *"the service is fast" / "slow"* | aesthetic; the `#14924` ruling says these ARE correctly recorded as disagreements |
+| `report-005` | record vs world | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — a witness contradicting an unattributed world claim |
+| `report-015` | **record vs record** | *"the lease says the landlord pays Alice"* / *"…pays Bob"* — two witnesses, neither privileged |
+| `report-021` | **reversed-order update** | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, but the label is positional ("B updates A"), so a `replacement` here marks the FRESH value superseded |
+
+⛔ `report-021` is the residual to watch, and it is named rather than tidied: the
+mechanism can express direction only as *"B replaces A"*, and nothing downstream can
+see a REVERSED answer (both points share one session window). The eval counts it as a
+false alarm, which is the honest reading; a direction check in the confirm leg is an
+open product question, filed as `#15835`, not something this corpus settles.
 
 ⛔ The corpus arithmetic moved with `report-028` (its `want` is now `replace`: one
 source explicitly UPDATING its own claim over time is a supersession, and the old
@@ -159,7 +177,8 @@ re-measured row at the head this became the default: **15–16/17 caught, 10/10
 replaced, 2 false alarms (both `subjective-003/004`, the aesthetic pairs the `#14924`
 ruling says ARE correctly recorded), 24 calls, `$0.00049`, ~19 s** — the two catch
 figures are two runs of the same command (`15/17` at this head, `16/17` on the
-authoring lane), not a range invented to cover a miss: the slot asks ONCE per pair, so
+authoring lane), not a range invented to cover a miss: the slot's TRIAGE asks ONCE per
+pair (a proposed write then pays the one confirm call), so
 a non-answer falls closed to `held`, which is the wobble the paragraph under the table
 already explains. Its false-alarm count did NOT move between those runs.
 

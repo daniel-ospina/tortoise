@@ -138,6 +138,12 @@ NLI_MUTATING_LABELS: frozenset[str] = frozenset({
 #: matches on).
 _SEAM_SPELLINGS: dict[str, str] = {"supersede": "replacement", "supersedes": "replacement"}
 
+#: The closed-choice ESCAPE label, duplicated here so this module needs no import cycle
+#: with ``connection_dispatch`` (whose :data:`~connection_dispatch.NONE` this mirrors).
+#: It is not part of the four-way question; it is the "none of these" a closed choice
+#: MUST be able to answer, so offering it does not turn the question into a different one.
+_ESCAPE_LABEL: str = "none"
+
 
 def _canonical_label(label: object) -> str:
     """``label`` folded for COMPARISON, with the seam's spellings mapped to the prompt's.
@@ -267,13 +273,23 @@ def is_nli_choice(offered: Sequence[str]) -> bool:
 
     Compared as a SET of folded labels, so a caller that reorders them (or spells the
     fourth ``supersedes``, the seam's own spelling) still gets the 2-stage judge —
-    :func:`_canonical_label` is what makes the second half of that true. A two-label or
-    three-label question — every unit test's stub, ``impl``'s ``["supports", none]``,
-    the legacy three-label NLI set — is NOT one, and keeps the single-call behaviour it
-    was written against.
+    :func:`_canonical_label` is what makes the second half of that true.
+
+    ⛔ THE ESCAPE LABEL IS PART OF THE QUESTION, not a fifth axis. ``connection_dispatch``'s
+    own convention is "a choice set is ALWAYS ``[… candidates …] + [NONE]``"
+    (:data:`connection_dispatch.NONE`), and a closed choice that cannot answer "none of
+    these" has to pick a candidate. So the four-label question OFFERED WITH the escape
+    label is still this question — measured at review head: without this, a five-label
+    offer fell to the generic prompt and a ``contradiction`` came back **unconfirmed**
+    (1 call), the same fail-open shape as the spelling axis, one dimension over.
+
+    A two-label or three-label question — every unit test's stub, ``impl``'s
+    ``["supports", none]``, the legacy three-label NLI set — is NOT one, and keeps the
+    single-call behaviour it was written against.
     """
     folded = frozenset(_canonical_label(label) for label in offered)
-    return folded == frozenset(_canonical_label(label) for label in NLI_OFFERED)
+    triage = frozenset(_canonical_label(label) for label in NLI_OFFERED)
+    return folded == triage or folded == triage | {_canonical_label(_ESCAPE_LABEL)}
 
 
 def model_id() -> str | None:

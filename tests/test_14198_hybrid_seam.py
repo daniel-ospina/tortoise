@@ -188,6 +188,28 @@ class TestTheUnifiedQuestion:
         assert len(out["supersede_pairs"]) == 1
         assert [o["op_type"] for o in out["operators"] if o["op_type"] == "NAND"] == []
 
+    def test_a_replacement_names_A_as_superseded_and_B_as_its_replacement(self) -> None:
+        """⛔ THE DIRECTION CONTRACT, and the one thing code cannot verify.
+
+        The question is asked ``A: … / B: …`` and the label's definition is "B updates
+        A", so a `replacement` writes ``superseded = A``, ``supersedes_by = B``. Nothing
+        downstream can see a REVERSED answer: both points share one session window, so a
+        model that answers `replacement` for a pair whose update cue is on A marks the
+        FRESH value superseded and leaves the STALE one live. That residual is measured,
+        not hypothetical — ``report-021`` in ``evals/claim-relations`` ("The lease now
+        says the rent is 1200" / "The lease says the rent is 1000") comes back
+        `replacement` and is counted there as a false alarm. This pins the contract the
+        answer is interpreted under, so a future change to the A/B wiring reds here
+        instead of silently flipping which value the graph treats as current.
+        """
+        out = dispatch_connections(
+            batch("The office is in Lisbon.", "We moved the office to Porto.",
+                  source_a="capture", source_b="capture", entity="office"),
+            escalate=stub_label("replacement"))
+        pair = out["supersede_pairs"][0]
+        assert pair["superseded_content"] == "The office is in Lisbon.", pair
+        assert pair["supersedes_by_content"] == "We moved the office to Porto.", pair
+
     def test_a_replacement_across_TWO_sources_is_downgraded_in_code(self) -> None:
         """⛔ The prompt TELLS the model that different sources never replace each
         other; this GATES it, because a one-token answer cannot be audited for
@@ -261,8 +283,13 @@ class TestTheTwoStageJudge:
             # four-label fast prompt arms — and the mutating-label test must fold too, or
             # this caller's write is minted with no confirmation at all.
             (("Contradiction", "replacement", "entailment", "neutral"), "Contradiction"),
+            # The four-way question OFFERED WITH the escape label — `connection_dispatch`'s
+            # own "[… candidates …] + [NONE]" convention. Without it the offer fell to the
+            # generic prompt and a `contradiction` came back with 1 call, unconfirmed.
+            (("contradiction", "replacement", "entailment", "neutral", "none"),
+             "contradiction"),
         ],
-        ids=["seam-spelling", "capitalised"],
+        ids=["seam-spelling", "capitalised", "with-escape-label"],
     )
     def test_a_MUTATING_write_is_confirmed_whatever_the_label_SPELLING(
             self, offered: tuple[str, ...], answer: str) -> None:

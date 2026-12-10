@@ -802,6 +802,20 @@ def _ask(
        :data:`~batch_normalise.CHOICE_AGREE` agreeing answers. ⛔ The offered set
        INCLUDES :data:`NONE`, so "none of these" is always answerable — without
        it the choice would have to pick a candidate;
+
+       ⛔ **THIS RUNG DOES NOT RUN THE STAGE-2 CONFIRM, and no artefact said so.**
+       ``llm_choice``'s confirm-on-write lives in :func:`llm_choice.ask` — i.e. in
+       the ``escalate`` slot — so a ``contradiction``/``replacement`` answered by a
+       ``decider`` is written UNCONFIRMED. Its 2-of-3 agreement is NOT the same
+       question: it measures self-consistency of the same one-token ask, where
+       Stage 2 poses a different, rule-checking confirmation — a model that
+       consistently mislabels a hedge passes 2-of-3 and writes. The rung is opt-in
+       (``TORTOISE_S3_DISPATCH_JEV``) and the shipped default (``escalate`` only)
+       IS confirmed; the ``jev`` rows in ``evals/claim-relations`` are the RETIRED
+       matcher's, so this seam has no precision measurement for it. Whether
+       2-of-3 is an acceptable substitute for the recorded confirm-on-write
+       invariant (``#14198``) is an OWNER DECISION — filed as ``#15834``, not
+       invented here;
     3. **``escalated``** — the caller's LLM rung;
     4. **``held``** — nothing answered. Reported, never guessed.
 

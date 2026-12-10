@@ -70,10 +70,12 @@ CASES = json.loads((HERE / "cases.json").read_text())
 #: ⛔ ``llm`` and ``llm-escalate`` are DIFFERENT SIGHTS OF THE SAME MODEL, and the
 #: difference is the one an operator arming the capture flag must know: ``llm`` puts
 #: it in the DECIDER slot, where ``batch_normalise.closed_choice`` asks it 3 times and
-#: requires 2-of-3 agreement; ``llm-escalate`` puts it in the ESCALATE slot, which
-#: asks ONCE and accepts the answer — the shape ``TORTOISE_S3_DISPATCH_ESCALATE``
+#: requires 2-of-3 agreement; ``llm-escalate`` puts it in the ESCALATE slot, whose
+#: TRIAGE asks ONCE and accepts the answer — the shape ``TORTOISE_S3_DISPATCH_ESCALATE``
 #: alone arms on a capture (ON by default since `#15629`), with no decider beside it
-#: because that slot is gated by ``TORTOISE_S3_DISPATCH_JEV``. Measuring only the
+#: because that slot is gated by ``TORTOISE_S3_DISPATCH_JEV``. ⛔ "ONCE" is the triage
+#: call: a proposed `contradiction`/`replacement` then pays ONE MORE call, the reasoned
+#: confirm (`#14198`), which is why the armed row costs ~124 calls for 83 cases. Measuring only the
 #: first would describe a mechanism nobody can arm.
 MECHANISMS = ("none", "jev", "llm", "llm-escalate", "jev+llm")
 
