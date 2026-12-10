@@ -31082,8 +31082,17 @@ class TortoiseSDK:
             # therefore merged into a node no read surface serves: the exact
             # unreachability this check exists to prevent, on the one shape the
             # legacy fold still produces.
-            if (_tstatus and _tstatus in _dead_statuses) \
-                    or _tprops.get("supersededBy"):
+            # ⛔ ALL FOUR CARRIER SPELLINGS, and that is the whole point: the
+            # record fold this check mirrors reads `superseded_by` **and**
+            # `superseded_at` (`sdk.py:6580`'s CASE), `#10192`'s own note records
+            # that the SNAKE spelling was measured reachable pre-guard, and a
+            # legacy id-only `ObjectSuperseded` writes `superseded_at` alone. A
+            # camelCase-only test is narrower than the predicate it cites — the
+            # exact mistake `#10192`'s camel-only tuple already cost once.
+            _superseded = any(
+                _tprops.get(_k) for _k in ("supersededBy", "superseded_by",
+                                           "supersededAt", "superseded_at"))
+            if (_tstatus and _tstatus in _dead_statuses) or _superseded:
                 raise ValueError(
                     f"Entity {target_id!r} is TERMINAL "
                     f"(status={_tstatus or _tprops.get('supersededBy')!r}) — "

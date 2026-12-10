@@ -8025,7 +8025,9 @@ def _entity_verdict_facts(sdk, entities: list[dict]) -> dict:
 
 
 def _prune_alias_candidates(batch_norm: dict,
-                            demoted_names: set[str]) -> None:
+                            demoted_names: set[str],
+                            *,
+                            admitted_names: list[str] | None = None) -> None:
     """Drop admission-refused spellings from Stage-1's alias candidates.
 
     ``#15708``. Stage 1 runs BEFORE Stage 4 admission, so by the time the verdict
@@ -8048,26 +8050,47 @@ def _prune_alias_candidates(batch_norm: dict,
     from tortoise.alias_policy import normalize_entity_aliases
     from tortoise.entity_resolver import normalize_entity_name as fold_full
 
-    demoted_folds = {_norm(n) for n in demoted_names}
-    demoted_folds |= {fold_full(n) for n in demoted_names}
+    def folds(name: object) -> tuple[str, str]:
+        text = str(name or "")
+        return _norm(text), fold_full(text)
+
+    demoted_folds = {f for name in demoted_names for f in folds(name)}
+    # ⛔ A spelling admission KEPT is never pruned, whatever else was demoted
+    # under a different kind for the same name — `_row_key` is `(name, kind)`.
+    kept_folds = {f for name in (admitted_names or ()) for f in folds(name)}
+    demoted_folds -= kept_folds
 
     def is_demoted(name: object) -> bool:
-        text = str(name or "")
-        return _norm(text) in demoted_folds or fold_full(text) in demoted_folds
+        return any(f in demoted_folds for f in folds(name))
+
+    def as_list(value: object) -> list[str]:
+        # ⛔ A bare `str` is NEVER char-split (the rule `alias_policy` states and
+        # every other alias reader guards). `batch_normalise.plan_batch` emits
+        # lists today, so this is defensive on a now-module-level seam — but a
+        # char-split here would write one alias per CHARACTER onto a real node.
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, (list, tuple)):
+            return [v for v in value if isinstance(v, str)]
+        return []
 
     kept: dict[str, list[str]] = {}
-    for canon, variants in (batch_norm.get("entity_aliases") or {}).items():
+    entity_aliases = batch_norm.get("entity_aliases")
+    for canon, variants in (entity_aliases.items()
+                            if isinstance(entity_aliases, dict) else ()):
         if is_demoted(canon):
             continue
-        survivors = [v for v in (variants or ()) if not is_demoted(v)]
+        survivors = [v for v in as_list(variants) if not is_demoted(v)]
         admitted = normalize_entity_aliases(survivors, canonical_name=canon)
         if admitted:
             kept[canon] = admitted
     batch_norm["entity_aliases"] = kept
     reuse: list[dict] = []
     for row in (batch_norm.get("reuse_aliases") or ()):
+        if not isinstance(row, dict):
+            continue
         admitted = normalize_entity_aliases(
-            [a for a in (row.get("aliases") or ()) if not is_demoted(a)],
+            [a for a in as_list(row.get("aliases")) if not is_demoted(a)],
             canonical_name=row.get("name"))
         if admitted:
             reuse.append({**row, "aliases": admitted})
@@ -18033,7 +18056,17 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         if isinstance(_row, dict) and _row.get("section") == "entities"}
     _demoted_entity_names.discard("")
     if _demoted_entity_names:
-        _prune_alias_candidates(batch_norm, _demoted_entity_names)
+        # ⛔ SUBTRACT WHAT ADMISSION KEPT. `_row_key` is `(name, kind)`, so one
+        # NAME can be demoted under an undeclared kind AND admitted under a
+        # declared one — and pruning that spelling from the alias map would
+        # delete an address the capture is about to materialise. Only a spelling
+        # NO node will carry is a phantom.
+        _prune_alias_candidates(
+            batch_norm, _demoted_entity_names,
+            admitted_names=[
+                str(_row.get("name") or "")
+                for _row in (complete_list.get("entities") or ())
+                if isinstance(_row, dict)])
 
     # ── entity resolution (D3): deterministic-first, bounded LLM fallback.
     # Runs BETWEEN S4 and S5; rewrites the embed list's entity names +

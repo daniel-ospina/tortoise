@@ -7057,13 +7057,30 @@ def _declared_mutations(
         from .alias_policy import derive_alias_text
 
         if "aliases" in props:
-            _derived_alias_text = derive_alias_text(props.get("aliases"))
             _raw_aliases = props["aliases"]
             if isinstance(_raw_aliases, str):
                 _raw_aliases = [_raw_aliases]
-            _alias_list = [a for a in _raw_aliases
-                           if isinstance(a, str) and a.strip()] \
-                if isinstance(_raw_aliases, (list, tuple)) else []
+            # ⛔ THE SAME NORMALISATION THE WRITER APPLIES, not a blank-filter
+            # approximation of it. The entity writer unions through
+            # `normalize_entity_aliases` (dedupe on the fold, cap 16, length/word
+            # bounds), so a store-side value taken from the RAW array would hold
+            # (and index) spellings the node refused — and `record_lexical` serves
+            # `props->>'_aliasText'` VERBATIM, so a 40-item array would be indexed
+            # in full while the node holds 16. A `Point`'s writer is the lighter
+            # `stated_point_aliases` (no cap: a forced merge is bounded already),
+            # so the label decides which rule this row mirrors.
+            _alias_list: list[str] = []
+            if isinstance(_raw_aliases, (list, tuple)):
+                if node.label == "Point":
+                    _alias_list = [a for a in _raw_aliases
+                                   if isinstance(a, str) and a.strip()]
+                else:
+                    from .alias_policy import normalize_entity_aliases
+
+                    _alias_list = normalize_entity_aliases(
+                        _raw_aliases, canonical_name=props.get("name"),
+                        filter_generic=False)
+            _derived_alias_text = derive_alias_text(_alias_list)
             if _alias_list and _derived_alias_text is not None:
                 props = {**props, "aliases": _alias_list,
                          "_aliasText": _derived_alias_text}

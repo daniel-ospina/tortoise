@@ -266,16 +266,49 @@ def test_the_record_text_leg_indexes_a_captured_alias() -> None:
     # must not reach the record as a value either: the graph writer states the
     # property only when the array is non-empty, so recording `aliases: ""`
     # would make the two stores disagree about the property AND its shape.
-    for worthless in ("", "   ", [], 7):
+    def _prop_keys(plan, table: str = "object") -> set[str]:
+        """Every key of every JSON-object parameter the ENTITY row binds.
+
+        Two traps, both of which made an earlier revision of this assertion
+        vacuous or wrong:
+        * the params are JSON-ENCODED STRINGS, so matching a rendered blob for the
+          substring `"aliases"` never fires (the quotes are escaped) — parse each
+          string parameter and read its keys;
+        * a `replay_plan` also binds the JOURNAL row, whose payload is the raw
+          record and legitimately carries whatever the producer sent — so the
+          scan is restricted to the statement that writes `public.<table>`.
+        """
+        keys: set[str] = set()
+        for st in getattr(plan, "statements", plan):
+            if f"INSERT INTO public.{table}" not in (getattr(st, "sql", "") or ""):
+                continue
+            for param in getattr(st, "params", ()):
+                if isinstance(param, str) and param.startswith("{"):
+                    try:
+                        decoded = json.loads(param)
+                    except ValueError:
+                        continue
+                    if isinstance(decoded, dict):
+                        keys |= set(decoded)
+        return keys
+
+    for worthless in ("", "   ", [], 7, [""], None):
         plan = rp.replay_plan(
             [{"type": "ObjectRegistered", "id": "o-none", "name": "Gamma",
               "aliases": worthless}],
             org_id="o", graph_id="g")
-        rendered = json.dumps(
-            [getattr(st, "params", ()) for st in getattr(plan, "statements",
-                                                         plan)], default=str)
-        assert "\"aliases\"" not in rendered, (worthless, rendered)
-        assert "_aliasText" not in rendered, (worthless, rendered)
+        keys = _prop_keys(plan)
+        assert "aliases" not in keys, (worthless, keys)
+        assert "_aliasText" not in keys, (worthless, keys)
+
+    # POSITIVE CONTROL for the reader above: a real array records BOTH keys, so
+    # the loop is not passing because `_prop_keys` sees nothing.
+    good = rp.replay_plan(
+        [{"type": "ObjectRegistered", "id": "o-good", "name": "Delta",
+          "aliases": ["Delta Corp"]}],
+        org_id="o", graph_id="g")
+    good_keys = _prop_keys(good)
+    assert {"aliases", "_aliasText"} <= good_keys, good_keys
 
 
 def test_a_demoted_mention_never_becomes_a_durable_alias():
