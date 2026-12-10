@@ -375,6 +375,29 @@ SHARED_MODULES = (
 # Source-path patterns that trigger each surface (surface -> test files come
 # from the manifest).
 SOURCE_PATTERNS = {
+    # #15007 / #14948: the CI + LOCAL-TOOLING surface — the suites that grade the
+    # SELECTOR, the timing census, the manifest and the pre-dispatch gate. They
+    # live on `ci_tooling` in config/ci-surfaces.yml instead of `core`/`sdk` for
+    # the reason the owner directive on #15007 names: a product PR must not pay a
+    # suite whose subjects it cannot touch. The five weights are 678.2 s of the
+    # `core`/`sdk` pools, and a `tortoise/`-only diff broke none of them.
+    #
+    # ⚠️ ONE pattern, deliberately — the manifest itself. Every OTHER subject these
+    # suites grade (`tools/ci_selection.py`, `tools/ci_timing.py`,
+    # `tools/collision_preflight.py`, `.github/**`, `scripts/**`) is ALREADY a
+    # fail-closed FULL-matrix path (a `TOOL_CARVEOUTS` / `SHARED_MODULES` member or
+    # an unknown path), and FULL is a strict SUPERSET of a named-surface match — so
+    # those edits select this surface without a row here.
+    # ⛔ A blanket `"tools/"` row would be WORSE than nothing in both directions:
+    # it PRE-EMPTS the unknown-path fail-closed branch, DOWNGRADING every
+    # `TOOL_CARVEOUTS` member (including `tools/ci_selection.py`, whose full-matrix
+    # gate is a recorded decision at `tools/ci_selection.py:TOOL_CARVEOUTS`) from
+    # the whole matrix to these five files; and because a named-surface match
+    # ADDS rather than replaces, it would also drag 678 s of tooling suites onto
+    # every `tools/longmem_eval/`-style `eval` diff. It would NOT close the
+    # #1349/#3332 silent-drop class for other tools either — their own suites are
+    # registered on `core`, not here.
+    "ci_tooling": ("config/ci-surfaces.yml",),
     "battery": ("battery/",),
     "onboarding": ("tortoise/onboarding/",
                    # #4054: the auth surface moved to the app project — the BFF's
@@ -1810,6 +1833,22 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # is selected. Pinned by
              # tests/test_scratch_tenant.py::test_a_tool_only_diff_selects_this_pin.
              "tools/scratch_tenant.py",
+             # #15007 / #14948: the SELECTION MANIFEST is itself the subject of the
+             # `ci_tooling` surface — `tests/test_ci_manifest.py` validates it and
+             # `tests/test_ci_selection.py` re-derives every rule in it. Two rows
+             # are needed and neither is redundant: the `SOURCE_PATTERNS["ci_tooling"]`
+             # row is what MATCHES the surface (a named-surface match is the only
+             # way to reach it, and `integrity()` cannot see a selector that never
+             # runs), while THIS row is what keeps `core` — a named-surface match
+             # REPLACES the `config/` `core` fallback, so without it a
+             # manifest-only edit would lose the 1025-file `core` selection it has
+             # always taken. That is a NARROWING, and this row is why it does not
+             # happen: the pair makes a manifest edit a UNION (measured:
+             # `select(['config/ci-surfaces.yml'])` -> `['ci_tooling', 'core']`, and
+             # `core` still carries the same 1025 files).
+             # Pinned by
+             # tests/test_ci_selection.py::test_a_manifest_only_diff_runs_the_tooling_suites_and_keeps_core.
+             "config/ci-surfaces.yml",
              # #4211 / #13919 review (round 7): the instrument's COMMITTED RECEIPT.
              # Registering the tool and its suite left the ARTIFACT ungated, and MEASURED
              # before this entry: `select(["docs/scoping/receipts/2026-11-19-4211-

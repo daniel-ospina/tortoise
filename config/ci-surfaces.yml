@@ -4063,6 +4063,57 @@ surfaces:
   # exercises live in `battery/runner/retrieval_preflight.py` and the writers
   # it guards span `tortoise/` — a battery-only or sdk-only change must run it.
   - test_vector_write_seam_4520.py
+  ci_tooling:
+  # #15007 / #14948: the CI + LOCAL-TOOLING surface — the suites that grade the
+  # SELECTOR, the timing census, the manifest and the pre-dispatch gate. Their
+  # subjects are `tools/*` and `config/ci-surfaces.yml`, NOT the product.
+  #
+  # WHY IT EXISTS: registered on `core` / `sdk` (where four of them sat) they
+  # were paid by EVERY product PR. The committed `durations` weights are
+  # 195.0 + 185.6 + 155.5 + 128.1 + 14.0 = 678.2 s, and a `tortoise/`-only diff —
+  # which can break none of them — ran all five. That is the direction the owner
+  # directive on #15007 names: run a suite when the files IT GRADES move, not
+  # when anything does.
+  #
+  # WHAT SELECTS THIS SURFACE (each measured with the shipped selector):
+  #   * `tools/` — the blanket `SOURCE_PATTERNS["ci_tooling"]` row. It also ends
+  #     a pre-existing SILENT DROP: before it, a generic `tools/x.py` diff matched
+  #     no surface, was dropped by `_keep_changed` (`tools/` is in
+  #     `NON_PYTHON_PREFIXES`) and took the docs-only early return, so a
+  #     TOOL-ONLY PR ran no tooling test at all. `TOOL_CARVEOUTS` members keep
+  #     their FULL matrix — `select()` records that as a fail-closed cause of its
+  #     own — so nothing that failed closed before this row narrows.
+  #   * `config/ci-surfaces.yml` — the manifest itself. `CORE_ALSO` keeps `core`
+  #     SELECTED as well, so the pair is a UNION, not a replacement: the 1025-file
+  #     `core` selection a manifest edit has always taken still runs. Without the
+  #     pair the manifest's own validator would sleep through the one edit that
+  #     can re-stale it (measured before this change:
+  #     `select(['config/ci-surfaces.yml'])` did NOT select `test_ci_manifest.py`
+  #     or `test_ci_timing.py`).
+  #   * `.github/**` and `scripts/**` — deliberately NO pattern row. Both already
+  #     fail closed to the FULL matrix (unknown-path), a SUPERSET of this surface;
+  #     a row here would DOWNGRADE them to it and drop every product guard those
+  #     edits run today.
+  #   * a change to any member below, via `classify_test_file`.
+  #
+  # ⛔ NOT members, and the reason is load-bearing: `tests/test_reaper.py`
+  # (156.3 s) and `tests/test_pi_volunteer_seam.py` (167.2 s) are PRODUCT suites
+  # that merely happen to be heavy. The first imports `tortoise/embedded_reaper.py`
+  # (428 product references, a `carve_out` member whose module is imported by five
+  # `tortoise/` modules); the second grades the SHIPPED
+  # `tortoise/pi-hooks/tortoise-volunteer.ts` seam through the real
+  # `tortoise volunteer` reflex and is deliberately api+core+onboarding (#2119).
+  # Moving either here would stop a `tortoise/` change from running it — the
+  # false-PASS direction, which is not a saving.
+  #
+  # `test_ci_selection.py` is also a `slow_files` member: a `ci_tooling` match puts
+  # it in `slow_selected` (the `test-slow` leg), and it is off every other
+  # surface, so a product PR no longer pays its 155.5 s either.
+  - test_collision_preflight.py      # tools/collision_preflight.py (#3061)
+  - test_ci_selection.py             # tools/ci_selection.py + this file
+  - test_ci_timing.py                # tools/ci_timing.py (#1477)
+  - test_ci_manifest.py              # the `durations`-map validator (#5050)
+  - test_uri_requiring_selection.py  # the `uri_requiring` declaration (#6884)
   core:
   # #15707 axis 3: the recording audit trail. `core` because every subject it
   # pins is `core`-selecting — `tortoise/sdk.py::_emit_event`'s envelope,
@@ -7310,7 +7361,6 @@ surfaces:
   # no named pattern, so a worker_topology.py-only change falls through to `core`
   # and this row is the only one that selects its evidence.
   - test_worker_topology.py
-  - test_collision_preflight.py
   - test_vector_write_seam_4520.py
   - test_who_is_on.py  # #4256: "who is on #N?" verb — local-only branches/worktrees included
   # #10220: the durable lane report (WORKTREE-REPORT.md) and its anti-fabrication
@@ -8201,7 +8251,6 @@ surfaces:
   - test_retention_promise.py  # #4179: retention/deletion promise — constants agree + scatter scan
   - test_destructive_wipe_guard.py
   - test_session_attribution.py
-  - test_ci_selection.py
   # #9109: `--changed-files <path>` used to answer the fail-closed FULL matrix
   # silently — indistinguishable from a legitimate full selection, and it was
   # quoted as "this docs-only diff selects everything" in a live PR. The pin is
@@ -8302,15 +8351,6 @@ surfaces:
   # measurement. Hermetic apart from `jq` (which every runner carries): no DB, no
   # network, no `gh`, no agent-infra checkout — the rule is supplied as bytes.
   - test_10951_population.py
-  # #6884: pins the `uri_requiring` declaration (re-derived BEHAVIOURALLY — it
-  # runs the failing `pytest --collect-only` with an EMPTY TORTOISE_DB_URI and
-  # compares) and
-  # the tier-2 subtraction that keeps URI-requiring modules out of a URI-less PR
-  # leg. Registered here rather than left unlisted: an unlisted tests/*.py reds
-  # `manifest-integrity` (#2642), and this file is a gate test for the selector,
-  # so it belongs with the other ones — and a `config/`-only edit selects `core`,
-  # so the gate runs on exactly the edits that can break the lane.
-  - test_uri_requiring_selection.py
   # #6142: the last-failed fast-fail pre-phase's shape — that it never narrows
   # the GATING run, is PR-only and fail-open, and keys its cache per
   # (job, half, ref). Hermetic (reads the workflow YAML; no DB, no network).
@@ -12813,8 +12853,6 @@ surfaces:
   - test_operator_dedup_parity.py
   - test_postmerge_dedup.py
   - test_product_rerank.py  # #2976: ask-lane (eval-only) rerank seam — tri-state gate, budget guard, one-impl de-fork guard (hermetic)
-  - test_ci_timing.py
-  - test_ci_manifest.py  # #5050: the measured durations map validator (READ-ONLY; `ci_timing.py --refresh-durations` is the sole writer)
   - test_ids.py
   # #7955: the Interface E canonical-id contract test pins `tortoise/ids.py`
   # (`ulid`), `tortoise/sdk.py`'s id regexes and `_is_ulid`, and
