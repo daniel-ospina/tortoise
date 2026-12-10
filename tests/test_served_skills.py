@@ -53,8 +53,11 @@ SHIPPED_CORE = ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding
 # Pre-existing served-skill names that are NOT advertised tools, pinned EXACTLY
 # so the set can only shrink. A fix REDs this test (shrink the map — that is the
 # ratchet working); a new stale name REDs it too. `tortoise_health` is tracked
-# by #5439; the other four are the #1652 follow-up filing (agent-infra is the
-# canonical source for these three skills, so the fix lands there first).
+# by #5439; the other SIX are the #1652 follow-up filing, and the canonical
+# source for the three MIRRORS is `daniel-ospina/tortoise-skills-and-
+# integrations` (the MIT author repo `config/served-skills-upstream.yml` pins and
+# `tools/served_skills_parity.py` syncs) — the two #1652 skills are authored
+# HERE, so their rows can only shrink by an edit in this repo.
 KNOWN_STALE_TOOL_NAMES = {
     "analyse-for-contradictions": {
         # #4282 — THREE of the six served skills are MIRRORS of
@@ -117,7 +120,14 @@ _TOOL_TOKEN = re.compile(r"\btortoise_[a-z_]+")
 # retired grant to a served skill's frontmatter left the whole suite green (the
 # removed `tortoise-file-finding` ratchet row said the frontmatter was "the worse
 # half of the row", and it was the half nothing graded).
-_GRANT_TOKEN = re.compile(r"mcp__[a-z0-9_]+?__([a-z0-9_]+)")
+# ⛔ THE SERVER SEGMENT IS BOUND TO `tortoise`, NOT TO ANY `mcp__…__…` NAME. A
+# served skill may legitimately grant another server's tool (say
+# `mcp__github__create_issue`), and a pattern that captured any namespaced tail
+# would feed `create_issue` to a ratchet whose `live` set holds only tortoise tool
+# names — a FALSE RED with no legal repair, since the map must never grow for
+# this repo's own text. So only grants addressed to the tortoise MCP server (in
+# either namespace form) feed the ratchet; everything else is out of scope.
+_GRANT_TOKEN = re.compile(r"mcp__(?:plugin_[a-z0-9_]+_)?tortoise__([a-z0-9_]+)")
 
 
 def _served_skill_dirs() -> list[str]:
@@ -217,7 +227,8 @@ def test_1652_served_skills_name_only_advertised_tools():
         "the map shrinks by default, so a row is never added for this repo's own "
         "text; the ONE declared exception is a sha-pinned external mirror, whose "
         "row must name the file, the destination and the upstream issue carrying "
-        "the fix (see the `tortoise_query` rows for #9/#10).")
+        "the fix (the rows this PR shrank out were that shape; see "
+        "`config/served-skills-upstream.yml` for the mirror set).")
 
 
 def test_1652_tortoise_decide_names_the_research_domain_loop():

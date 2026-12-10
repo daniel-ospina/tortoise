@@ -28,10 +28,12 @@ dashboard** (`website/apps/dashboard/src/wizardFlow.js`, `wizardPrompts.js`,
 4. **Additional data sources** — optional integrations grid (`MemorySources`
    component shared with `Settings → Memory sources`) for GitHub issues,
    GitHub documents, and upcoming connectors.
-5. **You're all set** — clean success screen handing over the one copyable
-   `Tortoise Decide` starter prompt (the owner's verbatim `DECIDE_PROMPT` in
-   `wizardPrompts.js`, copied by the end page — build fork) and communicating the
-   persistent memory-graph payoff.
+5. **You're all set** — clean success screen. On the **self** fork it hands over
+   the one copyable `Tortoise Decide` starter prompt (the owner's verbatim
+   `DECIDE_PROMPT` in `wizardPrompts.js`, copied by the end page); the **build**
+   fork's last page is its connection report instead, headed
+   `Finish connecting in your app` until the server observes a write.
+   (`#14907` wave 3, DECISION 12/13.)
 
 ## Shipped skills vs. optional next set (#4643 / #1652 / #15762)
 
