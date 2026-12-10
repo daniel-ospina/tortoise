@@ -2674,7 +2674,14 @@ def _graph_view_key(label: str, props: dict) -> tuple[str, bool] | None:
     if isinstance(nid, str):
         return nid, False
     if label == "Event":
-        alt = props.get("id")
+        # The MIRRORED ALIAS, not the key: since #15734 the Event's canonical
+        # prop IS `id`, so the only node this arm can still widen to is one an
+        # OLDER build minted with `eventId` and no `id` (the backlog
+        # `projection._heal_event_identity` repairs). Before #15734 this read the
+        # reverse direction — `id` as the fallback for an `eventId`-keyed Event —
+        # and leaving it that way would have made the fallback a no-op that
+        # returned the SAME missing prop.
+        alt = props.get("eventId")
         if isinstance(alt, str):
             return alt, True
     return None

@@ -25,7 +25,8 @@ the reason and (for a served read) the parity rule that keeps it honest.
 
 **Served** (the anchored class: the read NAMES one node, so the record can answer
 it by its own interface-E coordinate — `Point → id`, `Subject`/`Object` → `id`
-(they keyed `name` until #9881), `Source → url`, `Event → eventId`,
+(they keyed `name` until #9881), `Source → url`, `Event → id` (until
+#15734 it was `eventId`, which is now the mirrored read alias),
 `Session → id`; `public.node_identity` is the contract, and
 `record_projection.key_properties` is the reader that decides it — a
 consumer must NOT hard-code this list):

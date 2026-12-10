@@ -527,7 +527,7 @@ def test_key_properties_are_the_interface_e_contract_read_from_the_ddl():
     """
     expected = {
         "Point": "id",
-        "Event": "eventId",
+        "Event": "id",
         "Subject": "id",
         "Object": "id",
         "Source": "url",
@@ -535,7 +535,8 @@ def test_key_properties_are_the_interface_e_contract_read_from_the_ddl():
     }
     assert expected == cp.KEY_PROPERTY
     for name in ("20261012000001_record_event_stream.sql",
-                 "20261027000001_record_semantic_id_key.sql"):
+                 "20261027000001_record_semantic_id_key.sql",
+                 "20261210000005_record_event_id_key.sql"):
         sql = (MIGRATIONS / name).read_text()
         assert "key_property" in sql, "the DDL moved — re-read the parser"
     # The pre-move declaration is still ON DISK (append-only history) and the
@@ -551,7 +552,7 @@ def test_a_node_key_is_the_labels_contract_key():
     assert _node("Subject", {"id": "acme", "name": "acme"}).key == "acme"
     assert _node("Point", {"id": "1a-1"}).key == "1a-1"
     assert _node("Source", {"url": "https://x"}).key == "https://x"
-    assert _node("Event", {"event_id": "ev-1"}).key == "ev-1"
+    assert _node("Event", {"id": "ev-1", "event_id": "ev-1"}).key == "ev-1"
     with pytest.raises(cp.UnprojectableRecord):
         _node("Point", {"id": None})
 

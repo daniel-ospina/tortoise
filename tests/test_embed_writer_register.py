@@ -1556,7 +1556,7 @@ LABEL_EVIDENCE: dict[str, tuple[str, str, str, frozenset[str]]] = {
     # The label and the vector clause in ONE statement.
     "tortoise.projection.entities::_event_plain_merge": (
         "tortoise/projection/entities.py", "_event_plain_merge",
-        'MERGE (e:Event {eventId: $eid})', frozenset({"Event"})),
+        'MERGE (e:Event {id: $eid})', frozenset({"Event"})),
     "tortoise.sdk::_embedding_repair_attempt": (
         "tortoise/sdk.py", "_embedding_repair_attempt",
         'MATCH (e:Event {eventId:$eid})', frozenset({"Event"})),
@@ -1568,7 +1568,7 @@ LABEL_EVIDENCE: dict[str, tuple[str, str, str, frozenset[str]]] = {
     # STORE STATEMENT, and the alias letter it passes is what ties the two together.
     "tortoise.sdk::_session_event_write": (
         "tortoise/sdk.py", "_session_event_write",
-        '"MERGE (e:Event {eventId:$eid}) "', frozenset({"Event"})),
+        '"MERGE (e:Event {id:$eid}) "', frozenset({"Event"})),
     "tortoise.sdk::_ingest_corpus": (
         "tortoise/sdk.py", "_ingest_corpus",
         '"SET e += $props, " + set_embedding_clause("e")', frozenset({"Event"})),
@@ -3391,7 +3391,7 @@ def test_a_deleted_vector_clause_or_an_UNCALLED_store_reds_the_row() -> None:
     # (2) The real carrier moved into a nested `def` the function never calls.
     carrier = (
         '        self.g.query(\n'
-        '            "MERGE (e:Event {eventId: $eid}) "\n'
+        '            "MERGE (e:Event {id: $eid}) "\n'
         '            "ON CREATE SET e += $props, " + set_embedding_clause("e", preserve_on_null=False) + " "\n'
         '            "ON MATCH SET e += $props, " + set_embedding_clause("e"),\n'
         '            params={"eid": eid, "props": props, "embedding": embedding},\n'

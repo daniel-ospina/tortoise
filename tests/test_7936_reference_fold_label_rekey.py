@@ -344,15 +344,18 @@ def test_a_graph_only_id_only_event_is_digest_covered(tmp_path):
 # ═══════════════════════════════════════════════════════════════════════
 # The hazard the widening must NOT introduce — a false GREEN (#8873 review)
 # ═══════════════════════════════════════════════════════════════════════
-def test_an_id_only_event_cannot_satisfy_the_presence_of_a_buried_one(tmp_path):
-    """The ``id`` fallback is DIGEST-ONLY — it must not launder a burial.
+def test_a_legacy_alias_only_event_cannot_satisfy_the_presence_of_a_buried_one(
+        tmp_path):
+    """The ``eventId`` fallback is DIGEST-ONLY — it must not launder a burial.
 
-    ``_graph_view`` indexes an ``:Event`` carrying ``id`` but no ``eventId``, by
-    that ``id``, because the BELIEF fold matches that shape (``{id:$id}``) and a
-    graph-only belief write there must move ``db_hash``.
+    ``_graph_view`` indexes an ``:Event`` an OLDER build minted with
+    ``eventId`` and no ``id``, by that ``eventId``, because the heal has not run
+    and the node is still real. (Pre-#15734 the roles were reversed — the
+    declared key was ``eventId`` and the fallback was ``id``; #15734 made ``id``
+    the key, so the backlog arm reads the alias.)
 
     If the entity COMPARISON shared that key, then burying the faithful
-    ``:Event`` and leaving an ``id``-only node at the same value would answer
+    ``:Event`` and leaving an alias-only node at the same value would answer
     PRESENT: the presence check finds the impostor, ``_entity_node_view``
     compares only status + belief (identical on an impostor carrying neither),
     and the burial reads CLEAN. **A false GREEN is the one verdict this file
@@ -365,22 +368,23 @@ def test_an_id_only_event_cannot_satisfy_the_presence_of_a_buried_one(tmp_path):
     try:
         first = _verdict(log_path, proj, record_state=True)
         assert first["ok"] is True, first
-        # Bury the faithful, eventId-keyed node; leave an `id`-only impostor AT
-        # THE SAME VALUE, i.e. exactly the shape the fallback indexes.
+        # Bury the faithful, `id`-keyed node; leave an `eventId`-ONLY impostor at
+        # the same value, i.e. exactly the shape the fallback indexes.
         buried = proj.g.query(
-            "MATCH (e:Event {eventId:$eid}) DETACH DELETE e RETURN count(*)",
+            "MATCH (e:Event {id:$eid}) DETACH DELETE e RETURN count(*)",
             params={"eid": _EVENT_ID}).result_set
         assert buried and int(buried[0][0]) == 1, buried
         proj.g.query(
-            "CREATE (e:Event {id:$eid, name:'rekey event', eventKind:'test', "
-            "startedAt:'2026-01-01T00:00:00Z'})", params={"eid": _EVENT_ID})
+            "CREATE (e:Event {eventId:$eid, name:'rekey event', "
+            "eventKind:'test', startedAt:'2026-01-01T00:00:00Z'})",
+            params={"eid": _EVENT_ID})
         second = _verdict(log_path, proj, record_state=False)
     finally:
         proj.close()
 
     assert second["ok"] is False, (
-        "an id-only :Event satisfied the presence of the buried faithful one — "
-        f"the comparison leg must key on the DECLARED prop only: {second}")
+        "an `eventId`-only :Event satisfied the presence of the buried faithful "
+        f"one — the comparison leg must key on the DECLARED prop only: {second}")
     assert "absent-from-graph" in json.dumps(second), second
 
 
