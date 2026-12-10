@@ -1288,7 +1288,7 @@ organization, team, role, legalPerson, naturalPerson, agent, other
 > aligned with W3C PROV-O `prov:SoftwareAgent`. The **harness or tool that ran** is still an `Object`
 > (`tool`): the mechanism, not the asserting identity. Anonymous assertions leave `authoredBy` absent —
 > no synthetic "unknown agent" Subject is ever minted.
-
+>
 > **Account layer vs in-graph Subjects (#2311):** the `organization` / `team` kinds above (and their §6 subclasses) are **in-graph Subjects inside a memory** — semantically distinct from the control-plane account unit that owns the graph(s), the **organization account** (billing/tenure; legacy code/API/DB identifiers still read "team"). Subject kinds are not renamed by #2311. Definitions note: docs/registry-graph-schema.md ("Definitions — account layer vs in-graph Subjects").
 
 ### Source Type Vocabulary (`sourceKind`) + Credibility Tier
