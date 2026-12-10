@@ -43541,6 +43541,109 @@ class TortoiseSDK:
             )
         return int(rows[0][0]) if rows else 1
 
+    def _belief_point_ids(self, landed: list[tuple[str, str, str]]) -> list[str]:
+        """The Point ids a landed props-door write leaves BELIEF-stale (#15691).
+
+        ``landed`` carries one ``(label, matched_key_prop, key_value)`` per label
+        whose ``SET n += $props`` actually hit a row — the SAME address the write
+        used, so the resolution is anchored on the statement it is accounting
+        for rather than on a second guess at identity.
+
+        Two sources, and nothing else:
+
+        * a ``:Point`` write is the CLAIM ITSELF — exactly the marking the
+          sibling ``update_point`` performs for every property mutation;
+        * any other label is a RECORD a claim can hang off, through
+          ``session_link.ENTITY_LINKED_RELS`` (ONTOLOGY §3.2's about* vocabulary —
+          IMPORTED, never re-typed: that tuple already has one home and a drift
+          pin, and a third copy is the "second mechanism" that silently misses
+          the next predicate). Those claims are what the record SUPPORTS, so a
+          correction to the record is what §4.5's "marks the belief network for
+          recalculation" means at that door.
+
+        ⛔ NEVER the raw entity id. ``_mark_dirty`` is ``:Point``-anchored: a
+        non-Point id is persisted nowhere and retained as a delete ZOMBIE
+        (``zombies = non_persisted - existing``), the never-clearable-root class
+        #2422 forbids — it pins ``_auto_dream_mode`` to 'local' until pruned. An
+        EMPTY answer is a real answer (nothing depends on that record) and the
+        caller then marks nothing, which is why this returns ids the graph just
+        confirmed are ``:Point`` nodes.
+
+        ⛔ AND NEVER AN OPERATOR-SHAPED id. ``_unsweepable_dirty_roots``
+        DELIBERATELY retains a top-level operator across every pass (it may not
+        have run that factor, and ``affected`` is not a witness), so an operator
+        root is permanent: the flag never clears, ``stale_backlog`` never drains
+        and ``_auto_dream_mode`` returns 'local' forever. ``mitigate_operator``
+        already encodes the rule — it stops MAKING the operator a root. An
+        operator written through this door is therefore replaced by its
+        ``IMPL|NAND`` TARGETS: ``_mark_dirty``'s reverse-BFS re-reaches the
+        operator from them (``(op)-[:IMPL|NAND]->(c)``), so its factor still
+        recomputes while no operator is ever persisted.
+        """
+        proj = self._get_proj()
+        from .session_link import ENTITY_LINKED_RELS  # no cycle: that module imports none
+        rels = "|".join(sorted(ENTITY_LINKED_RELS))
+        ids: list[str] = []
+        seen: set[str] = set()
+        for label, key_prop, key_value in landed:
+            if label == "Point" and key_value and key_value not in seen:
+                seen.add(key_value)
+                ids.append(key_value)
+            # `label`/`key_prop` come from the module's own identity table (the
+            # same pair the write statement interpolates), never from a caller.
+            rows = proj.g.query(
+                f"MATCH (n:{label} {{{key_prop}:$id}}) "
+                f"MATCH (p:Point)-[:{rels}]-(n) "
+                "RETURN DISTINCT p.id",
+                params={"id": key_value},
+            ).result_set
+            for row in rows:
+                if row[0] and row[0] not in seen:
+                    seen.add(row[0])
+                    ids.append(row[0])
+        return self._claims_only(proj, ids)
+
+    #: The OPERATOR-SHAPE tests `_unsweepable_dirty_roots` reads, re-used verbatim so
+    #: a newly resolved root is classified exactly as the sweep will classify it a
+    #: moment later (#15691). `_OPERATOR_ISH` is that site's "retain an operator"
+    #: spelling plus its legacy `op_type` marker; `_PLAIN_CLAIM` is its `d_plain`.
+    _OPERATOR_ISH = "(({a}.is_operator IS NOT NULL AND {a}.is_operator <> false) " \
+                    "OR {a}.op_type IS NOT NULL)"
+    _PLAIN_CLAIM = "(({a}.is_operator IS NULL OR {a}.is_operator = false) " \
+                   "AND {a}.op_type IS NULL)"
+
+    def _claims_only(self, proj, ids: list[str]) -> list[str]:
+        """Drop operator-shaped ids, keeping their epistemic targets (#15691).
+
+        ``_unsweepable_dirty_roots`` retains a top-level operator forever, so an
+        operator in this set would be a permanent dirty root (pinning
+        ``_auto_dream_mode`` to 'local'). Its factor must still recompute, and
+        that is what the TARGETS buy: they are marked instead, and
+        ``_mark_dirty``'s reverse-BFS walks back to the operator. Targets that
+        are themselves operator-shaped (an operator used as another operator's
+        INPUT — the #9269 shape) are dropped for the same reason.
+        """
+        if not ids:
+            return ids
+        op_ids = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            f"WHERE {self._OPERATOR_ISH.format(a='n')} RETURN DISTINCT n.id",
+            params={"ids": list(ids)},
+        ).result_set}
+        if not op_ids:
+            return ids
+        out = [pid for pid in ids if pid not in op_ids]
+        seen = set(out)
+        for row in proj.g.query(
+                "UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->(c:Point) "
+                f"WHERE {self._PLAIN_CLAIM.format(a='c')} "
+                "RETURN DISTINCT c.id",
+                params={"ops": sorted(op_ids)}).result_set:
+            if row[0] and row[0] not in seen:
+                seen.add(row[0])
+                out.append(row[0])
+        return out
+
     def _mark_dirty(self, point_ids: list[str], *, ep_version: int | None = None,
                     pre_stamped: set[str] | None = None) -> None:
         """Mark claims whose confidence is now stale after a write.
@@ -60740,6 +60843,16 @@ class TortoiseSDK:
         # return through it (the re-key guard is kept general and defensively
         # covers `eventId` should that ban ever be lifted).
         post_write_id = id_val
+        # ── #15691: this door is a BELIEF-write seam ──
+        # `update_knowledge(id, **props)` lands here, and a content CORRECTION
+        # (an :Event's payload, a :Point's `content`) changes what a claim was
+        # built from. Until #15691 this method applied `SET n += $props`, emitted
+        # its record and marked nothing, so `ep_dirty`/`ep_version` were
+        # untouched and the next recompute read the pre-correction graph. One
+        # entry per label whose write LANDED; the ids are resolved AFTER the
+        # loop (`_belief_point_ids`), because which node was hit is known only
+        # then (and a re-key moves its address).
+        _landed: list[tuple[str, str, str]] = []
         # ── #3590 / #3377: a rename is a JOURNALED mutation on the stable id ──
         # The graph write below applies `name` like any other prop, and the
         # `EntityMutated` record now carries it (the classifier returns `op=rename`
@@ -61086,6 +61199,11 @@ class TortoiseSDK:
                     if res.result_set and res.result_set[0][0]:
                         _warn_point_name_not_lexically_indexed(
                             point_props, door="update_entity")
+                        # #15691: the write LANDED on this Point — record the
+                        # identity the statement matched on.
+                        _landed.append(
+                            (label, match_prop,
+                             point_props.get(match_prop) or id_val))
                     # Post-apply, per matched label — the `_delete_entity`
                     # emitter's ordering contract (a failed/no-op write never
                     # leaves a phantom record).
@@ -61139,6 +61257,9 @@ class TortoiseSDK:
                         # Same re-key case as the `id`-addressed branch above: the
                         # matched key is one this write rewrote.
                         post_write_id = props[match_prop]
+                    # #15691: the write LANDED on this label — `post_write_id`
+                    # IS the address it leaves behind (the re-key above included).
+                    _landed.append((label, match_prop, post_write_id))
                     vals = list(res.result_set[0][0])
                     if len(vals) != len(keys):
                         # Impossible by construction — `[k IN $keys | ...]` is
@@ -61153,6 +61274,22 @@ class TortoiseSDK:
                         label, id_val, classify_entity_mutation_op(props),
                         state=dict(zip(keys, vals, strict=False)),
                     )
+        # ── #15691: mark the belief network, through the ONE mechanism ──
+        # `_mark_dirty` (ep_dirty + the graph-wide epoch) is what every sibling
+        # mutation path uses; this door was the gap. RUNS LAST, on the resolved
+        # CLAIM ids only — see `_belief_point_ids` for why never the raw entity
+        # id — and marks NOTHING when no claim depends on the record, so an
+        # entity that is not part of the belief network costs no epoch advance.
+        #
+        # WHY EVERY LANDED WRITE, not a content-bearing field allowlist: the
+        # codebase has no such distinction to reuse — the sibling `update_point`
+        # marks on every landing property mutation ("property mutations can
+        # affect confidence"), and a per-field list here would be a SECOND
+        # mechanism that silently misses the next content field (as
+        # `lastDreamedAt`/`embedding` already would). The boundary that does
+        # exist is DEPENDENTS, and it is the one asserted in the tests.
+        if _landed:
+            self._mark_dirty(self._belief_point_ids(_landed))
         return self._get_entity(post_write_id)
 
     @_declares_apply_first_write_lane("_delete_entity")

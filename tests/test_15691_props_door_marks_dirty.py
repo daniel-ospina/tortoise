@@ -1,0 +1,197 @@
+"""#15691 — the props door must mark the belief network for recalculation.
+
+`_update_entity` is the write surface behind `update_knowledge(id, **props)`
+(the door the retired `update_entity` relayed to). It applied caller props with
+a live `SET n += $props` and emitted its journal record — but it never called
+`_mark_dirty`, so a content CORRECTION (an :Event's `subject`, a :Point's
+`content`) left `ep_dirty`/`ep_version` untouched and the next recompute read
+the pre-correction graph. Measured on this head (repro, `dream`-clean slate):
+`epoch=5 dirty=[]` before AND after a `subject` correction, and the same for a
+:Point `content` correction.
+
+The fix marks the belief network through the ONE existing mechanism
+(`_mark_dirty`), resolved to the ids the mechanism is anchored on:
+
+  * a `:Point` write marks the claim itself — exactly what the sibling
+    `update_point` does for every property mutation;
+  * any other label marks the claims joined to it by the entity-link
+    vocabulary ONTOLOGY §3.2 declares (`aboutEvent`/`aboutPoint`/… in either
+    direction) — the claims whose belief the record supports;
+  * a write with NO dependent claim marks nothing (a raw entity id passed to
+    `_mark_dirty` would be persisted as nothing and retained as a delete
+    ZOMBIE — the #2422 never-clearable-root class).
+
+The codebase has no content-vs-incidental property distinction to reuse: the
+sibling `_update_point` marks on EVERY landing property mutation
+("property mutations can affect confidence", sdk.py). This door follows that
+same rule rather than inventing a per-field allowlist that a new content field
+would silently miss. The boundary asserted below is therefore the one that does
+exist — DEPENDENTS, not field names: an entity no claim is about marks nothing.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import pytest
+
+from tortoise.sdk import TortoiseSDK
+
+
+@pytest.fixture
+def sdk():
+    db_dir = tempfile.mkdtemp(prefix="tt_15691_")
+    s = TortoiseSDK(os.path.join(db_dir, "t.db"))
+    try:
+        yield s
+    finally:
+        s.close()
+        shutil.rmtree(db_dir, ignore_errors=True)
+
+
+def _dirty_ids(sdk: TortoiseSDK) -> set[str]:
+    return {r[0] for r in sdk._get_proj().g.query(
+        "MATCH (n:Point) WHERE n.ep_dirty = true RETURN n.id").result_set}
+
+
+def _clean_slate(sdk: TortoiseSDK) -> None:
+    """Converged local dream → every `ep_dirty` flag swept, epoch stays."""
+    assert sdk._dream(mode="local")["converged"]
+    assert not _dirty_ids(sdk)
+    assert not sdk._dirty_roots
+
+
+def _claim(sdk: TortoiseSDK, content: str) -> str:
+    pid = sdk._create_point("statement", content, dedup=False, status="live")["id"]
+    sdk._set_point_baseline(pid, 1, 1)
+    return pid
+
+
+def _belief_chain(sdk: TortoiseSDK) -> tuple[str, str, str]:
+    """Two calibrated claims linked by one operator (a live belief edge)."""
+    p1 = _claim(sdk, "the summit was held in April")
+    p2 = _claim(sdk, "the budget was approved")
+    op = sdk._create_operator("IMPL", p1, [p2], direction="bidirectional")
+    return p1, p2, op["id"]
+
+
+# ── The correction (the bug) ─────────────────────────────────────
+
+
+def test_event_content_correction_marks_the_belief_network(sdk):
+    """An :Event content correction through the props door marks the claims
+    about it dirty and advances the EP epoch — the correction the canonical
+    doc's §4.5 describes."""
+    p1, _p2, _op = _belief_chain(sdk)
+    event_id = sdk._create_event("summit-2026", "meeting",
+                                 subject="the summit was held in April")["eventId"]
+    sdk._get_proj().g.query(
+        "MATCH (p:Point {id:$pid}), (e:Event {eventId:$eid}) "
+        "MERGE (p)-[:aboutEvent]->(e)",
+        params={"pid": p1, "eid": event_id})
+    _clean_slate(sdk)
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge(event_id, subject="the summit was held in March")
+
+    # the write LANDED …
+    assert sdk._get_entity(event_id)["subject"] == "the summit was held in March"
+    # … and the belief network now knows the content it was built on moved.
+    assert sdk._ep_epoch() > epoch_before, (
+        "the props door must advance the EP epoch on a content correction")
+    assert p1 in _dirty_ids(sdk), (
+        "the claim about the corrected event must be marked dirty")
+
+
+def test_point_content_correction_marks_the_belief_network(sdk):
+    """The same door is a documented Point update door (`commit_schema` pairs
+    it with `update_point`) — a claim's own content correction marks it exactly
+    as `update_point` would."""
+    p1, _p2, _op = _belief_chain(sdk)
+    _clean_slate(sdk)
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge(p1, content="the summit was held in March")
+
+    assert sdk._get_entity(p1)["content"] == "the summit was held in March"
+    assert sdk._ep_epoch() > epoch_before
+    assert p1 in _dirty_ids(sdk)
+
+
+def test_marking_is_scoped_to_the_corrected_record(sdk):
+    """Only the claims that hang off the corrected record are marked — an
+    unrelated claim in the same graph is not swept into the recalc."""
+    p1, _p2, _op = _belief_chain(sdk)
+    unrelated = _claim(sdk, "a claim about something else entirely")
+    event_id = sdk._create_event("summit-2026", "meeting",
+                                 subject="the summit was held in April")["eventId"]
+    sdk._get_proj().g.query(
+        "MATCH (p:Point {id:$pid}), (e:Event {eventId:$eid}) "
+        "MERGE (p)-[:aboutEvent]->(e)",
+        params={"pid": p1, "eid": event_id})
+    _clean_slate(sdk)
+
+    sdk.update_knowledge(event_id, subject="the summit was held in March")
+
+    assert p1 in _dirty_ids(sdk)
+    assert unrelated not in _dirty_ids(sdk)
+
+
+# ── The boundary that DOES exist: dependents, not field names ────
+
+
+def test_entity_with_no_dependent_claim_marks_nothing(sdk):
+    """A write to a record no claim is about has nothing to recalculate, so it
+    must mark nothing — and in particular must NOT retain the raw entity id as
+    a dirty root (`_mark_dirty` is `:Point`-anchored: a non-Point id persists
+    nothing and is kept as a delete zombie, the #2422 never-clearable class)."""
+    _belief_chain(sdk)  # a belief network EXISTS; it is simply not about this
+    obj = sdk._create_object("unrelated-widget", objectKind="core:product")
+    _clean_slate(sdk)
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge(obj["id"], description="a corrected description")
+
+    assert sdk._get_entity(obj["id"]).get("description") == "a corrected description"
+    assert not _dirty_ids(sdk), "no claim depends on that record"
+    assert not sdk._dirty_roots, (
+        f"a non-Point entity id must never become a dirty root: {sdk._dirty_roots}")
+    assert sdk._ep_epoch() == epoch_before
+
+
+# ── The operator shape: marked, but never MADE a root ────────────
+
+
+def test_operator_write_marks_its_factor_without_making_it_a_root(sdk):
+    """An operator written through the door must dirty its factor WITHOUT
+    becoming a dirty root.
+
+    `_unsweepable_dirty_roots` DELIBERATELY retains a top-level operator across
+    every pass (it may not have run that factor, and `affected` is not a
+    witness), so an operator persisted as a root never clears: the flag stays,
+    `stale_backlog` never drains and `_auto_dream_mode()` returns 'local' for
+    good. `mitigate_operator` already encodes the rule ("stops MAKING the
+    operator a root"); this door resolves an operator landing to its IMPL|NAND
+    TARGETS instead, and `_mark_dirty`'s reverse-BFS re-reaches the operator
+    from them — so the factor still recomputes.
+    """
+    p1, p2, op_id = _belief_chain(sdk)
+    _clean_slate(sdk)
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge(op_id, content="relabelled factor")
+
+    assert sdk._ep_epoch() > epoch_before, "the factor's claims must recompute"
+    assert op_id not in _dirty_ids(sdk), (
+        "an operator marked as a DIRTY ROOT can never be swept")
+    assert op_id not in sdk._dirty_roots
+    assert {p1, p2} & _dirty_ids(sdk), "the operator's targets carry the marking"
+
+    # … and a converged pass drains it completely: no permanent root.
+    assert sdk._dream(mode="local")["converged"]
+    assert not _dirty_ids(sdk)
+    assert not sdk._dirty_roots

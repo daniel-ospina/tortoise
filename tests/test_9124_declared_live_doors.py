@@ -549,6 +549,25 @@ _UNRESOLVED = {
     # appends no record of its own, and writes nothing.
     "_capture_stamp_targets",
     "_read_capture_passthrough_props",
+    # #15691: `_belief_point_ids` fills the LABEL and the matched KEY into its
+    # statement (both taken from the module's own identity table, never from a
+    # caller), so the resolver reports '<unresolved>' and cannot unfold it.
+    # Checked by hand: the rendered statement is
+    # `MATCH (n:<label> {<key>:$id}) MATCH (p:Point)-[:<about*|…>]-(n)
+    #  RETURN DISTINCT p.id` — a read, with no SET/CREATE/MERGE/DELETE/REMOVE and
+    # no write procedure, appending no record. It is this function's ONLY handle
+    # reach: it exists to resolve the ids `_mark_dirty` must stamp, and the stamp
+    # itself happens inside `_mark_dirty` under the calling door's lane.
+    "_belief_point_ids",
+    # #15691: `_claims_only` is the second half of that resolution — it drops
+    # operator-shaped ids and substitutes their `IMPL|NAND` targets. Its two
+    # statements are `UNWIND $ids MATCH (n:Point {id: pid}) WHERE <shape>
+    # RETURN n.id` and `UNWIND $ops MATCH (o {id: oid})-[:IMPL|NAND]->(c:Point)
+    # WHERE <plain> RETURN c.id` — reads, with no SET/CREATE/MERGE/DELETE/REMOVE,
+    # no write procedure, and no record appended. Same posture as the row above:
+    # it exists to decide what `_mark_dirty` should stamp, and the stamp happens
+    # in `_mark_dirty` under the calling door's lane.
+    "_claims_only",
     # #11823/#12116: both are pure READ censuses whose statements interpolate a
     # shared predicate builder (`epistemic_disjunction`; `_propagation_counts`
     # also `ep_has_belief_cypher`), so the resolver reports '<unresolved>' and
@@ -4276,10 +4295,15 @@ _DECLARED_DOOR_NESTED_INVENTORIED = {
     "_delete_point": {"_mark_dirty"},
     "_create_operator": {"_mark_dirty"},
     "_create_direct_edge": {"_mark_dirty"},
+    # #15691: the props door now reaches `_mark_dirty` too, so a content
+    # correction through `update_knowledge`/`_update_entity` marks the belief
+    # network instead of leaving it believing the old content. Reviewed line:
+    # the nested write is the same re-derivable EP marking the sibling doors
+    # above carry (ep_dirty flags + the graph-wide epoch, no journal record).
+    "_update_entity": {"_mark_dirty"},
     # Declared doors that reach NO inventoried helper — listed explicitly so a
     # future nested no-journal call reds HERE rather than being absorbed by an
     # unpinned door (a door absent from this dict is not measured at all).
-    "_update_entity": set(),
     "_delete_entity": set(),
     "_materialize_session_source": set(),
     "_write_capture_turns": set(),
