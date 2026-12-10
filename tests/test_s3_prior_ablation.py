@@ -56,9 +56,10 @@ FLOORS = _PINS["denominator_floors"]
 
 #: Where the measured log lives, RELATIVE to the bundle (`probe.EVIDENCE_DIR`) — one constant, so the
 #: next move is one edit rather than four.
-#: ⛔ It is under `withdrawn/` on purpose (#10463): the pre-registration guard
-#: (`tools/capstone_preregistration_check.py`) globs `*.log` NON-recursively in the registration's own
-#: directory, and the squash merge #10468 collapsed the registration and this log into ONE commit, so
+#: ⛔ It is under `withdrawn/` on purpose (#10463): the pre-registration guard globbed `*.log`
+#: NON-recursively in the registration's own directory (that checker was deleted with the #7949 pin
+#: suite in #15731; the rule it enforced is still asserted here, against the same `*.log` glob), and
+#: the squash merge #10468 collapsed the registration and this log into ONE commit, so
 #: its strict-ordering claim could not be shown from the merged history. The move is a WITHDRAWAL of
 #: the ordering provenance, NOT of the measurement: the bytes are identical (sha256
 #: `bba52c90d005ae728dc7c3cc7d25c232e322d0abe5bffc6873a6e74fa5960b4d`), which is why every assertion
@@ -87,12 +88,13 @@ def _threshold_mismatches(pins_bars: dict, pins_floors: dict, log_text: str) -> 
     Only the thresholds the LOG names are compared, because a log can only be held to what it
     recorded — the committed log predates the full-bars emission below and names five of the seven.
     The two it does not name are held through the RECORD, not through this function:
-    `preregistration.json` restates every bar, and `tools/capstone_preregistration_check.py` — which
-    CI now runs on this bundle — compares that map against the document's pins in both directions,
-    so a bar moved in either copy (or dropped from the record, or invented by it) reds the gate.
+    `preregistration.json` restates every bar, and `test_the_machine_record_restates_every_frozen_bar`
+    below compares that map against the document's pins character for character, so a bar moved in
+    either copy (or dropped from the record, or invented by it) reds THIS file. (Until #15731 the
+    `#9075` checker cross-checked the same pair in CI; it was deleted with the #7949 pin suite under
+    the #14948 ruling, which is why the check lives here as an assertion rather than in a gate.)
     `corroboration_min_sessions` decides the published `not-majority-of-sessions` qualifier;
-    `sessions_total` is emitted-only. `test_the_machine_record_restates_every_frozen_bar` pins the
-    first half here, `tests/test_capstone_preregistration_9075.py` holds the second (#10468 P2).
+    `sessions_total` is emitted-only.
     """
     seen = _log_thresholds(log_text)
     problems = []
@@ -298,8 +300,8 @@ def test_the_measured_log_agrees_with_the_thresholds_it_names(probe):
 
     Moving a bar in the pins block — the docs-only change that flips the published verdict —
     now disagrees with the committed measured log, which recorded what the run actually compared
-    against. An edit that also rewrites the log has to keep it a log (the one-measured-log rule,
-    `capstone_preregistration_check`'s ordering rule and the RATIO/VERDICT lines all move with it).
+    against. An edit that also rewrites the log has to keep it a log (the one-measured-log rule
+    this file asserts, and the RATIO/VERDICT lines, all move with it).
     """
     log_text = (probe.EVIDENCE_DIR / MEASURED_LOG_REL).read_text()
     seen = _log_thresholds(log_text)
@@ -362,57 +364,6 @@ def test_the_withdrawn_log_still_hashes_to_the_digest_its_note_publishes(probe):
         "A note that additionally publishes OTHER digests is fine: only this file's must be here")
 
 
-def _checker():
-    """The pre-registration checker as a module — same loader shape as `_probe()`.
-
-    Loaded for ONE thing: `EVIDENCE_LOG_GLOB`, so the test below globs the same set the ordering
-    half globs instead of a private copy of the literal. The glob is deliberately a named constant
-    in the guard (`tools/capstone_preregistration_check.py::EVIDENCE_LOG_GLOB`, whose comment says
-    *"Widening it is a deliberate act"*), and a second copy here would be exactly the
-    two-copies-that-can-disagree shape this file refuses for the bars.
-
-    ⛔ Cited by SYMBOL, not by `file:line`, and the history is the reason. The citation once spelled
-    a line number, which was true on `origin/main` and was silently falsified by this branch's own
-    module header — the interpreter-guard block moved the constant. Two lanes re-derived that number
-    independently (review cycles 8 and 11), and the SECOND re-derivation was already wrong again by
-    the head that shipped it: the third re-derivation is the argument. A bare line number into a
-    file this branch edits is asserted by nothing, so it goes stale silently; the symbol does not.
-    So there is no number here to re-derive — this paragraph carries none, and
-    `test_the_symbol_citation_paragraph_carries_no_line_number` holds it that way. Grep for
-    `EVIDENCE_LOG_GLOB = ` against the guard instead.
-    """
-    spec = importlib.util.spec_from_file_location(
-        "_capstone_preregistration_check",
-        ROOT / "tools/capstone_preregistration_check.py")
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_the_symbol_citation_paragraph_carries_no_line_number():
-    """The paragraph that argues for symbol citation must not carry a number itself.
-
-    Measured twice, and the second measurement is the finding: the paragraph spelled the constant's
-    line, review cycle 8 re-derived it, cycle 11 re-derived it AGAIN — and by the head that shipped
-    that second number it was wrong a third time, because this branch's own header edits moved the
-    constant under it. That is exactly the argument the paragraph makes, applied to itself: a bare
-    line number into a file this branch edits is asserted by nothing, so re-deriving it is not a fix,
-    it is a scheduled re-staleness. The number is therefore GONE from the paragraph, and this leg
-    holds it gone — a re-introduced number reds here instead of reading as a repair.
-
-    Non-vacuity: at the pre-fix head the docstring carried both the old number and the re-derived one,
-    so this assertion fails there.
-    """
-    import re
-
-    doc = _checker.__doc__ or ""
-    found = re.findall(r":\d+", doc)
-    assert not found, (
-        f"the symbol-citation paragraph carries a line number again ({found}): delete it rather "
-        "than re-deriving it — this branch's own header edits moved `EVIDENCE_LOG_GLOB` twice, so "
-        "the next number is stale by the next commit. Cite the SYMBOL, or the grep that finds it.")
 
 
 def test_the_withdrawn_log_is_not_back_in_the_checked_directory(probe):
@@ -424,8 +375,9 @@ def test_the_withdrawn_log_is_not_back_in_the_checked_directory(probe):
     construction, but NOT for the reason an earlier version of this docstring gave. Two cases, and
     they are not the same case:
 
-    * **A copy under a NEW name** — the hole this test closes. The guard globs `*.log`
-      NON-recursively (`EVIDENCE_LOG_GLOB`, `directory.glob(...)`) and the single-measured-log rule
+    * **A copy under a NEW name** — the hole this test closes. The guard globbed `*.log`
+      NON-recursively (`EVIDENCE_LOG_GLOB`, `directory.glob(...)`; that checker was deleted in
+      #15731 and this test keeps its rule) and the single-measured-log rule
       counts only `capstone-measured-*.log`, so a renamed copy has NO add-commit on the base, its
       epoch is therefore read from THIS contribution, it lands later than the registration's and is
       blessed — `evidence logs: 1`, ordering "verified". That is the exact fabrication, now wearing
@@ -438,7 +390,8 @@ def test_the_withdrawn_log_is_not_back_in_the_checked_directory(probe):
       measured: that test's fixture publishes the base at the branch's own HEAD, so the
       contribution-side fallback yields the same epoch and the refusal survives even with the
       base-side log read removed. It pins the OUTCOME, not the base read; the base read's witnesses
-      are the three squash/predates tests in `test_capstone_preregistration_9075.py`.
+      were the three squash/predates tests in the `#9075` checker, deleted with the #7949 pin suite
+      in #15731 — so on that axis this test now stands alone.
 
     So the open route is the rename, and the guard's rule is **base ancestry** (the registration's
     add on the base must strictly precede the log's), not the PR-internal sibling comparison the
@@ -449,9 +402,9 @@ def test_the_withdrawn_log_is_not_back_in_the_checked_directory(probe):
     and the registration IS on the base branch now — so the cheapest-looking way to drop the
     "provisional" is to move the file back.
 
-    The scanned set is `EVIDENCE_LOG_GLOB` ITSELF, read off the guard, so "the directory the ordering
-    half reads" is measured rather than asserted: if that glob is ever narrowed, this test narrows
-    with it instead of redding on a file the ordering half no longer orders. The match is by BYTES,
+    The scanned set is the same `*.log` glob the ordering half used (read off the guard while it
+    existed; inlined here since #15731 deleted it, with this test as the surviving holder of the
+    rule). The match is by BYTES,
     against the withdrawn file's own digest — a copy under any name the glob covers is the same act —
     and a genuine re-measurement writes DIFFERENT bytes, so it is not refused here.
     """
@@ -459,7 +412,7 @@ def test_the_withdrawn_log_is_not_back_in_the_checked_directory(probe):
 
     withdrawn = hashlib.sha256((probe.EVIDENCE_DIR / MEASURED_LOG_REL).read_bytes()).hexdigest()
     back = sorted(
-        p.name for p in probe.EVIDENCE_DIR.glob(_checker().EVIDENCE_LOG_GLOB)
+        p.name for p in probe.EVIDENCE_DIR.glob("*.log")
         if hashlib.sha256(p.read_bytes()).hexdigest() == withdrawn)
     assert not back, (
         "the withdrawn log's measured bytes are back in the checked directory "
@@ -491,7 +444,9 @@ def test_the_machine_record_restates_every_frozen_bar(probe):
     Without this the two bars the log cannot hold — `corroboration_min_sessions` and
     `sessions_total` — would be held to nothing but the document digest, which a re-cut
     registration moves by design (#10468 review `f0b6842eb`, P2). The gate half (a record that
-    moves, drops or invents a bar reds) lives in `tests/test_capstone_preregistration_9075.py`.
+    moves, drops or invents a bar reds) was the `#9075` checker, deleted with the #7949 pin suite in
+    #15731; the character-for-character comparison asserted below is what remains, and it runs here
+    instead of in CI.
     """
     import json
 
@@ -500,21 +455,6 @@ def test_the_machine_record_restates_every_frozen_bar(probe):
         "the record the probe consumes must restate the document's bars character for character")
 
 
-def test_ci_checks_this_bundle_not_only_the_capstone_one(probe):
-    """r6 F1: no CI job read this bundle, so its ordering rule never executed anywhere.
-
-    `.github/workflows/python-ci.yml` ran `capstone_preregistration_check.py --dir
-    docs/evidence/7949-capstone` and nothing else, so for THIS bundle the ordering rule and the
-    record↔pins cross-check did not run in any automated path — and a docs-only diff is exactly the
-    change that can move a threshold after the numbers landed.
-    """
-    workflow = (ROOT / ".github/workflows/python-ci.yml").read_text()
-    invocations = [line for line in workflow.splitlines()
-                   if "tools/capstone_preregistration_check.py" in line]
-    assert invocations, "the pre-registration gate must run in CI"
-    assert any("--dir docs/evidence/5087-hypothesis" in line for line in invocations), (
-        "CI must run the gate on THIS bundle: an ordering rule that no job executes is a rule that "
-        f"does not exist. Found: {invocations}")
 
 
 def test_a_missing_pins_block_refuses(probe):
@@ -1452,9 +1392,10 @@ def test_a_post_arm_refusal_REALLY_leaves_the_measured_sessions(probe, monkeypat
 # IS the document's only add-commit (`a1075dfc2` adds all 236 lines), so the second clause describes
 # a diff that does not exist — an unverifiable process claim, the class this lane has re-cut for
 # several rounds. It is withdrawn in the README rather than deleted from the document, and that is
-# not a preference: `preregistration.json` pins the document's BYTES, the probe compares that pin
-# against the document AT THE `--prereg` COMMIT, and `tools/capstone_preregistration_check.py`
-# compares it against the worktree file in CI. No single digest satisfies both sides of an in-place
+# not a preference: `preregistration.json` pins the document's BYTES, and the probe compares that
+# pin against the document AT THE `--prereg` COMMIT. (A CI-side worktree comparison used to make the
+# squeeze explicit; that checker was deleted with the #7949 pin suite in #15731.) No single digest
+# satisfies both sides of an in-place
 # edit, so correcting the sentence there would break the record↔document cross-check permanently
 # and re-cut the registration this falsification is reported against. Both halves are pinned: the
 # erratum must exist, and the frozen bytes must still be the ones the record pins.
@@ -1476,8 +1417,9 @@ def test_the_bundle_withdraws_the_frozen_documents_unverifiable_first_commit_cla
         "assurance. The ordering it once reached for is not readable from merged history and is "
         "withdrawn (#10463), so the erratum must say so rather than restore the claim")
     assert "not readable from merged history" in errata and "withdrawn" in errata, (
-        "the erratum must not promise an ordering `capstone_preregistration_check.py` can no "
-        "longer read: the squash collapsed both add-commits, so the provenance is withdrawn "
+        "the erratum must not promise an ordering no checker can any longer read (the #9075 "
+        "checker was deleted in #15731): the squash collapsed both add-commits, so the provenance "
+        "is withdrawn "
         "(`withdrawn/WITHDRAWN.md`) — a lane that 'restores' the assurance reds here on purpose")
     assert "a1075dfc2" in errata and "325f2a1a5" in errata, (
         "the erratum must name the same two commits the log and the record do (the amendment "
@@ -1488,9 +1430,10 @@ def test_the_frozen_pre_registration_is_still_the_document_its_record_pins(probe
     """The constraint the erratum exists for: an in-place correction would break the pin.
 
     A future lane that reads r7 F3 as "delete the sentence" and edits `PRE-REGISTRATION.md` reds
-    here. `capstone_preregistration_check.py` catches the same edit in CI against the worktree;
-    this catches it against the probe's own commit-side pin as well, because the two cannot both
-    hold after an edit and the probe would then refuse every run at exit 3.
+    here. (The CI-side worktree comparison that used to catch the same edit was the `#9075`
+    checker, deleted with the #7949 pin suite in #15731.) This catches it against the probe's own
+    commit-side pin as well, because the two cannot both hold after an edit and the probe would then
+    refuse every run at exit 3.
     """
     import hashlib
     import json

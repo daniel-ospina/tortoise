@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """#10990 (C9) — E5's 25-vs-29 population question, answered mechanically.
 
+⚠️ **ARCHIVAL (#15731) — this probe no longer RUNS.** It imports
+``tools.capstone_preregistration_check`` (``parse_pins`` / ``derive_corpus_facts``), which
+was deleted with the ``#7949``/``#9075`` pin suite under the ``#14948`` ruling. The numbers
+it produced are the committed evidence; re-deriving them means porting those two calls into
+a fresh helper (``tools/capstone_verdict_check.py`` / ``tools/s3_prior_ablation.py`` still
+carry ``parse_pins``). The pin file that exercised this probe,
+``tests/test_7949_e5_population_reconcile.py``, went with the same suite.
+
+
 E5's registered denominator is the **29 marker-bearing sentences** of the frozen corpus
 (`preregistration.json.criteria[E5].denominator`), and the row's own note says the two
 populations ``must be reconciled before either number is called final``. The *canonical-count* ruling is carried by

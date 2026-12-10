@@ -492,9 +492,8 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # property the classification rests on.
     # Every site is a function-scoped `monkeypatch`, auto-undone by pytest at teardown,
     # so no lane flip leaks into a later module. DELIBERATE_URI — and the value is
-    # PINNED, because this module holds exactly ONE site. The table's precedent for a
-    # PINNED value: `test_7949_capstone_measure.py` (one site, like this one) and
-    # `test_11070_source_prose_repair.py` (THREE sites, all the same literal);
+    # PINNED, because this module holds exactly ONE site. The table's precedents for a
+    # PINNED value: `test_11070_source_prose_repair.py` (THREE sites, all the same literal);
     # `test_rerank_calibration_12297.py` pins its URI setenv and rides that row's
     # KEY-ONLY `delenv` arm for its two `delenv` calls. A bare
     # `setenv\(\s*"TORTOISE_DB_URI"` arm would auto-authorize a FUTURE,
@@ -1262,16 +1261,6 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # the fixture-param monkeypatch auto-restores (no lane leak).
     "test_9192_tenant_armed_by_request.py": [
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],
-    # #9080/#7949 capstone: the probe's G2/G3 gates ARE an env decision —
-    # `backend_is_searchable()` must refuse the embedded lane (S3 never searches
-    # there) and accept docker/redis, and no gate may be tested by inheriting the
-    # developer's ambient URI. So the suite sets the two supported URI shapes and
-    # strips the variable for the "no backend configured" case: the env control IS
-    # the test input (DELIBERATE_URI for the setenv sites,
-    # DELIBERATE_EMBEDDED_LANE for the delenv sites), and every site is a
-    # function-scoped `monkeypatch`, auto-undone at teardown (no lane leak).
-    "test_7949_capstone_verdict_check.py": [
-        r'monkeypatch\.(?:setenv|delenv)\(\s*"TORTOISE_DB_URI"'],
     # #9889: the three capstone probes read `TORTOISE_DB_URI` for the graph URI
     # they census, so `main()` cannot run without one — the `setenv` sites point it
     # at the deliberately-UNREACHABLE `docker://:@127.0.0.1:1/tortoise_test`
@@ -1361,8 +1350,6 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # teardown, so no lane flip reaches a later test and nothing here claims a
     # docker-half green. Read it as: this module forces the docker lane for one
     # process and asserts a REFUSAL, never a measurement.
-    "test_7949_capstone_measure.py": [
-        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"docker://:@127\.0\.0\.1:1/'],
     # #11112/#11113 `turn_parity_census`: the FOUR sites here are the helpers that
     # build a REAL embedded store (`_embedded_store_with_tortoise`, its EMPTY
     # twin — a default bind, i.e. one `(:Meta)` and ZERO Points, nothing seeded
@@ -1411,8 +1398,7 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # landed without this row. Three sites, each the TEST'S INPUT rather than a
     # claimed docker-half measurement:
     #   :317  the `drive` fixture's shared `_go()` pins a DELIBERATELY
-    #         UNREACHABLE docker DSN (`127.0.0.1:1` — the identical class as
-    #         `test_7949_capstone_measure.py` above), so the run path's store
+    #         UNREACHABLE docker DSN (`127.0.0.1:1`), so the run path's store
     #         presence check is satisfied while `sdk_mod.TortoiseSDK` is replaced
     #         by `_FakeSDK`. NOTHING dials the value, and a run whose refusal
     #         failed to fire still cannot fall back to an embedded graph on the

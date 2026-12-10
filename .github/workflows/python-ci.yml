@@ -483,33 +483,6 @@ jobs:
       # longer withholds the tests. python-ci-gate lists `manifest-integrity`
       # in its needs, so a drift still reds the required aggregate check, by
       # name, while the suite runs and reports real signal.
-      - name: "Capstone pre-registration gate — the ordering half (#9075)"
-        # #9075 review r6 P1: the gate's git half was UNREACHABLE from every automated path. The
-        # ordering/exemption bounds need add-commit epochs, the `test` job checks out at
-        # `fetch-depth: 1` (so the gate reports them UNPROVABLE), and no workflow invoked the gate
-        # at all — so a grandfathered log could be edited in place with a measurement number and
-        # every gate stayed green. This step gives it the history it reads: `changes` is the one job
-        # that checks out at `fetch-depth: 0`, it already owns pyyaml, and the run is ~2s.
-        #
-        # `--no-corpus` on purpose: the corpus half imports `tortoise` (and therefore the package
-        # dependencies this job does not install). It runs in the `test` job, through
-        # `tests/test_capstone_preregistration_9075.py`, which is `core`+`tier1` — and the report
-        # SAYS the half was skipped (`corpus pins NOT checked`), so a partial run can never read as
-        # a verified one. The step fails closed: exit 1 on an ordering violation, 2 on an
-        # unreadable document/record (which includes a base ref that does not resolve — #10463
-        # review cycle 1, finding 1: that arm must NOT exit 0).
-        #
-        # `--base-ref origin/${{ github.base_ref }}` (#10463): the ordering claim is now "the
-        # pre-registration was PUBLISHED on the base before the evidence log's add-commit", so the
-        # base is an INPUT, not an inference. Without it the tool falls back to `origin/main`, which
-        # would answer the wrong question on a PR that targets another branch. `github.base_ref` is
-        # the branch this PR merges INTO, which is exactly the ref the claim is about.
-        #
-        # ⛔ `|| 'main'` is LOAD-BEARING, not decoration (review cycle 2, finding 2): on a `push`
-        # event `github.base_ref` is EMPTY, so the bare form renders `origin/` — a ref that can never
-        # resolve — and this step is unconditional, so it would exit 2 on EVERY push to `main`, i.e.
-        # red main on a branch name rather than on an ordering. On a push the base IS `main`.
-        run: python3 tools/capstone_preregistration_check.py --dir docs/evidence/7949-capstone --no-corpus --dir docs/evidence/5087-hypothesis --base-ref "origin/${{ github.base_ref || 'main' }}"
       - name: Secrets scan (evidence artifacts, #1349)
         # Evidence commits (T8/T15/T16) must never carry live keys. The
         # provenance writer redacts (primary defense); this grep is the
@@ -524,14 +497,14 @@ jobs:
             exit 1
           fi
           echo "secrets scan clean"
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose.
   manifest-integrity:
     # #2656: the manifest drift gate, as a PEER of the test matrix instead of a
     # prerequisite of it. It used to be a step inside `changes`, and every other
     # job has `needs: changes` — so a drift made GitHub mark the whole matrix
     # "skipped" (not failed: never run), which is why a one-line bookkeeping
     # miss in one lane could stop another lane's fix from being verified.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose.
     # Splitting it out keeps BOTH properties:
     #   * the tests still run, so a red run tells you about the code; and
     #   * a drift still fails loudly and still blocks the merge, because
@@ -4576,7 +4549,7 @@ jobs:
     # red, ABSENT, and an absent required check cannot block a merge. Observed
     # on #6212, where the run reported `total_count: 0` with "This run likely
     # failed because of a workflow file issue".
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose.
     # SCOPE LIMIT, stated because it bounds what this leg can claim: the leg
     # reads every workflow file it can LOAD, so it catches a malformed
     # expression in any workflow OTHER than this one. If this file
@@ -5901,7 +5874,7 @@ jobs:
   # block. Net CI cost is unchanged; the verdict is not.
   #
   # ⛔ PLACED AT THE END OF THE FILE ON PURPOSE. Several docs cite this workflow
-  # by LINE (`python-ci.yml:5629` is the aggregate's `needs:`, the load-bearing
+  # by LINE (`python-ci.yml:5602` is the aggregate's `needs:`, the load-bearing
   # surface I5 names), and `tests/test_ci_new_failure_gate.py` asserts every cite
   # LANDS on the line it names. Appending here shifts nothing above it; inserting
   # beside the other gate jobs would renumber all of them.

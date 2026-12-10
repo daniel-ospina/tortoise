@@ -745,6 +745,14 @@ python3 -c "print(open('/tmp/e5-rescore.json','rb').read() == \
 uv run python docs/evidence/7949-capstone/probes/e5_population_reconcile.py
 ```
 
+> ⚠️ **ARCHIVAL NOTE (#15731).** Step 3 no longer runs: the probe imports
+> `tools/capstone_preregistration_check.py`, which was deleted with the `#7949`/`#9075`
+> pin suite under the `#14948` ruling (*"measuring the artifact is not measuring the
+> product"*). The numbers above are the committed evidence of that run — they are NOT a
+> live re-derivation. Re-deriving them means porting the two calls the probe makes
+> (`parse_pins`, `derive_corpus_facts`) into a fresh helper; `tools/capstone_verdict_check.py`
+> and `tools/s3_prior_ablation.py` still carry `parse_pins`.
+
 ⇒ **E5 = RED on the absolute floor** (0.4800 < 0.80) with the ratio passing (1.0833) — the asymmetry
 the record required two bars to catch. Blocker **`#5087`** (S3 selection recovery), named by id and
 still OPEN.
@@ -776,7 +784,8 @@ August incident`) are in the fixture text, but no word of theirs is in the corpu
 two vocabularies differ (13 of the 24 corpus lexemes appear nowhere in the scorer's 78 markers). The
 registered *"29 marker-bearing sentences"* therefore binds **no gold**: it cannot be scored, and the
 only population that can is the 25. Pinned by `tests/test_7949_e5_population_reconcile.py` (5 tests)
-so the argument cannot rot silently.
+so the argument cannot rot silently. ⚠️ **#15731 deleted that pin file** with the `#7949`/`#9075` suite
+(`#14948`); the argument above stands as the committed evidence, and nothing re-checks it now.
 
 ⚠️ **This narrows the open reconciliation, it does not decide it.** Which count is *canonical* — i.e.
 whether E5's registration should keep a denominator it cannot score — is carried by **`#5087`** (the

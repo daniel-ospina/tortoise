@@ -596,12 +596,12 @@ nailed: a count recorded when a check landed, and never re-derived after the nex
 ``ci-introduced-failure`` and ``DEFERRABLE_LEGS`` "do not exist" and that the leg-table pointer is out
 of range, measured against a ``python-ci.yml`` of **3791** lines. At this head that file is **5870**
 lines and every clause of the doctrine holds: the job is declared at
-``.github/workflows/python-ci.yml:5397`` (``if: always() && #15408's fork-PR skip``, ``actions:
+``.github/workflows/python-ci.yml:5370`` (``if: always() && #15408's fork-PR skip``, ``actions:
 read``, ``GH_TOKEN``, and "Reading the run's jobs and their step logs is the whole requirement"), it
 is in ``python-ci-gate``'s
-``needs:`` (:5629) and in the gate's own ``LEGS_FILE`` table (the
-``cat > "$LEGS_FILE" <<'LEGS'`` opener is :5701), ``DEFERRABLE_LEGS`` is declared at :5653 (and
-``changes`` is not in it), and the ``changes`` row the guard cites is :5702. Deleting those needles would have made
+``needs:`` (:5602) and in the gate's own ``LEGS_FILE`` table (the
+``cat > "$LEGS_FILE" <<'LEGS'`` opener is :5674), ``DEFERRABLE_LEGS`` is declared at :5626 (and
+``changes`` is not in it), and the ``changes`` row the guard cites is :5675. Deleting those needles would have made
 the partition claim false —
 the defect the list was added to fix. A stale checkout, not a defect in the document.
 **The surviving CLASS — and it is the reason #10434 exists.** Earlier rounds named a
