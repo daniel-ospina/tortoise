@@ -7990,7 +7990,8 @@ function reportFlush(
     // also counts 5xx/quota deferrals, so subtracting it here attributed another
     // entry's deferral to the conflict and suppressed the skipped clause.
     // ⛔ The CODE rendered is the RECORDABLE one, not the last entry the loop saw
-    // (review finding, both legs). `summary.conflict` is last-wins, while
+    // (review finding, both legs) — and, only when nothing is recordable, the last
+    // one seen. `summary.conflict` is last-wins, while
     // `conflictRecord` is the class no client-side wait clears — the one the box
     // is actually in. Rendering the last-observed conflict made a MIXED pass
     // name the benign in-flight race while `status.json` correctly said the
@@ -7998,9 +7999,10 @@ function reportFlush(
     // code-bearing formatter (`refusalCodeLine` / `refusal_label`) over the
     // RECORDABLE conflict (`summary.conflictRecord` /
     // `summary.conflict_record`) or, when NOTHING is recordable, the last-observed
-    // `summary.conflict` (`?? summary.conflict` / `or summary.conflict`): every
-    // conflict self-clears in that case, so last-wins is then the honest answer
-    // and there is nothing to choose between them — and the same three
+    // `summary.conflict` (`?? summary.conflict` / `or summary.conflict`): a conflict
+    // that is not recorded either clears itself (in-flight, or a wait) or RESOLVED
+    // inside this pass through the skipped branch (a peer drainer filed the same
+    // content), so last-wins is then the honest answer — and the same three
     // CONFLICT-SCOPED counts — so a RECORDED conflict can never be mislabelled,
     // and neither leg can name a class the other would not.
     //
