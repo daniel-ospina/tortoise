@@ -58,7 +58,7 @@ This module answers it ONCE, and every consumer derives from it:
   subject kind), so the route has one answer.
   ⛔ It reads the CLASSIFIER's partition and the §5 Subject vocabulary
   (``routing_layers``), NOT the write-gate vocabularies: the object bucket
-  accepts the bare form of 56 legacy names, so routing from it re-labels an
+  accepts the bare form of its legacy names, so routing from it re-labels an
   explicitly Subject-typed write. ``tool`` is the surviving ILLUSTRATION of
   that shape — a bare Object key with no classifier section, so
   ``entity_route('tool')`` is ``None`` — and NOT the measured instance: the
@@ -304,7 +304,7 @@ def declared_layers(kind: Any) -> frozenset[str]:
     read as evidence for one layer.
 
     ⚠️ This is the ADVISORY authority. A door must not re-LABEL a write from it:
-    the write-gate vocabularies accept a wide legacy surface (56 bare object
+    the write-gate vocabularies accept a wide legacy surface (bare object
     names, namespaces stripped), which is right for "does this layer know the
     kind" and wrong for "which layer does the kind belong to". Routing reads
     ``routing_layers`` instead (#9964 review).
@@ -358,7 +358,7 @@ def routing_layers(kind: Any) -> frozenset[str]:
     ⛔ The write-gate vocabularies (``domain_loader.known_kinds``) are
     DELIBERATELY absent, even though ``declared_layers`` uses them for the
     ADVISORY. They are the wrong authority for deciding a label:
-    ``objectKind``'s bucket accepts the bare form of 56 legacy names, and
+    ``objectKind``'s bucket accepts the bare form of its legacy names, and
     ``kind_is_known`` strips a namespace before matching, so an OBJECT kind
     whose bare form has no classifier section — ``tool`` is the surviving
     example: a §5 Object key, while the namespaced ``core:tool`` IS in the
