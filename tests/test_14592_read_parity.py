@@ -2828,5 +2828,13 @@ def test_the_CALLEE_delegation_arm_filters_so_every_door_inherits_it(tmp_path):
     assert secret not in repr(out), (
         "the :Source body rode the SDK provenance chain (#14630)")
     # …and the publishable neighbour is still published WHOLE: filtering is not
-    # "strip every neighbour", which would be a false block of its own.
+    # "strip every neighbour", which would be a false block of its own. ⛔ THE KEY
+    # MUST BE ONE THE `:Source` DECLARED SET DOES NOT CARRY (#15744 review F1):
+    # `name` IS declared (`_SOURCE_NODE_PROPS`), so it survives an over-filter and
+    # the assertion could not red on the very mutant it names. `objectKind` is an
+    # Object marker and never a `:Source` prop, so `filter_source_props` drops it
+    # — meaning `filter_source_props(r[2])` (the label decision dropped) or
+    # `label_set_publishable → False` both red here.
+    assert by_via["ownedBy"]["props"].get("objectKind") == "product", \
+        by_via["ownedBy"]
     assert by_via["ownedBy"]["props"].get("name") == "Widget", by_via["ownedBy"]

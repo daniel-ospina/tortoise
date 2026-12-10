@@ -61978,12 +61978,16 @@ class TortoiseSDK:
         # ⛔ SILENCE IS EARNED BY A LINK, NOT BY A SPEC (#15163 review F7). This
         # used to read `{} if _source_spec or _source_gap` — suppressing the
         # advisory whenever the caller had PASSED a source, before anything was
-        # wired. So a write whose spec could not be attached (a Subject, whose
-        # label `references` has no target for) returned with no advisory at all:
-        # the caller who followed the advertised remedy got a silent reply and no
-        # provenance. Keyed on the MEASUREMENT now — the advisory is withheld
-        # only when a link was actually written, or when an unaddressable spec
-        # already produced its own `provenance_gaps` record.
+        # wired. So a write whose spec could not be attached (a blank url, or a
+        # door with no provenance writer for the type) returned with no advisory
+        # at all: the caller who followed the advertised remedy got a silent
+        # reply and no provenance. ⛔ `:Subject` used to be the named example
+        # here — it is not one any more (#15707 / 4C admitted it to the
+        # `references` target set), so the sentence names the shapes that CAN
+        # still fail rather than a type that no longer does. Keyed on the
+        # MEASUREMENT now — the advisory is withheld only when a link was
+        # actually written, or when an unaddressable spec already produced its
+        # own `provenance_gaps` record.
         _wired = bool(_provenance and _provenance.get("linked"))
         return {
             "node": node,

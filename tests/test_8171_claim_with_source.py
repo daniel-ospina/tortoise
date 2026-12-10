@@ -312,11 +312,13 @@ def test_no_source_is_advised_where_the_remedy_works(tmp_path):
     Deleting the old arm without this widening would have left the type with the
     most reason to be sourced the only one whose remedy was not applied.
 
-    MUTATION THAT MUST RED (measured): revert `_no_source_advisory`'s per-type
-    remedy, or `_wire_inline_source`'s Subject branch, or the advisory
-    suppression back to `{} if _source_spec or _source_gap` — the subject arm
-    then reports a remedy it cannot honour, or none at all, and the graph
-    assertions below fail.
+    MUTATION THAT MUST RED (measured): restore the DELETED Subject refusal in
+    `_wire_inline_source` (`if label == "Subject": return {…"gap": …}`), or the
+    deleted `_NO_SOURCE_SUBJECT_MESSAGE` / `references_chain` swap in
+    `_no_source_advisory`, or the advisory suppression back to
+    `{} if _source_spec or _source_gap` — the subject arm then reports a remedy it
+    cannot honour, wires nothing, or goes silent, and the graph assertions below
+    fail. (There is no Subject branch left to revert: that is the change.)
     """
     sdk = _sdk(tmp_path)
     proj = sdk._get_proj()
