@@ -685,7 +685,16 @@ let cachedMachineId: string | undefined;
 export type FetchLike = (
   input: string,
   init?: Record<string, unknown>,
-) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
+) => Promise<{
+  ok: boolean;
+  status: number;
+  json: () => Promise<unknown>;
+  /** A real `Response` carries this, and `post()` prefers it on an ERROR body so a
+   *  refusal the transport cut mid-JSON still reaches the reader (#14700). Optional
+   *  because this file's own doubles implement only `json()` — `post()` handles
+   *  both, and a double that omits it keeps the old path. */
+  text?: () => Promise<string>;
+}>;
 
 // ── Config ────────────────────────────────────────────────────────────────
 
@@ -1586,7 +1595,12 @@ async function post(
           parsed = undefined;
         }
         if (parsed && parsed.detail) detail += ` — ${JSON.stringify(parsed.detail)}`;
-        else if (raw) detail += ` — ${raw}`;
+        // ⛔ CAPPED, like the Python transport (`body[:4096]`). This string reaches
+        // `quarantineEntry`'s discard record, `terminal_failure.detail` on the entry
+        // meta, and the console — so an unbounded `raw` let a 200 KB HTML error page
+        // (a 502 from a proxy) become a 200 KB ledger line, meta field and log line.
+        // Measured before this: `detail` was 200 024 chars.
+        else if (raw) detail += ` — ${raw.slice(0, 4096)}`;
       } else {
         const parsed = (await res.json()) as { detail?: unknown };
         if (parsed && parsed.detail) detail += ` — ${JSON.stringify(parsed.detail)}`;
@@ -5778,10 +5792,19 @@ function serverRefusalField(detail: string, key: string): string | undefined {
     // JSON, which is how a body truncated at `{"detail": {"error": {"code": …` came
     // back `capture_capacity_saturated` while the same body whole came back
     // `undefined`. A repair that widens what counts as the envelope is not a repair.
+    const head = detail.slice(start);
+    // ⛔ ESCAPE-AWARE AND CLOSING-QUOTE-STRICT (#14700 review). `[^"]*` treats an
+    // ESCAPED quote as the end of the value, so a cut inside a message that quotes
+    // JSON returned half a sentence with a dangling backslash — e.g. the REAL
+    // team-layer body, whose remedy text is `tortoise_manage_sources(action="enable"…)`,
+    // came back as `…tortoise_manage_sources(action=\`. The Python twin's
+    // `(?:[^"\\]|\\.)*` plus its closing-quote check answers `None` for those same
+    // bytes, so the `[^"]*` form made the two legs disagree about one body — the
+    // invariant the comment above asserts.
     const anchored = key === "code"
-      ? /^\s*\{\s*(?:"detail"\s*:\s*\{\s*)?"code"\s*:\s*"([^"]*)"/u
-      : /^\s*\{\s*(?:"detail"\s*:\s*\{\s*)?(?:"code"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"message"\s*:\s*"([^"]*)"/u;
-    const match = anchored.exec(detail.slice(start));
+      ? /^\s*\{\s*(?:"detail"\s*:\s*\{\s*)?"code"\s*:\s*"((?:[^"\\]|\\.)*)"/u
+      : /^\s*\{\s*(?:"detail"\s*:\s*\{\s*)?(?:"code"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"message"\s*:\s*"((?:[^"\\]|\\.)*)"/u;
+    const match = anchored.exec(head);
     return match && match[1] !== "" ? match[1] : undefined;
   }
   for (let depth = 0; depth < 2; depth += 1) {

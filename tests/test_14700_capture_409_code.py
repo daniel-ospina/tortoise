@@ -437,6 +437,60 @@ def test_an_unclassified_per_entry_failure_still_carries_a_code(tmp_path: Path) 
     assert summary.refusal_codes == {"entry_failed": 1}, summary.refusal_codes
 
 
+def test_the_truncated_reader_is_ANCHORED_to_the_envelope() -> None:
+    """A cut body may be named; a body the parser REFUSES must not be.
+
+    ⛔ THE ANCHOR IS THE WHOLE FIX, and it was pinned by nothing (review finding):
+    an unanchored `"code"` search is a WIDER reader than the JSON parser it stands
+    in for — it matches at a depth that parser refuses, and INSIDE a `message` that
+    quotes JSON. Measured consequence: a body truncated at
+    `{"detail": {"error": {"code": "capture_capacity_saturated"…` came back
+    `capture_capacity_saturated` while the same body WHOLE came back `None`, and a
+    body whose message quoted `"code": "capture_recording_disabled"` was marked
+    `terminal: True` — a capture never retried, on a code read out of prose.
+
+    MUTATION THAT REDS THIS: make `_REFUSAL_FIELD_PREFIX` unanchored (drop the
+    `\\A` + literal-envelope head, or use `.search` instead of `.match`).
+    """
+    from tortoise.capture_spool import _parsed_refusal_code, _parsed_refusal_message
+
+    depth3 = '{"detail": {"error": {"code": "capture_capacity_saturated"}, "x": 1'
+    assert _parsed_refusal_code(depth3) is None, depth3
+    quoted = (
+        '{"detail": {"message": "the server said \\"code\\": '
+        '\\"capture_recording_disabled\\"", "x": 1'
+    )
+    assert _parsed_refusal_code(quoted) is None, quoted
+    # …and the anchored form still recovers a TRUNCATED envelope's own code.
+    cut = '{"detail": {"code": "capture_recording_disabled", "mess'
+    assert _parsed_refusal_code(cut) == CAPTURE_RECORDING_DISABLED_CODE
+    assert _parsed_refusal_message(cut) is None, (
+        "a value the cut left unterminated must not be handed back as the sentence")
+
+
+def test_both_fields_are_read_from_ONE_cut_body() -> None:
+    """`code` AND `message` off a truncated body — the two must not disagree.
+
+    A cut that leaves the message INTACT (after its closing quote) is the case a
+    drop record needs: the sentence names the remedy. Without the message fallback
+    the code was recovered and the sentence came back `None`, so the record printed
+    the generic fallback while the Pi leg — whose reader is one function for both
+    fields — recovered both.
+
+    MUTATION THAT REDS THIS: `return None` in `_parsed_refusal_message`'s `except`
+    arm.
+    """
+    from tortoise.capture_spool import _parsed_refusal_message
+
+    body = (
+        '{"detail": {"code": "capture_session_in_flight", '
+        '"message": "a capture for this session_id is already in flight — retry shortly", '
+        '"retry_after": 30'
+    )
+    assert _parsed_refusal_message(body) == (
+        "a capture for this session_id is already in flight — retry shortly")
+
+
 # ── The Pi leg: the same three branches, through the REAL client ──────────
 
 
@@ -479,7 +533,7 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
     ext = (REPO / "tortoise" / "pi-hooks" / "tortoise-capture.ts").as_uri()
     driver = tmp_path / "capture-409.mjs"
     driver.write_text(
-        f'import {{ flushSpool, writeSpoolEntry, readSpoolEntry, captureHealthLine }} from "{ext}";\n'
+        f'import {{ flushSpool, writeSpoolEntry, readSpoolEntry, captureHealthLine, conflictRefusal }} from "{ext}";\n'
         f'import tortoiseCapture from "{ext}";\n'
         "import { mkdtempSync } from 'node:fs';\n"
         "import { tmpdir } from 'node:os';\n"
@@ -564,6 +618,19 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
         "  out.cut = { conflict: summary.conflict || null, deferred: summary.deferred,\n"
         "    discarded: summary.discarded.length };\n"
         "}\n"
+        "{\n"
+        "  // #14700 review: the ANCHOR, on this leg. An unanchored reader names a\n"
+        "  // depth-3 code, or one quoted inside a message, and `conflictRefusal`\n"
+        "  // then marks the turn terminal on prose.\n"
+        "  const depth3 = '{\"detail\": {\"error\": {\"code\": \"capture_capacity_saturated\"}, \"x\": 1';\n"
+        "  const quoted = '{\"detail\": {\"message\": \"the server said \\\"code\\\": \\\"capture_recording_disabled\\\"\", \"x\": 1';\n"
+        "  const cutMsg = '{\"detail\": {\"code\": \"capture_session_in_flight\", \"message\": \"a capture for this session_id is already in flight — retry shortly\", \"retry_after\": 30';\n"
+        "  out.anchor = {\n"
+        "    depth3: conflictRefusal({ status: 409, detail: 'HTTP 409 — ' + depth3 }),\n"
+        "    quoted: conflictRefusal({ status: 409, detail: 'HTTP 409 — ' + quoted }),\n"
+        "    cut: conflictRefusal({ status: 409, detail: 'HTTP 409 — ' + cutMsg })\n"
+        "  };\n"
+        "}\n"
         "console.log(JSON.stringify(out));\n",
         encoding="utf-8",
     )
@@ -617,6 +684,17 @@ def test_the_pi_leg_puts_a_409_on_the_same_three_branches(tmp_path: Path) -> Non
     assert cut["conflict"]["code"] == CAPTURE_RECORDING_DISABLED_CODE, cut
     assert cut["conflict"]["terminal"] is True, cut
 
+    # 4d. The ANCHOR, on this leg: a cut body is named, a body the JSON parser
+    #     REFUSES is not. MUTATION THAT REDS THIS: unanchor the reader (`.search`
+    #     instead of `.match`, or drop the envelope head).
+    anchor = out["anchor"]
+    assert anchor["depth3"] is None or (
+        anchor["depth3"]["code"] != "capture_capacity_saturated"), anchor["depth3"]
+    assert anchor["quoted"] is None or (
+        anchor["quoted"]["code"] != CAPTURE_RECORDING_DISABLED_CODE), anchor["quoted"]
+    assert anchor["cut"]["code"] == CAPTURE_IN_FLIGHT_CODE, anchor["cut"]
+    assert "already in flight" in (anchor["cut"]["detail"] or ""), anchor["cut"]
+
     # 5. The POLICY arm's health line SURVIVES an empty queue (the entry it refused
     #    is terminal and kept, so `queued == 0` is the refusal's own doing — not
     #    evidence it lifted). MUTATION THAT REDS THIS: drop the standing-reason
@@ -652,8 +730,9 @@ def test_an_unhashable_recorded_reason_does_not_crash_the_health_line(
     :func:`capture_health_line` — measured: the pinned line printed nothing and
     `doctor` degraded to "check unavailable" on one hand-written record, i.e. the
     health surface that #14700 exists to make truthful went blind instead. The Pi
-    twin already guards (`typeof recorded?.reason === "string"`), so the two legs
-    must agree on the one file they share.
+    twin cannot raise on the same file (`STANDING_REFUSAL_REASONS.has(recorded.reason
+    ?? "")` — `Set.has` is total and answers false for a non-string), so this leg was
+    the only one that could fail; the two must agree on the one file they share.
 
     MUTATION THAT REDS THIS: call the set directly on the recorded value
     (`recorded.get("reason") in _STANDING_REFUSAL_REASONS`) instead of going
@@ -712,7 +791,7 @@ def test_a_TRUNCATED_typed_body_still_names_its_code() -> None:
     on the capacity cadence and then dropped. That is #14700's defect, on the arm a
     per-graph override actually produces.
 
-    MUTATION THAT REDS THIS: drop the `_refusal_code_prefix` fallback from
+    MUTATION THAT REDS THIS: drop the `_refusal_field_prefix` fallback from
     `_parsed_refusal_code`'s `except` arm.
     """
     from tortoise.capture_spool import conflict_refusal
