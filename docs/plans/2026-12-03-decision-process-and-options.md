@@ -302,8 +302,8 @@ outstanding (§10.3).
 
 **Completeness is the clean-data rule that matters:**
 
-> A **concluded** decision must enumerate the option set it weighed. A `singleOption: true` prop on the decision
-> event is the witness for a genuine one-option decision **only when a `selectedIn` edge names that option** (§6);
+> A **concluded** decision must enumerate the option set it weighed. A genuine one-option decision is witnessed
+> by the single `selectedIn` edge that names that option (§6);
 > a concluded decision with zero `selectedIn` edges needs at least one `consideredIn` edge, because otherwise
 > nothing records what it weighed and "what did we reject" is unanswerable — indistinguishable from "we weighed
 > nothing". (A decision that ended without concluding — called off, or replaced before it concluded — may
@@ -383,7 +383,7 @@ for staleness.
 
 **What persists per decision — four things, and nothing else:**
 
-1. the decision event (start, end, and the `singleOption` witness when there is one);
+1. the decision event (start and end);
 2. its menu and selection as edges — `consideredIn` (the menu) and `selectedIn` (the selection, zero or more); the
    `considered` / `selected` / `rejected` roles are derived from them and **never stored**;
 3. the readings (the numbers at close);
@@ -422,8 +422,8 @@ concluding word (`live`, or `superseded` **after concluding**) — including one
 2. Ranking reads **committed** confidence; a scenario number never appears in `n.confidence`.
 3. `live` never implies `selected` — the participation edge is the record of what happened *in this decision* —
    **and for a concluded decision the selection is exactly its `selected` participations**: its `selectedIn`
-   edges, zero of which means *concluded without choosing*; a `singleOption` decision (§8.6) records its one
-   option as a `selectedIn` edge like any other selection. Open records, and records that ended without ever
+   edges, zero of which means *concluded without choosing*; a one-option decision records its option as a
+   `selectedIn` edge like any other selection. Open records, and records that ended without ever
    concluding (called off, or replaced before concluding), carry no selection edge; a concluded decision that is
    later superseded keeps its selection.
 4. Rejection is answered only decision-scoped; no global "rejected" flag exists on any entity.
@@ -433,7 +433,7 @@ concluding word (`live`, or `superseded` **after concluding**) — including one
    `decision_lifecycle.concluded_decisions` implements this read. It is **not** the broad state rule in the
    banner: a `live` record with `endedAt` set is a concluded decision even with zero `selectedIn` edges.
 6. A **concluded** decision carries at least one `consideredIn` edge — a selection writes the menu edge when it is
-   missing (§3.9), so a `singleOption` decision's one option carries both edges. Each choice is one `selectedIn`
+   missing (`ONTOLOGY.md` §3.9), so a one-option decision's option carries both edges. Each choice is one `selectedIn`
    edge, and zero choices is *concluded without choosing*. A decision that ended without ever concluding (called
    off, or replaced before concluding) carries no selection edge; a concluded decision that is later superseded
    keeps its selection.
