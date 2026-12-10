@@ -3156,14 +3156,15 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
     #
     # ⛔ AND THE NO-MODEL FLOORS DROPPED WHEN THE DETERMINISTIC MATCHER WAS RETIRED
     # (#14198): `caught` 12 → 4 (the arithmetic leg's provable pairs are all that is left
-    # without a model), `replaced` 10 → 0 (a supersession is a model's judgement now). The
-    # drop is the change, not a regression: on REAL captured pairs the matcher lost 27 of
-    # 30 legitimate contradictions (#14911 audit) because it answered before the model was
-    # asked, and `evals/claim-relations` measures the armed path (`llm-escalate`) for
-    # recall. What must never regress here is the WRITE direction — zero false alarms —
-    # which the arm below pins case by case.
+    # without a model), and the `replaced` floor is GONE rather than lowered to 0 — a
+    # supersession is a model's judgement now, and `>= 0` on a count cannot fail, so
+    # keeping it would have been a gate in name only. The drop is the change, not a
+    # regression: on REAL captured pairs the matcher lost 27 of 30 legitimate
+    # contradictions (#14911 audit) because it answered before the model was asked, and
+    # `evals/claim-relations` measures the armed path (`llm-escalate`) for recall in BOTH
+    # directions (`caught 13-15/17`, `replaced 11/11`). What must never regress here is the
+    # WRITE direction — zero false alarms — which the arm below pins case by case.
     FLOOR_CAUGHT = 4
-    FLOOR_REPLACED = 0
 
     def test_the_deterministic_leg_does_not_regress(self) -> None:
         import json
@@ -3207,10 +3208,18 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
             f"{self.FLOOR_CAUGHT} — re-derive the figure in evals/claim-relations/README.md, "
             "or fix the regression; a figure nothing runs is a measurement wearing the "
             "language of a gate")
-        assert report["replaced_count"] >= self.FLOOR_REPLACED, (
-            f"the deterministic leg replaced {report['replaced_count']}/"
-            f"{report['replace_items']} replace pairs, below the documented floor "
-            f"{self.FLOOR_REPLACED}")
+        # ⛔ NO `replaced_count` FLOOR HERE, and not because nobody got round to it: a
+        # `>= 0` floor on a count is incapable of failing, i.e. a gate in name only — the
+        # same "measurement wearing the language of a gate" the assertions above exist to
+        # prevent. The no-model arm cannot decide a supersession at all (that is a model's
+        # judgement now, see the class comment), so the recall floor for this direction
+        # lives where the direction is actually measured: `evals/claim-relations/README.md`
+        # `llm-escalate` (`replaced 11/11`). What is pinned HERE is the WRITE direction —
+        # zero fabricated conflicts, case by case, above.
+        assert report["replace_items"] > 0, (
+            "the corpus stopped carrying replace pairs — the supersession direction is "
+            "then measured by nothing in evals/claim-relations, which is how a whole "
+            "eval direction goes dark without a red")
 
 
 class TestTheKindEvidenceIsNotOrEdWithAnEntityName:

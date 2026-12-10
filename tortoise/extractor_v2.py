@@ -1313,21 +1313,26 @@ def _s3_dispatch_escalate_enabled() -> bool:
     though escalate-only were the rarer shape; it is the opposite.
 
     ⛔ **THE EVIDENCE IS THE ``llm-escalate`` ROW, and this slot is now the DEFAULT
-    rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus:
-    **15–16 of 17 disagreements caught, 10 of 10 replacements, 2 false alarms of 56,
-    $0.00049 for 24 calls, ~19 s** — the same catch rate as the Jev decider at a
-    third of the ``llm`` row's cost, and BOTH false alarms are the aesthetic pairs
-    (``subjective-003/004``), which the ``#14924`` ruling says ARE correctly
-    recorded as disagreements. The two catch figures are two runs of the same
-    command (``15/17`` at this head, ``16/17`` on the authoring lane), not a range
+    rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus at
+    ``#14198``'s hybrid seam: **15 of 17 disagreements caught, 11 of 11
+    replacements, 5 false alarms of 55, ~124-125 calls, $0.008682-0.008763 priced,
+    61-66 s** across four consecutive runs (74-76/83 = 89-92 %). ⛔ THE CALL AND COST
+    FIGURES ARE NOT THE RETIRED MATCHER'S and differ by an order of magnitude, which is
+    the point: the matcher pre-filtered pairs with a declared word list before any model
+    was asked (``24 calls``), and the seam asks the four-way question of EVERY pair and
+    then confirms every proposed write (``124-125 calls``). Quoting the old row for this
+    slot understated the shipped default's cost ~18x. 2 of the 5 false alarms are the
+    aesthetic pairs (``subjective-003/004``), which the ``#14924`` ruling says ARE
+    correctly recorded as disagreements; the remaining 3 are report-vs-world pairs,
+    named rather than tidied. The catch figures are runs of one command, not a range
     invented to cover a miss: the slot asks ONCE per pair, so a non-answer falls
-    closed to ``held``. ⚠️ An earlier cut of this docstring quoted stale figures for
-    this rung ("8–9 of 11 caught with 3 false alarms", "29 calls,
-    $0.00060"); those were measured on the 41-case corpus, a DIFFERENT population,
-    and they are replaced here rather than carried. The row is ±1 case between runs
-    because the slot asks ONCE per pair and the provider is not deterministic — a
-    missing answer falls closed to ``held``, so it can never turn into a wrong
-    write.
+    closed to ``held``. ⚠️ Earlier cuts of this docstring quoted two superseded
+    measurements for this rung ("8-9 of 11 caught with 3 false alarms", "29 calls,
+    $0.00060", and then "10 of 10 replacements, 2 false alarms of 56, $0.00049 for 24
+    calls"); each was correct for its own mechanism and none describes this one, so they
+    are replaced here rather than carried. The row is ±1 case between runs because the
+    slot asks ONCE per pair and the provider is not deterministic - a missing answer
+    falls closed to ``held``, so it can never turn into a wrong write.
 
     Arming it on a box with no chat-model key fails CLOSED at call time
     (``llm_choice.ask`` returns ``None``) and the pair stays ``held``, which writes

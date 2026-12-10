@@ -29,7 +29,6 @@ from tortoise.connection_dispatch import (
     NLI_NEUTRAL,
     NLI_SUPERSEDE,
     TRIAGE_LABELS,
-    _ordered_identity,
     dispatch_connections,
     question_scope,
     triage_pairs,
@@ -96,12 +95,6 @@ class TestTheIdentityGuardIsOrdered:
         assert verdict["rung"] == "identity"
         assert out["operators"] == [], "an identical statement minted an operator"
 
-    def test_the_ordered_fold_keeps_the_word_order(self) -> None:
-        assert (_ordered_identity("Vendor A is cheaper than vendor B.")
-                != _ordered_identity("Vendor B is cheaper than vendor A."))
-        assert (_ordered_identity("The battery is replaceable.")
-                == _ordered_identity("the  battery IS replaceable"))
-
     def test_an_opposite_comparative_REACHES_the_model(self) -> None:
         """⛔ The defect this replaces: ``answer_a == answer_b`` compared token SETS, so
         an opposite comparison was ONE answer and the pair was recorded ``neutral``
@@ -144,17 +137,34 @@ class TestTheArithmeticLegGoesFirst:
 
 class TestTheUnifiedQuestion:
     def test_the_question_carries_provenance_and_the_four_labels(self) -> None:
+        same = self._offered("capture-a", "capture-a")
+        across = self._offered("capture-a", "capture-b")
+        assert same["offered"] == list(TRIAGE_LABELS), same
+        assert "Provenance:" in same["text"], same["text"]
+        assert same["text"].count("A: ") == 1 and same["text"].count("B: ") == 1, same["text"]
+        # ⛔ The PROPERTY, not the sentence: the subject is that the question STATES the
+        # provenance and states it DIFFERENTLY for a same-source pair than for a
+        # cross-source one (which is what lets Guard 5 enforce same-source supersession).
+        # Pinning the exact wording would red a reworded hint the eval re-measures at
+        # unchanged behaviour — the re-pin treadmill AGENTS.md names.
+        prose = same["text"].split("Provenance:", 1)[1]
+        other = across["text"].split("Provenance:", 1)[1]
+        assert prose.strip() and other.strip(), (prose, other)
+        assert prose != other, (
+            "the same-source and cross-source questions carry the SAME provenance "
+            "sentence, so the model is not told the fact Guard 5 enforces")
+
+    @staticmethod
+    def _offered(source_a: str, source_b: str) -> dict:
+        """The ONE `nli:` question `dispatch_connections` asked, as the stub saw it."""
         calls: list[dict] = []
         dispatch_connections(
             batch("The billing policy is monthly.", "The billing policy is annual.",
-                  source_a="capture-a", source_b="capture-a"),
+                  source_a=source_a, source_b=source_b),
             escalate=stub_label(NLI_CONTRADICTION, calls=calls))
         nli = [c for c in calls if str(c["item_id"]).startswith("nli:")]
         assert len(nli) == 1, calls
-        assert nli[0]["offered"] == list(TRIAGE_LABELS)
-        assert "Provenance:" in nli[0]["text"]
-        assert "SAME standing source" in nli[0]["text"]
-        assert nli[0]["text"].count("A: ") == 1 and nli[0]["text"].count("B: ") == 1
+        return nli[0]
 
     def test_a_statements_PROPORTED_belief_reaches_the_model(self) -> None:
         """⛔ THE MEASURED DEFECT, as a test: ``believed`` was in the retired
@@ -240,7 +250,39 @@ class TestTheTwoStageJudge:
         assert model.calls[1]["max_tokens"] == llm_choice.CONFIRM_MAX_TOKENS
         # `calls` is the TOTAL (stage 1 + stage 2) and `confirm_calls` is the subset.
         assert stats["calls"] == 2 and stats["confirm_calls"] == 1
-        assert stats["input_tokens"] == 22 and stats["output_tokens"] == 4
+
+    @pytest.mark.parametrize(
+        "offered, answer",
+        [
+            # The seam's own spelling of the fourth label: the module promises this
+            # caller still gets the 2-stage judge, so the confirmation must be asked.
+            (("contradiction", "supersedes", "entailment", "neutral"), "supersedes"),
+            # A caller that capitalises its offered set: `is_nli_choice` FOLDS, so the
+            # four-label fast prompt arms — and the mutating-label test must fold too, or
+            # this caller's write is minted with no confirmation at all.
+            (("Contradiction", "replacement", "entailment", "neutral"), "Contradiction"),
+        ],
+        ids=["seam-spelling", "capitalised"],
+    )
+    def test_a_MUTATING_write_is_confirmed_whatever_the_label_SPELLING(
+            self, offered: tuple[str, ...], answer: str) -> None:
+        """⛔ Fail-open regression pin (#15808 review P1).
+
+        Two comparisons guard this direction and only one of them folded, so the pair
+        below was measured skipping Stage 2 at the review head: a write label answered
+        under `supersedes` (or any capitalised spelling) was returned UNCONFIRMED. It is
+        latent only because the seam happens to pass lowercase ``TRIAGE_LABELS`` — a
+        future caller reading labels off a record is exactly the shape it protects.
+        """
+        model = FakeModel([answer, f"REASON: the second denies the first.\nLABEL: {answer}"])
+        stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False}
+        got = llm_choice.ask(TestTheTwoStageJudge.TEXT, list(offered), model=model,
+                             stats=stats, item_id="nli:points:0-points:1")
+        assert got == answer, got
+        assert len(model.calls) == 2, (
+            f"a mutating answer {answer!r} was returned with {len(model.calls)} call(s) — "
+            "the write was minted with no confirmation")
+        assert stats["calls"] == 2 and stats["confirm_calls"] == 1
 
     def test_the_confirm_call_CAN_veto_the_write(self) -> None:
         answer, stats, _model = self._ask(

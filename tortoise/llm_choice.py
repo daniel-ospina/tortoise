@@ -120,10 +120,33 @@ NLI_OFFERED: tuple[str, ...] = ("contradiction", "replacement", "entailment", "n
 #: safety — it would only pay for a confirmation of a no-op.
 #:
 #: ⛔ ``supersede``/``supersedes`` are accepted too, so a caller that offers the seam's own
-#: spelling still gets the confirmation rather than silently skipping it.
+#: spelling still gets the confirmation rather than silently skipping it — via
+#: :func:`_canonical_label`, so the promise holds for the seam spelling AND for any
+#: spelling a caller capitalises. ⛔ A bare ``in`` against this set would break both
+#: halves of that promise: it is CASE-SENSITIVE, while :func:`is_nli_choice` folds, so a
+#: caller offering ``Contradiction`` would arm the four-label fast prompt and then skip
+#: the confirmation of a write — the one direction this gate exists to close.
 NLI_MUTATING_LABELS: frozenset[str] = frozenset({
     "contradiction", "replacement", "supersede", "supersedes",
 })
+
+#: The seam's own spelling → the prompt's. ``supersedes`` is
+#: :data:`connection_dispatch.NLI_SUPERSEDE`'s word and ``replacement`` is the word the
+#: 2-stage judge was validated on; they are the SAME answer to the same question, so the
+#: two label vocabularies must fold onto each other wherever this module COMPARES rather
+#: than returns (a returned label keeps the caller's spelling, which is what the caller
+#: matches on).
+_SEAM_SPELLINGS: dict[str, str] = {"supersede": "replacement", "supersedes": "replacement"}
+
+
+def _canonical_label(label: object) -> str:
+    """``label`` folded for COMPARISON, with the seam's spellings mapped to the prompt's.
+
+    Not for returning: :func:`_offered_in` answers with the caller's own spelling, which
+    is the value that caller switches on. This is the comparison form only.
+    """
+    folded = _normalise(label)
+    return _SEAM_SPELLINGS.get(folded, folded)
 
 #: ⛔ THE FAST LEG'S PROMPT — one token, and the semantics were measured, not invented.
 #: Each label's clause names the shapes it MUST and MUST NOT cover: ``replacement`` needs
@@ -243,13 +266,14 @@ def is_nli_choice(offered: Sequence[str]) -> bool:
     """Whether ``offered`` IS the unified triage's four-label question.
 
     Compared as a SET of folded labels, so a caller that reorders them (or spells the
-    fourth ``supersedes``) still gets the 2-stage judge. A two-label or three-label
-    question — every unit test's stub, ``impl``'s ``["supports", none]``, the legacy
-    three-label NLI set — is NOT one, and keeps the single-call behaviour it was
-    written against.
+    fourth ``supersedes``, the seam's own spelling) still gets the 2-stage judge —
+    :func:`_canonical_label` is what makes the second half of that true. A two-label or
+    three-label question — every unit test's stub, ``impl``'s ``["supports", none]``,
+    the legacy three-label NLI set — is NOT one, and keeps the single-call behaviour it
+    was written against.
     """
-    folded = frozenset(_normalise(label) for label in offered)
-    return folded == frozenset(_normalise(label) for label in NLI_OFFERED)
+    folded = frozenset(_canonical_label(label) for label in offered)
+    return folded == frozenset(_canonical_label(label) for label in NLI_OFFERED)
 
 
 def model_id() -> str | None:
@@ -490,7 +514,11 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
     if reply is None:
         return None
     answer = _offered_in(reply, labels)
-    if not nli or not confirm_on_write or answer not in NLI_MUTATING_LABELS:
+    # ⛔ COMPARED, not returned: `_offered_in` answers with the caller's own spelling, so
+    # a caller that capitalises its labels (or offers the seam's `supersedes`) would miss
+    # a bare `in` and skip the confirmation of a write. `_canonical_label` folds case and
+    # maps the seam's spellings, so the gate is closed whichever spelling armed it.
+    if not nli or not confirm_on_write or _canonical_label(answer) not in NLI_MUTATING_LABELS:
         return answer
     # ── Stage 2: confirm-on-write ───────────────────────────────────────────
     confirm = _call(model, _SYSTEM_NLI_CONFIRM_REASONED,

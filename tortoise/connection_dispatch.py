@@ -37,7 +37,8 @@ type                    candidate search / constraint / decision
                         **strength** chosen from a declared band
 ``impl``                same-subject + similarity, same topic; entailment check
 ``nand``                **question-scoped**: same subject, competing answers;
-                        NLI triage over (entailment, contradiction, neutral)
+                        NLI triage over :data:`TRIAGE_LABELS`
+                        (contradiction, replacement, entailment, neutral)
 ======================  =====================================================
 
 **Three properties are load-bearing and each one is a recorded decision:**
@@ -50,15 +51,24 @@ type                    candidate search / constraint / decision
    the correction of the ``related`` collapse: a closed choice over a declared
    set **cannot** answer a word the packs do not declare.
 2. **⛔ NAND is never a cosine threshold.** It is a decision over a
-   **question-scoped** candidate set, and the deterministic arm decides only the
-   one case a token set CAN decide: two assertions whose answers are the SAME
-   once each side's negation cues are removed (*"the battery is replaceable"* /
-   *"the battery is not replaceable"*, :data:`NEGATION_CUES`). Everything else — including two
+   **question-scoped** candidate set, and the two DETERMINISTIC guards decide only
+   what is decidable without language understanding: (a) **exact ordered identity**
+   — the two statements are the same statement once case, whitespace and
+   punctuation are folded, IN THE SAME ORDER (:func:`_ordered_identity`), which is
+   an entailment and costs no call; and (b) **the arithmetic leg** — a declared
+   incompatibility that makes both impossible together
+   (:mod:`constraint_incompatibility`, ``#14924``). Everything else — including two
    assertions that merely DIFFER, however strongly one side is worded — is
-   inconclusive and goes to the model rung, then to ``held``
-   (:func:`triage_pairs`, :func:`_localised_refutation`). The cosine number is computed and REPORTED beside every
-   pair (:data:`BASELINE_COSINE_TAU`) so the eval's ``T-nand`` tier can compare
-   the two mechanisms; it is never an input to the verdict.
+   inconclusive and goes to the unified four-way question (:data:`TRIAGE_LABELS`),
+   then to ``held`` (:func:`triage_pairs`, :func:`_triage_one`). ⛔ There is NO
+   negation-cue arm in this path: :func:`_localised_refutation` is reached only
+   from the public :func:`stated_opposition` door, never from triage — a token set
+   cannot tell *"a different statement"* from *"a competing one"*, and the
+   measured cost of pretending otherwise was 27 of 30 legitimate real-captured
+   contradictions lost (#14911 audit). The cosine number is computed
+   and REPORTED beside every pair (:data:`BASELINE_COSINE_TAU`) so the eval's
+   ``T-nand`` tier can compare the two mechanisms; it is never an input to the
+   verdict.
 3. **⛔ Decisions stay Events; ``option``/``criterion``/``evidence`` stay not
    kinds.** Nothing here mints a kind. The NAND scope is derived from the points
    and entities the capture already produced, and the output rides the EXISTING
