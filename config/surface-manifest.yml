@@ -282,7 +282,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 2c8010d1778b9ffdc4ec584610ba4e15f366eff7
+cut_at_commit: b18c80e0cdbf8468016c473c738832f1d7ceb5da
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -1605,7 +1605,7 @@ retired:
   http_policy: false
   approval: null
 - name: tortoise_mitigate_operator
-  use_instead: tortoise_adjust_relationship(id, reason=..., strength=..., credibility=...)
+  use_instead: tortoise_adjust_relationship(id, reason=..., magnitude=..., charge=..., credibility=...)
   sdk_method: _mitigate_operator
   http_policy: true
   approval: null
@@ -2077,8 +2077,8 @@ rows:
   class: agent-reachable
   cluster_canonical: tortoise_create_entity
 - name: tortoise_adjust_relationship
-  served_from: tortoise/mcp_server.py:64e520fa73e4c15e
-  served_attributes: 9f46e051e33934f2
+  served_from: tortoise/mcp_server.py:59b2a290de3ef3d4
+  served_attributes: d2b6e0030e52e638
   family: graph
   family_rank: 2
   served: http
@@ -2088,10 +2088,11 @@ rows:
   keyword_rank: 9
   cluster: null
   canonical: null
-  job: 'Adjust an existing epistemic link. Dispatches on the ADJUSTMENT: reason=/strength=/credibility= → mitigate
-    the edge (a graded dampener, strength 0.10-0.50); bias/precision/consistency/directness → annotate its four
-    epistemic dimensions; action=mitigate|annotate keeps the legacy spelling. Annotating a link is `update_knowledge`
-    on it — this verb is the one for STRENGTH. ⛔ The mitigation arm is idempotent only for a CURRENT mitigation;
+  job: 'Adjust an existing epistemic link. Dispatches on the ADJUSTMENT: reason=/magnitude=/charge=/credibility=
+    → MODULATE how much the connection bears on the matter (relevance, signed: decrease x0.80/0.625/0.50/0.10, increase
+    x1.25/1.60/2.00, neutral exactly 1.0; no numeric magnitude); bias/precision/consistency/directness → annotate
+    its four epistemic dimensions; action=mitigate|annotate keeps the legacy spelling. Annotating a link is `update_knowledge`
+    on it — this verb is the one for RELEVANCE. ⛔ The mitigation arm is idempotent only for a CURRENT mitigation;
     once it has been withdrawn (retracted/superseded/outdated/archived) a re-assertion mints a NEW mitigation Point
     and returns its id — so a refused retry does NOT converge by repeating the call.'
   dependency: 'handler-served: no declared SDK link'
