@@ -77,8 +77,8 @@ KNOWN_STALE_TOOL_NAMES = {
         # mostly still RESOLVE through the #3883 warning shim and each warning names the
         # container, so an agent following a MIRROR is redirected rather than broken —
         # EXCEPT the archived doors (`tortoise_query`, `tortoise_ingest`) and
-        # `tortoise_fts_query`, which resolve nowhere and are BROKEN (their rows below say
-        # so, and each names the destination it needs).
+        # `tortoise_fts_query`, which resolve nowhere and were BROKEN — they are no
+        # longer named by any served skill either, as the note below records.
         # Re-cutting those three mirrors from upstream SHRINKS this map; the ratchet must
         # never grow for any other reason. ⛔ THE ROWS THAT SAID SO ARE GONE: the `#15762`
         # re-cut shrank the `how-to-use-tortoise` entry (which carried the archived-door
@@ -236,8 +236,8 @@ def test_1652_served_skills_name_only_advertised_tools():
         "the map shrinks by default, so a row is never added for this repo's own "
         "text; the ONE declared exception is a sha-pinned external mirror, whose "
         "row must name the file, the destination and the upstream issue carrying "
-        "the fix (the rows this PR shrank out were that shape; see "
-        "`config/served-skills-upstream.yml` for the mirror set).")
+        "the fix (see `config/served-skills-upstream.yml` for the mirror set — the rows "
+        "this map once carried for them were the `#15762` re-cut's to shrink out).")
 
 
 def test_1652_tortoise_decide_names_the_research_domain_loop():

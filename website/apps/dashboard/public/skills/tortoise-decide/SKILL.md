@@ -52,10 +52,18 @@ a decision's options — including `draft` candidates — call
 `tortoise_rank_options(decision=<decision_id>)`. It runs a **read-only what-if
 scenario** over the decision's committed neighbourhood plus its own drafts,
 writing no posterior, no edge message, and no dirty flag, and returns
-`{option_id, rank, confidence, role, basis}` per option (`basis` marks that the
-score came from a scenario rather than committed belief).
+`{option_id, rank, confidence, role, basis}` per option (`basis` is `"scenario"` when a scenario factor reached the option, and
+`"scenario-committed"` when NONE did — and that second value means the number IS
+this graph's COMMITTED belief, not a what-if, so it must never be presented to
+the user as a scenario result).
 
-## The 8-step workflow (authoritative)
+## The 8-step workflow (the ORDER the loop must go in)
+
+⛔ This list is the conceptual order; the **Execution** section below is the
+operational sequence and its numbering does NOT line up with this one (this
+list's step 4 "Connect criteria → options" is Execution step 5, and this list's
+step 8 "Rank and close" is Execution steps 7–9). Cross-refer by NAME, never by
+number.
 
 1. **Refine the decision with the user.** What exactly is being decided? Name it
    — the name is the decision event's identity, so naming it again later reuses
@@ -157,8 +165,8 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
 ```
 Decision: <name> (<decision_id>)
 Options ranked by EP scenario confidence (read-only):
-  1. <option_name> (<option_id>) — <confidence> (basis: scenario) — top reasons: <edges>
-  2. <option_name> (<option_id>) — <confidence> (basis: scenario) — top reasons: <edges>
+  1. <option_name> (<option_id>) — <confidence> (basis: <scenario|scenario-committed>) — top reasons: <edges>
+  2. <option_name> (<option_id>) — <confidence> (basis: <scenario|scenario-committed>) — top reasons: <edges>
 Relevance modulations applied: <n>
 Selected: <selected option(s) | none | not concluded>
 ```

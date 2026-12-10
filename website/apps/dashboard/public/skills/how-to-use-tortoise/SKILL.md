@@ -141,7 +141,7 @@ Challenge received:
 | T3 | Tertiary Source | Synthesis, summaries, encyclopedias |
 | T4 | Speculative | Hypothetical, unverified claims |
 
-**Session provenance (#8171):** When filing a claim from an agent conversation with no external document URL, register the session as a `:Source` (`url="session:<session_id>"`, `sourceKind="agentSession"`) via `tortoise_register_source`, then pass the ref as a **props field in the create call**: `tortoise_create_entity(type="point", name=<claim>, props={"extractedFrom": "session:<session_id>"})`. `extractedFrom` is a props field, **not a link relation** — it creates the `:Source` and the `extractedFrom` edge in the same write. ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED (`Unknown predicate: extractedFrom`: that door mints the structural `about*`/`references`/`wasDerivedFrom` edges and nothing else). Materialization is per node kind, and the distinction matters: `extractedFrom` WIRES a **Point** and a **document** — a document is the only ENTITY type it is declared for (`_ENTITY_SOURCE_LABELS = {"document": "Source"}`), so the `:Source` and the edge ARE created. There is no **top-level** `source=` argument (the signature is `(type, name, props, goalState)`), but `source` is accepted INSIDE `props`: `props={"source": {"url": ...}}` is the inline route that wires a `document`/`object`/`subject`/`event` through `references` (measured: `(Source)-[:references]->(Object)`). On an `object`/`subject`/`event` a declared `extractedFrom` is stored as a plain, NON-traversable property and the reply carries an `extracted_from_inert` advisory whose remedy names exactly that inline `source`. To attach provenance to an existing **entity** after the fact, use `tortoise_link_entities(relation="references", from_id=<source_url>, to_id=<entity_id>, entity_label="Source"\|"Object"\|"Event"\|"Subject")` — the provenance writer, and note `from_id` is the SOURCE side.
+**Session provenance (#8171):** When filing a claim from an agent conversation with no external document URL, register the session as a `:Source` (`url="session:<session_id>"`, `sourceKind="agentSession"`) via `tortoise_register_source`, then pass the ref as a **props field in the create call**: `tortoise_create_entity(type="point", name=<claim>, props={"extractedFrom": "session:<session_id>"})`. `extractedFrom` is a props field, **not a link relation** — it creates the `:Source` and the `extractedFrom` edge in the same write. ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED (`Unknown predicate: extractedFrom`: that door mints the CLOSED declared set `_VALID_EDGE_PREDICATES` — 27 predicates: the `about*` family, `references`, `wasDerivedFrom`, `consideredIn`/`selectedIn`, the org/part/role predicates (`ownedBy`, `managedBy`, `hasMember`, `holdsRole`, `memberOf`, `reportsTo`, `hasPart`, `participatesIn`), `dependsOn`, `related`, `realises`, `serves`, `access` and the verbs `performs`/`produces`/`uses`/`authoredBy` — and `extractedFrom` is not one of them). Materialization is per node kind, and the distinction matters: `extractedFrom` WIRES a **Point** and a **document** — a document is the only ENTITY type it is declared for (`_ENTITY_SOURCE_LABELS = {"document": "Source"}`), so the `:Source` and the edge ARE created. There is no **top-level** `source=` argument (the signature is `(type, name, props, goalState)`), but `source` is accepted INSIDE `props`: `props={"source": {"url": ...}}` is the inline route that wires a `document`/`object`/`subject`/`event` through `references` (measured: `(Source)-[:references]->(Object)`). On an `object`/`subject`/`event` a declared `extractedFrom` is stored as a plain, NON-traversable property and the reply carries an `extracted_from_inert` advisory whose remedy names exactly that inline `source`. To attach provenance to an existing **entity** after the fact, use `tortoise_link_entities(relation="references", from_id=<source_url>, to_id=<entity_id>, entity_label="Source"\|"Object"\|"Event"\|"Subject")` — the provenance writer, and note `from_id` is the SOURCE side.
 
 ## Decision Provenance: Tracing Criteria to Customer Needs
 
@@ -381,7 +381,7 @@ self-hosted: `sdk.link_entities`.)
 
 **Backward compatibility:** existing operators without a `direction` property default to bidirectional in EP (with a warning log). Self-hosted: run `graph-scripts/migrate_direction.py` to backfill `direction` on existing operators per their old semantics (NAND / hasPart / part-of → bidirectional; other IMPL → unidirectional). Hosted tenants do not run graph-scripts — the hosted API does not expose them.
 
-**Strength:** Set via `tortoise_refresh_confidence(scope="baseline", point_id=operator_id, alpha=..., beta=...)` (MCP only — the SDK's `refresh_confidence(scope="changed"|"graph", claims=...)` RECOMPUTES and cannot set a prior). High alpha = strong support. High beta = strong contradiction.
+**Strength:** Set via `tortoise_refresh_confidence(scope="baseline", point_id=operator_id, alpha=..., beta=...)`. ⛔ **stdio/operator surface only** — this tool is `http_policy=False`, so it is NOT in the hosted tenant HTTP tool list (`tools/list` never shows it); a hosted agent must reach an operator surface. And it is MCP-only: the SDK's `refresh_confidence(scope="changed"|"graph", claims=...)` RECOMPUTES and cannot set a prior. High alpha = strong support. High beta = strong contradiction.
 
 ```python
 # The relation carries the meaning; IMPL is the mechanism for "supports".
@@ -459,8 +459,10 @@ Before any graph operation, confirm you're on the right database:
 ```python
 # Via SDK — `status` is the right-database check; `pointkinds` lists the kinds
 # actually in use. (Measured: `status` -> {connected, counts, total_entities};
-# `pointkinds` -> [{"kind", "count", "pack"}]. Neither `taxonomy` ({label: count})
-# nor any other section returns the graph name.)
+# `pointkinds` -> [{"kind", "count", "pack"}]; `taxonomy` -> {label: count}.
+# ⛔ The SDK container has NO graph-name section — the graph name comes from the
+# MCP overview's `section="graphs"` (declared transport-only), which is the read
+# that actually answers "which database am I about to write to".)
 sdk.graph_overview(section="status")
 sdk.graph_overview(section="pointkinds")
 ```
@@ -559,7 +561,9 @@ and terminal statuses too). The sanctioned promotion routes:
 
 - `tortoise_update_knowledge(id, props={"status": "live"})` or
   `tortoise_refresh_confidence(scope="promote", point_id=id)` — the guarded
-  draft→live promote.
+  draft→live promote. ⚠️ `scope="promote"` is **stdio/operator-surface only**
+  (`http_policy=False`): a hosted HTTP client does not see this tool, so use
+  `tortoise_update_knowledge` there.
 - `promotion_policy="auto"` opts into #131 parity (source auto-promotion on
   first edge write) — the migration path from the old default.
 
