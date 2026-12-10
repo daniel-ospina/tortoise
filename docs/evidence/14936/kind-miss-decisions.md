@@ -384,5 +384,3 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
   - `dev:risk` (sim 0.08) — A claim that a problem may occur — the potential form of the problem family
   - `dev:architectureDoc` (sim 0.08) — Documentation of architecture decisions (link: the architecture artifact kind is product-strategy:architecture)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
-
----

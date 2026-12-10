@@ -33,7 +33,7 @@ NEAR = 0.55
 
 
 def cell(text: str) -> str:
-    """Make `text` safe as ONE markdown table cell.
+    r"""Make `text` safe as ONE markdown table cell.
 
     Two ways a description breaks a table. Only the FIRST is measured; the second
     is reachable but unobserved, and is handled here so it cannot become the next
@@ -53,6 +53,11 @@ def cell(text: str) -> str:
       `pack_registry` refuses whitespace and `:` in a kind name but not `|`, and no
       manifest description carries one or a newline today (measured: 48 kinds, 0
       with `|` in the name, 0 with `|` in the description), so nothing exhibits it.
+      A BACKSLASH is the same class one step further out: escaping the pipe alone
+      turns text that already holds `\|` into `\\|`, which markdown reads as an
+      escaped backslash followed by a REAL delimiter — the row splits again. So the
+      backslash is doubled FIRST. (Also unobserved: 0 of the 48 descriptions hold a
+      backslash.)
 
     Every cell BUILT FROM DATA goes through here. The section 6 rows and the three
     `(none ...)` fallback rows are pipe-free literals and must stay that way —
@@ -60,7 +65,9 @@ def cell(text: str) -> str:
     would reintroduce this by hand.
     """
     flat = " ".join((text or "").split())
-    return flat.replace("|", "\\|")
+    # ⛔ Backslash BEFORE pipe: pipe-first turns an existing `\|` into `\\|`, an
+    # escaped backslash followed by a live delimiter, and the cell splits.
+    return flat.replace("\\", "\\\\").replace("|", "\\|")
 
 
 def main(argv=None) -> int:
