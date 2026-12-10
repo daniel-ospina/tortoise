@@ -105,12 +105,15 @@ OBJECT_KINDS = {
     "workflow", "agreement", "standard", "other", "strategy", "plan", "goal", "target",
     # product-strategy pack — #15643: `architecture` → `component` + `interface`.
     # ⚠️ This hand-copied fallback is PARTIAL, and only reached on a box that
-    # cannot import the registry. Like the `SEMANTICS`/`OP_TYPES`/`DIRECTIONS`
-    # fallbacks further down this file it has NO pin — none of them has had one
-    # since `#14948` (#15732) deleted their parity tests — and it is narrower than
-    # the shipped object axis by 32 kinds (65 shipped vs 33 here, measured at
-    # `f14830826a`) with every entry here still shipped — drift recorded, not
-    # fixed. The #15643 change is applied so the retired spelling is not itself a
+    # cannot import the registry — and it is RECORDED AS DRIFT, not fixed: it is
+    # narrower than the shipped object axis by 33 kinds (65 shipped vs 32 here,
+    # re-measured through this module's own `shipped_vocab()`) with every entry
+    # here still shipped. ⛔ Its parity test is gone: `#14948` (#15732) deleted the
+    # transcription pins for this fallback and the three below, because their only
+    # repair was to retype the literal. The `SEMANTICS`/`DIRECTIONS` fallbacks are
+    # held to their shipped tables by a DERIVED equivalence test
+    # (`test_the_FALLBACK_resolves_what_the_DOOR_resolves`); THIS one is not, so it
+    # is the one place the drift is unpinned. #15767 carries it. The #15643 change is applied so the retired spelling is not itself a
     # reason an offline box refuses a correct write.
     "product-strategy:product", "product-strategy:feature", "product-strategy:customer",
     "product-strategy:competitor", "product-strategy:customerSegment",
@@ -179,8 +182,9 @@ except Exception:  # standalone box: the literals, never a silent pass
 #: `->`/`<-`/`<->`/`-` ONLY — the set minus the two legacy model tokens — so on a
 #: standalone box the refusal survived the fix; corrected with the same four
 #: literals PLUS the two model spellings the door accepts. It is taken only on a
-#: box with no checkout (`--dry-run`'s standalone promise), and like the two
-#: tables below it has no test: nothing covers the `except` leg.
+#: box with no checkout (`--dry-run`'s standalone promise). ⚠️ NO TEST drives this
+#: `except` leg: the equivalence test below pins `_fallback_direction`, not this set,
+#: so a drift here still reds nothing. Stated rather than implied.
 try:
     from tortoise.live import ACCEPTED_DIRECTION_VALUES as _SHIPPED_DIRECTIONS
 
@@ -1955,11 +1959,11 @@ def direction_of(edge: dict) -> str:
     expectation (`<->`) refused it (#13913 review round 6).
 
     So the expectation is the writer's own resolver whenever the repo is
-    importable; `_fallback_direction` reproduces its outcome otherwise. ⛔ It is
-    NOT pinned equal to the door by a test any more — that parity pin was deleted
-    by `#14948` (#15732) as a re-pin treadmill — so its transcription must be read
-    as hand-maintained (see `FALLBACK_SEMANTICS_DIRECTIONS`, and #15767 for the
-    de-duplication).
+    importable; `_fallback_direction` reproduces its outcome otherwise, and
+    `test_the_FALLBACK_resolves_what_the_DOOR_resolves` holds it to that outcome
+    over a DERIVED case set (op × direction × every shipped semantics) — the
+    transcription itself is still hand-maintained, so see
+    `FALLBACK_SEMANTICS_DIRECTIONS` and #15767 for the de-duplication.
     """
     try:
         from tortoise.sdk import TortoiseSDK
