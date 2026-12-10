@@ -818,14 +818,21 @@ def test_a_LONG_typed_body_keeps_its_CODE_through_the_drain_transport() -> None:
     MEASURED DEFECT THIS PINS: `tortoise._session_post` handed the spool
     `detail=body[:500]`. The TEAM-layer typed body fits (`264` B on the wire), but
     the GRAPH-layer one is `507` chars / `509` B with the `g_<26hex>` id
-    `_provision_graph` mints — so the slice cut the JSON mid-`message`,
-    `_parsed_refusal_code` answered `None`, and the POLICY `409` was classified `capture_state_conflict`: retried forever,
-    labelled as an untyped conflict, and given a DIFFERENT disposition from the Pi
-    leg (which parses the untruncated body) on ONE shared spool.
+    `_provision_graph` mints — so the slice cut the JSON mid-`message`, the POLICY
+    `409` lost the sentence an operator has to read, and BEFORE the client grew its
+    prefix reader the code was lost too (it was classified `capture_state_conflict`:
+    retried forever, labelled as an untyped conflict, and given a DIFFERENT
+    disposition from the Pi leg, which parses the untruncated body, on ONE shared
+    spool).
 
-    MUTATION THAT REDS THIS: revert `_bounded_error_body` to `body[:500]` (or drop
-    its JSON arm) — `conflict_refusal` then answers `state_conflict`, `terminal`
-    False.
+    ⛔ WHICH HALF THIS ROW PINS, stated exactly because the two are no longer the
+    same: WITH the prefix reader, a `[:500]` cut still yields the CODE (that is
+    `test_a_TRUNCATED_typed_body_still_names_its_code`'s row) — what it loses is the
+    SENTENCE. So the mutation below reds on the message assertion, not on the code.
+
+    MUTATION THAT REDS THIS: revert `_bounded_error_body` to `body[:500]` — the
+    transport re-cuts the JSON and `_parsed_refusal_message` answers `None`, losing
+    the remedy sentence the record exists to carry.
     """
     from tortoise.__main__ import _ERROR_BODY_CHARS, _bounded_error_body
 
