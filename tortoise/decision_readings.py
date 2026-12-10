@@ -406,14 +406,34 @@ def _about_linked(sdk, reading_id: str, option_id: str) -> bool:
     documents (``Event.id == eventId`` for current writes, ``eventId``-only
     legacy nodes included).
 
-    ⛔ THE ``WITH e`` IS LOAD-BEARING (#6976). The anchor is chosen by the first
-    clause's ``WHERE``; the second ``MATCH`` re-binds ``e`` as a pattern
-    endpoint, and on the canonical 6.0.1 instance an unbarred re-binding DROPS
-    the predicate — the count then includes *other* events' ``about*`` edges, so
-    this probe would report a link the reading never had. The barrier keeps this
-    an ask about ``$r``'s OWN edges. The static rail that measures it is
-    ``test_relationships_bounded.py::test_no_query_loses_its_id_predicate`` (the
-    unit lane's 4.20.4 engine binds the shape, so no behavioural test can).
+    ⛔ THE ``WITH e`` IS LOAD-BEARING, NOT FORMATTING (#6976). The anchor is
+    chosen by the first clause's ``WHERE``; the second ``MATCH`` re-binds ``e``
+    as a pattern endpoint, and on the canonical 6.0.1 instance an unbarred
+    re-binding DROPS the predicate — the RAW statement then counts *other*
+    events' ``about*`` edges and cannot tell this reading's link from a
+    sibling's. The barrier keeps this an ask about ``$r``'s OWN edges. Measured
+    on FalkorDB 6.0.1 (graph module 60001) with two readings and the ``about*``
+    edge on the OTHER one: the unbarriered statement returns ``count=1`` for the
+    reading that carries none (``count=21`` once twenty more events each carry
+    an ``about*`` edge to the same option — the count is the FOREIGN edges), and
+    ``0`` with the barrier. The static rail that keeps this barrier is
+    ``tests/test_relationships_bounded.py::test_no_query_loses_its_id_predicate``;
+    the embedded engine the unit lane runs this test on BINDS the unbarriered
+    shape (measured by removing the barrier), as does the docker pin the lane
+    and CI share (``tools/test_lane.py``'s ``LANE_IMAGE_PIN``,
+    ``falkordb/falkordb-server:v4.20.6`` — distinct from the ``v4.20.4`` the
+    self-host stack pins in ``docker-compose.yml``), so no lane can see the
+    defect behaviourally.
+
+    ⛔ AND THE DISPATCHED PROBE IS ALREADY PROTECTED, which is why no engine
+    here disagrees with this one — not even 6.0.1. ``sdk._get_proj().g`` is a
+    ``_GuardedGraph`` whose ``ro_query`` applies
+    ``cypher_guard._predicate_drop_barrier`` when the engine is >=
+    ``_PREDICATE_DROP_AFFECTED_FROM`` — so the unbarriered shape above is never
+    actually sent on 6.0.1, and this line is defence in depth rather than the
+    only thing holding the line. What it IS load-bearing for is the SOURCE: the
+    static rail inventories the written Cypher, and that rail — not any
+    behavioural test — is this shape's real fail-before.
     """
     rows = sdk._get_proj().g.ro_query(
         "MATCH (e:Event) WHERE e.id = $r OR e.eventId = $r "

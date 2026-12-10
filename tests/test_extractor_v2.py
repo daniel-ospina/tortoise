@@ -3897,7 +3897,6 @@ def _hand_built_master() -> dict:
             "core:user": "A user",
             "core:skill": "A skill",
             "core:tool": "A tool, CLI, or utility",
-            "core:agent": "An agent",
             "core:workflow": "A reusable procedural sequence",
             "core:agreement": "An agreement",
             "core:standard": "A standard, spec, or canonical reference",
@@ -3927,6 +3926,13 @@ def _hand_built_master() -> dict:
                                 "standing (company, foundation, org)",
             "core:naturalPerson": "A natural person — an individual human "
                                   "being",
+            # #15707 (owner ruling 2026-12-09, 4C): `agent` is an actor
+            # identity — a §5 SUBJECT kind, not an Object kind. Order matches
+            # `extractor_v2.SUBJECTS` (the production master's insertion order).
+            "core:agent": "An agent — a non-human actor (a software/AI agent) "
+                          "whose assertions can be attributed; not a person "
+                          "and not a tool: the identity that asserted, not "
+                          "the mechanism that ran",
         },
         "points": {
             "statement": "A durable belief, claim, or proposition — the "
@@ -4223,8 +4229,32 @@ class TestClassifyStage:
         assert any("re-typed by S4" in w for w in out["warnings"])
 
     def test_section_aware_freeze(self, monkeypatch):
-        """The kind-freeze is section-aware: an entity named 'plan' with a
-        classifier kind does NOT freeze a point with the same content."""
+        """An entity named 'plan' keeps its classifier kind and the point with
+        the same content is NOT re-stamped from it: the kind register is keyed
+        on section, so nothing re-typed the point (``restamp_overrides == 0``)
+        and its payload kind is the write path's own ``statement``.
+
+        ⛔ The named assertion here is the RE-STAMP COUNT, not the point's kind:
+        the write path repairs any point kind to ``statement`` (the only point
+        kind), so ``pointKind`` reads ``statement`` even when a section-blind
+        register DID stamp the point ``core:plan`` (measured under that mutant:
+        ``restamp_overrides`` 1, and ``minted_kinds`` gains the entry
+        "core:plan (point 'plan')", payload still ``statement``). The
+        register's key format is pinned directly by
+        ``test_kind_freeze_register_is_section_aware`` below.
+
+        ⛔ The two config preconditions were tried and REMOVED
+        (`classify_later["enabled"] is True`, `classify_later["s2"]["assigned_knn"]
+        >= 1`): the same two are already asserted in
+        `test_flag_on_happy_path_assigns_pack_kinds`, and no BEHAVIOURAL mutant
+        can redden either without first reddening `ent["kind"] == "core:plan"`
+        above (measured: forcing `classify_later = False` reds the entity-kind
+        row with `core:other`). A report-only mutant reddens either one alone —
+        `enabled` by flipping the census echo, `assigned_knn` by echoing the s2
+        stats zeroed — which is evidence about the record, not about behaviour.
+        The pass-disabled class is covered by
+        `test_kind_preservation_restamp_observable` (`assert ... >= 1` there).
+        """
         s2 = {"entities": [
             {"name": "plan", "kind": "unclassified",
              "lifecycle": "created", "supersedes": None, "note": None}],
@@ -4232,14 +4262,56 @@ class TestClassifyStage:
             "link_before_create": [],
             "points": [{"content": "plan", "pointKind": "unclassified",
                          "about_entities": []}]}
-        out = self._run(monkeypatch, s2, kind_classifier=_stub_classifier())
-        # the entity freezes to core:plan; the POINT is classified
-        # independently (statement — the only point kind) — never re-stamped
-        # as core:plan by the entity's freeze
+        # ⛔ The story must NAME `plan`: #15710's admission test grounds every
+        # entity against the raw source, so a fixture whose source never says
+        # the name is demoted `ungrounded_entity` before any of this is
+        # observable (that is the gate doing its job, not this test's subject).
+        out = self._run(monkeypatch, s2, kind_classifier=_stub_classifier(),
+                        story="We shipped the plan.")
+        # The entity's kind is not LOST, so the register — which does hold
+        # `entities:plan` — has nothing to re-stamp on this path: the count below
+        # is 0 because no kind went missing, not because nothing could be frozen
+        # (measured: making `_apply_classify_kinds` a no-op leaves `ent["kind"]`
+        # passing via the register and turns the count to 1). The point's kind is
+        # then the write path's repair of the sentinel, not the entity's kind.
         ent = out["payload"]["entities"][0]
         pt = out["payload"]["points"][0]
         assert ent["kind"] == "core:plan"
         assert pt["pointKind"] == "statement"
+        # ⛔ the discriminating assertion: a section-blind register would stamp
+        # the untyped point from the entity's kind and count 1 (measured under
+        # the both-sites mutant).
+        assert out["classify_later"]["restamp_overrides"] == 0
+
+    def test_kind_freeze_register_is_section_aware(self):
+        """The kind-freeze register keys on SECTION: a classifier kind on
+        ``entities:plan`` never re-stamps ``points:plan``.
+
+        ⛔ The end-to-end test above cannot see the REGISTER-KEY-ONLY mutant:
+        if only the register's key is unprefixed (lookup left prefixed), the
+        lookup still misses and the point is never stamped, so the integration
+        test PASSES (measured: 1 passed, and this test FAILS on the key-format
+        assertion). The both-sites mutant is caught by BOTH — the integration
+        test on ``restamp_overrides``, this one on the key format — so the two
+        are complementary, not redundant: this test is what pins the key format
+        itself, where the claim in ``_s2_kind_register``'s docstring is decided
+        (#15760).
+        """
+        s2 = {"entities": [{"name": "plan", "kind": "unclassified"}],
+              "points": [{"content": "plan", "pointKind": "unclassified"}],
+              "events": []}
+        # the classifier typed the ENTITY only; the point stayed untyped, which
+        # is exactly the state in which a section-blind key would leak the
+        # entity's kind onto it
+        assignments = {"entities:plan#0": {"kind": "core:plan"}}
+        register = v2._s2_kind_register(s2, assignments)
+        assert register == {"entities:plan": "core:plan"}
+        merged = {"entities": [{"name": "plan", "kind": "core:plan"}],
+                  "points": [{"content": "plan", "pointKind": ""}],
+                  "events": []}
+        overrides = v2._restamp_s2_kinds(merged, register, [])
+        assert merged["points"][0]["pointKind"] == ""   # never core:plan
+        assert overrides == 0
 
     def test_embedder_down_fail_open(self, monkeypatch):
         """The embedder is down → the classifier falls back to best-core

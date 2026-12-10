@@ -509,16 +509,47 @@ _CAPTURE_SESSION_IN_FLIGHT_DETAIL = (
 # source, in NO tree of this repo; #14700 quotes it at `reflect-hook.ts:398-401`.
 _CAPTURE_SESSION_IN_FLIGHT_CODE = "capture_session_in_flight"
 _CAPTURE_SESSION_IN_FLIGHT_RETRY_AFTER_S = 30
+# #14700: and the SIBLING `409` — "Session recording is disabled for this
+# team/graph" — names itself too. The in-flight body's docstring used to call the
+# ABSENCE of a `code` "itself the terminal branch", which is a rule a client can
+# only apply if it knows which server it is talking to: the two legs of the
+# capture path are deployed independently (the Pi hook ships in this repo, the
+# `reflect-hook` producer does not), so "no code means policy" is a coincidence
+# of versions, not a contract. A refusal that cannot be named from a log line is
+# the defect #14700 measured (`HTTP 409 retry_after=30s`, no code, no body) — and
+# the RE-MEASURE says the same thing about this arm (`HTTP 409`, no code, no
+# body, and no `Retry-After` either). Every branch key on this route is now
+# published in the body, so `code` alone decides retry-vs-escalate.
+_CAPTURE_RECORDING_DISABLED_CODE = "capture_recording_disabled"
+
+
+def _capture_recording_disabled_body(message: str) -> dict:
+    """The TYPED body of the recording-off 409 (#14700).
+
+    `message` is the copy the raise site builds — byte-identical to the pre-#14700
+    string detail, so the dashboard's last-error sub-line, the MCP renderer
+    (`mcp_server._render_detail` reads a mapping's `message`) and every surface
+    that matches the prose all keep reading the same sentence. `code` is the
+    machine-readable half: it is what tells a client this 409 is an ORG POLICY
+    that no amount of waiting clears, as opposed to the sibling in-flight 409 the
+    same route answers with `Retry-After`.
+
+    ⛔ NO `retry_after`, deliberately: this arm advertises no wait, and publishing
+    one would invite exactly the bounded-backoff-then-drop path #14700 is about.
+    """
+    return {"code": _CAPTURE_RECORDING_DISABLED_CODE, "message": message}
 
 
 def _capture_session_in_flight_body() -> dict:
     """The TYPED body of the in-flight 409 (#14700).
 
     The same shape as the capacity 429 (`code` + `message` + `retry_after`), so
-    ONE client rule covers BOTH TYPED refusals on this route — this one and the
-    capacity `429` — so branch on `code`, honour `retry_after`, never prose-match. The
-    route's OTHER `409` carries NO `code` and NO `retry_after`, and that absence is
-    itself the terminal branch: an org policy no retry clears.
+    ONE client rule covers the two TYPED RETRYABLE refusals on this route — this
+    one and the capacity `429` — branch on `code`, honour `retry_after`, never
+    prose-match. The route's OTHER `409` is typed too, by
+    `_capture_recording_disabled_body`: same `code` + `message` pair with NO
+    `retry_after` — an org policy no retry clears, and now nameable from a log
+    line instead of inferable from a missing field.
     """
     return {
         "code": _CAPTURE_SESSION_IN_FLIGHT_CODE,
@@ -1846,8 +1877,10 @@ def _reserve_capture_slot(session_key: str | None = None) -> _CaptureSlot:
     TYPED condition since #14700 too — ``detail.code`` =
     ``capture_session_in_flight`` + ``detail.retry_after``, with the
     ``Retry-After`` header retained — the same envelope as the capacity 429
-    below, so ONE client rule covers both TYPED refusals on this route (this `409`
-    and the capacity `429`); the policy `409` carries no `code` at all. It is NOT
+    below, so ONE client rule covers the two TYPED RETRYABLE refusals on this
+    route (this `409` and the capacity `429`); the policy `409` carries
+    ``detail.code`` = ``capture_recording_disabled`` and NO ``retry_after``, so
+    `code` ALONE is the retry-vs-escalate branch. It is NOT
     counted in ``_CAPTURE_CAPACITY_REFUSED_TOTAL``: a concurrent writer is a
     different class from saturation (#12992/#14700).
 
@@ -7690,6 +7723,20 @@ async def _async_audit(
     # record user_agent=None instead of crashing.
     ua = (request.headers.get("user-agent")
           if getattr(request, "headers", None) is not None else None)
+    # #15707 axis 3: the recording audit trail rides the EXISTING
+    # `audit_events.detail` JSONB (owner ruling 2026-12-09 — no new column, no
+    # new table, and `org_id` is the tenant column, never `team_id`). This
+    # function is the ONE audit writer for the hosted lane, so both the REST
+    # door and the MCP capture path that reaches it through a request stand-in
+    # get the same trailer from one place. It OVERWRITES a caller-supplied
+    # `recorded_by` — an audit trail a caller can write is not an audit trail
+    # (`#2600`'s strip-and-ignore posture). Nothing is added when no recording
+    # identity resolves, so an unattributed write's detail stays byte-identical.
+    from tortoise import recording_context as _recording_context
+    _rec_ctx = _recording_context.resolve(actor_user_id=actor_user_id)
+    if _rec_ctx is not None:
+        detail = dict(detail or {})
+        detail["recorded_by"] = _rec_ctx.to_dict()
     await asyncio.to_thread(
         _audit_logger.append,
         org_id=org_id,
@@ -16738,10 +16785,11 @@ def _names_this_layer(kind: str, vocabulary: frozenset[str]) -> bool:
     NAMESPACE approval, ``_require_approved_kind`` #5475/#2714), so
     ``POST /v1/subjects {"subjectKind": "person"}`` stores ``person`` — a bare
     spelling in no layer vocabulary (``kind_layers.subject_kind_names()`` is
-    ``core:legalPerson``/``core:naturalPerson``/``core:organization``/
-    ``core:role``/``core:team``), which this function refuses until a row
-    carries it. MEASURED at this head: ``?kind=person`` answers 400 on a fresh
-    graph and 200 over the same URL once one ``person`` Subject exists.
+    ``core:agent``/``core:legalPerson``/``core:naturalPerson``/
+    ``core:organization``/``core:role``/``core:team``), which this function
+    refuses until a row carries it. MEASURED at this head: ``?kind=person``
+    answers 400 on a fresh graph and 200 over the same URL once one ``person``
+    Subject exists.
     ⛔ That residual is the deliberate direction, not an oversight: the
     alternative — admit every bare spelling — is exactly the silent
     empty-and-complete page this refusal exists to remove, because an open
@@ -24364,7 +24412,10 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                       "in the dashboard (Memory sources > Agent sessions) or "
                       "via tortoise_manage_sources(action=\"enable\", "
                       "source=\"agent_sessions\") to capture sessions.")
-        raise HTTPException(status_code=409, detail=detail)
+        # #14700: typed, and the sentence the caller reads is unchanged — it
+        # travels as `message`.
+        raise HTTPException(
+            status_code=409, detail=_capture_recording_disabled_body(detail))
 
     # #3892 (owner ruling 2026-09-18): capture is UNCONDITIONAL — a missing
     # provider key does NOT refuse the capture. The Session MERGE and the
