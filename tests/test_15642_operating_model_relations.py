@@ -391,6 +391,74 @@ def test_the_pack_declaration_path_validates_the_qualifier():
     assert any("'rw' is not in the closed vocabulary" in e for e in bad), bad
 
 
+def test_the_pack_qualifier_rule_is_keyed_on_the_MEANING_not_the_verb():
+    """The load check asks about the MEANING — the layer the rule is declared over.
+
+    #15737 review P2. `RELATION_QUALIFIER_REQUIRED` is *"the meanings a qualifier
+    is REQUIRED for"*, and a pack relation carries both layers, which DIVERGE in
+    the shipped manifests (`predicate: decomposesInto` / `semantics: hasPart`).
+    Keying the check on `predicate` answered the wrong question in both
+    directions: this declaration (= `reads`, meaning `access`) was refused with
+    "`reads` takes no qualifier" even when it supplied one, and with the
+    qualifier REMOVED it loaded clean — the "declared and inert" shape the
+    load-time check exists to close.
+    """
+    from tortoise.pack_registry import PackRegistry
+
+    def _errors(extra):
+        return PackRegistry("/tmp/nonexistent")._validate({
+            "namespace": "dev", "name": "Dev",
+            "ontology": {
+                "extends": "core",
+                "objectKinds": ["issue", "code"],
+                "relations": [{
+                    "predicate": "reads",
+                    "fromKind": "dev:issue",
+                    "toKind": "dev:code",
+                    "mechanism": "IMPL",
+                    **extra,
+                }],
+            },
+        })
+
+    assert _errors({"semantics": "access", "qualifier": "read"}) == [], (
+        "a correct declaration on a distinct VERB was refused because the rule "
+        "was asked about the verb instead of the meaning")
+    missing = _errors({"semantics": "access"})
+    assert any("requires a qualifier" in e for e in missing), missing
+    # The other direction: a recognised meaning that takes NO qualifier still
+    # refuses a decoration, whichever verb the row happens to state.
+    decoration = _errors({"semantics": "hasPart", "qualifier": "read"})
+    assert any("takes no qualifier" in e for e in decoration), decoration
+
+
+def test_the_writer_qualifier_rule_is_keyed_on_the_MEANING_not_the_verb():
+    """The relation-RECORD leg reads the same subject as the load check.
+
+    #15737 review P2. `plan_relation_edges` validates the qualifier for the
+    RECORD channel, and it answers about the MEANING when the record states one —
+    otherwise the load check would accept a declaration the writer still refuses,
+    which is exactly the disagreement ONE rule exists to prevent.
+    """
+    index = {"Reader": [("id-r", "workflow")],
+             "Store": [("id-s", "workflow")]}
+    # The verb/meaning divergence the shipped packs already carry — a structural
+    # verb stating the `access` meaning, which is the layer the rule is about.
+    stated = {"src": "Reader", "dst": "Store", "predicate": "hasPart",
+              "semantics": "access"}
+
+    _edges, drops = plan_relation_edges([dict(stated)], index)
+    assert drops, (
+        "an unqualified `access` MEANING on a distinct verb planned anyway")
+    assert "requires a qualifier" in drops[0].reason, drops[0].reason
+
+    edges, qual_drops = plan_relation_edges(
+        [dict(stated, qualifier="read")], index)
+    assert not qual_drops, [d.reason for d in qual_drops]
+    assert [(e.predicate, e.qualifier) for e in edges] == [("hasPart", "read")], (
+        edges)
+
+
 @pytest.mark.parametrize("qualifier", sorted(RELATION_QUALIFIER_VALUES))
 def test_access_accepts_each_qualifier_and_carries_it(qualifier):
     """`read` / `write` / `read-write` are all accepted, and each is CARRIED.

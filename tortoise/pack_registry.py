@@ -747,6 +747,30 @@ def validate_relation_qualifier(
     return value, None
 
 
+def qualifier_subject(declared_meaning: object, predicate: object) -> str:
+    """The NAME the qualifier rule is asked about — the MEANING when the record
+    declares a recognised one, else the stated VERB (#15737 review P2).
+
+    ``RELATION_QUALIFIER_REQUIRED`` is by its own declaration *"the meanings a
+    qualifier is REQUIRED for"* (``access``), and a relation carries TWO layers
+    that DIVERGE in the shipped declarations — ``semantics`` (what it MEANS) and
+    ``predicate`` (the specific verb), e.g. ``predicate: decomposesInto`` /
+    ``semantics: hasPart`` (``packs/dev/manifest.yaml``). Asking the rule about
+    the verb answered the wrong question in BOTH directions: a correct
+    ``predicate: reads, semantics: access, qualifier: read`` was refused as
+    "takes no qualifier", while ``semantics: access`` with NO qualifier loaded
+    clean — the "declared and inert" shape the load-time check exists to close.
+
+    ⛔ Only the legs that can see BOTH layers use this (the pack-declaration
+    validator and the relation writer). A generic DOOR has only the verb it was
+    handed, and keeps :func:`bare_edge_refusal`, whose subject IS that verb.
+    """
+    meaning = _canonical_meaning(declared_meaning, caller="qualifier_subject")
+    if meaning in SEMANTICS_VALUES:
+        return meaning
+    return str(predicate or "").strip()
+
+
 def bare_edge_refusal(predicate: object) -> str | None:
     """Why a GENERIC structural door may not write ``predicate`` BARE, or None.
 
@@ -2669,8 +2693,14 @@ class PackRegistry:
                 # qualifier is REQUIRED for the meaning — silently loading a
                 # relation the runtime must drop is the "declared and inert"
                 # failure the write-path verdict exists to prevent (#12067).
+                # #15737 review P2 — the SUBJECT is the declared MEANING, not
+                # the verb: the rule is declared over meanings, the two layers
+                # diverge in the shipped packs, and keying on the verb both
+                # refused correct declarations and let an unqualified
+                # `semantics: access` through. See `qualifier_subject`.
                 _qualifier, _qualifier_refusal = validate_relation_qualifier(
-                    pred, rel.get("qualifier"))
+                    qualifier_subject(rel.get("semantics"), pred),
+                    rel.get("qualifier"))
                 if _qualifier_refusal is not None:
                     errors.append(f"relation '{pred}': {_qualifier_refusal}")
 

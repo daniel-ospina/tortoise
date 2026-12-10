@@ -2,15 +2,19 @@
 
 ## ⚡ STATE AS OF 2026-12-09 — READ THIS BEFORE THE QUESTIONS BELOW
 
-**Landed:** PR **#15666** (`fix/14936-episode-not-process`, commits `6061c3e434` + `1c40e48794`). It carries the
+*(outcomes updated 2026-12-10: the two stale imperatives in this section were replaced by what happened.)*
+
+**Landed and MERGED:** PR **#15666** (`fix/14936-episode-not-process`, commits `6061c3e434` + `1c40e48794`), merged
+2026-12-09T23:04:00Z. It carries the
 evaluation instruments, the measurements, and three fixes: document kinds out of the claim menu (#14964), the mitigation
 modulator (#15638), and the relation vocabulary 13 → 16 plus `outcome` (#15642). Two review lanes were running against it
-when context ran out — **collect them before merging** (A+B and C+D; their run ids are in the session, and the PR body's
-Review Scope Contract tells them what to review).
+when context ran out.
 
-⛔ **PR #15666 MUST NOT MERGE YET, for a reason that is not a defect:** `tools/surface-guard.py` is RED on purpose,
-because changing `tortoise_adjust_relationship`'s served declaration IS an MCP-surface change and the manifest re-cut
-requires the owner's approval recorded in `docs/product/canonical-mcp-tools.md` first. That approval is a real gate.
+**OUTCOME:** both lanes were collected and their findings fixed — the items the early merge left behind are restored by
+PR **#15737** (P1-C, the `rationale` ruling, the om-probe artifacts). The MCP-surface gate that held the merge is
+satisfied: the owner's approval is recorded in `docs/product/canonical-mcp-tools.md` (`approval_status: approved`,
+2026-09-18), and the manifest matches it (`tools/surface_manifest.py check` → 29 tool rows, 82 retired, all properties
+hold).
 
 **Filed, not yet dispatched (all `P1-severe`):**
 
@@ -18,15 +22,18 @@ requires the owner's approval recorded in `docs/product/canonical-mcp-tools.md` 
 |---|---|---|
 | **#15642** | relations `realises`/`serves`/`access`, narrow `dependsOn`, `outcome` | **landed in #15666** |
 | **#15643** | replace `architecture` with `component` + `interface` | filed, **not started** — the biggest remaining change; it breaks the `productDelivery` chain terminator, a declared `requirement —addresses→ architecture` relation, its kindDef and existing writes |
-| **#15638** | the mitigation modulator | **landed in #15666** (surface re-cut still owed) |
+| **#15638** | the mitigation modulator | **landed in #15666** |
 | **#15664** | the kind-identity RULE (same definition collapses, different stays) + its two instruments | filed, **not started** |
 
 **Still owed, in priority order:**
 
-1. Collect the two review lanes and fix what they find.
+1. ~~Collect the two review lanes and fix what they find.~~ **DONE** — findings fixed in #15737.
 2. The `capability`/`feature` synonym fix in `packs/product-strategy/manifest.yaml` (drop `synonyms: [capability,
    function]`, add `feature —realises→ capability`) — two lines, and it needs #15642's `realises`, which has landed.
-3. The surface re-cut, with Daniel's approval.
+3. ~~The surface re-cut, with Daniel's approval.~~ **DONE** — `tools/surface-guard.py` reports OK (the declaration
+   matches the FROZEN baseline and the recorded approval) and `tools/surface-target-check.py` reports OK (29 MCP tools /
+   40 SDK methods = the owner-approved target). The manifest records the cut at `b18c80e0cd` (2026-12-09T23:09Z, after
+   #15666's merge).
 4. **Re-measure** — the whole point. `operating_model_probe` at ≥3 repeats, so the fixes have a baseline to differ from.
    Every number in this lane is n=1 against a measured noise band of 0.08–0.24.
 5. A Track A subset baseline (`longmem_eval --limit N`) — never run, so "did we regress" has nothing to compare against.

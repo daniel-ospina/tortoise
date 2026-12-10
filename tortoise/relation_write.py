@@ -237,6 +237,7 @@ from .pack_registry import (
     declared_directions,
     declared_meanings,
     declared_mechanisms,
+    qualifier_subject,
     relation_write_paths,
     validate_relation_qualifier,
 )
@@ -1108,8 +1109,13 @@ def plan_relation_edges(
         # REQUIRES one REFUSES the relation and says why — never written
         # unqualified, because an unqualified `access` asserts no more than the
         # `dependsOn` collapse this relation exists to undo.
+        # #15737 review P2 — asked about the DECLARED MEANING when the record
+        # states a recognised one, else the verb (`qualifier_subject`): the rule
+        # is declared over meanings, and keying on the verb refused
+        # `predicate: reads, semantics: access, qualifier: read` while letting
+        # `semantics: access` through with no qualifier at all.
         qualifier, qualifier_refusal = validate_relation_qualifier(
-            predicate, rel.get("qualifier"))
+            qualifier_subject(semantics, predicate), rel.get("qualifier"))
         if qualifier_refusal is not None:
             _drop_once(drops, seen_drops, src=src, dst=dst, predicate=predicate,
                        semantics=semantics, reason=qualifier_refusal)
