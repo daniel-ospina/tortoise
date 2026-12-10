@@ -5351,18 +5351,29 @@ def _flush_claimed(
     metas, discards = list_spool_metas(root)
     summary.discarded.extend(discards)
     queue = sorted(metas, key=_age_key)
-    # #14700 review (P2): the entries a POLICY `409` parked, collected in the same
-    # pass that walks them (no second scan) so a filing pass can re-arm them below.
+    # #14700 review (P2): the entries a POLICY `409` parked, counted ONCE over the
+    # whole queue BEFORE the loop.
+    #
+    # ⛔ NOT AS A PREFIX OF THE LOOP (review finding, P1): collected inside it, the
+    # count stopped at the first `break` — a capacity stop or a lost claim — so a
+    # pass that broke early published `policy_parked == 0` while a parked entry was
+    # still on disk, the standing carry was thereby disabled, and the `attempted`
+    # arm wrote `ok`: the false PASS again, through the arm that decides it. The Pi
+    # leg pre-scans all of `ranked` for the same reason
+    # (`tortoise-capture.ts` `policyParked`); THIS is what makes the two agree.
+    # ⛔ AND IT IS COUNTED BEFORE THE `only_session_id` FILTER, so a TARGETED pass
+    # (the SessionEnd flush) sees the parked set it must re-arm too.
     policy_parked: list[str] = []
+    for parked_meta in queue:
+        parked_sid = parked_meta.get("session_id")
+        marker = _terminal_marker(parked_meta)
+        if (isinstance(parked_sid, str) and parked_sid and marker is not None
+                and marker.get("code") == CAPTURE_RECORDING_DISABLED_CODE):
+            policy_parked.append(parked_sid)
     index = 0
     while index < len(queue):
         meta = queue[index]
         sid = meta.get("session_id", "")
-        parked = _terminal_marker(meta)
-        if (parked is not None
-                and parked.get("code") == CAPTURE_RECORDING_DISABLED_CODE
-                and isinstance(sid, str) and sid):
-            policy_parked.append(sid)
         # The lease is refreshed BEFORE the attempt, amortised to one write per
         # third of the TTL (`renew_if_due`): a live-but-slow pass must never be
         # mistaken for a dead holder, and a killed one must be reclaimable within
