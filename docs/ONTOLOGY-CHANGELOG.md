@@ -84,14 +84,17 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > `compile_kind_index_spec`'s #2818 rule (a declared value field is invisible there, because
 > rendering it would rotate the npz cache key on every pack install); the extraction prompt could
 > display the styles, but a display list still refuses nothing, and it is the surface the
-> calibration runs measure (`calibration_harness._staged_pass1(probe_extractor.EXTRACTION_SYSTEM)`)
-> — this change already touches that prompt ONCE, to remove a stale instruction from the CONFUSABLE
-> GUARD, which is a correction rather than a new claim about a kind. (The oracle A/B below is a
+> calibration runs measure (`calibration_harness._staged_pass1(probe_extractor.EXTRACTION_SYSTEM)`).
+> A declaration nothing enforces is not an enforcement point, so the styles and the `api` type word
+> are named there in the `interface` declaration's own `description` — which IS prompt text and
+> does reach that surface: `_render_master_verbose` emits `- {kind} — {description}` into the S2/S4
+> prompt, and `_build_extraction_system` renders the same `description` into `EXTRACTION_SYSTEM`.
+> The touch is therefore deliberate, not a side effect to be counted as one correction: it is
+> extractor-facing prose telling the model what a protocol style IS and that `api` is a type word,
+> never a competing label — a new claim about the kind, made where the extractor reads it, and not
+> review bookkeeping, which is what a `description` must never carry. (The oracle A/B below is a
 > different instrument: `tools/kind_oracle.py` builds its own menu from `build_master_list()` and
-> never reads the extraction prompt, so it is unaffected either way.) A declaration nothing
-> enforces is not an enforcement point, so the styles and the `api` type word are named in the
-> `interface` declaration's own `description` (extractor-facing prose: it tells the model what a
-> protocol style IS and that `api` is a type word, never a competing label), while the DESIGN
+> never reads the extraction prompt, so it is unaffected either way.) The DESIGN
 > rationale — why no `typeValues` key, no enforcing reader yet — lives in the comment header beside
 > the declaration, where it does not ship. The
 > enforcing reader remains the write door, which is the open follow-up. The ruling itself

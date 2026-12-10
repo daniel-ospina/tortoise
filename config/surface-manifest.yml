@@ -999,19 +999,17 @@ response_fields:
     — `remedy`; `kind_layer_routed`/`kind_other_layer` carry the four only, so read `entity_type`/`remedy` off a
     provenance code rather than assuming them. `no_source` fires for EVERY type — `document`, `subject`, `object`
     and `event` — because the gap it reports is real on all of them: a node nothing can walk up to its source cannot
-    be served as evidence. The REMEDY is not the same shape on all four, and the payload says which door can honour
-    it rather than advertising a shape that closes nothing: `document`/`object`/`event` take the inline `source={''url'':
-    …}`, which this door wires; a `:Subject` has NO source predicate at all (`references` is Source -> Event | Object
-    | Source, ONTOLOGY §3.4), so a subject write''s `remedy` is a `references_chain` through an `:Event` (`(Source)-[:references]->(:Event)`
-    with `(Subject)-[:performs]->(:Event)`), and its message splits with it. A shape that is wired somewhere but
-    NOT by this type carries `scope={type: point}` — the `extractedFrom` alternative on `object`/`event`, which
-    would swap this note for `extracted_from_inert` and leave the gap where it was. The inline `source=` is NOT
-    one of those: this door wires it for `document`/`object`/`event` (§3.4 `references`), and for a `:Subject` no
-    shape works at all, which is why that type''s remedy is the Event chain. The `optional` quote/span keys are
-    NOT offered on an entity door, because no entity stores a span. `extracted_from_inert` fires on ANY type when
-    an extractedFrom WAS declared but the type is not one this door wires, and its `remedy` is per-type and `kind`-tagged
-    like `no_source`''s: `inline_source` for `object`/`event` (the performable shape is the inline `source=`, not
-    the declared ref) and `references_chain` for a `:Subject`, where the inline shape mints nothing either. Two
+    be served as evidence. THE REMEDY IS ONE SHAPE ON ALL FOUR: the inline `source={''url'': …}`, which this door
+    wires for `document`/`object`/`event`/`subject` — `references` is `Source -> Event | Object | Source | Subject`
+    (ONTOLOGY §3.4 as widened by the #15707 4C ruling; the doc edit itself rides #15733), so a `:Subject` IS a
+    references target and its write mints the `:Source` like the other three. The older `references_chain` remedy
+    (an `:Event` hop, `(Source)-[:references]->(:Event)` with `(Subject)-[:performs]->(:Event)`) is RETIRED and is
+    emitted by no path. A shape that is wired somewhere but NOT by this type carries `scope={type: point}` — the
+    `extractedFrom` alternative on `subject`/`object`/`event`, which would swap this note for `extracted_from_inert`
+    and leave the gap where it was. The `optional` quote/span keys are NOT offered on an entity door, because no
+    entity stores a span. `extracted_from_inert` fires on ANY type when an extractedFrom WAS declared but the type
+    is not one this door wires, and its `remedy` is `kind`-tagged like `no_source`''s: `inline_source` for
+    `subject`/`object`/`event` (the performable shape is the inline `source=`, not the declared ref). Two
     codes from the kind↔layer partition (#9964) ride the same key: `kind_layer_routed` when the kind the write names
     is declared EXCLUSIVELY on the other entity layer — the KIND decides the LABEL, so the node is written as a
     `:Subject`/`:Object` with the kind re-declared on that layer''s canonical prop (objectKind=''core:organization''
