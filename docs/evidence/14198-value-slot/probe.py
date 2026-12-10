@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from tortoise import extractor_v2 as v2  # noqa: E402
+from tortoise import extractor_v2 as v2
 
 POSITIVE = [
     ("numeric", "the retention window is 30 days",

@@ -10434,11 +10434,14 @@ def _same_slot_substitution(a: str, b: str) -> bool:
         return False
     if frame_a != frame_b:
         return False
-    if any(pa != pb for (pa, _), (pb, _) in zip(tokens_a, tokens_b)):
+    # `strict=True` is the arity check above, restated where it is used: the two
+    # lists were refused unless they are the same length, so a ragged pair here
+    # would be a bug in this function rather than a pair to compare.
+    if any(pa != pb for (pa, _), (pb, _) in zip(tokens_a, tokens_b, strict=True)):
         # The slot must sit at the same token offsets; a shifted one is a
         # re-flow the comparison cannot read as a value swap.
         return False
-    swapped = [(ta, tb) for (_, ta), (_, tb) in zip(tokens_a, tokens_b)
+    swapped = [(ta, tb) for (_, ta), (_, tb) in zip(tokens_a, tokens_b, strict=True)
                if ta != tb]
     if not swapped or len(swapped) > _VALUE_SLOT_MAX_TOKENS:
         return False
