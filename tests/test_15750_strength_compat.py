@@ -420,28 +420,33 @@ def test_action_mitigate_forwards_the_RESOLVED_pair_not_the_raw_strength(monkeyp
 # ── 8. the alias and the stored-row migration agree at their shared edges ───
 
 def test_the_shared_band_edges_are_the_stored_row_migration_s():
-    """All three thresholds are DERIVED from the ladder, not typed here.
+    """Every threshold is BOUND to the ladder — computed from it, never typed here.
 
     A door (or a test) that retyped 0.293/0.441/0.776 would be a second mapping in
-    a second place, and the two would drift on the first ladder edit — which is
-    exactly what this row measures: `MITIGATION_ALIAS_STRONG_MAX` is computed from
-    `MITIGATION_MODULATOR_LADDER`, so changing `decisive` from 0.10 to 0.05 moves
-    the constant with it rather than leaving a stale boundary behind.
-    """
-    from tortoise.weights import MITIGATION_MODULATOR_LADDER
+    a second place, and the two would drift on the first ladder edit. Each
+    assertion below recomputes the boundary from `MITIGATION_MODULATOR_LADDER`
+    and compares it to the constant the SHIPPED CODE reads, so a ladder edit that
+    leaves a hand-typed boundary behind reds here (and `weights.py`'s own comment
+    promises exactly that: `decisive` 0.10 → 0.05 must move the alias's band).
 
-    strong = MITIGATION_MODULATOR_LADDER["strong"]["decrease"]
-    decisive = MITIGATION_MODULATOR_LADDER["decisive"]["decrease"]
-    assert (MITIGATION_LEGACY_SLIGHT_MAX, MITIGATION_LEGACY_MODERATE_MAX) == (0.293, 0.441)
-    # the same derivation rule, one step further down the ladder: the boundary
-    # between `strong` and `decisive` is their geometric midpoint on the
-    # s = 1 - factor scale.
+    ⛔ Deliberately NOT pinned: the numeric values themselves. `== 0.776` (or a
+    literal `(0.293, 0.441)` tuple) would be a tautology against a constant that IS
+    that literal, and it would ALSO red an intentional, reviewed ladder change —
+    the opposite of the property this row exists to protect.
+    """
+    from tortoise.weights import MITIGATION_MODULATOR_LADDER as ladder
+
+    strong = ladder["strong"]["decrease"]
+    moderate = ladder["moderate"]["decrease"]
+    slight = ladder["slight"]["decrease"]
+    decisive = ladder["decisive"]["decrease"]
+    # each edge is the GEOMETRIC MIDPOINT of its two neighbours on the
+    # s = 1 - factor scale — one rule, three edges, including the fourth band that
+    # only a caller-supplied strength can reach.
     assert round(1 - math.sqrt(strong * decisive), 3) == MITIGATION_ALIAS_STRONG_MAX
-    assert MITIGATION_ALIAS_STRONG_MAX == 0.776
-    assert round(1 - math.sqrt(
-        MITIGATION_MODULATOR_LADDER["moderate"]["decrease"] * strong), 3
-    ) == MITIGATION_LEGACY_MODERATE_MAX
-    assert round(1 - math.sqrt(
-        MITIGATION_MODULATOR_LADDER["slight"]["decrease"]
-        * MITIGATION_MODULATOR_LADDER["moderate"]["decrease"]), 3
-    ) == MITIGATION_LEGACY_SLIGHT_MAX
+    assert round(1 - math.sqrt(moderate * strong), 3) == MITIGATION_LEGACY_MODERATE_MAX
+    assert round(1 - math.sqrt(slight * moderate), 3) == MITIGATION_LEGACY_SLIGHT_MAX
+    # and the bands are ORDERED, which is what makes the ladder in
+    # `_strength_alias_to_modulator` a partition of [0, 1] rather than a shuffle.
+    assert 0 < MITIGATION_LEGACY_SLIGHT_MAX < MITIGATION_LEGACY_MODERATE_MAX \
+        < MITIGATION_ALIAS_STRONG_MAX < 1
