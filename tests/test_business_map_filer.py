@@ -744,6 +744,11 @@ def test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones():
     The MIRROR direction — a shipped value MISSING from the literals, which makes a
     bare box REFUSE a legal map (the #15642 shape) — is graded by the mirrored row
     below, `test_the_bare_box_vocabularies_gate_every_SHIPPED_value`.
+    ⛔ BUT NOT BY THAT ROW FOR THE DIRECTION MAP: `validate()` never reads
+    `FALLBACK_SEMANTICS_DIRECTIONS` (it gates `direction` on `DIRECTIONS`), so a
+    value missing there REFUSES no map; it is
+    `test_the_FALLBACK_resolves_what_the_DOOR_resolves` that reds on it, and that
+    row must stay for this leg's mirror.
     ⛔ THE DRIFT THEY HAD CAUGHT WAS FIXED IN THE PRODUCT, not waved away: both
     fallback tables in `file_map.py` were three values short, which made a
     standalone box's `validate()` REFUSE a surface-legal map and `_fallback_direction`
