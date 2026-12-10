@@ -201,8 +201,9 @@ CAPTURE_IN_FLIGHT_CODE = "capture_session_in_flight"
 #: code — and ONLY this code — is routed to the terminal arm in ``_flush_one``:
 #: recorded, KEPT on disk (#7708 never unlinks the turn log) and re-armed by
 #: ``session drain --retry-terminal``. Charging it to ``attempts`` instead spent a
-#: backoff on a policy no wait clears and left the turn unfiled behind a label an
-#: operator read as "we are over quota" — the defect #14700 measured.
+#: backoff PER ATTEMPT — re-charged on every later pass that found the entry past
+#: that attempt's window, and never ended — and left the turn unfiled behind a
+#: label an operator read as "we are over quota" — the defect #14700 measured.
 CAPTURE_RECORDING_DISABLED_CODE = "capture_recording_disabled"
 #: The class name a ``409`` gets when the server sent NO category.
 #:
@@ -6160,10 +6161,10 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # so nothing is lost; what is dropped is a PER-ATTEMPT charge on a condition
         # no wait can lift — the entry used to be re-charged on every later drain that
         # found it past its own (doubling, saturating) window, with nothing to
-        # terminalise it, and is now charged once, by `_quarantine_entry`, whose
-        # window a re-arm keeps — and
-        # the mislabelling that made an operator read an org policy as a quota
-        # story.
+        # terminalise it, and is now charged once, by `_quarantine_entry`. That one
+        # window is kept by the AUTOMATIC re-arm (`reset_backoff=False`) and ZEROED
+        # by `--retry-terminal`, which is what makes it retry now — and the
+        # mislabelling that made an operator read an org policy as a quota story.
         #
         # ⛔ AND IT SITS **BELOW** THE `_entry_is_filed` RE-READ, not above it
         # (review finding): a conflict whose content a concurrent flush filed
