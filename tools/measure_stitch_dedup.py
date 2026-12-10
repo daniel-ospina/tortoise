@@ -23,8 +23,8 @@ DOCS = [
 ]
 
 for path in DOCS:
-    with open(path) as handle:
-        text = handle.read()
+    with open(path) as fh:
+        text = fh.read()
     sents = [s for s in _split_sentences(text) if len(set(_norm_sent(s).split())) >= 3]
     seen: list[str] = []
     dropped: list[tuple[str, str, float]] = []

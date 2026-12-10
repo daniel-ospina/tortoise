@@ -94,7 +94,7 @@ def main(argv=None) -> int:
     scored = [
         {"id": r["id"], "lane": r["lane"], "gold_kind": bare(r["kind"]),
          "assigned": bare(g), "match": bool(g) and bare(g) == bare(r["kind"])}
-        for r, g in zip(rows, got, strict=False)
+        for r, g in zip(rows, got, strict=True)
     ]
     gated = [x for x in scored if x["lane"] in S.GATED_LANES]
     res = {

@@ -54,7 +54,20 @@ from pathlib import Path
 
 #: content words ignored by the overlap matcher
 STOP = frozenset(
-    ["a", "an", "the", "and", "or", "but", "if", "then", "than", "that", "this", "these", "those", "of", "in", "on", "at", "to", "for", "from", "by", "with", "without", "as", "is", "are", "was", "were", "be", "been", "being", "it", "its", "their", "our", "we", "you", "they", "he", "she", "them", "his", "her", "not", "no", "nor", "so", "such", "only", "just", "also", "which", "who", "whom", "whose", "what", "when", "where", "why", "how", "all", "any", "both", "each", "few", "more", "most", "other", "some", "own", "same", "very", "can", "will", "would", "could", "should", "may", "might", "must", "do", "does", "did", "done", "have", "has", "had", "having", "i", "me", "my", "mine", "us"]
+    [
+        "a", "an", "the", "and", "or", "but", "if", "then",
+        "than", "that", "this", "these", "those", "of", "in", "on",
+        "at", "to", "for", "from", "by", "with", "without", "as",
+        "is", "are", "was", "were", "be", "been", "being", "it",
+        "its", "their", "our", "we", "you", "they", "he", "she",
+        "them", "his", "her", "not", "no", "nor", "so", "such",
+        "only", "just", "also", "which", "who", "whom", "whose", "what",
+        "when", "where", "why", "how", "all", "any", "both", "each",
+        "few", "more", "most", "other", "some", "own", "same", "very",
+        "can", "will", "would", "could", "should", "may", "might", "must",
+        "do", "does", "did", "done", "have", "has", "had", "having",
+        "i", "me", "my", "mine", "us",
+    ]
 )
 
 #: default overlap ratio at which an item counts as SURVIVED
@@ -265,6 +278,7 @@ def _run_s1(source_path: Path, narrative_out: Path | None, legacy: bool = False)
     import tortoise.extractor_v2 as _v2
     if legacy:
         _v2.S1_TMPL = legacy_s1_template()
+    # heavy import, CLI only
     from tortoise.extractor_v2 import (
         _edus_from_conversation,
         build_master_list,
