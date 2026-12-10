@@ -220,7 +220,10 @@ for, and the distinction is the point of this section:
   `SEARCH-ARCHITECTURE.md` §6.2's STATUS records the owner's 2026-12-07 ruling (`#15597`) — text
   search moves to the record, and the graph keeps the index **only where no record text reader is
   armed** — and it cites this cost as its reason. So this record does **not** recommend relocating
-  text search (there would be nothing left to relocate on an armed store), and it is **not** a
+  text search (there would be nothing left to relocate on an armed store **by default** — ⚠️ not an
+  absolute: `TORTOISE_GRAPH_FULLTEXT_INDEX=1` forces the graph index on even when a record is armed,
+  and a store whose retirement the engine refused still carries one, so "armed" does not mean
+  "index-free"), and it is **not** a
   reopen of a live decision: it measures what the surviving fallback leg still costs. The one
   thing this record's numbers *could* be read as supporting is **widening
   `restore_graph_key_safe`'s drop set** so that even the fallback leg's index does not rebuild
@@ -254,9 +257,14 @@ surviving fallback leg still pays.
 graph" as the live decision and concluded that "the measurement supports keeping it". That was
 false at the merge target and is corrected here** (M4 review, cycle 1, caught against
 `SEARCH-ARCHITECTURE.md:311` and `:962`): item 2 is the *pre-move* decision, it was reversed, and
-`tortoise/graph_text_index.py` implements the reversal. Nothing in this record measures an armed
-store — where the index is not built at all, a restore rebuilds none of it, and this harness never
-builds one on such a store.
+`tortoise/graph_text_index.py` implements the reversal. Nothing in this record measures a store
+where the index is **absent** — such a store rebuilds none of it, so there is nothing to measure —
+and this harness never builds one there. ⚠️ **"Armed" is not the same as "index-free", so do not
+read that as a claim about every armed store:** `graph_text_index.enabled()` honours an operator
+pin (`TORTOISE_GRAPH_FULLTEXT_INDEX=1`) *before* it consults `record_armed()`, so a pinned armed
+store builds and keeps the index, and a store whose retirement the engine REFUSED still carries it
+(`REFUSED_MARKER_KEY`, "`retired` would be a lie about a store that still carries the index"). Both
+of those are stores this measurement *would* apply to, and neither was run here.
 
 What the numbers do **not** license is a *reversal of the reversal* — reading "fulltext is the
 cheap index" as a case for putting text search back in the graph. The 5.5× is the fulltext arm

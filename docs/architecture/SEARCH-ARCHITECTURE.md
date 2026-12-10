@@ -625,7 +625,9 @@ latency. #12766's §10 records the background build as *"not attributed"* and
 calls the mitigation *"a proposal, not a behaviour"*. It is **not measured on the payload this measurement
 owns**, so it is a candidate remedy, not a settled one — the mechanism would be widening
 `restore_graph_key_safe`'s drop set, which is a different question from the text-index placement §6.2
-has already settled (a store with an armed record text reader builds no fulltext index to drop). The residual cost is exactly what §1.5 item 3
+has already settled: by default a store with an armed record text reader builds no fulltext index to
+drop, but an operator-pinned store (`TORTOISE_GRAPH_FULLTEXT_INDEX=1`) and a store whose retirement
+the engine refused both still carry one, and there the two questions meet. The residual cost is exactly what §1.5 item 3
 already reserves: re-materialising a window still peaks at **4.9–5.9×** its resting size (the policy table below),
 and that peak is a graph-memory peak, not an index one.
 
@@ -643,7 +645,10 @@ by the owner on 2026-12-07 (`#15597`): the graph keeps its fulltext index **only
 text reader is armed** (`tortoise/graph_text_index.py` → `record_lexical.armed()`), and the moves
 above are the cost of that surviving fallback leg. Read the ✅ as *"if this store's window keeps a
 fulltext index, that index blocks, and it is the cheaper one"* — not as a case for keeping one on a
-store that has an armed reader, where the index is not built at all.
+store that has an armed reader, **which builds none by default** (`graph_text_index.enabled()`;
+⚠️ an operator can still force one on with `TORTOISE_GRAPH_FULLTEXT_INDEX=1`, and an armed store
+whose retirement the engine REFUSED still carries its index — `REFUSED_MARKER_KEY` — so "armed"
+is not a synonym for "index-free").
 
 **The unit of RESIDENCY is a CLOSED component, not a node.** A pinned hub whose neighbours were evicted
 pays for the node and still cannot complete the walk. Pinning closed neighbourhoods (1–2 hops) also
