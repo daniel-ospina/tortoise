@@ -239,40 +239,47 @@ def test_an_operator_shaped_factor_INPUT_is_still_marked(sdk):
     assert inner not in sdk._dirty_roots
 
 
-def test_a_hybrid_operator_shape_never_becomes_a_permanent_root(sdk):
-    """`create_point(op_type=…)` is an OPERATOR to the sweep even though
-    ``is_operator`` is false, so it must not be persisted as a root either.
+def test_a_hybrid_operator_shape_IS_marked_and_drains(sdk):
+    """`create_point(op_type=…)` is a CLAIM to EP even though the sweep also
+    counts it as a participant, so it must be marked — and it must drain.
 
-    `_unsweepable_dirty_roots` counts a participant by
-    ``is_operator = true OR op_type IS NOT NULL``, and the #9269 shaped-input
-    carve-out is keyed on the ``is_operator`` spelling — so a hybrid is a
-    participant that is never in ``shaped_inputs``, i.e. a root a sweep does not
-    clear, while EP keeps excluding it from ``affected``. Trap the wrong
-    predicate (the ``is_operator`` spelling alone) and this shape becomes a
-    permanent dirty root reachable from an ordinary `update_knowledge` call.
+    `ep._non_operator` is absence-or-false, so a hybrid (``is_operator: false``
+    WITH ``op_type``) stays a claim and a pass AFFECTS it; that is the sweep's
+    other clearing path. Trapping every ``op_type`` carrier — the obvious
+    over-reach — silently leaves a correction on a record the belief depends on
+    unmarked. The fixture is raw Cypher so the graph starts clean and the pin
+    measures the DOOR (a baseline write of its own would already mark it).
     """
-    hybrid = "hybrid-15691"
-    plain = "plain-15691"
-    sdk._get_proj().g.query(
+    hybrid, pa, pb, op = "hybrid-15691", "pa-15691", "pb-15691", "op-15691"
+    g = sdk._get_proj().g
+    g.query(
         "CREATE (h:Point {id:$hid, pointKind:'statement', status:'live', "
-        "is_operator:false, op_type:'IMPL'}), "
-        "(p:Point {id:$pid, pointKind:'statement', status:'live', "
-        "is_operator:false}), "
-        "(p)-[:IMPL]->(h)",
-        params={"hid": hybrid, "pid": plain})
-    sdk._get_proj().g.query(
+        "is_operator:false, op_type:'IMPL', ep_alpha:1.0, ep_beta:1.0, "
+        "baseline_set:true}), "
+        "(a:Point {id:$a, pointKind:'statement', status:'live', "
+        "ep_alpha:3.0, ep_beta:1.0, baseline_set:true}), "
+        "(b:Point {id:$b, pointKind:'statement', status:'live', "
+        "ep_alpha:2.0, ep_beta:1.0, baseline_set:true}), "
+        "(o:Point {id:$op, is_operator:true, op_type:'IMPL', "
+        "direction:'bidirectional', status:'live'}), "
+        "(o)-[:IMPL {idx:0}]->(a), (o)-[:IMPL {idx:1}]->(b), "
+        "(o)-[:IMPL {idx:2}]->(h)",
+        params={"hid": hybrid, "a": pa, "b": pb, "op": op})
+    g.query(
         "CREATE (e:Event {eventId:'summit-hybrid', eventKind:'meeting', "
         "status:'live', subject:'the summit was held in April'})"
         " WITH e MATCH (h:Point {id:$hid}) MERGE (h)-[:aboutEvent]->(e)",
         params={"hid": hybrid})
-    # The graph is built raw on purpose (no SDK door), so it starts CLEAN — the
-    # calibration gate would otherwise refuse a dream over these bare nodes.
-    assert not _dirty_ids(sdk) and not sdk._dirty_roots
+    assert not _dirty_ids(sdk) and not sdk._dirty_roots, "raw fixture starts clean"
+    epoch_before = sdk._ep_epoch()
 
     sdk.update_knowledge("summit-hybrid", subject="the summit was held in March")
 
     assert sdk._get_entity("summit-hybrid")["subject"] == "the summit was held in March"
-    assert hybrid not in _dirty_ids(sdk), (
-        "an op_type carrier is an operator to the sweep: never a root")
-    assert hybrid not in sdk._dirty_roots
-    assert not _dirty_ids(sdk) and not sdk._dirty_roots
+    assert sdk._ep_epoch() > epoch_before, (
+        "the hybrid is a CLAIM to EP (`_non_operator` admits it) and must be marked")
+    assert hybrid in _dirty_ids(sdk)
+    # …and it is not a permanent root: a pass affects it and the flag clears.
+    assert sdk._dream(mode="full")["converged_all"]
+    assert not _dirty_ids(sdk)
+    assert not sdk._dirty_roots

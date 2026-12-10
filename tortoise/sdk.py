@@ -43612,6 +43612,11 @@ class TortoiseSDK:
     _PLAIN_CLAIM = "(({a}.is_operator IS NULL OR {a}.is_operator = false) " \
                    "AND {a}.op_type IS NULL)"
     _OPERATOR_SHAPED = "({a}.is_operator IS NOT NULL AND {a}.is_operator <> false)"
+    #: `ep._non_operator` — the ONE predicate EP uses to decide that a node is a
+    #: CLAIM (absence-or-false, so a `create_point(op_type=…)` hybrid IS one).
+    #: A root this admits can be swept by the ``affected`` half of the rule, so it
+    #: must never be trapped here.
+    _NON_OPERATOR = "({a}.is_operator IS NULL OR {a}.is_operator = false)"
 
     def _claims_only(self, proj, ids: list[str]) -> list[str]:
         """Replace the roots ``_sweep_dirty_roots`` does not clear (#15691).
@@ -43626,11 +43631,12 @@ class TortoiseSDK:
         TARGETS, so ``_mark_dirty``'s reverse-BFS still re-reaches it and its
         factor still recomputes.
 
-        What stays a root is the class the sweep CLEARS by classification: a
-        #9269 OPERATOR-SHAPED node that is another operator's input (
-        ``_never_clearable_roots``), plus every plain claim. The substitution's
-        own targets are classified again, so the answer is a property of what
-        leaves here rather than of the path it took.
+        What stays a root is every id ``ep._non_operator`` admits as a CLAIM —
+        the plain claims, the ``create_point(op_type=…)`` hybrids, and the #9269
+        OPERATOR-SHAPED nodes that are another operator's input — because a pass
+        can AFFECT those, which is the sweep's other clearing path. The
+        substitution's own targets are classified again, so the answer is a
+        property of what leaves here rather than of the path it took.
 
         ⚠️ RESIDUAL, stated rather than papered over: the substitution reads
         ``(o)-[:IMPL|NAND]->(c:Point)``, while ``_reverse_bfs_neighbors`` reads the
@@ -43641,7 +43647,10 @@ class TortoiseSDK:
         this change neither widens nor closes. Marking the non-``:Point`` id
         instead would only add an in-memory-only root (``_mark_dirty``'s persist
         is ``MATCH (n:Point …)``) that the sweep drops WITHOUT recomputing the
-        factor — a fresh zombie, not a fix.
+        factor — a fresh zombie, not a fix. A second accepted residual rides
+        along unchanged: a marked CLAIM with no ``IMPL|NAND`` edge at all is the
+        isolated-claim class the sweep deliberately retains (#6211 territory),
+        exactly as it already is for a ``update_point`` write on that claim.
         """
         if not ids:
             return ids
@@ -43666,32 +43675,39 @@ class TortoiseSDK:
             pid for pid in out if pid not in trapped_after]
 
     def _never_clearable_roots(self, proj, ids: list[str]) -> set[str]:
-        """The subset of ``ids`` that a sweep does NOT clear by classification.
+        """The subset of ``ids`` that no pass can clear (#15691).
 
-        Per-id mirror of `_unsweepable_dirty_roots`'s return —
-        ``(points & edge_bearing) - (participants - shaped_inputs)`` — read for
-        what it decides here: that set is the part of a sweep's clearing rule
-        which does not depend on a pass having AFFECTED the root. Subtracting
-        ``shaped_inputs`` from ``participants`` is what puts a #9269 shaped input
-        INTO it (so a shaped input IS swept); every OTHER operator-ish node — a
-        top-level operator, a ``create_point(op_type=…)`` hybrid, an edge-less
-        operator — stays out of it and is retained until a pass affects it, which
-        for an operator never happens. Hence:
+        ``_sweep_dirty_roots`` clears ``affected ∪ _unsweepable_dirty_roots``, so
+        a root survives unless a pass AFFECTS it or the sweep classifies it as
+        never-affectable. A root that persists is permanent: the flag never
+        clears, ``stale_backlog`` never drains, ``_auto_dream_mode()`` returns
+        'local' forever.
 
-            trapped = OPERATOR_ISH(ids) - shaped_inputs(ids)
+        Which ids can be affected is ``ep._non_operator``'s question — the one
+        predicate EP uses to decide a node is a CLAIM — so this traps only ids
+        that predicate REJECTS (``is_operator = true`` or any out-of-contract
+        spelling such as the string ``'false'`` or a numeric ``1``), minus the
+        #9269 shaped-input class the sweep clears BY CLASSIFICATION (it is
+        subtracted from ``participants`` in `_unsweepable_dirty_roots`'s formula,
+        which is what lands it in the swept set).
 
-        ``_unsweepable_dirty_roots`` itself is not called: it derives its
-        candidate set from ``self._dirty_roots``, not from an argument.
+            trapped = ¬ep._non_operator(ids) − shaped_inputs(ids)
+
+        ⛔ A ``create_point(op_type=…)`` HYBRID is NOT trapped: its
+        ``is_operator`` is ``false``, so ``ep._non_operator`` admits it as a claim
+        and a pass clears it like any other claim (measured: a 3-input factor
+        clears it and leaves no root). Trapping it would drop a marking the belief
+        really needed.
         """
         if not ids:
             return set()
         batch = sorted(ids, key=str)  # `key=str`: ids are not necessarily str
-        op_ish = {r[0] for r in proj.g.query(
+        not_a_claim = {r[0] for r in proj.g.query(
             "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
-            f"WHERE {self._OPERATOR_ISH.format(a='n')} RETURN DISTINCT n.id",
+            f"WHERE NOT {self._NON_OPERATOR.format(a='n')} RETURN DISTINCT n.id",
             params={"ids": batch},
         ).result_set}
-        if not op_ish:
+        if not not_a_claim:
             return set()
         # #9269: an operator-SHAPED node that is an operator-ish node's INPUT is
         # the one operator-shaped class the sweep clears by classification.
@@ -43699,9 +43715,9 @@ class TortoiseSDK:
             "UNWIND $ids AS pid MATCH (o:Point)-[:IMPL|NAND]->(n:Point {id: pid}) "
             f"WHERE {self._OPERATOR_ISH.format(a='o')} "
             f"AND {self._OPERATOR_SHAPED.format(a='n')} RETURN DISTINCT n.id",
-            params={"ids": sorted(op_ish, key=str)},
+            params={"ids": sorted(not_a_claim, key=str)},
         ).result_set}
-        return op_ish - shaped_inputs
+        return not_a_claim - shaped_inputs
 
     def _mark_dirty(self, point_ids: list[str], *, ep_version: int | None = None,
                     pre_stamped: set[str] | None = None) -> None:

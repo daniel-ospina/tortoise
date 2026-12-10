@@ -559,26 +559,27 @@ _UNRESOLVED = {
     # reach: it exists to resolve the ids `_mark_dirty` must stamp, and the stamp
     # itself happens inside `_mark_dirty` under the calling door's lane.
     "_belief_point_ids",
-    # #15691: `_claims_only` is the second half of that resolution — it drops
-    # operator-shaped ids and substitutes their `IMPL|NAND` targets. Its two
-    # statements are `UNWIND $ids MATCH (n:Point {id: pid}) WHERE <shape>
-    # RETURN n.id` and `UNWIND $ops MATCH (o {id: oid})-[:IMPL|NAND]->(c:Point)
-    # WHERE <plain> RETURN c.id` — reads, with no SET/CREATE/MERGE/DELETE/REMOVE,
-    # no write procedure, and no record appended. Same posture as the row above:
-    # it exists to decide what `_mark_dirty` should stamp, and the stamp happens
-    # in `_mark_dirty` under the calling door's lane.
+    # #15691: `_claims_only` is the substitution half of that resolution — it
+    # drops the ids no pass can clear and substitutes their `IMPL|NAND` targets.
+    # Its only statement is `UNWIND $ops MATCH (o:Point {id: oid})-[:IMPL|NAND]->
+    # (c:Point) WHERE <plain claim> RETURN DISTINCT c.id` — a read, with no
+    # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and no record appended
+    # (its other two handle reaches are through `_never_clearable_roots`, the row
+    # below). Same posture as the row above: it exists to decide what `_mark_dirty`
+    # should stamp, and the stamp happens in `_mark_dirty` under the calling
+    # door's lane.
     "_claims_only",
-    # #15691: `_never_clearable_roots` is the classification half — the per-id
-    # mirror of `_unsweepable_dirty_roots`'s return, which cannot be called with
-    # an arbitrary id list (it derives its candidates from `self._dirty_roots`).
-    # Its three statements are `UNWIND $ids MATCH (n:Point {id: pid}) WHERE
-    # <operator-shaped> RETURN n.id`,
+    # #15691: `_never_clearable_roots` is the classification half — it answers
+    # which candidate ids no pass can clear. `_unsweepable_dirty_roots` cannot be
+    # reused for it: that one derives its candidates from `self._dirty_roots`, not
+    # from an argument. It issues TWO statements, both anchored on the id batch:
+    # `UNWIND $ids MATCH (n:Point {id: pid}) WHERE NOT <ep._non_operator>
+    #  RETURN DISTINCT n.id` and
     # `UNWIND $ids MATCH (o:Point)-[:IMPL|NAND]->(n:Point {id: pid}) WHERE
-    # <operator-ish o> RETURN n.id`, and
-    # `UNWIND $ids MATCH (n:Point {id: pid})-[:IMPL|NAND]-(d) WHERE <epistemic d>
-    #  RETURN n.id` — reads, with no SET/CREATE/MERGE/DELETE/REMOVE, no write
-    # procedure, and no record appended. It decides what `_mark_dirty` should
-    # stamp; the stamp happens in `_mark_dirty` under the calling door's lane.
+    #  <operator-ish o> AND <shaped n> RETURN DISTINCT n.id` — reads, with no
+    # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and no record appended.
+    # It decides what `_mark_dirty` should stamp; the stamp happens in
+    # `_mark_dirty` under the calling door's lane.
     "_never_clearable_roots",
     # #11823/#12116: both are pure READ censuses whose statements interpolate a
     # shared predicate builder (`epistemic_disjunction`; `_propagation_counts`
