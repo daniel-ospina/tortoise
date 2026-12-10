@@ -5036,7 +5036,9 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
       spent — the arm returns before ``summary.deferred`` and before the ordinary
       backoff write — because no wait clears it, and the four attempt charges the
       pre-#14700 code spent on it (doubling from a 30 s first window) were the
-      defect. This row is the one #14700 added, so it is named here rather than
+      defect: QUARANTINING collapses that cycle to the single window above, so
+      three of the four charges are gone and the fourth is the one
+      ``_quarantine_entry`` keeps. This row is the one #14700 added, so it is named here rather than
       left to be inferred from the two ``409`` rows above.
     * ``5xx`` / transport / ``408`` / ``3xx`` — charged: YES; recorded: NO.
     * a PERMANENT refusal (``422``/``400``/…) — charged: NO and not deferred at
@@ -5049,20 +5051,27 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     nothing re-POSTs the entry on its own, while ``_quarantine_entry`` still
     advances ``attempts`` and ``next_attempt_at_ms`` ON PURPOSE — a content change
     that rebuilds the meta starts from a fresh, backoff-gated attempt instead of
-    re-POSTing a still-refused payload at turn cadence, and a re-armed entry
-    therefore rides its own window (``reset_backoff=False``). The axis above is
-    the DEFERRAL, which is why both quarantine rows read "charged: NO".
+    re-POSTing a still-refused payload at turn cadence. That window is then kept by
+    the AUTOMATIC re-arm only (``rearm_policy_parked_entries`` →
+    ``clear_terminal_failure(reset_backoff=False)``), while the human
+    ``--retry-terminal`` deliberately ZEROES it (``reset_terminal_entries`` takes the
+    default ``reset_backoff=True``, so the same drain retries now). The axis above
+    is the DEFERRAL, which is why the policy row reads ``deferred: NO`` and the
+    permanent-refusal row ``charged: NO and not deferred at all``.
 
     So "charged to attempts" does NOT imply "not recorded", and "recorded" does
     not imply "box-level charging" — the two questions are answered separately,
     by ``_flush_one`` and by ``_is_recordable_conflict`` respectively.
 
-    A pass that attempted nothing earns no state of its OWN: it may still COPY A
-    STANDING REFUSAL FORWARD (the carry — when the parked evidence is still there,
-    or when the scan could not read it and therefore proves nothing), and it may
-    CLEAR one whose parked entries are positively gone, but it never names a fresh
-    cause. An entry inside its backoff window was not retried, so the earlier
-    refusal is still the last thing known about it.
+    A pass that attempted nothing earns no REFUSAL state of its own: it may still
+    COPY A STANDING REFUSAL FORWARD (the carry — when the parked evidence is still
+    there, or when the scan could not read it and therefore proves nothing), it may
+    CLEAR one whose parked entries are positively gone, and it may RECORD A CLAIM
+    EXCLUSION it hit (``claim_unavailable`` — a different fact, decorated onto
+    whatever state it earned or carried). What it cannot do is name a fresh
+    ``reason``: every refusal arm needs an attempt. An entry inside its backoff
+    window was not retried, so the earlier refusal is still the last thing known
+    about it.
     ``draining``/``inactive``/``unreadable`` are DERIVED from the
     spool and the credential on each line, never stored.
     """
@@ -5486,10 +5495,12 @@ def _flush_claimed(
     #
     # ⛔ NOT AS A PREFIX OF THE LOOP (review finding, P1): collected inside it, the
     # count stopped at the first `break` — a capacity stop or a lost claim — so a
-    # pass that broke early published `policy_parked == 0` while a parked entry was
-    # still on disk, the standing carry was thereby disabled, and the `attempted`
-    # arm wrote `ok`: the false PASS again, through the arm that decides it. The Pi
-    # leg pre-scans all of `ranked` for the same reason
+    # pass that broke early saw a TRUNCATED parked set while a parked entry was still
+    # on disk: the RE-ARM list was a prefix, so a filing pass re-armed only the
+    # entries it had walked and the ones past the break stayed terminal with nothing
+    # left to retry them. (Before the carry moved to a record-time scan, this same
+    # truncation also disabled the carry and let the `attempted` arm write `ok`.)
+    # The Pi leg pre-scans all of `ranked` for the same reason
     # (`tortoise-capture.ts` `policyParked`); THIS is what makes the two agree.
     # ⛔ AND IT IS COUNTED BEFORE THE `only_session_id` FILTER, so a TARGETED pass
     # (the SessionEnd flush) sees the parked set it must re-arm too.
@@ -5590,10 +5601,12 @@ def _flush_claimed(
     # entries waited on a human `--retry-terminal` AND the record flipped to `ok` on
     # this very pass, so the drain line and the health line both read healthy with the
     # turns still unfiled — the false PASS this PR exists to remove.
-    # ⛔ AND THE COUNT IS PUBLISHED EVEN WHEN NOTHING FILED, because the RE-ARM is
-    # gated on it. ⛔ NOT the standing carry: `_record_capture_status` asks its own
-    # question at RECORD time (`policy_parked_ids(root)`), because the record is
-    # written at pass END and a peer may park inside our window.
+    # ⛔ AND THE COUNT IS STILL PUBLISHED WHEN NOTHING FILED, because it is this
+    # pass's own PASS-START observation (the Pi leg's ``policyParked`` twin, pinned by
+    # the tests) — NOT because anything downstream gates on it: the RE-ARM below
+    # reads the local list plus ``summary.filed > 0``, and the standing carry asks
+    # its own question at RECORD time (``policy_parked_ids(root)``), because the
+    # record is written at pass END and a peer may park inside our window.
     summary.policy_parked = len(policy_parked)
     if summary.filed > 0 and policy_parked:
         rearm_policy_parked_entries(root, policy_parked)
@@ -6127,8 +6140,9 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # record FIRST, then marks the entry `terminal_failure` and KEEPS the turn
         # log (#7708 — the bytes on disk may be the only copy).
         # `--retry-terminal` re-arms it the moment recording is switched back on,
-        # so nothing is lost; what is dropped is four attempt charges on a
-        # condition no wait can lift (doubling from a 30 s first window), and the
+        # so nothing is lost; what is dropped is three of the four attempt charges on
+        # a condition no wait can lift (the cycle collapses to the single window
+        # `_quarantine_entry` keeps), and the
         # mislabelling that made an operator read an org
         # policy as a quota story.
         #
