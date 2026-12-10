@@ -2908,3 +2908,53 @@ def test_the_CALLEE_point_arm_withholds_a_hybrid_sources_payload_too(tmp_path):
     # …and the plain-Point contract is unchanged: `""` is the documented value
     # there, because the map IS publishable and the key exists.
     assert plain_chain["point"]["authoredBy"] == "", plain_chain
+
+
+def test_the_CALLEE_point_arm_withholds_when_the_label_read_finds_no_row(
+        tmp_path, monkeypatch):
+    """#14630, the arm's FAIL-CLOSED branch — an absent label read must not assume ``Point``.
+
+    The point arm is two statements: `_get_point` returns the properties, then
+    `labels(p)` is read. A node that vanishes between them — a concurrent
+    delete, a stale replica if one is ever configured — leaves the label set
+    UNKNOWN, and ``label_set_publishable`` denies an empty set on purpose
+    ("DENY BY DEFAULT INCLUDES ABSENCE"). The arm must therefore withhold.
+
+    ⛔ WHY THIS IS A SECOND TEST. The sibling above grades a FOUND row, so it
+    cannot see the default: reverting ``else []`` to ``else ["Point"]`` left the
+    whole suite green, and that default is the one branch that fails OPEN — for
+    a hybrid ``(:Point:Source)`` an assumed publishable label publishes the
+    stored body this PR exists to withhold. The vanish is produced without
+    stubbing the read path: ``_get_point`` is wrapped so it still returns what
+    it read, then deletes the node, so the labels read that follows genuinely
+    matches nothing.
+    """
+    url = "https://example.test/point-arm-vanish-14630"
+    secret = "VANISHING HYBRID BODY THAT MUST NOT RIDE THE POINT ARM"
+    hybrid_id = "hybrid-point-vanish-14630"
+    with _graph(str(tmp_path / "g.db")) as ha:
+        sdk = _sdk(ha)
+        try:
+            sdk._get_proj().g._query(
+                "CREATE (n:Point:Source {id:$i, url:$u, content:$c})",
+                params={"i": hybrid_id, "u": url, "c": secret},
+                read_only=False)
+            real_get_point = sdk._get_point
+
+            def _vanishing_get_point(pid, **kwargs):
+                props = real_get_point(pid, **kwargs)
+                if pid == hybrid_id and props:
+                    sdk._get_proj().g._query(
+                        "MATCH (p:Point {id:$i}) DETACH DELETE p",
+                        params={"i": pid}, read_only=False)
+                return props
+
+            monkeypatch.setattr(sdk, "_get_point", _vanishing_get_point)
+            chain = sdk._provenance(hybrid_id)
+        finally:
+            sdk.close()
+
+    assert chain["point"]["id"] == hybrid_id, chain
+    assert secret not in repr(chain), (
+        "the point arm published a stored body from a node whose label set it "
+        "could not read — an absent label read must fail CLOSED (#14630)")
