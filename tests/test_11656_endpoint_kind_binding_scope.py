@@ -332,7 +332,7 @@ class TestTheInventoryTheScopeCites:
     (#15195's charged-set decision moved it again), and a remembered one is what reddened
     `main`. What IS graded is the SHAPE of the inventory — the routing, the mechanism set, the
     kind/axis map, and the per-declaration IDENTITY of which predicates and which universes are
-    involved (that identity IS the shape, so `test_the_repeated_predicates_are_addresses_contains_targets`
+    involved (that identity IS the shape, so `test_every_repeated_predicate_carries_kinds_on_distinct_pairs`
     and `test_the_declarations_a_naive_binding_test_would_disable_are_fourteen` are shape assertions,
     not remembered totals) — while the aggregate figures
     live in the census artifact

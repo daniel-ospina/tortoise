@@ -89,9 +89,12 @@ two arms comparable: the instrument and the model route are unchanged, and only 
    rows flipped, five of them from miss to match. That is the opposite of the earlier
    cross-commit reading, and it is the reading the controlled design licenses.
 2. **The over-broad assignment had `architecture` as its own biggest recipient** (8 of 45 in the
-   control), and every one of those 8 was a miss. With it gone, five of them went to the word the
-   list actually names (`rule`). This is the plausible mechanism the ruling asserts — the label
-   the model reaches for because it is vague — and the arm measures it rather than repeating it.
+   control), and every one of those 8 was a miss. With it gone, **four of them moved to their own
+   row's reference word** (`rule`; rows 13, 14, 18 and 24). A fifth (row 15) also went to `rule`, but
+   that row's reference word is `decision`, so it is **still a miss** and is not counted as a
+   recovery — five assignments went to `rule`, four are recoveries. This is the plausible mechanism
+   the ruling asserts — the label the model reaches for because it is vague — and the arm measures
+   it rather than repeating it.
 3. **One row moved the wrong way** (row 7: `rule` → `workflow`). A single-run A/B cannot say
    whether that is the change or the model; it is reported because a net gain that hides a
    regression is not a measurement.
