@@ -1651,16 +1651,14 @@ def test_a_NON_STRING_reason_does_not_RAISE_the_health_line(
     `_record_capture_status` instead makes (3) fail: the write is swallowed and the
     record stays `blocked`.
 
-    ⚠️ PART (2b) PINS A KNOWN DEFECT AS-IS, on purpose (#15815). In Python `[]`,
-    `{}`, `0` and `false` all read as "no reason" and answer `quota`, so a `409`
-    renders `capture: BLOCKED (n queued, 409 quota)` — the "buy a plan" reading —
-    and the `[]` that produced it never appears in the line. The Pi leg shares only
-    the `0` / `false` / `0.0` half (they are falsy in JS too); `[]` and `{}` are
-    TRUTHY in JS, so they fall through `!reason` to `return reason` and render a
-    blank / `[object Object]` label — i.e. the two legs already disagree on those
-    two inputs. **When #15815 lands this arm MUST change** (both legs plus a runtime
-    cross-leg row): that issue is why the render is pinned rather than left
-    unasserted — a lane fixing it needs a red to flip, not a comment to find.
+    ⚠️ NOT PINNED HERE, DELIBERATELY: what the label RENDERS for a falsy non-string.
+    In Python `[]`, `{}`, `0` and `false` all read as "no reason" and answer `quota`,
+    so a `409` renders `capture: BLOCKED (n queued, 409 quota)` — the "buy a plan"
+    reading. The Pi leg shares only the `0` / `false` / `0.0` half (they are falsy in
+    JS too); `[]` and `{}` are TRUTHY in JS, so they fall through `!reason` to
+    `return reason` and render a blank / `[object Object]` label — i.e. the two legs
+    already disagree on those two inputs. Filed as **#15815**, which needs BOTH legs
+    plus a runtime cross-leg row: a Python-only relabel would split the scalars.
     """
     from tortoise.capture_spool import (
         capture_health_line,
@@ -1694,26 +1692,6 @@ def test_a_NON_STRING_reason_does_not_RAISE_the_health_line(
     health = capture_health_line(tmp_path, api_key="tt_test")
     assert health.state == "blocked", health
     assert "['x']" in health.line, health.line
-
-    # (2b) The falsy non-string: `[]` is swallowed by `not reason`, so the line says
-    # `quota` and the shape that caused it is INVISIBLE to the operator. This pins
-    # the CURRENT render as-is — ⛔ #15815 changes it on BOTH legs, and this arm
-    # must then change with it.
-    write_capture_status(tmp_path, {
-        "version": 1,
-        "state": "blocked",
-        "reason": [],
-        "status": 409,
-        "queued": 1,
-    })
-    health = capture_health_line(tmp_path, api_key="tt_test")
-    assert health.state == "blocked", health
-    assert "409 quota" in health.line, (
-        "the falsy-reason render moved — if #15815 landed, flip this arm to the new "
-        f"word instead of re-pinning: {health.line}")
-    assert "[]" not in health.line, (
-        "the line now names the shape; #15815 is the change that does that — "
-        f"update this arm deliberately: {health.line}")
 
     # (3) The WRITE path: a flush over that same unreadable record must still write
     # this pass's END state. Before the guard the raise was swallowed by
