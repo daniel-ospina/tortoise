@@ -234,6 +234,17 @@ SUBJECTS = {
     "core:role": "A role — a defined function or position held by a person or a team",
     "core:legalPerson": "A legal person — an entity with legal standing (company, foundation, org)",
     "core:naturalPerson": "A natural person — an individual human being",
+    # #15707 (owner ruling 2026-12-09, 4C): `agent` is a SUBJECT identity — the
+    # non-human actor an assertion can be `authoredBy`, alongside the human
+    # `naturalPerson`. It moved here from the Object axis: an authority question
+    # ("whose claim is this, and what weight does it carry?") is about an actor,
+    # and `:Subject` is the actor layer. A HARNESS or a tool remains an `Object`
+    # (`core:tool`) — the mechanism that ran, not the identity that asserted.
+    # Aligned with W3C PROV-O `prov:SoftwareAgent`, which types a software agent
+    # as an Agent, not an Entity.
+    "core:agent": "An agent — a non-human actor (a software/AI agent) whose "
+                  "assertions can be attributed; not a person and not a "
+                  "tool: the identity that asserted, not the mechanism that ran",
 }
 
 POINTS = {
@@ -720,7 +731,7 @@ def _pack_hints_text(master: dict | None) -> str:
 
 CORE_OBJECT_KEYS = (
     "core:Project", "core:WorkItem", "core:Problem", "core:tag",
-    "core:user", "core:skill", "core:tool", "core:agent",
+    "core:user", "core:skill", "core:tool",
     "core:workflow", "core:agreement", "core:standard", "core:other",
     "core:strategy", "core:plan", "core:goal", "core:target",
     # #7860 step 1: `indicator` is a core Object kind — the DEFINITION a goal is

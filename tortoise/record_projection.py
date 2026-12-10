@@ -3433,6 +3433,17 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     # cache is the projection). `test_record_projection`'s storable-primary leg
     # is what keeps that distinction honest.
     "agent_id",
+    # #15707 axis 3: the recording-audit trailer is ENVELOPE metadata, never a
+    # node property. `projection/entities.py::_META_KEYS` is its GRAPH half
+    # (the `agent_id` precedent directly above), and the record half is here so
+    # a record-sourced rebuild cannot materialize a property the journal replay
+    # never writes.
+    # ⚠️ It is deliberately NOT in `ENVELOPE_KEYS`: that set also filters the
+    # DURABLE `public.journal_event.payload`, so adding it there would truncate
+    # the record's own event stream — the exact `agent_id` divergence (`#9078`)
+    # this comment's paragraph describes.
+    "recorded_by",
+    "recording_context",
     # #10017 R2: a PLACEMENT declaration, not a derived value.
     # ⛔ This is the RECORD's strip set, and deleting it as "redundant now that
     # the column exists and the schema refuses it" would be a silent data

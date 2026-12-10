@@ -98,9 +98,10 @@ EVENT_KINDS = {"meeting", "decision", "experiment", "deployment", "review",
                "friction", "extraction", "documentCreated", "roleCreated",
                "pointAdded", "sessionCaptured", "AgentSession",
                "humanApproval", "milestone", "occurrence", "turn"}
-SUBJECT_KINDS = {"organization", "team", "role", "legalPerson", "naturalPerson", "other"}
+SUBJECT_KINDS = {"organization", "team", "role", "legalPerson", "naturalPerson",
+                "agent", "other"}
 OBJECT_KINDS = {
-    "Project", "WorkItem", "Problem", "tag", "user", "skill", "tool", "agent",
+    "Project", "WorkItem", "Problem", "tag", "user", "skill", "tool",
     "workflow", "agreement", "standard", "other", "strategy", "plan", "goal", "target",
     # product-strategy pack — #15643: `architecture` → `component` + `interface`.
     # ⚠️ This hand-copied fallback is PARTIAL, and only reached on a box that
