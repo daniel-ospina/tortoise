@@ -2,7 +2,7 @@
 
 ## ⚡ STATE AS OF 2026-12-09 — READ THIS BEFORE THE QUESTIONS BELOW
 
-*(outcomes updated 2026-12-10: the two stale imperatives in this section were replaced by what happened.)*
+(outcomes updated 2026-12-10: the two stale imperatives in this section were replaced by what happened.)
 
 **Landed and MERGED:** PR **#15666** (`fix/14936-episode-not-process`, commits `6061c3e434` + `1c40e48794`), merged
 2026-12-09T23:04:00Z. It carries the
