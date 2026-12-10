@@ -318,11 +318,13 @@ def test_no_source_is_advised_where_the_remedy_works(tmp_path):
     advisory suppression back to `{} if _source_spec or _source_gap` — the
     subject arm then reports a remedy it cannot honour, wires nothing, or goes
     silent, and the graph assertions below fail. (There is no Subject branch left
-    to revert: that is the change.) ⛔ The MESSAGE half is graded by the
-    `source={'url':` assertion below, not by this docstring: a revert that
-    restored only the retired `_NO_SOURCE_SUBJECT_MESSAGE` sentence, keeping the
-    unified remedy, would otherwise leave every row here green (#15744 review
-    P3 — a claimed mutation leg no assertion could red).
+    to revert: that is the change.) ⛔ The MESSAGE half is graded by what ONLY
+    the retired `_NO_SOURCE_SUBJECT_MESSAGE` said, asserted ABSENT below: a
+    revert that restored that sentence while keeping the unified remedy would
+    otherwise leave every row here green (#15744 review P3). ⚠️ The retired
+    sentence ALSO names `source={'url':`, so the shape cannot be the
+    discriminator — and asserting a live sentence verbatim would false-block the
+    next rewording, so only the retired claims are forbidden.
     """
     sdk = _sdk(tmp_path)
     proj = sdk._get_proj()
@@ -339,14 +341,21 @@ def test_no_source_is_advised_where_the_remedy_works(tmp_path):
             f"type={t}: an unsourced write is a provenance gap on EVERY type — "
             "the door can now fix it, so staying silent would hide it")
         remedy = adv.get("remedy") or {}
-        # ⛔ THE SENTENCE IS GRADED, NOT JUST THE STRUCTURED REMEDY (#15744
-        # review P3). The retired per-type `_NO_SOURCE_SUBJECT_MESSAGE` said an
-        # inline source "CANNOT be attached to a :Subject"; a revert that
-        # restored only that sentence would leave the remedy assertions above
-        # green, so the prose is asserted to name the inline shape itself.
-        assert "source={'url':" in (adv.get("message") or ""), (
-            f"type={t}: the advisory's SENTENCE must name the inline source "
-            "shape this door honours on every type now")
+        # ⛔ THE SENTENCE IS GRADED BY WHAT ONLY THE RETIRED ONE SAID (#15744
+        # review P3, then P2 — the first cut of this assertion did not red).
+        # The retired per-type `_NO_SOURCE_SUBJECT_MESSAGE` said an inline
+        # source "CANNOT be attached to a :Subject" and routed the caller
+        # through an Event; the unified sentence says the opposite. Both
+        # messages name `source={'url':`, so the SHAPE cannot discriminate a
+        # revert — the refusal and its Event detour can, and they are asserted
+        # ABSENT so a rewording of the live sentence stays free.
+        msg = adv.get("message") or ""
+        for _retired in ("CANNOT be attached to a :Subject",
+                         "chain is through an Event",
+                         ":performs"):
+            assert _retired not in msg, (
+                f"type={t}: the advisory still carries the RETIRED refusal "
+                f"({_retired!r}) — no type has that gap any more: {msg}")
         seen.add(t)
         url = f"https://example.com/{t}-{index}"
 

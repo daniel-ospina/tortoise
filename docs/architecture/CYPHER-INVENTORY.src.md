@@ -97,15 +97,15 @@ population: every tracked `tortoise/**/*.py` except `tortoise/test_*.py`
 door predicate   : re.compile(r"\.(?:ro_)?(?:query|execute)\s*\(")
 verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 
-1,702 occurrences of the door predicate across 121 files
+1,703 occurrences of the door predicate across 121 files
 2,522 occurrences of the verb predicate across 163 files   (upper-bound shape, see below)
 
-1,702  regex door-pattern occurrences
+1,703  regex door-pattern occurrences
   −59  occurrences on a line carrying NO door call (comments and docstrings)
-= 1,643  occurrences on a line carrying a door CALL          [measured]
+= 1,644  occurrences on a line carrying a door CALL          [measured]
   − 0   of those, the AST did not record (residual)
-= 1,643  AST door calls
-= 1,366  classified Cypher statements + 277 non-Cypher door calls
+= 1,644  AST door calls
+= 1,367  classified Cypher statements + 277 non-Cypher door calls
 ```
 
 ⛔ **The predicates, stated exactly as `rg_totals` runs them — and where a shell `rg` diverges.**
@@ -113,9 +113,9 @@ The population is every TRACKED `tortoise/**/*.py` except `tortoise/test_*.py` (
 prints it as `py_files`), scanned as WHOLE TEXT — so `\s` spans a newline, which a line-based `rg`
 cannot do. Measured on this tree:
 
-* `rg -o '\.(ro_)?(query|execute)\s*\(' <those 338 files>` → **1,702** across **121** files: exactly the
-tool's number. A bare `rg … tortoise/` gives **1,708 / 122**, the 6 extra occurrences living in
-the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reproduces **1,702 / 121** on
+* `rg -o '\.(ro_)?(query|execute)\s*\(' <those 338 files>` → **1,703** across **121** files: exactly the
+tool's number. A bare `rg … tortoise/` gives **1,709 / 122**, the 6 extra occurrences living in
+the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reproduces **1,703 / 121** on
 this tree, because
 every excluded test module here is TOP LEVEL, so the glob's scope and `TEST_MODULE`'s scope coincide
 — they would diverge if a nested `tortoise/**/test_*.py` ever appeared.
@@ -166,7 +166,7 @@ exclusion dropped they read **2,192** and **2,511**. The 93-occurrence 2,511→2
 ⛔ **RE-DERIVED at this commit's own tree (main `0802c9836a`) rather than carried, and RE-VERIFIED at the rebase onto `e525e5995dd` where every figure in this paragraph reproduces EXACTLY (2,463 / 2,449 / 2,141 / 2,545 / 2,138 / 2,140 / 2,452 — re-run at that tree, not carried):** every verb figure in the two paragraphs above was **5 lower** in the spelling this commit replaces — the deck read 2,458, `rg -io` 2,444, the no-type-filter pair 2,136 / 2,540, the `.py`-population pair 2,133 / 2,444, and the `-t py` pair 2,135 / 2,447 — and those are on this commit's own `-` lines, so the history is re-derivable rather than asserted. No pin could catch the move, because the verb total is not one of the 25. Each figure above is `rg`'s or the tool's own output at THIS tree, re-measured here rather than carried from the earlier `#13094` re-cut, and the next lane re-runs the commands above rather than quoting these. The 14-occurrence whole-text gap and the 93-occurrence non-`.py` gap are UNCHANGED by the re-cut (2,463 − 2,449 = 14; 2,545 − 2,452 = 93), which is the check that this was a re-measurement and not an arithmetic carry.
 
 The first three rows of the block are measured by the tool (`--json` → `rg_totals`); the **−59** and
-the **= 1,643 on a door-call line** are both counts, not differences.⛔ The **residual** row is
+the **= 1,644 on a door-call line** are both counts, not differences.⛔ The **residual** row is
 the only derived one — it is the gap between the regex's own line-based count and the AST's node
 count, printed so a reader can see the arithmetic close, and a NON-zero there is the signal that the
 two measurements have stopped agreeing. It is also the value the first version of this tool silently
