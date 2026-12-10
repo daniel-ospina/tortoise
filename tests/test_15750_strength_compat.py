@@ -341,7 +341,7 @@ REFUSALS = [
     (0.777, "decisive"),        # would need the missing increase x decisive cell
     (0.9, "decisive"),
     (1.0, "decisive"),
-    (10 ** 400, "[-1, 1]"),     # `float()` overflows — must still refuse, never raise
+    (10 ** 400, "[-1, 1]"),     # `float()` cannot represent it
     (1.5, "[-1, 1]"),           # out of the documented range
     (-1.5, "[-1, 1]"),
     (math.nan, "finite"),
@@ -360,6 +360,23 @@ def test_unsupported_strength_is_refused_with_a_typed_error(
     assert got["code"] == mcp_server.ERR_INVALID, (strength, got)
     assert needle in got["error"], (strength, got["error"])
     assert mitigate.calls == [], (strength, mitigate.calls)
+
+
+def test_an_int_past_the_digits_limit_is_refused_NOT_stringified():
+    """The other half of the same class: 4300 is the REPR limit, not the float one.
+
+    An `int` whose decimal expansion exceeds the interpreter's digit limit raises
+    `ValueError` the moment it is stringified — so a refusal that echoed the value
+    (or a `parametrize` table that let pytest build an id from it) explodes while
+    REPORTING the refusal. The door decides the range on `bit_length()` for this
+    reason, and the row asserts the message without ever converting the number.
+    """
+    huge = 10 ** 5000
+    got = mcp_server.tortoise_adjust_relationship(
+        "op1", reason="huge", strength=huge)
+    assert isinstance(got, dict) and got.get("code") == mcp_server.ERR_INVALID, (
+        "a huge int must refuse with a typed error, never raise")
+    assert "bits" in got["error"] and "[-1, 1]" in got["error"], got["error"]
 
 
 def test_the_increase_decisive_refusal_names_the_way_out(mitigate):

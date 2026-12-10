@@ -9491,19 +9491,24 @@ def _strength_alias_to_modulator(strength: Any) -> tuple[str, str]:
             f"{type(strength).__name__} {strength!r}. The supported spelling is "
             "magnitude= (slight/moderate/strong/decisive) with charge="
             "(increase/decrease).")
-    # ⛔ `float()` can RAISE on a legal `int`: `10 ** 400` is a perfectly good Python
-    # integer (and a legal JSON number) whose magnitude is not representable, so an
-    # unguarded conversion would surface `OverflowError` out of a door whose contract
-    # promises a TYPED refusal for anything off the [-1, 1] scale. pydantic rejects it
-    # on the MCP wire, but every direct caller (tests, embedders, the probe tools)
-    # reaches this line.
-    try:
-        value = float(strength)
-    except OverflowError:
+    # ⛔ DECIDE THE RANGE ON THE INT, BEFORE ANY CONVERSION. `10 ** 400` is a legal
+    # Python integer (and a legal JSON number) that `float()` cannot represent —
+    # `OverflowError` — and an int whose decimal expansion passes the interpreter's
+    # 4300-digit limit raises `ValueError` when it is STRINGIFIED, which is why the
+    # refusal message below reports `bit_length()` instead of the digits. Both would
+    # otherwise escape this door as a traceback for an input its own docstring says
+    # is REFUSED. pydantic rejects them on the MCP wire, but every direct caller
+    # (tests, embedders, the probe tools) reaches this line. `bit_length()` is exact,
+    # cheap, and converts nothing.
+    if isinstance(strength, int) and abs(strength) > 1:
         raise _StrengthAliasRefusal(
-            f"'strength' {str(strength)[:24]}… is outside the documented range "
-            "[-1, 1] — its magnitude IS the band, so 1.0 is the top of the "
-            "scale.") from None
+            f"'strength' is an integer of {abs(strength).bit_length()} bits, "
+            "outside the documented range [-1, 1]: its magnitude IS the band, so "
+            "1.0 is the top of the scale. Pass magnitude=/charge= for anything "
+            "else.")
+    # Safe now: an int that survived the guard has |v| ≤ 1 (exact), and a float
+    # cannot overflow a float conversion.
+    value = float(strength)
     if not math.isfinite(value):
         raise _StrengthAliasRefusal(
             f"'strength' must be a finite number in [-1, 1], got {strength!r}.")

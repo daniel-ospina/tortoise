@@ -627,7 +627,10 @@ def _tool_request(approved: str, door: str, s: dict):
         "adjust_relationship": (
             # ⛔ #15750: this row drove the pre-#14936 `strength=` spelling, which the
             # live door no longer accepts as a free number. On main it therefore
-            # answered a `TypeError` (row red) — and once the DEPRECATED alias
+            # answered an UNEXPECTED-KEYWORD VALIDATION ERROR and the row was red
+            # (`TypeError` is what a direct Python caller sees; this instrument
+            # speaks JSON-RPC `tools/call`, so pydantic rejects the keyword first) —
+            # and once the DEPRECATED alias
             # landed, the same POSITIVE 0.25 resolved to `increase` x `slight`, i.e.
             # a BOOST written by a payload whose reason says "weakens", with a
             # predicate (`mitigation_strength == 0.25`) that could never pass again.
