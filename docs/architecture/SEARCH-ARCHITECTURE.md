@@ -624,7 +624,8 @@ general one would be the over-read this section refuses elsewhere. Note the inst
 latency. #12766's §10 records the background build as *"not attributed"* and
 calls the mitigation *"a proposal, not a behaviour"*. It is **not measured on the payload this measurement
 owns**, so it is a candidate remedy, not a settled one — the mechanism would be widening
-`restore_graph_key_safe`'s drop set, not relocating text search. The residual cost is exactly what §1.5 item 3
+`restore_graph_key_safe`'s drop set, which is a different question from the text-index placement §6.2
+has already settled (a store with an armed record text reader builds no fulltext index to drop). The residual cost is exactly what §1.5 item 3
 already reserves: re-materialising a window still peaks at **4.9–5.9×** its resting size (the policy table below),
 and that peak is a graph-memory peak, not an index one.
 
@@ -635,6 +636,14 @@ range answer stays where it was actually measured, and it is partial: #12766 §1
 block, 329 ms window / 217.6 ms caught, and *consistent* with — not measured as — a block at 20 000
 nodes) and #12768 (a payload-carried range index answers **short** after a restore — a correctness
 surface that outranks this scheduling one). Nothing here should be read as closing the range leg.
+
+⛔ **"The index that stays" no longer means what this paragraph's earlier form meant, and the
+STATUS is §6.2 above.** §6.2's decision item 2 (*the text index stays in the graph*) was REVERSED
+by the owner on 2026-12-07 (`#15597`): the graph keeps its fulltext index **only where no record
+text reader is armed** (`tortoise/graph_text_index.py` → `record_lexical.armed()`), and the moves
+above are the cost of that surviving fallback leg. Read the ✅ as *"if this store's window keeps a
+fulltext index, that index blocks, and it is the cheaper one"* — not as a case for keeping one on a
+store that has an armed reader, where the index is not built at all.
 
 **The unit of RESIDENCY is a CLOSED component, not a node.** A pinned hub whose neighbours were evicted
 pays for the node and still cannot complete the walk. Pinning closed neighbourhoods (1–2 hops) also

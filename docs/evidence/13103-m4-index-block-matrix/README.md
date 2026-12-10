@@ -51,10 +51,18 @@ arm's cycle — not one baseline stretched across all four. The per-arm values a
 > `SEARCH-ARCHITECTURE.md` §7 and is always named.
 
 `docs/architecture/SEARCH-ARCHITECTURE.md` §7's window **removes** the vector index from the graph
-(`docs/architecture/STORAGE-ARCHITECTURE.md` §12.1c) and **KEEPS** the fulltext index
-(`docs/architecture/SEARCH-ARCHITECTURE.md` §6.2 decision item 2). The record says of itself that
-the block was *"measured for the VECTOR index; whether a fulltext or range index blocks a restore
-the same way is not measured in that record"* — and hands that leg to M4.
+(`docs/architecture/STORAGE-ARCHITECTURE.md` §12.1c) and **KEEPS** the fulltext index **on the
+stores that still carry one**. ⚠️ **That second half is no longer "because the index stays in the
+graph"** — §6.2's original decision item 2 (the text index stays in the graph) was **REVERSED by
+the owner on 2026-12-07 (`#15597`)**, and the move shipped: text reads go to the record first and
+the graph answers the fall-through, so the graph keeps its fulltext index **only where no record
+text reader is armed** (`tortoise/graph_text_index.py` → `record_lexical.armed()`; the embedded
+lane, a self-hosted graph with no Postgres, or a record whose text leg was not set — unless an
+operator pins `TORTOISE_GRAPH_FULLTEXT_INDEX`). **The block this record measures is the cost of
+that surviving fallback leg**, which is exactly the cost §6.2's STATUS block cites as the reason
+the move was made. The §7 record says of itself that the block was *"measured for the VECTOR
+index; whether a fulltext or range index blocks a restore the same way is not measured in that
+record"* — and hands that leg to M4.
 
 `docs/evidence/12766-fulltext-restore/` settled the fulltext leg: it **does** block, 0.405 s
 restore / 358.9 ms bystander at 20 000 nodes. That record is the prior work and this one extends it
@@ -201,16 +209,22 @@ window pays on the way out as well as on the way back.
 
 **Yes — the window's fault-in has a real cross-tenant stall, and the number is 319 ms at 20 000
 nodes and 1.57 s at 90 000.** A kept `db.idx.fulltext` blocks the whole instance exactly as the
-vector index did; it is simply the cheaper of the two.
+vector index did; it is simply the cheaper of the two. ⚠️ **"A kept index" means a store that
+still carries one** — since `#15597` that is the fallback case (no armed record text reader; §1
+above), not every store.
 
-That does **not** make "drop the fulltext index from the graph" the change the measurement
-supports, and the distinction is the point of this section:
+That does **not** make "drop the fulltext index from the graph" the change this measurement argues
+for, and the distinction is the point of this section:
 
-- **Moving text search out of the graph** (the `STORAGE-ARCHITECTURE.md` §12.1c treatment the vector index gets) would be a
-  real cost: fulltext search currently runs in-engine over the resident graph, and relocating it
-  means a second text index with its own write path, its own consistency question and its own
-  fetch. **This record does not recommend that**, and it would be a **reopen of `SEARCH-ARCHITECTURE.md` §6.2 decision item
-  2** argued on the issue — not a change this lane made.
+- **Do not read this as an argument against the move to Postgres. The move already happened.**
+  `SEARCH-ARCHITECTURE.md` §6.2's STATUS records the owner's 2026-12-07 ruling (`#15597`) — text
+  search moves to the record, and the graph keeps the index **only where no record text reader is
+  armed** — and it cites this cost as its reason. So this record does **not** recommend relocating
+  text search (there would be nothing left to relocate on an armed store), and it is **not** a
+  reopen of a live decision: it measures what the surviving fallback leg still costs. The one
+  thing this record's numbers *could* be read as supporting is **widening
+  `restore_graph_key_safe`'s drop set** so that even the fallback leg's index does not rebuild
+  across a `RESTORE` — and whether that is armed is not this lane's decision (next two bullets).
 - **The cheap lever was measured by #12766, on THAT RECORD's payload — not on this one.** Dropping
   the fulltext index *before the `DUMP`* took the bystander to **10.6 ms / 41.2 ms** there, because
   the rebuild moves to a background build. ⚠️ **That is not a throughput-free property and this
@@ -230,13 +244,25 @@ supports, and the distinction is the point of this section:
 
 ### ⛔ Contradiction test
 
-The recorded decision in scope is **`SEARCH-ARCHITECTURE.md` §6.2 decision item 2: the fulltext index STAYS in the
-graph.** This lane **does not reverse it and does not propose to reverse it.** It measures its
-cost, and the measurement supports keeping it: the kept path is the cheap index, its **RESTORE** is
-5.5× cheaper than the one the decision removes, and there is a mitigation that moves the pause out
-of the restore (measured by #12766 on its own payload). Nothing here argues for moving fulltext
-search to Postgres — and if a later lane reads these numbers that way, that is **a reopen argued on
-`#13103`/`#4051` with these numbers**, not a change to be made in an evidence record.
+The recorded decision in scope is **`SEARCH-ARCHITECTURE.md` §6.2 — REVERSED on 2026-12-07 by the
+owner's ruling recorded there (`#15597`): the text index has MOVED to the record, and the graph
+keeps it only where no record text reader is armed.** This lane **does not reverse that decision
+and does not propose to** — it produces the number the decision was made on, and the number the
+surviving fallback leg still pays.
+
+⛔ **The earlier form of this section named "§6.2 decision item 2: the fulltext index STAYS in the
+graph" as the live decision and concluded that "the measurement supports keeping it". That was
+false at the merge target and is corrected here** (M4 review, cycle 1, caught against
+`SEARCH-ARCHITECTURE.md:311` and `:962`): item 2 is the *pre-move* decision, it was reversed, and
+`tortoise/graph_text_index.py` implements the reversal. Nothing in this record measures an armed
+store — where the index is not built at all, a restore rebuilds none of it, and this harness never
+builds one on such a store.
+
+What the numbers do **not** license is a *reversal of the reversal* — reading "fulltext is the
+cheap index" as a case for putting text search back in the graph. The 5.5× is the fulltext arm
+against the vector arm **on one engine and one payload**; it says the vector leg was the expensive
+one, not that either belongs in the graph. If a later lane wants that argument, it is **a reopen
+argued on `#13103`/`#4051` with these numbers** — not a change to be made in an evidence record.
 
 `#13082` (the graph is a capped projection, the record is the source of truth) and `#13989`
 (curate, don't refuse) govern the surrounding design; neither is touched or contradicted here.
