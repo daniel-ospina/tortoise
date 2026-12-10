@@ -334,10 +334,14 @@ def test_every_mappable_strength_lands_on_a_real_ladder_cell(mitigate):
 
 #: `0.777` is the `increase` x `decisive` hole; the rest are off-scale or
 #: unreadable. All are refused (a clamp would be a different declaration).
+#: `10 ** 400` is the edge review cycle 5 found: a LEGAL `int` (and a legal JSON
+#: number) whose magnitude `float()` cannot represent, so an unguarded conversion
+#: raised `OverflowError` out of a door that promises a typed refusal.
 REFUSALS = [
     (0.777, "decisive"),        # would need the missing increase x decisive cell
     (0.9, "decisive"),
     (1.0, "decisive"),
+    (10 ** 400, "[-1, 1]"),     # `float()` overflows — must still refuse, never raise
     (1.5, "[-1, 1]"),           # out of the documented range
     (-1.5, "[-1, 1]"),
     (math.nan, "finite"),

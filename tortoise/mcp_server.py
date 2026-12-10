@@ -9433,10 +9433,16 @@ def tortoise_supersede_knowledge(old_id: str, new_id: str,
 #   moderate | strong   1 - sqrt(0.625 x 0.50) = 1 - 0.55902 = 0.44098 -> 0.441
 #   strong | decisive   1 - sqrt(0.50 x 0.10)  = 1 - 0.22361 = 0.77639 -> 0.776
 #
-# ALL THREE are IMPORTED from `tortoise.weights` rather than typed again, so this
-# alias and the stored-row migration cannot disagree about where a boundary is,
-# and a ladder edit (say `decisive` to 0.05) moves the alias's own band with it.
-# The third has no counterpart in `legacy_strength_grade` ON PURPOSE: a STORED
+# ALL THREE are IMPORTED from `tortoise.weights` rather than typed here, so this
+# alias cannot disagree with `weights.py` about where a boundary is. ⚠️ DERIVED
+# AT IMPORT is only the THIRD one (`weights.MITIGATION_ALIAS_STRONG_MAX`, computed
+# from `MITIGATION_MODULATOR_LADDER`); the first two are `weights.py`'s TYPED
+# migration constants (`MITIGATION_LEGACY_SLIGHT_MAX`/`_MODERATE_MAX`), because
+# `legacy_strength_grade` grades stored rows against those exact numbers. A ladder
+# edit therefore MOVES the third edge and REDS the test that binds the first two to
+# their derivation (`test_the_shared_band_edges_are_the_stored_row_migration_s`),
+# which is a reviewed decision rather than a silent band change.
+# The third edge has no counterpart in `legacy_strength_grade` ON PURPOSE: a STORED
 # legacy row can never reach `decisive` (`legacy_strength_grade` refuses to move a
 # ≤0.50 number to the x0.10 cell), while a CALLER-SUPPLIED |strength| has the
 # whole [0,1] range to cover — so the fourth band is `weights`' number, used by
@@ -9485,7 +9491,19 @@ def _strength_alias_to_modulator(strength: Any) -> tuple[str, str]:
             f"{type(strength).__name__} {strength!r}. The supported spelling is "
             "magnitude= (slight/moderate/strong/decisive) with charge="
             "(increase/decrease).")
-    value = float(strength)
+    # ⛔ `float()` can RAISE on a legal `int`: `10 ** 400` is a perfectly good Python
+    # integer (and a legal JSON number) whose magnitude is not representable, so an
+    # unguarded conversion would surface `OverflowError` out of a door whose contract
+    # promises a TYPED refusal for anything off the [-1, 1] scale. pydantic rejects it
+    # on the MCP wire, but every direct caller (tests, embedders, the probe tools)
+    # reaches this line.
+    try:
+        value = float(strength)
+    except OverflowError:
+        raise _StrengthAliasRefusal(
+            f"'strength' {str(strength)[:24]}… is outside the documented range "
+            "[-1, 1] — its magnitude IS the band, so 1.0 is the top of the "
+            "scale.") from None
     if not math.isfinite(value):
         raise _StrengthAliasRefusal(
             f"'strength' must be a finite number in [-1, 1], got {strength!r}.")
