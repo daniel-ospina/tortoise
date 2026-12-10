@@ -1595,9 +1595,11 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     problems = []
     # ⛔ AN EMPTY SURFACE IS NOT A CLEAN ONE. With no metric in either receipt
     # nothing was compared, and `not regressions and not still_failing and not
-    # problems` would then read `safe=True` — reachable through the documented
-    # CLI the moment someone hands `--compare` two stored COMPARISON reports
-    # (they carry `tool` and no `metrics`). Everywhere else this tool fails
+    # problems` would then read `safe=True`. The CLI refuses a file with no
+    # `metrics` object at all (that is the "two stored comparison reports"
+    # mistake, exit 2), so this is the last-resort in-process guard for what is
+    # left: a receipt whose `metrics` object is EMPTY on both sides — and for a
+    # caller that imports `compare()` directly. Everywhere else this tool fails
     # closed on absence (a dropped metric is a regression); so does this.
     if not rows:
         problems.append("no metric in either receipt — nothing was compared")
@@ -1832,11 +1834,29 @@ def main(argv: list[str] | None = None) -> int:
                     f"REFUSED: the {side} file is not a receipt (`metrics` must "
                     "be an object of metric -> value)", file=sys.stderr)
                 return 2
+            # ⛔ Every field `compare()` DEREFERENCES, not just `metrics`. A
+            # string `head` or a list `coverage` raised AttributeError out of
+            # here — exit 1, and (before the write path was guarded) with no
+            # `BROKEN:` line either — while the honest answer is still "that
+            # file is not a receipt" (2). Absent is legal: the tests' crafted
+            # receipts carry neither.
+            for key in ("head", "coverage"):
+                value = loaded.get(key)
+                if value is not None and not isinstance(value, dict):
+                    print(
+                        f"REFUSED: the {side} file's `{key}` is not an object",
+                        file=sys.stderr)
+                    return 2
         result = compare(before, after)
         if not args.quiet and args.json != "-":
             print(render_comparison(result))
         if args.json:
-            _write_json(result, args.json)
+            try:
+                _write_json(result, args.json)
+            except Exception as exc:  # the contract, not a guess
+                print(f"BROKEN: cannot write {args.json}: "
+                      f"{type(exc).__name__}: {exc}", file=sys.stderr)
+                return 1
         # 0 is the MEASUREMENT contract ("a baseline failure is still a
         # measurement"); this branch GRADES, so an unsafe comparison is a
         # non-zero verdict — a lane scripting `--compare … && echo improved`
@@ -1854,7 +1874,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     target = args.json or str(_default_receipt_path(receipt["mode"]))
-    _write_json(receipt, target)
+    # The write is part of the run: an unwritable target used to escape as a
+    # traceback with exit 1 and no `BROKEN:` line, which the exit-code contract
+    # above says is the marker of an exit-1 run.
+    try:
+        _write_json(receipt, target)
+    except Exception as exc:  # the contract, not a guess
+        print(f"BROKEN: cannot write {target}: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return 1
     # `--json -` means "the receipt IS stdout": a summary table appended after
     # the JSON makes it unparseable, so both renders are suppressed there.
     if not args.quiet and target != "-":

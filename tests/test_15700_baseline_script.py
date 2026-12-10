@@ -453,10 +453,11 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     assert mismatch["comparable"] is False and mismatch["safe"] is False
 
     # ⛔ An EMPTY metric surface is not a clean comparison: NOTHING was compared,
-    # so `safe` may not be True. Reachable through the documented CLI by handing
-    # `--compare` two stored COMPARISON reports — they carry `tool` and no
-    # `metrics`, so every graded list is empty and a "no regressions" summary
-    # would read as permission with zero rows behind it.
+    # so `safe` may not be True. `main()` refuses a file with no `metrics` object
+    # at all (exit 2), so what is left here is a receipt whose `metrics` object
+    # is EMPTY on both sides — plus any caller that imports `compare()` directly,
+    # where a "no regressions" summary would otherwise read as permission with
+    # zero rows behind it.
     nothing = baseline.compare({"tool": baseline.TOOL}, {"tool": baseline.TOOL})
     assert nothing["rows"] == []
     assert nothing["comparable"] is False
@@ -510,6 +511,22 @@ def test_the_compare_cli_returns_the_documented_grading_verdict(tmp_path, capsys
                            encoding="utf-8")
     assert baseline.main(["--compare", before, str(wrong_shape), "--quiet"]) == 2
     assert baseline.main(["--compare", str(wrong_shape), before, "--quiet"]) == 2
+    # …including the fields `compare()` dereferences but the first gate did not
+    # check: a string `head` / a list `coverage` used to raise AttributeError out
+    # of `main()` (exit 1) instead of refusing the file.
+    for key, bad in (("head", "3e7e47bc"), ("coverage", [1, 2])):
+        payload = json.loads(Path(before).read_text(encoding="utf-8"))
+        payload[key] = bad
+        path = tmp_path / f"bad_{key}.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        assert baseline.main(["--compare", before, str(path), "--quiet"]) == 2, key
+    # An unwritable target is a BROKEN run (1), and it says so — the exit-code
+    # contract's marker is the `BROKEN:` line, not a silent traceback.
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("x", encoding="utf-8")
+    unwritable = blocker / "out.json"
+    assert baseline.main(["--offline", "--json", str(unwritable), "--quiet"]) == 1
+    assert "BROKEN:" in capsys.readouterr().err
 
     # `--json -` means the comparison IS stdout: a summary table appended after
     # it makes it unparseable, so the rendering must be suppressed.
