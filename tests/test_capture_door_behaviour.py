@@ -213,7 +213,18 @@ def test_the_two_lanes_build_structurally_different_graphs(monkeypatch):
 
 
 def test_the_step_witness_forwards_counts_and_never_candidate_text():
-    """The receipt's witness carries COUNTS, never a per-candidate `decisions` row.
+    """The witness helper carries COUNTS, never a per-candidate `decisions` row.
+
+    ⛔ **Scope of this arm, stated because its predecessor measured more than this one can:**
+    it calls the helper (`tortoise.sdk._capture_step_witness`) on a hand-built extractor result
+    and never constructs a receipt or a capture, so it pins the HELPER's shape only. The arm that
+    pinned the PRODUCTION assembly — that `_extract_session_v2` actually puts this helper's output
+    on the receipt (`test_the_production_capture_path_puts_the_witness_on_the_receipt`) — was
+    deleted with the `#7949`/`#9075` suite by `#15731`. The wiring is still covered, but
+    INCIDENTALLY rather than by a named assertion: `tests/test_15428_capture_consolidation_diagnostic.py`
+    reads `receipt["stats"]["step_witness"]["consolidation"]` off a real capture, so reverting the
+    meta fold to `"stats": out.get("stats")` reds there (as a `KeyError`). What is NOT covered any
+    more is the deleted arm's own positive assertions on a real receipt.
 
     `_run_vet_pass` returns `{"stats", "batch", "decisions"}`, and `decisions` holds one
     row per candidate with that candidate's own text. The receipt is the object

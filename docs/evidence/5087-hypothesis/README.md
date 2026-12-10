@@ -360,8 +360,10 @@ uv run python tools/test_lane.py down                     # remove the lane
 DELETED it together with the `#7949`/`#9075` benchmark-document pin suite, so the step this
 recipe used to run (`--dir docs/evidence/5087-hypothesis`) no longer exists and has been removed
 from the block above. Consequences, stated once here rather than re-derived by each reader: nothing
-compares `preregistration.json`'s `document_sha256` against the worktree document any more, nothing
-reads a log's `prereg=` to spot `UNPREREGISTERED`, and the ordering half (the add-epoch comparison
+compares `preregistration.json`'s `document_sha256` against the worktree document any more, no gate
+reads **this bundle's** logs' `prereg=` to spot `UNPREREGISTERED` (⚠️ scoped deliberately: V9 of
+`tools/e1_e2_census_check.py` still does exactly that for the `e1-e2` logs — it is ungraded, so it
+runs only when invoked), and the ordering half (the add-epoch comparison
 this document leans on) no longer runs at all — the claims below describe the gate **as it stood
 while it existed**, and the measured run's provenance rests on the record it already carried, not
 on a live check. Neither `s3_prior_ablation.py` nor the census in `capstone_measure.py` is

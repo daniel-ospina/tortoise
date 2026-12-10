@@ -17,7 +17,7 @@ aboutObjects: "#7949, #9080, #9116, #9736, #9738, #9775, #5333, #8503, #9596, #7
 > `tests/test_7949_e5_population_reconcile.py`, `tests/test_capstone_a_rows_10982.py`,
 > `tests/test_capstone_preregistration_9075.py`, `tests/test_e1_e2_measurement.py` and
 > `tools/capstone_preregistration_check.py`. **Every sentence below that says one of THOSE paths
-> pins, enforces, refuses or reds something describes a check that NO LONGER RUNS.** ⚠️ **The
+> pins, enforces, refuses, reds, passes or runs something describes a check that NO LONGER RUNS.** ⚠️ **The
 > audit's OTHER pins are LIVE and this banner does not touch them** — `tests/test_extractor_v2.py`,
 > `tests/test_value_gate_4899.py`, `tests/test_graph_census_7949.py`,
 > `tests/test_8501_capture_path_anchor.py` and `tests/eval/write_path/test_score_qualifiers.py` all

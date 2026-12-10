@@ -18,8 +18,9 @@ aboutObjects: "#7949, #9080, #9075, #9076, #9077, #9073, #9116, #5199, #5333, #7
 > `tests/test_7949_e5_population_reconcile.py`, `tests/test_7949_e5_section10_writeback.py`,
 > `tests/test_capstone_a_rows_10982.py`, `tests/test_capstone_preregistration_9075.py` and
 > `tests/test_e1_e2_measurement.py`.
-> **So every sentence in this document that says ONE OF THOSE PATHS "guards", "pins", "grades",
-> "reds" or "refuses" something describes a pin that NO LONGER EXISTS** — the numbers below are the
+> **So every sentence in this document that attributes ANY verification to one of THOSE PATHS —
+> whichever verb it uses: "guards", "pins", "grades", "reds", "refuses", "passes", "runs",
+> "enforces" — describes verification that NO LONGER HAPPENS** — the numbers below are the
 > committed evidence of the runs that produced them, not a live re-derivation, and nothing reds if
 > one of those claims is contradicted. ⚠️ Pins OUTSIDE that set are unaffected by this banner —
 > `tests/test_extractor_v2.py`, `tests/test_value_gate_4899.py`, `tests/test_graph_census_7949.py`,
@@ -835,7 +836,10 @@ dependency table, not this section's).
 
 > ⚠️ **What is NOT claimed.** E5's *other* two halves stay green and separate: the scorer regenerates
 > the committed artefact byte-identically (verified above), and §10's write-back pin
-> (`tests/test_7949_e5_section10_writeback.py`) still passes. Neither is E5's registered outcome, and
+> (`tests/test_7949_e5_section10_writeback.py`) **passed until `#15731` deleted it** — no head is
+> claimed for that run: the pin was added by a later commit than this bundle's audit head, as
+> `E1-E5-PROOFS.md` records — so §10's replicated-run table is **ungraded now** and nothing reds if
+> a digit in it is retyped. Neither half is E5's registered outcome, and
 > reporting either as the verdict is the substitution this bundle exists to refuse.
 
 ## E1 / E2 — the `#9889` record: E1 still UNDECIDED (n=1 per arm), E2 would score 8 of 14 on a RE-RUN

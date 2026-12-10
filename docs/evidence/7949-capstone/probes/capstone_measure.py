@@ -5257,8 +5257,10 @@ def build_parser() -> argparse.ArgumentParser:
                              "capstone.log: that file is the shipped REFUSAL "
                              "record, its add-commit predates the "
                              "pre-registration, and a scored table written into "
-                             "it reds tools/capstone_preregistration_check.py's "
-                             "ordering rule permanently)")
+                             "it reddened tools/capstone_preregistration_check.py's "
+                             "ordering rule permanently — that check was deleted with "
+                             "the #7949/#9075 pin suite in #15731, so this refusal is "
+                             "now a convention nothing enforces")
     parser.add_argument("--graph", default=None,
                         help="the disposable graph name (default: derived from "
                              "the head and the clock)")
