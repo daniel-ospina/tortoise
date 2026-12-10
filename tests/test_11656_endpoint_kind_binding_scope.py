@@ -479,8 +479,13 @@ class TestTheInventoryTheScopeCites:
                 axis,
             )
 
-    def test_the_repeated_predicates_are_addresses_contains_targets(self):
-        """D3's evidence, on the correct rows (the corrected §1.3 / brief §4.4)."""
+    def test_every_repeated_predicate_carries_kinds_on_distinct_pairs(self):
+        """D3's evidence, on the correct rows (the corrected §1.3 / brief §4.4).
+
+        The population is a SNAPSHOT and moves with every pack declaration (`#15643` added
+        `hasPart` and `realises` a second time each), so the name says what the row grades —
+        that these predicates repeat — rather than naming three of the seven.
+        """
         bearing = _kind_bearing(_declared_relations())
         counts = Counter(r.get("predicate") for r in bearing)
         repeated = {p: n for p, n in counts.items() if n > 1}

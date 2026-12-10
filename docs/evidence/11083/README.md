@@ -61,7 +61,7 @@ RULE only, because only a computed cell may carry a count.
 | `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev:addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) | **43** (`#15684` added `product-strategy:realises` (`feature → capability`), and `#15643` added the two that make its replacement kinds connectable — `product-strategy:realises` (`component → feature`) + `product-strategy:hasPart`; the 2026-12-08 collapse had already been measured at the base) |
 | `declaration-only` | 0 | **1** (`pm:onBoard`) | **2** (`pm:onBoard`, `product-strategy:mutuallyExclusive`) |
 | `predicate-not-in-allowlist` | 4 (all `pm`) | **0** | **0** |
-| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **51** (`#15195`'s six-to-three collapse replaced `competesWith` + `options` with the one `mutuallyExclusive` row, leaving 48; `#15684` added `realises` (`feature → capability`); `#15643` added `component —realises→ feature` and `component —hasPart→ interface`) |
+| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **51** (`#15195`'s six-to-three collapse replaced `competesWith` + `options` with the one `mutuallyExclusive` row, leaving 48; `#15684` added `realises` (`feature → capability`); `#15643` added `component —realises→ capability` and `component —hasPart→ interface`) |
 
 ⚠️ **The three verdict rows count the 45 `relations[]` rows only**, while `declared
 population` counts **51** rows over BOTH surfaces: the census's `verdicts` filters

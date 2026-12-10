@@ -170,14 +170,36 @@ ontology:
     # is polysemous with Productboard's "grouping bucket", and "interface"
     # means three different things (UML contract / ArchiMate access point /
     # LeanIX reified connection) with three different identity criteria.
+    #
+    # ⛔ The rationale lives HERE, in comments — never in `description`.
+    # `description` is PROMPT TEXT: `_render_master_verbose` emits
+    # `- {kind} — {description}` into the S2/S4 classification prompt and
+    # `compile_kind_index_spec` embeds it, so review bookkeeping in a
+    # description ships into every extraction on the catalog-union path
+    # (#2714/#5163). Stated in-tree at `packs/investment-portfolio-manager/
+    # manifest.yaml:71-77`, pinned for that pack by
+    # `test_kind_descriptions_are_extractor_prose_not_review_bookkeeping`.
+    #
+    # `api` is a TYPE word for `interface`, never a second kind (Backstage's
+    # `kind: API` + `spec.type`): the protocol styles are openapi | asyncapi |
+    # graphql | grpc. `dev:api` stays declared only so stored rows and its
+    # relation endpoint resolve, and it declares no `kindDef` — which is what
+    # keeps it out of the S2 PACK KINDS section and the LLM tail menu. ⚠️ It is
+    # NOT out of the classify-later legacy leg: a declared kind with no
+    # `kindDef` is still synthesized into `compile_kind_index_spec`, and
+    # `classify_items` takes its top-1 with no `kindDef` filter, so that leg can
+    # still assign `api` while the write gate refuses the label (#15715).
+    # A `kindDefs.<kind>.typeValues` key was drafted to carry the styles and then
+    # dropped: it had no ENFORCING reader (nothing could refuse an `interface`
+    # stored with a style outside the list), and rendering it into the
+    # classify-later index text would rotate the npz cache key (#2818).
     component:
       description: >-
         A unit of functionality that encapsulates related behaviour behind a
         well-defined interface, and is replaceable within its environment.
-        Identity is its JOB and its INTERFACE — NEVER its packaging, size or
-        class count. We mean FUNCTIONALITY BEHIND AN INTERFACE, not a grouping
-        bucket that organises features — a grouping is a relation, not a kind
-        (ArchiMate keeps `Component` and `Grouping` apart).
+        Identity is its job and its interface — never its packaging, size or
+        class count. This is functionality behind an interface, NOT a grouping
+        bucket that organises features; a grouping is a relation, not a kind.
       synonyms:
       - building block
       nearMisses:
@@ -185,31 +207,14 @@ ontology:
       - feature
     interface:
       description: >-
-        A part of a component that exposes its services to consumers, carrying
-        its own owner, type and specification. This is the ACCESS-POINT sense of
-        "interface" (ArchiMate) — NOT the UML contract/type sense and NOT the
-        reified-connection sense. It is a PART OF a component, never a peer of
-        one. Identity is (owning component, published specification): a changed
-        specification is a new interface/version, not the same one. It earns
-        being an item because facts attach to it (owner, type, spec); if we
-        would only ever write a name and two endpoints it would be a labelled
-        RELATIONSHIP instead — which is why C4 deliberately does not make it an
-        item. `api` is a TYPE word for this kind, never a second kind: the type
-        values are its protocol styles, and `dev:api` stays declared only so
-        stored rows and its relation endpoint resolve. It declares no `kindDef`,
-        so it is absent from the S2 PACK KINDS section and the LLM tail menu —
-        ⚠️ but a declared kind with no `kindDef` is still synthesized into the
-        classify-later kNN index, so that leg can still assign it (#15715).
+        A part of a component that exposes the component's services to
+        consumers, carrying its own owner, type and specification. This is the
+        access-point sense of "interface" — not a contract/type and not a
+        reified connection. Identity is (owning component, published
+        specification), so a changed specification is a new interface. Its
+        protocol styles are openapi, asyncapi, graphql and grpc.
       synonyms:
       - access point
-      # The protocol styles — openapi | asyncapi | graphql | grpc (Backstage's
-      # `kind: API` + `spec.type`) — are DOCUMENTED here, not declared as a pack
-      # key. A `kindDefs.<kind>.typeValues` key was drafted for this and then
-      # dropped (#15643): it had no reader, so nothing could refuse an
-      # `interface` stored with a style outside the list, and rendering it into
-      # the classify-later index text would rotate the npz cache key (#2818).
-      # What keeps `api` from competing as a label is that `dev:api` declares no
-      # `kindDef`, and that is unchanged.
       nearMisses:
       - component
   chains:
@@ -261,10 +266,16 @@ ontology:
   # vocabulary rather than by inventing one (process requirement (b): "express
   # the capability/component/interface links through the new vocabulary"; the
   # part-of wording is the ruling's item 2). `realises` is exactly "concrete
-  # thing → the capability/requirement it embodies", direction `->`; `hasPart`
-  # is the shipped whole→part row shape `product → feature` uses. The
-  # `feature → capability` row above keeps its own sense; both rows carry the
-  # token the engine's `SEMANTICS_DIRECTIONS` resolves to `->`.
+  # thing → the capability/requirement it embodies", so the component realises
+  # the CAPABILITY — the row that link names. ⛔ It pointed at `feature` while
+  # `capability` was only a synonym of it; `#15684` made `capability` its own
+  # kind on `main`, so the edge now reaches the capability directly and
+  # `component` is no longer a dead end — the thing this row exists to prevent.
+  # The `feature → capability` row above keeps its own sense.
+  #
+  # `realises` resolves to `->` in `SEMANTICS_DIRECTIONS`; `hasPart` resolves to
+  # `<->`, the shipped whole→part convention the `contains` row uses — the two
+  # rows do NOT share a direction.
   #
   # Without them BOTH new kinds are island objects: `interface` was recorded
   # `dangling` by `tools/pack_relation_census.py` (declared, and named as an
@@ -274,7 +285,7 @@ ontology:
     mechanism: IMPL
     semantics: realises
     fromKind: product-strategy:component
-    toKind: product-strategy:feature
+    toKind: product-strategy:capability
     cardinality: many_to_many
   # The ruling's own words: an `interface` is "a part of a component", never a
   # peer of one — so the whole→part row, not `related`.
