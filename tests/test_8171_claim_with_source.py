@@ -412,9 +412,13 @@ def test_an_inert_extracted_from_names_a_remedy_its_type_can_honour(tmp_path):
 
     MEASURED at `79b35749` (#15163 review round 8): the payload told a `:Subject`
     to "pass it inline as source={'url': …} instead, which does wire this node"
-    — and that write returns `source_unwired` with `MATCH (s:Source {url})` == 0,
-    because `references` is Source -> Event | Object | Source (ONTOLOGY §3.4). It
-    also carried `{argument, shape}` and no `kind`, while its sibling
+    — and that write, AT THAT COMMIT, returned `source_unwired` with
+    `MATCH (s:Source {url})` == 0, because `references` was THEN declared
+    Source -> Event | Object | Source (ONTOLOGY §3.4). The measurement is
+    historical: #15707's 4C ruling has since admitted `Subject` as a target, so
+    the same write does wire at this head — which is why the subject arm below
+    grades the walk it produces rather than the gap it used to leave. The
+    payload also carried `{argument, shape}` and no `kind`, while its sibling
     `no_source` carries `kind` and this file branches on that key: a structured
     remedy nothing can dispatch on.
 

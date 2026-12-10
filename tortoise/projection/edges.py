@@ -876,6 +876,11 @@ def about_document_target_reason(label: str | None,
 # `Object` is deliberately ABSENT. Every in-repo writer of a Source→Object
 # `references` link is identity/mention — a connector artifact whose Source `url`
 # IS the artifact — so a version there would be a non-answer, not a stale mark.
+# `Subject` is deliberately ABSENT for the same reason, and it is the newest
+# member of the set's complement: #15707's 4C ruling made it a `references`
+# target (`valid` below), and its writers are identity/mention too, so a version
+# there would be a non-answer rather than a stale mark
+# (`tests/test_references_edge.py` pins the empty `keys(r)`).
 # Referential-containment links (Source→Source) carry no `sourceVersion`: a "Source"
 # caller lands in the un-anchored branch below, and the in-repo containment
 # writers (the session→external MERGE in `hosted_api.py`) write them outside this
