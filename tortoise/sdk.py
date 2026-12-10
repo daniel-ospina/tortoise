@@ -559,12 +559,26 @@ def validate_goal_state(value: object) -> object:
 GOAL_KINDS = frozenset({"goal"})
 
 
-def _baseline_create_fields() -> list[tuple[str, str]]:
+def _baseline_create_fields(source: str | None = None) -> list[tuple[str, str]]:
     """Extra CREATE-map (key, expression) pairs for the #2199 baseline (#2952:
     returned as pairs, not a pre-rendered fragment, so create_point can
-    merge them with the caller's props without producing duplicate keys)."""
-    return [("ep_alpha", "$ba"), ("ep_beta", "$bb"),
-            ("baseline_set", "true"), ("baseline_source", "$bsrc")]
+    merge them with the caller's props without producing duplicate keys).
+
+    #13207: `public.point` holds ONE baseline triple — `baseline_source` with
+    the `(baseline_alpha, baseline_beta)` it names — and its
+    `chk_point_baseline_author_set` refuses every other token, while
+    `chk_point_baseline_complete` refuses a source without the pair. The
+    author's prior is a NON-RECONSTRUCTIBLE input (§3.1 of the postgres-record
+    epic, #7955), so it is written under the `baseline_*` names the record
+    reads; the `ep_*` pair stays the EP engine's own scalar. Emitted ONLY for
+    `set-by-author`: `system-default` / `inherited-from-source` are recomputable
+    and must never enter the record.
+    """
+    fields = [("ep_alpha", "$ba"), ("ep_beta", "$bb"),
+              ("baseline_set", "true"), ("baseline_source", "$bsrc")]
+    if source == BASELINE_SOURCE_SET_BY_AUTHOR:
+        fields += [("baseline_alpha", "$ba"), ("baseline_beta", "$bb")]
+    return fields
 
 
 def _baseline_create_params(baseline: tuple[float, float, str]) -> dict:
@@ -10097,10 +10111,23 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
                     "answers `absent` for it — #11702, #11841. Pass a float, "
                     "or None to clear it.)"
                 )
-    _baseline_props = [k for k in
-                       ("ep_alpha", "ep_beta", "baseline_set",
-                        "baseline_source")
-                       if k in props]
+    # #13207: the record's own names for the author-set prior are refused too.
+    # They are the PRIMARY half of the triple `public.point` stores (#7955's
+    # narrowed exception), so a caller who forges them through a props bag would
+    # claim a record prior the graph's `ep_*` disagrees with.
+    #
+    # ⛔ MATCHED ON `snake(k)`, not on the literal spelling: the record's
+    # `_split_properties` resolves a prop key through `snake()`, so
+    # `baselineAlpha` reaches the same COLUMN as `baseline_alpha` — a spelling
+    # list would let the camelCase alias through this door and into the record
+    # (measured: `_create_point(..., baselineAlpha=9.0)` was refused and
+    # `baselineAlpha=9.0` was ACCEPTED, and the record then held a forged
+    # `set-by-author` prior the rebuild hydrated into `ep_alpha`).
+    from tortoise.record_projection import snake as _snake  # local: import weight
+    _baseline_names = {"ep_alpha", "ep_beta", "baseline_set", "baseline_source",
+                       "baseline_alpha", "baseline_beta"}
+    _baseline_props = [k for k in props
+                       if isinstance(k, str) and _snake(k) in _baseline_names]
     if _baseline_props:
         raise ValueError(
             f"{_baseline_props} are baseline fields the dedicated writers "
@@ -20028,7 +20055,10 @@ class TortoiseSDK:
             _create_params["sv"] = _source_version_sv
         if _create_baseline is not None:
             _create_params.update(_baseline_create_params(_create_baseline))
-            _create_map.update(_baseline_create_fields())
+            # #13207: the resolved prior is journalled under `baseline_alpha`/
+            # `baseline_beta` (the record's PRIMARY names) when the token is
+            # `set-by-author` — see `_baseline_create_fields`.
+            _create_map.update(_baseline_create_fields(_create_baseline[2]))
         # ``vecf32()`` is accepted inline in the property map on both engines
         # (embedded FalkorDBLite and server 4.x), so the embedding is no
         # longer a trailing SET clause. $embedding is None when the embedder
@@ -45824,9 +45854,23 @@ class TortoiseSDK:
         # explicit baseline SUPERSEDES the provision exactly as it supersedes
         # the word: after this write the point is a frozen author belief, not a
         # born-live decide part that still carries the default.
+        # #13207: the record stores ONE baseline triple — `baseline_source` plus
+        # the `(baseline_alpha, baseline_beta)` it names — and
+        # `chk_point_baseline_author_set` accepts ONLY `set-by-author`
+        # (`system-default` / `inherited-from-source` are recomputable and
+        # forbidden, #7955 / §3.1). So the graph carries the record's spelling in
+        # lockstep with the token: bound for an author-set prior, CLEARED for
+        # every other source. A `null` in `SET` drops the property, so the pair
+        # lives and dies with the token it annotates.
+        # #13207: the record's own spelling, kept in lockstep with the token.
+        _baseline_pair_clause = {
+            True: "n.baseline_alpha = $a, n.baseline_beta = $b, ",
+            False: "n.baseline_alpha = null, n.baseline_beta = null, ",
+        }[source == BASELINE_SOURCE_SET_BY_AUTHOR]
         _set_clause = (
             "n.ep_alpha = $a, n.ep_beta = $b, n.baseline_set = true, "
             "n.baseline_source = $src, "
+            f"{_baseline_pair_clause}"
             # #11702: the `n.confidence` flush-mirror is the SERVED belief mean
             # (#2206) and every read/rank surface prefers it, so nulling the
             # posterior without touching it left the node reporting its OLD
@@ -46441,6 +46485,12 @@ class TortoiseSDK:
             reverted = proj.g.query(
                 "MATCH (n:Point {id:$id}) REMOVE n.ep_alpha, n.ep_beta, "
                 "n.baseline_set, n.baseline_source, n.inherited_at, "
+                # #13207: the record's own names for an author-set prior go with
+                # the token they annotate. Leaving them behind would make the
+                # reverted node carry a pair whose source is gone — the exact
+                # half-triple `chk_point_baseline_complete` exists to refuse —
+                # and a later snapshot would journal it as one.
+                "n.baseline_alpha, n.baseline_beta, "
                 "n.posterior_alpha, n.posterior_beta, n.confidence "
                 "RETURN count(n)",
                 params={"id": pid},

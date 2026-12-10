@@ -4064,6 +4064,11 @@ surfaces:
   # it guards span `tortoise/` — a battery-only or sdk-only change must run it.
   - test_vector_write_seam_4520.py
   core:
+  # #13207: the record can HOLD an author-set prior and a rebuild re-derives the
+  # EP pair. `core` because every subject is `core`-selecting (`sdk.py`'s baseline
+  # producers, `record_projection.py`'s split, `projection/__init__.py`'s rebuild),
+  # and none of them matches a `SOURCE_PATTERN` for a narrower surface.
+  - test_13207_point_baseline_projection.py
   # #15707 axis 3: the recording audit trail. `core` because every subject it
   # pins is `core`-selecting — `tortoise/sdk.py::_emit_event`'s envelope,
   # `projection/entities.py`'s skip-sets, `mcp_auth`'s request scope and

@@ -1,0 +1,247 @@
+"""#13207 — the record can HOLD an author-set prior, and a rebuild gets it back.
+
+THE DEFECT THIS PINS. `public.point` enforces two paired CHECKs
+(`supabase/migrations/20261012000003_record_epistemic.sql`):
+
+* `chk_point_baseline_author_set` — `baseline_source` is NULL or
+  `'set-by-author'`; the recomputable tokens `system-default` /
+  `inherited-from-source` are refused BY NAME (§17.5's EP carve-out, the #7955
+  correction to §3.1);
+* `chk_point_baseline_complete` — `baseline_source` is present iff
+  `(baseline_alpha, baseline_beta)` are.
+
+The producer satisfied neither: it stamped `system-default` on every decide part
+(so EVERY such point was unrecordable — the live production outage measured
+2026-12-10) and filed an author's prior under `ep_alpha`/`ep_beta`, the names the
+record is forbidden to read. One constraint took the whole batch down
+(`record_runner` reports `REFUSED … ROLLED BACK`), so the record lost unrelated
+records too.
+
+WHAT IS PROVEN HERE, at the coarsest sensible grain — one behaviour per test,
+over the whole producer→record→cache loop, not one assertion per key:
+
+1. an author-set point is produced under the names the record stores, and the
+   statement the projection builds binds the COMPLETE triple;
+2. a system-default point produces NO storable triple (the outage half), while
+   the graph still carries its EP provision;
+3. a record-sourced rebuild re-derives the EP pair from the record's truth, so a
+   rebuilt point is calibrated instead of silently EP-inert (#8699's class, one
+   lane over);
+4. a caller cannot forge the record's own names through a props bag.
+
+The REAL-POSTGRES proof that these statements satisfy both CHECKs is the PGlite
+drill (`supabase/tests/pglite/validate.mjs`); this file is DB-free so it runs in
+every Python lane.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tortoise import record_projection as rp
+from tortoise.log import EventLog
+from tortoise.projection import (
+    _hydrate_rebuilt_point_baselines,
+    _replay_write_scope,
+)
+from tortoise.sdk import BASELINE_SOURCE_SET_BY_AUTHOR, TortoiseSDK
+
+
+@pytest.fixture()
+def armed(tmp_path: Path):
+    """An SDK with a real journal, so the RECORD half can be read back."""
+    log_path = tmp_path / "events" / "sdk.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "tortoise.db"),
+                      event_log_path=str(log_path))
+    try:
+        yield sdk, EventLog(str(log_path))
+    finally:
+        sdk.close()
+
+
+def _last_point_snapshot(log: EventLog) -> dict:
+    """The most recent `PointAdded` snapshot — what the record is handed."""
+    for record in reversed(log.read_all()):
+        if record.get("type") == "PointAdded":
+            snapshot = record.get("point")
+            if isinstance(snapshot, dict):
+                return snapshot
+    raise AssertionError("the writer journaled no PointAdded record")
+
+
+def _baseline_columns(props: dict) -> dict:
+    """The `public.point` baseline columns the projection would bind."""
+    col_values, _tail = rp._split_properties(
+        "point", props,
+        columns=rp.table_columns(), refused=rp.refused_props_names())
+    return {k: v for k, v in col_values.items()
+            if k in rp._BASELINE_TRIPLE_COLUMNS}
+
+
+def test_an_author_set_prior_reaches_the_record_as_the_complete_triple(armed):
+    """Producer → journal → the row's three columns, all from ONE prior.
+
+    The graph keeps both spellings: `ep_*` is the EP engine's scalar, and
+    `baseline_*` is the record's PRIMARY copy of the same non-reconstructible
+    input. They must agree — a `baseline_alpha` that disagreed with `ep_alpha`
+    would let a rebuild hand EP a prior the live graph never used.
+    """
+    sdk, log = armed
+    point = sdk._create_point("statement", "we ship the cache fix",
+                             credibility="high")
+    node = sdk._get_point(point["id"])
+    assert node["baseline_source"] == BASELINE_SOURCE_SET_BY_AUTHOR
+    assert node["baseline_alpha"] == pytest.approx(node["ep_alpha"])
+    assert node["baseline_beta"] == pytest.approx(node["ep_beta"])
+
+    snapshot = _last_point_snapshot(log)
+    assert snapshot["baseline_source"] == BASELINE_SOURCE_SET_BY_AUTHOR
+    assert snapshot["baseline_alpha"] == pytest.approx(node["ep_alpha"])
+
+    assert _baseline_columns(snapshot) == {
+        "baseline_source": BASELINE_SOURCE_SET_BY_AUTHOR,
+        "baseline_alpha": pytest.approx(node["ep_alpha"]),
+        "baseline_beta": pytest.approx(node["ep_beta"]),
+    }
+
+
+def test_a_system_default_point_produces_no_storable_triple(armed):
+    """The outage half: the default token rides the journal but not the row.
+
+    A decide part born live carries `baseline_source='system-default'`, which
+    `chk_point_baseline_author_set` refuses. The projection must therefore store
+    NO baseline column for it — while the graph keeps the provision it was born
+    with (the `baseline_system_default` marker is what a rebuild re-derives it
+    from, and is a declared Point property, not a record column).
+    """
+    sdk, log = armed
+    point = sdk._create_point("decision", "ship the cache fix or not")
+    node = sdk._get_point(point["id"])
+    assert node["baseline_source"] == "system-default"
+    assert node["ep_alpha"] is not None
+
+    snapshot = _last_point_snapshot(log)
+    assert snapshot["baseline_source"] == "system-default"
+    assert "baseline_alpha" not in snapshot
+    # …and the record binds the triple as explicit NULLs, so a row that WAS
+    # author-set and has since inherited is CLEARED rather than left stale (an
+    # omitted column is one an UPDATE never touches).
+    assert _baseline_columns(snapshot) == {
+        "baseline_source": None, "baseline_alpha": None, "baseline_beta": None}
+
+
+def test_a_rebuild_re_derives_the_ep_pair_from_the_record(armed):
+    """The cache half: a record-sourced rebuild yields CALIBRATED points.
+
+    `rebuild_from_record` materialises what the record holds — the author-set
+    triple and the `baseline_system_default` marker — and the EP scalars are
+    DERIVED, so they must come back or every rebuilt point reads as uncalibrated
+    (`compute_confidence(require_calibration=True)` raises, EP treats it as
+    prior-less). The pre-hydration state is asserted too: that is the defect,
+    and asserting it is what keeps this test from passing vacuously.
+    """
+    sdk, _log = armed
+    author = sdk._create_point("statement", "an authored claim",
+                              credibility="high")
+    default = sdk._create_point("decision", "a decide part born live")
+
+    def strip_derived_scalars() -> None:
+        """Leave exactly what the record reproduces — no EP scalar survives it.
+
+        The record stores the author-set triple and the `baseline_system_default`
+        marker; it refuses `ep_alpha`/`ep_beta`/`baseline_set` (§17.5) AND the
+        recomputable `system-default` token (`chk_point_baseline_author_set`).
+        So the default point comes back with no `baseline_source` at all — which
+        is exactly the state the hydration must recognise.
+        """
+        sdk._get_proj().g.query(
+            "MATCH (n:Point) WHERE n.id IN $ids "
+            "REMOVE n.ep_alpha, n.ep_beta, n.baseline_set",
+            params={"ids": [author["id"], default["id"]]})
+        sdk._get_proj().g.query(
+            "MATCH (n:Point {id:$id}) REMOVE n.baseline_source",
+            params={"id": default["id"]})
+
+    def calibrated(point_id: str) -> bool:
+        rows = [r for r in sdk._calibrate_summary() if r["id"] == point_id]
+        assert rows, f"{point_id} vanished from calibrate_summary"
+        return bool(rows[0]["calibrated"])
+
+    strip_derived_scalars()
+    assert not calibrated(author["id"])
+    assert not calibrated(default["id"])
+
+    with _replay_write_scope():
+        _hydrate_rebuilt_point_baselines(sdk._get_proj().g)
+
+    restored_author = sdk._get_point(author["id"])
+    assert restored_author["ep_alpha"] == pytest.approx(
+        restored_author["baseline_alpha"])
+    assert restored_author["ep_beta"] == pytest.approx(
+        restored_author["baseline_beta"])
+    assert calibrated(author["id"])
+
+    restored_default = sdk._get_point(default["id"])
+    assert restored_default["baseline_source"] == "system-default"
+    assert restored_default.get("ep_alpha") is not None
+    assert restored_default.get("ep_beta") is not None
+    assert calibrated(default["id"])
+
+
+def test_a_caller_cannot_forge_the_records_baseline_names(armed):
+    """The record's own names are producer-owned, closed at the props intake.
+
+    Without this a props bag could write a `baseline_alpha` the graph's
+    `ep_alpha` contradicts — a prior in the record that no live read ever used,
+    which is authority the caller does not have.
+    """
+    sdk, _log = armed
+    # ⛔ BOTH SPELLINGS. The record resolves every prop key through `snake()`,
+    # so `baselineAlpha` reaches the same `public.point` COLUMN as
+    # `baseline_alpha` — a spelling list at the door would let the alias
+    # through and the rebuild would hydrate the forgery into `ep_alpha`.
+    for spelling in ({"baseline_alpha": 9.0, "baseline_beta": 1.0},
+                     {"baselineAlpha": 9.0, "baselineBeta": 1.0}):
+        with pytest.raises(ValueError, match=r"baseline_alpha|baselineAlpha"):
+            sdk._create_point("statement", "forged prior", **spelling)
+    point = sdk._create_point("statement", "an honest claim")
+    for spelling in ({"baseline_alpha": 9.0}, {"baselineAlpha": 9.0}):
+        with pytest.raises(ValueError, match=r"baseline_alpha|baselineAlpha"):
+            sdk._update_point(point["id"], **spelling)
+    # A refusal writes NOTHING — the row must not carry a half-forged triple.
+    node = sdk._get_point(point["id"])
+    assert node.get("baseline_alpha") is None
+    assert node.get("baselineAlpha") is None
+
+
+def test_a_hydrated_point_with_sources_stays_inherit_eligible(armed):
+    """The system-default arm must NOT overwrite an inherited prior.
+
+    `_set_point_baseline` keeps `baseline_system_default` across an
+    `inherited-from-source` write, so a decide part born live that has since
+    inherited its belief carries the marker and NO storable token — the shape the
+    hydration arm used to claim. Stamping the flat default there replaced a real
+    inherited prior with Beta(3,1) and, worse, put the point in the FROZEN
+    provenance class, so the recompute then skipped it and the inherited belief
+    was lost for ever (#13207 review). A source-bearing point is therefore left
+    inherit-eligible by the hydration; the recompute restores the true prior.
+    """
+    sdk, _log = armed
+    with_source = sdk._create_point(
+        "decision", "a decide part with a source",
+        extractedFrom=["https://example.com/source"])
+    sdk._get_proj().g.query(
+        "MATCH (n:Point {id:$id}) REMOVE n.ep_alpha, n.ep_beta, "
+        "n.baseline_set, n.baseline_source",
+        params={"id": with_source["id"]})
+
+    with _replay_write_scope():
+        _hydrate_rebuilt_point_baselines(sdk._get_proj().g)
+
+    node = sdk._get_point(with_source["id"])
+    assert node.get("baseline_source") is None, (
+        "the hydration stamped the flat system default onto a point that "
+        "carries source evidence — the recompute then treats it as frozen and "
+        "the inherited prior is lost")
+    assert node.get("baseline_set") is None

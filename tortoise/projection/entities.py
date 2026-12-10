@@ -2702,6 +2702,15 @@ class _EntityHandlers:
         # does not log a FALSE `"Point prop %r is not declared"` drift warning
         # on every rebuild.
         "baseline_system_default",
+        # #13207: the AUTHOR-SET prior's own names (`sdk._baseline_create_fields`
+        # writes them, and `set_point_baseline` keeps them in lockstep with
+        # `baseline_source`). They carry the non-reconstructible input
+        # `public.point` stores as PRIMARY (#7955's narrowed exception), so a
+        # replay restores them and the rebuild can re-derive `ep_alpha`/`ep_beta`
+        # from them. Declared for the same measured reason as the marker above:
+        # undeclared, every rebuild of every author-calibrated point logs a
+        # FALSE `"Point prop %r is not declared"` drift warning.
+        "baseline_alpha", "baseline_beta",
         # #11822: the JUDGEMENT claim's own properties — the comparator's inputs
         # and the state they produced, carried by a `statement` Point with
         # `claimClass: 'derived'` (`tortoise/goal_judgement.py`).
