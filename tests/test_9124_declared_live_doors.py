@@ -552,12 +552,15 @@ _UNRESOLVED = {
     # #15691: `_belief_point_ids` fills the LABEL and the matched KEY into its
     # statement (both taken from the module's own identity table, never from a
     # caller), so the resolver reports '<unresolved>' and cannot unfold it.
-    # Checked by hand: the rendered statement is
+    # Checked by hand: the rendered statement is ONE query per landed label —
+    # `MATCH (n:<label> {<key>:$id}) WHERE n:Point RETURN n.id AS id` UNION
     # `MATCH (n:<label> {<key>:$id}) MATCH (p:Point)-[:<about*|…>]-(n)
-    #  RETURN DISTINCT p.id` — a read, with no SET/CREATE/MERGE/DELETE/REMOVE and
-    # no write procedure, appending no record. It is this function's ONLY handle
-    # reach: it exists to resolve the ids `_mark_dirty` must stamp, and the stamp
-    # itself happens inside `_mark_dirty` under the calling door's lane.
+    #  RETURN p.id AS id` — the self-mark asks the NODE, not the door's arm, so
+    # a `:Point:Event` addressed by `eventId` still marks itself (#15768 review
+    # 2). A read, with no SET/CREATE/MERGE/DELETE/REMOVE and no write procedure,
+    # appending no record. It is this function's ONLY handle reach: it exists to
+    # resolve the ids `_mark_dirty` must stamp, and the stamp itself happens
+    # inside `_mark_dirty` under the calling door's lane.
     "_belief_point_ids",
     # #15691: `_claims_only` is the substitution half of that resolution — it
     # drops the ids no pass can clear, substitutes their `IMPL|NAND` targets, and
@@ -568,9 +571,16 @@ _UNRESOLVED = {
     #      RETURN DISTINCT c.id`;
     #  (2) `UNWIND $ids AS pid MATCH (n:Point {id: pid})
     #      WHERE NOT <_live_only(n.status)> RETURN DISTINCT n.id`;
-    #  (3) `… MATCH (o:Point)-[:IMPL|NAND]->(n) WHERE <operator-ish o>
-    #      AND NOT <live real operator>` — the inert-feeder half;
-    #  (4) the same with `NOT (…)`, the live-feeder half.
+    #  (3) `UNWIND $ids AS pid MATCH (n:Point {id: pid})
+    #      MATCH (o)-[:IMPL|NAND]-(n) WHERE <epistemic_disjunction(o)>
+    #      AND <operator-ish o> AND NOT <live real operator> RETURN DISTINCT n.id`
+    #      — the inert-NEIGHBOUR half;
+    #  (4) the same edge UNDIRECTED with `NOT (…)`, the rescuing half.
+    # ⛔ BOTH read the edge UNDIRECTED and with `epistemic_disjunction(o)` rather
+    # than `(o:Point)`: the operator-less direct-edge factor is shared by BOTH
+    # endpoints, so an OUTGOING plain edge makes the claim affectable, and
+    # `:Subject`/`:Object`/`:Event` are epistemic too (#15768 review 2, after
+    # review 1's label half — each was a separate measured defect).
     # None has a SET/CREATE/MERGE/DELETE/REMOVE, a write procedure, or a record
     # appended (one more handle reach is through `_never_clearable_roots`, the row
     # below). Same posture as the row above: it exists to decide what `_mark_dirty`
