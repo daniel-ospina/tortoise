@@ -1394,8 +1394,11 @@ def test_the_pi_leg_CARRIES_the_standing_refusal_and_RE_ARMS_what_filed(
 
     # 1c. The CARRY IS RELEASED once the parked set is gone (a human re-arm):
     #     the next refusal records ITSELF instead of the stale policy cause.
-    #     MUTATION THAT REDS THIS: drop `(summary.policyParked ?? 0) > 0` from the
-    #     carry guard — `reason` stays `capture_recording_disabled` forever.
+    #     MUTATION THAT REDS THIS: drop the parked-evidence clause from the Pi
+    #     leg's carry guard — the RECORD-TIME `parkedNow` test
+    #     (`parkedNow === undefined || parkedNow > 0`), NOT the pass-start
+    #     `summary.policyParked`, which the record-time fix removed — then
+    #     `reason` stays `capture_recording_disabled` forever.
     assert out["afterRearm"]["reason"] == CAPTURE_RECORDING_DISABLED_CODE, out["afterRearm"]
     released = out["afterReleasedQuota"]
     assert released is not None and released["reason"] == "quota_exceeded", (
