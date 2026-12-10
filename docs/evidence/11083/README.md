@@ -77,22 +77,43 @@ the row's own write path invoked, the graph read back):
 
 | shape | rows | what it means |
 |---|---|---|
-| `direct` | 9 | a real `(:Object)-[:p]->(:Object)` (or `->(:Subject)`) edge — 3 relations (`dev:hasPart`, `dev:dependsOn`, `dev:ownedBy`) + 6 declared hierarchies |
-| `mediated` | 38 | the relation IS persisted and the two Objects ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)`. A different graph from a direct edge, which is why this column exists |
+| `direct` | 10 | a real `(:Object)-[:p]->(:Object)` (or `->(:Subject)`) edge — 4 relations (`dev:hasPart`, `dev:dependsOn`, `dev:ownedBy`, `product-strategy:realises`) + 6 declared hierarchies |
+| `mediated` | 37 | the relation IS persisted and the two ends ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)` (the destination is `(:Object)` or `->(:Subject)`, same as the `direct` row). A different graph from a direct edge, which is why this column exists |
 | `none` | 2 | `pm:onBoard`, `product-strategy:mutuallyExclusive` — `declaration-only`, reason printed in the row |
 
-⚠️ **A census that asked only "written?" would report 47/49 and hide that the
-direct class is 9/49 (8 of them `Object↔Object`, one `Object→Subject`) and that 38 rows are operator bridges.**
-That is the whole argument for the three-way column.
+⚠️ **A census that asked only "written?" would collapse the column to one
+yes/no per row and hide the split: the direct class is the minority, all but one
+of its rows are `Object↔Object` (the exception is `ownedBy`'s `Object→Subject`),
+and the remaining WRITTEN rows are operator bridges (a `none` row is not one:
+nothing was written to read).** The counts live in the table above and in
+`written_counts` — this paragraph deliberately restates none of them, because a
+remembered figure here is what stales. That is the whole argument for the
+three-way column.
 
-**Why `direct` is 9 and not 11.** A Layer-3 domain word can only be written
-through the operator path: `create_edge` is STRICT and keyed on the edge's own
-predicate, so `blocks`/`partOfSprint` are not structural edge types (only
-`dependsOn`/`hasPart`/`ownedBy` are — `ownedBy` is the direct row this pack
-declares). Keeping the words — which the ruling requires —
-therefore moves those two `pm` rows from `direct` to `mediated`. That is the
-measurement being honest, not a regression: the same two declarations, written
-through the writer their own vocabulary selects.
+⚠️ **`product-strategy:realises` writes `direct`, and the base decides that.**
+`#15666` made `realises` writable by the structural writer — it is in
+`_VALID_EDGE_PREDICATES` (`tortoise/projection/edges.py`, beside `serves` and
+`access`), one of the two sets `STRUCTURAL_WRITE_PREDICATES` unions, and THAT
+union is what `pack_registry.relation_write_paths` reads — so the row lands a
+real `(:Object)-[:realises]->(:Object)` edge instead of riding an operator
+Point. The census DERIVES `write_path` from the registry, so this cell is a
+property of the tree it is measured on: it read
+`mediated` while this branch's base predated `#15666` and reads `direct` on the
+merged tree. Hence the artifact is always REGENERATED on the tree it ships into
+(`tools/pack_relation_census.py --write-probe --out …`), never transcribed — a
+transcribed cell is what reds `tests/test_pack_logic_writeprobe_11083.py`.
+
+**Why `direct` is not the whole `Object↔Object` class.** A Layer-3 domain word
+can only be written through the operator path: `create_edge` is STRICT and keyed
+on the edge's own predicate, so `blocks`/`partOfSprint` are not edge types
+`create_edge` accepts. `create_edge`'s own set is `_VALID_EDGE_PREDICATES` (27
+predicates) and the union ACROSS the structural writers is
+`STRUCTURAL_WRITE_PREDICATES` (29, `tortoise/projection/edges.py`) — the
+pack-declared `dependsOn`/`hasPart` and `dev`'s `ownedBy` are merely among them,
+as are `#15666`'s `realises`/`serves`/`access`. Keeping the words — which the
+ruling requires — therefore moves those two `pm` rows from `direct` to
+`mediated`. That is the measurement being honest, not a regression: the same two
+declarations, written through the writer their own vocabulary selects.
 
 ⚠️ **A `from_kind == to_kind` row is measured between TWO nodes.** The probe
 caches one node per KIND, so `pm:blocks` (`pm:card → pm:card`) used to hand the

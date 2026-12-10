@@ -180,10 +180,12 @@ ontology:
   # several features (each embodying part of it), and ZERO is a legal count.
   #
   # ⛔ `direction: "->"` is DECLARED, not inherited: feature -> capability, never
-  # the reverse. The Layer-2 meaning `realises` ships with #15642, which is not
-  # yet on `main`; until it lands this row is flagged
-  # `relation-semantics-unknown` (warn-not-block, W2) and the explicit token is
-  # what keeps the declared sense resolvable — see `effective_direction`.
+  # the reverse. The Layer-2 meaning `realises` IS in the vocabulary on this
+  # base — `SEMANTICS_VALUES` carries it (landed by #15666, which carried
+  # #15642's relations ruling) and `SEMANTICS_DIRECTIONS` resolves it to `->` —
+  # so the row draws no `relation-semantics-unknown` warning. The token is what
+  # keeps the sense ROW-LOCAL rather than borrowed from a table on the base,
+  # which is what `effective_direction` reads — see `docs/evidence/11083/`.
   - predicate: realises
     mechanism: IMPL
     semantics: realises
