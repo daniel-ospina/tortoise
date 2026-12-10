@@ -364,11 +364,14 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
       * the DISPATCHED probe is not engine-sensitive at all. ``_about_linked``
         asks through ``sdk._get_proj().g.ro_query``, and ``_GuardedGraph``
         applies ``cypher_guard._predicate_drop_barrier`` on engines >= 6.0.0 —
-        so this test passes with the ``WITH e`` source line REMOVED, on 6.0.1 as
-        well as on the lane engine, because the guard re-adds the barrier.
-        Verified both ways on a throwaway 6.0.1 container (module 60001). The
-        same holds for the embedded engine and the docker pin
-        (``tools/test_lane.py``'s ``LANE_IMAGE_PIN``, 4.20.6).
+        so deleting the ``WITH e`` source line cannot change this test's answer
+        on ANY engine, because the guard re-adds the barrier. Measured both
+        ways, and at both layers: on the lane engine the test still passes with
+        the barrier deleted, and on a throwaway 6.0.1 container (module 60001)
+        the unbarriered statement returns ``count=0`` for the unlinked reading
+        when it is DISPATCHED through ``_GuardedGraph``, while the same
+        statement sent RAW returns ``count=1``. The same holds for the docker
+        pin (``tools/test_lane.py``'s ``LANE_IMAGE_PIN``, 4.20.6).
       * the real fail-before for the WRITTEN shape is therefore the STATIC rail,
         ``tests/test_relationships_bounded.py::
         test_no_query_loses_its_id_predicate``, which inventories source Cypher
