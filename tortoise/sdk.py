@@ -43423,7 +43423,7 @@ class TortoiseSDK:
         # `_prune_nonexistent_dirty_roots` all anchor `MATCH (n:Point)`).
         rows = proj.g.query(
             "MATCH (n:Point) WHERE n.id IN $ids "
-            "RETURN n.id, (n.is_operator = true OR n.op_type IS NOT NULL)",
+            f"RETURN n.id, {self._OPERATOR_ISH.format(a='n')}",
             params={"ids": ids},
         ).result_set
         points = {r[0] for r in rows}
@@ -43450,9 +43450,9 @@ class TortoiseSDK:
         op_input_rows = proj.g.query(
             "MATCH (o:Point)-[:IMPL|NAND]->(n:Point) "
             "WHERE n.id IN $ids "
-            "AND (o.is_operator = true OR o.op_type IS NOT NULL) "
+            f"AND {self._OPERATOR_ISH.format(a='o')} "
             "RETURN DISTINCT n.id, "
-            "(n.is_operator IS NOT NULL AND n.is_operator <> false)",
+            f"{self._OPERATOR_SHAPED.format(a='n')}",
             params={"ids": ids},
         ).result_set
         participants |= {r[0] for r in op_input_rows}
@@ -43473,8 +43473,7 @@ class TortoiseSDK:
             "MATCH (n:Point)-[:IMPL|NAND]-(d) "
             f"WHERE n.id IN $ids AND {epistemic_disjunction('d')} "
             "RETURN DISTINCT n.id, "
-            "((d.is_operator IS NULL OR d.is_operator = false) "
-            "AND d.op_type IS NULL) AS d_plain",
+            f"{self._PLAIN_CLAIM.format(a='d')} AS d_plain",
             params={"ids": ids},
         ).result_set
         edge_bearing = {r[0] for r in edge_rows}
@@ -43607,6 +43606,347 @@ class TortoiseSDK:
                 what="_advance_ep_version MERGE(:EpMeta)",
             )
         return int(rows[0][0]) if rows else 1
+
+    def _belief_point_ids(self, landed: list[tuple[str, str, str]]) -> list[str]:
+        """The Point ids a landed props-door write leaves BELIEF-stale (#15691).
+
+        ``landed`` carries one ``(label, matched_key_prop, key_value)`` per label
+        whose write APPLIED at least one property — it matched a row AND the bag
+        it applied was non-empty. An empty bag is NOT a landing: ``SET n += {}``
+        still returns ``count(n)`` = 1, so a call with no props at all — or only
+        reserved ACTOR keys the intake strips (#2600) — is dropped by
+        ``_update_entity``'s landing gate (#15768 review P2-1). What travels is
+        the SAME address the write used, so the resolution is anchored on the
+        statement it is accounting for rather than on a second guess at identity.
+
+        Two sources, and nothing else:
+
+        * a ``:Point`` write is the CLAIM ITSELF — exactly the marking the
+          sibling ``update_point`` performs for every property mutation;
+        * AND, for every landed label (a ``:Point`` included — a claim can be
+          ABOUT a claim — the legacy Point→Point arrow, ``(p2)-[:aboutAction]->
+          (p1)``; `aboutPoint` is Event→Point), every claim joined to the
+          written node through ``session_link.ENTITY_LINKED_RELS`` (ONTOLOGY
+          §3.2's about* vocabulary — IMPORTED, never re-typed: that tuple already
+          has one home and a drift pin, and a third copy is the "second
+          mechanism" that silently misses the next predicate). Those claims are
+          what the record SUPPORTS, so a correction to the record is what §4.5's
+          "marks the belief network for recalculation" means at that door.
+
+        ⛔ NEVER the raw entity id. ``_mark_dirty`` is ``:Point``-anchored: a
+        non-Point id is persisted nowhere and retained as a delete ZOMBIE
+        (``zombies = non_persisted - existing``), the never-clearable-root class
+        #2422 forbids — it pins ``_auto_dream_mode`` to 'local' until pruned. An
+        EMPTY answer is a real answer — no about*-linked ``:Point`` claim
+        depends on that record — and the caller then marks nothing, which is why
+        this returns ids the graph just confirmed are ``:Point`` nodes.
+        ⛔ AND ``:Point``-ANCHORED RESOLUTION IS NOT THE SAME AS PARTICIPATION: a
+        non-``:Point`` record EP DOES read (all four epistemic labels are factor
+        participants, #7853) cannot be resolved here at all, so its write is
+        missed by the epoch — the #7927 gap, stated as limb (i) of
+        ``ep.SCENARIO_DOES_NOT_INVALIDATE_ON`` rather than papered over here.
+
+        ⛔ AND NEVER A ROOT ``_sweep_dirty_roots`` WILL RETAIN FOREVER.
+        ``_unsweepable_dirty_roots`` keeps some roots across every pass by
+        DESIGN (it may not have run that factor, and ``affected`` is not a
+        witness), so such a root is permanent: the flag never clears,
+        ``stale_backlog`` never drains and ``_auto_dream_mode`` returns 'local'
+        forever — the #2422 class. ``_claims_only`` removes exactly that class
+        and keeps everything the sweep CAN clear (#15691 review cycles 1-2: an
+        operator-shaped node that is another operator's INPUT is swept BY
+        CLASSIFICATION, #9269, so dropping it would restore the pre-fix no-op).
+        """
+        proj = self._get_proj()
+        from .session_link import ENTITY_LINKED_RELS  # no cycle: that module imports none
+        rels = "|".join(sorted(ENTITY_LINKED_RELS))
+        ids: list[str] = []
+        seen: set[str] = set()
+        for label, key_prop, key_value in landed:
+            # `label`/`key_prop` come from the module's own identity table (the
+            # same pair the write statement interpolates), never from a caller.
+            #
+            # ⛔ THE SELF-MARK KEYS ON THE NODE, NOT ON THE LOOP ARM (#15768
+            # review): `label` is which arm of the door matched the ADDRESS, and
+            # a `:Point:Event` addressed by `eventId` (or a `:Point:Source` by
+            # `url`) takes the non-`:Point` arm while still being a Point — so
+            # gating on `label == "Point"` silently skipped the claim that was
+            # just written, contradicting the contract stated two paragraphs up
+            # ("a ``:Point`` write is the CLAIM ITSELF"). The first UNION arm
+            # asks that question of the NODE; the second resolves the claims
+            # JOINED to it through ``session_link.ENTITY_LINKED_RELS``
+            # (ONTOLOGY §3.2's about* vocabulary — IMPORTED, never re-typed).
+            rows = proj.g.query(
+                f"MATCH (n:{label} {{{key_prop}:$id}}) WHERE n:Point "
+                "RETURN n.id AS id "
+                "UNION "
+                f"MATCH (n:{label} {{{key_prop}:$id}}) "
+                f"MATCH (p:Point)-[:{rels}]-(n) "
+                "RETURN p.id AS id",
+                params={"id": key_value},
+            ).result_set
+            for row in rows:
+                if row[0] is not None and row[0] not in seen:
+                    seen.add(row[0])
+                    ids.append(row[0])
+        return self._claims_only(proj, ids)
+
+    #: The predicates a root is classified with, all SHARED with the sites they
+    #: mirror so this door cannot drift from them (#15691):
+    #: `_OPERATOR_ISH` is `_unsweepable_dirty_roots`'s PARTICIPANT spelling (the
+    #: sweep interpolates this very constant, #15768 review P2-4),
+    #: `_OPERATOR_SHAPED` its #9269 shaped spelling (also interpolated there), and
+    #: `_PLAIN_CLAIM` its `d_plain` (also interpolated there). `_NON_OPERATOR` is
+    #: NOT re-typed here: EP's claim predicate has one home, and `_claims_only`
+    #: imports `ep._non_operator` (#15768 review P2).
+    #: ⛔ They were COPIES at first (predicate-for-predicate; only the grouping
+    #: parens on `_OPERATOR_ISH` differed) while the sweep spelled all of them
+    #: inline — the day one side changed, the door graded a different population,
+    #: in the failure direction this PR exists to remove: dropping a root the
+    #: sweep would clear, or keeping one it retains.
+    #: The substitution's targets are chosen with `ep._non_operator`, not the
+    #: sweep's stricter `d_plain`: an operator whose targets are `op_type` hybrids
+    #: is substitutable, because EP admits those as claims.
+    _OPERATOR_ISH = "(({a}.is_operator = true) OR {a}.op_type IS NOT NULL)"
+    _OPERATOR_SHAPED = "({a}.is_operator IS NOT NULL AND {a}.is_operator <> false)"
+    _PLAIN_CLAIM = "(({a}.is_operator IS NULL OR {a}.is_operator = false) " \
+                   "AND {a}.op_type IS NULL)"
+
+    def _claims_only(self, proj, ids: list[str]) -> list[str]:
+        """Replace the roots ``_sweep_dirty_roots`` does not clear (#15691).
+
+        The sweep clears ``affected ∪ _unsweepable_dirty_roots``; everything else
+        is RETAINED until some pass happens to affect it, and an OPERATOR is never
+        affected at all (EP excludes it by ``ep._non_operator``). So an operator
+        root is permanent: the flag never clears, ``stale_backlog`` never drains
+        and ``_auto_dream_mode()`` returns 'local' forever — the #2422 class.
+        ``mitigate_operator`` already encodes the rule (it stops MAKING the
+        operator a root). Here the operator is replaced by its ``IMPL|NAND``
+        TARGETS, so ``_mark_dirty``'s reverse-BFS still re-reaches it and its
+        factor still recomputes.
+
+        What stays a root is every id a converged pass can clear by ``affected``
+        OR by classification: the claims (``ep._non_operator`` admits them), the
+        #9269 OPERATOR-SHAPED nodes an operator FEEDS (the sweep clears those by
+        classification), and the nodes a REAL, LIVE operator (``is_operator =
+        true`` AND ``_live_only`` — EP's own seed criterion) feeds, so a pass
+        affects them WHEN the operator is one EP actually SELECTS. ⛔ NOT
+        unconditionally: selection also requires DERIVED liveness (``live_conn >=
+        2`` live PLAIN neighbours), so a real, live operator whose neighbours are
+        all operator-ish is never seeded and its input is never ``affected`` —
+        the #15798 residual stated under RESIDUALS below, which this summary must
+        not claim away. The
+        substitution also reads only real operators, for the same reason:
+        marking a legacy operator's targets could never reach its factor.
+        ⛔ Because a root no pass can clear is PERMANENT, the EP-inert classes
+        below are dropped HERE rather than left to strand.
+
+        ⚠️ ONE RESIDUAL is NOT filtered here: a claim whose factor has fewer
+        than two participating live inputs (a terminal or draft factor-mate) is
+        retained by the sweep and never cleared — pre-existing, reproduced on an
+        API-built graph BEFORE any correction, filed as #15799. This door neither
+        widens nor closes it.
+
+        ⛔ EP-INERT ROOTS ARE DROPPED (below): a claim EP never selects — a
+        ``draft`` claim, or one whose every ``IMPL|NAND`` feeder is an
+        operator-ish node EP never selects (a draft operator, #780, or a legacy
+        ``op_type``-only one) — is one no converged pass can AFFECT, so a flag on
+        it never clears. Measured (#15768 review P2): both shapes survived two
+        converged local passes AND a full pass, pinning ``_auto_dream_mode()`` to
+        'local'.
+
+        ⚠️ RESIDUALS, stated rather than papered over:
+
+        * a claim whose every ``IMPL|NAND`` feeder is a REAL (``is_operator =
+          true``, live) but DERIVED-INERT operator is RETAINED and strands:
+          EP's selection also requires derived liveness (``live_conn >= 2`` live
+          plain neighbours, ``analyze.py``'s ``_derived_live_operators``), so
+          that operator's factor is never seeded. Measured at ``c6749d1e9b``:
+          ``epoch 0→1``, the flag survives two converged local passes AND a full
+          pass, ``_auto_dream_mode()`` 'local'. PRE-EXISTING (the same fixture
+          strands through the sibling ``_update_point``, which this door does
+          not touch) and FILED as #15798 — closing it means REUSING EP's
+          selector here rather than re-typing its liveness rule in the door (a
+          fourth copy is the drift #15768 review P2-4 removed);
+        * the substitution reads ``(o)-[:IMPL|NAND]->(c:Point)``, while
+          ``_reverse_bfs_neighbors`` reads an operator's inputs across EVERY
+          epistemic label. An operator whose whole factor is non-``:Point``
+          (``:Subject``/``:Object`` inputs) therefore resolves to NOTHING and
+          marks nothing — the pre-existing ``:Point``-anchored root gap
+          (#7927), neither widened nor closed here. Marking the non-``:Point`` id
+          would only add an in-memory-only root (``_mark_dirty``'s persist is
+          ``MATCH (n:Point …)``) that the sweep drops WITHOUT recomputing the
+          factor;
+        * a LEGACY ``op_type``-only operator (no ``is_operator``) is outside EP's
+          selection altogether — no pass will ever run its factor — so a write on
+          a record about one marks NOTHING here. Marking its targets would strand
+          them permanently (measured), and the correction could not change a
+          belief EP never computes. Same class, same reason.
+        """
+        if not ids:
+            return ids
+        trapped = self._never_clearable_roots(proj, ids)
+        out = [pid for pid in ids if pid not in trapped]
+        seen = set(out)
+        from .ep import _non_operator  # ONE spelling: EP decides what a CLAIM is
+        # `o.is_operator = true` AND live — a REAL, LIVE operator, which is EP's
+        # own seed criterion. A legacy `op_type`-only feeder never reaches EP's
+        # factor selection, nor does a draft one, so their targets would be roots
+        # no pass clears (measured: three local passes AND one full pass left
+        # them).
+        for row in (proj.g.query(
+                "UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->(c:Point) "
+                f"WHERE coalesce(o.is_operator = true, false) "
+                f"AND {_live_only('o.status')} "
+                f"AND {_non_operator('c')} "
+                "RETURN DISTINCT c.id",
+                params={"ops": sorted(trapped, key=str)}).result_set
+                if trapped else ()):
+            if row[0] is not None and row[0] not in seen:
+                seen.add(row[0])
+                out.append(row[0])
+        # ── EP-INERT ROOTS: dropped, because no converged pass can clear them ──
+        # `_mark_dirty`'s persist already excludes TERMINAL points (a flag on one
+        # could never clear — EP never re-includes terminal nodes, #2422). The
+        # same argument covers every id EP cannot AFFECT, and this door must not
+        # create such a root at all:
+        #
+        #   * a DRAFT claim — EP's selection is `_live_only`, which admits only a
+        #     live (or absent) status;
+        #   * a claim whose EVERY `IMPL|NAND` feeder is an operator-ish node EP
+        #     never selects — a draft operator (#780) or a legacy `op_type`-only
+        #     one (EP seeds factors only from `is_operator = true`). Measured
+        #     (#15768 review P2): both persisted a root that survived two
+        #     converged local passes AND a full pass, pinning
+        #     `_auto_dream_mode()` to 'local' — the #2422 class.
+        # ⛔ Dropping the marking is not losing it: `_promote_point` marks the
+        # promoted claim and its operator neighbourhood on the status→live
+        # transition, which is the first moment EP can compute it — and that is
+        # why a `run(include_draft=True)` escape-hatch pass reading a stale draft
+        # is the accepted cost of never stranding one.
+        batch = sorted(out, key=str)
+        inert = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            f"WHERE NOT {_live_only('n.status')} RETURN DISTINCT n.id",
+            params={"ids": batch},
+        ).result_set}
+        # ⛔ NULL-SAFE SPELLINGS. `o.is_operator` is ABSENT on a legacy
+        # `op_type`-only operator, and in Cypher `absent = true` is NULL — so
+        # `NOT (o.is_operator = true AND <live>)` is NULL for exactly the shape
+        # this filter exists to catch, the row is dropped from WHERE, and the
+        # legacy claim strands (measured: the first cut of this filter kept it).
+        # `coalesce(…, false)` on both conjuncts makes the predicate total.
+        op_ish = f"coalesce({self._OPERATOR_ISH.format(a='o')}, false)"
+        live_real_op = (
+            f"(coalesce(o.is_operator = true, false) "
+            f"AND {_live_only('o.status')})")
+        # ⛔ THE FEEDER IS (a) ANY EPISTEMIC LABEL and (b) READ UNDIRECTED —
+        # both halves are load-bearing, and each was a measured defect (#15768
+        # review P2 then P1).
+        # (a) `:Subject`/`:Object`/`:Event` are epistemic too (#7902/#7853, and
+        # ``epistemic_disjunction`` says so), so a `:Point`-only pattern made a
+        # live non-``:Point`` feeder INVISIBLE TO BOTH queries: it could not
+        # rescue the claim from the inert drop, so the door DROPPED the marking
+        # while the sweep (whose ``edge_rows`` reads ``MATCH (n:Point)-[:IMPL|NAND]-
+        # (d)`` with ``epistemic_disjunction(d)``) classifies that very claim a
+        # PARTICIPANT, and a converged pass CLEARS it. Measured (embedded, clean
+        # slate): a claim whose only ``:Point`` feeder is a ``draft`` operator,
+        # plus one live ``:Subject`` IMPL feeder, took ``epoch 0→0`` and
+        # ``dirty=set()``.
+        # (b) The operator-less DIRECT-EDGE factor is shared by BOTH endpoints
+        # (`ep._affected_claims` reads `MATCH (a)-[:IMPL|NAND]-(b)`, and so does
+        # the sweep's own `edge_rows`), so an OUTGOING plain edge makes the claim
+        # affectable. A directed `(o)->(n)` version graded such a claim inert and
+        # dropped a marking the pass WOULD have cleared (measured: unmarked in
+        # that shape, while the same fixture with the edge flipped marked and
+        # drained).
+        # The spelling below is the sweep's own, so the two read the SAME set.
+        inert_feeder = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            "MATCH (o)-[:IMPL|NAND]-(n) "
+            f"WHERE {epistemic_disjunction('o')} "
+            f"AND {op_ish} AND NOT {live_real_op} "
+            "RETURN DISTINCT n.id",
+            params={"ids": batch},
+        ).result_set}
+        live_feeder = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            "MATCH (o)-[:IMPL|NAND]-(n) "
+            f"WHERE {epistemic_disjunction('o')} "
+            f"AND NOT ({op_ish} AND NOT {live_real_op}) "
+            "RETURN DISTINCT n.id",
+            params={"ids": batch},
+        ).result_set}
+        inert |= inert_feeder - live_feeder
+        return [pid for pid in out if pid not in inert]
+
+    def _never_clearable_roots(self, proj, ids: list[str]) -> set[str]:
+        """The subset of ``ids`` that no converged pass can clear (#15691).
+
+        ``_sweep_dirty_roots`` clears ``affected ∪ _unsweepable_dirty_roots``, so
+        a root survives unless a pass AFFECTS it or the sweep classifies it as
+        never-affectable. A surviving root is PERMANENT: its flag never clears,
+        ``stale_backlog`` never drains and ``_auto_dream_mode()`` returns 'local'
+        forever.
+
+        For an OPERATOR-ish id that means:
+
+            trapped = OPERATOR_ISH(ids) − {operator-ish nodes a converged pass
+                                           can clear}
+
+        A pass clears an operator-ish node only two ways, and both are measured:
+
+        * ``ep._non_operator`` admits it as a CLAIM **and** a REAL, LIVE
+          operator (``is_operator = true`` AND ``_live_only(o.status)`` — EP's
+          own seed criterion) feeds it, so the pass AFFECTS it. This is the
+          ``create_point(op_type=…)`` hybrid used as a factor input;
+        * it is the #9269 OPERATOR-SHAPED class **fed by an operator-ish node** —
+          the sweep's own ``shaped_inputs`` rule, and the feeder half is
+          load-bearing: ``_unsweepable_dirty_roots`` subtracts ``shaped_inputs``
+          from ``participants`` only where the FEEDER is operator-ish, so a
+          shaped node reached from a PLAIN source (the ``(m)-[:IMPL]->(op)`` edge
+          ``mitigate_operator`` writes) is a participant the sweep RETAINS, and
+          grading it clearable here persisted it as a root no pass clears
+          (#15768 review P1, measured: a mitigated operator stayed dirty through
+          three local passes and one full pass, ``stale_backlog`` = 1,
+          ``_auto_dream_mode()`` 'local').
+
+        Every OTHER operator-ish node — a top-level operator, a legacy
+        ``op_type``-only operator (EP seeds nothing from it, and its inputs are
+        still counted as participants, so nothing clears them), an edge-less
+        operator-shaped node (#3139) — is a root no converged pass can clear, so
+        it is never persisted.
+        """
+        if not ids:
+            return set()
+        batch = sorted(ids, key=str)  # `key=str`: ids are not necessarily str
+        op_ish = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            f"WHERE {self._OPERATOR_ISH.format(a='n')} RETURN DISTINCT n.id",
+            params={"ids": batch},
+        ).result_set}
+        if not op_ish:
+            return set()
+        # ⛔ "A pass AFFECTS it" is EP's SEED criterion, not the flag: EP seeds a
+        # factor only from `is_operator = true` AND `_live_only(o.status)`
+        # (`ep.py`'s `live_o`). `is_operator = true` alone graded a claim fed by
+        # a DRAFT operator clearable — and a pass never runs that factor, so the
+        # root stranded (#15768 review P1, measured: a hybrid fed by a draft
+        # operator plus one live plain input survived three converged local
+        # passes AND a full pass). This is the SAME criterion the inert filter
+        # below spells; it is spelled with `coalesce` because `is_operator` is
+        # ABSENT on a legacy operator (`absent = true` is NULL in Cypher).
+        live_real_op = (
+            f"(coalesce(o.is_operator = true, false) "
+            f"AND {_live_only('o.status')})")
+        clearable = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (o:Point)-[:IMPL|NAND]->(n:Point {id: pid}) "
+            f"WHERE {live_real_op} "
+            f"OR ({self._OPERATOR_ISH.format(a='o')} "
+            f"AND {self._OPERATOR_SHAPED.format(a='n')}) "
+            "RETURN DISTINCT n.id",
+            params={"ids": sorted(op_ish, key=str)},
+        ).result_set}
+        return op_ish - clearable
 
     def _mark_dirty(self, point_ids: list[str], *, ep_version: int | None = None,
                     pre_stamped: set[str] | None = None) -> None:
@@ -59548,6 +59888,26 @@ class TortoiseSDK:
         # instrument still answers terminality; only the wording is local. The
         # `except` cannot catch an absent/operator verdict — `missing_ok=True` and
         # `allow_operator=True` leave terminality as the guard's only raise.
+        # ── #15691: this door is a BELIEF-write seam ──
+        # `update_knowledge(id, **props)` lands here, and a content CORRECTION
+        # (an :Event's payload, a :Point's `content`) changes what a claim was
+        # built from. Until #15691 this method applied `SET n += $props`, emitted
+        # its record and marked nothing, so `ep_dirty`/`ep_version` were
+        # untouched and the next recompute read the pre-correction graph. One
+        # entry per label whose write LANDED; the ids are resolved AFTER the
+        # loop (`_belief_point_ids`), because which node was hit is known only
+        # then (and a re-key moves its address).
+        # ⛔ NOT the lifecycle (`status`) arm **for `:Point`**, where it writes in
+        # its own pre-loop statement and then strips the key, so it is not a
+        # `props` landing at all — while a non-`:Point` `status` RIDES the props
+        # bag and lands like any other property (its own gap, #15792's class). Recording it here would mark a claim the write may be
+        # TERMINALIZING, and the STRAND is one hop out — measured: the flipped
+        # claim's OWN flag is cleared by `_mark_dirty`'s terminal classification,
+        # but the reverse-BFS ALSO flags its LIVE factor-mates, whose factor goes
+        # degenerate once the terminal input is stripped, and THOSE roots survive
+        # a converged local pass AND a full pass (the #2422 class this PR exists
+        # to remove). That gap is FILED, not absorbed — #15792 (#15768 review;
+        # see ep.py's `SCENARIO_DOES_NOT_INVALIDATE_ON`).
         _lifecycle_rendered = lifecycle_props_by_rendering(
             props, _GUARDED_LIFECYCLE_PROPS)
         _lifecycle_fields = sorted(_lifecycle_rendered)
@@ -60815,6 +61175,7 @@ class TortoiseSDK:
         # return through it (the re-key guard is kept general and defensively
         # covers `eventId` should that ban ever be lifted).
         post_write_id = id_val
+        _landed: list[tuple[str, str, str]] = []
         # ── #3590 / #3377: a rename is a JOURNALED mutation on the stable id ──
         # The graph write below applies `name` like any other prop, and the
         # `EntityMutated` record now carries it (the classifier returns `op=rename`
@@ -61161,6 +61522,25 @@ class TortoiseSDK:
                     if res.result_set and res.result_set[0][0]:
                         _warn_point_name_not_lexically_indexed(
                             point_props, door="update_entity")
+                        # #15691: the write LANDED on this Point — record the
+                        # POST-write key (a re-key moves the address, and the
+                        # resolution below runs post-write).
+                        # ⛔ "LANDED" IS "APPLIED SOMETHING", not "the MATCH
+                        # hit" (#15768 review P2-1): `SET n += $p RETURN
+                        # count(n)` returns 1 for an EMPTY `$p`, so the bare
+                        # gate above also admitted a call that wrote nothing —
+                        # no props at all, or only reserved ACTOR keys the
+                        # intake strips (#2600). That cost an epoch advance
+                        # (which invalidates epoch-keyed reuse graph-wide), a
+                        # recompute over the re-flagged roots, and the live
+                        # `_fb_store.invalidate` above it, for a write with no
+                        # content. The non-Point branch already continues on an
+                        # empty key set (`not keys`); this is the SAME rule on
+                        # the Point branch, not a weaker one.
+                        if point_props:
+                            _landed.append(
+                                (label, match_prop,
+                                 point_props.get(match_prop) or id_val))
                     # Post-apply, per matched label — the `_delete_entity`
                     # emitter's ordering contract (a failed/no-op write never
                     # leaves a phantom record).
@@ -61214,6 +61594,18 @@ class TortoiseSDK:
                         # Same re-key case as the `id`-addressed branch above: the
                         # matched key is one this write rewrote.
                         post_write_id = props[match_prop]
+                    # #15691: the write LANDED on this label, at the address THIS
+                    # label's statement used. ⛔ NOT `post_write_id`: that is the
+                    # call-wide re-key accumulator, so on a call that re-keyed an
+                    # EARLIER label it still names that label's address, and
+                    # `_belief_point_ids` would resolve `MATCH (n:<this label> …)`
+                    # against a value this label never carried — marking nothing
+                    # (#15768 review P2, measured: a `:Source` url re-key beside a
+                    # same-valued `:Event` landed on both and marked neither).
+                    _landed.append((
+                        label, match_prop,
+                        props[match_prop]
+                        if isinstance(props.get(match_prop), str) else id_val))
                     vals = list(res.result_set[0][0])
                     if len(vals) != len(keys):
                         # Impossible by construction — `[k IN $keys | ...]` is
@@ -61228,6 +61620,22 @@ class TortoiseSDK:
                         label, id_val, classify_entity_mutation_op(props),
                         state=dict(zip(keys, vals, strict=False)),
                     )
+        # ── #15691: mark the belief network, through the ONE mechanism ──
+        # `_mark_dirty` (ep_dirty + the graph-wide epoch) is what every sibling
+        # mutation path uses; this door was the gap. RUNS LAST, on the resolved
+        # CLAIM ids only — see `_belief_point_ids` for why never the raw entity
+        # id — and marks NOTHING when no claim depends on the record, so an
+        # entity that is not part of the belief network costs no epoch advance.
+        #
+        # WHY EVERY LANDED WRITE, not a content-bearing field allowlist: the
+        # codebase has no such distinction to reuse — the sibling `update_point`
+        # marks on every landing property mutation ("property mutations can
+        # affect confidence"), and a per-field list here would be a SECOND
+        # mechanism that silently misses the next content field (as
+        # `lastDreamedAt`/`embedding` already would). The boundary that does
+        # exist is DEPENDENTS, and it is the one asserted in the tests.
+        if _landed:
+            self._mark_dirty(self._belief_point_ids(_landed))
         return self._get_entity(post_write_id)
 
     @_declares_apply_first_write_lane("_delete_entity")

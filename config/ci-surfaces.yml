@@ -3706,8 +3706,10 @@ surfaces:
   # lives in `capture_spool.py` (`core`), while the lines it changes — the drain's
   # `deferred N (code=…)` parenthetical and the `— TERMINAL: kept on disk` clause
   # — are printed in `tortoise/__main__.py`, an EXACT `api` SOURCE_PATTERN that
-  # REPLACES the `core` fallback. A new test file is also required in `core` by
-  # `tools/ci_selection.py --integrity`. BOTH rows are required.
+  # REPLACES the `core` fallback. The `core` row below is what SELECTS this guard
+  # when a diff touches only `capture_spool.py` (surfaces: ["core"]); `--integrity`
+  # does not read this axis — it only requires every `tests/*.py` to appear
+  # SOMEWHERE in this manifest. BOTH rows are required.
   - test_14700_capture_409_code.py
   # SOURCE_PATTERNS match. A match REPLACES the `core` fallback in `select()`, so
   # a `__main__.py`-only diff selected `api` and NOT this guard — the #1349/#2938
