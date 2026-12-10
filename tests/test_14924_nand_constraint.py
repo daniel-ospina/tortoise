@@ -9098,9 +9098,11 @@ class TestAReportIsNotAClaim:
         # them.
         # ⚠️ AND NONE OF THE ROWS BELOW IS EVIDENCE ABOUT THE SEPARATOR EITHER (measured,
         # #15679 review): remove the separator term and every one of them still answers
-        # `neutral` — the `by`/`through` rows are carried by (c), the two `Reported by Alice …`
-        # rows by (a) (`by` is a first token), and the long-noun-phrase rows would abstain on
-        # `_CAUSE_TOO_LONG` in any case. What pins (b) is the preposition-less `Recorded, …`
+        # `neutral` — carried by (a) where the preposition IS the first token
+        # (`Reported by Alice …`, `Recorded through Alice …`), by (c) where it sits behind an
+        # adverb or `and filed` (`Recorded today by Alice …`, `Recorded and filed by Alice …`),
+        # and the cause is `source-unstated` in every case (measured) — so not one of them
+        # reports the separator. What pins (b) is the preposition-less `Recorded, …`
         # spelling below. A first token in neither table keeps the
         # pre-existing identity-absorbing read, which is residual 2, not a property this arm
         # claims.
@@ -9179,8 +9181,8 @@ class TestAReportIsNotAClaim:
         # residual 6) and must answer `neutral` rather than fall through to the rung. ⚠️ THIS is
         # the pin that carries signal (b), and an earlier cut of this comment credited the
         # `Recorded today by Alice; …` pair above instead — measured, that pair does NOT move
-        # when the separator term is removed (`neutral` either way, because (c) carries its
-        # `by`, and a phrase that long would abstain on `_CAUSE_TOO_LONG` in any case).
+        # when the separator term is removed (`neutral` either way, cause `source-unstated`),
+        # because (c) carries its `by`.
         separator_only = attribution_decision(
             "Recorded, the very detailed quarterly finance lease says the rent is 1000.",
             "Recorded, the very detailed quarterly finance lease says the rent is 1200.")
@@ -9513,7 +9515,10 @@ class TestAReportIsNotAClaim:
         * with no conjunction the leg answers ``None``, which is the rung hole the arm
           exists to close (an armed decider writes through it).
 
-        Both reproduce on ``origin/main``. This pin carried ``xfail(strict=True)`` while they
+        Both reproduced on a pre-arm tree (measured on `874a93da30`, a commit on `main` before
+        this arm: ``contradiction`` with ``writes_nand=True`` over ``the lease`` on both sides,
+        and ``None`` respectively) — ⛔ NOT on today's ``origin/main``, which merged an earlier
+        version of this arm as `0916465ecf` and answers ``neutral`` for both (measured). This pin carried ``xfail(strict=True)`` while they
         were open; signal (c) — an AGENT preposition read across the span — closes both for
         the ``by``/``through``/``via``/``per`` spellings, so the marker is deleted as the
         xfail reason required and the assertions below are now REQUIRED. What is still open is
