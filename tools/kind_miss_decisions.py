@@ -20,7 +20,6 @@ disagreement, NOT an extraction loss.
 from __future__ import annotations
 
 import argparse
-import difflib
 import json
 import re
 import sys
@@ -50,8 +49,9 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, default=_REPO / "docs" / "evidence" / "14936" / "kind-miss-decisions.md")
     args = ap.parse_args(argv)
 
-    import s1_survival as S  # noqa: E402
-    import tortoise.extractor_v2 as v2  # noqa: E402
+    import s1_survival as S
+
+    import tortoise.extractor_v2 as v2
 
     master = v2.build_master_list()
     kinds: dict[str, str] = {}
@@ -67,8 +67,8 @@ def main(argv=None) -> int:
     out = [
         "# Kind misfiles — one block per miss, for a ruling (#14936)",
         "",
-        f"**Source:** the oracle run (`kind-oracle.json`) — the model classified the **source sentence itself**, with the",
-        f"full 48-kind menu and every definition, so each block below is a **taxonomy/judgement disagreement, not an",
+        "**Source:** the oracle run (`kind-oracle.json`) — the model classified the **source sentence itself**, with the",
+        "full 48-kind menu and every definition, so each block below is a **taxonomy/judgement disagreement, not an",
         f"extraction loss.** {len(misses)} misses with a gold kind (rows whose gold kind is `—` are excluded: they are a",
         "recall question, not a kind question).",
         "",

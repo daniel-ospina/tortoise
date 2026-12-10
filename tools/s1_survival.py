@@ -54,12 +54,7 @@ from pathlib import Path
 
 #: content words ignored by the overlap matcher
 STOP = frozenset(
-    "a an the and or but if then than that this these those of in on at to for "
-    "from by with without as is are was were be been being it its their our we "
-    "you they he she them his her not no nor so such only just also which who "
-    "whom whose what when where why how all any both each few more most other "
-    "some own same very can will would could should may might must do does did "
-    "done have has had having i me my mine us".split()
+    ["a", "an", "the", "and", "or", "but", "if", "then", "than", "that", "this", "these", "those", "of", "in", "on", "at", "to", "for", "from", "by", "with", "without", "as", "is", "are", "was", "were", "be", "been", "being", "it", "its", "their", "our", "we", "you", "they", "he", "she", "them", "his", "her", "not", "no", "nor", "so", "such", "only", "just", "also", "which", "who", "whom", "whose", "what", "when", "where", "why", "how", "all", "any", "both", "each", "few", "more", "most", "other", "some", "own", "same", "very", "can", "will", "would", "could", "should", "may", "might", "must", "do", "does", "did", "done", "have", "has", "had", "having", "i", "me", "my", "mine", "us"]
 )
 
 #: default overlap ratio at which an item counts as SURVIVED
@@ -242,7 +237,7 @@ def legacy_s1_template() -> str:
     Refuses loudly in every case: a silent fallback would make a before/after
     comparison measure a prompt against itself.
     """
-    from tortoise.extractor_v2 import S1_TMPL  # noqa: PLC0415
+    from tortoise.extractor_v2 import S1_TMPL
 
     if LEGACY_REJECT_RULE in S1_TMPL:
         raise SystemExit(
@@ -267,10 +262,10 @@ def legacy_s1_template() -> str:
 
 def _run_s1(source_path: Path, narrative_out: Path | None, legacy: bool = False) -> str:
     """Run the real S1 over the source, chunked as the pipeline chunks it."""
-    import tortoise.extractor_v2 as _v2  # noqa: PLC0415
+    import tortoise.extractor_v2 as _v2
     if legacy:
         _v2.S1_TMPL = legacy_s1_template()
-    from tortoise.extractor_v2 import (  # noqa: PLC0415 — heavy import, CLI only
+    from tortoise.extractor_v2 import (
         _edus_from_conversation,
         build_master_list,
         chunk_transcript,
@@ -300,7 +295,7 @@ def _run_s1(source_path: Path, narrative_out: Path | None, legacy: bool = False)
 def _provider_model():
     """The provider model, resolved the same way the cost tool resolves it."""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from tools.extractor_cost_measure import _build_model  # noqa: PLC0415
+    from tools.extractor_cost_measure import _build_model
 
     return _build_model()
 
