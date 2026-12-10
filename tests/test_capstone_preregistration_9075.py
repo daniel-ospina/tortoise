@@ -1990,7 +1990,7 @@ def test_the_real_machine_record_agrees_with_the_pins():
     (`tools/capstone_preregistration_check.py`) never reads `read_back`, and
     no test or tool cited `capstone_measure.py:506` — measured with the probe's own
     filename, which is the only spelling that can be a cite of it: `grep -rn
-    'capstone_measure\.py:506' tests/ tools/ docs/` printed this docstring and nothing
+    'capstone_measure\\.py:506' tests/ tools/ docs/` printed this docstring and nothing
     else (a bare `:506` count is not that measurement — it also matches a sha256
     fragment, an unrelated `sdk.py:506` in a transcript, and the sentences around this
     one once a sibling states the number, which is why the count here is scoped to the
