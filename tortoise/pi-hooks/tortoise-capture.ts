@@ -5754,9 +5754,10 @@ export function conflictRefusal(res: {
  *
  *   - `capture_session_in_flight` — the server typed it: two producers raced one
  *     session and the winner finishes in ~30 s. NOT the box's state.
- *   - a `409` whose BODY advertises a wait (`retry_after`) with no `code` — a proxy
- *     that drops the code, a partially-typed build. NOT recorded: a wait in the
- *     body is the race's signature.
+ *   - a `409` that advertises a wait ANYWHERE — the body's `retry_after` or the
+ *     `Retry-After` header — with no `code`: the pre-#14704 in-flight race, a proxy
+ *     that drops the code, a partially-typed build. NOT recorded: a wait is the
+ *     race's signature.
  *   - a `409` with NO wait and no code — the org-policy refusal ("session recording
  *     is disabled"). `blocked`.
  *
@@ -5777,6 +5778,14 @@ export function conflictRefusal(res: {
  * indistinguishable from the policy refusal — and a policy block that no retry
  * clears is the error that matters. The false-warning direction is bounded: a
  * conflict-derived record supersedes itself as soon as a pass FILES something.
+ *
+ * ⚠️ AND THE SYMMETRIC CASE, so this list is not a one-directional completeness
+ * claim: a `409` carrying a wait that is NOT the race (a proxy that decorates every
+ * refusal with `Retry-After`) is NOT recorded and is then indistinguishable from a
+ * policy block — the fail-OPEN direction, which is the error that matters. Today's
+ * server sends no `Retry-After` on the policy arm (`hosted_api` raises it without
+ * headers), so the shape is sound; a server that started advertising one would need
+ * this predicate revisited rather than trusted.
  */
 export function recordableConflict(refusal: ConflictRefusal): boolean {
   if (refusal.code === CAPTURE_IN_FLIGHT_CODE) return false;

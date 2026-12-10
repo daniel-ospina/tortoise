@@ -8122,6 +8122,96 @@ test("#14700: the report LINE names the recordable class on a mixed pass", async
   assert.ok(/2 deferred on their own backoff clock/.test(line), line);
 });
 
+test("#14700: a standing conflict block survives a pass that FILED NOTHING", async () => {
+  // The carry in `recordOutcome`'s `attempted > 0` arm, pinned on THIS leg: the
+  // Python twin has had the row since round 4, and without the TS one the fix has no
+  // detector on the leg that drains most often (review finding — removing the carry
+  // left the whole suite green).
+  //
+  // MUTATIONS THAT RED THIS: make the arm unconditional (`next = {state:"ok"}`); or
+  // drop its `summary.filed === 0` half → the second case stops clearing.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-unrelated"));
+  writeCaptureStatus(spool, {
+    version: 1,
+    state: "blocked",
+    reason: CAPTURE_STATE_CONFLICT_CODE,
+    status: 409,
+    updated_at: new Date(0).toISOString(),
+  });
+  await sessionStartLines(spool, statusFetch(503, "upstream is down").fetchImpl);
+  const kept = readCaptureStatus(spool);
+  assert.equal(kept?.state, "blocked", "a standing policy block was erased");
+  assert.equal(kept?.reason, CAPTURE_STATE_CONFLICT_CODE);
+
+  // ...and a pass that FILES clears it (the `filed === 0` half is load-bearing).
+  // A FRESH entry, because the refused one is now inside its backoff window and
+  // would not be attempted at all (making this pass `attempted === 0`).
+  writeSpoolEntry(spool, snapshot("sess-files"));
+  await sessionStartLines(spool, statusFetch(200).fetchImpl);
+  assert.equal(readCaptureStatus(spool)?.state, "ok", "a filed capture clears the block");
+});
+
+test("#14700: a headers getter that THROWS must not cost the 409 its status", async () => {
+  // The round-4 guard: the read sits inside `post()`'s try, so an unguarded
+  // property ACCESS sent a real 409 to the outer catch — a status-less transport
+  // failure, no conflict line, and the refusal out of the conflict class.
+  //
+  // MUTATION THAT REDS THIS: call `headerRetryAfter(res.headers)` without the
+  // try/catch around the ACCESS.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-hostile"));
+  const fetchImpl = async () => {
+    const res = {
+      ok: false,
+      status: 409,
+      json: async () => ({ detail: "Session recording is disabled for this team/graph" }),
+    } as Record<string, unknown>;
+    Object.defineProperty(res, "headers", {
+      get() {
+        throw new Error("hostile headers accessor");
+      },
+    });
+    return res;
+  };
+  await sessionStartLines(spool, fetchImpl as never);
+  const recorded = readCaptureStatus(spool);
+  assert.equal(recorded?.status, 409, "the 409 lost its status to the header read");
+  assert.equal(recorded?.reason, CAPTURE_STATE_CONFLICT_CODE);
+});
+
+test("#14700: the conflict LINE prints a HEADER-only wait (legacy race)", async () => {
+  // The pre-#14704 shape: bare prose body, wait in `Retry-After` only. Without the
+  // wait threaded into the renderer this line is byte-identical to a
+  // recording-disabled policy block — "one label for two causes", on exactly the
+  // deployment the fix targeted.
+  //
+  // MUTATION THAT REDS THIS: drop the third argument at the `refusalCodeLine` call
+  // site in `reportFlush`.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-legacy"));
+  const fetchImpl = async () => ({
+    ok: false,
+    status: 409,
+    headers: { get: (n: string) => (n.toLowerCase() === "retry-after" ? "30" : null) },
+    json: async () => ({
+      detail: "a capture for this session_id is already in flight — retry shortly",
+    }),
+  });
+  const { lines } = await sessionStartLines(spool, fetchImpl as never);
+  const line = lines.find((l) => l.includes("capture conflict")) ?? "";
+  assert.ok(line, `no conflict line: ${lines.join(" | ")}`);
+  assert.ok(
+    line.includes("HTTP 409 code=capture_state_conflict retry_after=30s"),
+    `the header wait did not reach the line: ${line}`,
+  );
+  // The formatter half, directly.
+  assert.equal(
+    refusalCodeLine(409, "bare prose", 30),
+    "HTTP 409 code=capture_state_conflict retry_after=30s",
+  );
+});
+
 test("#14350: an EXPIRED lease is never RESURRECTED by its own holder", async () => {
   // `renew` is a read-then-`rename` with no compare, so when OUR claim has
   // expired but a peer has not yet taken it over, every check `renew` can make

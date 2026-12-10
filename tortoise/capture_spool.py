@@ -1402,6 +1402,26 @@ def refusal_code(status: int | float | None, detail: str = "") -> str:
     return _REFUSAL_CODE_BY_STATUS.get(code, "capture_client_error")
 
 
+def _renderable_wait(value: object) -> float | None:
+    """The wait an operator line may print, or ``None`` (#14700).
+
+    TOTAL, and the reason it exists: ``f"{wait:g}"`` raises ``ValueError`` for a
+    non-numeric value, which would escape the drain's line and turn a refusal report
+    into a traceback on a path whose contract is "always exits 0". ``PostOutcome`` is
+    a dataclass whose ``retry_after_s`` a caller-supplied ``post`` may populate with
+    anything (a rehydrated JSON string, a bool, NaN), so the renderer cannot assume
+    its input — the Pi twin has guarded this since the field was added
+    (``typeof retryAfterS === "number"``), and one shared input must not render two
+    ways.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        return None
+    return number
+
+
 def refusal_label(status: int | float | None, detail: str = "",
                   retry_after: float | None = None) -> str:
     """The ONE rendering a retry/refusal LINE uses (#14700).
@@ -1432,7 +1452,7 @@ def refusal_label(status: int | float | None, detail: str = "",
     # (#14700 review). Body first, then the caller's parsed value.
     wait = _retry_after_seconds(detail if isinstance(detail, str) else "")
     if wait is None:
-        wait = retry_after
+        wait = _renderable_wait(retry_after)
     tail = "" if wait is None else f" retry_after={wait:g}s"
     return f"{head} code={code}{tail}"
 
@@ -4770,8 +4790,10 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     * ``5xx`` / transport / ``408`` / ``3xx`` — charged: YES; recorded: NO.
     * a PERMANENT refusal (``422``/``400``/…) — charged: YES (``_quarantine_entry``
       increments ``attempts`` and arms the window); recorded: NO — it is QUARANTINED
-      instead of deferred, terminal and kept (#7708). Named here because the arms
-      above never see it, not because it charges nothing.
+      instead of deferred, terminal and kept (#7708). ⛔ It still reaches the
+      PASS-level arm below: ``summary.attempted`` is incremented BEFORE the POST, so
+      a pass consisting only of permanent refusals supersedes a recorded cause with
+      ``ok`` — measured, and stated rather than implied.
     * ``401``/``403``/``407`` policy — charged: YES; recorded: NO (kept and retried
       once the credential or the org state is fixed — #4895).
 

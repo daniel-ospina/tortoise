@@ -404,7 +404,8 @@ def test_a_huge_retry_after_is_total_and_does_not_raise():
     assert "retry_after" not in refusal_label(409, body)
 
 
-@pytest.mark.parametrize("status", [10 ** 400, float("inf"), float("nan"), True, None])
+@pytest.mark.parametrize("status", [10 ** 400, 1e9 + 0.5, -(1e9 + 0.5),
+                                     float("inf"), float("nan"), True, None])
 def test_refusal_naming_is_total_on_every_status(status):
     """`refusal_code`/`refusal_label` are the guarantee that a retry line cannot be
     unlabelled, so they must absorb anything. MUTATION THAT REDS THIS: write the
@@ -591,6 +592,85 @@ def test_a_standing_conflict_survives_a_pass_that_FILED_nothing(tmp_path):
     assert record["state"] == "blocked", \
         "a standing policy block was erased by a pass that filed nothing"
     assert record["reason"] == CAPTURE_STATE_CONFLICT_CODE
+
+
+def test_a_filed_capture_CLEARS_a_standing_conflict_block(tmp_path):
+    """The other half of the carry: `summary.filed == 0` is load-bearing. A pass that
+    DOES file proves the box is working, so the record must heal — otherwise a lifted
+    policy leaves `capture: BLOCKED` standing forever.
+
+    MUTATION THAT REDS THIS: drop the `and summary.filed == 0` half (write the carry
+    unconditionally) → the block survives a successful filing.
+    """
+    from tortoise.capture_spool import write_capture_status
+
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("files"))
+    write_capture_status(root, {
+        "version": 1,
+        "state": "blocked",
+        "reason": CAPTURE_STATE_CONFLICT_CODE,
+        "status": 409,
+        "updated_at": "2026-12-10T00:00:00.000Z",
+    })
+
+    summary = flush_spool(
+        root,
+        lambda payload: PostOutcome(ok=True, status=200,
+                                    body={"session_id": payload["session_id"]}),
+        now=1000.0,
+    )
+    assert summary.filed == 1
+    assert read_capture_status(root)["state"] == "ok"
+
+
+@pytest.mark.parametrize("wait,expected", [
+    (30.0, " retry_after=30s"), (0, " retry_after=0s"), ("30", ""), (None, ""),
+    (True, ""), (float("nan"), ""), (float("inf"), ""), (-1, ""),
+])
+def test_the_renderable_wait_is_total(wait, expected):
+    """`f"{wait:g}"` RAISES on a non-numeric value, which would turn the drain's
+    refusal report into a traceback on a path contracted to exit 0 — and
+    `PostOutcome.retry_after_s` is a dataclass field a caller-supplied `post` can put
+    anything in. MUTATION THAT REDS THIS: use the argument directly (or drop
+    `_renderable_wait`)."""
+    assert refusal_label(409, "", wait) == "HTTP 409 code=capture_state_conflict" + expected
+
+
+def test_the_drain_LINE_prints_a_HEADER_only_wait(tmp_path, monkeypatch):
+    """The pre-#14704 shape — bare prose body, wait in the `Retry-After` header — must
+    not render byte-identically to a recording-disabled policy block: that is "one
+    label for two causes" surviving on exactly the deployment the fix targeted.
+
+    MUTATION THAT REDS THIS: drop the third argument at the drain's `refusal_label`
+    call site.
+    """
+    from tortoise import __main__ as cli
+
+    root = tmp_path / "spool"
+    write_spool_entry(root, _snapshot("legacy"))
+    legacy = ('{"detail": "a capture for this session_id is already in flight — '
+              'retry shortly"}')
+    monkeypatch.setattr("tortoise.capture_spool.spool_dir", lambda *a, **k: root)
+    monkeypatch.setattr("tortoise.__main__.spool_dir", lambda *a, **k: root,
+                        raising=False)
+    monkeypatch.setattr(
+        cli, "_session_post",
+        lambda api_key, api_url: (
+            lambda payload: PostOutcome(ok=False, status=409, detail=legacy,
+                                        retry_after_s=30.0)))
+    monkeypatch.setattr(
+        cli, "_resolve_config_path",
+        lambda *a, **k: (None, {"api_key": "tt_cli"}, "tt_cli",
+                         "https://api.premiselabs.co"))
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stderr(buf):
+        cli.main(["session", "drain"])
+    err = buf.getvalue()
+    assert "capture conflict (HTTP 409 code=capture_state_conflict retry_after=30s)" in err, err
 
 
 def test_the_record_does_not_depend_on_queue_order(tmp_path):
