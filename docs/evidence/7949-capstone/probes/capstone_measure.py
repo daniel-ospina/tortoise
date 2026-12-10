@@ -1882,22 +1882,22 @@ def _pass_ran(block: dict) -> bool | None:
     """Does this block SAY its pass ran? ``True`` / ``False`` / ``None`` (silent).
 
     ⛔ A surface EXISTING is not evidence that the pass RAN, and this is exactly
-    where the two were confused. ``extract_session_v2`` emits ``result["vet"]``
-    and ``result["classify_later"]`` UNCONDITIONALLY — on the flag-OFF arm and on
-    the early-return path the block is ``{"enabled": False, "s2": {}, "union":
-    {}}`` (the ``result["vet"] = {`` / ``result["classify_later"] = {``
-    assignments, cited by SYMBOL — see `_IDLE_CITES` below for why) — so an
-    acceptance test of "a non-empty dict" reports S2.2/S2.3 WITNESSED on a run
-    measured with the flags OFF, printing ``enabled=false, s2={}`` beside the word
-    WITNESSED.
+    where the two were confused: ``extract_session_v2`` emits ``result["vet"]``
+    and ``result["classify_later"]`` UNCONDITIONALLY — flag-OFF arm and
+    early-return path alike — so an acceptance test of "a non-empty dict"
+    reports S2.2/S2.3 WITNESSED with the flags OFF. ⛔ IT IS EMITTED AT TWO
+    PLACES: the ``result["vet"] = {`` / ``result["classify_later"] = {``
+    assignments on the MAIN path, and the hand-enumerated literal on the
+    EARLY-RETURN path — each cited by SYMBOL, never by a line ordinal.
 
-    ⛔ AND THE FLAG ALONE IS NOT ACTIVITY, which is the sharper half and the one
-    this rule got wrong first. ``enabled`` is the FLAG value, computed BEFORE the
-    pass is reached: ``vet_enabled = (vet_arbiter is not None`` on the line before
-    ``edus = _edus_from_conversation(...)``, whose ``if not edus:`` early return
-    emits literally ``"vet": {"enabled": vet_enabled, "s2": {}, "union": {}}`` —
-    with the flag ON. The passes themselves are gated on the LIST, not the flag:
-    ``if vet_enabled and embed_list:`` and ``if vet_enabled and complete_list:``.
+    ⛔ AND THE FLAG ALONE IS NOT ACTIVITY, the sharper half and the one this rule
+    got wrong first. ``enabled`` is the FLAG value, computed BEFORE the pass:
+    ``vet_enabled = (vet_arbiter is not None`` sits ABOVE ``edus = _edus_from_
+    conversation(...)`` with statements between them (follow the symbol, not a
+    distance), and that call's ``if not edus:`` return emits literally ``"vet":
+    {"enabled": vet_enabled, "s2": {}, "union": {}}`` with the flag ON; the
+    passes are gated on the LIST, not the flag: ``if vet_enabled and
+    embed_list:`` and ``if vet_enabled and complete_list:``.
     So a session whose conversation produced no list emits ``enabled: True`` with
     empty counters and no pass ever ran; so does a pass that FAILED, because
     ``_run_vet_pass`` returns ``{}`` stats on its fail-open exception path.
