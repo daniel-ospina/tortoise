@@ -1933,8 +1933,10 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # one is: a bare `set` cannot be un-set, and a credential-attested org
         # resolution is per-request. `from_headers` returns None when the
         # request declares nothing, which binds nothing — so an MCP client that
-        # sends no `X-Tortoise-*` header keeps every journal line
-        # byte-identical to what shipped before this (the additivity contract).
+        # sends neither an `X-Tortoise-*` header NOR a protocol
+        # `Mcp-Session-Id` keeps every journal line byte-identical to what
+        # shipped before this (the additivity contract); a `Mcp-Session-Id`
+        # alone is a declaration, and it records transport + session.
         from tortoise.recording_context import from_headers, use_recording_context
         recording_scope = use_recording_context(
             from_headers(request.headers, transport="mcp-http"))
