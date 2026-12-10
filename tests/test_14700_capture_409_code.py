@@ -1652,10 +1652,13 @@ def test_a_NON_STRING_reason_does_not_RAISE_the_health_line(
     record stays `blocked`.
 
     ⚠️ NOT PINNED HERE, DELIBERATELY: what the label RENDERS for a falsy non-string.
-    Both legs still read `not reason` / `!reason` and answer `quota` for `[]`, `{}`,
-    `0` and `false`, so a `409` renders `capture: BLOCKED (n queued, 409 quota)` —
-    the "buy a plan" reading. That is filed as **#15815** (it needs BOTH legs plus a
-    cross-leg row; a Python-only change splits the rendering of one shared file).
+    In Python `[]`, `{}`, `0` and `false` all read as "no reason" and answer `quota`,
+    so a `409` renders `capture: BLOCKED (n queued, 409 quota)` — the "buy a plan"
+    reading. The Pi leg shares only the `0` / `false` / `0.0` half (they are falsy in
+    JS too); `[]` and `{}` are TRUTHY in JS, so they fall through `!reason` to
+    `return reason` and render a blank / `[object Object]` label — i.e. the two legs
+    already disagree on those two inputs. Filed as **#15815**, which needs BOTH legs
+    plus a runtime cross-leg row: a Python-only relabel would split the scalars.
     """
     from tortoise.capture_spool import (
         capture_health_line,

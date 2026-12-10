@@ -4748,11 +4748,14 @@ def _refusal_label(reason: object) -> str:
     # `status.json`, so a word that differs renders one box two ways, and the
     # sameness is pinned by RUNTIME cross-leg rows in
     # `tests/test_capture_spool.py::test_the_health_line_is_the_SAME_STRING_on_both_legs`.
-    # ⚠️ It DOES swallow a falsy non-string: `"reason": []` on a 409 renders
-    # `409 quota`, the "buy a plan" reading that cannot lift the refusal — a DEFECT
-    # ON BOTH LEGS, filed as **#15815** rather than half-fixed here: changing this
-    # arm alone makes Python and Pi disagree on `0` / `false` / `[]` / `{}`, which
-    # is the worse of the two.
+    # ⚠️ It DOES grade a falsy non-string as "no reason": in Python every one of
+    # `0`, `false`, `0.0`, `[]`, `{}` renders the plan-allowance story
+    # `409 quota` — a "buy a plan" reading that cannot lift the refusal. The Pi leg
+    # shares the `0` / `false` / `0.0` half (JS falsiness), but `[]` and `{}` are
+    # TRUTHY in JS, so they fall through to `return reason` and render a blank /
+    # `[object Object]` label — the two legs therefore ALREADY disagree on those
+    # two inputs, and a Python-only relabel would split the scalars as well. Filed
+    # as **#15815** (both legs + a runtime cross-leg row), not half-fixed here.
     if not reason or reason in (QUOTA_EXCEEDED_CODE, "402"):
         return "quota"
     if reason == CAPTURE_CAPACITY_CODE:
