@@ -1733,14 +1733,23 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
         problems.append(
             "the AFTER receipt does not carry the graded metric surface — "
             "NOTHING was measured for: " + ", ".join(missing_after))
-    if before.get("tool") != after.get("tool"):
-        problems.append("different tool")
-    if before.get("schema_version") != after.get("schema_version"):
-        problems.append(
-            f"schema_version {before.get('schema_version')} -> "
-            f"{after.get('schema_version')}")
-    if before.get("mode") != after.get("mode"):
-        problems.append(f"mode {before.get('mode')} -> {after.get('mode')}")
+    # ⛔ ABSENT-ON-BOTH-SIDES IS NOT "SAME INSTRUMENT". These three fields used
+    # `.get() != .get()`, and `None != None` is False — so two files carrying
+    # ONLY `metrics` compared `comparable=True, safe=True`, exit 0 (measured in
+    # review: `main(["--compare", a, b, "--quiet"]) == 0` on two bare files,
+    # while the same pair with the fields on ONE side correctly exits 3). A lane
+    # could make `--compare … && echo improved` pass by stripping the very
+    # fields that show the receipts are incomparable. Absence is a REFUSAL, like
+    # every other absence in this file; a MISMATCH is the original refusal.
+    for field in ("tool", "schema_version", "mode"):
+        was, now = before.get(field), after.get(field)
+        if was is None or now is None:
+            side = "BEFORE" if was is None else "AFTER"
+            problems.append(
+                f"the {side} receipt carries no `{field}` — two measurements "
+                "with no instrument identity are not a before/after")
+        elif was != now:
+            problems.append(f"{field} {was} -> {now}")
     for name in not_gradable:
         problems.append(f"{name}: not gradable (no baseline in BEFORE)")
     if ungraded_direction:
@@ -1948,9 +1957,17 @@ def _default_receipt_path(mode: str) -> Path:
 
 
 def _git_dir_key() -> str:
-    digest = _git("rev-parse", "--absolute-git-dir")
-    if not digest:
-        return "nogit"
+    """A key that is unique per WORKTREE even when git cannot answer.
+
+    ⛔ Not a shared literal. The `"nogit"` fallback (the state this file taught
+    itself to report as ``None``) gave EVERY worktree on the box the same
+    ``/tmp/pi-15700-receipt-nogit/<mode>.json``, which is exactly the #729
+    collision the per-worktree path exists to prevent — and it compounds,
+    because both receipts then carry ``dirty: None`` (a warning, not a refusal),
+    so a cross-lane comparison is graded ``safe``. The worktree PATH is unique
+    per checkout, so it is the honest key when git is silent.
+    """
+    digest = _git("rev-parse", "--absolute-git-dir") or str(REPO_ROOT)
     import hashlib
 
     return hashlib.sha256(digest.encode("utf-8")).hexdigest()[:12]

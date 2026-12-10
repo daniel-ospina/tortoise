@@ -287,6 +287,30 @@ def test_the_receipt_keeps_precision_separate_from_recall(receipt):
     assert baseline._axis_never_across() == receipt["axes"]["never_across"]
 
 
+def test_git_cannot_answer_is_None_and_the_receipt_path_stays_per_worktree(
+        tmp_path, monkeypatch):
+    """The CONTRACT `_head()` folds, and the key the receipt path is built on.
+
+    ⛔ Both were unpinned: reverting `_git()`'s `None` to `return
+    out.stdout.strip()` (the `""`-on-failure shape that made a measurement read
+    as verified-clean at commit `""`) left the suite 12/12 green, because the
+    other test monkeypatches `_git` ITSELF. This drives the real function
+    against a command that exits non-zero.
+    """
+    assert baseline._git("rev-parse", "--verify", "no-such-ref-15700") is None
+    assert baseline._git("rev-parse", "HEAD")  # a real answer is a string
+
+    # ⛔ And when git is silent the receipt path must still be per-WORKTREE: the
+    # old `"nogit"` literal gave every checkout on the box the same
+    # /tmp/pi-15700-receipt-nogit/<mode>.json — #729's collision, restored.
+    monkeypatch.setattr(baseline, "_git", lambda *args: None)
+    here = baseline._git_dir_key()
+    monkeypatch.setattr(baseline, "REPO_ROOT", tmp_path)
+    there = baseline._git_dir_key()
+    assert len(here) == 12 and here != "nogit"
+    assert here != there
+
+
 def test_a_receipt_whose_provenance_is_UNKNOWN_never_reads_as_clean(receipt):
     """`_git()` failing is "we could not ask", never "verified clean".
 
@@ -475,8 +499,9 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     def _receipt(**over):
         base = _clean_metrics()
         base.update(over)
-        return {"mode": "offline", "head": {"commit": "test",
-                                              "dirty": False}, "metrics": base}
+        return {"tool": baseline.TOOL, "schema_version": baseline.SCHEMA_VERSION,
+                "mode": "offline", "head": {"commit": "test", "dirty": False},
+                "metrics": base}
 
     # A genuine improvement: the paraphrase folds, nothing else moves.
     improved = baseline.compare(
@@ -667,6 +692,27 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     blind = baseline.compare(_receipt(), no_state)
     assert any("NO tree state" in warning for warning in blind["warnings"])
     assert "tree state unknown" in baseline.render_comparison(blind)
+    # …and the BEFORE half of the same rule (it was unpinned: deleting it left
+    # the suite green).
+    blind_before = baseline.compare(no_state, _receipt())
+    assert any("NO tree state" in warning
+               and "BEFORE" in warning for warning in blind_before["warnings"])
+
+
+    # ⛔ ABSENT-ON-BOTH-SIDES IS NOT "SAME INSTRUMENT". `tool`/`schema_version`/
+    # `mode` were compared with `.get() != .get()`, and `None != None` is False —
+    # measured in review, two files carrying ONLY `metrics` compared
+    # `comparable=True, safe=True`, exit 0, so a lane could make
+    # `--compare … && echo improved` pass by stripping the fields that would
+    # have shown the receipts are incomparable.
+    bare = {"metrics": _clean_metrics()}
+    bare_pair = baseline.compare(bare, dict(bare))
+    assert bare_pair["comparable"] is False and bare_pair["safe"] is False
+    assert any("no `tool`" in problem or "no `mode`" in problem
+               for problem in bare_pair["comparisons_refused"])
+    # …while ONE side missing is the same refusal, not a pass.
+    half = baseline.compare(_receipt(), {"metrics": _clean_metrics()})
+    assert half["comparable"] is False and half["safe"] is False
 
     # Two receipts from different instruments are not a before/after at all.
     other_mode = _receipt()
