@@ -1724,7 +1724,15 @@ def test_an_unhashable_recorded_reason_does_not_crash_the_health_line(
             "status": 409, "queued": 0, "updated_at": "2026-11-25T00:00:00Z",
         })
         health = capture_health_line(tmp_path, api_key="tt_test")
-        assert health.state != "unreadable", (reason, health)
+        # ⛔ PIN THE OUTCOME, not the absence of a crash (review finding). The claim
+        # here is PARITY: the Pi twin's `Set.has` answers false for a non-string, so a
+        # non-string reason is NOT a standing refusal and the stale block self-heals.
+        # `state != "unreadable"` cannot distinguish that from the fail-CLOSED
+        # regression (`not isinstance(reason, str) or reason in _STANDING…`), which
+        # renders `BLOCKED (0 queued, 409 …)` on a corrupt record and never heals —
+        # the exact two-leg divergence this PR exists to remove. Measured: with that
+        # inversion both rows stayed green under the weaker assertion.
+        assert health.state == "ok", (reason, health)
 
 
 def test_an_unhashable_recorded_reason_does_not_SKIP_the_durable_write(
