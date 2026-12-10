@@ -1287,8 +1287,11 @@ surfaces:
   # Pinned by
   # tests/test_stdlib_shadow_guard.py::test_the_guard_is_selected_on_every_surface_that_can_shadow.
   #
-  # SCOPE of that pin, stated exactly: it covers the six `SOURCE_PATTERNS`
-  # surfaces plus the `core` fallback. `classify` has no `SOURCE_PATTERNS` entry,
+  # SCOPE of that pin, stated exactly: it covers every `SOURCE_PATTERNS`
+  # surface plus the `core` fallback. (It said "six" until #15007 added the
+  # seventh, `ci_tooling` — re-derive the count from
+  # `len(SOURCE_PATTERNS)` rather than trusting a literal here.) `classify` has no
+  # `SOURCE_PATTERNS` entry,
   # so a classify-owned diff already resolves `['classify','core']` and the `core`
   # registration co-selects this guard — the entry below is redundant belt-and-
   # braces there, and deleting it would red nothing.
@@ -4092,6 +4095,111 @@ surfaces:
   # exercises live in `battery/runner/retrieval_preflight.py` and the writers
   # it guards span `tortoise/` — a battery-only or sdk-only change must run it.
   - test_vector_write_seam_4520.py
+  ci_tooling:
+  # #15007 / #14948: the CI + LOCAL-TOOLING surface — the suites that grade the
+  # SELECTOR, the timing census, the manifest and the pre-dispatch gate. Their
+  # subjects are `tools/*` and `config/ci-surfaces.yml`, NOT the product.
+  #
+  # WHY IT EXISTS: registered on `core` / `sdk` (three on `core`, two on `sdk`) they
+  # were paid by EVERY product PR. The committed `durations` weights are
+  # 195.0 + 185.6 + 155.5 + 128.1 + 14.0 = 678.2 s, and MEASURED per diff shape: a
+  # `core` selection paid 380.6 s of it in the fast gate plus 155.5 s in the slow
+  # leg (536.1 s), and an `sdk` diff paid the remaining 142.1 s. A `tortoise/` diff
+  # can break none of them. That is the direction the owner directive on #15007
+  # names: run a suite when the files IT GRADES move, not when anything does.
+  #
+  # WHAT SELECTS THIS SURFACE — the complete set, each measured with the shipped
+  # selector. There is NO `tools/` and NO `tests/` row in `SOURCE_PATTERNS`;
+  # everything below except the manifest is reached WITHOUT a pattern row, and the
+  # reasons are load-bearing:
+  #   * `config/ci-surfaces.yml` — the FIRST of the two `SOURCE_PATTERNS` rows. It is
+  #     the input
+  #     `test_ci_manifest.py` validates and `test_ci_selection.py` re-derives every
+  #     rule of. The `CORE_ALSO` row beside it keeps `core` SELECTED as well, so the
+  #     pair is a UNION, not a replacement — a named-surface match replaces the
+  #     `config/` -> `core` fallback, so without it the manifest edit would LOSE
+  #     the ~1,023-file `core` selection it has always taken. Measured with the row:
+  #     `select(['config/ci-surfaces.yml'])` -> `['ci_tooling', 'core']`; without it
+  #     -> `['ci_tooling']` and 101 files.
+  #   * `.ci-checks/` — the SECOND `SOURCE_PATTERNS` row, and the surface's one
+  #     ISOLATING subject: the directory is in `NON_PYTHON_PREFIXES` and no other
+  #     surface claims it, so `select(['.ci-checks/check-test-isolation.sh'])` is
+  #     `['ci_tooling']` ALONE. `tests/test_stdlib_shadow_guard.py::
+  #     test_the_guard_is_selected_on_every_surface_that_can_shadow` requires exactly
+  #     that of every pattern surface, which is also why the guard itself is a
+  #     member below. ⚠️ NOT a pure widening: a `.ci-checks/`-only diff used to take
+  #     the tier-1 early return (99 files, no slow leg); it now resolves this
+  #     surface (101 files, `slow_run=True`), and the two answers differ in BOTH
+  #     directions: FIVE files are added (the four fast members plus the
+  #     stdlib-shadow guard; the fifth heavy suite, `test_ci_selection.py`, goes to
+  #     the slow leg instead) and three `carve_out` members tier-1 carries
+  #     (`test_config.py`, `test_guard.py`, `test_reaper_orphan.py`) are subtracted
+  #     by the tier-2 path. Benign (`carve_out_run` is False on both sides), but
+  #     stated rather than claimed away.
+  #   * any `tests/**/test_*.py` change — `select()`'s test-file loop adds this
+  #     surface, because TWO members grade the TREE rather than a file in it:
+  #     `test_uri_requiring_selection.py` re-derives the `uri_requiring` declaration
+  #     from a real `--collect-only` over every test module (#6884), and
+  #     `test_ci_selection.py` reads test files by name for its durations and
+  #     case-count pins. Adding or removing a test module is the diff class that can
+  #     invalidate them, and it cannot be told apart statically from one that
+  #     cannot. ⛔ Deliberately NOT a `SOURCE_PATTERNS["tests/"]` row: that matches
+  #     BEFORE the `tests/` -> `core` fallback, so an UNSHARED helper under `tests/`
+  #     would select five files instead of the whole `core` pool (measured with that
+  #     row injected: `tests/foo_helper.py` -> `['ci_tooling']`, 101 files, vs
+  #     `['core']`, 1023 today). A `tests/conftest.py`-style `SHARED_MODULES` member
+  #     would NOT be hurt — it returns the FULL matrix before the loop's answer is
+  #     used — so the harm is real but it is the unshared helper that shows it.
+  #   * `.github/**`, `scripts/**`, and every `tools/` path that owns one of these
+  #     suites (`tools/ci_selection.py`, `tools/collision_preflight.py`,
+  #     `tools/ci_timing.py`) — no row, because each ALREADY reaches the FULL matrix
+  #     (a `TOOL_CARVEOUTS` member, a `SHARED_MODULES` member, or an unknown path),
+  #     which is a strict SUPERSET of this surface. ⚠️ Scoped to what was measured:
+  #     `.github/**` is not uniformly full — `.github/pull_request_template.md` is a
+  #     non-code doc (`NON_CODE_DOC_PATHS`) and takes the tier-1 early return, and
+  #     `tests/test_ci_selection.py` PINS that shape
+  #     (`test_non_code_doc_paths_have_no_content_reader`), so a `.github/` row here
+  #     would red a suite this surface owns. Every `.github/workflows/*`,
+  #     `.github/actions/` and `scripts/**` path measured `full=True`. ⛔ A blanket
+  #     `"tools/"` row would be WORSE in both directions: it PRE-EMPTS the
+  #     unknown-path branch and DOWNGRADES `tools/ci_selection.py` — whose
+  #     full-matrix gate is a recorded decision in `TOOL_CARVEOUTS` — from the whole
+  #     matrix to these members, and a surface match ADDS, so it would also drag
+  #     the surface's cost onto every `tools/longmem_eval/`-style `eval` diff.
+  #     It would not close the #1349/#3332 silent-drop class for other tools either:
+  #     their own suites are registered on `core`, not here.
+  #   * the record-migration family (`*_record_*.sql`) — `select()`'s family rule
+  #     claims `core` AND this surface, because the family's COMPLETENESS pin is
+  #     `tests/test_ci_selection.py`.
+  #   * a change to any member below, via `classify_test_file`.
+  #
+  # ⛔ NOT members, and the reason is load-bearing: `tests/test_reaper.py`
+  # (156.3 s) and `tests/test_pi_volunteer_seam.py` (167.2 s) are PRODUCT suites
+  # that merely happen to be heavy. The first imports `discover`/`_parse_min_uptime`
+  # from `tortoise/embedded_reaper.py` (6 import sites, ALL in
+  # `tortoise/embedded_lifecycle.py`; five further `tortoise/` modules mention the
+  # module only in comments and strings), and it is a `carve_out` member; the second
+  # grades the SHIPPED `tortoise/pi-hooks/tortoise-volunteer.ts` seam through the
+  # real `tortoise volunteer` reflex and is deliberately api+core+onboarding
+  # (#2119). Moving either here would stop a `tortoise/` change from running it —
+  # the false-PASS direction, which is not a saving.
+  #
+  # `test_ci_selection.py` is also a `slow_files` member: a `ci_tooling` match puts
+  # it in `slow_selected` (the `test-slow` leg), and it is off every other
+  # surface, so a `core` product PR no longer pays its 155.5 s either.
+  - test_collision_preflight.py      # tools/collision_preflight.py (#3061)
+  - test_ci_selection.py             # tools/ci_selection.py + this file
+  - test_ci_timing.py                # tools/ci_timing.py (#1477)
+  - test_ci_manifest.py              # the `durations`-map validator (#5050)
+  - test_uri_requiring_selection.py  # the `uri_requiring` declaration (#6884)
+  # The stdlib-shadow guard is registered on EVERY surface a named match can
+  # resolve (#4348): a `tests/` shadow can be introduced by a commit that also
+  # touches CI tooling, and
+  # `tests/test_stdlib_shadow_guard.py::test_the_guard_is_selected_on_every_surface_that_can_shadow`
+  # requires exactly that of every `SOURCE_PATTERNS` surface. It is cheap (1.3 s in
+  # the committed map) and its `classify` row is already described there as
+  # belt-and-braces for the same reason.
+  - test_stdlib_shadow_guard.py
   core:
   # #15691: the PROPS DOOR (`sdk._update_entity`, the write surface behind
   # `update_knowledge`) must mark the belief network for recalculation, and
@@ -7352,7 +7460,6 @@ surfaces:
   # no named pattern, so a worker_topology.py-only change falls through to `core`
   # and this row is the only one that selects its evidence.
   - test_worker_topology.py
-  - test_collision_preflight.py
   - test_vector_write_seam_4520.py
   - test_who_is_on.py  # #4256: "who is on #N?" verb — local-only branches/worktrees included
   # #10220: the durable lane report (WORKTREE-REPORT.md) and its anti-fabrication
@@ -8243,7 +8350,6 @@ surfaces:
   - test_retention_promise.py  # #4179: retention/deletion promise — constants agree + scatter scan
   - test_destructive_wipe_guard.py
   - test_session_attribution.py
-  - test_ci_selection.py
   # #9109: `--changed-files <path>` used to answer the fail-closed FULL matrix
   # silently — indistinguishable from a legitimate full selection, and it was
   # quoted as "this docs-only diff selects everything" in a live PR. The pin is
@@ -8344,15 +8450,6 @@ surfaces:
   # measurement. Hermetic apart from `jq` (which every runner carries): no DB, no
   # network, no `gh`, no agent-infra checkout — the rule is supplied as bytes.
   - test_10951_population.py
-  # #6884: pins the `uri_requiring` declaration (re-derived BEHAVIOURALLY — it
-  # runs the failing `pytest --collect-only` with an EMPTY TORTOISE_DB_URI and
-  # compares) and
-  # the tier-2 subtraction that keeps URI-requiring modules out of a URI-less PR
-  # leg. Registered here rather than left unlisted: an unlisted tests/*.py reds
-  # `manifest-integrity` (#2642), and this file is a gate test for the selector,
-  # so it belongs with the other ones — and a `config/`-only edit selects `core`,
-  # so the gate runs on exactly the edits that can break the lane.
-  - test_uri_requiring_selection.py
   # #6142: the last-failed fast-fail pre-phase's shape — that it never narrows
   # the GATING run, is PR-only and fail-open, and keys its cache per
   # (job, half, ref). Hermetic (reads the workflow YAML; no DB, no network).
@@ -11371,6 +11468,18 @@ surfaces:
   # re-spelled or reversed (`#14304` measured that shape on `ownedBy`). The embedded
   # engine is `TortoiseSDK(<tmp>/relations15642.db)`: no docker, no network, no model.
   - test_15642_operating_model_relations.py
+  # #15691 (landed on `main` in 74755375e2, PR #15768, registered NOWHERE): the
+  # props door `sdk._update_entity` marks the belief network for recalculation.
+  # ⛔ The omission was not cosmetic — a file in NO surface is in no leg, so every
+  # arm of it ran nowhere while `--integrity` redded `main` (measured at main
+  # `701c209bd7`: `manifest drift: ['test_15691_props_door_marks_dirty.py']`).
+  # Registered here (`core`) because its subject is the write path every engine pin
+  # rides — the `ep_dirty`/`ep_version` mark on a content CORRECTION — beside the
+  # `core` write-door pins with the same failure mode. Folded in by #15007 because
+  # it blocked that PR's REQUIRED `manifest-integrity` check on the merge tree; the
+  # same remedy the `test_10015_organisation_account.py` row records for the
+  # identical shape.
+  - test_15691_props_door_marks_dirty.py
   # #15638: the mitigation becomes a MODULATOR (up or down, neutral exactly 1.0). Lives
   # beside the relation file because both are #14936 ontology changes, but its subject is
   # the weights band, not the vocabulary: the ladder (`MITIGATION_MODULATOR_LADDER`), the
@@ -12873,8 +12982,6 @@ surfaces:
   - test_operator_dedup_parity.py
   - test_postmerge_dedup.py
   - test_product_rerank.py  # #2976: ask-lane (eval-only) rerank seam — tri-state gate, budget guard, one-impl de-fork guard (hermetic)
-  - test_ci_timing.py
-  - test_ci_manifest.py  # #5050: the measured durations map validator (READ-ONLY; `ci_timing.py --refresh-durations` is the sole writer)
   - test_ids.py
   # #7955: the Interface E canonical-id contract test pins `tortoise/ids.py`
   # (`ulid`), `tortoise/sdk.py`'s id regexes and `_is_ulid`, and
@@ -15055,6 +15162,14 @@ durations:
   test_14936_document_kinds_not_in_claim_menu.py: 1.0  # new in #14936; the row must EXIST rather than default, for the same reason the 15642 row states below. Subject: the CLAIM menu cannot offer a document kind (`pack_document_kinds` reserved and popped out of the brief). Small and pure-python; the figure is a WEIGHT, not a measured second.
   test_14936_mitigation_modulator.py: 3.0  # new in #15638; the row must EXIST rather than default. Heaviest of the three #14936 files because it drives both the pure ladder (`M ** epsilon`, doubt pulling to 1.0 from BOTH sides, `increase x decisive` refused) and TWO live end-to-end writes on an embedded engine, plus the legacy-projection migration. The figure is a WEIGHT, not a measured second — no local seconds figure is quoted beside it, per the rule the sibling rows state.
   test_15642_operating_model_relations.py: 2.0  # new in #15642; The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way (the coverage check is a 0.90 RATIO with headroom), so only this row records the weight. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. ⛔ NO local seconds figure is quoted beside this weight, on purpose — the rule the sibling rows above state: a figure copied next to a shard-layout input re-stales against the run it came from (and this file was written on a box at load average 66-98, where a reading is a reading of the box). What the weight covers: the closed-vocabulary addition end to end — the three new relations RESOLVING and landing as themselves (read back out of the graph, per relation, because a write that is merely ACCEPTED can still be re-spelled or reversed), the same three round-tripping through the relation RECORD channel (`extractor_v2._assemble_relations` -> `plan_relation_edges`), `access`'s qualifier REJECTING missing/blank/unknown/wrong-case/wrong-type values while accepting `read`/`write`/`read-write` and carrying the accepted value, a qualifier on a meaning that takes none being refused, the differing-qualifier FOLD being named rather than silently deduped, `serves` being recorded provider -> consumer with the reverse query asserted empty, `dependsOn` being refused as the INVERSE SPELLING of a stated `serves` (order-independent) while still writing for a genuine prerequisite, `dependsOn`'s description reading as PREREQUISITE rather than a generic need, and `outcome` being a declared Object kind on every mirror of §5 that also expands as a `subclassOf` root. The graph arms build ONE embedded engine for the whole file (`TortoiseSDK(<tmp>/relations15642.db)`) and each case names its own endpoints, so no case can pass on another case's edge; no docker, no network, no model call. ⛔ The CASE COUNT is deliberately not quoted: it moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority).
+  # #15691 — the file landed on `main` (74755375e2, #15768) with NO row and NO
+  # registration; #15007 folds both in because the omission redded the REQUIRED
+  # `manifest-integrity` check on every merge tree. `2.0` is the header's flat
+  # `DEFAULT_FAST_WEIGHT`, NOT a local reading (the #3400/#4348 trap: a file a PR
+  # ADDS can carry no CI junit reading yet — the `durations` refresher samples
+  # push-to-main runs only; re-point it from the first sweep that includes the
+  # file). ⛔ NO local seconds figure and NO case count are quoted, on purpose.
+  test_15691_props_door_marks_dirty.py: 2.0
   test_relation_write_11237.py: 1.0  # new in #11237; The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above puts it in `fast_pool()`, and `--integrity` stays green either way (a 0.90 ratio floor with headroom), so nothing but this row records the weight — which is why the review that found the gap was right that only the row can close it (#11548 round 3, nit). What the weight covers: hermetic — the pure-plan guards for `tortoise/relation_write.py` (the `#11235` ambiguity refusal, the `#10000` typed-only rule, the declared-hierarchy branch, the fold and refusal accounting, the direction consumed from `SEMANTICS_DIRECTIONS`, and the inverted-predicate refusal); no DB, no graph, no corpus, no network, no model call. ⚠️ MEASURED LOCALLY as context for a human, NOT as the weight: ~6 s whole-file on a contended fixer box. ⛔ The CASE COUNT is deliberately NOT quoted: a hand-written count re-stales on every case a later round adds. `tools/ci_selection.py --integrity` is the authority; `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 1.1
   eval/write_path/test_write_path_relation_lane.py: 2.0  # new in #11237 — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet (the `durations` refresher samples push-to-main runs only), so it takes the header's flat `DEFAULT_FAST_WEIGHT` and NOT this host's local reading, which this map forbids as a SHARD-LAYOUT input (#2818/#3419/#4348). The row must EXIST, not merely default ("a default is not a reading"): the `api`/`ep`/`eval` registrations above put it in `fast_pool()`. ⚠️ Its absence would red nothing on its own — `duration_coverage_issues()` is a ratio with headroom, so the row is written by hand rather than discovered by a red; `tools/ci_selection.py --integrity` is the authority. ⚠️ MEASURED LOCALLY as context for a human, NOT as the weight: 7 passed in ~140 s whole-file on a shared lane box — each case builds its own throwaway embedded FalkorDB (`TortoiseSDK(db_path=…)`), which is the cost, and a fixer-box wall reading is exactly the input #2818/#3419 forbids. So the flat 2.0 UNDERSTATES it until a sweep replaces the row; the point of the row is existence + coverage, not an accurate shard weight. ⚠️ THE KEY IS THE PATH RELATIVE TO `tests/`, not a basename: `split_fast_gate`/`build_shard_entries` look the weight up as `durations.get(<file minus the tests/ prefix>)` (`tools/ci_selection.py`), and `duration_issues` requires the key to be a CLASSIFIED file — a bare basename satisfies neither (measured: it raised `durations key test_write_path_relation_lane.py is not classified in the manifest`, and it would silently take `DEFAULT_FAST_WEIGHT` in the pack). The 48 sibling `eval/...` rows are path-qualified for this reason. What the weight covers: hermetic otherwise — the eval corpus's own fixtures, a monkeypatched `extract_session_v2` seam (the WIRE half) and the REAL `execute_embed` (the fold half); no docker, no network, no model call, no `gh`. ⛔ The CASE COUNT is deliberately NOT quoted: a hand-written count re-stales on every case a later round adds (`test_10360`/`test_10513` each record that), and this row is refreshed from junit by `tools/ci_timing.py`.
   test_haystack_overlap_1779.py: 2.0  # carried forward (not a full-file CI measurement) — new in #1779 (PR #11577) — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet (the refresher samples push-to-main runs only), so it takes the header's flat `DEFAULT_FAST_WEIGHT` and NOT a local reading, which this map forbids as a SHARD-LAYOUT input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `eval` registration above puts it in `fast_pool()`, because the file was MOVED to `tests/` ROOT — where `on_demand`'s `longmem_eval/**` no longer subtracts it — and that same move is what makes the earlier "it is an `on_demand` subtree, so no weight applies" rebuttal FALSE rather than merely stale. 2.0 is exactly the weight it already packed at as a default, so this row moves no shard and its absence reds no gate (`duration_coverage_issues()` is a ratio against the pool's own size with headroom; `--integrity` exits 0 both ways) — what it buys is the RECORD, not a pass. What the weight covers: pure-unit and hermetic — no DB, no server, no network, no model, no dataset read: it recomputes the published overlap arithmetic over hand-built instances, drives the CLI/JSON round-trip and the three empty-population refusals in process, and reads `tools/longmem_eval/ingest.py`/`ingest_v2.py` as TEXT (`str.count`) for the `_turn_text` ratchet, and parses its OWN `ast` for the published-test-count pin; the single `@slow` real-split pin SKIPS in CI (no lane provisions `~/.cache/tortoise-longmemeval`), so that leg's cost there is a skip. ⛔ The CASE COUNT is deliberately NOT quoted: a hand-written count re-stales on every case a later round adds, which this file has already done twice. `tools/ci_selection.py --integrity` is the authority; `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it. — ci-timing junit-census+top-15 2026-11-30 (run 46297096840): the reading saw 24 of 25 testcases = 0.1s in the largest single job (not summed across legs), a LOWER bound; kept 2.0

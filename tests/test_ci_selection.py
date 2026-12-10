@@ -70,6 +70,31 @@ def _sel(changed, event="pull_request"):
     return select(changed, event, load_manifest())
 
 
+#: #15007: the surface PAIR a `*_record_*.sql`-only diff resolves, in one place
+#: because five tests assert it. `select()`'s record-family rule claims `core`
+#: (the record pins live there) AND `ci_tooling` (the family's COMPLETENESS pin is
+#: `tests/test_ci_selection.py`, which moved onto its own surface — a gate whose
+#: pin cannot be selected is not a gate, #10704 review). Adding a surface to that
+#: rule is therefore a ONE-LINE edit here rather than five.
+RECORD_MIGRATION_SURFACES = ["ci_tooling", "core"]
+
+#: #15007: the five HEAVY suites the `ci_tooling` surface exists to take off the
+#: product path — the population its pin is about. It is an explicit tuple rather
+#: than "every member" because the surface also carries repo-wide guards
+#: (`test_stdlib_shadow_guard.py`) that are registered on EVERY surface on purpose
+#: and MUST keep running on a product diff; deriving the population from membership
+#: alone would either include them (and red on a correct registration) or drift
+#: silently when a member is re-registered. Each name is asserted to exist below, so
+#: a rename reds instead of shrinking the pin.
+CI_TOOLING_SUITES = (
+    "test_collision_preflight.py",
+    "test_ci_selection.py",
+    "test_ci_timing.py",
+    "test_ci_manifest.py",
+    "test_uri_requiring_selection.py",
+)
+
+
 #: A string literal that IS a path to the operator runbook — the shape a test
 #: builds the path from (`REPO_ROOT / "docs" / "infra-runbook.md"`,
 #: `Path(__file__)… / "docs/infra-runbook.md"`). Deliberately anchored so it does
@@ -5277,7 +5302,15 @@ def test_record_schema_pin_runs_on_migration_or_doc_change():
     ):
         r = _sel([changed])
         assert r["full"] is False, (changed, r)
-        assert r["surfaces"] == ["core"], (changed, r)
+        # `core` is the claim this tuple exists to prove (a `surfaces: []` return
+        # is what removing an entry produces), so it is asserted by MEMBERSHIP
+        # rather than by exact equality — #15007 added a second surface to every
+        # record-MIGRATION member below (the family rule co-selects `ci_tooling`,
+        # where the family's completeness pin lives), while the doc members stay
+        # `core`-only because nothing claims them structurally.
+        assert "core" in r["surfaces"], (changed, r)
+        if changed.startswith("supabase/migrations/"):
+            assert "ci_tooling" in r["surfaces"], (changed, r)
         assert "test_record_schema_placement.py" in r["test_files"], (changed, r)
         assert "test_record_projection.py" in r["test_files"], (changed, r)
 
@@ -5299,7 +5332,7 @@ def test_the_semantic_id_key_migration_selects_every_reader_of_the_contract():
     r = _sel([changed])
 
     assert r["full"] is False, r
-    assert r["surfaces"] == ["core"], r
+    assert r["surfaces"] == RECORD_MIGRATION_SURFACES, r
     for reader in (
         "test_record_schema_placement.py",  # the CHECK pins read from disk
         "test_record_projection.py",  # key_properties()
@@ -5424,7 +5457,7 @@ def test_every_record_migration_selects_core_and_its_readers():
     for name in migrations:
         r = _sel([f"supabase/migrations/{name}"])
         assert r["full"] is False, (name, r)
-        assert r["surfaces"] == ["core"], (name, r)
+        assert r["surfaces"] == RECORD_MIGRATION_SURFACES, (name, r)
         for reader in readers:
             assert reader in r["test_files"], (name, reader, r)
 
@@ -5434,7 +5467,7 @@ def test_every_record_migration_selects_core_and_its_readers():
     # inert on exactly the diff it exists to catch.
     future = "supabase/migrations/20990101000000_record_future_thing.sql"
     rf = _sel([future])
-    assert rf["surfaces"] == ["core"], rf
+    assert rf["surfaces"] == RECORD_MIGRATION_SURFACES, rf
     assert rf["slow_run"] is True, rf
     assert any("test_ci_selection.py" in s for s in rf["slow_selected"]), rf
     # …and the same must hold for a REGISTERED record migration alone, not only
@@ -5554,7 +5587,7 @@ def test_the_tenancy_migration_selects_the_posture_pins():
     r = _sel([changed])
 
     assert r["full"] is False, r
-    assert r["surfaces"] == ["core"], r
+    assert r["surfaces"] == RECORD_MIGRATION_SURFACES, r
     assert "test_record_tenancy_guc.py" in r["test_files"], r
 
 
@@ -5579,7 +5612,7 @@ def test_the_source_canonical_index_migration_selects_the_resolver_pins():
     r = _sel([changed])
 
     assert r["full"] is False, r
-    assert r["surfaces"] == ["core"], r
+    assert r["surfaces"] == RECORD_MIGRATION_SURFACES, r
     # The resolver itself, and the two suites that pin it to the migration
     # REGISTRY — the closures this file's absence broke (#9967 review 1a/1b).
     for pin in (
@@ -6824,6 +6857,114 @@ def test_ci_timing_tool_change_fails_closed_to_full():
     assert r["full"] is True
     assert r["test_files"] == "ALL"
     assert "core" in r["surfaces"]
+
+
+def test_every_surface_is_registerable():
+    """#15007: `--register --surface` must accept every surface the manifest declares.
+
+    `--register`'s own default is `core`, and `REGISTERABLE_SURFACES` is a literal
+    because argparse is constructed before the manifest is parsed. So a surface
+    added to `config/ci-surfaces.yml` and not to that list is UNREACHABLE by the
+    tool — and a new CI/tooling suite registered by the tool then lands on `core`,
+    which is the exact cost `ci_tooling` exists to remove. Measured before this
+    pin: `--register --surface ci_tooling --dry-run` exited 2 with
+    "invalid choice: 'ci_tooling'".
+    """
+    manifest = load_manifest()
+    missing = sorted(set(manifest["surfaces"]) - set(cs.REGISTERABLE_SURFACES))
+    assert not missing, (
+        f"surface(s) {missing} are declared in config/ci-surfaces.yml but cannot be "
+        f"named to `--register --surface`, so the tool would put their new files on "
+        f"`core` instead — add them to `REGISTERABLE_SURFACES`")
+
+
+def test_a_manifest_only_diff_runs_the_tooling_suites_and_keeps_core():
+    """#15007/#14948: the `ci_tooling` path filter, in BOTH directions.
+
+    The five suites that grade the selector, the timing census and the `durations`
+    map were registered on `core`/`sdk`, so EVERY product PR paid them (committed
+    weights: 195.0 + 185.6 + 155.5 + 128.1 + 14.0 = 678.2 s) while a `tortoise/`
+    diff can break none of them. They now sit on `ci_tooling`.
+
+    This is the arm a registration cannot provide: `--integrity` only asks whether
+    a test file is CLASSIFIED, so it stays green whether the file is selected by
+    every diff or by none. Both directions are asserted here because each one
+    alone is a defect — a filter that never excludes saves nothing, and a filter
+    that never selects is a suite that silently stopped running.
+
+    ⛔ The `core` half is NOT decoration. `config/ci-surfaces.yml` is matched by
+    `SOURCE_PATTERNS["ci_tooling"]`, and a named-surface match REPLACES the
+    `config/` -> `core` fallback, so without the `CORE_ALSO` row beside it the
+    manifest edit would lose the `core` selection it has always taken — a
+    narrowing of exactly the diff that re-writes every rule.
+
+    ⛔ The five are an EXPLICIT tuple (`CI_TOOLING_SUITES`), not "every member":
+    the surface also carries repo-wide guards registered on every surface on
+    purpose, and those MUST keep running on a product diff. Each of the five is
+    asserted SINGLE-OWNED, because `classify_test_file` returns the FIRST surface
+    that names a file — a re-registration on an earlier-ordered surface would
+    silently re-add the suite to that surface's diffs while `--integrity` stayed
+    green (the file is still classified).
+    """
+    manifest = load_manifest()
+    members = set(cs._surface_members(manifest["surfaces"]["ci_tooling"]))
+    assert members, "`ci_tooling` selects nothing — the surface would be decorative"
+    suites = set(CI_TOOLING_SUITES)
+    assert suites <= members, sorted(suites - members)
+    for name in sorted(suites):
+        owners = [surface for surface, value in manifest["surfaces"].items()
+                  if name in cs._surface_members(value)]
+        assert owners == ["ci_tooling"], (name, owners)
+        assert classify_test_file(name, manifest) == "ci_tooling", (name, owners)
+
+    product = _sel(["tortoise/extractor_v2.py"])
+    assert product["surfaces"] == ["core"], product["surfaces"]
+    # The slow member can only show up in `slow_selected` (a `slow_files` member is
+    # removed from `test_files` by `files -= slow`), so both sets are checked.
+    assert not (suites & set(product["test_files"])), sorted(
+        suites & set(product["test_files"]))
+    assert not (suites & set(product["slow_selected"])), sorted(
+        suites & set(product["slow_selected"]))
+
+    manifest_only = _sel(["config/ci-surfaces.yml"])
+    assert manifest_only["surfaces"] == ["ci_tooling", "core"], manifest_only["surfaces"]
+    selected = set(manifest_only["test_files"]) | set(manifest_only["slow_selected"])
+    assert members <= selected, sorted(members - selected)
+    # …and `core` still carries the pool it always did. DERIVED, not a size
+    # literal: a product diff's `core` selection plus this surface's members must
+    # equal what the manifest edit selects — i.e. the pair is exactly a UNION, with
+    # no member lost on either side.
+    assert set(product["test_files"]) | members <= selected, sorted(
+        (set(product["test_files"]) | members) - selected)
+    assert set(product["slow_selected"]) <= set(manifest_only["slow_selected"]), sorted(
+        set(product["slow_selected"]) - set(manifest_only["slow_selected"]))
+
+    # The owning paths, each of which must still run its suite. Three are
+    # fail-closed FULL-matrix paths (a `TOOL_CARVEOUTS` member or an unknown path),
+    # which is a SUPERSET of this surface — the reason `SOURCE_PATTERNS` needs no
+    # `tools/` row and deliberately has none (that row would PRE-EMPT the
+    # unknown-path branch and DOWNGRADE `tools/ci_selection.py` from the whole
+    # matrix to these five files).
+    for owner in ("tools/ci_selection.py", "tools/collision_preflight.py",
+                  "tools/ci_timing.py", ".github/workflows/python-ci.yml",
+                  "scripts/any.sh"):
+        r = _sel([owner])
+        assert r["full"] is True, (owner, r["surfaces"])
+    # …and the record-migration family, whose COMPLETENESS pin is this file's own
+    # (`test_every_record_migration_selects_core_and_its_readers` re-derives it
+    # from the tree), so a `*_record_*.sql`-only edit must still reach it.
+    mig = _sel(["supabase/migrations/20261109000001_record_embedding_vector.sql"])
+    assert mig["surfaces"] == ["ci_tooling", "core"], mig["surfaces"]
+    assert "test_ci_selection.py" in mig["slow_selected"], mig["slow_selected"]
+
+    # …and a `tests/`-tree edit, because two members grade the TREE: adding a test
+    # module is what can invalidate the `uri_requiring` declaration and a
+    # `durations` row's case count. Measured at the merge base: a `core`-classified
+    # test edit ran both of them; without this arm it ran neither.
+    tree = _sel(["tests/test_extractor_v2.py"])
+    assert "ci_tooling" in tree["surfaces"], tree["surfaces"]
+    assert members <= set(tree["test_files"]) | set(tree["slow_selected"]), sorted(
+        members - (set(tree["test_files"]) | set(tree["slow_selected"])))
 
 
 def test_ci_check_repair_tool_change_fails_closed_to_full():
@@ -23448,7 +23589,7 @@ def _audit_manifest(**surfaces: list[str]) -> dict:
     """A manifest carrying every surface the real one has (empty unless
     overridden) so assertions can address any surface."""
     base: dict[str, list[str]] = {
-        s: [] for s in ("api", "battery", "classify", "core", "ep",
+        s: [] for s in ("api", "battery", "classify", "ci_tooling", "core", "ep",
                         "eval", "onboarding", "sdk")}
     base.update(surfaces)
     return {"surfaces": base, "tier1": []}
@@ -27917,14 +28058,21 @@ def test_the_committed_map_still_declares_its_three_caps():
     `test_lane_stash.py` 355.0 -> 25.4.
 
     WHY THIS PIN LIVES HERE, and not beside the mechanism in `test_ci_timing.py`.
-    `tests/test_ci_timing.py` already asserts `floors` is non-empty — but a PR that
-    edits ONLY `config/ci-surfaces.yml` does not select it. Measured with the map's
-    own selector (`ci_selection.py --changed-files config/ci-surfaces.yml`):
-    `full=False`, `surfaces=['core']`, and `test_ci_timing.py` is in NEITHER
-    `test_files` NOR `slow_selected` — while `test_ci_selection.py` IS in
-    `slow_selected`, in every diff shape that touches the map (map alone, map+code,
-    map+docs, map+`.gitattributes`). So the map's only pin on its own caps is this
-    file's, and a gate whose pin cannot be selected is not a gate (#10704 review).
+    `tests/test_ci_timing.py` already asserts `floors` is non-empty — and #15007
+    MOVED that file off `core` onto the `ci_tooling` surface, whose whole point is
+    that it is not selected by a product diff. What keeps this pin reachable on
+    the map's own edits is the `CORE_ALSO` row for `config/ci-surfaces.yml`
+    (`tools/ci_selection.py`): measured with the map's own selector
+    (`ci_selection.py --changed-files config/ci-surfaces.yml`), `full=False`,
+    `surfaces=['ci_tooling', 'core']`, and `test_ci_timing.py` is now in
+    `test_files` — while before #15007 it was in NEITHER `test_files` NOR
+    `slow_selected` (it was `sdk`-registered only), which is the gap that made this
+    file's own pin the map's only reachable one. `test_ci_selection.py` IS still in
+    `slow_selected` on every diff shape that touches the map (map alone, map+code,
+    map+docs) — and, since #15007, on a `*_record_*.sql`-only diff too, because the
+    family rule co-selects `ci_tooling`. A gate whose pin cannot be selected is not
+    a gate (#10704 review), so this paragraph is the record of WHICH selections
+    carry it.
 
     DELETING the block was measured, not assumed: with it removed, `ci_manifest.py`,
     `registry_integrity.py`, `ci_selection.py --integrity` and
