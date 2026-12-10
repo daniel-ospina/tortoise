@@ -45,9 +45,9 @@ import pytest
 from tortoise.capture_receipts import capture_outcome, may_keep_entry
 from tortoise.capture_spool import (
     CAPTURE_CAPACITY_CODE,
-    DRAIN_CAPACITY_YIELDS,
     CAPTURE_IN_FLIGHT_CODE,
     CAPTURE_STATE_CONFLICT_CODE,
+    DRAIN_CAPACITY_YIELDS,
     PostOutcome,
     Snapshot,
     capacity_refusal,
@@ -620,7 +620,7 @@ def test_the_conflict_counts_are_conflict_scoped_not_pass_wide(tmp_path):
 # printed, which is the whole contract.
 
 
-def _cli_spool(tmp_path, monkeypatch) -> "object":
+def _cli_spool(tmp_path, monkeypatch) -> object:
     """A throwaway spool, a consented capture gate, and a HOME-scoped identity.
 
     The identity half is not tidiness: `sessions import` resolves the upload host
@@ -669,8 +669,8 @@ def test_the_capture_CLI_prints_the_deferred_label(tmp_path, monkeypatch, capsys
     MUTATION THAT REDS THIS: print `capture deferred: … will retry` without
     `({refusal_label(...)})` — the exact unlabelled shape `#14700` measured
     (`HTTP 409 retry_after=30s` and no code)."""
-    from tortoise import __main__ as main
     from tests._capture_504 import text_transcript
+    from tortoise import __main__ as main
 
     _cli_spool(tmp_path, monkeypatch)
     transcript = text_transcript(tmp_path)
