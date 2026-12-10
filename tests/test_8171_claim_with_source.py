@@ -287,6 +287,62 @@ def test_an_inert_extracted_from_on_a_non_document_still_advises(tmp_path):
     assert advisories[0].get("node_id"), "the advisory must name the node"
 
 
+def test_a_source_the_door_cannot_wire_is_still_advised(tmp_path, monkeypatch):
+    """Silence is earned by a LINK, not by a SPEC — graded on the failure shape.
+
+    `create_entity` composed this advisory with `{} if _source_spec or
+    _source_gap` until #15163 review F7: a write that PASSED a source was never
+    advised, even when nothing was attached, so the caller who had just followed
+    the advertised remedy got a silent reply and no provenance. The gate is
+    `_wired` now, and this is the one reachable shape where the two expressions
+    differ — every other advisory read in this file is on a write that supplied
+    NO `source`, so both operands are `None` and the advisory is emitted either
+    way (MEASURED: restoring the old expression leaves those rows green).
+
+    ⛔ The discriminating shape is the WRITER failing, not an unwireable TYPE:
+    the review's alternative — write `source=` to a type with no provenance
+    writer — has no reachable type, because `_wire_inline_source`'s
+    `if not label:` branch cannot be reached from either call site (the
+    `create_entity` dispatch offers only the four wired kinds, and `point`/
+    `diary` return from that function's own `entity_type in ("point", "diary")`
+    branch before the label map). A raise out of the writer takes that branch's
+    OWN return shape — `{"linked": None, "gap": {"code": "source_unwired"}}` —
+    which is exactly the fail-silent reply this advisory exists to prevent.
+
+    MUTATION THAT MUST RED: restore `{} if _source_spec or _source_gap` —
+    `advisories` goes empty and the caller is told nothing (#15744 review P3).
+    """
+    sdk = _sdk(tmp_path)
+
+    def unavailable(*_args, **_kwargs):
+        raise RuntimeError("the provenance writer is unavailable")
+
+    monkeypatch.setattr(sdk, "_link_source_to_entity", unavailable)
+    res = sdk.create_entity(
+        type="subject", name="Undeliverable source subject",
+        source={"url": "https://example.com/undeliverable"})
+    # The write LANDED — an advisory never blocks, and a link that failed must
+    # not un-write the node it was meant to source.
+    node_id = (res.get("node") or {}).get("id")
+    assert node_id, res
+    assert _scalar(sdk._get_proj(), "MATCH (n {id:$i}) RETURN count(n)",
+                   i=node_id) == 1, "the node must land even with no link"
+    assert _source_count(sdk._get_proj(),
+                         "https://example.com/undeliverable") == 0, (
+        "the writer refused, so nothing here can claim a :Source was minted")
+    # The receipt describes what was WIRED, not what was asked for.
+    provenance = res.get("provenance") or {}
+    assert provenance.get("linked") is None, provenance
+    assert (provenance.get("gap") or {}).get("code") == "source_unwired", (
+        f"a source the door could not attach is a gap, not a link: {provenance}")
+    # … and the caller is ADVISED: a spec that wired nothing left the node
+    # unsourced, which is the whole reason this note exists.
+    adv = (res.get("advisories") or [{}])[0]
+    assert adv.get("code") == "no_source", (
+        "this write passed a source and the door wired nothing: a silent reply "
+        f"hides the very gap `no_source` reports ({adv})")
+
+
 def test_no_source_is_advised_where_the_remedy_works(tmp_path):
     """The advisory's OWN remedy must be APPLICABLE, and the GRAPH must show it.
 
@@ -317,20 +373,19 @@ def test_no_source_is_advised_where_the_remedy_works(tmp_path):
     deleted `references_chain` remedy swap in `_no_source_advisory` — the
     subject arm then reports a remedy it cannot honour or wires nothing, and the
     graph assertions below fail. (There is no Subject branch left to revert: that
-    is the change.) ⛔ NOT a mutation leg here: the pre-#15744 advisory
-    suppression (`{} if _source_spec or _source_gap`). Every advisory read below
-    is on a write with NO `source`, so both operands are `None`, the condition is
-    false and the advisory is emitted either way — that revert cannot red this
-    row, and the one write that DOES pass a source is never asked about its
-    advisories (#15744 review P3, measured). ⛔ This docstring names NO row for
-    that revert, because none in this file grades it — an ungraded leg is stated
-    as ungraded rather than claimed. ⛔ The MESSAGE half is graded by what ONLY
-    the retired `_NO_SOURCE_SUBJECT_MESSAGE` said, asserted ABSENT below: a
-    revert that restored that sentence while keeping the unified remedy would
-    otherwise leave every row here green (#15744 review P3). ⚠️ The retired
-    sentence ALSO names `source={'url':`, so the shape cannot be the
-    discriminator — and asserting a live sentence verbatim would false-block the
-    next rewording, so only the retired claims are forbidden.
+    is the change.) ⛔ The pre-#15744 advisory suppression (`{} if _source_spec
+    or _source_gap`) is a leg of its OWN row, not of this one: every advisory
+    read here is on a write with NO `source`, so both operands are `None` and
+    the advisory is emitted either way. The shape where the two expressions
+    actually differ — a source the door could not ATTACH — is
+    `test_a_source_the_door_cannot_wire_is_still_advised` above (#15744 review
+    P3). ⛔ The MESSAGE half is graded by what ONLY the retired
+    `_NO_SOURCE_SUBJECT_MESSAGE` said, asserted ABSENT below: a revert that
+    restored that sentence while keeping the unified remedy would otherwise
+    leave every row here green (#15744 review P3). ⚠️ The retired sentence ALSO
+    names `source={'url':`, so the shape cannot be the discriminator — and
+    asserting a live sentence verbatim would false-block the next rewording, so
+    only the retired claims are forbidden.
     """
     sdk = _sdk(tmp_path)
     proj = sdk._get_proj()
