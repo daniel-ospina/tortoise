@@ -387,7 +387,11 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
         asks through ``sdk._get_proj().g.ro_query``, and ``_GuardedGraph``
         applies ``cypher_guard._predicate_drop_barrier`` on engines >= 6.0.0 —
         so deleting the ``WITH e`` source line cannot change this test's answer
-        on ANY engine, because the guard re-adds the barrier. Measured both
+        on ANY engine: on >= 6.0.0 the guard re-adds the barrier, and on the
+        4.20.x lane engines ``_predicate_barrier_required`` is ``False`` and no
+        barrier is re-added — the test still passes there because THAT engine
+        binds the shape (the first bullet), not because the guard acted.
+        Measured both
         ways, and at both layers: on the lane engine the test still passes with
         the barrier deleted, and on a throwaway 6.0.1 container (module 60001)
         the unbarriered statement returns ``count=0`` for the unlinked reading
