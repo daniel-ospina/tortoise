@@ -25,6 +25,7 @@ from tortoise.admission import (
     NIL_KINDS,
     NOT_DECLARED,
     NOT_TYPED,
+    _number_present,  # the tier-4 guard, asserted directly
     admission_test,
     admit_entities,
     build_raw_source_index,
@@ -587,22 +588,23 @@ class TestStandaloneTelemetry:
         # followed by punctuation, is not a fragment of a longer one: refusing it
         # demotes a legitimate claim, which is the cost this gate exists to avoid
         # (the [VGATE] verifier measured two of these three as
-        # `quote_number_mismatch` against the first version of the guard). The
-        # assertion is on the NUMBER verdict, so a paraphrase that legitimately
-        # fails the fuzzy window is not mistaken for an over-block.
-        quote = ("The team raised 42000 dollars in the round and hired three "
-                 "engineers before the quarter ended")
-        for doc in (
-            "The team raised 42000 dollars in the round and hired three "
-            "engineers before the quarter ended.",
-            "The team raised 42000, dollars in the round and hired three "
-            "engineers before the quarter ended.",
-            "The team raised 42000. Dollars in the round and hired three "
-            "engineers before the quarter ended.",
+        # `quote_number_mismatch` against the first version of the guard).
+        # ⛔ THE GUARD IS ASSERTED DIRECTLY, on purpose: routed through
+        # `verify_quote_in_source` these docs are verbatim token slices, so TIER 2
+        # returns `quote_tokens` before tier 4 ever consults the number guard and
+        # the arm stays green against a guard that refuses every
+        # punctuation-following number (`#15747` re-review, P2 — measured).
+        for text in (
+            "the team raised 42000 dollars in the round",
+            "the team raised 42000, dollars in the round",
+            "the team raised 42000. The round was long",
+            "the team raised 42000: the round was long",
         ):
-            _ok, reason = verify_quote_in_source(
-                quote, "", build_raw_source_index(_raw(doc)))
-            assert reason != "quote_number_mismatch", (doc, reason)
+            assert _number_present("42000", text) is True, text
+        # …while a fragment of a longer number is still refused, every way round.
+        assert _number_present("25", "p99 was 250 ms") is False
+        assert _number_present("000", "scored 1,000 events") is False
+        assert _number_present("1,000", "scored 1,000,000 events") is False
         # …and a real continuation still blocks: `1,000` inside `1,000,000`.
         assert verify_quote_in_source(
             "the nightly job scored 1,000 events in total ...", "the job scored",

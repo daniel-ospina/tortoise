@@ -71,8 +71,9 @@ The admission test runs on a premise: that the declarations were readable and
 that *something* in the batch WAS typed. If the declarations cannot be read, or
 if NOT ONE entity in the batch carries a declared concept kind, then the premise
 is absent and the test says nothing about the ENTITY layer — it returns every
-entity unchanged, records ``applied: False`` and the reason, and the capture
-lands as it would have. That is the fail-open direction every gate in this repo
+entity unchanged and records the reason; when there is nothing else to decide it
+also records ``applied: False`` and the capture lands as it would have. That is
+the fail-open direction every gate in this repo
 takes, and here it is also the non-destructive one: a gate that cannot
 distinguish "untyped garbage" from "this box's kind vocabulary did not load"
 must not delete the graph. ⛔ The abstention is scoped to the entity layer on
