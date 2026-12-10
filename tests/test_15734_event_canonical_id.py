@@ -43,7 +43,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tortoise.projection import FalkorProjection, _replay_write_scope  # noqa: E402
+from tortoise.projection import FalkorProjection, _replay_write_scope
 
 
 def _embedded(name: str) -> FalkorProjection:
@@ -196,11 +196,11 @@ def test_the_record_key_contract_says_event_keys_on_id():
     from tortoise.record_projection import (
         NODE_TABLES,
         RECORD_MUTATIONS,
+        Node,
         RecordProjectionError,
         _key_value,
         key_properties,
     )
-    from tortoise.record_projection import Node
 
     assert key_properties()["Event"] == "id", key_properties()
     assert KEY_PROPERTY["Event"] == "id", KEY_PROPERTY
