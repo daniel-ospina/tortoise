@@ -87,13 +87,15 @@ def _threshold_mismatches(pins_bars: dict, pins_floors: dict, log_text: str) -> 
     Only the thresholds the LOG names are compared, because a log can only be held to what it
     recorded — the committed log predates the full-bars emission below and names five of the seven.
     The two it does not name are held through the RECORD, not through this function:
-    `preregistration.json` restates every bar. The record↔document comparison used to be graded in
-    both directions by `tools/capstone_preregistration_check.py`, which is GONE with the rest of the
-    `#7949`/`#9075` document pins (#15731, owner ruling: measuring the artifact is not measuring the
-    product) — so nothing compares the two copies today. What survives is the half below:
-    `corroboration_min_sessions` decides the published `not-majority-of-sessions` qualifier;
-    `sessions_total` is emitted-only, and `test_the_machine_record_restates_every_frozen_bar` holds
-    the record's bars to `BARS` (#10468 P2).
+    `preregistration.json` restates every bar. The CI half of that cross-check — the ordering
+    rule `tools/capstone_preregistration_check.py::check_ordering` ran over the record and the
+    document — is GONE with the rest of the `#7949`/`#9075` document pins (#15731, owner ruling:
+    measuring the artifact is not measuring the product). The COMPARISON itself survives, and it is
+    the half below: `corroboration_min_sessions` decides the published
+    `not-majority-of-sessions` qualifier; `sessions_total` is emitted-only, and
+    `test_the_machine_record_restates_every_frozen_bar` asserts the record's `hypothesis_bars`
+    EQUAL `BARS`, which are parsed from the document (#10468 P2) — so a bar moved, dropped or
+    invented in either copy still reds.
     """
     seen = _log_thresholds(log_text)
     problems = []

@@ -235,8 +235,9 @@ BLOCKER_STATE_WORDS = ("OPEN", "CLOSED")
 #: document-pin suite, #15731):
 #: `errors` rides INSIDE each ``sessions[]`` entry and `corpus_sha256` inside
 #: `e1_e2_artifact`. They stay in this set (a record carrying only them DOES carry
-#: a measurement, which is what the exemption turns on), and the arm excludes them
-#: from its phantom check by that nesting path, not by an anonymous literal.
+#: a measurement, which is what the exemption turns on), and the deleted arm excluded them
+#: from its phantom check by that nesting path, not by an anonymous literal — NOTHING excludes
+#: them now.
 _MEASUREMENT_RUN_KEYS = (
     "sessions",
     "step_witnesses",
@@ -248,12 +249,13 @@ _MEASUREMENT_RUN_KEYS = (
     "errors",
     "corpus_sha256",
     # #10982: the A-row census is written INTO the run block by the emitter
-    # (`capstone_measure.py:5174`), beside `e3_census`/`e4_receipt`. ⚠️ STATUS (#15731,
-    # 2026-12): the cross-file arm that used to read THIS pair out of THIS file
+    # (`docs/evidence/7949-capstone/probes/capstone_measure.py`, in `render_log`'s
+    # run block), beside `e3_census`/`e4_receipt`. ⚠️ STATUS (#15731, 2026-12): the
+    # cross-file arm that used to read THIS pair out of THIS file
     # (`tests/test_7949_capstone_measure.py::_CROSS_FILE_PROBE_CITES`) was DELETED with the
-    # `#7949`/`#9075` document-pin suite, so nothing re-derives the line above for you —
-    # re-read it off the probe (`grep -n '"a_row_census": a_census,'`) before editing this
-    # comment, and never eyeball a count. Omitting the key
+    # `#7949`/`#9075` document-pin suite, so nothing re-derives the emitter cite for you —
+    # cite the SYMBOL, never a line: `grep -n '"a_row_census": a_census,'` on the probe.
+    # Omitting the key
     # here reopened the exact construction #10601 review round 2 closed: a
     # `REFUSED` table with every other key nulled and a CLOSED blocker named was
     # EXEMPTED from V12 while `a_row_census` still held produced numbers
@@ -288,8 +290,8 @@ _MEASUREMENT_RUN_KEYS = (
 #: ``pinned_off``/``source``, i.e. WHICH door the run took, not a produced number. Its
 #: one counted cell, ``door.captures`` (``door_witness()``'s ``entered``/``bypassed``),
 #: is a ROUTING witness and NO RECORD CAN VARY IT: ``main`` calls
-#: ``require_door_entered(runs)`` BEFORE it reaches ``render_log``
-#: (``capstone_measure.py:5346`` vs ``:5494``), and that function raises on any bypass,
+#: ``require_door_entered(runs)`` BEFORE it reaches ``render_log`` (both in
+#: ``capstone_measure.py``: the call precedes the ``render_log`` call), and that function raises on any bypass,
 #: so ``bypassed`` is always ``[]`` and ``entered`` is always ``sessions`` re-counted.
 #: A constant carries no number of its own — ⛔ and NOT for the reason a witness like
 #: ``steps_observed`` would give: that key is itself a MEASUREMENT member of the set
