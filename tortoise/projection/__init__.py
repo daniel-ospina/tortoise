@@ -6106,6 +6106,36 @@ def _graph_metadata_write_scope(reason: str = "graph-metadata"):
     return _cache_write_authorized(reason)
 
 
+#: The reason prefix every EVICTION (make-room) write carries (#15822).
+#:
+#: `projection_eviction.make_room` is a DECLARED writer (`#9124`): it deletes
+#: nodes from the projection's own handle and re-declares the `:Meta`
+#: residency marker, and both are mutating statements at a journal-backed
+#: graph. ⛔ It is not a live door: nothing is appended to the journal first,
+#: because an eviction removes a key the RECORD still holds (that is the whole
+#: licence — `cache_evictor`'s per-node record probe), so a replay restores it.
+#: The lane is therefore its own name rather than `_live_write_scope`'s, so a
+#: reader can tell the two apart and a test can pin the width.
+_EVICTION_WRITE_LANE = "eviction"
+
+
+def _eviction_write_scope(reason: str = "make_room"):
+    """Declare the enclosed writes a sanctioned EVICTION pass (#15822).
+
+    Same primitive as `_live_write_scope` (`_cache_write_authorized`, i.e. the
+    one `_CACHE_WRITE_AUTHORIZED` ContextVar the `#9124` handle guard reads),
+    under the lane prefix `eviction:`. Two obligations, both the executor's and
+    neither this scope's: every node it removes must be record-served
+    (`cache_evictor`'s mandatory `record_probe`), and the pass is bounded
+    (`make_room`'s batch/pass/wall-time bounds). The scope only says WHO is
+    writing — it never widens WHAT may be written.
+
+    The reason is stable and greppable so a test can read it back at the write
+    handle, exactly as the other lanes' reasons are (`#9079`).
+    """
+    return _cache_write_authorized(f"{_EVICTION_WRITE_LANE}: {reason}")
+
+
 #: The non-Cypher commands that DESTROY the graph they address — or every graph
 #: on the server — and therefore destroy a journal's derived cache.
 #:
