@@ -1416,10 +1416,14 @@ def _renderable_wait(value: object) -> float | None:
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    number = float(value)
-    if not math.isfinite(number) or number < 0:
-        return None
-    return number
+    # ⛔ `float()` on a huge int RAISES `OverflowError` — the same hazard
+    # `_retry_after_seconds` guards 100 lines up, and this function exists to
+    # remove exactly that hazard from the report path (review round 6).
+    with contextlib.suppress(OverflowError, ValueError, TypeError):
+        number = float(value)
+        if math.isfinite(number) and number >= 0:
+            return number
+    return None
 
 
 def refusal_label(status: int | float | None, detail: str = "",
@@ -4792,8 +4796,11 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
       increments ``attempts`` and arms the window); recorded: NO — it is QUARANTINED
       instead of deferred, terminal and kept (#7708). ⛔ It still reaches the
       PASS-level arm below: ``summary.attempted`` is incremented BEFORE the POST, so
-      a pass consisting only of permanent refusals supersedes a recorded cause with
-      ``ok`` — measured, and stated rather than implied.
+      a pass consisting only of permanent refusals supersedes a recorded QUOTA or
+      CAPACITY cause with ``ok`` — measured. A recorded CONFLICT cause is the
+      exception: it is carried unless the pass filed something (the ``filed == 0``
+      rule beside that arm), so "the next pass that files anything" is the accurate
+      sentence for a 409.
     * ``401``/``403``/``407`` policy — charged: YES; recorded: NO (kept and retried
       once the credential or the org state is fixed — #4895).
 

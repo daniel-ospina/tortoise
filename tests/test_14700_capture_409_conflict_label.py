@@ -627,6 +627,9 @@ def test_a_filed_capture_CLEARS_a_standing_conflict_block(tmp_path):
 @pytest.mark.parametrize("wait,expected", [
     (30.0, " retry_after=30s"), (0, " retry_after=0s"), ("30", ""), (None, ""),
     (True, ""), (float("nan"), ""), (float("inf"), ""), (-1, ""),
+    # The shape the ROW ABOVE (`_retry_after_seconds`) already parametrizes: a huge
+    # int makes `float()` raise, and this renderer is the one that must not.
+    (10 ** 400, ""), (-(10 ** 400), ""),
 ])
 def test_the_renderable_wait_is_total(wait, expected):
     """`f"{wait:g}"` RAISES on a non-numeric value, which would turn the drain's
@@ -936,3 +939,87 @@ def test_the_drain_CLI_names_the_RECORDABLE_conflict_on_a_mixed_pass(
     assert CAPTURE_IN_FLIGHT_CODE not in line, line
     # ...and the durable verdict it must agree with says the same thing.
     assert (read_capture_status(root) or {}).get("reason") == CAPTURE_STATE_CONFLICT_CODE
+
+
+def test_the_capture_deferred_LINE_prints_a_HEADER_only_wait(tmp_path, monkeypatch, capsys):
+    """The second of the four renderer call sites: the hook-driven capture path must
+    print a header-only wait too, or a pre-#14704 in-flight race reads exactly like a
+    recording-disabled policy block on the line an operator sees first.
+
+    MUTATION THAT REDS THIS: drop `outcome.retry_after_s` from the
+    `refusal_label(...)` call in `_cmd_session_capture`.
+    """
+    from tests._capture_504 import text_transcript
+    from tortoise import __main__ as main
+
+    _cli_spool(tmp_path, monkeypatch)
+    transcript = text_transcript(tmp_path)
+    legacy = ('{"detail": "a capture for this session_id is already in flight — '
+              'retry shortly"}')
+    monkeypatch.setattr(
+        main, "_session_post",
+        lambda api_key, api_url: (
+            lambda payload: PostOutcome(ok=False, status=409, detail=legacy,
+                                        retry_after_s=30.0)))
+
+    rc = main._cmd_session_capture(
+        main.argparse.Namespace(file=str(transcript), harness="pi",
+                                session_id="cap-14700h", transcript_path=None,
+                                model=None),
+        "tt_test_key", "https://api.example")
+
+    assert rc == 0
+    err = capsys.readouterr().err
+    line = next((ln for ln in err.splitlines()
+                 if ln.startswith("capture deferred: session cap-14700h")), None)
+    assert line is not None, err
+    assert "HTTP 409 code=capture_state_conflict retry_after=30s" in line, line
+
+
+def test_the_backoff_window_LINE_prints_a_HEADER_only_wait(tmp_path, monkeypatch, capsys):
+    """The fourth renderer call site, same construction as the row above but with
+    the wait ONLY in the header (a pre-#14704 server).
+
+    MUTATION THAT REDS THIS: drop the parsed wait from the `refusal_label(...)` call
+    in `_cmd_sessions_import`.
+    """
+    import io
+    import json
+    import urllib.error
+
+    from tortoise import __main__ as main
+
+    root = _cli_spool(tmp_path, monkeypatch)
+    transcript = tmp_path / "session-h.jsonl"
+    transcript.write_text("\n".join(json.dumps({
+        "type": "message",
+        "message": {"role": "user" if i % 2 == 0 else "assistant",
+                    "content": f"saved turn {i} with content"},
+    }) for i in range(4)) + "\n", encoding="utf-8")
+    args = main.argparse.Namespace(file=str(transcript), harness="pi",
+                                   session_id="imp-14700h", transcript_path=None,
+                                   model=None)
+
+    legacy = ('{"detail": "a capture for this session_id is already in flight — '
+              'retry shortly"}')
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda req, timeout=None: (_ for _ in ()).throw(urllib.error.HTTPError(
+            getattr(req, "full_url", "https://api.example/v1/sessions"), 409,
+            "Conflict", {"Retry-After": "30"}, io.BytesIO(legacy.encode()))))
+    monkeypatch.setenv("TORTOISE_TEST_MODE", "1")
+    main._cmd_sessions_import(args)
+    capsys.readouterr()
+
+    # A drain refuses it again (header-only wait) — THAT arms the window.
+    flush_spool(root, lambda payload: PostOutcome(
+        ok=False, status=409, detail=legacy, retry_after_s=30.0))
+    assert (read_spool_meta(root, "imp-14700h") or {}).get("attempts") == 1
+
+    main._cmd_sessions_import(args)
+
+    err = capsys.readouterr().err
+    line = next((ln for ln in err.splitlines()
+                 if "a retry is waiting on the backoff window (last:" in ln), None)
+    assert line is not None, f"the retry line never printed:\n{err}"
+    assert "HTTP 409 code=capture_state_conflict retry_after=30s" in line, line

@@ -5874,7 +5874,15 @@ export function refusalCodeLine(
   // passes it in: a pre-#14704 in-flight 409 and the recording-disabled policy both
   // carry no `code`, and only the wait tells a reader which is which (mirrors
   // `capture_spool.refusal_label`).
-  const wait = retryAfterSeconds(detail) ?? (typeof retryAfterS === "number" ? retryAfterS : undefined);
+  // The caller's wait is normalised like the Python leg's `_renderable_wait`: a
+  // plain `typeof === "number"` test lets `NaN`, `Infinity` and negative values
+  // through, which rendered `retry_after=NaNs` / `retry_after=-1s` where Python
+  // printed no wait (review round 6).
+  const callerWait =
+    typeof retryAfterS === "number" && Number.isFinite(retryAfterS) && retryAfterS >= 0
+      ? retryAfterS
+      : undefined;
+  const wait = retryAfterSeconds(detail) ?? callerWait;
   return `${head} code=${code}${wait === undefined ? "" : ` retry_after=${wait}s`}`;
 }
 
