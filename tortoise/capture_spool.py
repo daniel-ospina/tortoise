@@ -163,6 +163,27 @@ _REFUSAL_CODES = (QUOTA_EXCEEDED_CODE, COHORT_COST_CAP_CODE)
 #: backoff then pushed most of them hours out, so the head stopped falling while
 #: every surface reported a drain in progress (#14342 §7.3).
 CAPTURE_CAPACITY_CODE = "capture_capacity_saturated"
+#: #14700: the server's machine-readable IN-FLIGHT category
+#: (``hosted_api._CAPTURE_SESSION_IN_FLIGHT_CODE``) — the OTHER typed refusal on
+#: ``POST /v1/sessions``'s admission path.
+#:
+#: The two were indistinguishable from this leg before #14700: only the bare
+#: status reached the record, and this module's status-keyed class table
+#: (:func:`capture_outcome`) puts BOTH 409s and the capacity 429 in
+#: ``retryable``. A refusal that cannot NAME itself is a refusal an operator can
+#: only triage by guessing, so the typed code is copied through verbatim — and
+#: the refusal is named as ITSELF, never as ``capture_capacity_saturated``:
+#: "wait for a slot" is the wrong instruction for "another writer is filing this
+#: very session right now".
+#:
+#: ⛔ The RETRY POLICY is deliberately unchanged by #14700. #14704's
+#: investigation established that this 409 is a same-key CONCURRENT WRITER (two
+#: producers — ``reflect-hook`` and ``tortoise-capture`` — post the same
+#: ``session_id`` on shutdown), not an already-ingested replay, so retrying once
+#: the first capture finishes IS the correct client behaviour. What was missing
+#: was the label; a label is what this constant and :func:`in_flight_refusal`
+#: add, and nothing else.
+CAPTURE_SESSION_IN_FLIGHT_CODE = "capture_session_in_flight"
 RETRY_BASE_SECONDS = 30
 RETRY_MAX_SECONDS = 6 * 60 * 60
 #: #14350: how many times ONE pass yields to a capacity refusal before it gives
@@ -647,6 +668,17 @@ class FlushSummary:
     #: off-by-one there is a false PASS (measured: `attempted=5,
     #: capacity_yields=3, filed=0, entry_failed=1` missed the crash).
     capacity_refusals: int = 0
+    #: #14700: the identity of the last IN-FLIGHT refusal this pass saw
+    #: (``{"status", "code", "retry_after"?, "detail"?}``). The same-key
+    #: concurrent-writer ``409`` — NOT the org's policy ``409``, which carries no
+    #: code and is therefore never named here. Reported so the durable record and
+    #: ``session drain``'s stderr can say WHICH refusal the pass is holding instead
+    #: of leaving an unlabelled ``409`` in the log (#14700's measured shape).
+    in_flight: dict | None = None
+    #: #14700: how many attempts the server refused as IN FLIGHT. A count alone
+    #: cannot be acted on (two refusals on two entries and two on one entry read
+    #: identically), so it rides beside :attr:`in_flight`.
+    in_flight_refusals: int = 0
     #: #14350: the operator line naming WHO holds the claim when this pass gave up
     #: (``held_by_claim``). A count alone cannot be acted on — the pid and the
     #: lease expiry are what tell a human whether to wait or investigate.
@@ -1065,6 +1097,49 @@ def capacity_refusal(outcome: PostOutcome) -> dict | None:
     refusal: dict = {
         "status": status if status is not None else 429,
         "code": _parsed_refusal_code(detail) or CAPTURE_CAPACITY_CODE,
+    }
+    retry_after = _retry_after_seconds(detail)
+    if retry_after is not None:
+        refusal["retry_after"] = retry_after
+    if detail:
+        refusal["detail"] = detail
+    return refusal
+
+
+def in_flight_refusal(outcome: PostOutcome) -> dict | None:
+    """The IN-FLIGHT refusal this failed POST represents, or ``None`` (#14700).
+
+    The third typed refusal on the capture admission path, beside the quota 402
+    and the capacity 429 — and the one that used to arrive NAMELESS: a bare
+    ``409 retry_after=30s`` in the client log, indistinguishable from the org's
+    policy ``409`` ("Session recording is disabled"), which no retry clears.
+    ``hosted_api`` now answers ``detail.code = "capture_session_in_flight"`` on
+    the in-flight branch (#14704); this function copies that category through so
+    the durable record and the operator line name the CAUSE, not just the status.
+
+    ⛔ THE CODE IS THE TRIGGER HERE, and the status is NOT (the opposite of
+    :func:`capacity_refusal`'s rule). A 429 is a saturation signal by
+    construction, so a bare one is box-level; a 409 is NOT — the same status
+    means "a concurrent writer holds this session" on one branch and "your team
+    disabled recording" on the other, and only the first is the condition this
+    function exists to name. Labelling the policy 409 as in-flight would tell an
+    operator to wait for a capture that is never coming, which is the
+    misdiagnosis #14700 is about in mirror image. A bare 409 therefore stays
+    unclassified (``None``), exactly as it was before this function existed.
+
+    The RETRY POLICY is not touched (:func:`capture_outcome` is the ONE
+    status→class table and it deliberately does not narrow by code —
+    ``hosted_api._is_capture_in_flight_refusal``'s sibling rule). This is a NAME.
+    """
+    if outcome.ok:
+        return None
+    detail = outcome.detail if isinstance(outcome.detail, str) else ""
+    if _parsed_refusal_code(detail) != CAPTURE_SESSION_IN_FLIGHT_CODE:
+        return None
+    status = outcome.status
+    refusal: dict = {
+        "status": status if status is not None else 409,
+        "code": CAPTURE_SESSION_IN_FLIGHT_CODE,
     }
     retry_after = _retry_after_seconds(detail)
     if retry_after is not None:
@@ -4026,6 +4101,13 @@ def _refusal_label(reason: object) -> str:
         # is involved, and the operator's action is "wait / reduce concurrency",
         # not "buy a plan".
         return "capture capacity"
+    if reason == CAPTURE_SESSION_IN_FLIGHT_CODE:
+        # #14700: a THIRD sentence, and the reason it cannot reuse the capacity
+        # one: the box has a free slot — another WRITER holds THIS session. The
+        # operator's action is "nothing / retry shortly", not "reduce
+        # concurrency", and an in-flight 409 reported as "capture capacity" sends
+        # them to tune a limit that was never hit.
+        return "capture in flight"
     return str(reason)
 
 
@@ -4355,6 +4437,12 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # had (found in review). The record states the box's state at the END of the
     # pass; the console line below tells the same story from the same flag.
     capacity = summary.capacity if summary.capacity_stopped else None
+    # #14700: named, never left to the bare status. Unlike the capacity arm above
+    # this needs no `_stopped` flag: an in-flight refusal is about ONE entry, so a
+    # pass that was refused once and then filed everything still observed a real
+    # cause for the entry it could not file — and `attempted > 0` already
+    # supersedes it on the next pass that gets further.
+    in_flight = summary.in_flight
     # ⛔ BUILT, THEN WRITTEN ONCE AT THE TAIL. Every arm below used to write the file
     # immediately, which made "the durable claim fact survives" depend on which arm
     # had run — and one arm wrote a record with no claim field at all, deleting the
@@ -4393,6 +4481,28 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
         if status is not None:
             record["status"] = status
         detail = capacity.get("detail")
+        if isinstance(detail, str) and detail:
+            record["detail"] = detail[:500]
+    elif in_flight is not None:
+        # #14700: named, durably, for the same reason as the capacity arm above:
+        # the hook that fired this drain throws its stderr away, so a console line
+        # alone leaves the next process to re-POST to find out why nothing moved.
+        # ⛔ ITS OWN `code`, never `capture_capacity_saturated`: "wait for a slot"
+        # is the wrong instruction for "another writer is filing this session right
+        # now", and the two must be distinguishable in one line of `status.json`.
+        # Self-healing on both ends like every other arm: the next pass that
+        # attempts a POST supersedes it, and `capture_health_line` clears it when
+        # the queue empties.
+        status = in_flight.get("status")
+        record = {
+            "version": 1,
+            "state": "blocked",
+            "reason": in_flight.get("code") or "409",
+            "updated_at": _now_iso(),
+        }
+        if status is not None:
+            record["status"] = status
+        detail = in_flight.get("detail")
         if isinstance(detail, str) and detail:
             record["detail"] = detail[:500]
     elif summary.attempted > 0:
@@ -5173,6 +5283,18 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         summary.capacity_refusals += 1
         summary.deferred += 1
         return
+    # #14700: the third typed refusal — and the one that used to be INVISIBLE.
+    # The server's in-flight ``409`` (`capture_session_in_flight`, #14704) is a
+    # statement about a CONCURRENT WRITER of this very session, not about the box
+    # and not about the org, so it gets neither the capacity arm's "stop the pass"
+    # nor the quota arm's "BLOCKED until a human acts". What it gets is a NAME:
+    # it is recorded on the summary (so the durable status and the operator line
+    # name it) and then FALLS THROUGH to the entry's own deferral below — the
+    # retry policy is #14704's, unchanged.
+    in_flight = in_flight_refusal(outcome)
+    if in_flight is not None:
+        summary.in_flight = in_flight
+        summary.in_flight_refusals += 1
     # Re-read before the backoff write-back for the same reason as the CAS
     # above: never clobber newer turns written while the POST was in flight.
     pending = read_spool_meta(root, sid) or meta

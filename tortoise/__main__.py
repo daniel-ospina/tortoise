@@ -10841,6 +10841,19 @@ def _cmd_session_drain(api_key: str, api_url: str,
               f") — pass ended{yields}; nothing charged to any entry's attempts, "
               f"resumes on the next opportunity",
               file=_sys.stderr)
+    if summary.in_flight is not None:
+        # #14700: the refusal that used to reach the operator as a bare
+        # `HTTP 409 retry_after=30s` — unlabelled, and indistinguishable from the
+        # org policy 409 that no retry clears. Its `code` is printed for that
+        # reason: the status alone is ambiguous, the code is not. Nothing was lost
+        # (the entry keeps its turns and re-posts on its own backoff clock), so
+        # this is one line about a deferral, not a failure.
+        print(f"spool drain: capture refused as in flight (HTTP "
+              f"{summary.in_flight.get('status')} "
+              f"{summary.in_flight.get('code')}) x{summary.in_flight_refusals} "
+              "— a concurrent writer holds this session; the entry stays queued "
+              "and re-posts on its backoff clock",
+              file=_sys.stderr)
     # #4197: a store-only 2xx delivered by THIS drain is the same silent loss
     # the ledger exists to close — turns stored, no import receipt (by design),
     # the capture-failure breadcrumb cleared by the 2xx, and no local record
@@ -10857,7 +10870,7 @@ def _cmd_session_drain(api_key: str, api_url: str,
         print(f"spool refusal: {r['session_id']} — {r['detail']}",
               file=_sys.stderr)
     if summary.attempted or summary.discarded or summary.probe_refusals \
-            or summary.held_by_backoff or summary.terminal:
+            or summary.held_by_backoff or summary.terminal or summary.in_flight:
         print(
             f"spool drain: filed {summary.filed}, deferred {summary.deferred}, "
             f"skipped {summary.skipped} "
