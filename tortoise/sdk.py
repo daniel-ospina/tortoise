@@ -43590,15 +43590,26 @@ class TortoiseSDK:
         ids: list[str] = []
         seen: set[str] = set()
         for label, key_prop, key_value in landed:
-            if label == "Point" and key_value and key_value not in seen:
-                seen.add(key_value)
-                ids.append(key_value)
             # `label`/`key_prop` come from the module's own identity table (the
             # same pair the write statement interpolates), never from a caller.
+            #
+            # ⛔ THE SELF-MARK KEYS ON THE NODE, NOT ON THE LOOP ARM (#15768
+            # review): `label` is which arm of the door matched the ADDRESS, and
+            # a `:Point:Event` addressed by `eventId` (or a `:Point:Source` by
+            # `url`) takes the non-`:Point` arm while still being a Point — so
+            # gating on `label == "Point"` silently skipped the claim that was
+            # just written, contradicting the contract stated two paragraphs up
+            # ("a ``:Point`` write is the CLAIM ITSELF"). The first UNION arm
+            # asks that question of the NODE; the second resolves the claims
+            # JOINED to it through ``session_link.ENTITY_LINKED_RELS``
+            # (ONTOLOGY §3.2's about* vocabulary — IMPORTED, never re-typed).
             rows = proj.g.query(
+                f"MATCH (n:{label} {{{key_prop}:$id}}) WHERE n:Point "
+                "RETURN n.id AS id "
+                "UNION "
                 f"MATCH (n:{label} {{{key_prop}:$id}}) "
                 f"MATCH (p:Point)-[:{rels}]-(n) "
-                "RETURN DISTINCT p.id",
+                "RETURN p.id AS id",
                 params={"id": key_value},
             ).result_set
             for row in rows:
@@ -43667,6 +43678,17 @@ class TortoiseSDK:
 
         ⚠️ RESIDUALS, stated rather than papered over:
 
+        * a claim whose every ``IMPL|NAND`` feeder is a REAL (``is_operator =
+          true``, live) but DERIVED-INERT operator is RETAINED and strands:
+          EP's selection also requires derived liveness (``live_conn >= 2`` live
+          plain neighbours, ``analyze.py``'s ``_derived_live_operators``), so
+          that operator's factor is never seeded. Measured at ``c6749d1e9b``:
+          ``epoch 0→1``, the flag survives two converged local passes AND a full
+          pass, ``_auto_dream_mode()`` 'local'. PRE-EXISTING (the same fixture
+          strands through the sibling ``_update_point``, which this door does
+          not touch) and FILED as #15798 — closing it means REUSING EP's
+          selector here rather than re-typing its liveness rule in the door (a
+          fourth copy is the drift #15768 review P2-4 removed);
         * the substitution reads ``(o)-[:IMPL|NAND]->(c:Point)``, while
           ``_reverse_bfs_neighbors`` reads an operator's inputs across EVERY
           epistemic label. An operator whose whole factor is non-``:Point``
@@ -43736,17 +43758,34 @@ class TortoiseSDK:
         live_real_op = (
             f"(coalesce(o.is_operator = true, false) "
             f"AND {_live_only('o.status')})")
+        # ⛔ THE FEEDER IS ANY EPISTEMIC LABEL, NOT `(o:Point)` (#15768 review
+        # P2). `:Subject`/`:Object`/`:Event` are epistemic too (#7902/#7853, and
+        # ``epistemic_disjunction`` says so), so a `:Point`-only pattern made a
+        # live non-``:Point`` feeder INVISIBLE TO BOTH queries: it could not
+        # rescue the claim from the inert drop, so the door DROPPED the marking
+        # while the sweep (whose ``edge_rows`` reads ``MATCH (n:Point)-[:IMPL|NAND]-
+        # (d)`` with ``epistemic_disjunction(d)``) classifies that very claim a
+        # PARTICIPANT, and a converged pass CLEARS it. Measured (embedded, clean
+        # slate): a claim whose only ``:Point`` feeder is a ``draft`` operator,
+        # plus one live ``:Subject`` IMPL feeder, took ``epoch 0→0`` and
+        # ``dirty=set()`` — the stale-belief class #15691 exists to remove; a
+        # forced mark on the same node was cleared by a converged ``local``
+        # pass. Swapping that feeder for a plain ``:Point`` marked it, which is
+        # what made the label the variable. The spelling below is the sweep's
+        # own, so the two read the SAME feeder set.
         inert_feeder = {r[0] for r in proj.g.query(
             "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
-            "MATCH (o:Point)-[:IMPL|NAND]->(n) "
-            f"WHERE {op_ish} AND NOT {live_real_op} "
+            "MATCH (o)-[:IMPL|NAND]->(n) "
+            f"WHERE {epistemic_disjunction('o')} "
+            f"AND {op_ish} AND NOT {live_real_op} "
             "RETURN DISTINCT n.id",
             params={"ids": batch},
         ).result_set}
         live_feeder = {r[0] for r in proj.g.query(
             "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
-            "MATCH (o:Point)-[:IMPL|NAND]->(n) "
-            f"WHERE NOT ({op_ish} AND NOT {live_real_op}) "
+            "MATCH (o)-[:IMPL|NAND]->(n) "
+            f"WHERE {epistemic_disjunction('o')} "
+            f"AND NOT ({op_ish} AND NOT {live_real_op}) "
             "RETURN DISTINCT n.id",
             params={"ids": batch},
         ).result_set}

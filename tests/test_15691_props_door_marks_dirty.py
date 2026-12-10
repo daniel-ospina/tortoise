@@ -122,6 +122,38 @@ def test_point_content_correction_marks_the_belief_network(sdk):
     assert p1 in _dirty_ids(sdk)
 
 
+def test_a_HYBRID_Point_addressed_by_its_OTHER_key_marks_itself(sdk):
+    """The self-mark keys on the NODE, not on the arm that matched the address
+    (#15768 review).
+
+    A `:Point:Event` addressed by its `eventId` reaches ONLY the door's `Event`
+    arm (`MATCH (n:Event {eventId:$id})`) while still being a `:Point`, and the
+    contract is "a `:Point` write is the CLAIM ITSELF". Gating the self-mark on
+    the loop's `label == "Point"` skipped it, and the about*-query cannot cover
+    it either — that one needs an EDGE to resolve a claim — so nothing at all
+    was marked. `id` and `eventId` differ here on purpose: equal values would
+    let the `Point` arm match too and hide the defect.
+    """
+    sdk._get_proj().g.query(
+        "CREATE (n:Point:Event {id:'hybrid-point-15691', "
+        "eventId:'hybrid-self-15691', "
+        "pointKind:'statement', eventKind:'meeting', status:'live', "
+        "ep_alpha:3.0, ep_beta:1.0, baseline_set:true})")
+    _clean_slate(sdk)
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge("hybrid-self-15691", subject="the summit was held in March")
+
+    assert sdk._ep_epoch() > epoch_before, (
+        "the written node IS a :Point claim, so the door must mark it")
+    assert "hybrid-point-15691" in _dirty_ids(sdk)
+    # … and it must drain: with no `IMPL|NAND` edge the sweep has nothing to
+    # retain it for, so this marking cannot become the #2422 permanent root.
+    assert sdk._dream(mode="local")["converged"]
+    assert "hybrid-point-15691" not in _dirty_ids(sdk)
+    assert "hybrid-point-15691" not in sdk._dirty_roots
+
+
 def test_marking_is_scoped_to_the_corrected_record(sdk):
     """Only the claims that hang off the corrected record are marked — an
     unrelated claim in the same graph is not swept into the recalc."""
@@ -498,3 +530,47 @@ def test_one_LIVE_feeder_keeps_the_marking_even_beside_an_EP_inert_one(sdk):
     assert "mixed-fed-15691" not in _dirty_ids(sdk), (
         "a direct-edge factor is affected, so the marking must drain")
     assert "mixed-fed-15691" not in sdk._dirty_roots
+
+
+def test_one_LIVE_NON_Point_feeder_keeps_the_marking_too(sdk):
+    """The live feeder may be ANY epistemic label — `:Subject` as much as a
+    plain `:Point` claim (#15768 review P2).
+
+    `:Subject`/`:Object`/`:Event` are epistemic (`epistemic_disjunction`), and
+    the sweep reads a root's edges label-agnostically
+    (`MATCH (n:Point)-[:IMPL|NAND]-(d) WHERE epistemic_disjunction(d)`), so a
+    claim fed only by an inert operator PLUS one live `:Subject` is a
+    PARTICIPANT a converged pass clears. Before this case had a feeder pattern
+    of its own the door read only `(o:Point)` feeders, the `:Subject` was
+    invisible to BOTH halves, and the claim was dropped as EP-inert: measured
+    `epoch 0→0`, `dirty=set()`, while a forced mark on the same node drained —
+    the stale-belief class #15691 exists to remove.
+    """
+    sdk._get_proj().g.query(
+        "CREATE (o:Point {id:'subfed-op-15691', op_type:'IMPL', "
+        "direction:'bidirectional', status:'live'}), "
+        "(c:Point {id:'subfed-15691', pointKind:'statement', status:'live', "
+        "ep_alpha:3.0, ep_beta:1.0, baseline_set:true}), "
+        "(s:Subject {id:'subfed-subject-15691', subjectKind:'theme', "
+        "name:'the summit', status:'live'}), "
+        "(e:Event {eventId:'summit-subfed-15691', eventKind:'meeting', status:'live', "
+        "subject:'the summit was held in April'}) "
+        "WITH o, c, s, e "
+        "MERGE (o)-[:IMPL {idx:0}]->(c) MERGE (s)-[:IMPL {idx:0}]->(c) "
+        "MERGE (c)-[:aboutEvent]->(e)")
+    assert not _dirty_ids(sdk) and not sdk._dirty_roots, "raw fixture starts clean"
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge("summit-subfed-15691", subject="the summit was held in March")
+
+    assert sdk._ep_epoch() > epoch_before, (
+        "a live `:Subject` feeder keeps the claim EP-affectable — dropping the "
+        "marking here is the stale-belief class this PR exists to remove")
+    assert "subfed-15691" in _dirty_ids(sdk)
+    # … and the marking must DRAIN, which is the other half of the rule: a root
+    # no pass can clear would be the #2422 class instead.
+    assert sdk._dream(mode="local")["converged"]
+    assert "subfed-15691" not in _dirty_ids(sdk), (
+        "the sweep classifies a label-agnostic plain feeder as a participant, "
+        "so the marking must drain")
+    assert "subfed-15691" not in sdk._dirty_roots
