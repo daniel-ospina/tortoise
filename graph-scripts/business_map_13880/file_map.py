@@ -115,8 +115,10 @@ OBJECT_KINDS = {
     # `validate()` gates `point_kind`/`event_kind`/`source_kind` on those literals
     # on a bare box, so each refuses a correct map there. NOTHING in the suite names
     # any of them (measured at `#14948`/ #15732's head): `#14948` deleted the
-    # transcription pins for the SEMANTICS/OP_TYPES/DIRECTIONS tables because their
-    # only repair was to retype the literal, and the kind tables never had one.
+    # transcription pins for the SEMANTICS/OP_TYPES tables because their
+    # only repair was to retype the literal, and the kind tables never had one
+    # (no `DIRECTIONS` fallback pin was deleted either — there never was one, as
+    # the comment on that set records).
     # #15767 carries the whole class (four level-1 tables, one fix). The #15643
     # change is applied so the retired spelling is not itself a
     # reason an offline box refuses a correct write.
@@ -1832,11 +1834,14 @@ DIRECTION_ALIASES = {"unidirectional": "->", "bidirectional": "<->"}
 
 #: `pack_registry.SEMANTICS_DIRECTIONS` — the direction each Layer-2 meaning
 #: records. A bare-box transcription of the shipped table (a drifted transcription
-#: is how a read-back starts refusing legal maps). ⛔ NOTHING PINS IT ANY MORE:
-#: the parity test was deleted by `#14948` (#15732) because its only repair was to
-#: retype the literal, and it had silently drifted by three values (`access`,
-#: `realises`, `serves`, #15642) — fixed here, with the de-duplication of this
-#: table tracked on #15767.
+#: is how a read-back starts refusing legal maps). ⛔ A DRIFT HERE IS GRADED
+#: BEHAVIOURALLY, not by an equality pin: the parity assertion
+#: (`dict(SEMANTICS_DIRECTIONS) == FALLBACK_SEMANTICS_DIRECTIONS`) was deleted by
+#: `#14948` (#15732) because its only repair was to retype the literal, and it had
+#: silently drifted by three values (`access`, `realises`, `serves`, #15642) —
+#: fixed here. `tests/test_business_map_filer.py::test_the_FALLBACK_resolves_what_the_DOOR_resolves`
+#: reds on a MISSING or WRONG entry (measured both ways), so the drift cannot
+#: recur unobserved; the de-duplication of the table is tracked on #15767.
 FALLBACK_SEMANTICS_DIRECTIONS = {
     "addresses": "->", "causes": "->", "dependsOn": "->", "managedBy": "->",
     "ownedBy": "->", "produces": "<-", "refutes": "->", "supports": "->",

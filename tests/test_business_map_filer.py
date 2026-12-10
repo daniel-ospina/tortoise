@@ -724,8 +724,8 @@ def test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones():
     this docstring claims to pin — delete the `try:` import, keep
     `OP_TYPES = set(_FALLBACK_OP_TYPES)`, and both sides are still equal. The row
     was a comparison between two equal sets, which is exactly the shape
-    `test_direction_of_is_the_DOOR_s_resolver_not_a_transcription` (above) rejects
-    one file over. `_SHIPPED_*` is bound BY THE IMPORT, so `is` proves the import
+    `test_direction_of_is_the_DOOR_s_resolver_not_a_transcription` rejects by
+    identity. `_SHIPPED_*` is bound BY THE IMPORT, so `is` proves the import
     is the source.
 
     Mutant, measured RED: delete the `try:` import leg — `_SHIPPED_*` is then
