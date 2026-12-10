@@ -834,8 +834,12 @@ def test_a_FILED_capture_RE_ARMS_the_entries_the_policy_parked(tmp_path: Path) -
     assert "terminal_failure" not in parked, (
         "the parked capture is still terminal after a successful filing pass — its "
         f"only remedy is a CLI flag: {parked}")
-    assert int(parked.get("attempts") or 0) == 0, parked
-    assert float(parked.get("next_attempt_at_ms") or 0) == 0.0, parked
+    # ⛔ THE BACKOFF IS **NOT** RESET (review finding): the proof is box-wide, the
+    # refusal may not be (a per-graph body), so zeroing the window would re-POST a
+    # still-refused entry on EVERY filing pass and append a duplicate ledger line
+    # each time. Kept, the retry rides its own growing clock.
+    assert int(parked.get("attempts") or 0) >= 1, parked
+    assert float(parked.get("next_attempt_at_ms") or 0) > 0.0, parked
     assert count_pending_captures(tmp_path) == 1
 
     # …and the NEXT pass files it, with no operator involved.
@@ -843,6 +847,88 @@ def test_a_FILED_capture_RE_ARMS_the_entries_the_policy_parked(tmp_path: Path) -
     assert again.filed == 1, again
     assert count_pending_captures(tmp_path) == 0
     assert read_capture_status(tmp_path).get("state") == "ok"
+
+
+def test_a_STILL_refused_parked_entry_does_not_OSCILLATE_on_every_filing_pass(
+        tmp_path: Path) -> None:
+    """A re-arm must not turn into a re-POST/terminalise loop.
+
+    The evidence that re-arms (`filed > 0`) is BOX-WIDE; the policy refusal need
+    not be — the graph-layer body names a graph id, so one spool can hold captures
+    for a refused graph and a served one. With the backoff reset on every re-arm,
+    a parked entry was re-POSTed (and re-recorded in `discarded.jsonl`) on EVERY
+    filing pass, `attempts` pinned at 1 and the exponential damping that used to
+    slow that down gone: measured 4 ledger lines after 3 cycles, and the runbook
+    grades `X > 0` as FAIL. Keeping the window is the damping.
+
+    MUTATION THAT REDS THIS: pass `reset_backoff=True` (or drop the kwarg) in
+    `rearm_policy_parked_entries` — the second pass charges the parked entry again
+    and `read_discards` grows.
+    """
+    write_spool_entry(tmp_path, _snapshot("sess-409-parked"))
+
+    def per_session(payload: dict) -> PostOutcome:
+        if payload.get("session_id") == "sess-409-parked":
+            return PostOutcome(ok=False, status=409, detail=POLICY_409_BODY)
+        return PostOutcome(ok=True, status=200, detail="")
+
+    # Pass 1 parks it (409) and files nothing.
+    first = flush_spool(tmp_path, per_session, now=1000.0)
+    assert first.filed == 0 and len(first.discarded) == 1, first
+    assert len(read_discards(tmp_path)) == 1
+
+    # Passes 2 and 3 each FILE a new capture — the box-wide proof — while the
+    # parked entry is still refused. The window the quarantine armed has not
+    # elapsed each time, so it is never re-attempted, never re-recorded.
+    for i, now in enumerate((2000.0, 3000.0)):
+        write_spool_entry(tmp_path, _snapshot(f"sess-409-fresh-{i}"))
+        summary = flush_spool(tmp_path, per_session, now=now)
+        assert summary.filed == 1, summary
+        meta = read_spool_meta(tmp_path, "sess-409-parked")
+        assert meta is not None and "terminal_failure" not in meta, (
+            "the parked entry was not re-armed by a filing pass")
+
+    assert len(read_discards(tmp_path)) == 1, (
+        "a filing pass re-charged the still-refused entry — the loop is back: "
+        f"{[r['session_id'] for r in read_discards(tmp_path)]}")
+
+
+def test_the_standing_carry_is_RELEASED_when_the_parked_evidence_is_GONE(
+        tmp_path: Path) -> None:
+    """A standing record must not outlive the parked set it describes.
+
+    The carry is gated on `summary.policy_parked` — entries still carrying a
+    `terminal_failure.code == capture_recording_disabled` marker, counted before
+    any filter. Without that gate the record could ONLY be released by a filing,
+    so the runbook's own remedy (a human `--retry-terminal` re-arm) followed by a
+    genuine `402` left the box printing `BLOCKED (n queued, 409 recording disabled)`
+    — enable recording SERVER-side first — for a quota refusal, indefinitely.
+
+    MUTATION THAT REDS THIS: drop `and summary.policy_parked > 0` from the carry
+    guard in `_record_capture_status` — `reason` stays `capture_recording_disabled`
+    after the re-arm.
+    """
+    from tortoise.capture_spool import reset_terminal_entries
+
+    write_spool_entry(tmp_path, _snapshot("sess-409-parked"))
+    flush_spool(tmp_path, _refusing(409, POLICY_409_BODY, []), now=1000.0)
+    assert read_capture_status(tmp_path).get("reason") == CAPTURE_RECORDING_DISABLED_CODE
+
+    # The operator applies the documented remedy: every terminal marker is cleared.
+    assert reset_terminal_entries(tmp_path) == 1
+
+    # …and the box is now refused for a DIFFERENT reason — a genuine quota block.
+    quota_body = json.dumps({"code": "quota_exceeded",
+                             "message": "your plan allowance is exhausted"})
+    summary = flush_spool(tmp_path, _refusing(402, quota_body, []), now=10**6)
+    assert summary.quota is not None and summary.filed == 0, summary
+    assert summary.policy_parked == 0, summary
+
+    recorded = read_capture_status(tmp_path)
+    assert recorded.get("reason") == "quota_exceeded", (
+        "the stale policy cause outlived the parked set it described — the operator "
+        f"is told to enable recording for a quota block: {recorded}")
+    assert recorded.get("status") == 402, recorded
 
 
 def test_a_MOMENTARY_refusal_cannot_SUPERSEDE_the_standing_policy_record(
@@ -980,6 +1066,21 @@ def test_the_pi_leg_CARRIES_the_standing_refusal_and_RE_ARMS_what_filed(
         "    after: after.terminal_failure ? after.terminal_failure.reason : null,\n"
         "    attempts: after.attempts || 0, window: after.next_attempt_at_ms || 0 };\n"
         "}\n"
+        "{\n"
+        "  // A TARGETED pass (`onlySessionId`) that FILES — `session_shutdown` runs\n"
+        "  // exactly this shape before its general pass. It must still see, and\n"
+        "  // re-arm, the parked set: collecting behind the filter left the parked\n"
+        "  // capture terminal while its 2xx cleared the standing record.\n"
+        "  const dir = mkdtempSync(join(tmpdir(), 'cap409-targeted-'));\n"
+        "  writeSpoolEntry(dir, snap('sess-parked'));\n"
+        "  await flushSpool(cfg, { dir, fetchImpl: refuse(409, POLICY), now: 1000 });\n"
+        "  writeSpoolEntry(dir, snap('sess-live'));\n"
+        "  const targeted = await flushSpool(cfg, { dir, onlySessionId: 'sess-live',\n"
+        "    fetchImpl: ok200, now: 1e9 });\n"
+        "  const parkedAfter = readSpoolEntry(dir, 'sess-parked') || {};\n"
+        "  out.targeted = { filed: targeted.filed, policyParked: targeted.policyParked || 0,\n"
+        "    marker: parkedAfter.terminal_failure ? parkedAfter.terminal_failure.reason : null };\n"
+        "}\n"
         "console.log(JSON.stringify(out));\n",
         encoding="utf-8",
     )
@@ -1012,6 +1113,17 @@ def test_the_pi_leg_CARRIES_the_standing_refusal_and_RE_ARMS_what_filed(
     assert "recording disabled" in out["line"], out["line"]
     assert "BLOCKED" in out["line"], out["line"]
 
+    # 1b. A TARGETED pass files too, and must see + re-arm the parked set.
+    #     MUTATION THAT REDS THIS: move `policyParked.push` back inside the
+    #     `terminalMarker` branch (below the `onlySessionId` filter) — the count
+    #     becomes 0, nothing is re-armed, and the shutdown shape ships the false PASS.
+    targeted = out["targeted"]
+    assert targeted["filed"] == 1, targeted
+    assert targeted["policyParked"] == 1, targeted
+    assert targeted["marker"] is None, (
+        "a TARGETED pass filed and left the parked capture terminal — its 2xx then "
+        f"clears the standing record: {targeted}")
+
     # 2. RE-ARM — the 2xx pass cleared the policy marker and its backoff.
     rearm = out["rearm"]
     assert rearm["filed"] == 1, rearm
@@ -1019,4 +1131,6 @@ def test_the_pi_leg_CARRIES_the_standing_refusal_and_RE_ARMS_what_filed(
     assert rearm["after"] is None, (
         "the Pi leg left the parked capture terminal after a pass that FILED — "
         f"only a CLI flag could ever retry it: {rearm}")
-    assert rearm["attempts"] == 0 and rearm["window"] == 0, rearm
+    # ⛔ The backoff is NOT reset on the automatic re-arm (review finding), so the
+    # legs agree: the marker goes, `attempts`/the window stay.
+    assert rearm["attempts"] >= 1 and rearm["window"] > 0, rearm

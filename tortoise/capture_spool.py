@@ -766,6 +766,18 @@ class FlushSummary:
     #: attempt lands in exactly one bucket, and :func:`refusal_code` is total, so an
     #: unlabelled deferral cannot happen. Mirrors the Pi leg's ``refusalCodes``.
     refusal_codes: dict[str, int] = field(default_factory=dict)
+    #: #14700 review (P2): how many entries this pass found PARKED by the policy
+    #: `409` (``terminal_failure.code == capture_recording_disabled``) — counted
+    #: BEFORE any filter, so a TARGETED pass sees them too.
+    #:
+    #: ⛔ IT IS THE EVIDENCE THE STANDING CARRY NEEDS, not a statistic: the carry in
+    #: :func:`_record_capture_status` must be gated on the parked set still being ON
+    #: DISK, because a standing record that neither a filing nor a human can ever
+    #: release masks every later cause (measured: a ``--retry-terminal`` re-arm
+    #: followed by a genuine 402 left the box reading `409 recording disabled`
+    #: forever — a wrong cause AND a wrong documented remedy). Mirrors the Pi leg's
+    #: ``policyParked``.
+    policy_parked: int = 0
     #: #14350: the operator line naming WHO holds the claim when this pass gave up
     #: (``held_by_claim``). A count alone cannot be acted on — the pid and the
     #: lease expiry are what tell a human whether to wait or investigate.
@@ -2405,7 +2417,8 @@ def _terminal_marker(meta: dict) -> dict | None:
     return marker if isinstance(marker, dict) else None
 
 
-def clear_terminal_failure(root: Path, session_id: str) -> bool:
+def clear_terminal_failure(root: Path, session_id: str, *,
+                           reset_backoff: bool = True) -> bool:
     """Clear ONE entry's ``terminal_failure`` marker so a drain retries it.
 
     ``terminal_failure`` is set by a permanent refusal (#7708) and nothing used to
@@ -2424,6 +2437,15 @@ def clear_terminal_failure(root: Path, session_id: str) -> bool:
     window in place would defer the very retry this exists to enable. Best-effort
     against a concurrent prune: returns False when there is no terminal entry.
 
+    ⛔ ``reset_backoff=False`` IS THE **AUTOMATIC** CALLER'S RULE, not a knob
+    (review finding). An automatic re-arm (`rearm_policy_parked_entries`, on the
+    evidence that a capture just FILED) resets nothing, because that evidence is
+    box-wide while the refusal may not be: a policy that refuses one graph while
+    another files would otherwise re-POST the parked entry and append a duplicate
+    ledger line on EVERY filing pass, with ``attempts`` pinned at 1 and the
+    exponential backoff that used to damp it gone. Kept, the window means a
+    still-refused entry is retried on its own growing clock, and converges.
+
     Any PRESENT value is cleared — including a junk non-dict one, which
     ``_terminal_marker`` reads as "not terminal" but which must not survive as a
     confusing wart in the meta.
@@ -2432,8 +2454,9 @@ def clear_terminal_failure(root: Path, session_id: str) -> bool:
     if meta is None or "terminal_failure" not in meta:
         return False
     meta.pop("terminal_failure", None)
-    meta["attempts"] = 0
-    meta["next_attempt_at_ms"] = 0
+    if reset_backoff:
+        meta["attempts"] = 0
+        meta["next_attempt_at_ms"] = 0
     _write_meta(root, meta)
     return True
 
@@ -2476,6 +2499,10 @@ def rearm_policy_parked_entries(root: Path, session_ids: Iterable[str]) -> int:
 
     Best effort, one entry at a time: a concurrent prune between the caller's
     observation and this clear simply clears nothing.
+
+    ⛔ AND IT DOES **NOT** RESET THE BACKOFF (``reset_backoff=False``): see
+    :func:`clear_terminal_failure`. A still-refused entry keeps its growing window
+    instead of being re-POSTed on every filing pass.
     """
     cleared = 0
     for session_id in session_ids:
@@ -2484,7 +2511,7 @@ def rearm_policy_parked_entries(root: Path, session_ids: Iterable[str]) -> int:
             marker = _terminal_marker(meta) if meta is not None else None
             if marker is None or marker.get("code") != CAPTURE_RECORDING_DISABLED_CODE:
                 continue
-            if clear_terminal_failure(root, session_id):
+            if clear_terminal_failure(root, session_id, reset_backoff=False):
                 cleared += 1
     return cleared
 
@@ -4985,10 +5012,16 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # window is not lost: it is this PASS's observation, which is what the drain's
     # own line (`deferred N (code=…)`) and `FlushSummary.quota`/`capacity` are for;
     # the record is the box's END state and it is blocked either way.
+    # ⛔ AND THE CARRY IS GATED ON THE PARKED SET STILL BEING ON DISK
+    # (`summary.policy_parked`, counted before any filter — review finding):
+    # unconditional, a standing record could never be released by anything but a
+    # filing, so a human `--retry-terminal` followed by a genuine 402 left the box
+    # reading `409 recording disabled` indefinitely and printed the wrong remedy.
+    # With the evidence gone, this pass's own cause may speak.
     prior = read_capture_status(root)
     prior_reason = (prior or {}).get("reason")
     if (prior is not None and prior_reason in _STANDING_REFUSAL_REASONS
-            and summary.filed == 0):
+            and summary.filed == 0 and summary.policy_parked > 0):
         record = dict(prior)
         record["updated_at"] = _now_iso()
     elif quota is not None:
@@ -5422,6 +5455,11 @@ def _flush_claimed(
     # entries waited on a human `--retry-terminal` AND the record flipped to `ok` on
     # this very pass, so the drain line and the health line both read healthy with the
     # turns still unfiled — the false PASS this PR exists to remove.
+    # ⛔ AND THE COUNT IS PUBLISHED EVEN WHEN NOTHING FILED, because the status
+    # writer's standing carry is gated on this evidence still being on disk (review
+    # finding): with the carry unconditional, a human re-arm followed by a genuine
+    # 402 left the box reading `409 recording disabled` forever.
+    summary.policy_parked = len(policy_parked)
     if summary.filed > 0 and policy_parked:
         rearm_policy_parked_entries(root, policy_parked)
     # agent-infra#2100: record the box's state durably AFTER the loop, so every reader (the

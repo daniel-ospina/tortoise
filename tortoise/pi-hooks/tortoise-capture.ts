@@ -2005,6 +2005,17 @@ export interface FlushSummary {
    *  deferred attempt lands in exactly one bucket, and `refusalCode` is total.
    *  Mirrors `capture_spool.FlushSummary.refusal_codes`. */
   refusalCodes?: Record<string, number>;
+  /** #14700 review (P2): how many entries this pass found PARKED by the policy
+   *  `409` (`terminal_failure.code == capture_recording_disabled`) — counted
+   *  BEFORE any filter, so a TARGETED pass sees them too.
+   *
+   *  ⛔ IT IS THE EVIDENCE THE STANDING CARRY NEEDS, not a statistic: the carry in
+   *  `recordOutcome` must be gated on the parked set still being ON DISK, because
+   *  a standing record that no filing and no human can ever release masks every
+   *  later cause (measured: a human `--retry-terminal`, then a genuine 402, left the
+   *  box reading `409 recording disabled` forever — a wrong cause AND a wrong
+   *  documented remedy). Mirrors `capture_spool.FlushSummary.policy_parked`. */
+  policyParked?: number;
   discarded: DiscardRecord[];
 }
 
@@ -4439,11 +4450,15 @@ export function rearmPolicyParkedEntries(
       if (meta === undefined) continue;
       const marker = terminalMarker(meta);
       if (marker === undefined || marker.code !== CAPTURE_RECORDING_DISABLED_CODE) continue;
+      // ⛔ THE MARKER ONLY IS DROPPED — `attempts`/`next_attempt_at_ms` are KEPT
+      // (review finding: "do not reset the backoff on the automatic re-arm"). The
+      // human exit (`--retry-terminal`) resets them so the SAME drain retries now;
+      // an AUTOMATIC re-arm must not, or a policy that is still off (or that refuses
+      // one graph while another files) is re-POSTed and re-recorded in
+      // `discarded.jsonl` on EVERY filing pass, with `attempts` pinned at 1 and the
+      // exponential backoff that used to damp it gone. Keeping the window means a
+      // still-refused entry is retried on its own growing clock.
       delete meta.terminal_failure;
-      // The marker is only meaningful with "do not retry"; leaving the window in
-      // place would defer the very retry this exists to enable.
-      meta.attempts = 0;
-      meta.next_attempt_at_ms = 0;
       writeMeta(dir, meta);
       cleared += 1;
     } catch {
@@ -5281,9 +5296,26 @@ async function flushSpoolPass(
   const { metas, discards } = listSpoolEntries(dir);
   summary.discarded.push(...discards);
   const ranked = metas.sort(compareAge);
-  // #14700 review (P2): the entries a POLICY `409` parked, collected in the same
-  // walk (no second scan) so a filing pass can re-arm them below.
+  // #14700 review (P2): the entries a POLICY `409` parked, collected BEFORE any
+  // filter, in the same walk (no second scan) so a filing pass can re-arm them and
+  // the status writer can tell whether the standing record's evidence is STILL on
+  // disk. ⛔ ABOVE `onlySessionId`/`excludeSessionId` ON PURPOSE (review finding):
+  // the collection sat inside the terminal branch BELOW those filters, so a
+  // TARGETED pass — `session_shutdown` files the live session first, then runs the
+  // general pass — filed a capture, re-armed nothing, and its `filed > 0` cleared
+  // the standing record: the parked capture stayed terminal behind `capture: OK
+  // (0 queued)`, which is the false PASS this whole arm exists to remove. The
+  // Python leg collects here for the same reason (`_flush_claimed`).
   const policyParked: string[] = [];
+  for (const meta of ranked) {
+    if (
+      terminalMarker(meta)?.code === CAPTURE_RECORDING_DISABLED_CODE &&
+      typeof meta.session_id === "string" &&
+      meta.session_id
+    ) {
+      policyParked.push(meta.session_id);
+    }
+  }
 
   for (const meta of ranked) {
     if (opts.onlySessionId && meta.session_id !== opts.onlySessionId) continue;
@@ -5298,13 +5330,6 @@ async function flushSpoolPass(
       // reaching the silent steady state `heldByBackoff` was added to close.
       // The read is TOTAL: a junk non-object marker is read as "not terminal"
       // so a corrupt value can never strand the entry (#8531 review).
-      if (
-        terminalMarker(meta)?.code === CAPTURE_RECORDING_DISABLED_CODE &&
-        typeof meta.session_id === "string" &&
-        meta.session_id
-      ) {
-        policyParked.push(meta.session_id);
-      }
       summary.terminal += 1;
       continue;
     }
@@ -5746,6 +5771,11 @@ async function flushSpoolPass(
   // waited on a human `--retry-terminal` AND the record flipped to `ok` on this very
   // pass, so the flush line and the health line both read healthy with the turns
   // still unfiled — the false PASS this whole arm exists to remove.
+  // ⛔ AND THE COUNT IS PUBLISHED even when nothing filed, because the status
+  // writer's standing carry must be gated on this evidence still being ON DISK
+  // (review finding): with the carry unconditional, a human re-arm followed by a
+  // genuine 402 left the box reading `409 recording disabled` forever.
+  summary.policyParked = policyParked.length;
   if (summary.filed > 0 && policyParked.length > 0) {
     rearmPolicyParkedEntries(dir, policyParked);
   }
@@ -8486,7 +8516,13 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // `capture_spool._record_capture_status`, on ONE shared `status.json`.
       const priorIsStanding =
         previous !== undefined && STANDING_REFUSAL_REASONS.has(previous.reason ?? "");
-      if (priorIsStanding && summary.filed === 0) {
+      // ⛔ AND THE CARRY IS GATED ON THE PARKED SET STILL BEING ON DISK
+      // (`summary.policyParked`, counted before any filter — review finding):
+      // unconditional, a standing record could never be released by anything but a
+      // filing, so a human `--retry-terminal` followed by a genuine `402` left the
+      // box reading `409 recording disabled` indefinitely and printed the wrong
+      // remedy. With the evidence gone, the current pass's own cause may speak.
+      if (priorIsStanding && summary.filed === 0 && (summary.policyParked ?? 0) > 0) {
         next = { ...previous, updated_at: new Date().toISOString() };
       } else if (summary.quota) {
         next = {
