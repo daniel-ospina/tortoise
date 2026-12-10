@@ -385,7 +385,6 @@ class TestTheAbsentCellIsRefused:
         import inspect
 
         from tortoise.mcp_server import (
-            _strength_alias_to_modulator,
             tortoise_adjust_relationship,
             tortoise_mitigate_operator,
         )
@@ -410,15 +409,19 @@ class TestTheAbsentCellIsRefused:
             "agent reading tools/list sees it as an equal option, which is the "
             "#14936 elicitation returning through the description")
         # ⛔ The half that keeps the RULING, not just its wording: a compatibility
-        # alias for a dampening amount must not be a route to a boost. Every value
-        # a pre-#14936 caller could have sent is positive (the band was [0.10,
-        # 0.50]), so the charge is what this asserts.
-        for value in (0.0, 0.1, 0.3, 0.5, 0.9):
-            charge, magnitude = _strength_alias_to_modulator(value)
-            assert charge == "decrease", (
-                f"the deprecated `strength` alias mapped {value} to "
-                f"{charge!r} × {magnitude!r} — a free number on the live door "
-                "is buying a boost, which is the #14936 elicitation back")
+        # alias for a dampening amount must not be a route to a boost. ⚠️ THE
+        # ASSERTION LIVES WHERE THE BEHAVIOUR DOES, and deliberately not here:
+        # this row used to call the private `_strength_alias_to_modulator` over
+        # five values, which pinned a HELPER'S NAME rather than the promise —
+        # inlining the mapper into the door, or moving it beside the rule it
+        # delegates to (`weights.legacy_strength_grade`, the "one rule, one home"
+        # its own comment names), would have redded it with no behaviour change.
+        # The same property is driven through the PUBLIC door, over a 144-value
+        # sweep, in
+        # `tests/test_15750_strength_compat.py::test_the_alias_can_never_boost` —
+        # a strictly wider sweep of the same promise, at the grain the product
+        # actually promises. Removing the loop here deletes an ASSUMPTION about
+        # the implementation, not coverage of the ruling.
         retired = inspect.signature(tortoise_mitigate_operator).parameters
         assert "magnitude" in retired and "charge" in retired, (
             "the retired door must accept the closed pair too — the pointer "

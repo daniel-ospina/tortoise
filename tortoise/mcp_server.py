@@ -9611,7 +9611,12 @@ def tortoise_adjust_relationship(id: str,
     ⛔ REFUSED rather than guessed: `strength` together with `magnitude`/`charge`
     (the same declaration in two spellings — a silent preference is
     indistinguishable from the other spelling winning), a NEGATIVE value, a value
-    outside [0, 1], or a non-finite/non-numeric one. INSIDE [0, 1] the magnitude
+    outside [0, 1], or a non-finite/non-numeric one. ⚠️ THE BOOL/STR REFUSALS ARE
+    THIS FUNCTION'S OWN BOUNDARY, NOT THE WIRE'S: the served schema is a
+    `number`, so the transport validates and coerces BEFORE this handler runs —
+    a JSON `true` reaches here as `1.0`, a numeric string as the number it
+    spells. That can move the BAND (it lands on `decrease` x `strong`), never the
+    DIRECTION: no wire input reaches `increase` either. INSIDE [0, 1] the magnitude
     band CLAMPS at its edges, exactly as the stored-row read path grades the same
     number — `strength=0.7` reads as `decrease` x `strong`, which is what a stored
     0.7 was graded as all along. The ladder's own holes are unreachable through
@@ -9624,9 +9629,14 @@ def tortoise_adjust_relationship(id: str,
     change: `CONTRIBUTING.md` → "The MCP tool surface and public SDK methods
     cannot grow by accident" requires the owner's approval, recorded in
     `docs/product/canonical-mcp-tools.md` and then cut into
-    `config/surface-manifest.yml`. This change does not claim that approval:
-    both files are untouched on purpose, and `surface-guard` stays red until it is
-    recorded.
+    `config/surface-manifest.yml`. This change adds NO tool and NO SDK method
+    (29 / 39, unchanged) and restores a WITHDRAWN keyword rather than adding a
+    capability, so what moves is the frozen row's DECLARATION cells —
+    `served_from` and `served_attributes` re-stamp because the tool gained a
+    parameter and its handler body changed. The cut RE-READS the standing
+    approval from `docs/product/canonical-mcp-tools.md`; it never writes one, and
+    a re-stamped row records that a declaration changed — it is not itself a new
+    approval.
 
     `charge`/`magnitude` remain the supported spelling, with the ladder bracketed
     in `tortoise_mitigate_operator`'s description; the numeric spelling also still
@@ -9660,12 +9670,18 @@ def tortoise_adjust_relationship(id: str,
     # invent a different precedence.
     if strength is not None and (magnitude is not None or charge is not None):
         return _SafeError({
-            "error": ("adjust_relationship: 'strength' and 'magnitude'/'charge' "
-                      "are the same declaration in two spellings — pass the "
-                      "closed pair (magnitude=/charge=), or 'strength' alone "
-                      "(the DEPRECATED alias). Refused rather than letting one "
-                      "win silently: a declaration the graph did not record is "
-                      "indistinguishable, on the wire, from one it did."),
+            "error": (f"adjust_relationship: BOTH spellings arrived — "
+                      f"strength={strength!r} and "
+                      f"magnitude={magnitude!r}/charge={charge!r}. They are the "
+                      "same declaration, so this is refused rather than letting "
+                      "one win silently: a declaration the graph did not record "
+                      "is indistinguishable, on the wire, from one it did. Pass "
+                      "EITHER the closed pair (magnitude=/charge=) OR 'strength' "
+                      "alone (the DEPRECATED alias), by KEYWORD. ⚠️ A pre-#14936 "
+                      "FOURTH positional argument (id, reason, strength, "
+                      "credibility) now binds `magnitude`: the `credibility` you "
+                      "meant is read as a magnitude, so pass credibility= by "
+                      "keyword."),
             "code": ERR_INVALID})
     legacy_pair: tuple[str, str] | None = None
     if strength is not None:
