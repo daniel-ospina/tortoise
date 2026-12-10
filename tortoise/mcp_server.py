@@ -5961,13 +5961,13 @@ def tortoise_mitigate_operator(id: str, reason: str,
     # shim, so its OLD `strength=` spelling must keep answering — that is the
     # contract `tools/surface_capstone_probe.py` probes and
     # `tests/test_mcp_rename_table.py` pins. The free numeric magnitude is
-    # therefore absent from the LIVE container (`tortoise_adjust_relationship`)
-    # and offered by this RETIRED door, on the compatibility surface only,
-    # exactly as `tortoise_operator_action` and the `tortoise_delete` shim already
-    # are. ⚠️ That is no longer the whole story for the container:
-    # `tortoise_adjust_relationship` accepts `strength` again, but only as a
-    # DEPRECATED DAMPENING alias that resolves to the closed pair (direction
-    # preserved, no boost path) and never forwards a number down to here.
+    # therefore no longer a free DECLARATION on the live container
+    # (`tortoise_adjust_relationship`): that door accepts `strength` again, but
+    # only as a DEPRECATED DAMPENING alias that resolves to the closed pair
+    # (direction preserved, no boost path) and never forwards a number down to
+    # here. A bare uninterpreted `strength` is offered by this RETIRED door alone,
+    # on the compatibility surface only, exactly as `tortoise_operator_action`
+    # and the `tortoise_delete` shim already are.
     if strength is not None and (charge is not None or magnitude is not None):
         return _SafeError({"error": (
             "mitigate_operator: 'strength' and 'magnitude'/'charge' are the same "
@@ -9473,6 +9473,26 @@ class _StrengthAliasRefusal(ValueError):
     """
 
 
+def _safe_strength_repr(value: Any) -> str:
+    """`repr` for the both-spellings refusal that can never be the failure.
+
+    ⛔ The refusal text carries the value the caller sent, and `repr()` of a very
+    large `int` RAISES — CPython caps int→str conversion at 4300 digits
+    (`sys.get_int_max_str_digits`). Rendering the value would then escape as a
+    `ValueError` traceback INSTEAD of the typed `ERR_INVALID` refusal, which is
+    exactly the escape `_strength_alias_to_modulator`'s range guard avoids by
+    grading on `bit_length()` and never on `str()`. The two-spellings guard runs
+    BEFORE that range guard, so it needs the same discipline: a value too big to
+    render is reported by its TYPE and bit length, never stringified.
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and abs(value) > 1:
+        return f"<int of {abs(value).bit_length()} bits>"
+    try:
+        return repr(value)
+    except Exception:  # rendering must never be the failure
+        return f"<{type(value).__name__}>"
+
+
 def _strength_alias_to_modulator(strength: Any) -> tuple[str, str]:
     """Map the DEPRECATED `strength` onto `(charge, magnitude)`.
 
@@ -9671,8 +9691,9 @@ def tortoise_adjust_relationship(id: str,
     if strength is not None and (magnitude is not None or charge is not None):
         return _SafeError({
             "error": (f"adjust_relationship: BOTH spellings arrived — "
-                      f"strength={strength!r} and "
-                      f"magnitude={magnitude!r}/charge={charge!r}. They are the "
+                      f"strength={_safe_strength_repr(strength)} and "
+                      f"magnitude={_safe_strength_repr(magnitude)}"
+                      f"/charge={_safe_strength_repr(charge)}. They are the "
                       "same declaration, so this is refused rather than letting "
                       "one win silently: a declaration the graph did not record "
                       "is indistinguishable, on the wire, from one it did. Pass "

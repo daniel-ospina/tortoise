@@ -369,18 +369,18 @@ class TestTheAbsentCellIsRefused:
 
         So `strength` answers again, as a DEPRECATED amount that LOWERS relevance,
         and #14936's actual ruling is preserved — nothing here is a free number
-        offered as an equal choice. The row asserts that in four halves that a
-        re-added free number cannot satisfy by itself:
+        offered as an equal choice. The row asserts THREE halves here; a re-added
+        free number cannot satisfy them by itself:
 
           * the closed pair is still OFFERED on the live door;
           * the free number is marked DEPRECATED in the door's own docstring —
             the text a maintainer reads before changing this door;
           * the SERVED description (what an agent reads in `tools/list`, and the
             only place it can read it) still says the alias is deprecated, so the
-            elicitation the ruling killed is not silently restored beside it;
-          * the alias CANNOT BOOST: a positive number — the only band a legacy
-            caller could have sent — resolves to `decrease`, so the free number
-            is not a second route to ×2.00 either.
+            elicitation the ruling killed is not silently restored beside it.
+
+        The FOURTH half — that the alias CANNOT BOOST — is asserted where the
+        behaviour lives rather than here; see the note at the end of this row.
         """
         import inspect
 

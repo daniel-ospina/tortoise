@@ -428,6 +428,25 @@ def test_an_int_past_the_digits_limit_is_refused_NOT_stringified():
     assert "bits" in got["error"] and "[0, 1]" in got["error"], got["error"]
 
 
+def test_a_huge_int_in_the_BOTH_spellings_shape_is_also_refused_not_stringified():
+    """The same escape on the OTHER guard: the two-spellings check runs FIRST.
+
+    The range guard decides on `bit_length()` so it never stringifies the value,
+    but the both-spellings guard sits ABOVE it (it must, so no arm can invent a
+    precedence) and it reports the values it received. Rendering a 5,000-digit
+    `int` there raises `ValueError` while BUILDING the refusal — the door then
+    escapes as a traceback instead of refusing, which is the class of defect the
+    `strength=`-alone row above closes for the other guard. Both guards must
+    therefore report a too-large number by type and bit length.
+    """
+    huge = 10 ** 5000
+    got = mcp_server.tortoise_adjust_relationship(
+        "op1", reason="huge and both", strength=huge, magnitude="strong")
+    assert isinstance(got, dict) and got.get("code") == mcp_server.ERR_INVALID, (
+        "a huge int with a magnitude must refuse with a typed error, never raise")
+    assert "bits" in got["error"], got["error"]
+
+
 # ── 7. the compat path keeps the door's OTHER rules ────────────────────────
 
 def test_strength_alone_still_requires_a_reason(mitigate):
