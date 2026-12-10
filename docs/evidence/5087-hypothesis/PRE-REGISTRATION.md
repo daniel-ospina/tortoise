@@ -107,6 +107,12 @@ criterion: `tools/capstone_preregistration_check.py` requires those exact slot n
 `E2` slot to be carried by the `E2a`/`E2b` sub-rows. No row named `E2` exists in the table above by
 design.
 
+> ⚠️ **STATUS (#15731, 2026-12): the present tense above is HISTORICAL.**
+> `tools/capstone_preregistration_check.py` was DELETED under the `#14948` ruling along with the
+> `#7949`/`#9075` document-pin suite that asserted it, so nothing requires these slot names at this
+> head. The vocabulary is kept as the record of what the checker read, not as a claim that a tool
+> still enforces it.
+
 ## 4. Analysis rules, registered against the known traps of a percentage bar at n = 7
 
 Read before the run (Lakens, *Improving Your Statistical Inferences* §13 — pre-register outlier rules

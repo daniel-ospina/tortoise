@@ -23,7 +23,8 @@ that hid that would be worth less than none.
 
 **Why it exists.** Without it, an E1 run is scored against whatever threshold the gate happens to
 hit — the exact failure the epic's closing rule exists to prevent. Nothing here may be decided after
-the first **scored** evidence log lands (§7, machine-checked).
+the first **scored** evidence log lands (§7 — machine-checked until `#15731` deleted the checker; see
+§7's own STATUS note).
 
 **Authority.** The thresholds below are **argued in this document against measured in-repo facts**,
 not adopted from any comparable or industry default (`EXTRACTOR-V4-ARCHITECTURE.md` §12's
@@ -238,8 +239,9 @@ unless the flag says otherwise (`is_truthy(os.environ.get(ENV_FLAG, "1"))`), and
 into `vet_enabled`. **The S2.2 VET pass is therefore armed on the fleet's default write path even
 with `TORTOISE_VET` unset**, so "VET is off by default" is true of the flag and false of the pass.
 `#10983`'s own ledger and the epic's "the fleet's write path performs zero selection" both predate
-that change; this table is the record at this head, and the pin suite resolves every row against the
-modules so it cannot rot quietly.
+that change; this table is the record at this head, and the pin suite that resolved every row against
+the modules — `tests/test_7949_c2_door.py`, DELETED by `#15731` — is why it did not rot quietly while
+that suite lived.
 
 **What the acceptance run arms:** `TORTOISE_VET=1`, `TORTOISE_CLASSIFY_LATER=1`,
 `TORTOISE_VALUE_GATE=0`, `TORTOISE_S2_DECISION_SEAM=0`; the lane pinned to (unset ⇒) `v2`;
@@ -865,6 +867,15 @@ as if it were an entry in this table. Adding a log there is a deliberate act wit
 
 Exit 0 only when **all** of these hold:
 
+> ⚠️ **STATUS (#15731, 2026-12): the numbered rules below are the list the DELETED checker was held to,
+> so read every present-tense "fails" / "refuses" / "reds" in them as HISTORICAL.**
+> `tools/capstone_preregistration_check.py` (the tool these rules describe) AND
+> `tests/test_capstone_preregistration_9075.py` (the suite that asserted them) were DELETED with the
+> rest of the `#7949`/`#9075` document-pin suite under the `#14948` ruling; the CI step that ran the
+> checker is gone too. Nothing refuses a violated rule at this head — the rules are kept because they
+> are the argument for the numbers, not because a machine still holds anyone to them. §10.54 records
+> the deletion and what was re-cut with it.
+
 1. **The six rows carry all three parts.** Every criteria row (E1–E6) names a metric, a denominator
    and a **numeric** threshold. A row with a placeholder — *"to be decided"*, *"TBD"*, an em dash — or
    with any of the three missing **fails**.
@@ -1019,14 +1030,18 @@ Exit 0 only when **all** of these hold:
    registered class carried nodes is scored exactly as
    before, and whether the honest document class is `Document` or `Source`-as-document — and whether
    that anchor belongs in the denominator at all — remains `#9736`'s owner-gated ruling.
-   ⛔ **This item is NOT one the gate can exit 0 on.** `tools/capstone_preregistration_check.py`
-   never reads `probes/capstone_measure.py` (it lints registrations, not runs), so a gate exit 0
-   says nothing about it. The rule lives in the probe and is pinned where it runs:
+   ⛔ **This item was NOT one the gate could exit 0 on.** `tools/capstone_preregistration_check.py`
+   never read `probes/capstone_measure.py` (it lints registrations, not runs), so a gate exit 0
+   said nothing about it. The rule LIVES in the probe, and it was pinned where it runs — by
    `tests/test_7949_capstone_measure.py`'s empty-leg arms (the pure rule, the census-derived log
-   line and row note, and an AST pin that `main` feeds the legs in).
+   line and row note, and an AST pin that `main` feeds the legs in). ⚠️ **STATUS (#15731, 2026-12):
+   that suite was DELETED with the rest of the `#7949`/`#9075` document-pin suite under the `#14948`
+   ruling, so NOTHING asserts this rule at this head** — an edit to the probe's empty-leg derivation
+   merges green. The rule is kept here as the record of why the legs are disclosed, not as a claim
+   that anything still enforces them.
 
-The pins block below is the machine-readable copy; the prose in §1–§3 is the argument. Both are
-checked, so neither can rot alone.
+The pins block below is the machine-readable copy; the prose in §1–§3 is the argument. Both WERE
+checked, so neither could rot alone while the checker and its suites existed; neither is checked now.
 
 ```yaml prereregistration-pins
 corpus:
@@ -1241,6 +1256,17 @@ any more (§7 and §1.6 carry the same note where their commands are written).
 ---
 
 ## 10. Deviations — the amendments recorded after this registration was written
+
+> ⚠️ **STATUS (#15731, 2026-12): every entry below that names a DELETED tool or suite is a HISTORICAL
+> record of what the checker did, not a description of what happens now.**
+> `tools/capstone_preregistration_check.py` and the suites that asserted it
+> (`tests/test_capstone_preregistration_9075.py`, `tests/test_7949_capstone_measure.py`,
+> `tests/test_7949_c2_door.py`, `tests/test_e1_e2_measurement.py`) were DELETED under the `#14948`
+> ruling, so a present-tense "**What enforces it.**" inside an entry
+> reads as "what enforced it when this entry was written". `tools/capstone_verdict_check.py` SURVIVES
+> and is named as live where an entry names it. The entries are not rewritten: this section's own
+> convention (below) is that a dated record of what was true is not edited into what became true.
+> §10.54 records the deletion itself.
 
 **What this section is.** §8's own convention: a change to this registration is recorded **here**,
 with the date, the original value, the new value and the reason, and **the original text is preserved**
@@ -4052,10 +4078,16 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 - **What changed:** annotations at §1.1, §1.6.1, §1.6.2, §3.6, §7 and §9 record that
   `tools/capstone_preregistration_check.py` and `tests/test_7949_c2_door.py` (and, at §7, the CI step
   that ran the checker and `tests/test_capstone_preregistration_9075.py`) were DELETED with the rest
-  of the `#7949`/`#9075` document-pin suite under the `#14948` ruling, so the checks those sections
-  describe in the present tense are past tense now: nothing re-derives `fixtures_hash` or the token
-  denominator in CI, nothing reds a door-census name, no gate refuses a stale `document_sha256`, and
-  neither half of §7's ordering check runs anywhere. §1.1's note also points at §7, which carries the
-  same note where its command is written.
+  of the `#7949`/`#9075` document-pin suite under the `#14948` ruling. What those deletions cost, stated
+  once per subject: nothing re-derives `fixtures_hash` or the token denominator in CI, nothing reds a
+  door-census name, no gate refuses a stale `document_sha256`, and neither half of §7's ordering check
+  runs anywhere.
+
+  Two subjects this entry originally left out, now covered by their own notes rather than by a rewrite
+  of anything: **§7's numbered rule list** is still written in the present tense and carries a STATUS
+  banner above the list saying so, and **§10's own entries** are historical records by this section's
+  own convention and carry a banner in §10's header. A reader who takes only this entry at face value
+  would otherwise stop before reaching either. §1.1's note also points at §7, which carries the same
+  note where its command is written.
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file. The
   re-cut is the rule's own remedy, not a re-registration: the registration's numbers do not move.
