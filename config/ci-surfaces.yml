@@ -677,9 +677,11 @@ version: 1
 # (#14623 review round 18, P3).
 # ⛔ NO PER-FILE WEIGHT IS QUOTED FOR THE FILES IN THE DERIVATION ABOVE, on purpose: a weight
 # beside a file re-stales against the run it came from and `--refresh-durations` rewrites it with no
-# human decision. The emission arm below DOES red on a weight move — even 0.1 s regroups the bins —
-# but its remedy is "re-run the verb and paste its figures", which leaves a quoted weight in place
-# and green, so the figure is not written rather than graded by an arm that would not look for it.
+# human decision. The emission arm that used to sit below DID red on a weight move — even 0.1 s
+# regroups the bins — but its remedy was "re-run the verb and paste its figures", which left a
+# quoted weight in place and green; that arm was RETIRED as an artifact pin by `#15448`, so a quoted
+# per-file weight is now graded by NOTHING, which is why no such figure is written here rather than
+# left to an arm that no longer exists.
 # ⛔ That rule binds ANY weight beside a file that nothing grades; the derivation above is just
 # where it bites first. The `2.0` rows named further down are the contrast that proves it is a rule
 # and not an oversight: those ARE quoted with their value, and
