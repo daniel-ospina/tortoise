@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15813-1796940394-p458634-7f306a7e",
+  "_sha": "485f6fc098c277a6e444330913f75d30e56c4a2f",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15813.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15769-residual-claims"
+    },
+    {
+      "kind": "sha",
+      "value": "43d137f67e3d5c623e76af68f397b1b67ab3b9f4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15813"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 509,
+  "ended_at": 1796940903,
+  "exit_code": 0,
+  "heartbeat_at": 1796940903,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15813-1796940394-p458634-7f306a7e",
+  "lease_until": 1796977503,
+  "pid": 458634,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796940394,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15813",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15813"
+}
