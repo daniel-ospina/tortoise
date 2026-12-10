@@ -79,7 +79,7 @@ def build_menus(master: dict, doc_namespaces: list[str]) -> dict[str, dict[str, 
 
 def adjudicate(model, points: list[dict], menu: dict[str, str], batch: int = 25) -> dict[str, str]:
     """One batched call per 25 points, mirroring the real tail's shape."""
-    from tortoise.extractor_v2 import _complete_parsed  # noqa: PLC0415
+    from tortoise.extractor_v2 import _complete_parsed
 
     kinds_txt = "\n".join(
         f"- {k}" + (f" — {d}" if d else "") for k, d in sorted(menu.items())
