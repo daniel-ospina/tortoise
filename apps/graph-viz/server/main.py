@@ -299,8 +299,10 @@ def get_sources():
 # Canonical kind vocabulary per ONTOLOGY v3.4 (docs/ONTOLOGY.md §4):
 #   pointKind: statement, decision, vision, strategy, plan, goal, target,
 #              observation, hypothesis, assessment (+ pack pointKinds)
-#   objectKind: Project, WorkItem, Problem, tag, user, skill, tool, agent,
+#   objectKind: Project, WorkItem, Problem, tag, user, skill, tool,
 #               workflow, agreement, standard, other (+ pack objectKinds)
+#   subjectKind: organization, team, role, legalPerson, naturalPerson, agent,
+#                other (#15707: `agent` is an ACTOR identity, not an Object)
 # ⛔ `document` is NOT a core objectKind (#5140): D10 (ONTOLOGY v3.15 §4.4)
 # retired it — a document is a `:Source` carrying `documentKind`, never an
 # Object node, so the viz could not label one from `objectKind` anyway.
@@ -328,7 +330,10 @@ _CANONICAL_KINDS = [
     ("user",        "User",        "#7dcfff", "A user", "user", "core"),
     ("skill",       "Skill",       "#bb9af7", "A skill (mechanism provenance)", "award", "core"),
     ("tool",        "Tool",        "#ff9e64", "A tool (mechanism provenance)", "wrench", "core"),
-    ("agent",       "Agent",       "#f7768e", "An agent (mechanism provenance)", "bot", "core"),
+    # subjectKind (actor identities — ONTOLOGY §5); keyed by kind value like
+    # every other row here, so `agent` must NOT be described as a mechanism:
+    # #15707 (owner ruling 2026-12-09, 4C) moved it onto the Subject axis.
+    ("agent",       "Agent",       "#f7768e", "An agent — a non-human actor whose assertions can be attributed", "bot", "core"),
     ("workflow",    "Workflow",    "#2ac3de", "A workflow (mechanism provenance)", "git-branch", "core"),
     ("agreement",   "Agreement",   "#e0af68", "A formal agreement", "handshake", "core"),
     ("standard",    "Standard",    "#c0caf5", "A standard or norm", "book-open", "core"),

@@ -1017,7 +1017,7 @@ response_fields:
     only on another AXIS (an Event kind at an entity door), where the write LANDS as asked and the message names
     the door that writes the declaring layer. Neither code ever blocks or refuses (#1934 warn-not-block). The routing
     authority is the classifier''s section plus the §5 Subject vocabulary — never the write-gate vocabularies, so
-    a kind only those know (`agent`) is reported and left on the layer the caller chose. ⚠️ A re-route mints a LABEL-scoped
+    a kind only those know (`tool`) is reported and left on the layer the caller chose. ⚠️ A re-route mints a LABEL-scoped
     id, so when a same-name node already exists on the label the write left, the graph holds BOTH afterwards and
     the message names both ids instead of claiming nothing was lost (#2489: no repair path)'
   unchanged_when_off: n/a — not flag-gated; the key is ABSENT on a write the door can source, so a sourced response
