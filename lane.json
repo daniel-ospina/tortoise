@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-wave1-15700-wu0-1796916996-p3842373-3e19a30b",
+  "_sha": "0ef05ed8e8fdb5bf3d5fad305a5c9b2aea915324",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/wave1-15700-wu0.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15700-reingest-baseline-script"
+    },
+    {
+      "kind": "sha",
+      "value": "f2737e50ab5e38fbf20fa42f4dbd0efea698b4db"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/wave1-15700-wu0"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 11400,
+  "duration_s": 4237,
+  "ended_at": 1796921233,
+  "exit_code": 0,
+  "heartbeat_at": 1796921233,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-wave1-15700-wu0-1796916996-p3842373-3e19a30b",
+  "lease_until": 1796932633,
+  "pid": 3842373,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796916996,
+  "state": "DONE",
+  "tag": "wave1-15700-wu0",
+  "worktree": "/home/cmux/tortoise/.worktrees/wave1-15700-wu0"
+}
