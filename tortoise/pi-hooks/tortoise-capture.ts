@@ -2009,12 +2009,11 @@ export interface FlushSummary {
    *  `409` (`terminal_failure.code == capture_recording_disabled`) — counted
    *  BEFORE any filter, so a TARGETED pass sees them too.
    *
-   *  ⛔ IT IS THE EVIDENCE THE STANDING CARRY NEEDS, not a statistic: the carry in
-   *  `recordOutcome` must be gated on the parked set still being ON DISK, because
-   *  a standing record that no filing and no human can ever release masks every
-   *  later cause (measured: a human `--retry-terminal`, then a genuine 402, left the
-   *  box reading `409 recording disabled` forever — a wrong cause AND a wrong
-   *  documented remedy). Mirrors `capture_spool.FlushSummary.policy_parked`. */
+   *  ⛔ IT IS THE **RE-ARM** LIST, not the standing carry's evidence: the carry
+   *  re-derives that at record time (`countPolicyParked`), so a peer that parks an
+   *  entry INSIDE this pass's window cannot make the carry conclude the evidence is
+   *  gone. It must be this pass's PASS-START view, because a pass must not re-arm
+   *  the entries it just parked. Mirrors `capture_spool.FlushSummary.policy_parked`. */
   policyParked?: number;
   discarded: DiscardRecord[];
 }
@@ -4443,6 +4442,28 @@ function terminalMarker(meta: SpoolMeta): TerminalMarker | undefined {
  * re-arm must not, or a policy that is still off re-POSTs the parked entry on
  * every filing pass.
  */
+/**
+ * The session ids still PARKED by the policy `409`, from a fresh scan.
+ *
+ * ONE predicate, two callers — and that is the point (#14700 review, P1): the pass
+ * collects them BEFORE its loop for the RE-ARM (it must not re-arm the entries this
+ * very pass parked, and it must not pay a second scan), while `recordOutcome` asks
+ * AGAIN at record time for the standing CARRY's evidence. Those are different
+ * questions at different moments, and answering the second with the first's answer
+ * made the carry decide "the evidence is gone" about a spool a PEER had parked into
+ * inside our pass window (a targeted pass takes no claim, so this needs no
+ * contention to reproduce) — the record was erased and the parked capture,
+ * terminal and therefore re-observable by nothing, was never retried.
+ */
+export function countPolicyParked(dir: string): number {
+  const { metas } = listSpoolEntries(dir);
+  let parked = 0;
+  for (const meta of metas) {
+    if (terminalMarker(meta)?.code === CAPTURE_RECORDING_DISABLED_CODE) parked += 1;
+  }
+  return parked;
+}
+
 export function rearmPolicyParkedEntries(
   dir: string,
   sessionIds: readonly string[],
@@ -8540,13 +8561,20 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // `capture_spool._record_capture_status`, on ONE shared `status.json`.
       const priorIsStanding =
         previous !== undefined && STANDING_REFUSAL_REASONS.has(previous.reason ?? "");
-      // ⛔ AND THE CARRY IS GATED ON THE PARKED SET STILL BEING ON DISK
-      // (`summary.policyParked`, counted before any filter — review finding):
-      // unconditional, a standing record could never be released by anything but a
-      // filing, so a human `--retry-terminal` followed by a genuine `402` left the
-      // box reading `409 recording disabled` indefinitely and printed the wrong
-      // remedy. With the evidence gone, the current pass's own cause may speak.
-      if (priorIsStanding && summary.filed === 0 && (summary.policyParked ?? 0) > 0) {
+      // ⛔ AND THE CARRY IS GATED ON THE PARKED SET STILL BEING ON DISK, asked
+      // AGAIN here rather than taken from the pass summary (review finding):
+      // `summary.policyParked` is the PASS-START view the RE-ARM needs, while this
+      // gate is about NOW — a peer that parks an entry inside our pass window (a
+      // targeted pass takes no claim, so this needs no contention) would otherwise
+      // make the carry conclude the evidence was gone, erase the record, and strand
+      // the parked capture for good. Unconditional, the carry could also never be
+      // released by anything but a filing: a human `--retry-terminal` followed by a
+      // genuine `402` left the box reading `409 recording disabled` forever.
+      if (
+        priorIsStanding &&
+        summary.filed === 0 &&
+        countPolicyParked(spoolDir) > 0
+      ) {
         next = { ...previous, updated_at: new Date().toISOString() };
       } else if (summary.quota) {
         next = {

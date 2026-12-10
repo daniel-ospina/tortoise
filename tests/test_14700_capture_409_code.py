@@ -959,6 +959,17 @@ def test_the_re_arm_is_NARROW_content_shaped_terminal_markers_survive(
         tmp_path, ["sess-409-policy", "sess-too-large"])
     assert cleared == 1, "exactly one of the two markers is the policy class"
 
+    write_spool_entry(tmp_path, _snapshot("sess-fresh"))
+
+    def ok(payload: dict) -> PostOutcome:
+        return PostOutcome(ok=True, status=200, detail="")
+
+    summary = flush_spool(tmp_path, ok, now=10**6)
+    # The direct call above already re-armed the POLICY entry, so this pass may file
+    # it too; what matters here is that it FILED (the re-arm's evidence) and that the
+    # content-shaped marker was left alone.
+    assert summary.filed >= 1, summary
+
     policy = read_spool_meta(tmp_path, "sess-409-policy")
     assert policy is not None and "terminal_failure" not in policy, policy
     big = read_spool_meta(tmp_path, "sess-too-large")
@@ -966,6 +977,69 @@ def test_the_re_arm_is_NARROW_content_shaped_terminal_markers_survive(
         == DISCARD_ENTRY_TOO_LARGE, (
         "a content-shaped terminal marker was re-armed by an unrelated filing — the "
         f"server will refuse it again, forever: {big}")
+
+
+def test_the_carry_asks_AGAIN_when_a_PEER_parks_inside_the_pass_window(
+        tmp_path: Path) -> None:
+    """The parked evidence is re-derived at record time, not taken from pass start.
+
+    `summary.policy_parked` is the PASS-START view the RE-ARM needs (a pass must not
+    re-arm the entries it just parked). Using it as the CARRY's evidence made the
+    gate compare two different moments, and the record is written at pass END: a
+    peer that parks an entry INSIDE our pass window — a targeted pass takes no
+    claim, so this needs no contention — left our pass publishing 0 while the
+    standing reason was still true, so the carry was skipped and the record erased.
+    The entry is terminal, so no later pass can re-observe a `409`: the capture is
+    parked for good behind `capture: OK`.
+
+    The window opens when the record is standing and nothing is parked AT PASS
+    START — a human `--retry-terminal` re-arm does exactly that — and a peer parks
+    a fresh entry while our pass is attempting.
+
+    MUTATION THAT REDS THIS: gate the carry on `summary.policy_parked > 0` instead
+    of a fresh `policy_parked_ids(root)` — the record becomes `ok`.
+    """
+    from tortoise.capture_spool import (
+        DISCARD_HTTP_REJECTED,
+        _quarantine_entry,
+        capture_health_line,
+        policy_parked_ids,
+        reset_terminal_entries,
+    )
+
+    write_spool_entry(tmp_path, _snapshot("sess-head"))
+    flush_spool(tmp_path, _refusing(409, POLICY_409_BODY, []), now=1000.0)
+    assert read_capture_status(tmp_path).get("reason") == CAPTURE_RECORDING_DISABLED_CODE
+
+    # The human re-arm the runbook documents: the parked set is gone, the record is
+    # still standing (nothing has FILED, so nothing has proved the policy lifted).
+    assert reset_terminal_entries(tmp_path) == 1
+    assert policy_parked_ids(tmp_path) == []
+    assert read_capture_status(tmp_path).get("reason") == CAPTURE_RECORDING_DISABLED_CODE
+
+    def post(payload: dict) -> PostOutcome:
+        # A PEER parks a NEW entry the moment our pass makes its attempt — the same
+        # shared spool, seen from another process.
+        write_spool_entry(tmp_path, _snapshot("sess-peer-parked"))
+        _quarantine_entry(
+            tmp_path, read_spool_meta(tmp_path, "sess-peer-parked") or {},
+            DISCARD_HTTP_REJECTED, "HTTP 409 code=capture_recording_disabled: off",
+            2000.0, code=CAPTURE_RECORDING_DISABLED_CODE)
+        return PostOutcome(ok=False, status=503, detail="upstream failed")
+
+    summary = flush_spool(tmp_path, post, now=10**6)
+    assert summary.filed == 0, summary
+    assert summary.policy_parked == 0, (
+        "precondition: the pass-start view cannot contain the peer's entry")
+    assert policy_parked_ids(tmp_path), "precondition: the peer's entry IS parked"
+
+    recorded = read_capture_status(tmp_path)
+    assert recorded.get("state") == "blocked", (
+        "the carry trusted a pass-start snapshot and erased a standing block whose "
+        f"evidence a peer added mid-pass: {recorded}")
+    assert recorded.get("reason") == CAPTURE_RECORDING_DISABLED_CODE, recorded
+    assert "recording disabled" in capture_health_line(
+        tmp_path, api_key="tt_test").line
 
 
 def test_a_STILL_refused_parked_entry_does_not_OSCILLATE_on_every_filing_pass(
@@ -1227,6 +1301,50 @@ def test_the_pi_leg_CARRIES_the_standing_refusal_and_RE_ARMS_what_filed(
         "  const b = readSpoolEntry(dir, 'sess-big') || {};\n"
         "  out.narrow = { policy: p.terminal_failure ? p.terminal_failure.reason : null,\n"
         "    content: b.terminal_failure ? b.terminal_failure.reason : null };\n"
+        "}\n"        "{\n"
+        "  // The CARRY asks the SPOOL again at record time: a peer that parks an\n"
+        "  // entry inside our pass window must not make the gate conclude the\n"
+        "  // evidence is gone. The window opens when the record stands and nothing\n"
+        "  // is parked at pass start (a human re-arm), and a peer parks mid-POST.\n"
+        "  const dir = mkdtempSync(join(tmpdir(), 'cap409-window-'));\n"
+        "  const home = mkdtempSync(join(tmpdir(), 'cap409-window-home-'));\n"
+        "  writeSpoolEntry(dir, snap('sess-head'));\n"
+        "  await run(dir, home, refuse(409, POLICY));\n"
+        "  rearmPolicyParkedEntries(dir, ['sess-head']);\n"
+        "  // A pending entry for THIS pass to attempt: `sess-head` is re-armed but its\n"
+        "  // quarantine window has not elapsed (the automatic re-arm keeps it), so the\n"
+        "  // pass would otherwise write nothing and evaluate no gate.\n"
+        "  writeSpoolEntry(dir, snap('sess-work'));\n"
+        "  const peerPark = () => {\n"
+        "    const m = readSpoolEntry(dir, 'sess-head') || {};\n"
+        "    quarantineEntry(dir, m, 'http_rejected', 'HTTP 409', 1e9,\n"
+        "      undefined, 'capture_recording_disabled');\n"
+        "  };\n"
+        "  const handlers = {};\n"
+        "  const pi = { on(ev, fn) { handlers[ev] = fn; } };\n"
+        "  tortoiseCapture(pi, {\n"
+        "    fetchImpl: (url) => {\n"
+        "      // Park the peer's entry on the CAPTURE POST itself, never on the\n"
+        "      // install probe — i.e. strictly INSIDE the pass window, after the\n"
+        "      // pass-start scan has already run.\n"
+        "      if (String(url).endsWith('/install-probe')) {\n"
+        "        return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });\n"
+        "      }\n"
+        "      peerPark();\n"
+        "      return Promise.resolve({ ok: false, status: 503,\n"
+        "        json: async () => ({ detail: 'upstream' }) }); },\n"
+        "    env, configPath: '/nonexistent/tortoise-config.json', spoolDir: dir,\n"
+        "    home, sweepImpl: () => {} });\n"
+        "  try {\n"
+        "    await handlers.session_shutdown({ reason: 'quit' },\n"
+        "      { sessionId: 'live', entries: [] });\n"
+        "  } catch { /* the refusal path is what we are testing */ }\n"
+        "  // The extension's drain is fire-and-forget (`void flushSpool(...).then`),\n"
+        "  // so give its microtasks the turn they need before reading the record.\n"
+        "  await new Promise((r) => setTimeout(r, 250));\n"
+        "  const work = readSpoolEntry(dir, 'sess-work') || {};\n"
+        "  out.window = readCaptureStatus(dir) || null;\n"
+        "  out.windowAttempts = work.attempts || 0;\n"
         "}\n"
         "console.log(JSON.stringify(out));\n",
         encoding="utf-8",
@@ -1288,6 +1406,20 @@ def test_the_pi_leg_CARRIES_the_standing_refusal_and_RE_ARMS_what_filed(
     assert narrow["content"] == "entry_too_large", (
         "the re-arm cleared a marker that is a property of the CONTENT — the "
         f"server will refuse it again forever: {narrow}")
+
+    # 1e. The CARRY asks the SPOOL again at record time, so a peer that parks an
+    #     entry inside the pass window cannot make the gate conclude "gone".
+    #     MUTATION THAT REDS THIS: gate on `summary.policyParked` — the record
+    #     becomes `{"state":"ok"}` with the parked entry still terminal.
+    window = out["window"]
+    assert window is not None, "the pass deleted the record"
+    assert window.get("state") == "blocked", (
+        "the Pi leg erased a standing block whose evidence a peer added mid-pass: "
+        f"{window}")
+    assert window.get("reason") == CAPTURE_RECORDING_DISABLED_CODE, window
+    assert out["windowAttempts"] >= 1, (
+        "precondition: the pass must have POSTed (and been refused) after the "
+        f"re-arm — otherwise this row proves nothing: {out['windowAttempts']}")
 
     # 2. RE-ARM — the 2xx pass cleared the policy marker and its backoff.
     rearm = out["rearm"]

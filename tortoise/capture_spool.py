@@ -770,11 +770,14 @@ class FlushSummary:
     #: `409` (``terminal_failure.code == capture_recording_disabled``) — counted
     #: BEFORE any filter, so a TARGETED pass sees them too.
     #:
-    #: ⛔ IT IS THE EVIDENCE THE STANDING CARRY NEEDS, not a statistic: the carry in
-    #: :func:`_record_capture_status` must be gated on the parked set still being ON
-    #: DISK, because a standing record that neither a filing nor a human can ever
-    #: release masks every later cause (measured: a ``--retry-terminal`` re-arm
-    #: followed by a genuine 402 left the box reading `409 recording disabled`
+    #: ⛔ IT IS THE **RE-ARM** LIST, not the standing carry's evidence — the carry
+    #: re-derives that at record time (:func:`policy_parked_ids` with no list), so a
+    #: peer that parks an entry INSIDE this pass's window cannot make the carry
+    #: conclude the evidence is gone. It must be this pass's PASS-START view,
+    #: because a pass must not re-arm the entries it just parked. A standing record
+    #: that neither a filing nor a human can ever release masks every later cause
+    #: (measured: a ``--retry-terminal`` re-arm followed by a genuine 402 left the
+    #: box reading `409 recording disabled`
     #: forever — a wrong cause AND a wrong documented remedy). Mirrors the Pi leg's
     #: ``policyParked``.
     policy_parked: int = 0
@@ -2482,6 +2485,37 @@ def reset_terminal_entries(root: Path) -> int:
     return cleared
 
 
+def policy_parked_ids(root: Path, metas: Iterable[dict] | None = None) -> list[str]:
+    """The session ids still PARKED by the policy `409`, in spool order.
+
+    ONE predicate, three callers — and that is the point (#14700 review, P1): the
+    pass collects them BEFORE its loop for the RE-ARM (it must not re-arm the
+    entries this very pass parked), while the status writer asks AGAIN at record
+    time for the standing CARRY's evidence. Those are different questions asked at
+    different moments, and answering the second with the first's answer made the
+    carry decide "the evidence is gone" about a spool a PEER had parked into
+    inside our pass window (a targeted pass takes no claim, so this needs no
+    contention to reproduce): the record was erased and the parked capture —
+    terminal, therefore re-observable by nothing — was never retried.
+
+    ``metas`` lets the pass pass the list it already scanned (one scan per pass);
+    passing ``None`` re-lists, which is what the record-time check does.
+
+    The class is the marker's ``code``, stamped by the arm that parked the entry
+    (:func:`_quarantine_entry`) — never parsed out of its prose ``detail``.
+    """
+    if metas is None:
+        metas, _discards = list_spool_metas(root)
+    parked: list[str] = []
+    for meta in metas:
+        session_id = meta.get("session_id")
+        marker = _terminal_marker(meta)
+        if (isinstance(session_id, str) and session_id and marker is not None
+                and marker.get("code") == CAPTURE_RECORDING_DISABLED_CODE):
+            parked.append(session_id)
+    return parked
+
+
 def rearm_policy_parked_entries(root: Path, session_ids: Iterable[str]) -> int:
     """Re-arm the entries a POLICY `409` parked, once a capture has been FILED.
 
@@ -2508,6 +2542,13 @@ def rearm_policy_parked_entries(root: Path, session_ids: Iterable[str]) -> int:
     ⛔ AND IT DOES **NOT** RESET THE BACKOFF (``reset_backoff=False``): see
     :func:`clear_terminal_failure`. A still-refused entry keeps its growing window
     instead of being re-POSTed on every filing pass.
+
+    ⛔ THE GUARD HERE IS THE SECOND OF TWO, deliberately: the caller's list comes
+    from :func:`policy_parked_ids`, which already filters on the class, and this
+    check makes the function safe for ANY caller (`rearm_policy_parked_entries(root,
+    [some_content_shaped_id])` must clear nothing). Both are pinned — the pass-level
+    one by the re-arm row, this one by calling the function directly with a
+    content-shaped id.
     """
     cleared = 0
     for session_id in session_ids:
@@ -5032,7 +5073,18 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # silently did nothing.
     prior_is_standing = (prior is not None
                          and prior_reason in _STANDING_REFUSAL_REASONS)
-    if prior_is_standing and summary.filed == 0 and summary.policy_parked > 0:
+    # ⛔ AND THE EVIDENCE IS ASKED FOR AT RECORD TIME, not taken from the pass
+    # summary (review finding, P1). `summary.policy_parked` is the PASS-START view
+    # the RE-ARM needs (a pass must not re-arm the entries it just parked); the
+    # record is written at pass END. Sharing the snapshot made the gate compare two
+    # different moments, so with the record standing and nothing parked at pass
+    # start — exactly what a human `--retry-terminal` leaves — a peer that parked
+    # an entry DURING our pass (a targeted pass takes no claim, so this needs no
+    # contention) left our pass publishing 0, the carry was skipped, and the record
+    # was overwritten with `ok`. The parked entry is terminal and re-observable by
+    # nothing: the capture is stranded behind `capture: OK`, permanently.
+    if (prior_is_standing and summary.filed == 0
+            and policy_parked_ids(root)):
         record = dict(prior)
         record["updated_at"] = _now_iso()
     elif quota is not None:
@@ -5396,13 +5448,7 @@ def _flush_claimed(
     # (`tortoise-capture.ts` `policyParked`); THIS is what makes the two agree.
     # ⛔ AND IT IS COUNTED BEFORE THE `only_session_id` FILTER, so a TARGETED pass
     # (the SessionEnd flush) sees the parked set it must re-arm too.
-    policy_parked: list[str] = []
-    for parked_meta in queue:
-        parked_sid = parked_meta.get("session_id")
-        marker = _terminal_marker(parked_meta)
-        if (isinstance(parked_sid, str) and parked_sid and marker is not None
-                and marker.get("code") == CAPTURE_RECORDING_DISABLED_CODE):
-            policy_parked.append(parked_sid)
+    policy_parked = policy_parked_ids(root, queue)
     index = 0
     while index < len(queue):
         meta = queue[index]
