@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-slice1-15734-1796932092-p3709619-ebed4022",
+  "_sha": "9953d7335dd49bc48230bc86c21adb028fb31b8c",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/slice1-15734.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15734-event-canonical-id"
+    },
+    {
+      "kind": "sha",
+      "value": "bbb663adfa2dcc07c789696db12b5e04936dd6c7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/slice1-15734"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 11400,
+  "duration_s": 10811,
+  "ended_at": 1796942903,
+  "exit_code": 143,
+  "heartbeat_at": 1796942903,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-slice1-15734-1796932092-p3709619-ebed4022",
+  "lease_until": 1796954303,
+  "pid": 3709619,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796932092,
+  "state": "FAILED",
+  "tag": "slice1-15734",
+  "worktree": "/home/cmux/tortoise/.worktrees/slice1-15734"
+}
