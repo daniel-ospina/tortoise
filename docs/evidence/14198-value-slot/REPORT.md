@@ -1078,3 +1078,34 @@ is the BOUNDARY's reader and is deliberately not part of this arm.)
     verdicts and 3 decisions, every one a contraction becoming identical to its
     spelled-out twin. Pinned in `CLITIC_NEGATION` as SPELLED-OUT/TWIN row pairs,
     and §5 carries the three mutants that red them.
+
+25. **A HABITUAL subject breaks item 22's premise, and this is a FALSE CLOSE — the
+    one direction this section otherwise refuses to accept.** Item 22 removed
+    `in`/`from` from `_DEPLOY_PREPOSITIONS` because "only `to` asserts that a
+    deploy has ONE target". That premise is true of a SINGLE DEPLOYMENT EVENT and
+    false of a HABIT: `Kestrel deploys to staging` and `Kestrel deploys to
+    production` are both true of a pipeline that deploys to both, and a
+    present-tense verb under `we` or a capitalised name is this template's
+    ORDINARY input, not an edge case — `SHAPES` carries that very pair as the
+    issue's own positive (`tests/test_14198_value_slot.py`, slot `substitution`).
+    Measured at this head: `_value_slot` returns
+    `('substitution', {'substituted_content'})` for `Kestrel deploys to staging` /
+    `… to production` and for `we ship to staging` / `we ship to production`; the
+    only identity dimension `_boundary` reports is the one the arm explains, so
+    `blocking_identity` is empty, the rung returns `UPDATE`, and the staging
+    claim's interval is closed through `commit_ops.apply_supersessions` →
+    `_supersede_point` (`CORRECTS`, `validTo`, `expiredAt`). The `in` twin is
+    refused (`_value_slot(...)[0] is None`), so the two spellings of ONE situation
+    take opposite branches — which is how item 22's own reasoning reached the arm,
+    one preposition short. ⛔ **NOT narrowed here, and the reason is not
+    convenience:** telling "one deployment, now retargeted" from "deploys to both,
+    as a habit" needs the event/habit distinction this arm has no tense or aspect
+    read for — the same boundary item 8 hits for clause scope — and refusing the
+    habitual form would refuse the pair the ISSUE measures as its acceptance
+    (`"staging"` → `"production"`). So it is stated as a false close (an
+    un-supersedeable record, the worst direction) rather than as the fail-closed
+    missed `UPDATE` items 5, 6 and 19 accept. Filed as **tortoise#15723 §3**,
+    beside that issue's two other wrong-close classes, because all three are one
+    question — *what* the predicate attaches to, which a lexical read does not
+    recover. The pair stays a POSITIVE in `SHAPES`, so any future narrowing has to
+    red it and argue with this item rather than ship quietly.

@@ -5195,14 +5195,17 @@ def test_no_document_quotes_the_superseded_runs_e1_aux_numbers_as_current():
 #
 #     ⛔ SITES OUTSIDE THIS FILE STILL DESCRIBE THE DELETED MACHINERY IN THE PRESENT
 #     TENSE. They are DOCUMENTS (or other suites' comments), so they are NOT edited by
-#     this cut: this note is the record, and a FOLLOW-UP ISSUE MUST carry the same list
-#     — it does not exist yet, so do not read this sentence as one that already does.
+#     this cut: this note is the record, and the FOLLOW-UP ISSUE THAT CARRIES the list is
+#     `tortoise#15511` (filed for the previous cut; THIS cut's `_EXTRACTOR_SITES` sites
+#     were added to it as a comment rather than as a peer issue, because both are one
+#     root — prose that still describes machinery nothing runs — and a peer would be
+#     invisible to whoever fixes the root).
 #     Those numbers/cites are NAVIGATIONAL now: re-derive them by hand when the tree
 #     moves. ⛔ THE LIST BELOW IS THE SITES FOUND AT THIS HEAD, NOT A CLAIM OF
 #     EXHAUSTIVENESS — no count is typed, because a count re-stales the moment one is
 #     fixed or a new one lands. The enumeration, not this list, is the authority:
 #
-#         rg -n '_BUNDLE_CITE|_BUNDLE_ROW_FILTER|_BARE_CITE|_cited_spans|_live_blocks|_without_change_history|_change_control_entries|_cited_lines|_CROSS_FILE_PROBE_CITES|_PREREG_STEP_CITE_DOCS|_extractor_fail_open_except|test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers|test_the_pre_registration_cites_the_classify_sites_the_tree_actually_has|test_the_newest_change_control_entry_describes_the_shipped_tree|test_the_pre_registration_cites_the_state_value_carve_out_extent|test_the_e2_routing_claim_cites_the_row_it_describes|test_the_probes_cross_file_cites_resolve_to_the_symbols_they_name'
+#         rg -n '_BUNDLE_CITE|_BUNDLE_ROW_FILTER|_BARE_CITE|_cited_spans|_live_blocks|_without_change_history|_change_control_entries|_cited_lines|_CROSS_FILE_PROBE_CITES|_PREREG_STEP_CITE_DOCS|_extractor_fail_open_except|_EXTRACTOR_SITES|test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers|test_the_pre_registration_cites_the_classify_sites_the_tree_actually_has|test_the_newest_change_control_entry_describes_the_shipped_tree|test_the_pre_registration_cites_the_state_value_carve_out_extent|test_the_e2_routing_claim_cites_the_row_it_describes|test_the_probes_cross_file_cites_resolve_to_the_symbols_they_name'
 #
 #       * `tools/capstone_verdict_check.py:242` — "THE NUMBER IS REQUIRED, not
 #         decoration" (`_CROSS_FILE_PROBE_CITES` is gone);
