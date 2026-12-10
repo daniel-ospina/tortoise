@@ -7997,9 +7997,12 @@ function reportFlush(
     // recording-disabled policy. ⛔ Both legs must NAME the same class — one
     // code-bearing formatter (`refusalCodeLine` / `refusal_label`) over the
     // RECORDABLE conflict (`summary.conflictRecord` /
-    // `summary.conflict_record`), and the same three CONFLICT-SCOPED counts — so
-    // a RECORDED conflict can never be mislabelled, and neither leg can name a
-    // class the other would not.
+    // `summary.conflict_record`) or, when NOTHING is recordable, the last-observed
+    // `summary.conflict` (`?? summary.conflict` / `or summary.conflict`): every
+    // conflict self-clears in that case, so last-wins is then the honest answer
+    // and there is nothing to choose between them — and the same three
+    // CONFLICT-SCOPED counts — so a RECORDED conflict can never be mislabelled,
+    // and neither leg can name a class the other would not.
     //
     // ⚠️ SCOPE: this does NOT promise agreement with `status.json` for every
     // pass. `status.json`'s `reason` is decided by the ARM PRECEDENCE in
