@@ -27090,56 +27090,28 @@ def test_the_write_path_cost_instrument_and_its_evidence_select_the_pin():
         assert r["full"] is False, (subject, r)
 
 
-def test_the_cypher_census_tool_and_doc_select_the_census_suite():
-    # #13098: `tests/test_13098_cypher_inventory.py` is `core`-registered, and its pins
-    # compare `tools/cypher_inventory.py`'s own count against the counts PINNED IN THE
-    # CENSUS SOURCE — so the tool, its harness, that TRACKED source and the RENDERED
-    # document are ALL subjects of the suite. ⛔ BOTH `.md` paths are entries, for two
-    # DIFFERENT diffs: `CYPHER-INVENTORY.src.md` (tracked) for the ordinary edit, and
-    # `CYPHER-INVENTORY.md` (the rendered, gitignored document) for the one diff that
-    # CAN carry it — a modify/delete conflict resolved by "keep our version" RE-STAGES
-    # the gitignored file. So it is NOT "a file no diff carries": `.gitignore` keeps it
-    # out of every OTHER diff, which is why its entry is inert there — and the reading
-    # this comment used to state ("no diff carries it") is the one round 11 falsified.
-    # Without the CORE_ALSO entries this was the #3261/#6388 silent-drop
-    # class: `tools/` is in `NON_PYTHON_PREFIXES`, so a tool-only diff was filtered out
-    # BEFORE the `core` fallback and took the docs-only early return, and the harness's
-    # exit-code contract was graded by nothing.
+def test_the_cypher_inventory_tool_selects_its_write_safety_guard():
+    # #14948 (wave 2): `tests/test_cypher_inventory_write_safety.py` is `core`-registered
+    # and its subject is `tools/cypher_inventory.py` — the `--render` verb that refuses to
+    # write over its own source, over git metadata and over any tracked path. `tools/` is
+    # in `NON_PYTHON_PREFIXES`, so without the CORE_ALSO entry a tool-only diff is
+    # filtered out BEFORE the `core` fallback and takes the docs-only early return: the
+    # destructive-write guard would be unrun on the one diff that can break it.
     #
-    # Mutation check: removing any ONE of the entries below empties `surfaces` for that
-    # path and drops the suite from `test_files` — measured at the reviewed head. The
-    # rendered document's re-stage diff is the one where that is most misleading: the
-    # path still takes the docs-only early return, so the outcome is `surfaces: []` with
-    # a docs-only remainder — the census suite is ABSENT, the selection is NOT empty
-    # (measured WITH THAT ENTRY REMOVED: `select(["docs/architecture/CYPHER-INVENTORY.md"], …)`
-    # -> `surfaces=[]` and a `test_files` set that does NOT contain this suite, while a docs
-    # path that DOES match a named surface — `STORAGE-ARCHITECTURE.md`, which the manifest
-    # maps to `onboarding` — still selects a non-empty set; with the entry in place the same
-    # call answers `surfaces=['core']` and INCLUDES the suite).
-    # ⛔ No `test_files` TOTAL is typed on either side, deliberately: it is a population that
-    # moves every time a `core` test file lands. An earlier revision of this comment typed the
-    # then-current total and a merge moved it (the merge brought
-    # `tests/test_expansion_fusion_14344.py`, itself a `core` member, into the selection),
-    # which is the rot this file's neighbours de-rot for the same reason. Re-derive from
-    # `_sel`, never copy.
-    for subject in (
-        "tools/cypher_inventory.py",
-        "tools/cypher_diff_harness.py",
-        "docs/architecture/CYPHER-INVENTORY.src.md",
-        # ⛔ THE RENDERED DOCUMENT IS ITS OWN SUBJECT, and it is the one that matters
-        # for the failure this split exists to remove: a modify/delete conflict
-        # resolved by "keep our version" RE-STAGES the gitignored file, and
-        # `test_the_rendered_document_is_not_tracked` is the only thing that reds on
-        # it. With this entry removed, that diff selects `surfaces: []` and the suite
-        # is ABSENT — measured at #13098 review round 11 — so the arm was unscheduled
-        # for the exact re-add it was written to catch. On every other diff the entry
-        # is inert: `.gitignore` keeps the path out of the changed set.
-        "docs/architecture/CYPHER-INVENTORY.md",
-    ):
-        r = _sel([subject])
-        assert "core" in r["surfaces"], (subject, r)
-        assert "test_13098_cypher_inventory.py" in r["test_files"], (subject, r)
-        assert r["full"] is False, (subject, r)
+    # ⛔ THE DOC AND HARNESS SUBJECTS ARE GONE, deliberately. `test_13098_cypher_inventory.py`
+    # (deleted here) read `docs/architecture/CYPHER-INVENTORY.src.md`, the rendered
+    # `CYPHER-INVENTORY.md` and `tools/cypher_diff_harness.py`, and each of those needed its
+    # own CORE_ALSO entry or its diff selected NO surface. No surviving test reads any of
+    # them, so the entries went with the suite rather than pulling all of `core` (~879
+    # files) for a diff nothing grades. The document is still graded — by
+    # `tools/cypher_inventory.py --check`, a TOOL step in `cypher-diff.yml`.
+    #
+    # Mutation check: removing the CORE_ALSO entry empties `surfaces` for this path and
+    # drops the guard from `test_files` — the first assert is the row that reds.
+    r = _sel(["tools/cypher_inventory.py"])
+    assert "core" in r["surfaces"], r
+    assert "test_cypher_inventory_write_safety.py" in r["test_files"], r
+    assert r["full"] is False, r
 
 
 def _pin_reference_scan(lines: list[str], root: Path) -> tuple[int, list[str]]:
