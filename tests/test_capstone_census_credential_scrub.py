@@ -1,7 +1,7 @@
 """The `#7949` census block is COMMITTED to a public repo — it carries no graph credentials.
 
 `docs/evidence/7949-capstone/probes/capstone_measure.py::a_row_census` returns the block that
-`render_log` embeds WHOLE (`:5181`, the `"a_row_census"` key) into `capstone-measured-<sha>.log`,
+`render_log` embeds WHOLE (the `"a_row_census"` key) into `capstone-measured-<sha>.log`,
 which is committed. So every string in that block is public, and the probe is handed a CREDENTIALED
 URI (`docker://:pw@host:port/graph` — the fleet lane's own shape; `FalkorProjection.from_uri`
 semantics).

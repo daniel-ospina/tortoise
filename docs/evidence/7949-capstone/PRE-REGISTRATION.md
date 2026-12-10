@@ -1200,10 +1200,15 @@ stops being true is visible as a log that does not carry `UNPREREGISTERED`.
 ## 9. Provenance of every number in this file
 
 **Two provenances are not the same thing, and this table distinguishes them.** A row that names a
-file in this tree is **re-derivable**: run the gate and it re-checks the figure. A row that names an
+file in this tree was **re-derivable**: the gate re-checked the figure. A row that names an
 issue comment is a **RECORDED READING** — the basis a threshold was set against, deliberately not
 presented as re-derivable here (§0, §10.3). The A-row bases added by `#10982` are the second kind
 except where noted; the alternative was to omit the provenance and let a reader assume the first.
+
+⚠️ STATUS (#15731): the gate that re-checked these rows was DELETED with the rest of the
+`#7949`/`#9075` document-pin suite under the `#14948` ruling. "Re-derivable" below now names the
+SOURCE a figure came from and the command a reader may run themselves — nothing re-checks it in CI
+any more (§7 and §1.6 carry the same note where their commands are written).
 
 | number | re-derived at `3f2f4893` from |
 |---|---|
@@ -1226,7 +1231,7 @@ except where noted; the alternative was to omit the provenance and let a reader 
 | **26 Subjects** against **19,300 points** (A5 basis) | ⚠️ **RECORDED READING** — the same comment. The PINNED corpus measures a different population: `"Subject": 19` at `capstone-measured-9152448d.log:275`, which §10.11 reports beside it rather than substituting |
 | **6,533 / 2,614 / 402** on **7,870** Objects and **27,324** reference edges (A2 basis) | `tortoise/definite_description_backfill.py:15-23` — re-derivable |
 | **64** Objects / **19** Subjects / **21** `aboutSubject` (the A-row figures §10.11 discloses) | `capstone-measured-9152448d.log:271` (`"Object": 64`), `:275`, `:299-309` — re-derivable |
-| the **nine** A-row floors (§3.7) | `pins.denominator_floors` in this file, cross-checked against `preregistration.json` **both ways** by `tools/capstone_preregistration_check.py` |
+| the **nine** A-row floors (§3.7) | `pins.denominator_floors` in this file, cross-checked against `preregistration.json` **both ways** by `tools/capstone_preregistration_check.py` — ⚠️ STATUS (#15731): that checker was DELETED, so nothing cross-checks the two ways now; the two copies agree at this head and are kept by eye |
 | **42** declared rows · **41** `writable` · **1** `declaration-only` · **0** `predicate-not-in-allowlist` · **41 of 42** carrying an `effective_direction` (E6's population and its state at this head) | `docs/evidence/11083/pack-relation-census.json` — re-derivable with `uv run python tools/pack_relation_census.py --write-probe --json`; the `written` family is a GRAPH fact and needs the probe, the declaration half is hermetic. ⚠️ The issued baseline for this row was **32 of 36 writable, 4 unbound** (`#7949` comment `6664402530`, 2026-11-05); **`#11083`'s own landing** (`f5c69f7478`, PR `#11543`) bound those four by editing `packs/project-management/manifest.yaml` — `relation_write_verdict` is declarative — so the figures here are re-measured at the census commit itself, not inherited and not attributable to `#11237` (that PR owns the runtime WRITER, `written`) (§10.21) |
 | §1.6.4's censuses — v2 `Object 1 / Point 27 / Event 2 / Session 1 / Operator 0`, m2 `0 / 149 / 1 / 1 / 0` — and the `5.5×` ratio | `tests/test_7949_c2_door.py` (`test_the_negative_control_is_measured_and_the_two_lanes_DISAGREE`), measured on `wp01_quarry_debug` under `TORTOISE_SESSION_LLM_MOCK=1`, one embedded graph per arm |
 | 5 of 15 operator edges (§1.6.3, E4) | `tests/eval/write_path/receipts/w2b-operator-2026-10-24-8503-b.json` — the receipt `select_e4_receipt()` selects at the frozen `fixtures_hash` `dd7e8520…` (`operator_audit.edge_correct = 5`, extractor `tortoise.extractor_v2::extract_session_v2`) |
