@@ -567,7 +567,8 @@ _UNRESOLVED = {
     # drops the EP-INERT ids a pass can never AFFECT. It issues FOUR statements,
     # all reads:
     #  (1) the substitution `UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->
-    #      (c:Point) WHERE o.is_operator = true AND <ep._non_operator(c)>
+    #      (c:Point) WHERE coalesce(o.is_operator = true, false)
+    #      AND <_live_only(o.status)> AND <ep._non_operator(c)>
     #      RETURN DISTINCT c.id`;
     #  (2) `UNWIND $ids AS pid MATCH (n:Point {id: pid})
     #      WHERE NOT <_live_only(n.status)> RETURN DISTINCT n.id`;

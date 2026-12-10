@@ -43655,13 +43655,13 @@ class TortoiseSDK:
         What stays a root is every id a converged pass can clear by ``affected``
         OR by classification: the claims (``ep._non_operator`` admits them), the
         #9269 OPERATOR-SHAPED nodes an operator FEEDS (the sweep clears those by
-        classification), and the nodes a REAL operator (``is_operator = true``)
-        feeds — EP seeds factors only from those, so a pass affects them WHEN
-        the operator is one EP actually SELECTS. ⛔ NOT unconditionally:
-        selection also requires DERIVED liveness (``live_conn >= 2`` live PLAIN
-        neighbours), so a real, live operator whose neighbours are all
-        operator-ish is never seeded and its input is never ``affected`` — the
-        #15798 residual stated under RESIDUALS below, which this summary must
+        classification), and the nodes a REAL, LIVE operator (``is_operator =
+        true`` AND ``_live_only`` — EP's own seed criterion) feeds, so a pass
+        affects them WHEN the operator is one EP actually SELECTS. ⛔ NOT
+        unconditionally: selection also requires DERIVED liveness (``live_conn >=
+        2`` live PLAIN neighbours), so a real, live operator whose neighbours are
+        all operator-ish is never seeded and its input is never ``affected`` —
+        the #15798 residual stated under RESIDUALS below, which this summary must
         not claim away. The
         substitution also reads only real operators, for the same reason:
         marking a legacy operator's targets could never reach its factor.
@@ -43716,12 +43716,15 @@ class TortoiseSDK:
         out = [pid for pid in ids if pid not in trapped]
         seen = set(out)
         from .ep import _non_operator  # ONE spelling: EP decides what a CLAIM is
-        # `o.is_operator = true` — a REAL operator. A legacy `op_type`-only feeder
-        # never reaches EP's factor selection, so its targets would be roots no
-        # pass clears (measured: three local passes AND one full pass left them).
+        # `o.is_operator = true` AND live — a REAL, LIVE operator, which is EP's
+        # own seed criterion. A legacy `op_type`-only feeder never reaches EP's
+        # factor selection, nor does a draft one, so their targets would be roots
+        # no pass clears (measured: three local passes AND one full pass left
+        # them).
         for row in (proj.g.query(
                 "UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->(c:Point) "
-                "WHERE o.is_operator = true "
+                f"WHERE coalesce(o.is_operator = true, false) "
+                f"AND {_live_only('o.status')} "
                 f"AND {_non_operator('c')} "
                 "RETURN DISTINCT c.id",
                 params={"ops": sorted(trapped, key=str)}).result_set
@@ -43820,9 +43823,9 @@ class TortoiseSDK:
 
         A pass clears an operator-ish node only two ways, and both are measured:
 
-        * ``ep._non_operator`` admits it as a CLAIM **and** a REAL operator
-          (``is_operator = true`` — the only shape EP seeds a factor from)
-          feeds it, so the pass AFFECTS it. This is the
+        * ``ep._non_operator`` admits it as a CLAIM **and** a REAL, LIVE
+          operator (``is_operator = true`` AND ``_live_only(o.status)`` — EP's
+          own seed criterion) feeds it, so the pass AFFECTS it. This is the
           ``create_point(op_type=…)`` hybrid used as a factor input;
         * it is the #9269 OPERATOR-SHAPED class **fed by an operator-ish node** —
           the sweep's own ``shaped_inputs`` rule, and the feeder half is
@@ -43851,9 +43854,21 @@ class TortoiseSDK:
         ).result_set}
         if not op_ish:
             return set()
+        # ⛔ "A pass AFFECTS it" is EP's SEED criterion, not the flag: EP seeds a
+        # factor only from `is_operator = true` AND `_live_only(o.status)`
+        # (`ep.py`'s `live_o`). `is_operator = true` alone graded a claim fed by
+        # a DRAFT operator clearable — and a pass never runs that factor, so the
+        # root stranded (#15768 review P1, measured: a hybrid fed by a draft
+        # operator plus one live plain input survived three converged local
+        # passes AND a full pass). This is the SAME criterion the inert filter
+        # below spells; it is spelled with `coalesce` because `is_operator` is
+        # ABSENT on a legacy operator (`absent = true` is NULL in Cypher).
+        live_real_op = (
+            f"(coalesce(o.is_operator = true, false) "
+            f"AND {_live_only('o.status')})")
         clearable = {r[0] for r in proj.g.query(
             "UNWIND $ids AS pid MATCH (o:Point)-[:IMPL|NAND]->(n:Point {id: pid}) "
-            f"WHERE o.is_operator = true "
+            f"WHERE {live_real_op} "
             f"OR ({self._OPERATOR_ISH.format(a='o')} "
             f"AND {self._OPERATOR_SHAPED.format(a='n')}) "
             "RETURN DISTINCT n.id",
@@ -59802,9 +59817,10 @@ class TortoiseSDK:
         # entry per label whose write LANDED; the ids are resolved AFTER the
         # loop (`_belief_point_ids`), because which node was hit is known only
         # then (and a re-key moves its address).
-        # ⛔ NOT the lifecycle (`status`) arm: it writes in its own pre-loop
-        # statement and then strips the key, so it is not a `props` landing at
-        # all. Recording it here would mark a claim the write may be
+        # ⛔ NOT the lifecycle (`status`) arm **for `:Point`**, where it writes in
+        # its own pre-loop statement and then strips the key, so it is not a
+        # `props` landing at all — while a non-`:Point` `status` RIDES the props
+        # bag and lands like any other property (its own gap, #15792's class). Recording it here would mark a claim the write may be
         # TERMINALIZING, and the STRAND is one hop out — measured: the flipped
         # claim's OWN flag is cleared by `_mark_dirty`'s terminal classification,
         # but the reverse-BFS ALSO flags its LIVE factor-mates, whose factor goes

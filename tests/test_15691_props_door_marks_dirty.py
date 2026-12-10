@@ -654,3 +654,37 @@ def test_a_re_keyed_label_does_not_lend_its_address_to_a_sibling_label(sdk):
     assert claim in _dirty_ids(sdk), (
         "the Event landing must carry the eventId its own statement matched on, "
         "not the Source's re-keyed url")
+
+
+def test_a_hybrid_fed_by_a_DRAFT_operator_is_not_persisted(sdk):
+    """The trap's "a pass AFFECTS it" test is EP's SEED criterion, not the flag.
+
+    EP seeds a factor only from an operator that is `is_operator = true` AND
+    `_live_only` — so a claim fed by a DRAFT operator plus one live plain input
+    was graded clearable by the trap, and no pass ever runs that factor: the
+    root stranded (#15768 review P1, measured: three converged local passes AND
+    a full pass left the flag set, `_auto_dream_mode()` 'local').
+    """
+    sdk._get_proj().g.query(
+        "CREATE (o:Point {id:'draft-agent-15691', is_operator:true, op_type:'IMPL', "
+        "direction:'bidirectional', status:'draft'}), "
+        "(p:Point {id:'draft-agent-plain-15691', pointKind:'statement', "
+        "status:'live', ep_alpha:2.0, ep_beta:1.0, baseline_set:true}), "
+        "(h:Point {id:'draft-agent-hyb-15691', is_operator:false, op_type:'IMPL', "
+        "pointKind:'statement', status:'live', ep_alpha:3.0, ep_beta:1.0, "
+        "baseline_set:true}), "
+        "(e:Event {eventId:'summit-draft-agent-15691', eventKind:'meeting', "
+        "status:'live', subject:'the summit was held in April'}) "
+        "WITH o, p, h, e "
+        "MERGE (o)-[:IMPL {idx:0}]->(h) MERGE (p)-[:IMPL {idx:0}]->(h) "
+        "MERGE (h)-[:aboutEvent]->(e)")
+    assert not _dirty_ids(sdk) and not sdk._dirty_roots, "raw fixture starts clean"
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge("summit-draft-agent-15691",
+                         subject="the summit was held in March")
+
+    assert not _dirty_ids(sdk), (
+        "EP never selects a draft operator's factor, so a root here can never clear")
+    assert not sdk._dirty_roots
+    assert sdk._ep_epoch() == epoch_before
