@@ -43569,16 +43569,15 @@ class TortoiseSDK:
         caller then marks nothing, which is why this returns ids the graph just
         confirmed are ``:Point`` nodes.
 
-        ⛔ AND NEVER AN OPERATOR-SHAPED id. ``_unsweepable_dirty_roots``
-        DELIBERATELY retains a top-level operator across every pass (it may not
-        have run that factor, and ``affected`` is not a witness), so an operator
-        root is permanent: the flag never clears, ``stale_backlog`` never drains
-        and ``_auto_dream_mode`` returns 'local' forever. ``mitigate_operator``
-        already encodes the rule — it stops MAKING the operator a root. An
-        operator written through this door is therefore replaced by its
-        ``IMPL|NAND`` TARGETS: ``_mark_dirty``'s reverse-BFS re-reaches the
-        operator from them (``(op)-[:IMPL|NAND]->(c)``), so its factor still
-        recomputes while no operator is ever persisted.
+        ⛔ AND NEVER A ROOT ``_sweep_dirty_roots`` WILL RETAIN FOREVER.
+        ``_unsweepable_dirty_roots`` keeps some roots across every pass by
+        DESIGN (it may not have run that factor, and ``affected`` is not a
+        witness), so such a root is permanent: the flag never clears,
+        ``stale_backlog`` never drains and ``_auto_dream_mode`` returns 'local'
+        forever — the #2422 class. ``_claims_only`` removes exactly that class
+        and keeps everything the sweep CAN clear (#15691 review cycles 1-2: an
+        operator-shaped node that is another operator's INPUT is swept BY
+        CLASSIFICATION, #9269, so dropping it would restore the pre-fix no-op).
         """
         proj = self._get_proj()
         from .session_link import ENTITY_LINKED_RELS  # no cycle: that module imports none
@@ -43606,43 +43605,97 @@ class TortoiseSDK:
     #: The OPERATOR-SHAPE tests `_unsweepable_dirty_roots` reads, re-used verbatim so
     #: a newly resolved root is classified exactly as the sweep will classify it a
     #: moment later (#15691). `_OPERATOR_ISH` is that site's "retain an operator"
-    #: spelling plus its legacy `op_type` marker; `_PLAIN_CLAIM` is its `d_plain`.
-    _OPERATOR_ISH = "(({a}.is_operator IS NOT NULL AND {a}.is_operator <> false) " \
-                    "OR {a}.op_type IS NOT NULL)"
+    #: spelling (`is_operator = true OR op_type IS NOT NULL`); `_PLAIN_CLAIM` is
+    #: its `d_plain` (the direct-edge admission).
+    _OPERATOR_ISH = "(({a}.is_operator = true) OR {a}.op_type IS NOT NULL)"
     _PLAIN_CLAIM = "(({a}.is_operator IS NULL OR {a}.is_operator = false) " \
                    "AND {a}.op_type IS NULL)"
+    #: `_unsweepable_dirty_roots`'s #9269 carve-out: the OPERATOR-SHAPED test
+    #: (`ep._non_operator`'s complement) used for the class the sweep CLEARS.
+    _OPERATOR_SHAPED = "({a}.is_operator IS NOT NULL AND {a}.is_operator <> false)"
 
     def _claims_only(self, proj, ids: list[str]) -> list[str]:
-        """Drop operator-shaped ids, keeping their epistemic targets (#15691).
+        """Drop the roots ``_sweep_dirty_roots`` can never clear (#15691).
 
-        ``_unsweepable_dirty_roots`` retains a top-level operator forever, so an
-        operator in this set would be a permanent dirty root (pinning
-        ``_auto_dream_mode`` to 'local'). Its factor must still recompute, and
-        that is what the TARGETS buy: they are marked instead, and
-        ``_mark_dirty``'s reverse-BFS walks back to the operator. Targets that
-        are themselves operator-shaped (an operator used as another operator's
-        INPUT — the #9269 shape) are dropped for the same reason.
+        Two shapes are permanent roots once persisted and are the ONLY ones this
+        removes — everything else is left as a root, because a root the sweep can
+        clear is the correct marking:
+
+        * an OPERATOR-SHAPED node that is not another operator's input. The sweep
+          retains a top-level operator on purpose (a truncated pass may not have
+          run its factor, and ``affected`` is not a witness), so its flag would
+          survive every pass. ``mitigate_operator`` already encodes the rule —
+          it stops MAKING the operator a root — so the operator is replaced here
+          by its ``IMPL|NAND`` TARGETS: ``_mark_dirty``'s reverse-BFS re-reaches
+          it from them (``(op)-[:IMPL|NAND]->(c)``), so its factor still
+          recomputes.
+        * the same shape reached as a substitution TARGET (an operator-shaped
+          node that is an operator's input IS sweepable — #9269 — but one that
+          arrived only as a target of a plain edge is not). Classified again at
+          the end so the answer is a property of what leaves here, not of the
+          path it took.
         """
         if not ids:
             return ids
-        op_ids = {r[0] for r in proj.g.query(
-            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
-            f"WHERE {self._OPERATOR_ISH.format(a='n')} RETURN DISTINCT n.id",
-            params={"ids": list(ids)},
-        ).result_set}
-        if not op_ids:
+        trapped = self._never_clearable_roots(proj, ids)
+        if not trapped:
             return ids
-        out = [pid for pid in ids if pid not in op_ids]
+        out = [pid for pid in ids if pid not in trapped]
         seen = set(out)
         for row in proj.g.query(
                 "UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->(c:Point) "
                 f"WHERE {self._PLAIN_CLAIM.format(a='c')} "
                 "RETURN DISTINCT c.id",
-                params={"ops": sorted(op_ids)}).result_set:
+                params={"ops": sorted(trapped, key=str)}).result_set:
             if row[0] and row[0] not in seen:
                 seen.add(row[0])
                 out.append(row[0])
-        return out
+        # The substitution can itself land on a trapped shape; drop those and
+        # stop (a second substitution would be chasing an operator-of-operator
+        # shape nothing in the belief network depends on).
+        trapped_after = self._never_clearable_roots(proj, out)
+        return out if not trapped_after else [
+            pid for pid in out if pid not in trapped_after]
+
+    def _never_clearable_roots(self, proj, ids: list[str]) -> set[str]:
+        """The subset of ``ids`` `_sweep_dirty_roots` would retain FOREVER.
+
+        Per-id mirror of `_unsweepable_dirty_roots`'s own return
+        (``(points & edge_bearing) - (participants - shaped_inputs)``, sdk.py:
+        that method's last line) — it is NOT called directly because it derives
+        its candidate set from ``self._dirty_roots``, not from an argument:
+
+        * an OPERATOR-SHAPED participant that is not a #9269 shaped INPUT, and
+        * that carries an ``IMPL|NAND`` edge (a root with no edge at all is a
+          separate, deliberate retention decision — an isolated claim — and a
+          non-``:Point`` id is not this caller's to classify).
+        """
+        if not ids:
+            return set()
+        batch = sorted(ids, key=str)  # `key=str`: ids are not necessarily str
+        shaped = {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid}) "
+            f"WHERE {self._OPERATOR_SHAPED.format(a='n')} RETURN DISTINCT n.id",
+            params={"ids": batch},
+        ).result_set}
+        if not shaped:
+            return set()
+        # #9269: an operator-shaped node that is an operator's INPUT is swept by
+        # classification, so it is NOT trapped.
+        shaped -= {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (o:Point)-[:IMPL|NAND]->(n:Point {id: pid}) "
+            f"WHERE {self._OPERATOR_ISH.format(a='o')} RETURN DISTINCT n.id",
+            params={"ids": sorted(shaped, key=str)},
+        ).result_set}
+        if not shaped:
+            return set()
+        # … and only an EDGE-BEARING root is what the sweep retains; a node with
+        # no `IMPL|NAND` edge is the isolated-claim class, cleared as before.
+        return {r[0] for r in proj.g.query(
+            "UNWIND $ids AS pid MATCH (n:Point {id: pid})-[:IMPL|NAND]-(d) "
+            f"WHERE {epistemic_disjunction('d')} RETURN DISTINCT n.id",
+            params={"ids": sorted(shaped, key=str)},
+        ).result_set}
 
     def _mark_dirty(self, point_ids: list[str], *, ep_version: int | None = None,
                     pre_stamped: set[str] | None = None) -> None:

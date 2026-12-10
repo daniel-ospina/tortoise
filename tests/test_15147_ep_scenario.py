@@ -1056,21 +1056,37 @@ def test_the_basis_states_what_the_epoch_does_NOT_invalidate(sdk_factory):
         # The falsifier for the ORIGINAL claim, measured on this fixture: a
         # model-shape write moves the answer while every documented key field
         # stays put. This is why the basis must not claim "never stale".
+        #
+        # ⛔ #15691 RE-DERIVED THIS LIMB. The original example — a props-door
+        # direction revise — no longer leaves the epoch alone: `_update_entity`
+        # now calls `_mark_dirty` for a written record's DEPENDENT claims, so the
+        # epoch CATCHES a model-shape write on anything a factor reads. The
+        # surviving untracked case is a write with no dependent claim, and both
+        # halves are pinned below — a product change that re-opens the wider gap,
+        # or that loses the narrower one, reds here.
         before = ep.scenario([ids["mid"]])
+        epoch_before = sdk._ep_epoch()
         sdk.update_knowledge(ids["op1"], direction="->")
         after = ep.scenario([ids["mid"]])
-        moved = (before["nodes"][ids["mid"]]["confidence"]
-                 != after["nodes"][ids["mid"]]["confidence"])
-        same_key = ((before["basis"]["ep_version"]
-                     == after["basis"]["ep_version"])
-                    and (before["basis"]["scope_key"]
-                         == after["basis"]["scope_key"]))
-        assert moved and same_key, (
-            "the premise of the corrected contract changed: measured "
-            f"moved={moved!r} same_key={same_key!r}. If a model-shape write now "
-            "advances the epoch, the limitation text is stale and must be "
-            "re-derived rather than left asserting a gap that closed."
-        )
+        assert after["basis"]["ep_version"] > epoch_before, (
+            "#15691: a props-door model-shape write on a record a factor reads "
+            "must advance the epoch; if it stopped, the limitation text is "
+            "stale and must be re-derived rather than left asserting a gap "
+            "that closed")
+        assert (before["nodes"][ids["mid"]]["confidence"]
+                != after["nodes"][ids["mid"]]["confidence"])
+
+        # …and the case that IS still untracked: a record no claim depends on.
+        # `_update_entity` resolves its marking from the claims a record
+        # supports, so with none there is nothing to dirty and the epoch stays.
+        eid = sdk._create_event("epoch-gap-15691", "meeting",
+                                subject="a record no claim is about")["eventId"]
+        epoch_before = sdk._ep_epoch()
+        sdk.update_knowledge(eid, subject="corrected, and still nothing depends on it")
+        assert sdk._ep_epoch() == epoch_before, (
+            "a props-door write with NO dependent claim must stay outside the "
+            "epoch — if it starts advancing it, the basis text overstates what "
+            "is untracked")
     finally:
         sdk.close()
 

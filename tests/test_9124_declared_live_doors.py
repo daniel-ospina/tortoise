@@ -568,6 +568,18 @@ _UNRESOLVED = {
     # it exists to decide what `_mark_dirty` should stamp, and the stamp happens
     # in `_mark_dirty` under the calling door's lane.
     "_claims_only",
+    # #15691: `_never_clearable_roots` is the classification half — the per-id
+    # mirror of `_unsweepable_dirty_roots`'s return, which cannot be called with
+    # an arbitrary id list (it derives its candidates from `self._dirty_roots`).
+    # Its three statements are `UNWIND $ids MATCH (n:Point {id: pid}) WHERE
+    # <operator-shaped> RETURN n.id`,
+    # `UNWIND $ids MATCH (o:Point)-[:IMPL|NAND]->(n:Point {id: pid}) WHERE
+    # <operator-ish o> RETURN n.id`, and
+    # `UNWIND $ids MATCH (n:Point {id: pid})-[:IMPL|NAND]-(d) WHERE <epistemic d>
+    #  RETURN n.id` — reads, with no SET/CREATE/MERGE/DELETE/REMOVE, no write
+    # procedure, and no record appended. It decides what `_mark_dirty` should
+    # stamp; the stamp happens in `_mark_dirty` under the calling door's lane.
+    "_never_clearable_roots",
     # #11823/#12116: both are pure READ censuses whose statements interpolate a
     # shared predicate builder (`epistemic_disjunction`; `_propagation_counts`
     # also `ep_has_belief_cypher`), so the resolver reports '<unresolved>' and

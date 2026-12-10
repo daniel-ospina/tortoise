@@ -195,3 +195,45 @@ def test_operator_write_marks_its_factor_without_making_it_a_root(sdk):
     assert sdk._dream(mode="local")["converged"]
     assert not _dirty_ids(sdk)
     assert not sdk._dirty_roots
+
+
+def test_an_operator_shaped_factor_INPUT_is_still_marked(sdk):
+    """The operator filter must drop only the roots the sweep RETAINS.
+
+    `_unsweepable_dirty_roots` deliberately retains a top-level operator, but the
+    #9269 shaped-INPUT class (an operator-shaped node that is another operator's
+    input) is SWEPT BY CLASSIFICATION. Filtering every operator-shaped id — the
+    obvious over-reach — would restore the pre-fix no-op for exactly that shape:
+    a claim about the record would change and nothing would be marked.
+
+    No repo writer mints an operator-shaped node (`is_operator` is server-owned),
+    so the fixture is hand-written, exactly as #9269's is.
+    """
+    inner = "shaped-input-15691"
+    sdk._get_proj().g.query(
+        "CREATE (n:Point {id:$id, pointKind:'statement', status:'live', "
+        "is_operator:true})",
+        params={"id": inner})
+    a = _claim(sdk, "plain input A")
+    b = _claim(sdk, "plain input B")
+    sdk._create_operator("IMPL", a, [b, inner])
+    event_id = sdk._create_event("summit-15691", "meeting",
+                                 subject="the summit was held in April")["eventId"]
+    sdk._get_proj().g.query(
+        "MATCH (p:Point {id:$pid}), (e:Event {eventId:$eid}) "
+        "MERGE (p)-[:aboutEvent]->(e)",
+        params={"pid": inner, "eid": event_id})
+    _clean_slate(sdk)
+    epoch_before = sdk._ep_epoch()
+
+    sdk.update_knowledge(event_id, subject="the summit was held in March")
+
+    assert sdk._ep_epoch() > epoch_before, (
+        "the record's dependent claim must be marked, not filtered away")
+    assert inner in _dirty_ids(sdk), (
+        "an operator-shaped FACTOR INPUT is sweepable (#9269) and must be kept")
+
+    # The sweep really can clear it — which is why dropping it was wrong.
+    assert sdk._dream(mode="full")["converged_all"]
+    assert inner not in _dirty_ids(sdk)
+    assert inner not in sdk._dirty_roots

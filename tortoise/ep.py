@@ -3057,6 +3057,13 @@ class TortoiseEP:
     # they also move with the engine's `tol` / `n_quad`. A three-digit reading
     # that no longer reproduces is the class of false record this field was
     # rewritten to remove, so the propagated string quotes none.
+    # ⛔ #15691 RE-MEASURED THIS, and the epoch no longer stays put for those two
+    # examples: `_update_entity` now marks the claims a written record supports,
+    # so `update_knowledge(op_id, direction=…)` and a props-door `status` flip on
+    # a claim BOTH advance the epoch (measured: +1 each). The invariant above
+    # still holds for the write with NO dependent claim — measurement: an :Event
+    # no Point is about, `update_knowledge(<eid>, subject=…)` → epoch unchanged —
+    # and that is the example the propagated string now uses.
     # Status, direction, weight, labels and `claimClass` are all inputs this arm
     # reads and none of them is reliably tracked by `ep_dirty` / `ep_version` —
     # see the door-by-door note on the propagated string below, because the
@@ -3106,16 +3113,22 @@ class TortoiseEP:
         "\"any change to the model\""
     )
     SCENARIO_DOES_NOT_INVALIDATE_ON = (
-        "(a) MODEL-SHAPE writes that change what this calculation reads without "
-        "dirtying EP — measured: an operator direction revise, and a PROPS-door "
-        "status update (`update_knowledge(status=...)`, which goes through "
-        "`_update_entity` and never calls `_mark_dirty`), both move the result at "
-        "an unchanged ep_version. ⛔ NOT the PROMOTE door: `_promote_point` calls "
-        "`_mark_dirty` (sdk.py:28263) and DOES advance the epoch, so the epoch "
-        "catches a promotion but not a props-door flip — the two doors disagree "
-        "and only one is tracked. A reuse cache keyed on the epoch alone will "
-        "serve a stale scenario as current belief; it must also cover the scope's "
-        "model shape (status, direction, weight, labels, claimClass); "
+        "(a) MODEL-SHAPE writes that change what this calculation READS but land "
+        "where nothing depends on them — measured: `update_knowledge(<an :Event "
+        "no Point is about>, …)` leaves `ep_version` unchanged, because the props "
+        "door marks the claims a written record SUPPORTS and there are none. "
+        "⛔ THE PROPS DOOR IS NO LONGER A BLANKET EXAMPLE (#15691): "
+        "`_update_entity` now calls `_mark_dirty` for a written record's "
+        "dependent claims — the claim itself for a :Point write, the "
+        "about*-linked claims otherwise — so a status flip or a direction revise "
+        "on a record a factor READS does advance the epoch (measured: +1 for "
+        "both), the same way the PROMOTE door does (`_promote_point` calls "
+        "`_mark_dirty`). What a cache must not assume is that the epoch is "
+        "SUFFICIENT: a write with no dependent claim is still untracked, and (b) "
+        "below is the far more common one. A reuse cache keyed on the epoch "
+        "alone will serve a stale scenario as current belief; it must also "
+        "cover the scope's model shape (status, direction, weight, labels, "
+        "claimClass); "
         "(b) AN ORDINARY RECOMPUTE — `run()` / `_compute_confidence` persisting "
         "posteriors and edge messages does NOT advance the epoch, and the clamp "
         "READS those posteriors — so a cache keyed on the epoch is stale after "
