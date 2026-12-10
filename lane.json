@@ -1,0 +1,38 @@
+{
+  "_ref": "refs/lanes/pi-cell-3.kprfix-orch-15827-1796944442-p1431357-09b3dc36",
+  "_sha": "7e8889dd4aa207c1f98edeee73c7db2fbe90818f",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/orch-15827.log"
+    },
+    {
+      "kind": "sha",
+      "value": "330d9cd6bd66c25365bbd0b49be0ac15bb44f824"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/orch-15827"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1353,
+  "ended_at": 1796945795,
+  "exit_code": 0,
+  "heartbeat_at": 1796945795,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-orch-15827-1796944442-p1431357-09b3dc36",
+  "lease_until": 1796949995,
+  "pid": 1431357,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796944442,
+  "state": "DONE",
+  "tag": "orch-15827",
+  "worktree": "/home/cmux/tortoise/.worktrees/orch-15827"
+}
