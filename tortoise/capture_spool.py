@@ -5160,14 +5160,21 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # With the evidence gone, this pass's own cause may speak.
     prior = read_capture_status(root)
     prior_reason = (prior or {}).get("reason")
-    # ⛔ THROUGH `_is_standing_refusal`, never the bare set (#14700 review, P1-3).
-    # `prior` is the SHARED, unvalidated `status.json`, so `reason` may be any JSON
-    # value and a bare membership raises `TypeError: unhashable type: 'dict'` — and
-    # this writer's only caller wraps it in `contextlib.suppress(Exception)`, so the
-    # raise would SKIP the durable record write silently. That is the third
-    # membership site, and it must read the file the same way the other two do.
-    if (prior is not None and _is_standing_refusal(prior_reason)
-            and summary.filed == 0 and summary.policy_parked > 0):
+    # ONE name for the predicate, because the TAIL below needs it too (a pass that
+    # earns no record at all) and re-deriving it there is how a stale verdict
+    # survives — the tail clear read an undefined name inside
+    # `contextlib.suppress(Exception)` on the first draft of this fix, i.e. it
+    # silently did nothing.
+    # ⛔ AND IT GOES THROUGH `_is_standing_refusal`, never the bare set (#14700
+    # review, P1-3): `prior` is the SHARED, unvalidated `status.json`, so `reason`
+    # may be any JSON value and a bare membership raises `TypeError: unhashable
+    # type: 'dict'` — and this writer's only caller wraps it in
+    # `contextlib.suppress(Exception)`, so the raise SKIPPED the durable record
+    # write silently. This is the third membership site; all three must read the
+    # shared file the same way.
+    prior_is_standing = (prior is not None
+                         and _is_standing_refusal(prior_reason))
+    if prior_is_standing and summary.filed == 0 and summary.policy_parked > 0:
         record = dict(prior)
         record["updated_at"] = _now_iso()
     elif quota is not None:
@@ -5257,6 +5264,28 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
             record["updated_at"] = _now_iso()
         else:
             record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
+
+    # ⛔ A STANDING REFUSAL WITH NO EVIDENCE LEFT IS CLEARED, not carried (review
+    # finding). The carry above is refused when `summary.policy_parked == 0` — the
+    # policy-parked entries are gone (evicted by the count/byte ceiling, or re-armed
+    # and since refused for a DIFFERENT, content-shaped reason). If this pass then
+    # earned NO record of its own (`attempted == 0`: nothing was pending), nothing
+    # was written and the stale cause simply STAYED, so `capture: BLOCKED (0 queued,
+    # 409 recording disabled)` outlived the entries it described for ever — measured
+    # on the post-eviction shape: pass 2 attempts nothing, `policy_parked == 0`, and
+    # the record is byte-identical to before. Same argument as the claim-axis
+    # self-heal below: never keep a verdict on disk that no evidence supports.
+    #
+    # ⛔ AND IT SITS **BEFORE** THE CLAIM POLICY, not after it (review finding): the
+    # record it writes is this pass's END state, so the carry rules below must still
+    # get their say. Written after them, a TARGETED pass — which takes no claim by
+    # design — replaced a record carrying `claim_unavailable` with a fresh bare
+    # `ok`, deleting the fact (#14480 F1) that the very next block exists to
+    # preserve, and diverging from the Pi leg, which clears before
+    # `applyClaimPolicy`. Measured: `BLOCKED (…) + NO drain exclusion` became
+    # `capture: OK (0 queued)`.
+    if record is None and prior_is_standing:
+        record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
 
     # ⛔ ONLY A PASS THAT **HELD** THE CLAIM MAY CLEAR THE FACT — every other write
     # CARRIES IT FORWARD. The rule was written as "a pass that holds the claim
@@ -5497,18 +5526,29 @@ def _flush_claimed(
     metas, discards = list_spool_metas(root)
     summary.discarded.extend(discards)
     queue = sorted(metas, key=_age_key)
-    # #14700 review (P2): the entries a POLICY `409` parked, collected in the same
-    # pass that walks them (no second scan) so a filing pass can re-arm them below.
+    # #14700 review (P2): the entries a POLICY `409` parked, counted ONCE over the
+    # whole queue BEFORE the loop.
+    #
+    # ⛔ NOT AS A PREFIX OF THE LOOP (review finding, P1): collected inside it, the
+    # count stopped at the first `break` — a capacity stop or a lost claim — so a
+    # pass that broke early published `policy_parked == 0` while a parked entry was
+    # still on disk, the standing carry was thereby disabled, and the `attempted`
+    # arm wrote `ok`: the false PASS again, through the arm that decides it. The Pi
+    # leg pre-scans all of `ranked` for the same reason
+    # (`tortoise-capture.ts` `policyParked`); THIS is what makes the two agree.
+    # ⛔ AND IT IS COUNTED BEFORE THE `only_session_id` FILTER, so a TARGETED pass
+    # (the SessionEnd flush) sees the parked set it must re-arm too.
     policy_parked: list[str] = []
+    for parked_meta in queue:
+        parked_sid = parked_meta.get("session_id")
+        marker = _terminal_marker(parked_meta)
+        if (isinstance(parked_sid, str) and parked_sid and marker is not None
+                and marker.get("code") == CAPTURE_RECORDING_DISABLED_CODE):
+            policy_parked.append(parked_sid)
     index = 0
     while index < len(queue):
         meta = queue[index]
         sid = meta.get("session_id", "")
-        parked = _terminal_marker(meta)
-        if (parked is not None
-                and parked.get("code") == CAPTURE_RECORDING_DISABLED_CODE
-                and isinstance(sid, str) and sid):
-            policy_parked.append(sid)
         # The lease is refreshed BEFORE the attempt, amortised to one write per
         # third of the TTL (`renew_if_due`): a live-but-slow pass must never be
         # mistaken for a dead holder, and a killed one must be reclaimable within

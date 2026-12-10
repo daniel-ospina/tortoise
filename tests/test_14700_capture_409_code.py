@@ -1021,6 +1021,125 @@ def test_a_FILED_capture_RE_ARMS_the_entries_the_policy_parked(tmp_path: Path) -
     assert read_capture_status(tmp_path).get("state") == "ok"
 
 
+def test_a_pass_that_BREAKS_EARLY_still_sees_the_parked_set(tmp_path: Path) -> None:
+    """The parked count is a WHOLE-SPOOL scan, not a prefix of the pass loop.
+
+    `policy_parked` gates the standing carry, and a pass that stops early — a
+    capacity refusal is the routine one — `break`s out of the loop. Collected
+    per-iteration, the count was then whatever the pass had walked so far: zero as
+    soon as the break came before the parked entry, which disabled the carry and
+    let the next pass write `ok` with the capture still terminal. This is also the
+    one shape where the two legs disagreed about one shared `status.json` (the Pi
+    leg pre-scans).
+
+    MUTATION THAT REDS THIS: move the collection back inside the `while` loop —
+    `quote` becomes `capture_capacity_saturated` and the third pass writes `ok`.
+    """
+    from tortoise.capture_spool import (
+        CAPTURE_CAPACITY_CODE,
+        capture_health_line,
+    )
+
+    # A NEWER parked entry sorts BEHIND an older head entry (`_age_key`), so the
+    # capacity stop below meets the head first and breaks before reaching it.
+    write_spool_entry(tmp_path, _snapshot("a-head"))
+    write_spool_entry(tmp_path, _snapshot("zzz-policy"))
+    parked_pass = flush_spool(
+        tmp_path,
+        lambda payload: (
+            PostOutcome(ok=False, status=409, detail=POLICY_409_BODY)
+            if payload.get("session_id") == "zzz-policy"
+            else PostOutcome(ok=True, status=200, detail="")),
+        now=1000.0)
+    assert parked_pass.filed == 1 and len(parked_pass.discarded) == 1, parked_pass
+    assert read_capture_status(tmp_path).get("reason") == CAPTURE_RECORDING_DISABLED_CODE
+
+    # A new capture arrives OLDER than the parked one (`write_spool_entry` stamps
+    # `updated_at` from the current clock, so age is written explicitly).
+    fresh = _snapshot("a0-new")
+    write_spool_entry(tmp_path, fresh)
+    meta = read_spool_meta(tmp_path, "a0-new")
+    assert meta is not None
+    meta["updated_at"] = "2000-01-01T00:00:00Z"
+    from tortoise.capture_spool import _write_meta
+    _write_meta(tmp_path, meta)
+
+    capacity_pass = flush_spool(
+        tmp_path,
+        _refusing(429, CAPACITY_429_BODY, []),
+        now=10**6, sleep=lambda _seconds: None)
+    assert capacity_pass.capacity is not None, capacity_pass
+    assert capacity_pass.capacity.get("code") == CAPTURE_CAPACITY_CODE
+    assert capacity_pass.filed == 0
+    assert capacity_pass.policy_parked == 1, (
+        "the early break truncated the parked count — the carry is disabled and the "
+        f"parked capture is about to become invisible: {capacity_pass.policy_parked}")
+
+    recorded = read_capture_status(tmp_path)
+    assert recorded.get("reason") == CAPTURE_RECORDING_DISABLED_CODE, recorded
+    assert recorded.get("status") == 409, recorded
+
+    # …and the pass after it still cannot turn the record into `ok`.
+    again = flush_spool(tmp_path, _refusing(503, "upstream failed", []), now=10**7)
+    assert again.filed == 0
+    recorded = read_capture_status(tmp_path)
+    assert recorded.get("state") == "blocked", recorded
+    assert "recording disabled" in capture_health_line(
+        tmp_path, api_key="tt_test").line
+
+
+def test_the_re_arm_is_NARROW_content_shaped_terminal_markers_survive(
+        tmp_path: Path) -> None:
+    """Only the POLICY class is re-armed — the assertion the docstrings promise.
+
+    A `terminal_failure` whose `reason` is content-shaped (`entry_too_large`, a torn
+    turn log, a permanent 4xx) is a property of THAT payload, and a 2xx for a
+    different entry says nothing about it: re-arming it would re-POST content the
+    server refused forever, and grow `discarded.jsonl` on every filing pass.
+
+    ⛔ THE CALLEE IS DRIVEN DIRECTLY, with both ids handed to it (review finding).
+    Through `flush_spool` the list it receives is ALREADY filtered by the caller's
+    pre-scan, so widening the callee's guard alone could never be observed — the row
+    would pass on the very mutation it named, which is the "a guard that cannot
+    fail" class this PR exists to remove. Calling it with a content-shaped id makes
+    the callee's own `code` test the thing under test.
+
+    MUTATION THAT REDS THIS: widen the callee's guard in
+    `rearm_policy_parked_entries` to `if marker is None: continue` — the
+    content-shaped marker is cleared too.
+    """
+    from tortoise.capture_spool import (
+        DISCARD_ENTRY_TOO_LARGE,
+        _quarantine_entry,
+        rearm_policy_parked_entries,
+    )
+
+    write_spool_entry(tmp_path, _snapshot("sess-409-policy"))
+    write_spool_entry(tmp_path, _snapshot("sess-too-large"))
+    flush_spool(tmp_path, _refusing(409, POLICY_409_BODY, []), now=1000.0)
+    big = read_spool_meta(tmp_path, "sess-too-large")
+    assert big is not None
+    # The CONTENT-shaped marker: the same writer, no `code` (the legacy shape too).
+    _quarantine_entry(tmp_path, big, DISCARD_ENTRY_TOO_LARGE,
+                      "entry exceeds the write bound", 1000.0)
+    assert read_spool_meta(tmp_path, "sess-too-large")["terminal_failure"]["reason"] \
+        == DISCARD_ENTRY_TOO_LARGE
+
+    # The callee, handed BOTH ids — the caller's pre-scan is covered by the
+    # end-to-end rows beside this one.
+    cleared = rearm_policy_parked_entries(
+        tmp_path, ["sess-409-policy", "sess-too-large"])
+    assert cleared == 1, "exactly one of the two markers is the policy class"
+
+    policy = read_spool_meta(tmp_path, "sess-409-policy")
+    assert policy is not None and "terminal_failure" not in policy, policy
+    big = read_spool_meta(tmp_path, "sess-too-large")
+    assert big is not None and big.get("terminal_failure", {}).get("reason") \
+        == DISCARD_ENTRY_TOO_LARGE, (
+        "a content-shaped terminal marker was re-armed by an unrelated filing — the "
+        f"server will refuse it again, forever: {big}")
+
+
 def test_a_STILL_refused_parked_entry_does_not_OSCILLATE_on_every_filing_pass(
         tmp_path: Path) -> None:
     """A re-arm must not turn into a re-POST/terminalise loop.
@@ -1177,7 +1296,7 @@ def test_the_pi_leg_CARRIES_the_standing_refusal_and_RE_ARMS_what_filed(
     driver = tmp_path / "capture-409-carry.mjs"
     driver.write_text(
         f'import {{ flushSpool, writeSpoolEntry, readSpoolEntry, readCaptureStatus,'
-        f' captureHealthLine }} from "{ext}";\n'
+        f' captureHealthLine, rearmPolicyParkedEntries, quarantineEntry }} from "{ext}";\n'
         f'import tortoiseCapture from "{ext}";\n'
         "import { mkdtempSync } from 'node:fs';\n"
         "import { tmpdir } from 'node:os';\n"
@@ -1253,6 +1372,34 @@ def test_the_pi_leg_CARRIES_the_standing_refusal_and_RE_ARMS_what_filed(
         "  out.targeted = { filed: targeted.filed, policyParked: targeted.policyParked || 0,\n"
         "    marker: parkedAfter.terminal_failure ? parkedAfter.terminal_failure.reason : null };\n"
         "}\n"
+        "{\n"
+        "  // The CARRY IS RELEASED when the parked set is gone (a human re-arm), so a\n"
+        "  // later 402 records ITSELF instead of the stale policy cause.\n"
+        "  const dir = mkdtempSync(join(tmpdir(), 'cap409-release-'));\n"
+        "  const home = mkdtempSync(join(tmpdir(), 'cap409-release-home-'));\n"
+        "  writeSpoolEntry(dir, snap('sess-parked'));\n"
+        "  await run(dir, home, refuse(409, POLICY));\n"
+        "  rearmPolicyParkedEntries(dir, ['sess-parked']);\n"
+        "  out.afterRearm = readCaptureStatus(dir) || null;\n"
+        "  writeSpoolEntry(dir, snap('sess-quota'));\n"
+        "  await run(dir, home, refuse(402, { detail: { code: 'quota_exceeded' } }));\n"
+        "  out.afterReleasedQuota = readCaptureStatus(dir) || null;\n"
+        "}\n"
+        "{\n"
+        "  // NARROW: a content-shaped terminal marker is NOT re-armed by a filing.\n"
+        "  const dir = mkdtempSync(join(tmpdir(), 'cap409-narrow-'));\n"
+        "  writeSpoolEntry(dir, snap('sess-parked'));\n"
+        "  writeSpoolEntry(dir, snap('sess-big'));\n"
+        "  await flushSpool(cfg, { dir, fetchImpl: refuse(409, POLICY), now: 1000 });\n"
+        "  quarantineEntry(dir, readSpoolEntry(dir, 'sess-big'), 'entry_too_large',\n"
+        "    'over the write bound', 1000);\n"
+        "  writeSpoolEntry(dir, snap('sess-fresh'));\n"
+        "  await flushSpool(cfg, { dir, fetchImpl: ok200, now: 1e9 });\n"
+        "  const p = readSpoolEntry(dir, 'sess-parked') || {};\n"
+        "  const b = readSpoolEntry(dir, 'sess-big') || {};\n"
+        "  out.narrow = { policy: p.terminal_failure ? p.terminal_failure.reason : null,\n"
+        "    content: b.terminal_failure ? b.terminal_failure.reason : null };\n"
+        "}\n"
         "console.log(JSON.stringify(out));\n",
         encoding="utf-8",
     )
@@ -1295,6 +1442,24 @@ def test_the_pi_leg_CARRIES_the_standing_refusal_and_RE_ARMS_what_filed(
     assert targeted["marker"] is None, (
         "a TARGETED pass filed and left the parked capture terminal — its 2xx then "
         f"clears the standing record: {targeted}")
+
+    # 1c. The CARRY IS RELEASED once the parked set is gone (a human re-arm):
+    #     the next refusal records ITSELF instead of the stale policy cause.
+    #     MUTATION THAT REDS THIS: drop `(summary.policyParked ?? 0) > 0` from the
+    #     carry guard — `reason` stays `capture_recording_disabled` forever.
+    assert out["afterRearm"]["reason"] == CAPTURE_RECORDING_DISABLED_CODE, out["afterRearm"]
+    released = out["afterReleasedQuota"]
+    assert released is not None and released["reason"] == "quota_exceeded", (
+        "the stale policy cause outlived the parked set it described: "
+        f"{released}")
+    assert released.get("status") == 402, released
+
+    # 1d. NARROW — a content-shaped marker survives the same filing pass.
+    narrow = out["narrow"]
+    assert narrow["policy"] is None, narrow
+    assert narrow["content"] == "entry_too_large", (
+        "the re-arm cleared a marker that is a property of the CONTENT — the "
+        f"server will refuse it again forever: {narrow}")
 
     # 2. RE-ARM — the 2xx pass cleared the policy marker and its backoff.
     rearm = out["rearm"]
@@ -1512,3 +1677,160 @@ def test_the_transport_hands_the_truncated_body_ON_to_the_client(
     named = conflict_refusal(outcome)
     assert named["code"] == CAPTURE_RECORDING_DISABLED_CODE, outcome.detail
     assert named["terminal"] is True
+
+
+def test_the_Pi_leg_does_NOT_park_a_capture_the_server_ALREADY_HOLDS(
+        tmp_path: Path) -> None:
+    """The confirm read outranks the terminal arm (#4675), on the real extension.
+
+    `#4675` exists because a refusal is NOT proof that nothing committed: the
+    transport bound abandons its handler, so a `POST` can answer `409` after the
+    server already wrote the session and its turns. The PYTHON leg runs that read
+    inside `_session_post`, so such a refusal comes back `ok=True`/`filed` and
+    `_flush_one` files it. The Pi leg has no filing-on-refusal path, so its only
+    safe answer is to NOT park: an entry with a `409` whose served turns ARE ours
+    must fall through to the ordinary deferral (attempts armed, bytes kept), where
+    the next replay takes the server's 200.
+
+    Both PASS halves are load-bearing and both are checked below: the arm must sit
+    BELOW the confirm read, and it must be gated on the read being `inconclusive`.
+
+    MUTATIONS THAT RED THIS: (a) move the terminal arm above
+    `refusalOutcomeVerdict` (its cycle-2 position) — the read never runs, so the
+    entry is quarantined; (b) drop the `verdict === "inconclusive"` gate — the same
+    quarantine. Measured: with either mutation `discarded` has one `http_rejected`
+    record and `terminal_failure` is stamped.
+    """
+    node = _node_that_can_strip_ts()
+    ext = (REPO / "tortoise" / "pi-hooks" / "tortoise-capture.ts").as_uri()
+    driver = tmp_path / "capture-409-served.mjs"
+    driver.write_text(
+        f'import {{ flushSpool, writeSpoolEntry, readSpoolEntry }} from "{ext}";\n'
+        "import { mkdtempSync } from 'node:fs';\n"
+        "import { tmpdir } from 'node:os';\n"
+        "import { join } from 'node:path';\n"
+        "const SID = 'sess-served';\n"
+        "const cfg = { apiUrl: 'https://api.example', apiKey: 'tt_test' };\n"
+        "const dir = mkdtempSync(join(tmpdir(), 'cap409-served-'));\n"
+        "writeSpoolEntry(dir, { sessionId: SID,\n"
+        "  turns: [{ role: 'user', content: 'hi' }], source: 't.jsonl',\n"
+        "  machineId: 'm'.repeat(64) });\n"
+        "// POST /v1/sessions -> the typed POLICY 409; GET /v1/sessions/<id> -> the\n"
+        "// detail of a capture that landed: our turn (id `<sid>_t<i>`, deterministic)\n"
+        "// with `extracted`, i.e. the confirm read returns `recorded`, not\n"
+        "// `inconclusive`.\n"
+        "const fetchImpl = (url) => Promise.resolve(\n"
+        "  String(url).includes('/v1/sessions/')\n"
+        "    ? { ok: true, status: 200, json: async () => ({\n"
+        "        session_id: SID, extracted: 1,\n"
+        "        turn_points: [{ id: SID + '_t0', role: 'user', content: 'hi' }],\n"
+        "      }) }\n"
+        "    : { ok: false, status: 409, json: async () => ({ detail: {\n"
+        "        code: 'capture_recording_disabled',\n"
+        "        message: 'Session recording is disabled for this team.' } }) });\n"
+        "const summary = await flushSpool(cfg, { dir, fetchImpl, now: 1000 });\n"
+        "const meta = readSpoolEntry(dir, SID) || {};\n"
+        "console.log(JSON.stringify({\n"
+        "  deferred: summary.deferred,\n"
+        "  discarded: summary.discarded.map((d) => d.reason),\n"
+        "  terminal: Boolean(meta.terminal_failure),\n"
+        "  attempts: meta.attempts || 0,\n"
+        "  conflict: summary.conflict ? summary.conflict.code : null,\n"
+        "}));\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [node, "--experimental-strip-types", str(driver)],
+        capture_output=True, text=True, timeout=120, cwd=str(REPO),
+    )
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert out["conflict"] == CAPTURE_RECORDING_DISABLED_CODE, out
+    assert out["discarded"] == [], (
+        "the confirm read proved the content is on the server, and the Pi leg "
+        f"parked it anyway: {out}"
+    )
+    assert out["terminal"] is False, out
+    assert out["deferred"] == 1, out
+    assert out["attempts"] == 1, "the entry keeps its own retry clock"
+
+
+def test_the_standing_record_is_CLEARED_when_a_pass_earns_NOTHING(
+        tmp_path: Path) -> None:
+    """The carry's other exit: a pass with nothing to attempt must not leave it standing.
+
+    `test_the_standing_carry_is_RELEASED_when_the_parked_evidence_is_GONE` covers the
+    case where the pass earns a DIFFERENT cause (a `402`) — that arm writes a record
+    of its own, so the stale one is replaced. This is the residual it does NOT cover:
+    the parked entries are gone and the pass ATTEMPTS NOTHING (`attempted == 0`, e.g.
+    the whole set evicted by the count/byte ceiling), so no arm speaks and — without
+    a tail clear — nothing is written at all.
+
+    MEASURED DEFECT THIS PINS (post-eviction shape, on the pre-fix head):
+    `pass2 attempted: 0, policy_parked: 0` and `status.json` byte-identical to the
+    policy pass: `blocked` / `capture_recording_disabled` / `409`, which the reader
+    cannot self-heal (`_STANDING_REFUSAL_REASONS`) and so renders
+    `capture: BLOCKED (0 queued, 409 recording disabled)` FOR EVER, for entries that
+    no longer exist.
+
+    MUTATION THAT REDS THIS: delete the `record is None and prior_is_standing` tail
+    clear in `_record_capture_status`.
+    """
+    from tortoise.capture_spool import remove_spool_entry
+
+    write_spool_entry(tmp_path, _snapshot("sess-evicted"))
+    flush_spool(tmp_path, _refusing(409, POLICY_409_BODY, []), now=1000.0)
+    assert read_capture_status(tmp_path).get("reason") == CAPTURE_RECORDING_DISABLED_CODE
+
+    # The parked entry leaves the spool without ever being filed — the ceiling
+    # evicting it, or an operator pruning a box that is out of space.
+    assert remove_spool_entry(tmp_path, "sess-evicted") is None
+
+    summary = flush_spool(tmp_path, _refusing(500, "unused", []), now=2000.0)
+    assert summary.attempted == 0 and summary.policy_parked == 0, summary
+
+    recorded = read_capture_status(tmp_path) or {}
+    assert recorded.get("reason") != CAPTURE_RECORDING_DISABLED_CODE, (
+        "the standing record outlived every entry it described — the box reports a "
+        f"policy block with nothing left to clear it ({recorded})")
+    assert recorded.get("state") == "ok", recorded
+
+
+def test_clearing_a_STANDING_record_does_NOT_delete_the_CLAIM_fact(
+        tmp_path: Path) -> None:
+    """The clear writes this pass's END state — so the claim rules must still apply.
+
+    MEASURED DEFECT THIS PINS (review finding): the tail clear was written AFTER the
+    claim policy block, so a TARGETED pass — which takes no claim by design —
+    replaced a record carrying `claim_unavailable` with a fresh bare `ok`, deleting
+    the fact (#14480 F1) that the block immediately above exists to preserve, and
+    diverging from the Pi leg (which clears before `applyClaimPolicy`). Measured:
+    `BLOCKED (…) + NO drain exclusion (…)` became `capture: OK (0 queued)`.
+
+    MUTATION THAT REDS THIS: move the `record is None and prior_is_standing` clear
+    BELOW `if summary.claim_unavailable:` — the claim fields are dropped.
+    """
+    from tortoise.capture_spool import write_capture_status
+
+    write_capture_status(tmp_path, {
+        "version": 1,
+        "state": "blocked",
+        "reason": CAPTURE_RECORDING_DISABLED_CODE,
+        "status": 409,
+        "claim_unavailable": True,
+        "claim_unavailable_reason": "the spool root cannot hold a claim",
+    })
+
+    # A TARGETED pass: it asks for no claim, and there is nothing to attempt, so the
+    # standing block has no evidence left and this pass is the one that clears it.
+    summary = flush_spool(tmp_path, _refusing(500, "unused", []), now=1000.0,
+                          only_session_id="sess-absent")
+    assert summary.attempted == 0 and summary.policy_parked == 0, summary
+
+    recorded = read_capture_status(tmp_path) or {}
+    assert recorded.get("reason") != CAPTURE_RECORDING_DISABLED_CODE, recorded
+    assert recorded.get("claim_unavailable") is True, (
+        "clearing the standing block deleted the drain-exclusion fact — the pass "
+        f"had no standing to clear it: {recorded}")
+    assert recorded.get("claim_unavailable_reason")

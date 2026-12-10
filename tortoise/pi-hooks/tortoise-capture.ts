@@ -4495,9 +4495,13 @@ function terminalMarker(meta: SpoolMeta): TerminalMarker | undefined {
  * ⛔ NARROW TO THE ONE REASON: every other `terminal_failure` is a property of the
  * CONTENT (too large, a torn turn log, a permanent 4xx) and a 2xx for a DIFFERENT
  * entry says nothing about it. MIRRORS `capture_spool.rearm_policy_parked_entries`
- * / `clear_terminal_failure` (marker dropped, backoff reset), because the two legs
- * share ONE spool: a leg that re-armed and a leg that did not would make the parked
- * capture's fate depend on which harness happened to drain next.
+ * (marker dropped, backoff KEPT — see the write below, and the Python twin's
+ * `reset_backoff=False`), because the two legs share ONE spool: a leg that re-armed
+ * and a leg that did not would make the parked capture's fate depend on which
+ * harness happened to drain next. ⛔ Only the HUMAN exit
+ * (`--retry-terminal` / `resetTerminalEntries`) resets the backoff; an automatic
+ * re-arm must not, or a policy that is still off re-POSTs the parked entry on
+ * every filing pass.
  */
 export function rearmPolicyParkedEntries(
   dir: string,
@@ -5661,21 +5665,20 @@ async function flushSpoolPass(
         summary.conflictRefusals = (summary.conflictRefusals ?? 0) + 1;
       }
       // #14700: THE TERMINAL POLICY 409 — the ONE conflict on this route that no
-      // client-side wait clears. ⛔ THIS MERELY CLASSIFIES IT: the disposition is
-      // decided BELOW, after the `#12603` confirm read has run and gated it (see the
-      // `conflict?.terminal` arm, where the ordering is explained — a refusal is not
-      // proof that nothing committed).
+      // client-side wait clears. The DECISION is made further down, below both the
+      // `entryFiled` re-read and the `#12603` confirm read (the two guards that
+      // decide whether the capture actually landed); this is only where the refusal
+      // is classified.
       //
       // ⛔ WHY THIS ARM EXISTS even though the comment above says the retry is
       // untouched. It still is, for every 409 this leg cannot resolve:
       // `captureOutcome` keeps every 409 `retryable`, and it must, because an
-      // untyped 409 may be the in-flight race. What changed is that the server now
-      // TYPES both arms (`hosted_api._capture_recording_disabled_body`), so
-      // "recording is off for this org" stopped being an inference from a missing
-      // field and became a code this leg can read. That is the branch #14700 asked
-      // for — anything other than the in-flight 409 is the policy, and policy is
-      // terminal — taken ABOVE the shared status table so the table's cross-leg
-      // parity is untouched.
+      // untyped `409` — which stays `terminal: false` — may be the in-flight race.
+      // What changed is that the server now TYPES both arms
+      // (`hosted_api._capture_recording_disabled_body`), so "recording is off for
+      // this org" stopped being an inference from a missing field and became a code
+      // this leg can read. Only THAT code terminates; the shared status table is
+      // untouched, so its cross-leg parity over the whole status space holds.
       //
       // ⛔ TERMINAL IS NOT DESTRUCTIVE: `quarantineEntry` writes the ledger record
       // FIRST, then marks the entry `terminal_failure` and KEEPS the turn log
@@ -8722,13 +8725,24 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         // unrelated 503 in a pass that filed NOTHING must not clear a recordable
         // `409` (review finding).
         next =
-          priorIsConflict && summary.filed === 0
+          priorIsConflict && summary.filed === 0 && previous
             ? { ...previous, updated_at: new Date().toISOString() }
             : {
                 version: 1,
                 state: "ok",
                 updated_at: new Date().toISOString(),
               };
+      }
+      // ⛔ A STANDING REFUSAL WITH NO EVIDENCE LEFT IS CLEARED, not carried (review
+      // finding). The carry above is refused when `policyParked == 0` — the
+      // policy-parked entries are gone (evicted by the spool ceiling, or re-armed
+      // and since refused for a DIFFERENT, content-shaped reason). If this pass then
+      // earned NO record of its own (`attempted == 0`: nothing was pending), nothing
+      // was written and the stale cause simply stayed, so
+      // `capture: BLOCKED (0 queued, 409 recording disabled)` outlived the entries it
+      // described for ever. Mirrors `capture_spool._record_capture_status`.
+      if (next === null && priorIsStanding) {
+        next = { version: 1, state: "ok", updated_at: new Date().toISOString() };
       }
       // ⛔ THE CLAIM POLICY IS ONE EXPORTED FUNCTION, not four call sites: see
       // `applyClaimPolicy` for the rule and for the review finding (F1) that made it
