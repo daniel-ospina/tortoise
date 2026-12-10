@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
+from tortoise.projection.edges import _DERIVATION_REFERENCES_LABELS
 from tortoise.sdk import TortoiseSDK
 
 
@@ -93,16 +94,41 @@ def test_link_source_to_entity_rejects_action():
         sdk.close()
 
 
-def test_link_source_to_entity_rejects_invalid_label():
-    """Random label raises ValueError."""
+def test_link_source_to_entity_admits_subject():
+    """``Subject`` is a REFERENCES TARGET (#15707 / 4C, owner ruling 2026-12-09).
+
+    This used to assert the OPPOSITE — ``ValueError: Invalid entity_label:
+    Subject`` — because ``references`` was declared ``Source -> Event | Object |
+    Source``. Two things falsified that pin: the backfill has been writing
+    ``(Source)-[:references]->(:Subject)`` all along (the test below proves it),
+    and the owner ruling on #15707 admitted ``Subject`` to the target set. Pinning
+    the refusal was pinning a gap, so the test flips to the positive edge.
+
+    ⛔ NO ``sourceVersion`` ANCHOR: like ``Object``, a subject link is identity,
+    not derivation; ``_DERIVATION_REFERENCES_LABELS`` must not gain ``Subject``.
+    """
     sdk = TortoiseSDK(_tmp("test.db"))
     try:
         proj = sdk._get_proj()
-        proj.g.query("CREATE (s:Source {url:'doc3.txt', sourceKind:'document', title:'doc3.txt', contentHash:'', ingestedAt:'2024-01-01'})")
-        proj.g.query("CREATE (o:Object {id:'obj-2', name:'Gadget', objectKind:'product'})")
+        proj.g.query("CREATE (s:Source {url:'doc3.txt', sourceKind:'document', title:'doc3.txt', contentHash:'deadbeef', ingestedAt:'2024-01-01'})")
+        proj.g.query("CREATE (sub:Subject {id:'sub-2', name:'Ada', subjectKind:'naturalPerson'})")
 
-        with pytest.raises(ValueError, match="Invalid entity_label: Subject"):
-            sdk._link_source_to_entity("doc3.txt", "obj-2", "Subject")
+        sdk._link_source_to_entity("doc3.txt", "sub-2", "Subject")
+
+        rows = proj.g.query(
+            "MATCH (s:Source {url:'doc3.txt'})-[r:references]->(sub:Subject {id:'sub-2'}) "
+            "RETURN count(r), collect(keys(r))"
+        ).result_set
+        assert rows[0][0] == 1, "the Source -> Subject references edge was not written"
+        assert rows[0][1] == [[]], (
+            "an identity link carries NO anchor — a `sourceVersion` here would "
+            f"claim a derivation reading: {rows[0][1]}")
+        assert "Subject" not in _DERIVATION_REFERENCES_LABELS
+        # …and the validator still refuses a label the model does NOT declare,
+        # so "admit Subject" did not become "admit anything" (this file's
+        # Action test covers the other dissolved label).
+        with pytest.raises(ValueError, match="Invalid entity_label: Gadget"):
+            sdk._link_source_to_entity("doc3.txt", "sub-2", "Gadget")
     finally:
         sdk.close()
 

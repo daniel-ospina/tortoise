@@ -2769,3 +2769,64 @@ def test_layer_list_pages_over_a_TOTAL_order_at_the_call_site(label):
         assert f"ORDER BY n.{order_prop}, id(n) SKIP $skip LIMIT $limit" in query, query
         # and NOT the non-total form, which is the mutant this row exists for
         assert f"ORDER BY n.{order_prop} SKIP" not in query, query
+
+
+def test_the_CALLEE_delegation_arm_filters_so_every_door_inherits_it(tmp_path):
+    """#14630: the filter belongs where the chain is BUILT, not per route.
+
+    ``hosted_api._filter_delegation_payloads`` has filtered this route's own copy
+    since #14593, and #14630 was filed for the other door — ``_provenance`` itself,
+    reached through ``tortoise_provenance`` and
+    ``tortoise_check_confidence(include_provenance=True)``, both of which
+    published a neighbouring ``:Source``'s whole map including its raw ``text``.
+    The callee shape was held back as an MCP surface change owed to the surface
+    owner; the #15707 decision relay (2026-12-09, 4C) is that ruling
+    (\"Callee-side `publishable_payload(props, labels)` across `_provenance`\").
+
+    So this grades the SDK door itself, with no REST route in the path: a
+    ``references`` neighbour that is not publishable must arrive WITHOUT its
+    stored body, while a publishable neighbour's own map still arrives whole.
+    Deleting the `publishable_payload` call in `_provenance` reds this test and
+    leaves the route-level siblings above GREEN — which is exactly why the
+    defect survived them.
+    """
+    url = "https://example.test/callee-delegation-14630"
+    secret = "ZZ-CALLEE-DELEGATION-MARKER-14630-ZZ"
+    obj_id = "obj-callee-14630"
+    with _graph(str(tmp_path / "g.db")) as ha:
+        sdk = _sdk(ha)
+        try:
+            subj = sdk._create_subject("Reviewer", "person")
+            sdk._create_source(url, "web")
+            sdk._get_proj().g._query(
+                "MATCH (s:Source {url:$u}) SET s.text = $t",
+                params={"u": url, "t": secret}, read_only=False)
+            assert sdk._create_edge(
+                "references", subj["id"], url)["created"] is True
+            obj = sdk.create_entity(
+                type="object", name="Widget", objectKind="product")
+            obj_id = obj["node"]["id"]
+            assert sdk._create_edge(
+                "ownedBy", subj["id"], obj_id)["created"] is True
+            point = sdk._create_point(
+                "statement", "a claim with a documented author",
+                authoredBy=subj["id"])
+
+            out = sdk.check_confidence(
+                point["id"], include_provenance=True,
+                # The seed has one evidence point and no calibration run; this
+                # row grades the PROVENANCE arm, not the calibration governor.
+                require_calibration=False)
+        finally:
+            sdk.close()
+
+    delegation = out["provenance"]["delegation"]
+    by_via = {d["via"]: d for d in delegation}
+    # The fixture really reached BOTH neighbours, so neither assertion is vacuous.
+    assert set(by_via) == {"references", "ownedBy"}, delegation
+    assert "text" not in by_via["references"]["props"], by_via["references"]
+    assert secret not in repr(out), (
+        "the :Source body rode the SDK provenance chain (#14630)")
+    # …and the publishable neighbour is still published WHOLE: filtering is not
+    # "strip every neighbour", which would be a false block of its own.
+    assert by_via["ownedBy"]["props"].get("name") == "Widget", by_via["ownedBy"]

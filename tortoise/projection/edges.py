@@ -2997,11 +2997,29 @@ class _EdgeHandlers:
 
         Args:
             source_url: the Source node's url (auto-created if missing)
-            entity_id: the Document/Event/Object node id the source references
-            entity_label: the entity label (Source|Event|Object) for the MATCH.
-                The retired ``"Document"`` is accepted as a DEPRECATED ALIAS and
-                resolved to ``Source`` (D10, ONTOLOGY v3.15 §4.4).
+            entity_id: the Source/Event/Object/Subject node id the source references
+            entity_label: the entity label (Source|Event|Object|Subject) for the
+                MATCH. The retired ``"Document"`` is accepted as a DEPRECATED
+                ALIAS and resolved to ``Source`` (D10, ONTOLOGY v3.15 §4.4).
             source_kind: sourceKind to set on auto-created Source (default: "document")
+
+        ⛔ ``Subject`` IS A TARGET AS OF #15707 (owner ruling 2026-12-09, the 4C
+        decision relay on that issue). It was excluded while ``references`` was
+        declared ``Source -> Event | Object | Source``, and the exclusion leaked
+        into the write doors as a REFUSAL whose remedy was the indirect
+        ``Source -> Event <- Subject`` chain. A ``:Subject`` is a first-class
+        target: identity-bearing assertions about a person, team or agent are
+        read from documents too, and the backfill has been writing these edges
+        for longer than the validator admitted them (``tests/test_references_
+        edge.py`` pins ``(Source)-[:references]->(:Subject)``). ``docs/ONTOLOGY.md``
+        §3.4's widening rides #15733; this writer and its readers move first so
+        the model does not gate a link the tree already stores.
+
+        ⛔ NOT A DERIVATION LINK. ``Subject`` is deliberately ABSENT from
+        ``_DERIVATION_REFERENCES_LABELS`` (pinned by a test): like ``Object``, a
+        subject carries no ``sourceVersion`` anchor — the anchor answers "which
+        version was this READ from", and the readers of a subject link do not
+        consult it.
 
         Anchor (#5199, owner-approved 2026-09-25): a DERIVATION link
         (``entity_label`` in ``_DERIVATION_REFERENCES_LABELS``) records the version
@@ -3053,8 +3071,8 @@ class _EdgeHandlers:
         (where an equal ``id`` string addresses a DIFFERENT node) are untouched.
 
         Raises:
-            ValueError: if entity_label is not one of Source, Event, Object
-                (Action was dissolved in Ontology v3.0).
+            ValueError: if entity_label is not one of Source, Event, Object,
+                Subject (Action was dissolved in Ontology v3.0).
         """
         # #5199 × D10 (merge resolution): the DERIVATION question is about the
         # LINK's meaning, so it is answered from the label the CALLER passed,
@@ -3072,7 +3090,11 @@ class _EdgeHandlers:
             # deprecated alias so existing callers/journal replay converge on
             # the same node instead of creating a second label.
             entity_label = "Source"
-        valid = {"Source", "Event", "Object"}
+        # #15707 (4C, owner ruling 2026-12-09): ``Subject`` joins the target set.
+        # The non-derivation branch below already matches on ``{id: …}`` for every
+        # non-``Source`` label, so a subject link is the same bare ``MERGE`` an
+        # ``Object`` link is — no anchor, which is the declared shape.
+        valid = {"Source", "Event", "Object", "Subject"}
         if entity_label not in valid:
             raise ValueError(
                 f"Invalid entity_label: {entity_label}. Must be one of {valid} "

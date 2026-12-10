@@ -299,14 +299,18 @@ def test_no_source_is_advised_where_the_remedy_works(tmp_path):
     and the graph held **no `:Source` node at all**, and the test was green.
 
     So this test now APPLIES the remedy the advisory itself names and asserts the
-    RESULT IN THE GRAPH, per type:
+    RESULT IN THE GRAPH, per type: `inline_source` — the same write with
+    `source={'url': …}` must mint the `:Source` and wire a traversable edge to
+    the node.
 
-      * `inline_source` — the same write with `source={'url': …}` must mint the
-        `:Source` and wire a traversable edge to the node;
-      * `references_chain` — the model has no `Source -> Subject` predicate
-        (`references` is `Source -> Event | Object | Source`, ONTOLOGY §3.4), so
-        the remedy must name the Event hop, and APPLYING IT must produce the
-        whole chain `(Source)-[:references]->(Event)<-[:performs]-(Subject)`.
+    ⛔ ``subject`` IS IN THAT SAME ARM as of #15707 (owner ruling 2026-12-09,
+    4C): the third arm this docstring used to grade — `references_chain`, the
+    Event hop a `:Subject` had to take because it was not a `references` target —
+    is GONE, because the target set now admits `Subject`. The test got SIMPLER,
+    not weaker: one remedy kind is applied on four types instead of two kinds on
+    four types, and the graph assertion is the same walk in both directions.
+    Deleting the old arm without this widening would have left the type with the
+    most reason to be sourced the only one whose remedy was not applied.
 
     MUTATION THAT MUST RED (measured): revert `_no_source_advisory`'s per-type
     remedy, or `_wire_inline_source`'s Subject branch, or the advisory
@@ -329,7 +333,6 @@ def test_no_source_is_advised_where_the_remedy_works(tmp_path):
             f"type={t}: an unsourced write is a provenance gap on EVERY type — "
             "the door can now fix it, so staying silent would hide it")
         remedy = adv.get("remedy") or {}
-        message = adv.get("message") or ""
         seen.add(t)
         url = f"https://example.com/{t}-{index}"
 
@@ -341,7 +344,7 @@ def test_no_source_is_advised_where_the_remedy_works(tmp_path):
         assert "optional" not in remedy, (
             f"type={t}: an entity door stores no span, so it must not offer "
             f"the quote/span keys ({remedy.get('optional')!r})")
-        if t in ("object", "event"):
+        if t in ("subject", "object", "event"):
             assert (remedy.get("alternative") or {}).get("scope") == \
                 {"type": "point"}, (
                     f"type={t}: `extractedFrom` is inert here, so the "
@@ -351,57 +354,31 @@ def test_no_source_is_advised_where_the_remedy_works(tmp_path):
                 f"type={t}: this type wires the alternative, so no scope "
                 f"marker belongs on it: {remedy}")
 
-        if remedy.get("kind") == "inline_source":
-            # The remedy the sentence names: one argument on the same write.
-            assert "url" in remedy.get("shape", {}), remedy
-            sourced = sdk.create_entity(
-                type=t, name=f"Sourced {t} {index}", **extra,
-                source={"url": url})
-            assert _source_count(proj, url) == 1, (
-                f"type={t}: the named remedy minted no :Source")
-            nid = (sourced.get("node") or {}).get("id") \
-                or (sourced.get("node") or {}).get("eventId")
-            label = {"document": "Source", "object": "Object",
-                     "event": "Event"}[t]
-            key = "eventId" if t == "event" else "id"
-            walked = _scalar(
-                proj,
-                f"MATCH (s:Source {{url:$u}})-[r:references]->(n:{label} "
-                f"{{{key}:$i}}) RETURN count(r)", u=url, i=nid)
-            assert walked == 1, (
-                f"type={t}: the :Source was minted but nothing can walk from "
-                "the node up to it — the remedy did not close the gap")
-        else:
-            # ⛔ A type `references` cannot reach: the remedy must be the chain
-            # the MODEL allows, and applying it must produce that chain.
-            assert remedy.get("kind") == "references_chain", (
-                f"type={t}: the advisory names a remedy kind this door cannot "
-                f"honour ({remedy.get('kind')!r}) — measured: the write returns "
-                "a `source_unwired` gap instead")
-            # …AND THE PROSE MUST AGREE WITH IT (#15163 review F7 residual). One
-            # payload carrying `remedy: references_chain` beside a sentence that
-            # says "an entity gets a references link" describes two different
-            # fixes, and a human/LLM reader acts on the sentence.
-            assert "an entity gets a references link" not in message, (
-                f"type={t}: the message still names the inline shape that mints "
-                "nothing for this type — the prose and the remedy disagree")
-            assert "performs" in message and "Event" in message, (
-                f"type={t}: the message does not name the chain the remedy "
-                "gives — a reader following the sentence has no route")
-            assert remedy.get("shape", {}).get("type") == "event", remedy
-            sdk.create_entity(
-                type="event", name=f"{t} via event {index}", eventKind="note",
-                subject=name, source={"url": url})
-            assert _source_count(proj, url) == 1, (
-                "the chain remedy minted no :Source")
-            chain = _scalar(
-                proj,
-                "MATCH (su:Subject {name:$n})-[:performs]->(e:Event)"
-                "<-[:references]-(s:Source {url:$u}) RETURN count(s)",
-                n=name, u=url)
-            assert chain == 1, (
-                f"type={t}: applying the advertised chain remedy did not make "
-                "the subject's source traversable")
+        # ⛔ ONE REMEDY KIND FOR EVERY TYPE (#15707 / 4C): the sentence names
+        # `source={'url': …}` and the door honours it on all four.
+        assert remedy.get("kind") == "inline_source", (
+            f"type={t}: the advisory names a remedy kind this door cannot "
+            f"honour ({remedy.get('kind')!r}) — measured: the write returns "
+            "a `source_unwired` gap instead")
+        # The remedy the sentence names: one argument on the same write.
+        assert "url" in remedy.get("shape", {}), remedy
+        sourced = sdk.create_entity(
+            type=t, name=f"Sourced {t} {index}", **extra,
+            source={"url": url})
+        assert _source_count(proj, url) == 1, (
+            f"type={t}: the named remedy minted no :Source")
+        nid = (sourced.get("node") or {}).get("id") \
+            or (sourced.get("node") or {}).get("eventId")
+        label = {"document": "Source", "object": "Object",
+                 "event": "Event", "subject": "Subject"}[t]
+        key = "eventId" if t == "event" else "id"
+        walked = _scalar(
+            proj,
+            f"MATCH (s:Source {{url:$u}})-[r:references]->(n:{label} "
+            f"{{{key}:$i}}) RETURN count(r)", u=url, i=nid)
+        assert walked == 1, (
+            f"type={t}: the :Source was minted but nothing can walk from "
+            "the node up to it — the remedy did not close the gap")
 
     assert seen == {"document", "subject", "object", "event"}
 
@@ -444,8 +421,9 @@ def test_an_inert_extracted_from_names_a_remedy_its_type_can_honour(tmp_path):
     _works` holds `no_source` to.
 
     MUTATION THAT MUST RED: restore the shared message/remedy (one sentence and
-    `{argument, shape}` for every type) — the subject arm's `kind` is then
-    `inline_source` and following it mints no `:Source`.
+    `{argument, shape}` for every type) — the arms no longer branch, so a
+    `references_chain` remedy would leave the subject arm un-appliable and the
+    graph assertion below red.
     """
     sdk = _sdk(tmp_path)
     proj = sdk._get_proj()
@@ -458,41 +436,27 @@ def test_an_inert_extracted_from_names_a_remedy_its_type_can_honour(tmp_path):
         assert adv.get("code") == "extracted_from_inert", (t, adv)
         assert adv.get("entity_type") == t, adv
         remedy = adv.get("remedy") or {}
-        message = adv.get("message") or ""
         url = f"https://example.com/inert-{t}-{index}"
-        if t == "subject":
-            assert remedy.get("kind") == "references_chain", remedy
-            assert "which does wire this node" not in message, (
-                "the prose promises the inline shape this type cannot honour")
-            assert "performs" in message and "Event" in message, message
-            sdk.create_entity(type="event", name=f"{name} via event",
-                              eventKind="note", subject=name,
-                              source={"url": url})
-            chain = _scalar(
-                proj,
-                "MATCH (su:Subject {name:$n})-[:performs]->(e:Event)"
-                "<-[:references]-(s:Source {url:$u}) RETURN count(s)",
-                n=name, u=url)
-            assert chain == 1, (
-                "applying the remedy the subject arm names did not make its "
-                "source traversable")
-        else:
-            assert remedy.get("kind") == "inline_source", remedy
-            assert remedy.get("call") == "create_entity", remedy
-            sourced = sdk.create_entity(type=t, name=f"{name} sourced",
-                                        **extra, source={"url": url})
-            assert _source_count(proj, url) == 1, (
-                f"{t}: applying the advertised remedy minted no :Source")
-            nid = (sourced.get("node") or {}).get("id") \
-                or (sourced.get("node") or {}).get("eventId")
-            label = {"object": "Object", "event": "Event"}[t]
-            key = "eventId" if t == "event" else "id"
-            walked = _scalar(
-                proj,
-                f"MATCH (s:Source {{url:$u}})-[r:references]->(n:{label} "
-                f"{{{key}:$i}}) RETURN count(r)", u=url, i=nid)
-            assert walked == 1, (
-                f"{t}: the remedy minted a :Source but nothing walks to it")
+        # ⛔ #15707 (4C): every entity type takes the SAME branchable remedy,
+        # because `source={'url': …}` now wires a :Subject too. The old
+        # subject-only `references_chain` arm is gone.
+        assert remedy.get("kind") == "inline_source", remedy
+        assert remedy.get("call") == "create_entity", remedy
+        sourced = sdk.create_entity(type=t, name=f"{name} sourced",
+                                    **extra, source={"url": url})
+        assert _source_count(proj, url) == 1, (
+            f"{t}: applying the advertised remedy minted no :Source")
+        nid = (sourced.get("node") or {}).get("id") \
+            or (sourced.get("node") or {}).get("eventId")
+        label = {"object": "Object", "event": "Event",
+                 "subject": "Subject"}[t]
+        key = "eventId" if t == "event" else "id"
+        walked = _scalar(
+            proj,
+            f"MATCH (s:Source {{url:$u}})-[r:references]->(n:{label} "
+            f"{{{key}:$i}}) RETURN count(r)", u=url, i=nid)
+        assert walked == 1, (
+            f"{t}: the remedy minted a :Source but nothing walks to it")
 
 
 def test_a_non_string_source_ref_is_refused_pre_write(tmp_path):
