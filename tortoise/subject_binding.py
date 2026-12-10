@@ -108,11 +108,11 @@ UNBOUND = "unbound"
 #: `subject_binding.bind_point_subjects`, which `docs/ONTOLOGY.md` §3.2 names
 #: as "the only confidence-gated aboutSubject producer". It binds only a
 #: DECLARED §5 Subject kind (`is_subject_kind` → `kind_layers.declares_subject`:
-#: organization/team/role/legalPerson/naturalPerson/other), and the capture
-#: spine routes SUBJECT-kind entities to `:Object` (#4934) — so a claim about a
-#: tool or a project attaches as `aboutObject` and this probe is correctly
-#: empty. A reader sent to two closed issues by a loud message chases a
-#: producer that is present and has already run.
+#: organization/team/role/legalPerson/naturalPerson/agent/other), and the
+#: capture spine routes SUBJECT-kind entities to `:Object` (#4934) — so a claim
+#: about a tool or a project attaches as `aboutObject` and this probe is
+#: correctly empty. A reader sent to two closed issues by a loud message chases
+#: a producer that is present and has already run.
 SUBJECT_BINDING_UNAVAILABLE = (
     "no Point or Event on this graph carries an aboutSubject edge, so "
     "'subject' is structurally empty rather than unknown. The producer is "

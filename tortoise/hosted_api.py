@@ -16752,10 +16752,11 @@ def _names_this_layer(kind: str, vocabulary: frozenset[str]) -> bool:
     NAMESPACE approval, ``_require_approved_kind`` #5475/#2714), so
     ``POST /v1/subjects {"subjectKind": "person"}`` stores ``person`` — a bare
     spelling in no layer vocabulary (``kind_layers.subject_kind_names()`` is
-    ``core:legalPerson``/``core:naturalPerson``/``core:organization``/
-    ``core:role``/``core:team``), which this function refuses until a row
-    carries it. MEASURED at this head: ``?kind=person`` answers 400 on a fresh
-    graph and 200 over the same URL once one ``person`` Subject exists.
+    ``core:agent``/``core:legalPerson``/``core:naturalPerson``/
+    ``core:organization``/``core:role``/``core:team``), which this function
+    refuses until a row carries it. MEASURED at this head: ``?kind=person``
+    answers 400 on a fresh graph and 200 over the same URL once one ``person``
+    Subject exists.
     ⛔ That residual is the deliberate direction, not an oversight: the
     alternative — admit every bare spelling — is exactly the silent
     empty-and-complete page this refusal exists to remove, because an open

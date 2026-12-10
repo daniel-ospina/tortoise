@@ -994,9 +994,13 @@ class _SemanticStage:
 _ENTITY_CONV_SYS = (
     "TASK: extract_conversation_entities\n"
     "Extract named OBJECT entities from the conversation transcript: tools, "
-    "products, documents, projects, work items (issues/PRs), skills, agents, "
+    "products, documents, projects, work items (issues/PRs), skills, "
     "workflows, agreements, standards, tags, users, etc. Do NOT extract "
-    "speakers/subjects as entities — only the things they act on or reference. "
+    "speakers/subjects as entities — only the things they act on or "
+    "reference. ⛔ An `agent` (or the harness/model that DID the acting) is a "
+    "§5 SUBJECT since #15707 — an actor identity, not a mechanism — so it has "
+    "no objectKind here: asking for it is what the closed Object vocabulary "
+    "then repairs to 'other' (`_normalize_object_kind`, warn-once).\n"
     "Object kinds: {object_kinds}\n\n"
     'Return JSON: {{"entities": [{{"name": "...", "objectKind": "...", '
     '"canonical_candidates": ["canonical variant", ...], '

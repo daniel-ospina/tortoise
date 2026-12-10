@@ -252,3 +252,11 @@ def test_the_legacy_object_lane_reports_a_kind_that_moved_to_subject(caplog):
     with caplog.at_level(logging.WARNING, logger="tortoise.extractor"):
         assert legacy._normalize_object_kind("hologram") == "other"
     assert not [r for r in caplog.records if "SUBJECT kind" in r.getMessage()]
+
+    # The warning exists because the INSTRUCTION and the closed vocab disagreed:
+    # the conversation prompt listed `agents` among the OBJECT entities the model
+    # should extract, so the model named a kind this lane then had to repair.
+    # The instruction must stop asking for it, or the repair keeps firing.
+    assert "agents," not in legacy._ENTITY_CONV_SYS, (
+        "the conversation prompt still lists `agents` among the OBJECT entities "
+        "to extract — the lane cannot carry that kind any more")
