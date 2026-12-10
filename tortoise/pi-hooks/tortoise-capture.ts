@@ -512,6 +512,41 @@ const REFUSAL_CODES = [QUOTA_EXCEEDED_CODE, COHORT_COST_CAP_CODE] as const;
 export const CAPTURE_CAPACITY_CODE = "capture_capacity_saturated";
 
 /**
+ * #14700: the server's machine-readable IN-FLIGHT-CONFLICT category
+ * (`hosted_api._CAPTURE_SESSION_IN_FLIGHT_CODE`) — the code the in-flight `409`
+ * has carried since #14704.
+ *
+ * ⛔ Why a SECOND code and not the capacity one. Both refusals arrive on
+ * `POST /v1/sessions` and both clear by waiting, which is why this client used to
+ * fold them into one anonymous `deferred` count — and that fold is the defect: a
+ * `429` says the BOX is full (wait for a slot) while a `409` says THIS session is
+ * being captured by somebody else (wait for the winner, then replay). One label
+ * for two causes is a log line nobody can triage, which is exactly what #14700
+ * measured: `HTTP 409 retry_after=30s` — no `code`, no message, no cause — beside
+ * `HTTP 429 code=capture_capacity_saturated retry_after=30s`.
+ *
+ * ⛔ The PYTHON leg names the same string (`capture_spool.CAPTURE_IN_FLIGHT_CODE`).
+ * The two legs share ONE spool directory and ONE `status.json`, so a label only
+ * one leg writes reads as an unlabelled refusal from the other — the cross-leg
+ * divergence class this file already carries three review findings about.
+ */
+export const CAPTURE_IN_FLIGHT_CODE = "capture_session_in_flight";
+
+/**
+ * The class name a `409` gets when the server sent NO category (#14700).
+ *
+ * `POST /v1/sessions` has exactly two conflicts and only one is typed: the
+ * in-flight duplicate carries `capture_session_in_flight`, and the org-POLICY
+ * conflict ("session recording is disabled for this team/graph") carries no
+ * `code` — its body is a prose sentence naming the remedy. An untyped `409` is
+ * therefore NOT assumable to be the policy one (a proxy or a gateway can conflict
+ * too), so the client names the MECHANISM it observed and leaves the server's
+ * bytes in `detail`. `capture_recording_disabled` would assert a cause this leg
+ * never saw — the same lie as describing a 409 as a capacity refusal.
+ */
+export const CAPTURE_STATE_CONFLICT_CODE = "capture_state_conflict";
+
+/**
  * #14350: the drain claim — ONE drainer per spool, across BOTH legs.
  *
  * The spool directory is shared by this leg and the Python CLI, and both drain
@@ -577,6 +612,15 @@ export interface PostResult {
   ok: boolean;
   status?: number;
   detail?: string;
+  /** #14700: the wait the server ADVERTISED on the `Retry-After` HEADER, in
+   *  seconds, unclamped — `undefined` when it advertised none. The twin of
+   *  `capture_spool.PostOutcome.retry_after_s`, and it exists for the same
+   *  reason: `POST /v1/sessions` answers two `409`s whose distinction is the WAIT,
+   *  and a pre-#14704 server puts it ONLY here, over a bare prose body. Without
+   *  it this leg cannot tell "another writer has it, wait 30 s" from "recording
+   *  is switched off for this org" on those deployments — and guessing wrote a
+   *  false `capture: BLOCKED` for the normal race (review finding). */
+  retry_after_s?: number;
   /** #12460: the PARSED 2xx body, when there was one — the only place the
    *  server's own account of a capture lives. ⛔ It is NOT a `confirmed` pair on
    *  this leg: that verdict is synthesised by the Python CLI's `_session_post`
@@ -1480,7 +1524,11 @@ async function post(
     } catch {
       // non-JSON error body — the status is enough
     }
-    return { ok: false, status: res.status, detail };
+    // #14700: the advertised wait, from the header (the body may also carry one).
+    // Total: an absent/short-circuited `headers` (every test double) answers
+    // `undefined`, and an unparseable value is not a verdict.
+    const retryAfterS = headerRetryAfter(res.headers);
+    return { ok: false, status: res.status, detail, ...(retryAfterS !== undefined ? { retry_after_s: retryAfterS } : {}) };
   } catch (err) {
     const reason = err instanceof Error && err.name === "AbortError"
       ? `timed out after ${timeoutMs / 1000}s`
@@ -1873,6 +1921,39 @@ export interface FlushSummary {
    *  difference between this and a per-entry deferral, and it is what keeps the
    *  head monotone. */
   capacity?: CapacityRefusal;
+  /** #14700: the identity of the last STATE-CONFLICT refusal (`409`) this pass
+   *  saw. `code` is ALWAYS present (see `conflictRefusal`), which is what makes
+   *  an unlabelled conflict line unreachable.
+   *
+   *  ⛔ It does NOT stop the pass and it does NOT charge nothing: a conflict is
+   *  about ONE session (two producers racing it, or an org policy refusing this
+   *  write), so the entries behind it may file perfectly well. The entry keeps its
+   *  backoff and the bytes stay in the spool: KEEP-AND-RETRY is `captureOutcome`'s
+   *  decision (#5051) under the never-destroy rule (#7708) — #14704 recorded the
+   *  server-side typed code, and THIS change adds the class, the label and the
+   *  durable record for the one class no wait clears. */
+  conflict?: ConflictRefusal;
+  /** #14700: how many conflict refusals this pass saw (a count beside the
+   *  identity, for the same reason `quotaRefusals`/`capacity` are apart). */
+  conflictRefusals?: number;
+  /** #14700: the conflict that is RECORDABLE as the box's last refusal — a `409`
+   *  whose class no client-side wait is known to clear, seen on an entry the pass
+   *  left PENDING (on its backoff clock). Mirrors `capture_spool`'s
+   *  `conflict_record`, including WHY it is a separate slot and not a flag beside
+   *  `conflict`: that field is last-WINS, so pairing it with a boolean made the
+   *  durable record depend on queue order (a pass that saw a policy `409` and then
+   *  an in-flight one recorded the in-flight code and wrote nothing).
+   *
+   *  The class test lives in `recordableConflict` — ONE predicate, the twin of
+   *  `capture_spool._is_recordable_conflict`. */
+  conflictRecord?: ConflictRefusal;
+  /** #14700: conflict-scoped deferral count. `deferred` is the PASS total (it also
+   *  counts 5xx/quota deferrals), so deriving this from it mis-reported the drain
+   *  line in both legs. */
+  conflictDeferred?: number;
+  /** #14700: conflict refusals a concurrent writer resolved inside the pass
+   *  (`entryFiled` fired) — conflict-scoped for the same reason. */
+  conflictSkipped?: number;
   discarded: DiscardRecord[];
 }
 
@@ -1882,6 +1963,17 @@ export interface CapacityRefusal {
   /** The server's machine-readable category, when its body carries one. */
   code?: string;
   /** The server's own `Retry-After` seconds, when its body carries one. */
+  retry_after?: number;
+  detail?: string;
+}
+
+/** The server's STATE-CONFLICT refusal (`409`), as the client can name it (#14700). */
+export interface ConflictRefusal {
+  status: number;
+  /** The server's own category (`capture_session_in_flight`) when it sent one,
+   *  else `capture_state_conflict`. NEVER absent — that is the whole point. */
+  code: string;
+  /** The server's own `Retry-After`/`retry_after` seconds, when it sent one. */
   retry_after?: number;
   detail?: string;
 }
@@ -5338,6 +5430,21 @@ async function flushSpoolPass(
         summary.deferred += 1;
         continue;
       }
+      // #14700: A CONFLICT IS NAMED — AND IT DOES NOT STOP THE PASS. WHICH 409 is
+      // which matters: the IN-FLIGHT duplicate is about THIS entry (two producers
+      // filing the same session id; the winner clears it in ~30 s), so it says
+      // nothing about the box; the UNTYPED 409 may be the org's recording-disabled
+      // policy, which IS box-wide but is still no reason to stop — a later pass
+      // files the queue once the policy is lifted. Either way the normal per-entry
+      // deferral below is right (attempts incremented, backoff armed, bytes kept).
+      // KEEP-AND-RETRY is `captureOutcome`'s decision (#5051) under the
+      // never-destroy rule (#7708); what THIS change adds is the class, the label
+      // on every line, and the durable record for the one class no wait clears.
+      const conflict = conflictRefusal(res);
+      if (conflict) {
+        summary.conflict = conflict;
+        summary.conflictRefusals = (summary.conflictRefusals ?? 0) + 1;
+      }
       // #12603: THE MARKER DIRECTION, on the refusal path. A retryable refusal is
       // not proof that nothing committed (#4675) — the transport bound ABANDONS
       // its handler rather than cancelling it — so this asks the ONE question the
@@ -5375,7 +5482,22 @@ async function flushSpoolPass(
         // window, the next turn's NEW content would inherit it and wait up to
         // RETRY_MAX_MS with no attempt behind it (#4714 cycle-7 review).
         summary.skipped += 1;
+        // #14700: a conflict whose content a peer filed RESOLVED inside this pass.
+        if (conflict) summary.conflictSkipped = (summary.conflictSkipped ?? 0) + 1;
         continue;
+      }
+      // #14700: decided HERE, not where the refusal was seen. The `entryFiled`
+      // branch above returns through `summary.skipped` for a conflict whose content
+      // a concurrent flush already filed — a condition that RESOLVED inside the
+      // pass, and the same rule the capacity arm's `stopped` gate states. And the
+      // CLASS test is `recordableConflict`, never the code alone (see its doc): an
+      // untyped 409 is named `capture_state_conflict`, so a code-only gate promoted
+      // a pre-#14704 in-flight race into `capture: BLOCKED`.
+      if (conflict) {
+        summary.conflictDeferred = (summary.conflictDeferred ?? 0) + 1;
+        if (!summary.conflictRecord && recordableConflict(conflict)) {
+          summary.conflictRecord = conflict;
+        }
       }
       pending.attempts = clampAttempts(meta.attempts) + 1;
       pending.next_attempt_at_ms = nowMs + backoffDelay(pending.attempts);
@@ -5556,6 +5678,198 @@ export function capacityRefusal(res: {
     ...(retryAfter !== undefined ? { retry_after: retryAfter } : {}),
     ...(detail ? { detail } : {}),
   };
+}
+
+/**
+ * The STATE-CONFLICT refusal (`409`) this failed POST represents, if any (#14700).
+ *
+ * The third sibling of `quotaRefusal` and `capacityRefusal`, and typed for the
+ * same reason: a refusal an operator must be able to TRIAGE from one log line.
+ * Before this, a `409` was classified `retryable` by status alone and fell
+ * through to the generic deferral, so the pass reported the same anonymous
+ * `deferred` count for a full box (`429`) and for a session two producers were
+ * racing (`409`), and the measured line carried no `code` at all (#14700,
+ * 2026-11-25: `HTTP 409 retry_after=30s`).
+ *
+ * ⛔ WHAT DOES **NOT** CHANGE: the retry. A `409` here is #3713's in-flight
+ * duplicate — the SAME session_id captured by a concurrent writer (measured: two
+ * capture producers installed on one box, both filing on shutdown), which the
+ * server answers with `Retry-After: 30`. The winner finishes and the retry
+ * replays. Treating the conflict as SUCCESS would be wrong (#3129: an admission
+ * inside that window reads `capture_ok=NULL` and can still fail) and
+ * terminalising it would strand a capture on a condition that clears itself, so
+ * the entry keeps its backoff and only the NAMING changes.
+ *
+ * ⛔ The BOUNDARY, stated because the trigger is the status: on a TYPED body the
+ * label is decidable (the server's own category is copied through, so the two
+ * conflicts read differently). On an UNTYPED `409` (a pre-#14704 server, an
+ * upstream proxy, any future arm) this leg can only name the class it observed —
+ * prose-matching the message is forbidden (#4614) — so both conflicts read
+ * `capture_state_conflict` with the server's bytes in `detail`. That is still
+ * strictly more than the old behaviour, which gave neither a code nor a body on
+ * the line; it is just not a decision the client can make for the server.
+ */
+export function conflictRefusal(res: {
+  status?: number | null;
+  detail?: string;
+  retry_after_s?: number;
+}): ConflictRefusal | undefined {
+  const detail = typeof res.detail === "string" ? res.detail : "";
+  const status =
+    typeof res.status === "number" && Number.isFinite(res.status) ? res.status : undefined;
+  // ⛔ THE STATUS IS THE TRIGGER — not "verbatim the capacity arm's rule": that
+  // arm triggers on a disjunction (`429` OR a body naming
+  // `capture_capacity_saturated`), while this one triggers on the status alone.
+  // Narrowing it to a typed body would leave every deployment that does not send
+  // the category unlabelled — the defect this exists to close.
+  if (status !== 409) return undefined;
+  // The WAIT is the discriminator: the body's when the server typed it (#14704
+  // repeats it there), else the header — the only place a pre-#14704 server puts
+  // it, and without this fallback the normal race on such a deployment was
+  // recorded as a standing block (review finding).
+  const retryAfter = retryAfterSeconds(detail) ?? res.retry_after_s;
+  return {
+    status: 409,
+    code: serverRefusalCode(detail) ?? CAPTURE_STATE_CONFLICT_CODE,
+    ...(retryAfter !== undefined ? { retry_after: retryAfter } : {}),
+    ...(detail ? { detail } : {}),
+  };
+}
+
+/**
+ * Is this `409` the BOX's standing state, or the entry's own race? (#14700)
+ *
+ * ONE predicate (the twin of `capture_spool._is_recordable_conflict`), so the
+ * box-vs-entry rule is stated once. On this route the two members are decidable
+ * WITHOUT prose-matching the body (#4614 forbids that):
+ *
+ *   - `capture_session_in_flight` — the server typed it: two producers raced one
+ *     session and the winner finishes in ~30 s. NOT the box's state.
+ *   - a `409` whose BODY advertises a wait (`retry_after`) with no `code` — a proxy
+ *     that drops the code, a partially-typed build. NOT recorded: a wait in the
+ *     body is the race's signature.
+ *   - a `409` with NO wait and no code — the org-policy refusal ("session recording
+ *     is disabled"). `blocked`.
+ *
+ * Keying on the code alone was the review finding that made this a function: an
+ * untyped 409 is named `capture_state_conflict`, so a code-only gate promoted a
+ * pre-#14704 in-flight race — the normal, ~35%-of-sessions case — into
+ * `capture: BLOCKED`.
+ *
+ * ⛔ THE WAIT IS READ FROM BOTH PLACES, which is why `PostResult` carries
+ * `retry_after_s`: the body's when the server typed it (#14704 repeats it there),
+ * else the `Retry-After` HEADER — the only place a pre-#14704 server puts it, over a
+ * bare prose body. Reading the header keeps the normal race on such a deployment out
+ * of the record WITHOUT prose-matching (#4614): the header is machine-readable, the
+ * sentence is not.
+ *
+ * ⚠️ THE ONE RESIDUAL: a `409` with NEITHER a `code` NOR a wait anywhere (a proxy
+ * that rewrites the body AND strips the header). It is recorded, because it is
+ * indistinguishable from the policy refusal — and a policy block that no retry
+ * clears is the error that matters. The false-warning direction is bounded: a
+ * conflict-derived record supersedes itself as soon as a pass FILES something.
+ */
+export function recordableConflict(refusal: ConflictRefusal): boolean {
+  if (refusal.code === CAPTURE_IN_FLIGHT_CODE) return false;
+  return refusal.retry_after === undefined;
+}
+
+/** Every refusal status this leg can see, mapped to a CLIENT code (#14700).
+ *
+ * The server's own `detail.code` always wins; this is the FALLBACK, and it
+ * exists so no retry line can be emitted without a label — the same table the
+ * Python leg carries (`capture_spool._REFUSAL_CODE_BY_STATUS`). */
+const REFUSAL_CODE_BY_STATUS: Readonly<Record<number, string>> = {
+  400: "capture_bad_request",
+  401: "capture_unauthorized",
+  402: QUOTA_EXCEEDED_CODE,
+  403: "capture_forbidden",
+  404: "capture_not_found",
+  405: "capture_method_not_allowed",
+  406: "capture_not_acceptable",
+  407: "capture_proxy_auth_required",
+  408: "capture_request_timeout",
+  413: "capture_payload_too_large",
+  415: "capture_unsupported_media",
+  422: "capture_unprocessable",
+  425: "capture_too_early",
+  429: CAPTURE_CAPACITY_CODE,
+};
+
+/** The out-of-range status bound, in ONE place (#14700): `refusalCode` and
+ *  `refusalCodeLine` must never disagree about the same input, and the value is
+ *  bounded BEFORE truncation so this leg matches the Python leg's `abs(status)`.
+ *  A real HTTP status is three digits; anything past 1e9 is a corrupt or hostile
+ *  value, read as "no usable answer" (the same verdict both legs give `None`). */
+function statusWithinBounds(status: number | null | undefined): status is number {
+  return typeof status === "number" && Number.isFinite(status) && Math.abs(status) <= 1e9;
+}
+
+/**
+ * The `code` a refusal LINE must print for this status (#14700).
+ *
+ * TOTAL, and never empty: a server-sent `detail.code` wins, else the class
+ * supplies one. That is the property #14700 asks for — "if a status has no code
+ * today, give it one" — because a reader must never infer a cause from a bare
+ * number, and an OPTIONAL label is exactly how the 409 came to be unlabelled.
+ *
+ * ⛔ It is a NAMING function. The retry/keep decision stays with
+ * `captureOutcome`/`mayKeepEntry`; a caller that used this to decide what to DO
+ * would be re-deriving the status table the receipt contract exists to own.
+ */
+export function refusalCode(status?: number | null, detail = ""): string {
+  const sent = serverRefusalCode(detail);
+  if (sent) return sent;
+  if (typeof status !== "number" || !Number.isFinite(status)) return "capture_no_response";
+  // ⛔ THE BOUND IS ON THE RAW VALUE, exactly as the Python leg writes it
+  // (`abs(status) > 1e9`): bounding the TRUNCATED integer first made the two legs
+  // disagree for `1e9 + 0.5` (Python `no response`, this leg
+  // `HTTP 1000000000`) — the same one-input-two-renderings class this change
+  // exists to close (review finding).
+  if (!statusWithinBounds(status)) return "capture_no_response";
+  const code = Math.trunc(status);
+  if (code >= 200 && code < 300) return "capture_landed";
+  if (code >= 300 && code < 400) return "capture_redirect";
+  // The conflict the issue is about: `conflictRefusal` already names it, and the
+  // SAME name is used here so the two surfaces cannot diverge.
+  if (code === 409) return conflictRefusal({ status: 409, detail })?.code ?? CAPTURE_STATE_CONFLICT_CODE;
+  if (code >= 500) return "capture_server_error";
+  return REFUSAL_CODE_BY_STATUS[code] ?? "capture_client_error";
+}
+
+/**
+ * The ONE rendering a retry/refusal LINE uses (#14700).
+ *
+ * `HTTP <status> code=<code>[ retry_after=<n>s]`, or `no response
+ * code=<code>` — the shape the typed capacity refusal already prints, so a
+ * reader who learned that line reads every other one the same way. Mirrors
+ * `capture_spool.refusal_label`.
+ */
+export function refusalCodeLine(status?: number | null, detail = ""): string {
+  const code = refusalCode(status, detail);
+  const head = statusWithinBounds(status) ? `HTTP ${Math.trunc(status as number)}` : "no response";
+  const wait = retryAfterSeconds(detail);
+  return `${head} code=${code}${wait === undefined ? "" : ` retry_after=${wait}s`}`;
+}
+
+/** Seconds from a `Retry-After` HEADER, or `undefined` (#14700). TOTAL: an absent
+ *  header, a response object with no `headers` (every test double), a non-string, a
+ *  negative or non-finite value all answer `undefined`; only delta-seconds is read
+ *  (the form the server sends — an HTTP-date falls back to this leg's own bounded
+ *  backoff rather than inventing a wait). Mirrors `capture_spool.header_retry_after`. */
+function headerRetryAfter(headers: unknown): number | undefined {
+  const get = (headers as { get?: (name: string) => unknown } | null | undefined)?.get;
+  if (typeof get !== "function") return undefined;
+  let raw: unknown;
+  try {
+    raw = get.call(headers, "retry-after");
+  } catch {
+    return undefined;
+  }
+  if (typeof raw !== "string" || raw.trim() === "") return undefined;
+  const value = Number(raw.trim());
+  if (!Number.isFinite(value) || value < 0) return undefined;
+  return value;
 }
 
 /**
@@ -7177,6 +7491,23 @@ function spoolHealthLine(
 function refusalLabel(reason: string | undefined): string {
   if (!reason || reason === QUOTA_EXCEEDED_CODE || reason === "402") return "quota";
   if (reason === CAPTURE_CAPACITY_CODE) return "capture capacity";
+  // #14700: the two conflict codes get their own words, byte-identical to the
+  // PYTHON leg's (`capture_spool._refusal_label`) — the two legs share one
+  // `status.json`, so a word that differs here renders one box two ways. The
+  // sameness is pinned by RUNTIME cross-leg rows — `tests/test_capture_spool.py`'s
+  // `test_the_health_line_is_the_SAME_STRING_on_both_legs` family, which asks the
+  // REAL function below about a `status.json` the Python leg wrote (the #14350
+  // capacity pattern, extended with both conflict reasons under #14700).
+  //
+  // ⛔ The words name the CLASS, never a cause. `capture_session_in_flight` is a
+  // race with another writer (clears in ~30 s); `capture_state_conflict` is a 409
+  // the server did not type, which MAY be the recording-disabled policy and may be
+  // a proxy or a pre-#14704 server — this leg cannot tell them apart without
+  // prose-matching (#4614), so it must not send the operator to reverse a policy
+  // that was never involved. Neither is "wait for a slot" (capacity) or "buy a
+  // plan" (quota).
+  if (reason === CAPTURE_IN_FLIGHT_CODE) return "capture in flight";
+  if (reason === CAPTURE_STATE_CONFLICT_CODE) return "capture state conflict";
   return reason;
 }
 
@@ -7639,6 +7970,45 @@ function reportFlush(
   for (const d of summary.discarded) {
     warn(`spool DISCARD ${d.session_id} — ${d.reason}${d.detail ? ` (${d.detail})` : ""}`);
   }
+  // #14700: the CONFLICT is named apart from capacity, on its own line, with its
+  // code. Before this a `409` reached this report as one more `deferred` — the
+  // same shape a full box produces — so "we are over quota" and "two producers
+  // raced this session" were one sentence, and the retry log carried no `code`.
+  // The sentence says what a conflict is NOT, because the operator's next action
+  // differs (wait for the racing writer / reverse the recording policy — never
+  // buy a plan).
+  if (summary.conflict) {
+    // ⛔ The three counts are DIFFERENT and the line must not conflate them: a
+    // refusal was SEEN (n), the entry went onto its backoff clock (deferred), or a
+    // concurrent writer filed the same content first (skipped) — in which case
+    // saying "deferred" would promise a retry that never happens (review finding).
+    // Rendered through `refusalCodeLine`, the ONE code-bearing formatter both legs
+    // own, so this line can never lose its `code=` (`HTTP 409
+    // code=capture_session_in_flight retry_after=30s`).
+    const n = summary.conflictRefusals ?? 1;
+    // ⛔ CONFLICT-SCOPED counts, never derived from the pass totals: `deferred`
+    // also counts 5xx/quota deferrals, so subtracting it here attributed another
+    // entry's deferral to the conflict and suppressed the skipped clause.
+    // ⛔ The CODE rendered is the RECORDABLE one, not the last entry the loop saw
+    // (review finding, both legs). `summary.conflict` is last-wins, while
+    // `conflictRecord` is the class no client-side wait clears — the one the box
+    // is actually in. Rendering the last-observed conflict made a MIXED pass
+    // name the benign in-flight race while `status.json` correctly said the
+    // recording-disabled policy. This must stay byte-identical to
+    // `__main__._cmd_session_drain`'s line (the legs share one `status.json`).
+    const shown = summary.conflictRecord ?? summary.conflict;
+    log(
+      `spool flush (${where}): capture conflict (${refusalCodeLine(
+        shown.status,
+        shown.detail,
+      )}) — ${n} refusal${n === 1 ? "" : "s"}, ` +
+        `${summary.conflictDeferred ?? 0} deferred on their own backoff clock` +
+        ((summary.conflictSkipped ?? 0) > 0
+          ? `, ${summary.conflictSkipped} already filed by a concurrent writer (skipped)`
+          : "") +
+        "; NOT a capacity refusal, nothing was dropped",
+    );
+  }
 }
 
 export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}): void {
@@ -7765,6 +8135,20 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // therefore deleted the fact. A single write point is what makes the claim
       // policy ONE rule instead of a property of four call sites.
       let next: CaptureStatus | null = null;
+      // #14700: the conflict that is RECORDABLE — set by `flushSpool` only when an
+      // entry was left PENDING and `recordableConflict` says the class has no wait
+      // that clears it. Both decisions are the Python twin's
+      // (`capture_spool.conflict_record` / `_is_recordable_conflict`), and they are
+      // deliberately NOT re-derived here from `summary.conflict`: that field is
+      // last-wins, so re-deriving made the record depend on queue order.
+      const conflictToRecord = summary.conflictRecord;
+      // ⛔ ORDER IS QUOTA > CAPACITY > CONFLICT > OK, and it is a single
+      // `if/else if` CHAIN on purpose: the capacity and conflict arms used to be
+      // two INDEPENDENT `if`s after the chain, which silently inverted the
+      // precedence to conflict > capacity > quota — so one mixed pass (entry A
+      // 409, entry B 402) wrote a different `reason` into the SHARED
+      // `status.json` depending on which leg ran last (review finding). The Python
+      // leg has always been a chain; this is that shape.
       if (summary.quota) {
         next = {
           version: 1,
@@ -7774,7 +8158,46 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           ...(summary.quota.detail ? { detail: summary.quota.detail.slice(0, 500) } : {}),
           updated_at: new Date().toISOString(),
         };
-      } else if (summary.attempted > 0 && !summary.capacity) {
+      } else if (summary.capacity) {
+        next = {
+          version: 1,
+          state: "blocked",
+          reason: summary.capacity.code ?? `${summary.capacity.status}`,
+          status: summary.capacity.status,
+          ...(summary.capacity.detail
+            ? { detail: summary.capacity.detail.slice(0, 500) }
+            : {}),
+          updated_at: new Date().toISOString(),
+        };
+      } else if (conflictToRecord) {
+        // #14700: a STATE CONFLICT whose class NO WAIT CLEARS is named with the
+        // server's `status` and its `code`, exactly like the two arms above.
+        // Before this, a `409` wrote NOTHING here — it fell through to the `ok`
+        // arm — so the only durable trace of a session the server kept refusing as
+        // conflicting was a `deferred: 1` in a console line the firing hook throws
+        // away.
+        //
+        // ⛔ WHICH conflicts are recorded is `recordableConflict`'s call (the
+        // class: no wait is known to clear it — NOT the code alone, because an
+        // untyped 409 is named `capture_state_conflict` and a pre-#14704 in-flight
+        // race lands there too); WHEN is `flushSpool`'s (only on an entry the pass
+        // left pending, or a conflict a peer resolved would be recorded — the
+        // defect `#14350`'s `capacity_stopped` gate exists to prevent). And it
+        // reads `conflictRecord`, a separate slot rather than last-wins
+        // `summary.conflict`, so the record cannot depend on queue order. `code` is
+        // ALWAYS set by `conflictRefusal`, so `reason` can never be a bare
+        // `"undefined"` — the shape #14700 is about.
+        next = {
+          version: 1,
+          state: "blocked",
+          reason: conflictToRecord.code,
+          status: conflictToRecord.status,
+          ...(conflictToRecord.detail
+            ? { detail: conflictToRecord.detail.slice(0, 500) }
+            : {}),
+          updated_at: new Date().toISOString(),
+        };
+      } else if (summary.attempted > 0) {
         // Some POST was ATTEMPTED and none of them was refused for quota, so the
         // recorded cause is superseded: the marker is the LAST OBSERVED
         // 402, not a permanent verdict. Without this, a box that was
@@ -7795,25 +8218,6 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           updated_at: new Date().toISOString(),
         };
       }
-      if (summary.capacity) {
-        // #14350: the box is at its capture ceiling. Recorded as BLOCKED with the
-        // server's own 429 so `capture: BLOCKED (n queued, 429 capture capacity)`
-        // names the cause — the same durable half the quota arm gets, for the same
-        // reason: the hook that fired this drain threw its stderr away, so a
-        // console line alone leaves the next process to re-POST to find out why
-        // nothing moved. Self-healing: a later pass with a free slot writes `ok`,
-        // and the health line clears it when the queue empties.
-        next = {
-          version: 1,
-          state: "blocked",
-          reason: summary.capacity.code ?? `${summary.capacity.status}`,
-          status: summary.capacity.status,
-          ...(summary.capacity.detail
-            ? { detail: summary.capacity.detail.slice(0, 500) }
-            : {}),
-          updated_at: new Date().toISOString(),
-        };
-      }
       // ⛔ THE CLAIM POLICY IS ONE EXPORTED FUNCTION, not four call sites: see
       // `applyClaimPolicy` for the rule and for the review finding (F1) that made it
       // a rule. The build above only decides which STATE the pass earned.
@@ -7824,7 +8228,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // as the last thing the lane logged is the misdiagnosis the supersede
       // exists to prevent.
       if (
-        summary.quota || summary.capacity ||
+        summary.quota || summary.capacity || summary.conflict ||
         (previous?.state === "blocked" && summary.attempted > 0)
       ) {
         log(captureHealthLine(spoolDir, { apiKey: cfg.apiKey }).line);
