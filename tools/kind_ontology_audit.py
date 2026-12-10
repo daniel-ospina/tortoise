@@ -32,6 +32,26 @@ sys.path.insert(0, str(_REPO))
 NEAR = 0.55
 
 
+def cell(text: str) -> str:
+    """Make `text` safe as ONE markdown table cell.
+
+    Two ways a description breaks a table, both of which produced real findings
+    (#15722) rather than rendering noise:
+
+    * an unescaped `|` in the text splits the cell, so the row silently loses
+      columns (MD056 `Expected: 4; Actual: 1`) or gains columns that are not
+      there — a definition containing `A | B` used to render as a row with a
+      truncated definition and a phantom cell;
+    * a newline in the text ends the row and turns the rest into a paragraph
+      (MD055 `Missing leading pipe` on the orphaned line).
+
+    Every cell in this document goes through here, so the table the linter sees is
+    the table the reader sees.
+    """
+    flat = " ".join((text or "").split())
+    return flat.replace("|", "\\|")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--near", type=float, default=NEAR)
@@ -82,7 +102,7 @@ def main(argv=None) -> int:
     for k, d in kinds.items():
         if re.search(r"durable belief, claim, or proposition|extraction write kind", d, re.I):
             lines.append(
-                f"| `{k}` | {d} | **true of every extracted item** — so it is always a defensible "
+                f"| `{cell(k)}` | {cell(d)} | **true of every extracted item** — so it is always a defensible "
                 "answer while the other 47 are only sometimes defensible. Offering a superordinate "
                 "class as a peer choice is the ambiguity, not the model. |"
             )
@@ -99,9 +119,9 @@ def main(argv=None) -> int:
         "|---|---|---|",
     ]
     for t, ks in sorted(dup_concepts.items()):
-        ds = [f"`{k}`: {kinds[k][:70]}" for k in sorted(ks)]
+        ds = [f"`{cell(k)}`: {cell(kinds[k][:70])}" for k in sorted(ks)]
         sameish = len({kinds[k].lower().rstrip(".") for k in ks}) == 1
-        lines.append(f"| `{t}` | {'<br>'.join(ds)} | {'identical' if sameish else '**differ — worth aligning**'} |")
+        lines.append(f"| `{cell(t)}` | {'<br>'.join(ds)} | {'identical' if sameish else '**differ — worth aligning**'} |")
     if not dup_concepts:
         lines.append("| — | (none found) | — |")
 
@@ -116,9 +136,14 @@ def main(argv=None) -> int:
         "|---|---|",
     ]
     for r, a, b in sorted(pairs, reverse=True):
-        lines.append(f"| {r} | `{a}` — {kinds[a][:60]} <br> `{b}` — {kinds[b][:60]} |")
+        lines.append(f"| {cell(str(r))} | `{cell(a)}` — {cell(kinds[a][:60])} <br> `{cell(b)}` — {cell(kinds[b][:60])} |")
     if not pairs:
-        lines.append("| — | (none above threshold) | — |")
+        # ⛔ TWO cells, not three: §3's table has two columns (`similarity | kinds`).
+        # This row was a copy of §4's THREE-column fallback, so on the first run where
+        # the owner's ruling drove the pairs to zero it emitted MD056 (Expected: 2;
+        # Actual: 3) — i.e. the generator would have dropped a fresh finding into the
+        # required `docs` check at exactly the moment the audit reached its goal (#15722).
+        lines.append("| — | (none above threshold) |")
 
     lines += [
         "",
@@ -128,7 +153,7 @@ def main(argv=None) -> int:
         "|---|---|---|",
     ]
     for k, target, d in xrefs:
-        lines.append(f"| `{k}` | `{target}` | {d} |")
+        lines.append(f"| `{cell(k)}` | `{cell(target)}` | {cell(d)} |")
     if not xrefs:
         lines.append("| — | — | (none) |")
 
@@ -150,11 +175,16 @@ def main(argv=None) -> int:
         "",
         "| row | gold said | model said | owner |",
         "|---|---|---|---|",
-        "| 15 | `core:decision` | `architecture` | **model right** — *\"Routing is rule-based rather than LLM-based, chosen",
-        "  for determinism…\"* is the **outcome** of a decision, and a decision is an **event of choosing between options**;",
-        "  here there is no act of choosing, only the result. |",
-        "| 1, 2 | `agent-ops:rule` | `architecture` | **model right** — *\"The Coordinator never spawns an agent; it posts a",
-        "  Slack message…\"* is a structural description. |",
+        # ⛔ ONE PHYSICAL LINE PER ROW (#15722). These rows were hard-wrapped across
+        # three source lines, so every continuation line had no leading pipe and the
+        # table lost its columns (MD055/MD056) — the `owner` column, the whole point
+        # of the row, was missing from the rendered doc. MD013 (line length) is off
+        # in .markdownlint-cli2.jsonc, so a long row is free; a wrapped one is not.
+        "| 15 | `core:decision` | `architecture` | **model right** — *\"Routing is rule-based rather than LLM-based, "
+        "chosen for determinism…\"* is the **outcome** of a decision, and a decision is an **event of choosing between "
+        "options**; here there is no act of choosing, only the result. |",
+        "| 1, 2 | `agent-ops:rule` | `architecture` | **model right** — *\"The Coordinator never spawns an agent; it "
+        "posts a Slack message…\"* is a structural description. |",
         "",
         "**⇒ At least 3 of the 25 gated \"misses\" are gold errors**, so the measured ceiling (15/25) is an **undercount**",
         "of the model's real accuracy.",

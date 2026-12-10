@@ -132,7 +132,11 @@ def main(argv=None) -> int:
         ]
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text("\n".join(out) + "\n")
+    # ⛔ The block list ends with a `---` separator and the blank line that follows
+    # it, which used to leave TWO blank lines at EOF and was a real MD012 finding
+    # (#15722). The separator belongs BETWEEN blocks; a trailing one is structure
+    # that runs off the end of the document. Strip the tail instead of emitting it.
+    args.out.write_text("\n".join(out).rstrip("\n") + "\n")
     print(f"wrote {args.out} — {len(misses)} blocks")
     return 0
 
