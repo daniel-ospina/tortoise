@@ -71,6 +71,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from .alias_policy import LEGAL_SUFFIXES
 from .entity_resolver import normalize_entity_name
 
 logger = logging.getLogger(__name__)
@@ -103,16 +104,15 @@ __all__ = [
 #: different question and must say so.
 BATCH_BOUNDARY = "document"
 
-#: Legal-form suffixes the ALIAS rule may strip. Deliberately NARROW: only
+#: Legal-form suffixes the ALIAS rule may strip. ⛔ ONE DECLARATION (#15708):
+#: the set lives in :mod:`tortoise.alias_policy` (the shared alias policy) and is
+#: re-exported here for back-compat, because two copies of this value is how
+#: ``Acme Corp`` grounds on one path and not another. Deliberately NARROW: only
 #: corporate forms, never ``group`` / ``holdings`` / ``international``, which
 #: routinely denote a DIFFERENT legal entity from the bare name (``Acme Group``
 #: is not automatically ``Acme``). ``#14910``'s acceptance case is ``Acme`` /
 #: ``Acme Corp`` — that is what this set encodes, and nothing wider.
-CORPORATE_SUFFIXES: frozenset[str] = frozenset({
-    "inc", "incorporated", "corp", "corporation", "co", "company",
-    "ltd", "limited", "llc", "plc", "gmbh", "ag", "sa", "sas", "bv", "nv",
-    "ab", "oy", "aps", "pty",
-})
+CORPORATE_SUFFIXES: frozenset[str] = LEGAL_SUFFIXES
 
 #: The predicates that make a mention's SCOPE (its container/parent). Read off
 #: ``docs/ONTOLOGY.md`` §2's structural table — ``hasPart`` is the canonical
