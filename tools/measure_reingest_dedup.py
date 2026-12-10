@@ -126,7 +126,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 #: `paraphrase_skipped_folds` was added. A comparison across a version change is
 #: refused by :func:`compare` rather than graded, because a metric that did not
 #: exist cannot have "improved".
-SCHEMA_VERSION = 3
+#: 4 — `canonical_content_mutated` was DELETED (the ledger can never mutate a
+#: stored content, so the field could only ever read False: an inert self-report
+#: on the D12/O4 property, now declared in `coverage.does_not_measure`), and
+#: `exact_different_url_skipped_folds` was graded — the axis published the
+#: primary leg's skipped folds and no metric read them.
+SCHEMA_VERSION = 4
 ISSUE = "15700"
 TOOL = "measure_reingest_dedup"
 
@@ -272,14 +277,24 @@ class IsolationError(RuntimeError):
 
 # ── Small helpers ───────────────────────────────────────────────────────────
 
-def _git(*args: str) -> str:
+def _git(*args: str) -> str | None:
+    """Git's answer, or ``None`` when git COULD NOT ANSWER.
+
+    ⛔ Never ``""`` on failure. `_head()` publishes `dirty` from this, and
+    `"" -> bool("") -> False` turns "could not ask" into "verified clean" — a
+    measurement taken where git timed out (a loaded cell) or in a non-git
+    checkout is then recorded as clean AT A COMMIT, which is the exact
+    false-clean the dirty-receipt warning exists to prevent, on the one path
+    where it matters most. Measured in review: with git failing, `_head()` was
+    `{'commit': '', 'branch': '', 'dirty': False}`.
+    """
     try:
         out = subprocess.run(
             ["git", *args], cwd=REPO_ROOT, capture_output=True, text=True,
             timeout=30, check=False)
     except (OSError, subprocess.SubprocessError):
-        return ""
-    return out.stdout.strip() if out.returncode == 0 else ""
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
 
 
 def _utc_now() -> str:
@@ -720,7 +735,6 @@ def _axis_paraphrase_reingest(*, first_source: str = "session:doc-03",
     """
     ledger = _ClaimLedger()
     first = [ledger.ingest(s, first_source) for s in GOAL_WORDING_A_SENTENCES]
-    canonical = {p["content"] for p in ledger.points.values()}
 
     second = [ledger.ingest(s, second_source)
               for s in GOAL_WORDING_B_SENTENCES]
@@ -751,8 +765,14 @@ def _axis_paraphrase_reingest(*, first_source: str = "session:doc-03",
             "folded": sum(
                 1 for r in second if not r["minted"] and not r["skipped_fold"]),
             "skipped_folds": sum(1 for r in second if r["skipped_fold"]),
-            "canonical_content_mutated": bool(
-                canonical - {p["content"] for p in ledger.points.values()}),
+            # ⛔ NOT a content-mutation probe. `canonical_content_mutated` used
+            # to sit here and could only ever read False: this ledger never
+            # assigns to a stored `content` (an ADD seeds a new point, a fold
+            # appends a source), so the D12/O4 question "does a fold preserve
+            # the surviving Point's content" was answered by construction and a
+            # reader took `false` as evidence about the PRODUCT's merge write
+            # path. Deleted, like `reingest_llm_calls`; `coverage.
+            # does_not_measure` declares the property unmeasured here.
         },
         "narrow_pair": {
             "wording_a": PARAPHRASE_A,
@@ -763,9 +783,9 @@ def _axis_paraphrase_reingest(*, first_source: str = "session:doc-03",
         "disclosures": [
             "retrieval: oracle — a paraphrase that misses here was REFUSED by "
             "the decision ladder, not starved by retrieval.",
-            "A paraphrase that folds must not mutate the surviving Point's "
-            "content (D12/O4); the ledger reports that as "
-            "canonical_content_mutated.",
+            "D12/O4 CONTENT PRESERVATION is NOT measured here: this ledger "
+            "never rewrites a stored content, so it cannot observe whether the "
+            "product's fold path does. See coverage.does_not_measure.",
         ],
     }
 
@@ -947,10 +967,12 @@ def _axis_authored_parity(*, db_path: str) -> dict[str, Any]:
 # ── Receipt assembly ────────────────────────────────────────────────────────
 
 def _head() -> dict[str, Any]:
+    status = _git("status", "--porcelain")
     return {
         "commit": _git("rev-parse", "HEAD"),
         "branch": _git("rev-parse", "--abbrev-ref", "HEAD"),
-        "dirty": bool(_git("status", "--porcelain")),
+        # None = UNKNOWN provenance, never "clean": see `_git`.
+        "dirty": None if status is None else bool(status),
     }
 
 
@@ -970,6 +992,15 @@ def _metrics(receipt: dict[str, Any]) -> dict[str, Any]:
             axes["exact_reingest"]["different_url"]["point_delta"],
         "exact_different_url_source_link_delta":
             axes["exact_reingest"]["different_url"]["source_link_delta"],
+        # ⛔ The PRIMARY (content-addressed) cross-URL leg's skipped folds. It
+        # was published on the axis and read by NOTHING: the minted leg's
+        # count was graded, this one was not, and `source_link_delta` cannot
+        # stand in for it because it is a `higher` metric — ANY nonzero value
+        # reads as the good thing, so a receipt that skipped 2 of 3 folds (the
+        # second document's source witness lost twice) still published
+        # `precision_clean=True` and an unchanged `baseline_failures`.
+        "exact_different_url_skipped_folds":
+            axes["exact_reingest"]["different_url"]["skipped_folds"],
         # ⛔ NOT a graded metric, and deliberately absent from METRIC_DIRECTIONS:
         # the dedup ladder consults no model today (0 is the DEFECT), so
         # `direction=zero` would brand the intended fix a regression while
@@ -1025,6 +1056,7 @@ METRIC_DIRECTIONS: dict[str, str] = {
     "exact_same_url_source_link_delta": "zero",
     "exact_different_url_point_delta": "zero",
     "exact_different_url_source_link_delta": "higher",
+    "exact_different_url_skipped_folds": "zero",
     "exact_minted_id_point_delta": "zero",
     "exact_minted_id_source_link_delta": "higher",
     "exact_minted_id_skipped_folds": "zero",
@@ -1071,6 +1103,12 @@ COVERAGE: dict[str, Any] = {
         "`hard_never_across_difference` (Work Unit 1.1): the extracted guard "
         "does not exist yet, so axis 3 grades the boundary functions it will be "
         "extracted FROM (`_boundary`/`fold_allowed`/`supersede_allowed`).",
+        "D12/O4 CONTENT PRESERVATION across a fold: the axes run an in-process "
+        "ledger whose fold only APPENDS a source, so it cannot answer whether "
+        "the product's merge write path rewrites the surviving Point's content "
+        "(`_ClaimLedger.ingest` never assigns a stored `content`, which is why "
+        "the old `canonical_content_mutated` field could only ever read False). "
+        "Measuring that needs the real SDK door, not this ledger.",
         "PROVENANCE: per-link quotes, `Point.quote` vs `public.relation.quote`, "
         "`lastExtractedFingerprint` replay (Work Units 1.2/1.3) — no metric here "
         "reads either store.",
@@ -1197,6 +1235,10 @@ def _verdict(metrics: dict[str, Any]) -> dict[str, Any]:
             # the shipped handler skips the fold — the same defect as a skipped
             # paraphrase fold, on the other axis.
             and metrics["exact_minted_id_skipped_folds"] == 0
+            # the SAME witness-loss guard on the primary cross-URL leg: a
+            # skipped fold there loses doc-06's provenance while `point_delta`
+            # stays 0 and `source_link_delta` stays nonzero.
+            and metrics["exact_different_url_skipped_folds"] == 0
             and metrics["paraphrase_narrow_folded"]
             and metrics["authored_paraphrase_folded"]
         ),
@@ -1223,6 +1265,8 @@ def _verdict(metrics: dict[str, Any]) -> dict[str, Any]:
                  metrics["exact_same_url_source_link_delta"]),
                 ("exact_different_url_duplicate",
                  metrics["exact_different_url_point_delta"]),
+                ("exact_different_url_witness_lost",
+                 metrics["exact_different_url_skipped_folds"]),
                 ("exact_minted_id_duplicate",
                  metrics["exact_minted_id_point_delta"]),
                 ("paraphrase_not_folded", metrics["paraphrase_duplicate_points"]),
@@ -1718,7 +1762,11 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             "metric(s) present in both receipts but not gradable: "
             + ", ".join(sorted(ungraded_orderable)))
     dirty_before = (before.get("head") or {}).get("dirty")
-    if dirty_before:
+    if dirty_before is None:
+        warnings.append(
+            "the BEFORE receipt records NO tree state (`head.dirty` is null) — "
+            "its numbers cannot be attributed to a clean commit")
+    elif dirty_before:
         warnings.append(
             "the BEFORE receipt was measured on a DIRTY tree — its numbers "
             "describe uncommitted content")
@@ -1729,7 +1777,12 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     # uncommitted. Warned (not refused), like its BEFORE sibling — the numbers
     # are still a real measurement, of a tree that is not the commit.
     dirty_after = (after.get("head") or {}).get("dirty")
-    if dirty_after:
+    if dirty_after is None:
+        warnings.append(
+            "the AFTER receipt records NO tree state (`head.dirty` is null — "
+            "git could not answer when it was measured) — the improvement it "
+            "reports cannot be attributed to the commit it names")
+    elif dirty_after:
         warnings.append(
             "the AFTER receipt was measured on a DIRTY tree — the numbers this "
             "comparison grades describe uncommitted content, so an improvement "
@@ -1772,10 +1825,13 @@ def render_summary(receipt: dict[str, Any]) -> str:
     v = receipt["verdict"]
     head = receipt.get("head") or {}
     offline_calls = receipt["cost"]["offline_adjudication_calls"]
+    if head.get("dirty") is None:
+        head_marker = " (tree state unknown)"
+    else:
+        head_marker = " (dirty tree)" if head.get("dirty") else ""
     lines = [
         f"#15700 WU0 — re-ingest dedup baseline · mode={receipt['mode']} · "
-        f"head={(head.get('commit') or '?')[:12]}"
-        f"{' (dirty tree)' if head.get('dirty') else ''}",
+        f"head={(head.get('commit') or '?')[:12]}{head_marker}",
         "",
         "| axis | metric | value |",
         "|---|---|---|",
@@ -1788,7 +1844,8 @@ def render_summary(receipt: dict[str, Any]) -> str:
         f"| 1 exact (other URL) | point delta | "
         f"{m['exact_different_url_point_delta']} |",
         f"| 1 exact (other URL) | source-link delta | "
-        f"{m['exact_different_url_source_link_delta']} |",
+        f"{m['exact_different_url_source_link_delta']} "
+        f"({m['exact_different_url_skipped_folds']} fold(s) skipped → witness lost) |",
         f"| 2 paraphrase | duplicate points | "
         f"{m['paraphrase_duplicate_points']} |",
         f"| 2 paraphrase | source attachments | "
@@ -1844,6 +1901,8 @@ def _side_label(side: dict[str, Any]) -> str:
     ``abc123 -> abc123`` with nothing saying the second number is uncommitted.
     """
     commit = (side.get("commit") or "?")[:12]
+    if side.get("dirty") is None:
+        return f"{commit} (tree state unknown)"
     return f"{commit} (dirty tree)" if side.get("dirty") else commit
 
 

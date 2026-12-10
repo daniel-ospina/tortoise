@@ -256,6 +256,14 @@ def test_the_receipt_keeps_precision_separate_from_recall(receipt):
     # Separately derived, so they are ALLOWED to differ — and a fold that
     # skipped links nothing, so it can never count as an attachment.
     assert corpus["source_attachments"] <= corpus["folded"]
+    # ⛔ And the D12/O4 content-preservation question is NOT answered here: the
+    # ledger never rewrites a stored content, so `canonical_content_mutated`
+    # could only ever read False — an inert self-report a reader took as
+    # evidence about the PRODUCT's fold write path. Deleted, and declared
+    # unmeasured, like `reingest_llm_calls`.
+    assert "canonical_content_mutated" not in corpus
+    assert any("CONTENT PRESERVATION" in entry
+               for entry in receipt["coverage"]["does_not_measure"])
 
     # The two id spellings answer different questions and are both reported:
     # the shipped handler gates the fold on the surviving Point's `pt_` prefix,
@@ -277,6 +285,22 @@ def test_the_receipt_keeps_precision_separate_from_recall(receipt):
     # so a before/after comparison can never move for a run-to-run reason.
     assert baseline._axis_exact_reingest() == receipt["axes"]["exact_reingest"]
     assert baseline._axis_never_across() == receipt["axes"]["never_across"]
+
+
+def test_a_receipt_whose_provenance_is_UNKNOWN_never_reads_as_clean(receipt):
+    """`_git()` failing is "we could not ask", never "verified clean".
+
+    ⛔ `_git()` used to return `""` on OSError / a 30 s timeout / a non-zero
+    exit, and `_head()` folded that into `dirty: False` at commit `""` — so a
+    measurement taken where git could not answer (a loaded cell, a non-git
+    checkout) published provenance nobody could verify, and the dirty-receipt
+    warning could never fire for it. The marker is what a reader acts on.
+    """
+    blind = json.loads(json.dumps(receipt))
+    blind["head"]["dirty"] = None
+    assert "tree state unknown" in baseline.render_summary(blind)
+    blind["head"]["dirty"] = True
+    assert "dirty tree" in baseline.render_summary(blind)
 
 
 def test_the_verdict_names_every_failing_graded_metric(receipt):
@@ -304,10 +328,14 @@ def test_the_verdict_names_every_failing_graded_metric(receipt):
                           ("authored_exact_folded",
                            "authored_exact_not_folded"),
                           ("authored_bypass_minted",
-                           "authored_bypass_not_minted")):
+                           "authored_bypass_not_minted"),
+                          ("exact_different_url_skipped_folds",
+                           "exact_different_url_witness_lost")):
         verdict = baseline._verdict(dict(base, **{metric: _red_value(metric)}))
         assert label in verdict["baseline_failures"], metric
-        if metric in ("exact_minted_id_skipped_folds", "paraphrase_skipped_folds"):
+        if metric in ("exact_minted_id_skipped_folds",
+                      "exact_different_url_skipped_folds",
+                      "paraphrase_skipped_folds"):
             assert verdict["recall_clean"] is False, metric
 
     # ⛔ The CLASS, not the three instances: every graded metric reddened on its
@@ -447,7 +475,8 @@ def test_comparison_grades_each_metric_in_its_own_direction():
     def _receipt(**over):
         base = _clean_metrics()
         base.update(over)
-        return {"mode": "offline", "head": {"commit": "test"}, "metrics": base}
+        return {"mode": "offline", "head": {"commit": "test",
+                                              "dirty": False}, "metrics": base}
 
     # A genuine improvement: the paraphrase folds, nothing else moves.
     improved = baseline.compare(
@@ -617,8 +646,27 @@ def test_comparison_grades_each_metric_in_its_own_direction():
                for warning in dirty["warnings"])
     assert "dirty tree" in baseline.render_comparison(dirty)
     # …while a clean pair says neither.
-    assert not any("DIRTY" in warning for warning in clean_pair["warnings"])
+    assert clean_pair["warnings"] == []
     assert "dirty tree" not in baseline.render_comparison(clean_pair)
+
+    # ⛔ PROVENANCE UNKNOWN IS NOT "CLEAN". `_git()` returns None when git
+    # cannot answer (a 30 s timeout on a loaded cell, no git, a non-zero exit);
+    # `_head()` used to fold that into `dirty: False`, publishing "verified clean
+    # at a commit" for a measurement nobody could attribute. It is a warning on
+    # both sides and a marker in both renderers, never silence.
+    unknown: dict = {}
+    real_git = baseline._git
+    try:
+        baseline._git = lambda *args: None
+        unknown = baseline._head()
+    finally:
+        baseline._git = real_git
+    assert unknown["dirty"] is None and unknown["commit"] is None
+    no_state = _receipt()
+    no_state["head"] = {"commit": "test"}
+    blind = baseline.compare(_receipt(), no_state)
+    assert any("NO tree state" in warning for warning in blind["warnings"])
+    assert "tree state unknown" in baseline.render_comparison(blind)
 
     # Two receipts from different instruments are not a before/after at all.
     other_mode = _receipt()
