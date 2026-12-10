@@ -111,8 +111,10 @@ file.
 The corpus is a **fixture generator** — hermetic, deterministic seeds, sealed gold, committed
 `_manifest.json`. It is pinned **by fixture revision, not by a graph dump**: a graph dump would carry
 a store's state, its 10,000-row read cap, and a date, and none of those are reproducible on a
-re-run. `fixtures_hash` is the pin, and `tools/capstone_preregistration_check.py` re-derives it
-(§7) so a corpus change cannot pass silently.
+re-run. `fixtures_hash` is the pin, and `tools/capstone_preregistration_check.py` used to re-derive it
+(§7) so a corpus change could not pass silently. ⚠️ STATUS (#15731): that checker was DELETED under the
+`#14948` ruling, so nothing re-derives the hash in CI any more; §7 carries the same note where its
+command is written.
 
 ### 1.2 The before-figure, and the mismatch this section exists to prevent
 
@@ -211,8 +213,13 @@ one door with an optional HTTP boundary in front of it. The probe drives `sdk.ca
 the SDK side of that one door. The `m2` lane (`_extract_session_llm` → `tortoise/extractor.py`) is the
 **opt-in, non-default** extractor and is *not* the door.
 
-Every citation above is resolved from the tree by `tests/test_7949_c2_door.py`, not typed — a renamed
-or relocated function reds that suite.
+Every citation above was resolved from the tree by `tests/test_7949_c2_door.py`, not typed — a renamed
+or relocated function redded that suite.
+
+> ⚠️ **STATUS (#15731, 2026-12): each present-tense claim below about `tests/test_7949_c2_door.py` is
+> HISTORICAL.** That suite was DELETED with the rest of the `#7949`/`#9075` document-pin suite under the
+> `#14948` ruling, so nothing reds if a name or a section-1.5 citation stops resolving. The claims are
+> kept as the record of what was checked when the door census was written.
 
 #### 1.6.2 The seam set, as the CODE resolves it at this head
 
@@ -259,11 +266,11 @@ cycle-11 review findings (`TORTOISE_CONTEXT_ENRICH`/`TORTOISE_JSON_MODE`, then `
 then `TORTOISE_IDENTIFIER_TOKENS`, then `TORTOISE_SUBJECT_TAU_HI`/`_LO`, then
 `TORTOISE_STATE_VALUE_VERBATIM`) each sits on the acceptance
 path and was in no pin, no ledger row and no closure. The authoritative list is
-`capstone_measure.DOOR_PINNED_OFF` / `DOOR_PINNED_ON`, which `tests/test_7949_c2_door.py` resolves
+`capstone_measure.DOOR_PINNED_OFF` / `DOOR_PINNED_ON`, which `tests/test_7949_c2_door.py` resolved
 against the tree — this sentence is the reader's map, not the control. The set
 is CLOSED over the **measurement modules the path renders with**, and what
-`tests/test_7949_c2_door.py` enforces **mechanically is the CENSUS over that
-list, not the list's membership**: `path_modules` is a hand-maintained tuple, and every
+`tests/test_7949_c2_door.py` enforced **mechanically was the CENSUS over that
+list, not the list's membership** (⚠️ both are HISTORICAL per the STATUS note above): `path_modules` is a hand-maintained tuple, and every
 `TORTOISE_*` read inside those modules must be classified (an arm seam, a pin, a declared input, or
 an acknowledged non-seam with a stated reason) or the suite reds. Membership is hand-kept, so a read
 added to a module *outside* that tuple is **not** caught by it — stated plainly rather than left to
@@ -553,8 +560,8 @@ marker under this pinned lexeme set (case-insensitive, word-bounded): `probably`
 `at least`, `up to`, `no more than`, `unless`, `except`, `only`, `until`, `tentative`, `pending`,
 `assuming`, `depending on`, `should`, `must`, `need to`. The set is **declared here, before the run**,
 because choosing it after seeing which markers survived is the whole failure mode. 29 is a usable
-denominator (the 4-edge disaster was 4); §7's check re-derives it, so a corpus change cannot move it
-silently.
+denominator (the 4-edge disaster was 4); §7's check re-derived it, so a corpus change could not move it
+silently. ⚠️ STATUS (#15731): that check was DELETED with its tool, so nothing re-derives it now.
 
 **Two thresholds, both required.** `>= 0.90` **ratio** *and* `>= 0.80` **raw absolute**. The ratio alone
 is degenerate — two arms that both recover 20% give a ratio of 1.0 and would read as a pass while the

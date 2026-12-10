@@ -5877,8 +5877,8 @@ jobs:
   # workflow by LINE (the aggregate's `needs:` above all, the load-bearing surface
   # I5 names), and `tests/test_ci_new_failure_gate.py` asserted every cite LANDED on
   # the line it named. ⚠️ #15731 deleted that pin under the #14948 ruling and
-  # de-numbered its cites to `python-ci-gate.needs`. The tree's remaining line numbers
-  # are still graded by `tests/test_ci_runner_x64_install.py`. Appending here shifts nothing above it;
+  # de-numbered its cites to `python-ci-gate.needs`; the register still grades
+  # `docs/ops/ci-wall-clock.md`'s cites. Appending here shifts nothing above it;
   # inserting beside the other gate jobs would renumber all of them.
   ruff:
     # #15475 added this job without the fork-PR guard #15267/#15408 made a property of EVERY

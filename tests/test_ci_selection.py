@@ -22196,8 +22196,10 @@ def test_the_required_aggregate_cannot_be_silenced():
     # skipped — which its own table passes (#5219). So a pool/self-hosted label on this job is
     # the #10911 wedge (a context that sits `queued` on a job the one required check waits on),
     # and it is the runner rule of the arm this PR reduced, whose subject was the JOB and not the
-    # deleted step. MEASURED: no other test read `_HOSTED_RUNNERS` (`git grep` at this head), and
-    # no test asserted this job's RUNNER at all before this arm was restored (#15731 review round 4).
+    # deleted step. MEASURED: no OTHER test reads `_HOSTED_RUNNERS` (`git grep` at this head), and the
+    # generic runner snapshot does already pin this job — `tests/test_fork_pr_pool_guard.py`'s
+    # `_RUNS_ON_SNAPSHOT` carries `"python-ci.yml:changes": 'ubuntu-latest'`. What this arm adds is the
+    # RULE, stated on the job the reduction touched, rather than only in a snapshot key (#15731 review round 4).
     assert jobs["changes"].get("runs-on") in _HOSTED_RUNNERS, (
         "`changes` must stay on a GitHub-hosted runner — a stub shell there emits empty selector "
         "outputs, which the required aggregate reads as legs it may skip: "

@@ -25,6 +25,15 @@ in-scope items, E2E-1…8, D-S1…D-S5) · `03-test-design.md` / **#11454** (18 
 > "quality is caught at each step, not at a single terminal coherence review" — is preserved:** four gates, not
 > one. Recorded so this is not mistaken for a skip.
 
+> ⚠️ **STATUS (#15731, 2026-12): every `tools/capstone_preregistration_check.py` citation in this plan
+> is HISTORICAL.** The checker and its CI step were DELETED with the rest of the `#7949`/`#9075`
+> document-pin suite under the `#14948` ruling ("measuring the artifact is not measuring the product"),
+> so the line numbers this plan cites (`:404`, `:592`, `:4035-4040`, `:4083-4090`, `:4028-4090`) name a
+> file that no longer exists, and **nothing refuses the cells they describe**. They are kept as the
+> record of what the gate enforced when these rows were written; re-read them from git at a
+> pre-#15731 commit if needed. Where a sentence below says the gate "refuses" something, read it as
+> "refused, while it existed".
+
 ---
 
 ## 1 · User Journeys
@@ -447,6 +456,10 @@ conclusion is unchanged and the mechanism is a refusal rather than a drag. **The
 being REQUIRED rows in the prereg GATE**; the ten rows are a cardinality claim about the table, not about the gate.
 
 ⛔ **A sixth artifact moves, and this list omitted it: `REGISTERED_NON_BAR_ROWS`.**
+⚠️ **STATUS (#15731, 2026-12): the two arms described in this paragraph were DELETED** with
+`tools/capstone_preregistration_check.py` and the rest of the `#7949`/`#9075` document-pin suite under the
+`#14948` ruling, so nothing refuses an inverted `UNMEASURED(...)` cell any more. The paragraph is kept as
+the record of what the gate enforced when these rows were written.
 `capstone_preregistration_check.py:404` pins `REGISTERED_NON_BAR_ROWS = frozenset({"A4"})`, and two arms make it
 load-bearing rather than decorative:
 
