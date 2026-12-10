@@ -1785,6 +1785,19 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # tests/test_measure_4211_session_hierarchy.py::
              # test_a_tool_only_diff_selects_this_pin.
              "tools/measure_4211_session_hierarchy.py",
+             # #15700 WU0: the re-ingest dedup baseline instrument. Same
+             # silent-drop class as the two rows above, and MEASURED before this
+             # entry: `select(["tools/measure_reingest_dedup.py"], "pull_request",
+             # manifest)` -> `surfaces: []`, `test_15700_baseline_script.py`
+             # ABSENT, because `tools/` is swallowed by NON_PYTHON_PREFIXES. So
+             # the one diff that can silently break the before/after evidence
+             # Work Unit 5 must attach (a wrong gate transcription, a metric
+             # that stops reading, a receipt field that stops being measured)
+             # would run none of its own pins. With the entry:
+             # `surfaces=['core']` and the file is selected. Pinned by
+             # tests/test_15700_baseline_script.py::
+             # test_a_tool_only_diff_selects_its_own_pins.
+             "tools/measure_reingest_dedup.py",
              # #15492 review: the disposable-tenant tool. Same silent-drop class as the two rows
              # above, and MEASURED before this entry —
              # `select(["tools/scratch_tenant.py"], "pull_request", manifest)` -> `surfaces: []`,
