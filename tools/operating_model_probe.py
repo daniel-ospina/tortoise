@@ -71,7 +71,6 @@ def score(rows: list[dict], embed_list: dict, threshold: float) -> dict:
 
     results = []
     for r in rows:
-        rw = set(S.content_words(r["text"]))
         best, best_ratio = None, 0.0
         for p in pts:
             text = str(p.get("content") or p.get("name") or "")
