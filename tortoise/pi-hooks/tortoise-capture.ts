@@ -486,7 +486,8 @@ export const SPOOL_STATUS_FILE = "status.json";
  * re-cuts exactly what that bound exists to keep whole (#14700 review, P2-5).
  * The Python twin hit the same defect one file over and fixed it the same way
  * (`capture_spool._STATUS_DETAIL_CHARS`, 8192 = its transport's widest arm); both
- * legs write ONE `status.json`, so 500 here turned a 515-char graph-layer `409`
+ * legs write ONE `status.json`, so 500 here turned a 507-char graph-layer `409`
+ * (the `g_<26hex>` id `_provision_graph` mints — the shape that actually overflows)
  * that arrived whole on the Python leg into a mid-JSON fragment on this one — and
  * the reader that parses it (`serverRefusalField`) then had to recover from a cut
  * this layer made.
