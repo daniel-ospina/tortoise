@@ -59681,6 +59681,23 @@ class TortoiseSDK:
         # instrument still answers terminality; only the wording is local. The
         # `except` cannot catch an absent/operator verdict — `missing_ok=True` and
         # `allow_operator=True` leave terminality as the guard's only raise.
+        # ── #15691: this door is a BELIEF-write seam ──
+        # `update_knowledge(id, **props)` lands here, and a content CORRECTION
+        # (an :Event's payload, a :Point's `content`) changes what a claim was
+        # built from. Until #15691 this method applied `SET n += $props`, emitted
+        # its record and marked nothing, so `ep_dirty`/`ep_version` were
+        # untouched and the next recompute read the pre-correction graph. One
+        # entry per label whose write LANDED; the ids are resolved AFTER the
+        # loop (`_belief_point_ids`), because which node was hit is known only
+        # then (and a re-key moves its address).
+        # ⛔ NOT the lifecycle (`status`) arm: it writes in its own pre-loop
+        # statement and then strips the key, so it is not a `props` landing at
+        # all. Recording it here would mark a claim the write may be
+        # TERMINALIZING — measured: the flag then survives a converged local pass
+        # AND a full pass, because EP never selects a terminal claim's factor, so
+        # the root is permanent (the #2422 class this PR exists to remove). That
+        # gap is FILED, not absorbed — #15792 (#15768 review P1; see ep.py's
+        # `SCENARIO_DOES_NOT_INVALIDATE_ON`).
         _lifecycle_rendered = lifecycle_props_by_rendering(
             props, _GUARDED_LIFECYCLE_PROPS)
         _lifecycle_fields = sorted(_lifecycle_rendered)
@@ -60948,15 +60965,6 @@ class TortoiseSDK:
         # return through it (the re-key guard is kept general and defensively
         # covers `eventId` should that ban ever be lifted).
         post_write_id = id_val
-        # ── #15691: this door is a BELIEF-write seam ──
-        # `update_knowledge(id, **props)` lands here, and a content CORRECTION
-        # (an :Event's payload, a :Point's `content`) changes what a claim was
-        # built from. Until #15691 this method applied `SET n += $props`, emitted
-        # its record and marked nothing, so `ep_dirty`/`ep_version` were
-        # untouched and the next recompute read the pre-correction graph. One
-        # entry per label whose write LANDED; the ids are resolved AFTER the
-        # loop (`_belief_point_ids`), because which node was hit is known only
-        # then (and a re-key moves its address).
         _landed: list[tuple[str, str, str]] = []
         # ── #3590 / #3377: a rename is a JOURNALED mutation on the stable id ──
         # The graph write below applies `name` like any other prop, and the
@@ -61375,9 +61383,18 @@ class TortoiseSDK:
                         # Same re-key case as the `id`-addressed branch above: the
                         # matched key is one this write rewrote.
                         post_write_id = props[match_prop]
-                    # #15691: the write LANDED on this label — `post_write_id`
-                    # IS the address it leaves behind (the re-key above included).
-                    _landed.append((label, match_prop, post_write_id))
+                    # #15691: the write LANDED on this label, at the address THIS
+                    # label's statement used. ⛔ NOT `post_write_id`: that is the
+                    # call-wide re-key accumulator, so on a call that re-keyed an
+                    # EARLIER label it still names that label's address, and
+                    # `_belief_point_ids` would resolve `MATCH (n:<this label> …)`
+                    # against a value this label never carried — marking nothing
+                    # (#15768 review P2, measured: a `:Source` url re-key beside a
+                    # same-valued `:Event` landed on both and marked neither).
+                    _landed.append((
+                        label, match_prop,
+                        props[match_prop]
+                        if isinstance(props.get(match_prop), str) else id_val))
                     vals = list(res.result_set[0][0])
                     if len(vals) != len(keys):
                         # Impossible by construction — `[k IN $keys | ...]` is

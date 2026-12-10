@@ -3051,14 +3051,19 @@ class TortoiseEP:
     # the epoch does not move on every write that changes that shape.
     # ⛔ #15691 RE-MEASURED WHICH WRITES THOSE ARE, and it narrowed the family
     # sharply: `_update_entity` now marks the claims a written record supports, so
-    # `update_knowledge(op_id, direction=...)` and a props-door `status` flip on a
-    # claim a factor READS BOTH advance the epoch (measured: +1 each). What is
-    # still outside it: a write with NO dependent claim (measured: an :Event no
-    # Point is about, `update_knowledge(<eid>, subject=…)` → epoch unchanged); the
-    # pre-existing `:Point`-anchored gap (#7927), so a direction revise on an
-    # operator whose inputs are ALL non-`:Point` still marks nothing; and — the
-    # far more common case — (b) below, the ORDINARY RECOMPUTE, which persists the
-    # posteriors the clamp READS and leaves `ep_version` alone.
+    # `update_knowledge(op_id, direction=...)` — a MODEL-SHAPE write on a record a
+    # factor READS — DOES advance the epoch (measured: +1). What is still outside
+    # it: a write to a NON-`:Point` record with no dependent claim (measured: an
+    # :Event no Point is about, `update_knowledge(<eid>, subject=…)` → epoch
+    # unchanged); a `status` flip, which takes the door's own LIFECYCLE arm — a
+    # pre-loop `SET` whose key is then stripped from the props bag, so it is not a
+    # landing and marks nothing (measured: `update_knowledge(<a claim a factor
+    # reads>, status='deprecated')` left the epoch put while the answer moved; a
+    # filed gap (#15792) — see below for why landing it is not a free
+    # fix); the pre-existing `:Point`-anchored gap (#7927), so a direction revise
+    # on an operator whose inputs are ALL non-`:Point` still marks nothing; and —
+    # the far more common case — (b) below, the ORDINARY RECOMPUTE, which
+    # persists the posteriors the clamp READS and leaves `ep_version` alone.
     # ⛔ Treat the (b) INVARIANT — a persisted recompute moves the answer and
     # leaves the epoch — as the claim, not a digit; the readings are of ONE graph,
     # taken before this file's fixture created `:EpMeta` at `_FIXTURE_EPOCH`, and
@@ -3117,23 +3122,35 @@ class TortoiseEP:
         "\"any change to the model\""
     )
     SCENARIO_DOES_NOT_INVALIDATE_ON = (
-        "(a) MODEL-SHAPE WRITES WITH NOTHING DEPENDING ON THEM — the epoch "
-        "does not move because the props door marks the claims a written record "
-        "SUPPORTS and there are none: measured, `update_knowledge(<an :Event no "
-        "Point is about>, …)` leaves `ep_version` unchanged. Such a write changes "
-        "nothing this calculation READS, so it is harmless to a cache; it is "
-        "listed because it bounds what the epoch tracks. "
+        "(a) MODEL-SHAPE WRITES WITH NOTHING TO RE-MARK — the epoch does not "
+        "move because the props door marks the claims a written record SUPPORTS "
+        "and there are none: measured, `update_knowledge(<an :Event no Point is "
+        "about>, …)` leaves `ep_version` unchanged. (A `:Point` write marks the "
+        "claim ITSELF, dependents or not, so this limb is scoped to the "
+        "non-`:Point` labels.) Such a write changes nothing this calculation "
+        "READS, so it is harmless to a cache; it is listed because it bounds "
+        "what the epoch tracks. "
         "⛔ THE PROPS DOOR IS NO LONGER A BLANKET EXAMPLE (#15691): "
         "`_update_entity` now calls `_mark_dirty` for a written record's "
         "dependent claims — the claim itself for a :Point write, plus the "
-        "about*-linked claims — so a status flip or a direction revise "
-        "on a record a factor READS does advance the epoch (measured: +1 for "
-        "both) WHEN that factor reaches at least one :Point claim — the "
+        "about*-linked claims — so a direction revise "
+        "on a record a factor READS does advance the epoch (measured: +1) WHEN "
+        "that factor reaches at least one :Point claim — the "
         "pre-existing `:Point`-anchored root gap is unchanged (#7927), so a "
         "direction revise on an operator whose inputs are ALL non-`:Point` "
         "(`:Subject`/`:Object`) still marks nothing, and that case is untracked "
         "exactly as before. It advances the epoch the same way the PROMOTE door "
-        "does (`_promote_point` calls `_mark_dirty`). What a cache must not assume "
+        "does (`_promote_point` calls `_mark_dirty`). ⛔ A `status` FLIP DOES "
+        "NOT: it takes the door's own LIFECYCLE arm (a pre-loop `SET n += $s` "
+        "whose key is then stripped from the props bag), so nothing lands and "
+        "nothing is marked — measured: `update_knowledge(<a claim a factor "
+        "reads>, status='deprecated')` moved the answer and left `ep_version` "
+        "put. That is a KNOWN GAP, not an exemption: landing it is not a free "
+        "fix, because the flip usually TERMINALIZES the claim, EP never selects "
+        "a terminal claim's factor, and the root then survives a converged "
+        "local AND a full pass (measured) — the permanent-root class this repo "
+        "treats as #2422. Filed as #15792 rather than absorbed. "
+        "What a cache must not assume "
         "is that the epoch is "
         "SUFFICIENT: a write with no dependent claim is still untracked, and (b) "
         "below is the far more common one. A reuse cache keyed on the epoch "
