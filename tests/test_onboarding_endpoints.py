@@ -20,6 +20,20 @@ from tortoise.hosted_api import app, _make_sdk
 from tortoise.sdk import TortoiseSDK
 
 
+def _detail_sentence(detail: object) -> str:
+    """The refusal's human SENTENCE, whichever envelope it arrives in (#14700).
+
+    A typed refusal carries ``{"code": …, "message": …}``; a legacy one carries a
+    bare string. Reading the copy claims off ``detail`` directly would make
+    ``"disabled" in detail`` a mapping-KEY test on the typed body — ``False``
+    rather than an error, the silent-vacuity shape that hides a broken guard.
+    """
+    if isinstance(detail, dict):
+        message = detail.get("message")
+        return message if isinstance(message, str) else ""
+    return detail if isinstance(detail, str) else ""
+
+
 def _close_keepalive_anchors(anchors: dict) -> None:
     """Deterministically close every keepalive anchor (SHUTDOWN SAVE).
 
@@ -533,7 +547,7 @@ def test_off_switch_patch_stops_capture_409(client, monkeypatch):
     assert r2.status_code == 200, r2.text
     r3 = client.post("/v1/sessions", json={"conversation": conv})
     assert r3.status_code == 409, r3.text
-    assert "disabled" in r3.json()["detail"]
+    assert "disabled" in _detail_sentence(r3.json()["detail"])
     # negative side-effects: 409 must NOT write a NEW Session node or a receipt
     st = r3.json()
     assert "session_id" not in st
@@ -1308,7 +1322,7 @@ def test_install_probe_not_gated_by_off_switch(client):
                      json={"conversation": [
                          {"role": "user", "content": "hello"}]})
     assert r2.status_code == 409, r2.text
-    assert "disabled" in r2.json()["detail"]
+    assert "disabled" in _detail_sentence(r2.json()["detail"])
 
 
 def test_cross_surface_harness_vocab_contract():

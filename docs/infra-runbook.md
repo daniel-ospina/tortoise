@@ -1044,9 +1044,11 @@ capture already in flight for that `session_id` answers `{"detail": {"code":
 "capture_session_in_flight", "message": …, "retry_after": 30}}` with the `Retry-After: 30` header
 kept — it is a same-key **concurrent writer**, so waiting for the winner to finish and retrying is
 the correct client response. The route's OTHER `409` — `Session recording is disabled for this
-team/graph` — carries **no `code`** and no `retry_after`: it is an org policy that no retry clears.
-`detail.code` is what makes that branch decidable; before #14700 **neither `409` carried a code**, so
-the log line (`HTTP 409 retry_after=30s`) named no class — only the header's presence did, implicitly.
+team/graph` — carries `"code": "capture_recording_disabled"` in the same `{"code", "message"}`
+envelope and no `retry_after`: it is an org policy that no retry clears, and publishing a wait for it
+would invite exactly the bounded-backoff-then-drop path this issue is about. `detail.code` is what
+makes that branch decidable; before #14700 **neither `409` carried a code**, so the log line
+(`HTTP 409 retry_after=30s`) named no class — only the header's presence did, implicitly.
 
 **The MCP twin is typed too, under DIFFERENT field names** (#11231). A refusal that carries a
 class publishes **`error_code`** (the STRING class) beside `error` (the sentence) and `status`, and
@@ -1062,7 +1064,9 @@ this paragraph, which cannot enumerate them: an `ingest_rate_limited` 429 carrie
 `in_flight`/`limit`/`retry_after` (no `scope`/`resource`/`used`/`unit`), a capture points `402`
 carries `resource`/`used`/`limit`/`estimate`, and the sibling **in-flight `409`** is typed on this
 surface as well (`error_code: "capture_session_in_flight"` + `retry_after: 30`) — the
-RECORDING-DISABLED `409` carries no class, exactly as on REST. The envelope carries no headers, so
+RECORDING-DISABLED `409` is typed too (`error_code: "capture_recording_disabled"`, no
+`retry_after`), because a policy no retry clears must not advertise a wait. The envelope
+carries no headers, so
 before #11231 the wait was unrecoverable there and the class was lost. A `detail` that carries no
 sentence is rendered as JSON (a mapping or a sequence, including FastAPI's 422 list), never as a
 Python `repr` (`_render_detail` in `tortoise/mcp_server.py`).

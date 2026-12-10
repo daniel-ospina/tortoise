@@ -232,7 +232,8 @@ def test_a_bundle_only_diff_selects_this_suite():
     # row off the siblings — and the loop above cannot see that: it walks only the real
     # bundle, which still selects `core` after the slash is dropped. Measured, with the
     # `/` removed: both siblings below select `['core']` and every other arm stays green.
-    # Precedent for the arm: `test_14691_structure_evidence.py`,
+    # Precedent for the arm: `#14691`'s T6 bundle guard (since deleted by `#14948`,
+    # #15732),
     # "the row must stay a CLAIM about this bundle, not about `docs/`".
     for sibling in ("docs/evidence/15629-armed-capture-extra/x.json",
                     "docs/evidence/15629-armed-captureX/replay.py"):

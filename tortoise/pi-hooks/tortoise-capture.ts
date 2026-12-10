@@ -479,6 +479,20 @@ export const FLUSH_FOLLOW_UP_DELAY_MS = 250;
  *  one) must be able to say WHY the spool is not moving, without re-POSTing to
  *  find out. */
 export const SPOOL_STATUS_FILE = "status.json";
+/**
+ * How much of a refusal body reaches the SHARED `status.json`.
+ *
+ * ⛔ THE TRANSPORT HAS ALREADY BOUNDED IT, and a SECOND, SMALLER slice here
+ * re-cuts exactly what that bound exists to keep whole (#14700 review, P2-5).
+ * The Python twin hit the same defect one file over and fixed it the same way
+ * (`capture_spool._STATUS_DETAIL_CHARS`, 8192 = its transport's widest arm); both
+ * legs write ONE `status.json`, so 500 here turned a 507-char graph-layer `409`
+ * (the `g_<26hex>` id `_provision_graph` mints — the shape that actually overflows)
+ * that arrived whole on the Python leg into a mid-JSON fragment on this one — and
+ * the reader that parses it (`serverRefusalField`) then had to recover from a cut
+ * this layer made.
+ */
+export const STATUS_DETAIL_CHARS = 8192;
 /** The server's machine-readable plan-allowance category (`hosted_api` 402 body). */
 export const QUOTA_EXCEEDED_CODE = "quota_exceeded";
 /**
@@ -533,16 +547,61 @@ export const CAPTURE_CAPACITY_CODE = "capture_capacity_saturated";
 export const CAPTURE_IN_FLIGHT_CODE = "capture_session_in_flight";
 
 /**
+ * #14700: the org-POLICY `409` on the same route — "Session recording is
+ * disabled for this team/graph" (`hosted_api._CAPTURE_RECORDING_DISABLED_CODE`).
+ *
+ * ⛔ THE ONLY `409` ON THIS ROUTE THAT DOES NOT CLEAR BY WAITING. A human
+ * switches recording on (the dashboard, or
+ * `tortoise_manage_sources(enable, agent_sessions)`); a retry never can. So this
+ * code — and ONLY this code — goes terminal in `flushSpool`: recorded, KEPT on
+ * disk (#7708 never unlinks the turn log), marked `terminal_failure`, and
+ * re-armed by `session drain --retry-terminal`. Charging it to `attempts` instead
+ * spent four backoffs on a policy no wait clears and then left the turn unfiled
+ * behind a label an operator read as "we are over quota" — the defect #14700
+ * measured.
+ *
+ * ⛔ The PYTHON leg names the same string
+ * (`capture_spool.CAPTURE_RECORDING_DISABLED_CODE`), because both legs read and
+ * write ONE `status.json` and one spool: a code only one leg knows renders one
+ * box two ways.
+ */
+export const CAPTURE_RECORDING_DISABLED_CODE = "capture_recording_disabled";
+
+/**
+ * #14700: the refusal reasons that describe a STANDING state rather than a moment,
+ * so `queued === 0` must not erase them.
+ *
+ * ⛔ The policy `409` terminalises the entry it refused — so the SAME act that
+ * records this cause is what takes the entry out of the pending count. A health
+ * line that reads `queued === 0` as "the block is over" therefore DELETES the only
+ * durable trace of a capture that will never be retried, and renders
+ * `capture: OK (0 queued)` — byte-identical to a healthy box, which is the false
+ * PASS the whole arm exists to remove.
+ *
+ * ⛔ NOT every reason belongs here: a capacity/quota record IS a moment (a free slot
+ * or a plan change clears it) and self-healing it on an empty queue is correct. The
+ * Python leg keeps the same set (`capture_spool._STANDING_REFUSAL_REASONS`) — one
+ * shared `status.json`.
+ */
+export const STANDING_REFUSAL_REASONS: ReadonlySet<string> = new Set([
+  CAPTURE_RECORDING_DISABLED_CODE,
+]);
+
+/**
  * The class name a `409` gets when the server sent NO category (#14700).
  *
- * `POST /v1/sessions` has exactly two conflicts and only one is typed: the
- * in-flight duplicate carries `capture_session_in_flight`, and the org-POLICY
- * conflict ("session recording is disabled for this team/graph") carries no
- * `code` — its body is a prose sentence naming the remedy. An untyped `409` is
- * therefore NOT assumable to be the policy one (a proxy or a gateway can conflict
- * too), so the client names the MECHANISM it observed and leaves the server's
- * bytes in `detail`. `capture_recording_disabled` would assert a cause this leg
- * never saw — the same lie as describing a 409 as a capacity refusal.
+ * ⛔ BOTH of this route's conflicts are typed as of #14700 — the in-flight
+ * duplicate carries `capture_session_in_flight` and the org-policy arm carries
+ * `capture_recording_disabled`
+ * (`hosted_api._capture_recording_disabled_body`) — so an untyped `409` is no
+ * longer "the one without a code": it is a server OLDER than the typed body
+ * (#14704 typed the first arm, #14700 the second), a proxy or gateway that
+ * rewrote the body, or a future server arm. The client names the MECHANISM it
+ * observed and leaves the server's bytes in `detail`.
+ * `capture_recording_disabled` would assert a cause this leg never saw — the same
+ * lie as describing a 409 as a capacity refusal — and, since THAT code is the
+ * terminal one, would strand a capture whose only problem was two writers racing
+ * one session, a condition that clears by itself.
  */
 export const CAPTURE_STATE_CONFLICT_CODE = "capture_state_conflict";
 
@@ -640,7 +699,16 @@ let cachedMachineId: string | undefined;
 export type FetchLike = (
   input: string,
   init?: Record<string, unknown>,
-) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
+) => Promise<{
+  ok: boolean;
+  status: number;
+  json: () => Promise<unknown>;
+  /** A real `Response` carries this, and `post()` prefers it on an ERROR body so a
+   *  refusal the transport cut mid-JSON still reaches the reader (#14700). Optional
+   *  because this file's own doubles implement only `json()` — `post()` handles
+   *  both, and a double that omits it keeps the old path. */
+  text?: () => Promise<string>;
+}>;
 
 // ── Config ────────────────────────────────────────────────────────────────
 
@@ -1518,11 +1586,49 @@ async function post(
         : { ok: true, status: res.status, body: parsed };
     }
     let detail = `HTTP ${res.status}`;
+    // ⛔ THE RAW BODY, best-effort (#14700). Reading `res.json()` alone DROPPED a
+    // body the transport cut mid-JSON: the parse throws, `detail` stays a bare
+    // `HTTP 409`, and every reader of it — including `serverRefusalField`'s prefix
+    // fallback — sees no `{` at all. Measured in review: the body was already
+    // discarded one function before the fallback that exists for it could run, so
+    // that fallback was unreachable on the one arm it was written for. `text()`
+    // then parse keeps the bytes for the reader; a body that IS valid JSON takes
+    // the same path it always did.
     try {
-      const parsed = (await res.json()) as { detail?: unknown };
-      if (parsed && parsed.detail) detail += ` — ${JSON.stringify(parsed.detail)}`;
+      // ⛔ BOTH SHAPES. A real `Response` has `text()`; this file's own test doubles
+      // (and any caller's `FetchLike`) may implement only `json()`. Preferring
+      // `text()` keeps a CUT body readable; falling back to `json()` keeps every
+      // existing double working — and a `post()` that silently dropped a body it
+      // could have read is the defect this arm is about.
+      if (typeof res.text === "function") {
+        const raw = await res.text();
+        let parsed: { detail?: unknown } | undefined;
+        try {
+          parsed = raw ? (JSON.parse(raw) as { detail?: unknown }) : undefined;
+        } catch {
+          parsed = undefined;
+        }
+        // ⛔ ONE COMPOSITION POINT, CAPPED ONCE — and that is the whole point. A cap
+        // on the non-JSON arm alone left the PARSED arm unbounded: measured through
+        // this real client, a well-formed 422 echoing its input (`{"detail": [{"loc":
+        // …, "input": "x"*200000}]}` — the pydantic shape a capture POST produces)
+        // still wrote a 200 226-char discard line, while the same body unparseable
+        // gave 4 292. The string reaches `quarantineEntry`'s discard record,
+        // `terminal_failure.detail` on the entry meta, and the console, so the bound
+        // has to be on the SUFFIX, whichever arm built it. The Python transport
+        // bounds its copy in `__main__._bounded_error_body` (prose 500 /
+        // machine-readable 8192); this leg is ONE flat ceiling because it cannot tell
+        // a typed body from prose until it has read it, and 4096 is above every typed
+        // refusal measured on this route.
+        const suffix = parsed && parsed.detail ? JSON.stringify(parsed.detail) : raw;
+        if (suffix) detail += ` — ${suffix.slice(0, 4096)}`;
+      } else {
+        const parsed = (await res.json()) as { detail?: unknown };
+        const suffix = parsed && parsed.detail ? JSON.stringify(parsed.detail) : undefined;
+        if (suffix) detail += ` — ${suffix.slice(0, 4096)}`;
+      }
     } catch {
-      // non-JSON error body — the status is enough
+      // an unreadable error body — the status is enough
     }
     // #14700: the advertised wait, from the header (the body may also carry one).
     // Total: an absent/short-circuited `headers` (every test double) answers
@@ -1803,7 +1909,7 @@ export interface SpoolMeta {
    *  later snapshot REBUILDS the meta (genuinely new content → a fresh,
    *  backoff-gated attempt); a byte-identical re-snapshot returns before the
    *  meta is rebuilt, so the marker survives and the entry is not re-POSTed. */
-  terminal_failure?: { reason: string; detail?: string; at: string };
+  terminal_failure?: { reason: string; detail?: string; at: string; code?: string };
 }
 
 export interface DiscardRecord {
@@ -1954,6 +2060,22 @@ export interface FlushSummary {
   /** #14700: conflict refusals a concurrent writer resolved inside the pass
    *  (`entryFiled` fired) — conflict-scoped for the same reason. */
   conflictSkipped?: number;
+  /** @14700: how many deferred attempts were refused under each `code=` label.
+   *  `deferred N` alone counts refusals without naming one, so a `409` (a policy no
+   *  wait clears) and a `429` (the box at its ceiling) read identically. Every
+   *  deferred attempt lands in exactly one bucket, and `refusalCode` is total.
+   *  Mirrors `capture_spool.FlushSummary.refusal_codes`. */
+  refusalCodes?: Record<string, number>;
+  /** #14700 review (P2): how many entries this pass found PARKED by the policy
+   *  `409` (`terminal_failure.code == capture_recording_disabled`) — counted
+   *  BEFORE any filter, so a TARGETED pass sees them too.
+   *
+   *  ⛔ IT IS THE **RE-ARM** LIST, not the standing carry's evidence: the carry
+   *  re-derives that at record time (`countPolicyParked`), so a peer that parks an
+   *  entry INSIDE this pass's window cannot make the carry conclude the evidence is
+   *  gone. It must be this pass's PASS-START view, because a pass must not re-arm
+   *  the entries it just parked. Mirrors `capture_spool.FlushSummary.policy_parked`. */
+  policyParked?: number;
   discarded: DiscardRecord[];
 }
 
@@ -1975,6 +2097,11 @@ export interface ConflictRefusal {
   code: string;
   /** The server's own `Retry-After`/`retry_after` seconds, when it sent one. */
   retry_after?: number;
+  /** #14700: TRUE only for the typed org-policy refusal — the one `409` on this
+   *  route that no client-side wait clears. `flushSpool` routes a terminal
+   *  conflict to `quarantineEntry` (recorded, KEPT, `terminal_failure`) instead of
+   *  arming a backoff. ⛔ Never delete on this: terminal means kept. */
+  terminal?: boolean;
   detail?: string;
 }
 
@@ -2931,6 +3058,14 @@ export function quarantineEntry(
     read: (dir: string, sessionId: string) => SpoolMeta | undefined;
     write: (dir: string, meta: SpoolMeta) => void;
   } = { record: recordDiscard, read: readSpoolEntry, write: writeMeta },
+  /** #14700: the SERVER's refusal class, stamped beside the marker so a later pass
+   *  can identify WHICH refusal parked the entry without parsing `detail` (prose
+   *  for an operator, #4614). Only the policy `409` passes one today — the one
+   *  class a later pass may re-arm (`rearmPolicyParkedEntries`) — and it must be
+   *  recoverable from the shared meta, because the arm that parks the entry and
+   *  the pass that re-arms it are different processes (and may be different LEGS).
+   *  Mirrored by `capture_spool._quarantine_entry(code=…)`. */
+  code?: string,
 ): DiscardRecord {
   const record = deps.record(dir, {
     session_id: meta.session_id,
@@ -2943,7 +3078,14 @@ export function quarantineEntry(
   // the marker over the stale in-memory meta would resurrect an ORPHAN terminal
   // entry with no turn log. The ledger line is already recorded either way.
   if (fresh) {
-    fresh.terminal_failure = { reason, detail, at: new Date(nowMs).toISOString() };
+    fresh.terminal_failure = {
+      reason,
+      detail,
+      at: new Date(nowMs).toISOString(),
+      // Omitted when absent, so a marker written for a content-shaped refusal
+      // keeps the shape it always had (and the two legs stay byte-comparable).
+      ...(code ? { code } : {}),
+    };
     // The marker is dropped when a later snapshot REBUILDS the meta, so advance
     // the window here too — otherwise the first flush after a content change
     // re-POSTs a still-refused payload at turn cadence rather than on the
@@ -4328,10 +4470,102 @@ function writeMeta(dir: string, meta: SpoolMeta): void {
  *  entry stays filable, and a genuine refusal re-marks it on the next attempt.
  *  `[]` is excluded explicitly — `typeof [] === "object"` and an empty array is
  *  truthy, so a bare object check would still strand it. */
-function terminalMarker(meta: SpoolMeta): { reason?: string; detail?: string } | undefined {
+type TerminalMarker = { reason?: string; detail?: string; code?: string };
+
+function terminalMarker(meta: SpoolMeta): TerminalMarker | undefined {
   const marker: unknown = meta.terminal_failure;
   if (!marker || typeof marker !== "object" || Array.isArray(marker)) return undefined;
-  return marker as { reason?: string; detail?: string };
+  return marker as TerminalMarker;
+}
+
+/**
+ * How many POLICY-parked entries are on disk NOW — or `undefined` when that cannot
+ * be determined (#14700).
+ *
+ * ⛔ `undefined` IS NOT `0` (review finding, P1). An entries directory this process
+ * cannot read comes back from `listSpoolEntries` as an EMPTY `metas` plus a
+ * recorded `spool_unreadable` discard, so a caller reading that emptiness as
+ * "nothing is parked" concluded the standing block's evidence was gone, skipped
+ * the carry, and wrote `ok`. The parked capture is terminal, so no later pass
+ * re-observes a `409`, nothing files (0 queued), and the capture is stranded
+ * behind `capture: OK` for ever — reached through a READ REFUSAL, which proves
+ * nothing (#11802). A per-entry `meta_unreadable` is the same ambiguity one level
+ * down: the meta that could not be read may be a parked one. Both answer
+ * `undefined`, and the caller treats that as "evidence may still be there" — the
+ * fail-closed direction. Mirrors `capture_spool.policy_parked_ids`.
+ *
+ * ⚠️ ONE caller, not two (the earlier doc claimed a shared predicate with the
+ * pass's re-arm list — the pass keeps its own pass-start copy on purpose, because
+ * a pass must not re-arm the entries it JUST parked, and this asks at RECORD
+ * time). The two answers differ by design; the CLASS filter is what must match,
+ * and both read `terminalMarker(meta)?.code`.
+ */
+export function countPolicyParked(dir: string): number | undefined {
+  const { metas, discards } = listSpoolEntries(dir);
+  for (const d of discards) {
+    if (d.reason === DISCARD_SPOOL_UNREADABLE || d.reason === DISCARD_META_UNREADABLE) {
+      return undefined;
+    }
+  }
+  let parked = 0;
+  for (const meta of metas) {
+    if (terminalMarker(meta)?.code === CAPTURE_RECORDING_DISABLED_CODE) parked += 1;
+  }
+  return parked;
+}
+
+/**
+ * #14700 review (P2): RE-ARM the entries a POLICY `409` parked, once a capture has
+ * been FILED in the same pass.
+ *
+ * Terminalising the policy `409` took the RECOVERY half with it: before this the
+ * same refusal was charged to `attempts`, so a brief policy outage recovered BY
+ * ITSELF on the next pass once recording was back on. Every queued entry is now
+ * terminalised in one pass, and nothing re-armed them except a human running
+ * `tortoise session drain --retry-terminal` — and the line that says so vanished
+ * from `status.json` as soon as one capture filed, so the parked turns became
+ * invisible on every surface an operator reads.
+ *
+ * A pass that FILED a capture is the server saying it accepts captures again, so
+ * the policy has provably lifted and the entries its refusal parked are filable.
+ * ⛔ NARROW TO THE ONE REASON: every other `terminal_failure` is a property of the
+ * CONTENT (too large, a torn turn log, a permanent 4xx) and a 2xx for a DIFFERENT
+ * entry says nothing about it. MIRRORS `capture_spool.rearm_policy_parked_entries`
+ * (marker dropped, backoff KEPT — see the write below, and the Python twin's
+ * `reset_backoff=False`), because the two legs share ONE spool: a leg that re-armed
+ * and a leg that did not would make the parked capture's fate depend on which
+ * harness happened to drain next. ⛔ Only the HUMAN exit
+ * (`--retry-terminal` / `resetTerminalEntries`) resets the backoff; an automatic
+ * re-arm must not, or a policy that is still off re-POSTs the parked entry on
+ * every filing pass.
+ */
+export function rearmPolicyParkedEntries(
+  dir: string,
+  sessionIds: readonly string[],
+): number {
+  let cleared = 0;
+  for (const sessionId of sessionIds) {
+    try {
+      const meta = readSpoolEntry(dir, sessionId);
+      if (meta === undefined) continue;
+      const marker = terminalMarker(meta);
+      if (marker === undefined || marker.code !== CAPTURE_RECORDING_DISABLED_CODE) continue;
+      // ⛔ THE MARKER ONLY IS DROPPED — `attempts`/`next_attempt_at_ms` are KEPT
+      // (review finding: "do not reset the backoff on the automatic re-arm"). The
+      // human exit (`--retry-terminal`) resets them so the SAME drain retries now;
+      // an AUTOMATIC re-arm must not, or a policy that is still off (or that refuses
+      // one graph while another files) is re-POSTed and re-recorded in
+      // `discarded.jsonl` on EVERY filing pass, with `attempts` pinned at 1 and the
+      // exponential backoff that used to damp it gone. Keeping the window means a
+      // still-refused entry is retried on its own growing clock.
+      delete meta.terminal_failure;
+      writeMeta(dir, meta);
+      cleared += 1;
+    } catch {
+      // Best effort, one entry at a time: a concurrent prune clears nothing.
+    }
+  }
+  return cleared;
 }
 
 /**
@@ -5162,6 +5396,27 @@ async function flushSpoolPass(
   const { metas, discards } = listSpoolEntries(dir);
   summary.discarded.push(...discards);
   const ranked = metas.sort(compareAge);
+  // #14700 review (P2): the entries a POLICY `409` parked, collected BEFORE any
+  // filter, in the same walk (no second scan) so a filing pass can re-arm them.
+  // ⛔ The STATUS WRITER asks its own question at RECORD time
+  // (`countPolicyParked`), not this list: a pass must not re-arm what it just
+  // parked, while the carry must know what is parked at the moment it is written. ⛔ ABOVE `onlySessionId`/`excludeSessionId` ON PURPOSE (review finding):
+  // the collection sat inside the terminal branch BELOW those filters, so a
+  // TARGETED pass — `session_shutdown` files the live session first, then runs the
+  // general pass — filed a capture, re-armed nothing, and its `filed > 0` cleared
+  // the standing record: the parked capture stayed terminal behind `capture: OK
+  // (0 queued)`, which is the false PASS this whole arm exists to remove. The
+  // Python leg collects here for the same reason (`_flush_claimed`).
+  const policyParked: string[] = [];
+  for (const meta of ranked) {
+    if (
+      terminalMarker(meta)?.code === CAPTURE_RECORDING_DISABLED_CODE &&
+      typeof meta.session_id === "string" &&
+      meta.session_id
+    ) {
+      policyParked.push(meta.session_id);
+    }
+  }
 
   for (const meta of ranked) {
     if (opts.onlySessionId && meta.session_id !== opts.onlySessionId) continue;
@@ -5428,6 +5683,7 @@ async function flushSpoolPass(
         summary.capacity = capacity;
         summary.stopped ??= "capacity";
         summary.deferred += 1;
+        countRefusal(summary, capacity.code ?? CAPTURE_CAPACITY_CODE);
         continue;
       }
       // #14700: A CONFLICT IS NAMED — AND IT DOES NOT STOP THE PASS. WHICH 409 is
@@ -5445,6 +5701,31 @@ async function flushSpoolPass(
         summary.conflict = conflict;
         summary.conflictRefusals = (summary.conflictRefusals ?? 0) + 1;
       }
+      // #14700: THE TERMINAL POLICY 409 — the ONE conflict on this route that no
+      // client-side wait clears. The DECISION is made further down, below both the
+      // `entryFiled` re-read and the `#12603` confirm read (the two guards that
+      // decide whether the capture actually landed); this is only where the refusal
+      // is classified.
+      //
+      // ⛔ WHY THIS ARM EXISTS even though the comment above says the retry is
+      // untouched. It still is, for every 409 this leg cannot resolve:
+      // `captureOutcome` keeps every 409 `retryable`, and it must, because an
+      // untyped `409` — which stays `terminal: false` — may be the in-flight race.
+      // What changed is that the server now TYPES both arms
+      // (`hosted_api._capture_recording_disabled_body`), so "recording is off for
+      // this org" stopped being an inference from a missing field and became a code
+      // this leg can read. Only THAT code terminates; the shared status table is
+      // untouched, so its cross-leg parity over the whole status space holds.
+      //
+      // ⛔ TERMINAL IS NOT DESTRUCTIVE: `quarantineEntry` writes the ledger record
+      // FIRST, then marks the entry `terminal_failure` and KEEPS the turn log
+      // (#7708 — the bytes on disk may be the only copy). `session drain
+      // --retry-terminal` re-arms it the moment recording is switched back on.
+      // What is dropped is four 30 s backoffs on a condition no wait can lift, and
+      // the mislabelling that read as a quota story.
+      //
+      // Unreachable for the IN-FLIGHT code and for an UNTYPED 409 (both
+      // `terminal: false`), so neither can be stranded by a guess.
       // #12603: THE MARKER DIRECTION, on the refusal path. A retryable refusal is
       // not proof that nothing committed (#4675) — the transport bound ABANDONS
       // its handler rather than cancelling it — so this asks the ONE question the
@@ -5470,6 +5751,61 @@ async function flushSpoolPass(
       // `CONFIRM_READ_TIMEOUT_MS`.
       const verdict = await refusalOutcomeVerdict(
         cfg, meta.session_id, turns, doFetch, res.status);
+      if (conflict?.terminal) {
+        // ⛔ THE CONFIRM READ HAS ALREADY RUN, and it gates this arm (review
+        // finding). `#4675` is why the read exists: a refusal is not proof that
+        // nothing committed. When it PROVES our turns are served (any verdict but
+        // `inconclusive`), the capture landed, so quarantining it would park
+        // content that is already on the server — and the Python leg, whose read
+        // runs inside `_session_post`, FILES that same refusal on the one shared
+        // spool. Falling through leaves the entry on its backoff clock, where the
+        // next replay takes the server's 200 and the marker is stamped or cleared
+        // from the same verdict.
+        //
+        // The placement is a CORRECTNESS point, not a cost one: an extra bounded
+        // GET per terminalled entry is cheaper than a permanent false "not
+        // retried" on a capture the server already holds.
+        // ⛔ THE `entryFiled` RE-READ COMES FIRST (review finding): a conflict whose
+        // content a concurrent flush (or a hook racing the moment recording is
+        // switched back on) filed inside our POST window RESOLVED, so the box is
+        // not "blocked" — the same rule the deferred conflict states for
+        // `conflictRecord`. Deciding above the guard produced a spurious ledger
+        // record + `terminal_failure` marker for content already on the server.
+        const filedFirst = readSpoolEntry(dir, meta.session_id) ?? meta;
+        if (entryFiled(filedFirst)) {
+          summary.skipped += 1;
+          summary.conflictSkipped = (summary.conflictSkipped ?? 0) + 1;
+          continue;
+        }
+        if (verdict === "inconclusive") {
+          summary.conflictRecord = conflict;
+          const message = serverRefusalMessage(conflict.detail ?? "");
+          summary.discarded.push(
+            quarantineEntry(
+              dir,
+              meta,
+              DISCARD_HTTP_REJECTED,
+              // status + code + the server's own sentence: the three things an
+              // operator needs, and the reason #14700 asks for a refusal that is
+              // not silent.
+              `HTTP 409 code=${conflict.code}: ` +
+                `${message ?? "session recording is disabled for this org"}` +
+                " — not retried; recording-off is an org policy no wait clears" +
+                " (re-arm with 'tortoise session drain --retry-terminal')",
+              nowMs,
+              undefined,
+              // The CLASS beside the marker, so a later pass can re-arm exactly
+              // these entries once a capture files — see
+              // `rearmPolicyParkedEntries`. `reason` cannot carry it: it stays the
+              // ledger's discard class (`http_rejected`).
+              conflict.code,
+            ),
+          );
+          continue;
+        }
+        // …otherwise the read says our turns ARE served: fall through to the
+        // ordinary deferral, where the next replay takes the server's 200.
+      }
       // Re-read before the backoff write-back for the same reason as the CAS
       // above: never clobber newer turns written while the POST was in flight.
       const pending = readSpoolEntry(dir, meta.session_id) ?? meta;
@@ -5499,6 +5835,9 @@ async function flushSpoolPass(
           summary.conflictRecord = conflict;
         }
       }
+      // #14700: NAME the deferral — total by construction (`refusalCode` has no
+      // empty arm), so a deferral can never be counted without a label.
+      countRefusal(summary, conflict?.code ?? refusalCode(res.status, res.detail));
       pending.attempts = clampAttempts(meta.attempts) + 1;
       pending.next_attempt_at_ms = nowMs + backoffDelay(pending.attempts);
       // The marker rides the SAME write as the backoff, so a stamped entry can
@@ -5525,6 +5864,21 @@ async function flushSpoolPass(
     } finally {
       busy?.delete(meta.session_id);
     }
+  }
+  // #14700 review (P2): A FILED CAPTURE RE-ARMS WHAT THE POLICY PARKED. `filed > 0`
+  // is the server accepting a capture, so the recording policy has provably lifted
+  // and these entries are filable — the self-healing the pre-#14700 arm had for free
+  // (the `409` was only charged to `attempts` then). Without this the parked entries
+  // waited on a human `--retry-terminal` AND the record flipped to `ok` on this very
+  // pass, so the flush line and the health line both read healthy with the turns
+  // still unfiled — the false PASS this whole arm exists to remove.
+  // ⛔ AND THE COUNT IS PUBLISHED even when nothing filed, because the RE-ARM is
+  // gated on it. ⛔ NOT the standing carry: `recordOutcome` asks its own question at
+  // RECORD time (`countPolicyParked`), because the record is written at pass end
+  // and a peer may park inside our window.
+  summary.policyParked = policyParked.length;
+  if (summary.filed > 0 && policyParked.length > 0) {
+    rearmPolicyParkedEntries(dir, policyParked);
   }
   return summary;
 }
@@ -5610,6 +5964,24 @@ export function quotaRefusal(res: {
 
 /** The server's machine-readable `detail.code`, or `undefined` (total). */
 function serverRefusalCode(detail: string): string | undefined {
+  return serverRefusalField(detail, "code");
+}
+
+/**
+ * The `message` of a typed refusal body, or `undefined` (#14700).
+ *
+ * The twin of `serverRefusalCode`, with the same two-hop tolerance and the same
+ * `HTTP <status> — <body>` suffix handling. It exists because the policy `409`'s
+ * SENTENCE is what a human has to read: a terminal record that named
+ * `capture_recording_disabled` but dropped the sentence would tell an operator
+ * that something is disabled without saying what to switch on — and the sentence
+ * names the remedy.
+ */
+function serverRefusalMessage(detail: string): string | undefined {
+  return serverRefusalField(detail, "message");
+}
+
+function serverRefusalField(detail: string, key: string): string | undefined {
   if (!detail) return undefined;
   // The transport detail is `HTTP <status> — <body>`, so the JSON is a SUFFIX.
   const start = detail.indexOf("{");
@@ -5618,13 +5990,40 @@ function serverRefusalCode(detail: string): string | undefined {
   try {
     node = JSON.parse(detail.slice(start));
   } catch {
-    return undefined;
+    // ⛔ A TRUNCATED body still yields its field (#14700). The Python transport caps
+    // the response body, and the GRAPH-layer `409` sentence interpolates the graph
+    // id, so the typed envelope can be cut MID-JSON — and both legs must name the
+    // SAME refusal from the SAME bytes. Without this the field read as absent, the
+    // refusal was labelled `capture_state_conflict` and retried on the capacity
+    // cadence: #14700's defect, on the arm a per-graph override actually produces.
+    //
+    // ⛔ ANCHORED to the envelope `JSON.parse` accepts (`{…}` or `{"detail": {…}}`,
+    // with an optional leading `code` field), NOT an unanchored `"code"` search: an
+    // unanchored read is a WIDER reader than the parser it stands in for — it
+    // matches at a depth the parser refuses, and inside a `message` that quotes
+    // JSON, which is how a body truncated at `{"detail": {"error": {"code": …` came
+    // back `capture_capacity_saturated` while the same body whole came back
+    // `undefined`. A repair that widens what counts as the envelope is not a repair.
+    const head = detail.slice(start);
+    // ⛔ ESCAPE-AWARE AND CLOSING-QUOTE-STRICT (#14700 review). `[^"]*` treats an
+    // ESCAPED quote as the end of the value, so a cut inside a message that quotes
+    // JSON returned half a sentence with a dangling backslash — e.g. the REAL
+    // team-layer body, whose remedy text is `tortoise_manage_sources(action="enable"…)`,
+    // came back as `…tortoise_manage_sources(action=\`. The Python twin's
+    // `(?:[^"\\]|\\.)*` plus its closing-quote check answers `None` for those same
+    // bytes, so the `[^"]*` form made the two legs disagree about one body — the
+    // invariant the comment above asserts.
+    const anchored = key === "code"
+      ? /^\s*\{\s*(?:"detail"\s*:\s*\{\s*)?"code"\s*:\s*"((?:[^"\\]|\\.)*)"/u
+      : /^\s*\{\s*(?:"detail"\s*:\s*\{\s*)?(?:"code"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"message"\s*:\s*"((?:[^"\\]|\\.)*)"/u;
+    const match = anchored.exec(head);
+    return match && match[1] !== "" ? match[1] : undefined;
   }
   for (let depth = 0; depth < 2; depth += 1) {
     if (!node || typeof node !== "object" || Array.isArray(node)) return undefined;
     const rec = node as Record<string, unknown>;
-    const code = rec.code;
-    if (typeof code === "string" && code !== "") return code;
+    const value = rec[key];
+    if (typeof value === "string" && value !== "") return value;
     node = rec.detail;
   }
   return undefined;
@@ -5728,9 +6127,18 @@ export function conflictRefusal(res: {
   // it, and without this fallback the normal race on such a deployment was
   // recorded as a standing block (review finding).
   const retryAfter = retryAfterSeconds(detail) ?? res.retry_after_s;
+  const code = serverRefusalCode(detail) ?? CAPTURE_STATE_CONFLICT_CODE;
   return {
     status: 409,
-    code: serverRefusalCode(detail) ?? CAPTURE_STATE_CONFLICT_CODE,
+    code,
+    // #14700: the split BETWEEN the two arms of this route, on the machine-readable
+    // code and NOT on the status — `captureOutcome` says every 409 is retryable,
+    // and it is right to: an untyped 409 may be the in-flight race, and destroying
+    // a capture on that guess would lose a turn (#7708). Only the server can say
+    // which 409 this is, so only a typed POLICY refusal goes terminal.
+    // ⛔ `terminal` never means `deleted`: `quarantineEntry` records the refusal
+    // and KEEPS the turn log, and `--retry-terminal` re-arms it.
+    terminal: code === CAPTURE_RECORDING_DISABLED_CODE,
     ...(retryAfter !== undefined ? { retry_after: retryAfter } : {}),
     ...(detail ? { detail } : {}),
   };
@@ -5748,8 +6156,11 @@ export function conflictRefusal(res: {
  *   - a `409` whose BODY advertises a wait (`retry_after`) with no `code` — a proxy
  *     that drops the code, a partially-typed build. NOT recorded: a wait in the
  *     body is the race's signature.
- *   - a `409` with NO wait and no code — the org-policy refusal ("session recording
- *     is disabled"). `blocked`.
+ *   - a `409` with NO wait — the org-policy refusal ("session recording is
+ *     disabled"). `blocked`. On a current server it arrives TYPED as
+ *     `capture_recording_disabled`; on a pre-#14700 one it carries no `code` at
+ *     all. Either way the ABSENCE of a wait is what decides, which is why this
+ *     predicate is not a code check. (Mirrors the Python twin's bullet.)
  *
  * Keying on the code alone was the review finding that made this a function: an
  * untyped 409 is named `capture_state_conflict`, so a code-only gate promoted a
@@ -5850,6 +6261,34 @@ export function refusalCodeLine(status?: number | null, detail = ""): string {
   const head = statusWithinBounds(status) ? `HTTP ${Math.trunc(status as number)}` : "no response";
   const wait = retryAfterSeconds(detail);
   return `${head} code=${code}${wait === undefined ? "" : ` retry_after=${wait}s`}`;
+}
+
+/** Charge ONE deferred attempt to its `code=` bucket (#14700). */
+function countRefusal(summary: FlushSummary, code: string): void {
+  summary.refusalCodes ??= {};
+  summary.refusalCodes[code] = (summary.refusalCodes[code] ?? 0) + 1;
+}
+
+/**
+ * The `code=` labels of a pass, as the operator line renders them (#14700).
+ *
+ * `code=<name> ×N` when an attempt count is worth seeing, the bare `code=<name>`
+ * for a single one, and — for a pass that deferred nothing — the literal
+ * `no deferrals`, so the parenthetical never renders as `()`. Never empty for a
+ * deferral: `flushSpool` buckets every deferred attempt through `refusalCode`,
+ * which is total. ⛔ Byte-identical grammar to the PYTHON leg's
+ * `capture_spool.refusal_code_list` (same `×`), because the two legs print the
+ * same operator line and a divergence renders one box two ways.
+ *
+ * ⛔ It says `no deferrals`, NOT `no refusals` (review finding): a quarantined
+ * entry (the #14700 terminal policy arm) is a refusal that produced no deferral,
+ * and the old wording printed "no refusals" on the very line whose neighbouring
+ * `discarded 1` records one.
+ */
+export function refusalCodeList(codes?: Record<string, number>): string {
+  const rows = Object.entries(codes ?? {}).filter(([, n]) => n > 0);
+  if (rows.length === 0) return "no deferrals";
+  return rows.map(([code, n]) => (n > 1 ? `code=${code} ×${n}` : `code=${code}`)).join(", ");
 }
 
 /** Seconds from a `Retry-After` HEADER, or `undefined` (#14700). TOTAL: an absent
@@ -7357,9 +7796,22 @@ function spoolHealthLine(
     }, recorded, dir);
   }
   const queued = scan.pending;
-  if (queued === 0 && recorded && recorded.state !== "ok") {
+  // #14700: does this record name a STANDING state rather than a moment? Read by
+  // BOTH the self-heal below and the BLOCKED branch, exactly like the Python
+  // twin's `_STANDING_REFUSAL_REASONS`. Declared HERE because the self-heal needs
+  // it first — a `const` read before its declaration is a TDZ ReferenceError, not
+  // a false negative, and it took two green-looking rows down in review.
+  const standingRefusal =
+    recorded !== undefined && STANDING_REFUSAL_REASONS.has(recorded.reason ?? "");
+  if (queued === 0 && recorded && recorded.state !== "ok" && !standingRefusal) {
     // Self-healing: the block is over (or another leg filed everything). Never
     // keep a stale verdict on disk that no evidence supports.
+    //
+    // ⛔ EXCEPT a STANDING refusal (#14700, `STANDING_REFUSAL_REASONS`): the policy
+    // `409` made its entry TERMINAL, so an empty queue is the CONSEQUENCE of the
+    // refusal — not evidence it lifted. Clearing it here is how a never-retried
+    // capture came to read `capture: OK` (measured in review: the record went
+    // `blocked`/409 and the very next health read overwrote it with `ok`).
     // ⛔ EXCEPT the claim axis: it is a fact about the SPOOL ROOT, not about the
     // queue, so an empty spool does not make it untrue — erasing it here would make
     // the next capture on a broken box report a healthy drain.
@@ -7419,7 +7871,12 @@ function spoolHealthLine(
   // could not say "refusing every new capture": a working backlog read DRAINING,
   // and a ceiling filled by TERMINAL entries (never retried, never counted) read
   // `OK (0 queued)` — byte-identical to a healthy box.
-  if (blockedStatus !== undefined && queued > 0) {
+  if (blockedStatus !== undefined && (queued > 0 || standingRefusal)) {
+    // #14700: `queued > 0` is the ordinary condition (there is a backlog the
+    // refusal is holding). A STANDING refusal renders at ZERO queued too, because
+    // that zero is what the refusal produced — the entry is TERMINAL and KEPT, so
+    // the line has to say `BLOCKED (0 queued, 409 recording disabled)` instead of
+    // `OK`.
     return withClaimTerm({
       state: "blocked",
       queued,
@@ -7507,6 +7964,7 @@ function refusalLabel(reason: string | undefined): string {
   // that was never involved. Neither is "wait for a slot" (capacity) or "buy a
   // plan" (quota).
   if (reason === CAPTURE_IN_FLIGHT_CODE) return "capture in flight";
+  if (reason === CAPTURE_RECORDING_DISABLED_CODE) return "recording disabled";
   if (reason === CAPTURE_STATE_CONFLICT_CODE) return "capture state conflict";
   return reason;
 }
@@ -7916,10 +8374,21 @@ function reportFlush(
   // Deferrals are reported too: a quota-blocked spool is otherwise a steady
   // state that logs NOTHING while captures sit unfiled (#4714 review). A
   // terminal-only spool is the same shape (#7708).
+  // ⛔ `discarded` is in the gate for the #14700 terminal policy arm: that pass
+  // files nothing, defers nothing and leaves nothing pending (`deferred`,
+  // `heldByBackoff`, `terminal`, `remaining` all 0) — its ONLY outcome is a
+  // quarantine record — so without this term the whole summary was silent, which
+  // is the silent refusal #14700 exists to remove. The Python gate already counts
+  // it (`summary.discarded`), so this is also the cross-leg parity rule.
   if (summary.filed > 0 || summary.deferred > 0 || summary.heldByBackoff > 0 ||
-      summary.terminal > 0 || summary.remaining > 0) {
+      summary.terminal > 0 || summary.remaining > 0 || summary.discarded.length > 0) {
     log(
-      `spool flush (${where}): filed ${summary.filed}, deferred ${summary.deferred}, ` +
+      `spool flush (${where}): filed ${summary.filed}, deferred ${summary.deferred} ` +
+        // #14700: WHICH refusal — `deferred N` alone counted refusals without
+        // naming one, so a 409 (a policy no wait clears) and a 429 (the box at
+        // its ceiling) read identically here. Total by construction, so no
+        // deferral is ever counted without a label.
+        `(${refusalCodeList(summary.refusalCodes)}), ` +
         `skipped ${summary.skipped} (${summary.heldByBackoff} waiting on backoff), ` +
         `held back ${summary.heldBack}, ` +
         `terminal ${summary.terminal} (kept, not retried; re-file with ` +
@@ -7990,16 +8459,21 @@ function reportFlush(
     // also counts 5xx/quota deferrals, so subtracting it here attributed another
     // entry's deferral to the conflict and suppressed the skipped clause.
     // ⛔ The CODE rendered is the RECORDABLE one, not the last entry the loop saw
-    // (review finding, both legs). `summary.conflict` is last-wins, while
+    // (review finding, both legs) — and, only when nothing is recordable, the last
+    // one seen. `summary.conflict` is last-wins, while
     // `conflictRecord` is the class no client-side wait clears — the one the box
     // is actually in. Rendering the last-observed conflict made a MIXED pass
     // name the benign in-flight race while `status.json` correctly said the
     // recording-disabled policy. ⛔ Both legs must NAME the same class — one
     // code-bearing formatter (`refusalCodeLine` / `refusal_label`) over the
     // RECORDABLE conflict (`summary.conflictRecord` /
-    // `summary.conflict_record`), and the same three CONFLICT-SCOPED counts — so
-    // a RECORDED conflict can never be mislabelled, and neither leg can name a
-    // class the other would not.
+    // `summary.conflict_record`) or, when NOTHING is recordable, the last-observed
+    // `summary.conflict` (`?? summary.conflict` / `or summary.conflict`): a conflict
+    // that is not recorded either clears itself (in-flight, or a wait) or RESOLVED
+    // inside this pass through the skipped branch (a peer drainer filed the same
+    // content), so last-wins is then the honest answer — and the same three
+    // CONFLICT-SCOPED counts — so a RECORDED conflict can never be mislabelled,
+    // and neither leg can name a class the other would not.
     //
     // ⚠️ SCOPE: this does NOT promise agreement with `status.json` for every
     // pass. `status.json`'s `reason` is decided by the ARM PRECEDENCE in
@@ -8017,6 +8491,13 @@ function reportFlush(
     // `test_14350_drain_convergence.py::test_the_HEALTH_LINE_is_BYTE_IDENTICAL_on_both_legs`),
     // not this sentence.
     const shown = summary.conflictRecord ?? summary.conflict;
+    // #14700: the POLICY arm is TERMINAL — the entry was recorded and KEPT, not
+    // re-armed for a retry, so a line promising "deferred on their own backoff
+    // clock" would be false for it. Named on the same line as the code that
+    // decided it.
+    const terminal = shown.terminal
+      ? " — TERMINAL: kept on disk, not retried (re-arm with 'tortoise session drain --retry-terminal')"
+      : "";
     log(
       `spool flush (${where}): capture conflict (${refusalCodeLine(
         shown.status,
@@ -8026,7 +8507,8 @@ function reportFlush(
         ((summary.conflictSkipped ?? 0) > 0
           ? `, ${summary.conflictSkipped} already filed by a concurrent writer (skipped)`
           : "") +
-        "; NOT a capacity refusal, nothing was dropped",
+        "; NOT a capacity refusal, nothing was dropped" +
+        terminal,
     );
   }
 }
@@ -8169,13 +8651,54 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // 409, entry B 402) wrote a different `reason` into the SHARED
       // `status.json` depending on which leg ran last (review finding). The Python
       // leg has always been a chain; this is that shape.
-      if (summary.quota) {
+      //
+      // ⛔ AND IT BEGINS WITH THE STANDING REFUSAL, never with a momentary one
+      // (#15773 review of this fix). The carry was applied INSIDE the `attempted`
+      // arm, which left the same false PASS reachable through the arms ABOVE it:
+      // the standing fact and a momentary one share the single-valued `reason`
+      // slot, so a pass whose only attempt was a 402 (or a 429, or a recordable
+      // untyped 409) — nothing filed — REPLACED `capture_recording_disabled` with
+      // its own cause, and the next pass that attempted anything and filed nothing
+      // then saw a non-standing `reason` and wrote `ok` while the capture the
+      // policy parked was still terminal and never retried. Three passes, no
+      // human, `capture: OK`. So the standing record is CARRIED VERBATIM until a
+      // pass PROVES it lifted.
+      // ⛔ AND THE PROOF IS A FILING (`filed > 0`) — the server accepting a capture
+      // — which is the same evidence `rearmPolicyParkedEntries` re-arms on, so the
+      // record and the queue cannot disagree. A quota/capacity refusal met in the
+      // same window is not lost: it is this PASS's observation, which is what the
+      // flush line (`deferred N (code=…)`) and `summary.quota`/`capacity` are for;
+      // the record is the box's END state and it is blocked either way. Mirrors
+      // `capture_spool._record_capture_status`, on ONE shared `status.json`.
+      const priorIsStanding =
+        previous !== undefined && STANDING_REFUSAL_REASONS.has(previous.reason ?? "");
+      // ⛔ AND THE CARRY IS GATED ON THE PARKED SET STILL BEING ON DISK, asked
+      // AGAIN here rather than taken from the pass summary (review finding):
+      // `summary.policyParked` is the PASS-START view the RE-ARM needs, while this
+      // gate is about NOW — a peer that parks an entry inside our pass window (a
+      // targeted pass takes no claim, so this needs no contention) would otherwise
+      // make the carry conclude the evidence was gone, erase the record, and strand
+      // the parked capture for good. Unconditional, the carry could also never be
+      // released by anything but a filing: a human `--retry-terminal` followed by a
+      // genuine `402` left the box reading `409 recording disabled` forever.
+      // ⛔ `parkedNow === undefined` is UNKNOWN (a scan that could not run) and
+      // must HOLD the carry, exactly like `> 0`. Only a POSITIVE zero releases it.
+      const parkedNow = priorIsStanding ? countPolicyParked(spoolDir) : 0;
+      if (
+        priorIsStanding &&
+        summary.filed === 0 &&
+        (parkedNow === undefined || parkedNow > 0)
+      ) {
+        next = { ...previous, updated_at: new Date().toISOString() };
+      } else if (summary.quota) {
         next = {
           version: 1,
           state: "blocked",
           reason: summary.quota.code ?? `${summary.quota.status}`,
           status: summary.quota.status,
-          ...(summary.quota.detail ? { detail: summary.quota.detail.slice(0, 500) } : {}),
+          ...(summary.quota.detail
+            ? { detail: summary.quota.detail.slice(0, STATUS_DETAIL_CHARS) }
+            : {}),
           updated_at: new Date().toISOString(),
         };
       } else if (summary.capacity) {
@@ -8185,7 +8708,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           reason: summary.capacity.code ?? `${summary.capacity.status}`,
           status: summary.capacity.status,
           ...(summary.capacity.detail
-            ? { detail: summary.capacity.detail.slice(0, 500) }
+            ? { detail: summary.capacity.detail.slice(0, STATUS_DETAIL_CHARS) }
             : {}),
           updated_at: new Date().toISOString(),
         };
@@ -8213,7 +8736,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           reason: conflictToRecord.code,
           status: conflictToRecord.status,
           ...(conflictToRecord.detail
-            ? { detail: conflictToRecord.detail.slice(0, 500) }
+            ? { detail: conflictToRecord.detail.slice(0, STATUS_DETAIL_CHARS) }
             : {}),
           updated_at: new Date().toISOString(),
         };
@@ -8243,17 +8766,41 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         // server accepted a capture, not proof the allowance lifted. The window
         // is one pass wide: a still-exhausted quota refuses the NEXT attempt
         // and re-marks it in the same pass that attempted it.
+        //
+        // ⛔ EXCEPT A CONFLICT BLOCK, which a pass that filed nothing cannot clear:
+        // this arm is broader than "the next pass that files anything", so a pass
+        // that merely ATTEMPTED an unrelated entry and hit a 503 cleared a
+        // recordable `409` (review finding). A STANDING refusal is handled ABOVE the
+        // chain — this arm only sees one when `filed > 0`, which is exactly the
+        // evidence that legitimately supersedes it.
         const priorIsConflict =
           previous?.reason === CAPTURE_STATE_CONFLICT_CODE ||
           previous?.reason === CAPTURE_IN_FLIGHT_CODE;
+        // ⛔ AND `filed === 0` IS THE SUPERSEDE TEST, not a second chance: an
+        // unrelated 503 in a pass that filed NOTHING must not clear a recordable
+        // `409` (review finding).
         next =
-          priorIsConflict && summary.filed === 0
+          priorIsConflict && summary.filed === 0 && previous
             ? { ...previous, updated_at: new Date().toISOString() }
             : {
                 version: 1,
                 state: "ok",
                 updated_at: new Date().toISOString(),
               };
+      }
+      // ⛔ A STANDING REFUSAL WITH NO EVIDENCE LEFT IS CLEARED, not carried (review
+      // finding). The carry above is refused when the RECORD-TIME scan
+      // (`countPolicyParked(spoolDir)`) positively found ZERO policy-parked entries
+      // — they are gone (evicted by the spool ceiling, or re-armed and since refused
+      // for a DIFFERENT, content-shaped reason). ⛔ Not `summary.policyParked` (the
+      // pass-start RE-ARM view) and not an UNREADABLE scan (`undefined`, which HOLDS
+      // the carry). If this pass then
+      // earned NO record of its own (`attempted == 0`: nothing was pending), nothing
+      // was written and the stale cause simply stayed, so
+      // `capture: BLOCKED (0 queued, 409 recording disabled)` outlived the entries it
+      // described for ever. Mirrors `capture_spool._record_capture_status`.
+      if (next === null && priorIsStanding && parkedNow === 0) {
+        next = { version: 1, state: "ok", updated_at: new Date().toISOString() };
       }
       // ⛔ THE CLAIM POLICY IS ONE EXPORTED FUNCTION, not four call sites: see
       // `applyClaimPolicy` for the rule and for the review finding (F1) that made it

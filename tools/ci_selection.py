@@ -1785,6 +1785,19 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # tests/test_measure_4211_session_hierarchy.py::
              # test_a_tool_only_diff_selects_this_pin.
              "tools/measure_4211_session_hierarchy.py",
+             # #15700 WU0: the re-ingest dedup baseline instrument. Same
+             # silent-drop class as the two rows above, and MEASURED before this
+             # entry: `select(["tools/measure_reingest_dedup.py"], "pull_request",
+             # manifest)` -> `surfaces: []`, `test_15700_baseline_script.py`
+             # ABSENT, because `tools/` is swallowed by NON_PYTHON_PREFIXES. So
+             # the one diff that can silently break the before/after evidence
+             # Work Unit 5 must attach (a wrong gate transcription, a metric
+             # that stops reading, a receipt field that stops being measured)
+             # would run none of its own pins. With the entry:
+             # `surfaces=['core']` and the file is selected. Pinned by
+             # tests/test_15700_baseline_script.py::
+             # test_a_tool_only_diff_selects_its_own_pins.
+             "tools/measure_reingest_dedup.py",
              # #15492 review: the disposable-tenant tool. Same silent-drop class as the two rows
              # above, and MEASURED before this entry —
              # `select(["tools/scratch_tenant.py"], "pull_request", manifest)` -> `surfaces: []`,
@@ -3976,25 +3989,6 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # `surfaces: ['core']` and the pin is selected. Pinned by
              # tests/test_spool_drain_rehearsal.py::test_a_tool_only_diff_selects_this_pin.
              "tools/spool_drain_rehearsal.py",
-             # #14691 / PR #14723 review F1: the T6 structure bundle. Its own guard
-             # (`tests/test_14691_structure_evidence.py`, registered `core`) reads the
-             # committed `out/*.json` receipts, `REPORT.md` and the corpus fixture — so the
-             # diffs that can re-stale every number it pins are BUNDLE edits, and `docs/` is
-             # a flat `NON_PYTHON_PREFIXES` entry. MEASURED before this entry, on the head
-             # manifest: `select(['docs/evidence/14691-structure-validation/out/t6-score.json'],
-             # 'pull_request')` -> `surfaces: []` (same for `REPORT.md`, `score_t6.py`,
-             # `run_readback.py`, `corpus/structure-corpus.json`), so the guard ran when
-             # someone edited the TEST and never when someone edited its SUBJECT — a PR that
-             # hand-rewrote the score artifact or restated the report's headline numbers
-             # shipped with the falsifiers absent. Same #1349/#3332/#3616 silent-drop class.
-             # ⛔ A PREFIX, not five concrete files, and NOT a `SOURCE_PATTERNS['core']` row
-             # (which is what the review suggested): every `core` row in `SOURCE_PATTERNS` is
-             # SKIPPED twice — by `_selection_relevant` (`if surface != "core"`) and by the
-             # match loop — so a core pattern is dead on arrival and would look like a fix
-             # while changing nothing. `CORE_ALSO` is the one mechanism both loops consult.
-             # Pinned by
-             # tests/test_14691_structure_evidence.py::test_a_bundle_only_diff_selects_this_suite.
-             "docs/evidence/14691-structure-validation/",
              # #15198 review: `tools/record_tenant_count.py` is the #15170 tenant-count
              # artifact, and `tests/test_15170_record_tenant_count.py` (registered `core`)
              # imports it and pins its source text. `tools/` is a flat
@@ -4009,8 +4003,8 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # With the entry: `surfaces: ['core']` and the pin selected. Pinned by
              # tests/test_15170_record_tenant_count.py::test_a_tool_only_diff_selects_this_pin.
              "tools/record_tenant_count.py",
-             # #15629: the armed-capture probe's own BUNDLE, for the same reason as the
-             # #14691 entry above. `tests/test_15629_armed_capture_probe.py` (registered
+             # #15629: the armed-capture probe's own BUNDLE — a bundle whose guard reads its
+             # own committed artifacts. `tests/test_15629_armed_capture_probe.py` (registered
              # `core` in `config/ci-surfaces.yml`) pins `replay.py` and the committed
              # `replay-result.json` — so the diffs that can re-stale every number it pins
              # are BUNDLE edits, and `docs/` is a flat `NON_PYTHON_PREFIXES` entry.
@@ -4029,11 +4023,27 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # fail-OPEN direction here is the worse one: the probe's job is to decide
              # whether the escalate rung ships armed.
              # ⛔ A PREFIX, not three concrete files, and NOT a `SOURCE_PATTERNS['core']`
-             # row — those are SKIPPED twice (see the #14691 entry above), so a core
+             # row — those are SKIPPED twice (by `_selection_relevant`'s
+             # `if surface != "core"` and by the match loop), so a core
              # pattern is dead on arrival. `CORE_ALSO` is the one mechanism both loops
              # consult. Pinned by
              # tests/test_15629_armed_capture_probe.py::test_a_bundle_only_diff_selects_this_suite.
-             "docs/evidence/15629-armed-capture/")
+             "docs/evidence/15629-armed-capture/",
+             # #14948 / #15732: `tests/test_14691_noise_evidence.py` is the SURVIVOR of the two
+             # `#14691` bundle guards (the T6 sibling was deleted), and it is KEPT by the owner
+             # ruling as the customer-facing noise proof — so it needs the protection the T6
+             # guard had and it never had itself. Its subject is
+             # `docs/evidence/14691-noise-validation/`'s committed receipts and corpus, and
+             # `docs/` is a flat `NON_PYTHON_PREFIXES` entry: MEASURED before this entry,
+             # `--changed-files docs/evidence/14691-noise-validation/out/t1-t5-score.json` ->
+             # `surfaces: []` with this suite ABSENT from `test_files` (the same for
+             # `REPORT.md`). So the falsifiers for the five verdicts ran when someone edited the
+             # TEST and never when someone rewrote the artifact they grade — the fail-OPEN
+             # direction, on the one file the ruling says to keep. Same #1349/#3332/#3616
+             # silent-drop class, same PREFIX-not-a-file list reasoning as the entry above.
+             # Pinned by
+             # tests/test_14691_noise_evidence.py::test_a_bundle_only_diff_selects_this_suite.
+             "docs/evidence/14691-noise-validation/")
 NON_PYTHON_PREFIXES = (
     "docs/", "website/", "product/", "legal/", "growth/", "engineering/",
     "finance-accounting/", "menu-bar/", "ux/", "data/", "operations/",

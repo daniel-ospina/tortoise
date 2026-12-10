@@ -1950,6 +1950,19 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "bolt://api\.premiselabs\.co:6379/live-v5"\)$',
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "bolt://localhost:16379/tortoise"\)$',
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://:pw@127\.0\.0\.1:6379/tortoise_test"\)$'],
+
+    # #15700: the offline measurement's env-scrub test sets a DEAD URI
+    # (`127.0.0.1:1`, constructed so nothing can dial it) INSIDE the
+    # `also_restore` block, to prove that a name the RUN ITSELF installs is
+    # restored rather than left pointing at a container the same run removed —
+    # the #2062 poisoning, one function over. DELIBERATE_URI intent: the
+    # mutation IS the subject, and the scrub under test pops it on the way out;
+    # `monkeypatch`-scoped, so no lane state can leak either way. The row is
+    # value-shaped and name-scoped (both spellings of the two-line control), so
+    # a future site in this file still reds until triaged.
+    "test_15700_baseline_script.py": [
+        r'monkeypatch\.(?:set|del)env\(\s*"TORTOISE_DB_URI"',
+    ],
 }
 
 # Carve-out TEST-MODULE stems (Task 5 wires these into TEST_NO_REDIRECT_STEMS;

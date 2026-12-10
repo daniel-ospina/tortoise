@@ -1054,3 +1054,47 @@ def test_t2s_candidate_band_has_a_falsifier():
     assert "pt_band_probe" in [c["point_id"] for c in row["goal_point_candidates"]], (
         "a text scoring >= 0.45 was not a candidate — the band has been raised, which "
         "drops candidates and therefore drops `unresolved` ids (fail-open)")
+
+
+def test_a_bundle_only_diff_selects_this_suite():
+    """⛔ THE GUARD MUST RUN ON ITS OWN SUBJECT (#14948 / #15732).
+
+    This file's subject is the COMMITTED bundle — `out/*.json`, the corpus fixture and
+    `REPORT.md`. `docs/` is a flat `NON_PYTHON_PREFIXES` entry, so before the `CORE_ALSO`
+    row every one of those diffs selected NO surface and this file was ABSENT from
+    `test_files`: the falsifiers for the five verdicts ran when someone edited the TEST and
+    NEVER when someone rewrote the artifact they grade. MEASURED on the pre-entry manifest:
+    `--changed-files docs/evidence/14691-noise-validation/out/t1-t5-score.json` →
+    `surfaces: []`.
+
+    ⛔ This arm exists because of a DELETION: the T6 sibling guard had a `CORE_ALSO` row
+    over `docs/evidence/14691-structure-validation/`, and `#14948`/ #15732 deleted both that
+    guard and its row. The surviving file is the one the owner ruling says to KEEP, so it
+    must not inherit a smaller surface than the sibling it outlived.
+
+    ⛔ THE SUBJECT IS A PREFIX, and the walk below covers EVERY committed file the bundle
+    carries rather than one representative — a new artifact added to the bundle is the same
+    class again, and a single-file pin would let it in silently. No count is stated: the
+    bundle's size is `git ls-files docs/evidence/14691-noise-validation/`.
+    """
+    from tools import ci_selection
+
+    manifest = ci_selection.load_manifest()
+    subjects = sorted(
+        p.relative_to(REPO).as_posix() for p in BUNDLE.rglob("*")
+        # `__pycache__` is local bytecode from importing the scorer, not part of the
+        # bundle and not committed — walking it would assert about a dev-machine artefact.
+        if p.is_file() and "__pycache__" not in p.parts)
+    # non-vacuity: the walk must actually find the bundle's committed files, so a moved
+    # bundle reds here instead of pinning nothing
+    assert "docs/evidence/14691-noise-validation/REPORT.md" in subjects, subjects
+    blind = []
+    for path in subjects:
+        selection = ci_selection.select([path], "pull_request", manifest)
+        files = selection.get("test_files")
+        selected = files == "ALL" or "test_14691_noise_evidence.py" in (files or [])
+        if "core" not in (selection.get("surfaces") or []) or not selected:
+            blind.append((path, selection.get("surfaces")))
+    assert not blind, (
+        "a diff to these bundle files selects no surface, so this file's falsifiers "
+        f"never run on their own subject: {blind}")
