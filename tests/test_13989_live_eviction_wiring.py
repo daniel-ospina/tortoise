@@ -1,0 +1,725 @@
+"""#15822 — the LIVE meter + the production make-room wiring into the write doors.
+
+THE DEFECT THIS PINS. `#15087`/`#15135` built the policy, the executor and the
+gate seam; `#15822` completes the two halves that made them INERT in production:
+
+1. **the meter was the wrong artifact** — `allowance_gate._graph_storage_mb`
+   read the durable metering ledger (up to 24 h stale, and summed over retired
+   graphs). Evicting the LIVE graph therefore never moved the re-read, which is
+   the #13989 measurement: 796 MB against a 102 MB cap, eviction impossible and
+   the write refused for ever. `graph_storage.measure_org_live_storage` measures
+   the org's ACTIVE graphs LIVE and combines them ORG-WIDE (#11758 keeps the
+   allowance per-account, never per-graph).
+2. **nothing passed `make_room` to the gate** — `quota.enforce_org_limit`
+   called `enforce_allowances` without the hook. It now passes
+   `projection_eviction.build_production_make_room(...)`, and ONLY when
+   `TORTOISE_PROJECTION_EVICTION_ARMED` is truthy.
+
+WHAT IS PINNED HERE, at the coarsest grain that proves the behaviour:
+
+* an over-cap write is genuinely ADMITTED because the projection was evicted —
+  through the real gate, with the coldest never-served `:Point` leaving and hot /
+  pinned / record-missing nodes held;
+* the eviction invalidates the degraded snapshot (`#13123`), flips the `:Meta`
+  residency marker to `partial` (`#15546`), and invalidates + re-measures the
+  live cache so the gate's re-read SEES the shrink;
+* the org total is the sum of ACTIVE graphs only (retired rows are the sweep
+  seam's exclusion), and a graph that cannot absorb the org's excess alone is
+  NOT swept;
+* the kill switch (`ARMED=0`) does nothing, and a `capped`/`pooled`/unobserved
+  usage signal REFUSES to rank (fail-closed — never the forbidden ledger);
+* `org_quota_state` is strictly READ-ONLY: over cap and armed, it deletes 0;
+* a REAL `FalkorProjection` passed as the graph is unwrapped and evicts while
+  the `#9124` handle guard is ENFORCING, with the declared eviction write scope.
+"""
+from __future__ import annotations
+
+import os
+import tempfile
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from tortoise.allowance_gate import (
+    enforce_allowances,
+    make_live_graph_storage_meter,
+    reset_signal_state_for_tests,
+)
+from tortoise.graph_storage import GraphStorageReading, combine_graph_storage_readings
+from tortoise.projection_eviction import (
+    ALLOW_UNOBSERVED_ENV,
+    EVICTION_ARMED_ENV,
+    build_production_make_room,
+    eviction_armed,
+    rank_from_usage_signal,
+    reset_production_state_for_tests,
+)
+from tortoise.quota import org_quota_state
+from tortoise.usage_signal import UsageEntry, UsageReading
+
+ORG = "org-15822"
+GRAPH = "org_15822"
+MB_PER_NODE = 10.0
+NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+
+
+# ── fakes ───────────────────────────────────────────────────────────────────
+
+
+class _FakeGraph:
+    """A graph handle that answers the four statements this wiring issues.
+
+    ``MATCH (n:Label) ... RETURN n.<prop>`` (the bounded resident scan),
+    ``... RETURN id(n)`` (the resolver), the executor's `DETACH DELETE`
+    (id + record key), and the `:Meta` MERGE (the residency declaration).
+    """
+
+    def __init__(self, nodes: dict[str, list[str]], name: str = GRAPH) -> None:
+        # label -> [keys], with a stable internal id per (label, key).
+        self.nodes = {label: list(keys) for label, keys in nodes.items()}
+        self.name = name
+        self.deleted: list[str] = []
+        self.meta: dict[str, object] = {}
+        self.statements: list[str] = []
+
+    # ids are minted positionally over the whole resident set, like the engine
+    def _ids(self) -> dict[int, tuple[str, str]]:
+        out = {}
+        for label in sorted(self.nodes):
+            for key in self.nodes[label]:
+                out[len(out) + 1] = (label, key)
+        return out
+
+    @property
+    def node_count(self) -> int:
+        return sum(len(keys) for keys in self.nodes.values())
+
+    def reading(self) -> GraphStorageReading:
+        total = self.node_count * MB_PER_NODE
+        return GraphStorageReading(
+            graph_name=self.name, total_mb=total, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(total,), min_mb=total, max_mb=total,
+            spread_mb=0.0, measured_at=NOW.isoformat(), ok=True, error=None)
+
+    def query(self, statement: str, params: dict | None = None) -> object:
+        params = params or {}
+        self.statements.append(statement)
+
+        class _R:
+            result_set = []  # noqa: RUF012 — a throwaway fake, not a class
+
+        if "MERGE (n:Meta" in statement:
+            self.meta.update(dict(params.get("props") or {}))
+            _R.result_set = []
+            return _R()
+        if "DETACH DELETE" in statement:
+            ids = self._ids()
+            removed = 0
+            for row in params.get("rows") or []:
+                entry = ids.get(int(row["id"]))
+                if entry is None:
+                    continue
+                label, key = entry
+                if key != row["key"]:
+                    continue
+                self.nodes[label].remove(key)
+                self.deleted.append(key)
+                removed += 1
+            _R.result_set = [[removed]]
+            return _R()
+        if "RETURN id(n)" in statement:
+            for node_id, (label, key) in self._ids().items():
+                if f":{label}" in statement and key == params.get("key"):
+                    _R.result_set = [[node_id]]
+                    return _R()
+            _R.result_set = []
+            return _R()
+        # the bounded resident scan
+        for label in self.nodes:
+            if f":{label}" in statement:
+                _R.result_set = [[k] for k in self.nodes[label]]
+                return _R()
+        _R.result_set = []
+        return _R()
+
+
+class _FakeDB:
+    def __init__(self, graphs: dict[str, _FakeGraph]) -> None:
+        self.graphs = graphs
+        self.selected: list[str] = []
+
+    def select_graph(self, name: str) -> _FakeGraph:
+        self.selected.append(name)
+        return self.graphs[name]
+
+
+class _FakeProj:
+    def __init__(self, graph: _FakeGraph, db: _FakeDB) -> None:
+        self.g = graph
+        self.db = db
+        self.graph_name = graph.name
+
+
+class _FakeSDK:
+    def __init__(self, proj: _FakeProj, registry: object | None = None) -> None:
+        self._proj = proj
+        self._registry = registry
+        self._record_tenant = (ORG, "gid-15822")
+
+    def _get_proj(self) -> _FakeProj:
+        return self._proj
+
+    def _get_registry(self, *, create: bool = True):
+        return self._registry
+
+
+class _Pins:
+    def __init__(self, pinned_keys: set[str]) -> None:
+        self._pinned = pinned_keys
+
+    def gate_reason(self) -> str | None:
+        return None
+
+    def gate(self):
+        return lambda candidate: candidate.key in self._pinned
+
+
+def _usage(*served: tuple[str, str], ago_minutes: float = 1.0) -> UsageReading:
+    entries = {}
+    for label, key in served:
+        stamp = (NOW - timedelta(minutes=ago_minutes)).isoformat()
+        entries[(ORG, label, key)] = UsageEntry(
+            tenant=ORG, label=label, key=key, last_served_at=stamp,
+            first_served_at=stamp, serve_count=3)
+    return UsageReading(
+        source="test-stream", as_of=NOW.isoformat(), entries=entries,
+        served_total=len(served), pruned=0, pruned_before=None, capped=False,
+        lines_read=len(served), lines_skipped=0, undated_serves=0,
+        unresolved_skips=0, offset=0, replayed=False, stale=False)
+
+
+def _limits(**overrides) -> dict:
+    return {"org_id": ORG, "tier": "solo", "max_points": None,
+            "max_api_keys": None, "max_sessions": None, "max_users": None,
+            "max_graphs": None, **overrides}
+
+
+@pytest.fixture(autouse=True)
+def _clean_state():
+    reset_signal_state_for_tests()
+    reset_production_state_for_tests()
+    yield
+    reset_signal_state_for_tests()
+    reset_production_state_for_tests()
+
+
+@pytest.fixture()
+def wiring(monkeypatch):
+    """The whole production seam over fakes, returning the pieces a test asserts on."""
+    graph = _FakeGraph({
+        "Point": ["cold1", "cold2", "cold3", "cold4", "cold5",
+                  "hot", "pinned", "missing"],
+        "Object": ["hub1", "hub2"],
+    })
+    other = _FakeGraph({"Point": ["sibling"]}, name="org_15822_other")
+    db = _FakeDB({graph.name: graph, other.name: other})
+    sdk = _FakeSDK(_FakeProj(graph, db))
+    state = {"invalidated": [], "measured": [], "snapshot": [],
+             "signal_tenant": "<unread>"}
+
+    def _measure_org(org_id, *, sdk=None, active_graphs=None,
+                     force_refresh_graph=None, ttl_seconds=60.0):
+        readings = [g.reading() for g in db.graphs.values()]
+        per = {g.name: g.reading().total_mb for g in db.graphs.values()}
+        state["measured"].append(force_refresh_graph)
+        return combine_graph_storage_readings(readings, graph_name=ORG), per
+
+    monkeypatch.setattr("tortoise.graph_storage.measure_org_live_storage", _measure_org)
+    monkeypatch.setattr(
+        "tortoise.graph_storage.invalidate_live_storage_cache",
+        lambda org, name=None: state["invalidated"].append((org, name)) or 1)
+    monkeypatch.setattr(
+        "tortoise.graph_storage.measure_graph_storage",
+        lambda _db, name, **_kw: db.graphs[name].reading())
+    # The production path reads the signal TENANT-SCOPED (`refresh(tenant=…)`),
+    # never `reading()`'s ALL_TENANTS fold — see the assertion in test 1.
+    def _refresh(*_args, **kwargs):
+        state["signal_tenant"] = kwargs.get("tenant")
+        return _usage(("Point", "hot"))
+
+    monkeypatch.setattr("tortoise.usage_signal.refresh", _refresh)
+    monkeypatch.setattr(
+        "tortoise.projection_eviction._open_record_probe",
+        lambda org_id, graph_id: (
+            (lambda candidate: candidate.key not in {"missing"}), (lambda: None)))
+    monkeypatch.setattr(
+        "tortoise.resident_pin.read", lambda graph, **_kw: _Pins({"pinned"}))
+    monkeypatch.setattr(
+        "tortoise.fallback_snapshot.invalidate_graph",
+        lambda name: state["snapshot"].append(name) or 1)
+
+    hook = build_production_make_room(sdk, org_id=ORG)
+    return {"graph": graph, "db": db, "sdk": sdk, "hook": hook, "state": state,
+            "other": other}
+
+
+# ── 1. the acceptance property: an over-cap write is ADMITTED by evicting ───
+
+
+def test_an_over_cap_write_is_admitted_because_the_projection_was_evicted(wiring):
+    """The end-to-end property, through the REAL gate and the production hook.
+
+    10 nodes x 10 MB = 100 MB… plus the sibling graph — see the assertions. The
+    solo cap is 77 MB and the hard stop 115.5 MB; the org measures over the stop,
+    the hook evicts, the gate re-reads the live meter, and the write is SERVED.
+    The nodes the working set still needs stay resident: hot (served), pinned
+    (#14012), and record-missing (#10976 — the executor's per-node gate).
+    """
+    graph, hook, state = wiring["graph"], wiring["hook"], wiring["state"]
+    # 8 Points + 2 Objects in the write graph, 1 Point in the sibling: 110 MB.
+    assert graph.node_count == 10
+
+    # (a) the ORDER the policy produces: never-served bulk first, hubs last.
+    ranked = rank_from_usage_signal(
+        graph, _usage(("Point", "hub1")), tenant=ORG, now=NOW)
+    assert ranked[0].label == "point"
+    coldest_point = next(c for c in ranked if c.label == "point")
+    coldest_object = next(c for c in ranked if c.label == "object")
+    assert coldest_point.score < coldest_object.score, (
+        "a never-served Point must leave before a never-served Object")
+
+    # (b) the pass, through the gate (used 110 >= stop 115.5? no — bump the cap
+    #     down so the org is genuinely past its stop: 77 x 1.5 = 115.5, so use a
+    #     smaller allowance to put 110 MB past the stop).
+    assert wiring["hook"] is not None
+    enforce_allowances(
+        _limits(max_graph_storage_mb=70), resource="points",
+        meters={"graph_storage": make_live_graph_storage_meter(wiring["sdk"])},
+        make_room=hook)
+
+    # The write was SERVED because the projection really shrank.
+    assert graph.node_count < 10, graph.nodes
+    assert graph.deleted, "nothing was evicted, so nothing was admitted"
+    assert "hot" not in graph.deleted
+    assert "pinned" not in graph.deleted
+    assert "missing" not in graph.deleted
+
+    # `#13123`: the degraded snapshot was invalidated for the graph that shrank.
+    assert GRAPH in state["snapshot"]
+    # `#15546`: the residency marker is now PARTIAL.
+    assert graph.meta.get("coverage") == "partial"
+    # The live cache was invalidated for THIS graph and re-measured.
+    assert (ORG, GRAPH) in state["invalidated"]
+    assert GRAPH in state["measured"]
+
+    # The ranking asked for ONE tenant's partition, not the ALL_TENANTS fold: a
+    # pooled reading refuses, so this is what makes the pass possible at all on
+    # the multi-tenant hosted stream (#15822 review cycle 2, P1).
+    from tortoise.usage_signal import ALL_TENANTS
+    assert state["signal_tenant"] == ORG, state["signal_tenant"]
+    assert state["signal_tenant"] != ALL_TENANTS
+
+    # (c) the report agrees: the store is open for writes again.
+    report = org_quota_state(_limits(max_graph_storage_mb=70), "points",
+                             sdk=wiring["sdk"])
+    assert report["state"] == "open", report
+
+
+# ── 2. the org total is ACTIVE graphs only, and an unreachable target stops ──
+
+
+def test_the_org_total_sums_ACTIVE_graphs_and_a_hopeless_graph_is_not_swept(
+        monkeypatch):
+    """#11758 is preserved: the cap is the ORG sum, never one graph's size.
+
+    And `shed_target_mb`'s refusal case is honoured: a graph that cannot bring
+    the org under the target ON ITS OWN is not swept at all — the #13989
+    production shape (a retired graph's bytes are outside this graph's reach).
+    """
+    from tortoise.graph_storage import measure_org_live_storage
+
+    active = _FakeGraph({"Point": ["a", "b"]}, name="org_x_default")
+    custom = _FakeGraph({"Point": ["c"]}, name="org_x_custom")
+    db = _FakeDB({active.name: active, custom.name: custom})
+    sdk = _FakeSDK(_FakeProj(active, db), registry=object())
+    monkeypatch.setattr(
+        "tortoise.graph_storage.measure_graph_storage",
+        lambda _db, name, **_kw: db.graphs[name].reading())
+    rows = [
+        {"graph_id": "default", "kind": "default",
+         "namespace": active.name, "graph_name": active.name},
+        {"graph_id": "g1", "kind": "custom",
+         "namespace": custom.name, "graph_name": custom.name},
+    ]
+    monkeypatch.setattr(
+        "tortoise.backup_sweep._sweep_graph_list", lambda source, org: rows)
+
+    combined, per_graph = measure_org_live_storage(ORG, sdk=sdk)
+    assert combined is not None and combined.ok
+    # 3 nodes over the two ACTIVE graphs, 10 MB each.
+    assert combined.total_mb == pytest.approx(30.0)
+    assert per_graph == {active.name: 20.0, custom.name: 10.0}
+
+    # A row defect is a REFUSAL, not a silent understatement of the org total.
+    # (The name list is cached under the TTL like the readings, so drop it before
+    # asserting a NEW enumeration answer.)
+    from tortoise import graph_storage as gs
+    gs._live_cache.clear()
+    gs._live_names_cache.clear()
+    bad_rows = [*rows, {"graph_id": "g2", "_invalid": True,
+                        "graph_name": "", "_invalid_reason": "id-shaped"}]
+    monkeypatch.setattr(
+        "tortoise.backup_sweep._sweep_graph_list", lambda source, org: bad_rows)
+    assert measure_org_live_storage(ORG, sdk=sdk, force_refresh_graph="none")[0] is None
+
+    # The hopeless-graph arm: the org is 48 MB over a 20 MB target and this graph
+    # holds only 2 nodes (20 MB) — the production shape, refused.
+    from tortoise.projection_eviction import shed_target_mb
+    assert shed_target_mb(20.0, 68.0, 20.0) is None
+
+
+# ── 3. the kill switch and the fail-closed ranking ──────────────────────────
+
+
+def test_the_kill_switch_does_nothing_and_an_unusable_signal_never_ranks(
+        monkeypatch):
+    """⛔ Two independent refusals, both defaulting to NO MUTATION.
+
+    `TORTOISE_PROJECTION_EVICTION_ARMED` is the arming decision (`#13103`); with
+    it unset the write door passes NO hook at all. And an order that cannot be
+    trusted — a capped stream, a pooled roll-up, an unobserved counter — yields
+    NO candidates, so the pass cannot delete the hottest nodes by accident. The
+    read ledger is never a fallback (`SEARCH-ARCHITECTURE.md` §7).
+    """
+    from tortoise import quota
+
+    graphs = {"Point": ["a", "b"]}
+    graph = _FakeGraph(graphs)
+    sdk = _FakeSDK(_FakeProj(graph, _FakeDB({GRAPH: graph})))
+
+    monkeypatch.delenv(EVICTION_ARMED_ENV, raising=False)
+    assert eviction_armed() is False
+    _meters, make_room = quota._graph_storage_write_seams(sdk, ORG)
+    assert make_room is None, "an unarmed deployment must pass no hook"
+
+    monkeypatch.setenv(EVICTION_ARMED_ENV, "1")
+    assert eviction_armed() is True
+    _meters, make_room = quota._graph_storage_write_seams(sdk, ORG)
+    assert make_room is not None
+
+    base = _usage(("Point", "a"))
+    for broken in (
+        UsageReading(**{**base.__dict__, "capped": True}),
+        UsageReading(**{**base.__dict__, "pooled": True}),
+        UsageReading(**{**base.__dict__, "stale": True}),
+        UsageReading(**{**base.__dict__, "lines_skipped": 2}),
+    ):
+        assert rank_from_usage_signal(graph, broken, tenant=ORG) == []
+    # Unobserved: ranked ONLY behind the explicit escape.
+    monkeypatch.delenv(ALLOW_UNOBSERVED_ENV, raising=False)
+    assert rank_from_usage_signal(graph, _usage(), tenant=ORG) == []
+    monkeypatch.setenv(ALLOW_UNOBSERVED_ENV, "1")
+    assert [c.key for c in rank_from_usage_signal(graph, _usage(), tenant=ORG)]
+
+
+def test_an_unattributable_or_pooled_stream_never_ranks():
+    """The two shapes that would delete the HOTTEST nodes, both fail closed.
+
+    (a) A reading that is pooled across tenants is already refused by
+    `orderable`; (b) a reading whose serves all carry `tenant=None` (no auth
+    context when the serve was recorded) has ONE partition and is `orderable`,
+    but NONE of its entries is this tenant's — scoring it would make every
+    resident key look never-served and delete an arbitrary slice including the
+    hottest. That case must refuse too.
+    """
+    graph = _FakeGraph({"Point": ["cold1", "hot1"]})
+    pooled = _usage(("Point", "hot1"))
+    entries = dict(pooled.entries)
+    entries[("other-org", "Point", "cold1")] = entries[(ORG, "Point", "hot1")]
+    pooled_two = UsageReading(**{**pooled.__dict__, "entries": entries,
+                                 "served_total": 2, "pooled": True})
+    assert rank_from_usage_signal(graph, pooled_two, tenant=ORG) == []
+
+    unattributable = _usage(("Point", "hot1"))
+    entries = {((None, label, key)): entry
+               for (_t, label, key), entry in unattributable.entries.items()}
+    anonymous = UsageReading(**{**unattributable.__dict__, "entries": entries})
+    assert anonymous.orderable is True, "the premise: one partition, so orderable"
+    assert rank_from_usage_signal(graph, anonymous, tenant=ORG) == []
+
+
+# ── 4. a REAL projection, with the handle guard ENFORCING ───────────────────
+
+
+def _has_falkor() -> bool:
+    try:
+        from redislite.falkordb_client import FalkorDB  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _tmp(name: str) -> str:
+    return os.path.join(tempfile.mkdtemp(prefix="tortoise_15822_"), name)
+
+
+@pytest.mark.skipif(not _has_falkor(), reason="redislite falkordb unavailable")
+def test_a_real_projection_evicts_under_the_ENFORCING_handle_guard(monkeypatch):
+    """#9124: the pass is a DECLARED writer, and the projection is unwrapped.
+
+    Before `#15822` this was two failures at once: a `FalkorProjection` was not
+    a graph handle (every candidate unresolvable), and the deletes it would have
+    issued were UNDECLARED writes that the handle guard refuses once armed. The
+    assertions are deliberately blunt: the nodes are gone, no
+    `DirectCacheWriteRefused`/`TypeError` was raised, and the `:Meta` marker was
+    written — so the declared eviction scope is what let both through.
+    """
+    from tortoise import projection as projection_mod
+    from tortoise.projection import FalkorProjection
+    from tortoise.projection_eviction import make_room
+    from tortoise.read_ledger import LedgerFold, StockRow
+
+    proj = FalkorProjection(_tmp("evict.db"), graph_name="evict_15822")
+    try:
+        for i in range(3):
+            proj.g.query(f"CREATE (:Point {{id:'k{i}'}})")
+        # A journal binding is what makes the handle guard answer at all.
+        proj._bind_journal(_tmp("journal.jsonl"))
+        monkeypatch.setattr(projection_mod, "_HANDLE_GUARD_ENFORCES", True)
+
+        folded = LedgerFold()
+        for i in range(3):
+            folded.rows[(None, "Point", f"k{i}")] = StockRow(
+                label="Point", key=f"k{i}")
+
+        from tortoise.graph_storage import GraphStorageReading
+
+        def measure() -> GraphStorageReading:
+            count = int(proj.g.query("MATCH (n) RETURN count(n)").result_set[0][0])
+            total = float(count) * 40.0
+            return GraphStorageReading(
+                graph_name=proj.graph_name, total_mb=total, indices_mb=0.0,
+                samples=1, repeats=1, readings_mb=(total,), min_mb=total,
+                max_mb=total, spread_mb=0.0, measured_at=NOW.isoformat(),
+                ok=True, error=None)
+
+        # The projection also holds its own `:Meta` node (40 MB here), so this
+        # target is "everything the pass may delete", not zero.
+        report = make_room(
+            proj, target_mb=40.0, measure=measure,
+            record_probe=lambda candidate: True, folded=folded,
+            batch=10, max_passes=3, dry_run=False)
+
+        assert report.removed == 3, report.as_dict()
+        assert report.ok is True, report.as_dict()
+        rows = proj.g.query("MATCH (n:Point) RETURN count(n)").result_set
+        assert int(rows[0][0]) == 0
+        # #15546 — the pass re-declared the marker PARTIAL on the real graph.
+        # `declare_residency` writes `coverage` + `hot_keys` (the source is the
+        # reader's provenance, not a stored property) — so the marker is pinned
+        # by the facts it carries: PARTIAL, and claiming no key.
+        meta = proj.g.query(
+            "MATCH (n:Meta {key:'residency'}) RETURN n.coverage, n.hot_keys"
+        ).result_set
+        assert meta and meta[0][0] == "partial", meta
+        assert not meta[0][1], meta
+    finally:
+        proj.close()
+
+
+# ── 5. the health report is strictly READ-ONLY ──────────────────────────────
+
+
+def test_org_quota_state_is_strictly_read_only_even_when_armed(wiring,
+                                                              monkeypatch):
+    """⛔ A health poll must never delete: `make_room=None`, explicitly.
+
+    The report re-states the gate's decision (so an over-cap org reads `closed`,
+    not `open`), but it is not a write door and must not pay for — or perform —
+    an eviction on every poll.
+    """
+    monkeypatch.setenv(EVICTION_ARMED_ENV, "1")
+    graph = wiring["graph"]
+    before = graph.node_count
+
+    report = org_quota_state(_limits(max_graph_storage_mb=70), "points",
+                             sdk=wiring["sdk"])
+
+    assert report["state"] == "closed", report
+    assert graph.node_count == before, "the read-only report evicted nodes"
+    assert graph.deleted == []
+    assert wiring["state"]["invalidated"] == []
+
+
+# ── 6. the live cache itself, and the pass's own stop rules ─────────────────
+
+
+def test_the_live_cache_serves_the_window_and_a_forced_graph_re_measures(monkeypatch):
+    """⛔ The cache is the seam that makes the gate's re-read SEE the shrink.
+
+    A stale entry here re-creates the #13989 defect one layer up: the pass
+    deletes, the gate re-reads a cached pre-eviction figure, and refuses anyway.
+    So: a warm reading answers for its siblings, ``force_refresh_graph`` re-reads
+    exactly one graph, and invalidating one graph makes the next call re-measure
+    it — with the name ENUMERATION cached too, because it is I/O on a write door.
+    """
+    from tortoise import graph_storage as gs
+
+    calls: list[str] = []
+    first = _FakeGraph({"Point": ["a"]}, name="org_cache_default")
+    second = _FakeGraph({"Point": ["b"]}, name="org_cache_custom")
+    db = _FakeDB({first.name: first, second.name: second})
+    sdk = _FakeSDK(_FakeProj(first, db), registry=object())
+    rows = [
+        {"graph_id": "default", "kind": "default",
+         "namespace": first.name, "graph_name": first.name},
+        {"graph_id": "g1", "kind": "custom",
+         "namespace": second.name, "graph_name": second.name},
+    ]
+    monkeypatch.setattr(
+        "tortoise.backup_sweep._sweep_graph_list", lambda source, org: rows)
+
+    def _measure(_db, name, **_kw):
+        calls.append(name)
+        return db.graphs[name].reading()
+
+    monkeypatch.setattr("tortoise.graph_storage.measure_graph_storage", _measure)
+    gs._live_cache.clear()
+    gs._live_names_cache.clear()
+
+    combined, per_graph = gs.measure_org_live_storage(ORG, sdk=sdk)
+    assert combined is not None and combined.total_mb == pytest.approx(20.0)
+    assert calls == [first.name, second.name]
+    assert per_graph == {first.name: 10.0, second.name: 10.0}
+
+    # Warm: neither graph is re-measured (the names are not re-enumerated either).
+    assert gs.measure_org_live_storage(ORG, sdk=sdk)[0].total_mb == pytest.approx(20.0)
+    assert calls == [first.name, second.name]
+
+    # Forced: exactly ONE graph is re-read.
+    gs.measure_org_live_storage(ORG, sdk=sdk, force_refresh_graph=first.name)
+    assert calls == [first.name, second.name, first.name]
+
+    # Invalidation of one graph re-reads exactly that graph next time.
+    gs.invalidate_live_storage_cache(ORG, second.name)
+    gs.measure_org_live_storage(ORG, sdk=sdk)
+    assert calls == [first.name, second.name, first.name, second.name]
+
+
+def _fold_of(*keys: str):
+    from tortoise.read_ledger import LedgerFold, StockRow
+
+    folded = LedgerFold()
+    for key in keys:
+        folded.rows[(None, "Point", key)] = StockRow(label="Point", key=key)
+    return folded
+
+
+def test_the_pass_stops_on_a_PLATEAU_and_on_its_wall_time_budget():
+    """⛔ Two refusal-to-continue rules, both cheaper than a pointless delete.
+
+    A pass that removed nodes and measures no smaller is not progressing, and
+    another batch removes more of the graph for a figure it cannot reach. And a
+    budget of zero must still stop after the pass that was already running — the
+    bound is checked between passes, so the write door is never made to wait for
+    a pass it did not ask for.
+    """
+    from tortoise.graph_storage import GraphStorageReading
+    from tortoise.projection_eviction import make_room
+
+    graph = _FakeGraph({"Point": ["a", "b", "c"]})
+
+    def _flat() -> GraphStorageReading:
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=100.0, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
+            spread_mb=0.0, measured_at=NOW.isoformat(), ok=True, error=None)
+
+    plateau = make_room(
+        graph, target_mb=0.0, measure=_flat, record_probe=lambda c: True,
+        folded=_fold_of("a", "b", "c"), batch=1, max_passes=4, dry_run=False)
+    # ⛔ ASSERT THE OBSERVABLE FACTS, not the composed sentence (review cycle 3,
+    # P2): a rewording must not redden the test that protects the behaviour —
+    # stop after the one pass that removed nodes and reclaimed nothing.
+    assert plateau.removed == 1
+    assert plateau.passes == 1, plateau.as_dict()
+    assert plateau.after_mb == 100.0
+    assert plateau.ok is False, plateau.as_dict()
+
+    half = {"value": 100.0}
+
+    def _half() -> GraphStorageReading:
+        # Emit the CURRENT figure, then shrink once: never reaches the target,
+        # and NOT a plateau (the second pass measures smaller than the first, so
+        # only the wall-time bound can stop it).
+        value = half["value"]
+        half["value"] = max(50.0, value - 50.0)
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=value, indices_mb=0.0,
+            samples=1, repeats=1, readings_mb=(value,),
+            min_mb=value, max_mb=value, spread_mb=0.0,
+            measured_at=NOW.isoformat(), ok=True, error=None)
+
+    timed = make_room(
+        _FakeGraph({"Point": ["a", "b", "c"]}), target_mb=0.0, measure=_half,
+        record_probe=lambda c: True, folded=_fold_of("a", "b", "c"),
+        batch=1, max_passes=4, time_budget_s=0.0, dry_run=False)
+    # One pass (the one the caller waits for), then the spent budget stops the
+    # loop — asserted as the facts, not the log sentence.
+    assert timed.passes == 1, timed.as_dict()
+    assert timed.removed == 1, timed.as_dict()
+    assert timed.after_mb == 50.0
+    assert timed.ok is False, timed.as_dict()
+
+
+def test_an_UNVERIFIED_delete_still_declares_PARTIAL_coverage(monkeypatch):
+    """⛔ An UNVERIFIED delete may have removed rows — declare `partial` (#15546).
+
+    `cache_evictor` reports ``delete_unverified=True`` with an EMPTY ``deleted``
+    tuple when the DELETE statement raised, because a raising statement may
+    already have removed rows — and it invalidates the degraded snapshot on that
+    path (`#13123`). Gating the residency re-declaration on ``removed > 0`` alone
+    left the marker claiming COMPLETE coverage over a store that may have lost
+    nodes, so a later read could serve `absent` for a node the record holds.
+    """
+    from tortoise.cache_evictor import EvictionReport
+    from tortoise.projection_eviction import make_room
+
+    graph = _FakeGraph({"Point": ["a", "b"]})
+    unverified = EvictionReport(
+        verdict="UNVERIFIED",
+        reason=("the delete raised (RuntimeError: boom) — the statement may "
+                "have removed rows and its effect is UNVERIFIED"),
+        delete_unverified=True,
+        dry_run=False,
+    )
+    monkeypatch.setattr(
+        "tortoise.projection_eviction.evict_selected",
+        lambda *_args, **_kwargs: unverified)
+
+    out = make_room(
+        graph, target_mb=0.0, measure=graph.reading,
+        record_probe=lambda candidate: True, folded=_fold_of("a", "b"),
+        batch=1, max_passes=1, dry_run=False)
+
+    assert out.removed == 0, out.as_dict()   # no VERIFIED delete was counted
+    assert out.ok is False, out.as_dict()
+    assert graph.meta.get("coverage") == "partial", graph.meta
+
+
+def test_an_arming_fault_never_disables_the_write_gate(monkeypatch):
+    """A broken hook is dropped; the meter and the gate keep working."""
+    from tortoise import quota
+
+    monkeypatch.setenv(EVICTION_ARMED_ENV, "1")
+    graph = _FakeGraph({"Point": ["a"]})
+    sdk = _FakeSDK(_FakeProj(graph, _FakeDB({GRAPH: graph})))
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("arming exploded")
+
+    monkeypatch.setattr(
+        "tortoise.projection_eviction.build_production_make_room", _boom)
+    meters, make_room = quota._graph_storage_write_seams(sdk, ORG)
+    assert "graph_storage" in meters, "the meter must survive an arming fault"
+    assert make_room is None

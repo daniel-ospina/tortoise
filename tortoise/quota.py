@@ -1387,6 +1387,81 @@ def _resolve_count_sdk(sdk, sdk_factory, *, org_id, resource):
             "through a handle that could not be made") from e
 
 
+#: #15822 — the write-door seams for the ``graph_storage`` dimension: the LIVE
+#: per-graph meter, and (ONLY when explicitly ARMED) the make-room hook.
+#:
+#: The meter is the LIVE measurement of the org's active graphs (60 s process
+#: cache) instead of the up-to-24 h durable ledger gauge, because a cap input
+#: that does not move when the LIVE graph is evicted cannot be repaired by
+#: evicting it (#13989's measured 796 MB against a 102 MB cap).
+#:
+#: The hook is behind ``TORTOISE_PROJECTION_EVICTION_ARMED`` (default "0") and
+#: needs the request's own SDK — the store the write lands in — so a door with
+#: no handle gets the meter's ledger fallback and NO eviction, which is exactly
+#: the pre-#15822 behaviour. Both are lazy imports: this module is imported by
+#: the gate's callers before the gate itself in several lanes.
+#:
+#: ⛔ ``org_quota_state`` MUST NOT use this hook. It is a READ-ONLY report, and
+#: an eviction is a mutation: a health probe that deletes nodes on every poll is
+#: the shape #15822's precondition D names.
+_GRAPH_STORAGE_DIMENSION = "graph_storage"
+
+#: One WARNING per process for a DEPLOYMENT-GLOBAL misconfiguration: eviction is
+#: ARMED while the usage signal is OFF. `enforce_org_limit` runs on every gated
+#: write of every org, so an unthrottled line here is one ERROR per write
+#: fleet-wide — it would drown the signal it exists to give and inflate log
+#: volume on the hot path (review cycle 3, P2). The condition is not per-tenant,
+#: so a per-org throttle (like `_signal_allowed`) is the wrong instrument.
+_USAGE_SIGNAL_WARNING_EMITTED = False
+
+
+def _graph_storage_write_seams(
+        sdk: object, org_id: str | None) -> tuple[dict, object | None]:
+    """``(meters, make_room)`` for the write gate (#15822)."""
+    from .allowance_gate import make_live_graph_storage_meter
+
+    meters = {_GRAPH_STORAGE_DIMENSION: make_live_graph_storage_meter(sdk)}
+    if sdk is None or not org_id:
+        return meters, None
+    try:
+        from .projection_eviction import (
+            build_production_make_room,
+            eviction_armed,
+        )
+
+        if not eviction_armed():
+            return meters, None
+        # ⛔ TWO FLAGS, ONE PRECONDITION: the pass's ORDER comes from the
+        # sanctioned usage signal, which is recorded only while
+        # `TORTOISE_USAGE_SIGNAL` is on. An armed hook over an unrecorded signal
+        # refuses every attempt (fail-closed), so say so ONCE, loudly, instead of
+        # leaving an operator with a silent no-op.
+        try:
+            from . import usage_signal
+
+            global _USAGE_SIGNAL_WARNING_EMITTED
+            if not usage_signal.enabled() and not _USAGE_SIGNAL_WARNING_EMITTED:
+                _USAGE_SIGNAL_WARNING_EMITTED = True
+                _logger.warning(
+                    "graph-storage eviction is ARMED (%s=1) but %s is OFF, so no "
+                    "serve has been recorded and every pass will refuse for want "
+                    "of an order — turn on %s first (the plan's burn-in step). "
+                    "THIS WARNING IS LOGGED ONCE PER PROCESS.",
+                    "TORTOISE_PROJECTION_EVICTION_ARMED",
+                    "TORTOISE_USAGE_SIGNAL", "TORTOISE_USAGE_SIGNAL")
+        except Exception:
+            pass
+        return meters, build_production_make_room(sdk, org_id=str(org_id))
+    except Exception:
+        # ⛔ CONTAINED: an arming fault must not disable the gate. The write is
+        # then enforced exactly as it is on an unarmed deployment, and the
+        # operator sees why in the log.
+        _logger.warning(
+            "graph-storage eviction could not be armed — enforcing without a "
+            "make-room hook (team=%s)", org_id, exc_info=True)
+        return meters, None
+
+
 def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
                       slot_credit: int = 0, sdk_factory=None,
                       truth_carried: bool = False):
@@ -1578,8 +1653,10 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
     # `_check_org_limit_off_loop` in hosted_api, whose capture door hands it to
     # the write lane as data (`cache_fold_denial=`) rather than re-publishing it
     # into the request context (the #13829 lifetime rule).
+    _meters, _make_room = _graph_storage_write_seams(sdk, org_id)
     _cache_denial = enforce_allowances(limits, org_id=org_id, resource=resource,
-                                       truth_carried=truth_carried)
+                                       truth_carried=truth_carried,
+                                       meters=_meters, make_room=_make_room)
     # ── documents: DERIVED-CONSTANT cap (T2-P2a, #1726) — handled BEFORE the
     # pricing-keyed generic path. Deliberately NOT in _RESOURCE_LIMIT_KEYS: a
     # pricing.json max_documents field would ripple through tier_limits /
@@ -1805,6 +1882,25 @@ _NO_DIMENSION_FACTS: dict[str, object] = {
 }
 
 
+def _with_dimension_breakdown(payload: dict, per_graph_mb) -> dict:
+    """Surface the live PER-GRAPH attribution when the meter carried one.
+
+    ``#15822`` plan §3.5: `org_quota_state` surfaces an optional
+    ``dimension_breakdown``. ⛔ ATTRIBUTION, NEVER A CAP (`#11758`): the
+    ``graph_storage`` allowance stays org-wide, and this sits BESIDE the total so
+    a tenant can see which graph holds the bytes — the field's own comment warns
+    against reading it as a per-graph limit, and an unconsumed field would invite
+    exactly that misreading (review cycle 3, P3).
+    """
+    if not per_graph_mb:
+        return payload
+    payload = dict(payload)
+    payload["dimension_breakdown"] = {
+        "graph_storage": {str(name): float(mb)
+                          for name, mb in per_graph_mb.items()}}
+    return payload
+
+
 def quota_state_unavailable(resource: str, reason: str,
                             *, state: str = "unknown") -> dict:
     """The ONE unmeasured shape: every number ``None``, a named reason.
@@ -2021,13 +2117,29 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
     # `open` for a tenant whose every write was refused — the exact false PASS
     # this report exists to remove, and it was caught in fresh review of #12426.
     try:
-        from .allowance_gate import enforce_allowances
+        # #15822: the LIVE meter (active-graph measurement, 60 s cache) — and
+        # ⛔ NO make-room hook: this report is strictly READ-ONLY, so it passes
+        # ``make_room=None`` explicitly rather than relying on the default.
+        from .allowance_gate import enforce_allowances, make_live_graph_storage_meter
     except Exception as exc:  # noqa: BLE001, RUF100 — the gate refuses in this state
         return _refused(
             f"the allowance gate is unavailable ({type(exc).__name__}: "
             f"{bounded_reason(str(exc))}) and the write gate treats that as a refusal")
+    # ⛔ MEASURED ONCE AND REUSED. The meter is 60 s-cached, but a cold call is
+    # N engine round trips, and this report would otherwise ask for the same
+    # reading twice (once for the gate, once for the breakdown). The SAME
+    # reading object is handed to both.
+    storage_meter = make_live_graph_storage_meter(sdk)
     try:
-        enforce_allowances(limits, org_id=org_id, resource=resource)
+        storage_reading = storage_meter(org_id)
+    except Exception:
+        storage_reading = None
+    breakdown = getattr(storage_reading, "per_graph_mb", None)
+    try:
+        enforce_allowances(
+            limits, org_id=org_id, resource=resource,
+            meters={_GRAPH_STORAGE_DIMENSION: lambda _org: storage_reading},
+            make_room=None)
     except (QuotaExceededError, QuotaCheckError) as exc:
         _logger.error(
             "quota state: the allowance gate refuses (reporting closed): "
@@ -2114,9 +2226,10 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
         # enforces is cost with no answer behind it (fresh review of #12426).
         # `points_limit: None` is what says "unlimited", so `points_used: None`
         # is not ambiguous with a failed read.
-        return {"resource": resource, "state": "open", "points_used": None,
-                "points_limit": None, "points_remaining": None, "error": None,
-                **_NO_DIMENSION_FACTS}
+        return _with_dimension_breakdown(
+            {"resource": resource, "state": "open", "points_used": None,
+             "points_limit": None, "points_remaining": None, "error": None,
+             **_NO_DIMENSION_FACTS}, breakdown)
     try:
         runner = count_runner or _bounded_resource_count
         used = runner(org_id, resource, sdk=sdk, timeout=timeout)
@@ -2142,15 +2255,17 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
             f"the {resource!r} count returned {type(used).__name__}, which is "
             f"not a count")
     if used >= limit:
-        return {"resource": resource, "state": "closed", "points_used": used,
-                "points_limit": limit,
-                # A live over-cap tenant is the case this exists for, so clamp: a
-                # negative "remaining" is not a headroom, it is a subtraction.
-                "points_remaining": 0, "error": None,
-                **_NO_DIMENSION_FACTS}
-    return {"resource": resource, "state": "open", "points_used": used,
-            "points_limit": limit, "points_remaining": limit - used,
-            "error": None, **_NO_DIMENSION_FACTS}
+        return _with_dimension_breakdown(
+            {"resource": resource, "state": "closed", "points_used": used,
+             "points_limit": limit,
+             # A live over-cap tenant is the case this exists for, so clamp: a
+             # negative "remaining" is not a headroom, it is a subtraction.
+             "points_remaining": 0, "error": None,
+             **_NO_DIMENSION_FACTS}, breakdown)
+    return _with_dimension_breakdown(
+        {"resource": resource, "state": "open", "points_used": used,
+         "points_limit": limit, "points_remaining": limit - used,
+         "error": None, **_NO_DIMENSION_FACTS}, breakdown)
 
 
 def reset_quota_state_worker() -> None:

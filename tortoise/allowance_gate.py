@@ -245,6 +245,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
+import os
 import time
 from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
@@ -282,6 +283,8 @@ __all__ = [
     "carry_resolved_allowances",
     "clear_cache_fold_denial",
     "enforce_allowances",
+    "make_live_graph_storage_meter",
+    "meter_is_live",
     "read_dimension",
     "reset_signal_state_for_tests",
     "unarmed_served_counts",
@@ -440,6 +443,13 @@ class MeterReading:
     spread: float | None = None
     repeats: int | None = None
     low: float | None = None
+    #: #15822 — the per-GRAPH attribution of ``used`` (graph name -> MB), when
+    #: the meter measured the live graphs individually. ⛔ It is ATTRIBUTION, not
+    #: a second allowance: #11758 keeps the ``graph_storage`` cap PER-ACCOUNT, so
+    #: nothing may enforce a per-graph row of this map. ``None`` means the meter
+    #: could not attribute (the durable ledger meter cannot — it stores one
+    #: org-wide gauge).
+    per_graph_mb: Mapping[str, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -771,6 +781,106 @@ def _measured_spread(reading: Mapping[str, Any], used: float) -> float | None:
     ``None`` (absence), not ``0.0`` (precision).
     """
     return _dispersion(reading, used)[0]
+
+
+#: #15822 — the flag that puts the LIVE per-graph meter in front of the durable
+#: ledger meter. Default ON (the live figure is the only one that moves when the
+#: live graph is evicted); ``"0"`` restores the pre-#15822 behaviour exactly.
+#:
+#: **OVERRIDES:** the "do not measure at the door" ruling below (``#3981``'s
+#: reasoning as recorded on this dimension: a synchronous ``GRAPH.MEMORY USAGE``
+#: per write over every graph of the org) — ``#15822``'s approved plan supersedes
+#: it FOR THIS FIGURE ONLY, with two bounds that ruling did not have: the reading
+#: is cached process-locally for 60 s (:data:`graph_storage.LIVE_STORAGE_CACHE_TTL_S`),
+#: and the graph LIST is cached under the same TTL, so a write pays the
+#: measurement at most once a minute per org rather than once per write. The
+#: old figure (the metering ledger) cannot move when the live graph is evicted,
+#: which is the #13989 defect this exists to fix; ``"0"`` restores it.
+#: ⚠️ The cost is real and stated: on an org with many active graphs the first
+#: write in each 60 s window pays one enumeration plus one engine round trip per
+#: graph, on the hot points/sessions door. That is the trade the plan chose.
+LIVE_GRAPH_METER_ENV = "TORTOISE_LIVE_GRAPH_METER"
+
+
+def meter_is_live() -> bool:
+    """Is the LIVE graph-storage meter in force? (``TORTOISE_LIVE_GRAPH_METER``)"""
+    from .env_truthy import is_truthy
+
+    return is_truthy(os.environ.get(LIVE_GRAPH_METER_ENV, "1"))
+
+
+def make_live_graph_storage_meter(
+        sdk: Any = None) -> Callable[[str], MeterReading | None]:
+    """The ``graph_storage`` meter over the LIVE per-graph measurements (#15822).
+
+    The returned callable is a drop-in ``meters["graph_storage"]`` for
+    ``enforce_allowances``. It measures the org's ACTIVE graphs through
+    ``graph_storage.measure_org_live_storage`` (one ``GRAPH.MEMORY USAGE`` per
+    active graph, 60 s process-local TTL) and folds them with
+    ``combine_graph_storage_readings`` — ⛔ the ORG-WIDE total, because #11758
+    keeps this allowance per-account.
+
+    FALLS BACK CLEANLY to :func:`_graph_storage_mb` (the durable ledger gauge)
+    whenever the live read is unavailable, for the reason the whole dimension
+    declares ``unmeasured_is_unarmed``: the live read needs an SDK/engine, and a
+    write door must not be refused because OUR instrument could not run. The
+    fallback is the SAME reader the gate used before #15822, so a deployment
+    with no engine still behaves exactly as it did.
+
+    ⛔ ``sdk=None`` (a door that cannot hand over its handle) is an UNAVAILABLE
+    live read, not a zero: it falls back, byte-identically to the old path.
+    """
+    def _meter(org_id: str) -> MeterReading | None:
+        if not meter_is_live():
+            return _graph_storage_mb(org_id)
+        if sdk is None or not org_id:
+            return _graph_storage_mb(org_id)
+        try:
+            from .graph_storage import (
+                LIVE_STORAGE_CACHE_TTL_S,
+                measure_org_live_storage,
+            )
+
+            combined, per_graph = measure_org_live_storage(
+                org_id, sdk=sdk, ttl_seconds=LIVE_STORAGE_CACHE_TTL_S)
+        except Exception:
+            _logger.debug(
+                "live graph-storage meter unavailable for %s — falling back to "
+                "the durable ledger gauge", org_id, exc_info=True)
+            return _graph_storage_mb(org_id)
+        if combined is None or not getattr(combined, "ok", False):
+            return _graph_storage_mb(org_id)
+        try:
+            used = float(combined.total_mb)
+        except (TypeError, ValueError):
+            return _graph_storage_mb(org_id)
+        if not math.isfinite(used):
+            return _graph_storage_mb(org_id)
+        return MeterReading(
+            used=used,
+            measured_at=getattr(combined, "measured_at", None) or None,
+            estimated=True,
+            note=("measured LIVE with GRAPH.MEMORY USAGE over the account's "
+                  "ACTIVE graphs (retired/trashed graphs excluded), a "
+                  "SAMPLES-based ESTIMATE that EXCLUDES per-graph/Redis "
+                  "overhead AND the HNSW vector index (~2x low on the total, "
+                  "8.5x-21.7x low on the index share); the real figure is AT "
+                  "LEAST this one UP TO this estimate's sampling error "
+                  "(UNMEASURED on a single sample), it is not invoice-grade, "
+                  "and the SUM is still across every ACTIVE graph of the "
+                  "account (#11758 — per-graph attribution is carried beside "
+                  "it, never enforced separately)"),
+            # A LIVE reading has no recorded repeats, so it publishes no
+            # dispersion — exactly like a one-repeat ledger write (#13102 P1-2).
+            spread=None,
+            repeats=None,
+            low=None,
+            per_graph_mb=dict(per_graph) or None,
+        )
+
+    return _meter
+
+
 def _postgres_stored_bytes(org_id: str) -> MeterReading | None:
     """The org's RESIDENCY gauge: stored Postgres bytes, from the snapshot (#9559).
 

@@ -4222,6 +4222,13 @@ surfaces:
   # that a DEFAULT deployment ranks nothing at all. Hermetic on the fake handle;
   # the seven cases that need a real graph are `skipif`-guarded on redislite.
   - test_13989_eviction_arming.py
+  # #15822: the LIVE meter + the production make-room wiring. `core` on the
+  # precedent of the two rows above: every subject it drives
+  # (`quota.enforce_org_limit`/`org_quota_state`, `allowance_gate`'s meter seam,
+  # `graph_storage.measure_org_live_storage`, `projection_eviction`'s production
+  # hook and `projection._eviction_write_scope`) is a `core`-selecting path, so a
+  # diff that can make one of its behaviours untrue selects `core`.
+  - test_13989_live_eviction_wiring.py
   - test_14700_capture_409_conflict_label.py
   - test_14700_capture_409_code.py
   - test_14853_search_door.py
