@@ -619,7 +619,8 @@ _GATE_REFERENCES = frozenset({"mirror_required", "_derived_mirror_required"})
 EMBEDDING_PROPERTY = "embedding"
 
 #: The repo's own completeness witness for "who stores a vector on a label". Its ``stores``
-#: field is re-derived at HEAD by `tests/test_embed_writer_register.py`, and it is the ONLY
+#: field WAS re-derived at HEAD by `tests/test_embed_writer_register.py` (deleted by `#14948`
+#: wave 2), and it is the ONLY
 #: population that is not a hand-maintained list — which is why the write gate reads it.
 #: ⛔ `FOLD_WRITERS` alone was not enough: it covered `entities.py` and missed
 #: `tortoise.sdk::_update_entity` (a caller-supplied `embedding` rides `SET n += $props`
@@ -6315,7 +6316,8 @@ def _register_writers(label: str) -> tuple[str, ...]:
     """Every declared writer whose own body stores a vector on ``label``, sorted.
 
     Read from `tortoise.embed_writer_register` — the repo's completeness witness, whose
-    ``stores`` field is re-derived at HEAD by `tests/test_embed_writer_register.py`. An
+    ``stores`` field was re-derived at HEAD by `tests/test_embed_writer_register.py` (deleted by
+    `#14948` wave 2). An
     unreadable register is NOT an empty population: it raises, and the caller refuses.
     """
     from tortoise import embed_writer_register as register

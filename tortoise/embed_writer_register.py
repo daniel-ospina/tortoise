@@ -45,7 +45,14 @@ rule exists to close.
   symbol test alone. A reader who wants "re-derivable by `CENSUS_EVIDENCE`" to cover 100% of this
   file should read it as "by the several tests that re-derive it — one per HALF of a declaration,
   not one per field" rather than as a fixed number, because the count moves as fields are added.
-  The list of pins below is the test map in `tests/test_embed_writer_register.py`. It is
+  The list of pins below is the test map in `tests/test_embed_writer_register.py`. ⛔ `#14948`
+  (wave 2) DELETED that suite (135.7 s, 5,526 L) as a census pin over this table: every
+  `tests/test_embed_writer_register.py` reference in this module is now a POINTER TO A DELETED
+  TEST, kept only so the rationale above still reads as it was argued. The declarations are
+  unchanged, and the enforced refusals are pinned by `tests/test_11641_runtime_vector_label.py`,
+  which imports `EMBED_WRITER_CLASSES` and drives the write path. Anything that ARMS this register
+  (#11086) brings its own behavioural test.
+  It is
   **not exhaustive** (it carries a row per CLAIM, not per test, and predates several pins), so a
   reader checking ONE half should follow the pin that half names rather than assuming the map
   covers it. The halves are the cited seams and `reason`

@@ -379,7 +379,8 @@ _EMBED_CONTAINER_KEY = "embedding"
 #: is a declared RESIDUAL — a writer whose only vector-related call is the clear guard is reported as
 #: `unresolved_write` and therefore owes a declaration it cannot honestly write, since the truthful
 #: disposition (`no-live-vector`) is refused by the guard's own `STORE_CLAUSE_MARKERS` (⚠️ that
-#: constant lives in `tests/test_embed_writer_register.py`, NOT in the register — `tests/` is not
+#: constant lived in `tests/test_embed_writer_register.py` (DELETED by `#14948` wave 2 as a census
+#: pin), NOT in the register — `tests/` is not
 #: shipped in the wheel, so a lane sent to `tortoise/embed_writer_register.py` will not find it; the
 #: register states the rule it enforces, the suite holds the table). No such
 #: writer exists on this tree (population 32; every caller of the helper carries another signal),
