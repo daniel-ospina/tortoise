@@ -4971,6 +4971,23 @@ _PROVEN_READS: set[tuple[str, str]] = {
     # reason the `_hydrate_evidence` entry above gives: that inventory satisfies
     # the census test but leaves the flip gate permanently unproven.
     ("tortoise/sdk.py", "TortoiseSDK._endpoint_kind_map"),
+    # #15147 S7: the belief timeline's ONLY handle reach is one READ, and the
+    # enumerator cannot flatten it. The statement is `MATCH (s)-[:selectedIn]->
+    # (e:Event)-[:aboutObject]->(o:Object) WHERE … RETURN …`; its WHERE interpolates
+    # `entity_predicate`, built at run time from `name_key_space_same_entity` and
+    # `_terminal_excluded('o.status')` (the canonical terminal vocabulary, which this
+    # row must NOT hand-roll into a literal — the #2901 defect class those predicates
+    # exist to stop), and its kind clause interpolates `DECISION_EVENT_KIND`, imported
+    # INSIDE the function so it is not a module constant the resolver can read. Checked
+    # by hand: no SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and it appends no
+    # record — the chain is read and returned, and the only other writes behind it are
+    # the SDK doors that already carry their own rows. ⛔ NOT an `_UNRESOLVED` row, for
+    # the reason the `_hydrate_evidence` entry above gives: that inventory satisfies the
+    # census test but leaves the flip gate permanently unproven. ⛔ The verb is
+    # `ro_query`, which this entry PINS — the read used the graph-creating `query` until
+    # #15520's de-conflicted head, and it is §17.1's own subject that a READ must not
+    # reach the write handle.
+    ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"),
 }
 
 #: WHAT WAS PROVEN, not only whose statement was — keyed like `_PROVEN_READS`,
@@ -5030,6 +5047,11 @@ _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     # back into a literal is the #2901 defect class the shared predicate exists to stop, so
     # the CODE is not the thing to change here; the systemic resolver work is #9387.
     ("tortoise/sdk.py", "TortoiseSDK._hydrate_dirty_roots"): ("query",),
+    # ONE `ro_query`, resolving to the selectedIn/`aboutObject` chain read that
+    # serves the belief timeline (#15147 S7). Measured with the module's own
+    # enumerator on this head: `writes == [(29977, 'ro_query', '<unresolved>', 0)]`,
+    # `_is_unresolved_only` True.
+    ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"): ("ro_query",),
 }
 
 

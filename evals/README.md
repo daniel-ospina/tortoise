@@ -47,28 +47,38 @@ Two conventions are not optional:
 | eval | items | question |
 |---|---|---|
 | [`business-mapping/`](business-mapping/README.md) | 98 | turning statements about a business into entities, declared relations, and incompatible statements under a declared rule |
-| [`claim-relations/`](claim-relations/README.md) | 41 | given two statements, is it a conflict, a replacement, or nothing? |
-| [`mcp-surface/`](mcp-surface/README.md) | 27 | does every tool on the MCP surface answer what its contract states? (a contract table, not a labelled judgement set — no bands) |
+| [`claim-relations/`](claim-relations/README.md) | 54 | given two statements, is it a conflict, a replacement, or nothing? |
+| [`mcp-surface/`](mcp-surface/README.md) | 28 | does every tool on the MCP surface answer what its contract states? (a contract table, not a labelled judgement set — no bands) |
+| [`mcp-selection/`](mcp-selection/README.md) | 32 items × ≥2 wordings | given a real query and ~30 foreign tools loaded, does an agent pick the right door — and does trimming the description cost accuracy? |
 
 `business-mapping/` is the wider instrument (entities, declared relations with
 direction and cardinality, business-logic constraints, and argument weakening).
 `claim-relations/` is the narrow one this issue is about. It is no longer the only
 one whose runner exercises the **shipped** legs rather than a prototype —
 `mcp-surface/`'s runner drives the real `TOOL_REGISTRY` through the authenticated
-tenant transport, over the same seed the capstone suite uses — while
+tenant transport, over the same seed the capstone suite uses, and
+`mcp-selection/` reads the same `TOOL_REGISTRY` descriptions but asks a different
+question: not "does each door answer" but "does an agent CHOOSE it" — with ~30
+foreign tools loaded, since that is the condition a real user's agent is in.
 `business-mapping/` remains the prototype one (`evals/business-mapping/run_constraints.py`
 imports nothing from `tortoise/`).
 
 ## Running
 
 ```bash
-python3 evals/claim-relations/run.py                 # deterministic legs, no credentials
-python3 evals/claim-relations/run.py --with-model    # + the closed-choice rung
+python3 evals/claim-relations/run.py                 # --mechanism none: no model, no credentials
+python3 evals/claim-relations/run.py --mechanism jev # Jev as the closed-choice rung
+python3 evals/claim-relations/run.py --mechanism llm # the chat model, decider slot (3 rounds)
+python3 evals/claim-relations/run.py --mechanism llm-escalate  # …escalate slot (1 call)
+python3 evals/claim-relations/run.py --all           # the five-mechanism table (#15629)
 python3 evals/business-mapping/run_constraints.py    # needs ~/.pi/agent/jev-config.json
+python3 evals/mcp-selection/run.py                   # deterministic ranker, no model, no cost
+python3 evals/mcp-selection/run.py --transport pi     # the graded selection number
 ```
 
-The deterministic mode is the one CI can run: it needs no network and no key, and it
-is the mode that must not regress.
+`claim-relations` runs the PRODUCTION decision path (`triage_pairs`) with the mechanism
+as a parameter (#15629) — the no-model run is the one CI can execute: no network, no
+key, and it is the mode that must not regress.
 
 ## Adding an eval
 

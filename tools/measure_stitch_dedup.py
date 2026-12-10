@@ -10,11 +10,10 @@ the stale value survives.
 import sys
 
 sys.path.insert(0, ".")
-from tortoise.extractor_v2 import (  # noqa: E402
+from tortoise.extractor_v2 import (
     _norm_sent,
     _overlap_ratio,
     _split_sentences,
-    compile_stories,
 )
 
 DOCS = [
@@ -24,7 +23,8 @@ DOCS = [
 ]
 
 for path in DOCS:
-    text = open(path).read()
+    with open(path) as fh:
+        text = fh.read()
     sents = [s for s in _split_sentences(text) if len(set(_norm_sent(s).split())) >= 3]
     seen: list[str] = []
     dropped: list[tuple[str, str, float]] = []

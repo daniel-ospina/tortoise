@@ -5,6 +5,18 @@ supersede_point (D3), live-prior variant (wire at promotion), no-date
 leg (no validFrom at all ⇒ open/unbounded start, §4.7 — never the ingest
 wall clock, #3654). #438 carve-out: TemporalWire runs only inside the
 mining post-pass with source_session provenance.
+
+⛔ #15147 S7 — THE TIMELINE READ'S POPULATION CHANGED, so the assertions that
+described it changed with it. `_belief_timeline` serves concluded decision
+**Events** (`endedAt` + at least one `selectedIn` edge, #15195) ordered by
+`endedAt`; it no longer serves
+`pointKind:'decision'` Points, and its rows no longer carry `validFrom`,
+`linked_by` or `outdated` — a decision Point is the retired shape (#14910).
+This file still owns the TEMPORAL PASS (the NAND wires, the CORRECTS branch, the
+date stamping, the candidate review), which is what DE2E-6 is about; the read's
+own contract — population, order, newest-end window, `superseded` visibility —
+now lives in `tests/test_15147_surface.py::TestBeliefTimelineServesDecisionEvents`
+and is converted here where the temporal pass was the thing being observed.
 """
 from __future__ import annotations
 
@@ -57,40 +69,6 @@ def _decision_points(sdk):
     return rows
 
 
-def _seed_topic(sdk, topic):
-    """Create the topic Object the timeline query joins on."""
-    sdk._get_proj().g.query("CREATE (o:Object {name:$t})", params={"t": topic})
-
-
-def _set_valid_from(sdk, point_id, valid_from):
-    """Stamp ``validFrom`` on an existing Point (the create path does not
-    accept it — it is computed from the session date, #3654)."""
-    sdk._get_proj().g.query(
-        "MATCH (p:Point {id:$id}) SET p.validFrom = $vf",
-        params={"id": point_id, "vf": valid_from})
-
-
-def _seed_decision(sdk, topic, content, valid_from):
-    """Seed one decision Point aboutObject-connected to ``topic``.
-
-    Direct graph construction (no mining), so the timeline's window and
-    ordering are exercised deterministically; the mining ingest path is
-    covered by the tests above (#7293).
-    """
-    g = sdk._get_proj().g
-    pid = f"tl-{topic}-{content}".replace(" ", "-")
-    props = "id:$id, content:$c, status:'live', pointKind:'decision'"
-    params = {"topic": topic, "id": pid, "c": content}
-    if valid_from is not None:
-        props += ", validFrom:$vf"
-        params["vf"] = valid_from
-    g.query(
-        f"MATCH (o:Object {{name:$topic}}) "
-        f"CREATE (p:Point {{{props}}})-[:aboutObject]->(o)",
-        params=params)
-    return pid
-
-
 def _nand_between(sdk, a_id, b_id):
     rows = sdk._get_proj().g.query(
         "MATCH (op:Point {is_operator:true})-[:NAND]->(:Point {id:$a}), "
@@ -101,10 +79,9 @@ def _nand_between(sdk, a_id, b_id):
 
 
 class TestDe2e6:
-    def test_dated_nand_chain_and_timeline(self, sdk, tmp_path):
+    def test_dated_nand_chain(self, sdk, tmp_path):
         """D1 (T1) + D2 (T2, refute cues) → draft-to-draft NAND; validFrom
-        stamped from the session dates; belief_timeline shows the ordered
-        chain with linked_by NAND."""
+        stamped from the session dates."""
         r1 = _mine(sdk, D1_TX, "s-d1", T1, str(tmp_path))  # noqa: F841
         r2 = _mine(sdk, D2_TX, "s-d2", T2, str(tmp_path))
         assert r2["temporal_wired"] >= 1, r2
@@ -119,12 +96,11 @@ class TestDe2e6:
         assert _nand_between(sdk, d2[0], d1[0]) >= 1, (
             "D1/D2 must be linked by a draft-to-draft NAND"
         )
-        timeline = sdk._belief_timeline("port 16379")
-        assert len(timeline) >= 2
-        vfs = [t["validFrom"] for t in timeline]
-        assert vfs == sorted(vfs), f"timeline must be validFrom-ordered: {vfs}"
-        linked = [t for t in timeline if t["linked_by"] == "NAND"]
-        assert linked, f"timeline must show the NAND link: {timeline}"
+        # ⛔ The `belief_timeline` half that stood here asserted a `linked_by`
+        # NAND chain over decision POINTS. That population is retired (#15147
+        # S7) — a decision is an Event, and the timeline serves concluded
+        # decision Events, which carry no NAND `linked_by`. The temporal WIRE is
+        # what this test owns, and `_nand_between` above is its assertion.
 
     def test_live_prior_variant_wires_at_promotion(self, sdk, tmp_path):
         """D1 promoted live, then D2 mined: NO NAND at extraction, the
@@ -152,8 +128,6 @@ class TestDe2e6:
         assert _nand_between(sdk, d2[0], d1[0]) == 1
         assert sdk._get_point(d1[0])["status"] == "live"
         assert sdk._get_point(d2[0])["status"] == "live"
-        timeline = sdk._belief_timeline("port 16379")
-        assert len(timeline) >= 2
 
     def test_explicit_replacement_supersedes(self, sdk, tmp_path):
         """D3 with supersede cues (prior live) → replacement candidate;
@@ -271,28 +245,6 @@ class TestDe2e6:
             f"a whitespace-padded session date must be stored stripped: {d1[1]!r}"
         )
 
-    def test_timeline_undated_is_oldest_not_newest(self, sdk, tmp_path):
-        """#3654: an undated point (absent validFrom ⇒ open start) sorts
-        FIRST — it must never be presented as the newest belief.
-
-        The old bucketing keyed ``None`` last, and ``entries[-limit:]`` took
-        the tail, so an undated point came back as the CURRENT belief and
-        evicted the genuinely newest dated one.
-        """
-        _mine(sdk, D1_TX, "s-o-d1", None, str(tmp_path))   # undated ⇒ NULL
-        _mine(sdk, D2_TX, "s-o-d2", T2, str(tmp_path))     # dated T2
-        full = sdk._belief_timeline("port 16379")
-        assert len(full) >= 2, full
-        assert full[0]["validFrom"] is None, (
-            f"undated (open start) must sort first: {full}"
-        )
-        assert full[-1]["validFrom"] == T2, full
-        # NOTE: deliberately NO assertion on `limit` here. With the ascending
-        # DB LIMIT, the undated (NULL) row is dropped by the query before the
-        # Python ordering ever runs, so a limit assertion passes with or
-        # without the #3654 ordering and pins nothing. The limit path is a
-        # separate pre-existing defect (#7293).
-
     def test_source_session_provenance(self, sdk, tmp_path):
         """#438 carve-out audit: temporal candidates carry source_session."""
         r1 = _mine(sdk, D1_TX, "s-p-d1", T1, str(tmp_path))  # noqa: F841
@@ -402,9 +354,16 @@ class TestDe2e6ReviewFixes:
         rec = [e for e in log if e.get("type") == "DedupeRecorded"]
         assert len(rec) == 1, f"no duplicate events expected, got {len(rec)}"
 
-    def test_timeline_keeps_superseded_prior(self, sdk, tmp_path):
-        """P2: after a replacement supersede, the timeline still shows the
-        outdated prior (CORRECTS chain), with linked_by CORRECTS."""
+    def test_superseding_marks_the_prior_outdated(self, sdk, tmp_path):
+        """P2: after a replacement supersede the PRIOR is outdated and a CORRECTS
+        edge names its successor — the temporal pass's own contract.
+
+        ⛔ The `belief_timeline` half that stood here (a CORRECTS `linked_by` and
+        an `outdated` row) described the decision-POINT population, which #15147
+        S7 retired. The replaced-record read now lives in
+        `tests/test_15147_surface.py` and asserts the EVENT form: a superseded
+        decision Event stays in the chain and is marked `superseded`.
+        """
         r1 = _mine(sdk, D1_TX, "s-t-d1", T1, str(tmp_path))  # noqa: F841
         d1 = [p for p in _decision_points(sdk)  # noqa: RUF015
               if p[1].startswith("We decided to use port")][0]
@@ -416,103 +375,14 @@ class TestDe2e6ReviewFixes:
         d3 = [p for p in _decision_points(sdk)  # noqa: RUF015
               if p[1].startswith("We decided to supersede")][0]
         sdk._promote_point(d3[0])
-        timeline = sdk._belief_timeline("port 16379")
-        assert len(timeline) >= 2, f"superseded prior must remain visible: {timeline}"
-        corr = [t for t in timeline if t["linked_by"] == "CORRECTS"]
-        assert corr, f"timeline must show the CORRECTS link: {timeline}"
-        # The re-attached prior must ALSO carry the `outdated` flag, not just be
-        # present. This is the only read surface that re-attaches a superseded
-        # prior, and `belief_timeline` emits `outdated: True` for it off
-        # `old.outdated` (`sdk.py:27888-27889`). Without this assertion NOTHING
-        # pins that emission — deleting the two lines left every test green —
-        # and the docs page states the emission as a fact readers rely on.
-        assert any(t.get("outdated") is True for t in timeline), (
-            f"the superseded prior reaches the timeline only via the CORRECTS "
-            f"re-attachment and must be marked `outdated`: {timeline}")
-
-    def test_timeline_limit_keeps_newest(self, sdk):
-        """P2 (round 2) + #7293: the cap applies from the NEWEST end — the
-        current belief stays visible, and a superseded prior (which reaches
-        the timeline only via the CORRECTS re-attachment) does not evict it.
-
-        The original fixture carried no more points than the limit and its
-        assertion was a tautology (``"16400" in newest or len(timeline) >= 1``),
-        so it passed against the ascending-LIMIT defect it was written to
-        catch. It now seeds an explicit chain (direct construction — the
-        mining ingest path is covered above) and asserts the window exactly.
-        """
-        topic = "port 16379"
-        _seed_topic(sdk, topic)
-        prior = _seed_decision(sdk, topic, "old belief", T1)
-        _seed_decision(sdk, topic, "newest belief", T3)
-        current = sdk._create_point("decision", "current belief",
-                                   status="live")
-        _set_valid_from(sdk, current["id"], T2)
-        # supersede_point wires (current)-[:CORRECTS]->(prior) and transfers
-        # the aboutObject edge, so the prior is only in the timeline via the
-        # CORRECTS re-attachment.
-        sdk._supersede_point(prior, current["id"])
-
-        one = sdk._belief_timeline(topic, limit=1)
-        assert [e["content"] for e in one] == ["newest belief"], one
-
-        two = sdk._belief_timeline(topic, limit=2)
-        assert [e["content"] for e in two] == [
-            "current belief", "newest belief"], two
+        after = {p[1]: p for p in _decision_points(sdk)}
+        assert after[d1[1]][4] is True or after[d1[1]][4] == "true", (
+            "the superseded prior must be outdated:true")
+        rows = sdk._get_proj().g.query(
+            "MATCH (:Point {id:$new})-[:CORRECTS]->(:Point {id:$old}) "
+            "RETURN count(*)",
+            params={"new": d3[0], "old": d1[0]},
+        ).result_set
+        assert rows[0][0] >= 1, "CORRECTS edge must exist after supersede"
 
 
-class TestBeliefTimelineLimitWindow:
-    """#7293 — ``limit`` is a NEWEST-END window, not an oldest-end truncation.
-
-    The former Cypher (``ORDER BY p.validFrom LIMIT $limit``) truncated
-    ASCENDING, so it selected the OLDEST rows and ``entries[-limit:]`` could
-    only re-take the tail of an already-oldest set: ``limit=1`` returned the
-    earliest belief, and the newest was unreachable at any limit smaller than
-    the chain.
-
-    A naive ``validFrom DESC`` trades that for the opposite error — FalkorDB
-    sorts NULL FIRST descending (measured on four Points: ASC puts the
-    undated row last, DESC puts it first), so an undated row (the OLDEST
-    belief, §4.7) would land in the newest window and could evict the
-    genuinely newest dated Point. These tests pin both halves.
-    """
-
-    TOPIC = "port 16379"
-
-    def _seed_chain(self, sdk):
-        """One undated + three dated decisions, newest last."""
-        _seed_topic(sdk, self.TOPIC)
-        _seed_decision(sdk, self.TOPIC, "undated belief", None)
-        _seed_decision(sdk, self.TOPIC, "T0 belief", T1)
-        _seed_decision(sdk, self.TOPIC, "T1 belief", T2)
-        _seed_decision(sdk, self.TOPIC, "T2 belief", T3)
-
-    def test_limit_one_is_the_newest_dated_belief(self, sdk):
-        """limit=1 must be the CURRENT belief — never the oldest dated row,
-        and never the undated (open-start) row."""
-        self._seed_chain(sdk)
-        one = sdk._belief_timeline(self.TOPIC, limit=1)
-        assert [e["content"] for e in one] == ["T2 belief"], one
-        assert one[0]["validFrom"] == T3, one
-
-    def test_limit_selects_the_newest_end(self, sdk):
-        """With more entries than the limit, the window is the NEWEST N —
-        the newest is never dropped (the defect dropped T2 at limit=2)."""
-        self._seed_chain(sdk)
-        two = sdk._belief_timeline(self.TOPIC, limit=2)
-        assert [e["content"] for e in two] == [
-            "T1 belief", "T2 belief"], two
-        three = sdk._belief_timeline(self.TOPIC, limit=3)
-        assert [e["content"] for e in three] == [
-            "T0 belief", "T1 belief", "T2 belief"], three
-
-    def test_undated_stays_oldest_when_the_window_covers_all(self, sdk):
-        """A window wide enough to hold everything still classifies the
-        undated row as the OLDEST (first) and the newest dated row last."""
-        self._seed_chain(sdk)
-        full = sdk._belief_timeline(self.TOPIC, limit=50)
-        assert [e["content"] for e in full] == [
-            "undated belief", "T0 belief", "T1 belief", "T2 belief"], full
-        vfs = [e["validFrom"] for e in full if e["validFrom"] is not None]
-        assert vfs == sorted(vfs), vfs
-        assert full[-1]["validFrom"] == T3, full

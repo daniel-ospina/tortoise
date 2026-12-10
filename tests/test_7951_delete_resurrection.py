@@ -1004,8 +1004,14 @@ class TestOrphanedWriteSweepIsJournaled:
                 return type("Rows", (), {"result_set": [[1]]})()
             if "count(s)" in query and "{id:$sid}" in query:
                 # "the delete already won": 0 Sessions, null state columns.
+                # ⛔ ONE COLUMN PER SELECTED COLUMN, not "the few I care about":
+                # #15541 appends `s.capture_diagnostics` to this probe (the
+                # replay-diagnostic read), so a short fake row now raises
+                # IndexError out of the capture instead of taking the
+                # gone-branch. Order: count(s), capture_ok, capture_extractor,
+                # harness, capture_diagnostics.
                 return type("Rows", (), {
-                    "result_set": [[0, None, None, None]]})()
+                    "result_set": [[0, None, None, None, None]]})()
             return real_query(query, params=merged)
 
         class _FakeProj:
@@ -1095,8 +1101,14 @@ class TestOrphanedWriteSweepIsJournaled:
                 return type("Rows", (), {"result_set": [[1]]})()
             if "count(s)" in query and "{id:$sid}" in query:
                 # "the delete already won": 0 Sessions, null state columns.
+                # ⛔ ONE COLUMN PER SELECTED COLUMN, not "the few I care about":
+                # #15541 appends `s.capture_diagnostics` to this probe (the
+                # replay-diagnostic read), so a short fake row now raises
+                # IndexError out of the capture instead of taking the
+                # gone-branch. Order: count(s), capture_ok, capture_extractor,
+                # harness, capture_diagnostics.
                 return type("Rows", (), {
-                    "result_set": [[0, None, None, None]]})()
+                    "result_set": [[0, None, None, None, None]]})()
             return real_query(query, params=merged)
 
         class _FakeProj:
@@ -1170,7 +1182,7 @@ class TestOrphanedWriteSweepIsJournaled:
                 # Dead-branch reads see the Session gone (4 columns — the
                 # capture's session-state read indexes all of them).
                 return type("Rows", (), {
-                    "result_set": [[0, None, None, None]]})()
+                    "result_set": [[0, None, None, None, None]]})()
             return real_query(query, params=merged)
 
         class _FakeProj:

@@ -881,6 +881,49 @@ class TestMembersRbac:
         assert self._ghost_rows(client, "team-backstop") == [], \
             "the backstop arm must delete the fake invite row (#1880)"
 
+    def test_accept_foreign_fault_is_referenced_not_echoed(self, client, reg,
+                                                           monkeypatch):
+        """#15356: the GENERIC accept arm genericises the seam's text too.
+
+        The `except ControlPlaneError` arm above relays a CURATED capacity
+        remedy. Everything else — a registry/graph write fault, a transient
+        seam error — lands in the generic arm, and that fault's own message can
+        carry the physical namespace and the datastore path. It must answer a
+        generic message plus an `err_<12 hex>` reference, never the text.
+
+        Mutation this REDs: restore `detail=f"Could not join team: {e}"` (the
+        leaked markers come back and the reference disappears).
+        """
+        import re
+
+        from tortoise.sdk import TortoiseSDK
+
+        _seed_team_with_owner(reg, "team-foreign", tier="pro")
+        r = client.post("/v1/invites",
+                        json={"org_id": "team-foreign", "email": "bob@example.com"})
+        assert r.status_code == 200, r.text
+        token = r.json()["token"]
+
+        leaked = ("membership write failed: GRAPH.QUERY org_team-foreign_7f3a "
+                  "(/var/lib/tortoise/registry/db): connection refused")
+
+        def _foreign(_self, *_a, **_k):
+            raise RuntimeError(leaked)
+
+        monkeypatch.setattr(TortoiseSDK, "_membership_create", _foreign)
+        _as_user(_U_BOB, "bob@example.com")
+        r = client.post("/v1/invites/accept", json={"token": token})
+        assert r.status_code == 402, r.text
+        detail = r.json()["detail"]
+        for marker in ("org_team-foreign_7f3a", "/var/lib/tortoise",
+                       "connection refused"):
+            assert marker not in detail, detail
+        assert re.search(r"err_[0-9a-f]{12}", detail), detail
+        # The placeholder row is still cleaned on this arm (#1880).
+        _as_user(_U1, "owner@example.com")
+        assert self._ghost_rows(client, "team-foreign") == [], \
+            "the generic arm must still delete the fake invite row (#1880)"
+
     def test_by_id_accept_max_users_402_non_consuming(self, client, reg):
         """#1965: the by-id accept branch has the SAME non-consuming
         capacity semantics as the token branch — an accept past the seat
@@ -1064,6 +1107,40 @@ class TestPendingInvites:
         assert r1.status_code == 200, r1.text
         r2 = client.post(f"/v1/invites/pending/{inv['invite_id']}/accept")
         assert r2.status_code in (400, 409)  # consumed / already a member
+
+    def test_by_id_accept_foreign_fault_is_referenced_not_echoed(
+            self, client, reg, monkeypatch):
+        """#15356: the by-id accept route has its OWN generic arm (a third copy
+        of the membership-create block) and therefore its own pin.
+
+        No other test reaches this arm: the token-route generic arm is a
+        different function, so a revert here stays green everywhere else —
+        that is exactly the unpinned-invariant class the review named.
+
+        Mutation this REDs: restore `detail=f"Could not join team: {e}"` on
+        `_registry_accept_by_id`.
+        """
+        import re
+
+        from tortoise.sdk import TortoiseSDK
+
+        inv = self._invite(client, reg, org_id="team-byid-foreign",
+                           email="bob@example.com")
+        leaked = ("membership write failed: GRAPH.QUERY org_team-byid_9c2e "
+                  "(/var/lib/tortoise/registry/db): connection refused")
+
+        def _foreign(_self, *_a, **_k):
+            raise RuntimeError(leaked)
+
+        monkeypatch.setattr(TortoiseSDK, "_membership_create", _foreign)
+        _as_user(_U_BOB, "bob@example.com")
+        r = client.post(f"/v1/invites/pending/{inv['invite_id']}/accept")
+        assert r.status_code == 402, r.text
+        detail = r.json()["detail"]
+        for marker in ("org_team-byid_9c2e", "/var/lib/tortoise",
+                       "connection refused"):
+            assert marker not in detail, detail
+        assert re.search(r"err_[0-9a-f]{12}", detail), detail
 
     def test_by_id_accept_email_mismatch_404(self, client, reg):
         inv = self._invite(client, reg, org_id="team-t", email="bob@example.com")

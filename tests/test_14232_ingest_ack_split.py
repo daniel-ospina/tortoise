@@ -1612,6 +1612,10 @@ def test_the_deployment_transport_MEASURES_extraction_from_the_detail_body():
                 "client_captured_at": None, "client_captured_at_source": None,
                 "capture_lane": "v2", "turn_points": 3,
                 "extracted_points": [{"id": "p1"}], "source": "capture",
+                # #15541: the declared detail projection gained the capture
+                # diagnostic, so the stub carries it too — this body must be the
+                # SERVED body or the row measures a fiction.
+                "capture_diagnostics": None,
             }
             assert set(body) == set(SESSION_DETAIL_FIELDS), (
                 "this stub must be the SERVED body, or the row measures a fiction: "

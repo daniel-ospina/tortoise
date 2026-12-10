@@ -84,18 +84,33 @@ class TestKindIndexBuild:
         eventKinds land in "events", object/document kinds in "objects";
         pack pointKinds are NOT classifiable (points = statement only,
         FIX A) — point-only kinds never appear in the spec."""
-        assert spec["product-strategy:architecture"]["section"] == "objects"
+        # #15643 retired `product-strategy:architecture` (it supplied no identity
+        # criterion) and replaced it with these two, both on the object axis. The
+        # old label is ABSENT from the spec because it is not a declared kind — the
+        # classifier is never offered it, and stored rows are reached through
+        # `LEGACY_KIND_ALIASES` on the read path instead.
+        assert spec["product-strategy:component"]["section"] == "objects"
+        assert spec["product-strategy:interface"]["section"] == "objects"
+        assert "product-strategy:architecture" not in spec
         assert spec["core:Project"]["section"] == "objects"
         assert spec["core:decision"]["section"] == "events"
         # synthesized declared kinds (FIX L): event/doc kinds without a
         # kindDef ride through with the derived section
         assert spec["pm:cardCreated"]["section"] == "events"
         assert spec["dev:apiSpec"]["section"] == "objects"
+        # `dev:risk` used to be the absence example here. #15683 (owner ruling
+        # 2026-12-09) moved it pointKind → objectKind for the same reason #7848
+        # moved `requirement`: it is a hazard that is MANAGED, not a belief that
+        # is weighed (likelihood is the EP confidence, not a field). So it is
+        # CLASSIFIABLE now — a risk can be linked (ownedBy, causes→incident, the
+        # requirement it threatens) instead of sitting inert. While it was a
+        # pointKind it was never offered at all: extraction's points section is
+        # `statement` only, so nothing could emit or read it.
+        assert spec["dev:risk"]["section"] == "objects"
         # point-only kinds are absent (never classifiable) — pin a kind that
         # still exists on the point axis (`dev:requirement` is no longer a
         # declared point kind: #7848 made `requirement` an Object kind declared
         # by product-strategy, so asserting its absence would be vacuous)
-        assert "dev:risk" not in spec
         # #15147 S11 MOVED the pin: `product-strategy:jobToBeDone` used to be
         # the absence example here, and it is now a declared OBJECT kind — so it
         # is CLASSIFIABLE, which is the whole point of the promotion. Pinned

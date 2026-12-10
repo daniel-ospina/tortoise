@@ -28,15 +28,21 @@ way, so the two candidate generators a window needs cannot drift apart.
 
 WHAT IT IS NOT — the contradiction test, answered in the open
 =============================================================
-* ⛔ **NOT a migration of the text index.** §6.2's decision (the text index stays
-  in the graph) is UNCHANGED and this module does not touch it: the graph's
-  ``db.idx.fulltext`` leg is still the PRIMARY lexical leg, still runs, still
-  ranks. This read is **additive** and only reached when the graph could not
-  answer from what it holds. Moving the index is `#13082` phase 2's reopen, argued
-  on `#4051` — not a lane's call, and not this change.
-* ⛔ **NOT a second ranking authority.** The rows come back in the SHAPE the graph
-  FTS leg yields — ``[(id, score), …]``, best first — so the caller's ONE fusion
-  pass consumes both and RRF decides. This module embeds no fusion formula.
+* ⛔ **NOT A SECOND RANKING AUTHORITY, AND SINCE `#15597` NOT A TAIL EITHER.**
+  The index HAS moved: the owner's ruling on `#15597` (2026-12-07) moved text
+  search to Postgres, `tortoise/graph_text_index.py` stops building the graph's
+  ``db.idx.fulltext`` indexes on a store whose reader is armed, and
+  ``search_engine.run_fts_query`` asks THIS module FIRST — the graph leg is the
+  FALLBACK, one answer per read rather than an interleaving of two. The rows come
+  back in the SHAPE the graph leg yields — ``[(id, score), …]``, best first — so
+  whichever leg answered, the caller's single RRF pass consumes it identically;
+  this module embeds no fusion formula. ⚠️ Whether this read is ASKED at all is
+  not this module's decision either: the RESIDENCY ROUTER owns it
+  (:func:`set_read_route`, `#15546`), and a ``serve`` route supplies no searcher.
+  What `#15597` changed is the ORDER — the record answers before the graph is
+  consulted, because it can answer over every row in the tenant rather than only
+  the resident ones, so "a saturated resident answer must not hide a record-only
+  match" is now unconditional instead of a fusion rule.
 * ⛔ **NOT a retention policy.** It deletes nothing, hides nothing, and refuses no
   write. ``#13082``/``#13989``: the record is the source of truth and the graph is
   a bounded projection of it; reading the source is the design, not an exception.
@@ -73,27 +79,39 @@ extension, no preload, no worker, no AGPL), its GIN index measured **64 KB** on 
 2,000-document corpus against ParadeDB's 3.13 MB, and on our committed corpus it
 is **within noise at the head and significantly ahead at depth**
 (+9.23 nDCG@100 [+6.68, +11.85], +13.58 recall@100 [+10.46, +16.78] against the
-in-graph leg). Since this leg is a TAIL that fills what the graph could not
-answer, being ahead at depth is the relevant half — and the GIN index lives in
-Postgres, so it costs the graph nothing.
+in-graph leg). Since `#15597` this leg is the PRIMARY read (the graph is the
+fallback), so the head matters as much as the depth — and the artifact under
+``docs/research/2026-12-09-15597-text-move/`` measures exactly that, per label.
+The GIN index lives in Postgres, so it costs the graph nothing.
 
 WHICH LABELS ANSWER, AND WHICH DECLINE BY NAME
 ==============================================
-``LABEL_SERVED`` is the registry. The three labels whose record row carries the
-searchable text and whose canonical key is addressable answer: ``point``
-(``content`` ∪ ``search_keys``), ``object`` and ``subject`` (``name`` ∪ aliases).
+``LABEL_SERVED`` is the registry, and it carries **ALL FIVE** labels the graph's
+``db.idx.fulltext`` index declares (``projection._FULLTEXT_INDEX_LABEL_FIELDS``:
+``Point``, ``Event``, ``Subject``, ``Object``, ``Source``). Serving fewer than the
+index it replaces is a silent capability loss on the rest — the `#15597` review
+caught this section still describing the pre-move, three-label fault-in tail.
 
-⛔ ``source`` / ``document`` DECLINE, and this is a decision rather than an
-omission: the graph's ``:Source`` population holds BOTH a document node
-(``documentKind`` non-NULL) and a corpus/provenance Source (``documentKind``
-NULL) behind ONE fulltext index, and the discriminator is not a column — it rides
-``props``. Serving one flag off the record without that discriminator is the D10
-defect ``search_engine`` documents at its own status filter (a ``document`` search
-returning provenance Sources, and the reverse), observed filling the pool BEFORE
-``LIMIT``. Answering that needs the ``props`` read and its parity check, which is
-`#9721`'s subject; naming it here is the "declare your exclusions" rule, not a
-gap. ``event`` declines for the colder reason that it carries no indexed text on
-this leg at all.
+* ``point`` — ``content`` ∪ ``search_keys`` ∪ ``quote`` (the graph's own
+  ``sparse.POINT_INDEX_TEXT_FIELDS``, so retiring the index cannot lose the
+  verbatim source text `#11682` added);
+* ``object`` — ``name`` ∪ ``title`` ∪ ``canonical_name`` (a superset of the
+  graph's ``name``-only index);
+* ``subject`` — ``name`` (``public.subject`` has no ``canonical_name`` column);
+* ``event`` — ``subject`` ∪ ``name``, the graph's own two fields;
+* ``source`` / ``document`` — ``_search_text``, the graph's own field, split by
+  the D10 discriminator: the graph carries it as ``props.documentKind`` and the
+  record carries it as the REAL COLUMN ``document_kind``, so
+  ``document`` ⟺ ``document_kind IS NOT NULL`` and ``source`` ⟺ it IS NULL,
+  applied BEFORE ``LIMIT`` exactly as the graph branch applies it. Serving one
+  flag without that discriminator is the D10 defect ``search_engine`` documents
+  at its own status filter (a ``document`` search returning provenance Sources,
+  and the reverse).
+
+⛔ ``operator`` DECLINES, and that is a decision rather than an omission: an
+operator's rankable surface is its epistemic scalars, which the record REFUSES
+as columns (``chk_point_props_no_derived``). Its branch in ``search_engine`` is
+structural (label ``CONTAINS``), so it needs no record leg.
 """
 from __future__ import annotations
 
@@ -103,11 +121,19 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from .env_truthy import is_truthy
+from .sparse import or_query_terms
 
 LOG_NAME = "tortoise.record_lexical"
 
 #: The arming surface. Default OFF — a default deployment pays no extra statement
 #: and its reads are byte-identical.
+#:
+#: ⛔ ARMING THIS IS TWO DECISIONS IN ONE, so it is named here and in
+#: ``.env.example``. It arms the READ, and ``graph_text_index.record_armed``
+#: delegates to :func:`armed` — so the same switch is what lets a store retire
+#: its graph ``db.idx.fulltext`` indexes. An unarmed leg is why the graph keeps
+#: its index: with nothing to answer from the record, retiring the index would be
+#: a silent capability loss on all five labels (the `#15597` review P0).
 ARMING_ENV = "TORTOISE_RECORD_TEXT_LEG"
 
 #: The ts_rank configuration. ONE declared setting, no per-customer tuning
@@ -116,21 +142,42 @@ ARMING_ENV = "TORTOISE_RECORD_TEXT_LEG"
 #: own leg does not make; the artifact measured both and neither lost at depth.
 TS_CONFIG = "simple"
 
-#: ``entity_type -> (table, key_column, text expression, recency columns)``.
+#: ``entity_type -> (table, key_column, text expression, recency columns, extra)``.
 #:
 #: The text expression is an IMMUTABLE SQL expression so the migration's GIN index
 #: can be built on exactly these bytes — an index built on a different expression
 #: is an index the planner will not use, which is the silent seq-scan shape
 #: `tools/vector_parity_13906.py` exists to catch for the dense leg.
-LABEL_SERVED: dict[str, tuple[str, str, str, tuple[str | None, str | None]]] = {
+#:
+#: ``extra`` is a fixed SQL predicate appended to the read (never caller text),
+#: and it is how the two halves of the `:Source` population stay apart: the
+#: graph carries the discriminator as `props.documentKind`, and the record carries
+#: it as the REAL COLUMN `document_kind` (`20261012000001_record_event_stream.sql`),
+#: so the D10 split is expressible in SQL and needs no `props` read.
+#:
+#: ⛔ ALL FIVE FULLTEXT LABELS ANSWER HERE (#15597). The graph's
+#: ``_FULLTEXT_INDEX_LABEL_FIELDS`` declares five; a text surface that serves
+#: three of them is a silent capability loss on the other two, and the
+#: projection stops building the graph index this leg replaces.
+LABEL_SERVED: dict[str, tuple[str, str, str,
+                              tuple[str | None, str | None], str | None]] = {
     "point": (
         "point",
         #: ``id`` and ``node_key`` are the same datum for a Point (record_projection
         #: says so in as many words); ``coalesce`` is belt-and-braces for a row
         #: written before the projection filled it.
         "coalesce(t.id, t.node_key)",
-        "coalesce(t.content, '') || ' ' || coalesce(t.search_keys, '')",
+        #: ⛔ ``quote`` IS LOAD-BEARING. The graph's ``:Point`` index is
+        #: ``sparse.POINT_INDEX_TEXT_FIELDS`` = (content, search_keys, quote) —
+        #: the verbatim source text `#11682` added on purpose — so a record
+        #: expression without it loses a capability the moment the graph index is
+        #: retired (the `#15597` review P1). ``public.point.quote`` is a real
+        #: column (`20261012000003_record_epistemic.sql`), so this is the same
+        #: field set on both sides.
+        "coalesce(t.content, '') || ' ' || coalesce(t.search_keys, '') "
+        "|| ' ' || coalesce(t.quote, '')",
         ("t.created_at", "t.updated_at"),
+        None,
     ),
     "object": (
         "object",
@@ -138,6 +185,7 @@ LABEL_SERVED: dict[str, tuple[str, str, str, tuple[str | None, str | None]]] = {
         "coalesce(t.name, '') || ' ' || coalesce(t.title, '') "
         "|| ' ' || coalesce(t.canonical_name, '')",
         ("t.created_at", None),
+        None,
     ),
     "subject": (
         "subject",
@@ -149,21 +197,54 @@ LABEL_SERVED: dict[str, tuple[str, str, str, tuple[str | None, str | None]]] = {
         # alone and the migration's GIN index matches it exactly.
         "coalesce(t.name, '')",
         (None, None),
+        None,
+    ),
+    # ``:Event`` is indexed on `subject` + `name` by the graph leg
+    # (`_FULLTEXT_INDEX_LABEL_FIELDS`), and the record row carries both columns.
+    "event": (
+        "event",
+        "coalesce(t.event_id, t.node_key)",
+        "coalesce(t.subject, '') || ' ' || coalesce(t.name, '')",
+        #: ⛔ ``updated_at`` IS THE PRIMARY TIE KEY, and ``captured_at`` is its
+        #: FALLBACK — the shape ``search_engine.recency_tie_clause`` renders
+        #: (``updatedAt`` then ``createdAt``): this tuple is (created, updated), so
+        #: the tail emits `CASE WHEN coalesce(updated_at,'') = '' THEN
+        #: coalesce(captured_at,'') ELSE updated_at END`, which is the same CASE
+        #: over the record's own creation clock. This row used to name
+        #: ``captured_at`` ALONE under a comment claiming the tie order MIRRORS that
+        #: clause — so a never-updated Event (the common one: every EventRecorded is
+        #: stamped with ``createdAt``) tied differently on the two legs, at exactly
+        #: the ``LIMIT`` boundary `#13103` round 3 requirement 6 exists to protect.
+        #: ⚠️ DECLARED RESIDUAL: ``public.event`` has NO ``created_at`` column
+        #: (measured: ``captured_at`` / ``updated_at`` / ``mined_at``), so
+        #: ``captured_at`` IS the record's creation clock here — the graph falls
+        #: back to ``createdAt`` and the record to ``captured_at``, which are the
+        #: same datum from the two stores, and ``record_vector``'s event leg names
+        #: ``updated_at`` alone (no fallback).
+        ("t.captured_at", "t.updated_at"),
+        None,
+    ),
+    # D10: document ⟺ documentKind non-NULL, source ⟺ documentKind NULL — the
+    # same predicate the graph branch applies, on the column the record has.
+    "source": (
+        "source",
+        "coalesce(t.url, t.node_key)",
+        "coalesce(t._search_text, '')",
+        ("t.created_at", "t.updated_at"),
+        "t.document_kind IS NULL",
+    ),
+    "document": (
+        "source",
+        "coalesce(t.url, t.node_key)",
+        "coalesce(t._search_text, '')",
+        ("t.created_at", "t.updated_at"),
+        "t.document_kind IS NOT NULL",
     ),
 }
 
 #: Why each unserved label does not answer. A decision that does not name its
 #: exclusions in the same artifact is indistinguishable from an omission.
 LABEL_NOT_SERVED: dict[str, str] = {
-    "source": (
-        "the `:Source` population holds a document node and a provenance Source "
-        "behind one index and the discriminator is `props.documentKind`, not a "
-        "column — serving one half off the record without it returns the other "
-        "(the D10 defect); parity is #9721's"),
-    "document": (
-        "same table and same discriminator as `source`; the document half needs "
-        "the `props.documentKind` read that #9721 owns"),
-    "event": "the record's `event` row carries no indexed text on this leg",
     "operator": (
         "an operator's rankable surface is its epistemic scalars, which the record "
         "REFUSES as columns (`chk_point_props_no_derived`) — `record_serve`'s "
@@ -180,12 +261,18 @@ class RecordTextDeclined(RuntimeError):
 
 
 def armed(record_dsn: str | None = None) -> bool:
-    """Is the lexical fault-in leg armed?
+    """Is the record-served lexical READ armed?
 
     Two conjuncts, and the second is not decoration: the flag says an operator
     asked, and a DSN says there is a record to ask. A flag with no record is a
     misconfiguration whose only honest answer is the graph branch — the branch
     that has always answered, because the payload is still in the graph.
+
+    ⛔ ONE PREDICATE, TWO READERS: ``graph_text_index.record_armed`` delegates
+    here, because the index must be retired only when THIS function says a reader
+    exists. Deriving the placement from the DSN alone retired the graph index on
+    stores whose text leg was unarmed — i.e. text search answered "no such index"
+    on all five labels (the #15597 review P0).
     """
     if not is_truthy(os.environ.get(ARMING_ENV)):
         return False
@@ -195,6 +282,177 @@ def armed(record_dsn: str | None = None) -> bool:
         return bool(_resolve(record_dsn))
     except Exception:  # noqa: BLE001, RUF100 — a broken arming surface is "unarmed"
         return False
+
+
+#: What ``declaration_read`` reports when the marker was never READ. ⛔ NOT ``None``
+#: and NOT ``absent:no-meta-node``: "read, held nothing" is the latter, and the two
+#: have different repairs — one is a flag, the other a `:Meta` node — so collapsing
+#: them is the same conflation ``declaration_source`` exists to end, one level up.
+#: (``_marker_read`` never returns ``None``: a ``None`` would re-create that fold.)
+MARKER_NOT_READ = "unread:TORTOISE_RESIDENCY"
+
+
+def _marker_read(declared, *, read: bool) -> str:
+    """What the MARKER held, in the module's own `source` vocabulary.
+
+    ⛔ ``read`` IS PASSED IN, never re-derived. ``residency_enabled()`` decides once,
+    at the top of :func:`set_read_route`; asking it a second time here would be a
+    second decision over the same evidence, and if the two disagreed the field
+    would report ``absent:no-meta-node`` — *"the marker was read and held
+    nothing"* — for a call that never read it.
+
+    ⛔ AND "READ, HELD NOTHING" IS ``declared.source is None``, NOT ``declared is
+    None``. ``read_declaration`` returns a real ``ResidencyDeclaration`` when there
+    is no ``:Meta`` node (``residency.py``), so keying the sentinel on the object
+    would leave it unreachable and leave the fold this field exists to undo.
+    """
+    if declared is not None:
+        return declared.source or _ABSENT_MARKER
+    return _ABSENT_MARKER if read else MARKER_NOT_READ
+
+
+#: The marker WAS read and carried nothing: no `:Meta` node in this graph.
+_ABSENT_MARKER = "absent:no-meta-node"
+
+
+def set_read_route(g, out: dict | None = None):
+    """The RESIDENCY route for ONE SET read — the search door's decision (#15546).
+
+    ⛔ **This leg's tail was never a residency decision, and that is the defect.**
+    ``run_fts_query`` asked the record only when the GRAPH CAME UP SHORT
+    (``len(rows) < limit``), which is a statement about how many rows the query
+    returned — never about whether the cache could SEE everything the query
+    matched. On a partial cache (``#13082`` P0-a: a ``cache_tier='record_only'``
+    row is deliberately not projected, so the graph is a capped projection by
+    construction) a query that matches many resident nodes returns ``limit``
+    rows, the graph is declared "saturated", and a record-only node whose words
+    are IN the query is never even looked for — it is `#7952`'s one wrong answer
+    that is indistinguishable from a right one.
+
+    So the decision is the ROUTER's, one level up from the row count:
+    :func:`residency_router.route_residency` — the SAME seam
+    ``sdk._fault_in_seed`` calls for a traversal seed — fed this module's marker.
+
+    THE MARKER FOR A SET READ. A search names no ``label:key`` coordinate, so the
+    per-key question the marker was built for (``mark_residency(…, key=…)``) is
+    not askable and ``coordinate`` stays ``None``. The askable question is
+    ``ResidencyDeclaration.covers(None)``, which is exactly the set-read arm the
+    marker already states: a COMPLETE declaration covers everything, so the
+    graph's index covers everything the query can match and the record adds
+    nothing; a PARTIAL declaration covers only the keys it ENUMERATES, so
+    *"we hold a subset"* is not a claim about any node this query wants.
+
+    ⛔ NO DECLARATION IS NOT "COMPLETE" HERE, and this is the one judgement the
+    function makes. ``residency.read_declaration`` fails safe to ``complete``
+    because §2.0 holds the FalkorDB limit high, so an ABSENT declaration means
+    "the cache was never told it is partial". For THIS leg the operator has
+    already said it: arming ``TORTOISE_RECORD_TEXT_LEG`` is the statement *"the
+    graph's text index is not the whole answer, ask the record"*, which is what
+    the flag is FOR. Reading that arming as ``hot`` would leave the leg built,
+    deployed, armed and inert — the ``#13610`` failure mode verbatim.
+
+    ⛔ SO THE ARMING IS EXPRESSED AS A DECLARATION, NEVER AS A SYNTHESISED
+    MARKER. The distinction is load-bearing and this function got it wrong once:
+    handing ``RESIDENCY_NOT_HOT`` to the router without a declaration read would
+    stamp ``residency-miss`` — a claim about the cache — on a read where NOBODY
+    ASSESSED the cache, which is the one thing §17.3's vocabulary forbids ("an
+    unassessed marker is not a claim"); it would also be a second, unauthorised
+    exception to ``TORTOISE_RESIDENCY`` (``residency``'s own text allows exactly
+    one, ``#12941``'s record-serve seam, and only because there the verdict is a
+    fact about which store was asked). Here the honest form is a REAL
+    ``ResidencyDeclaration(coverage=partial)`` whose ``source`` NAMES the arming
+    flag: the marker is then computed FROM a declaration, as it is designed to
+    be, and the verdict is true of what the operator actually stated.
+
+    Precedence, in one place because two places would disagree:
+
+    1. an explicit ``:Meta`` declaration (``source == "meta:residency"``) WINS,
+       both ways — a COMPLETE one says nothing is cold and turns the leg back
+       off, which is why this returns a ROUTE rather than a boolean. ⚠️ ONLY WHEN
+       ``TORTOISE_RESIDENCY`` IS ARMED: with the marker off no declaration is read
+       ANYWHERE in the product (``residency``'s own contract, §2.0), and this leg
+       is not an exception — so in that position the off-switch is
+       ``TORTOISE_RECORD_TEXT_LEG=0``, not the declaration;
+    2. otherwise the arming flag's partial declaration answers;
+    3. otherwise (no explicit declaration AND the leg unarmed — a caller that
+       skipped the precondition) ``marker=None``: NOT ASSESSED, which the router
+       routes ``serve``. It never invents a verdict.
+
+    ⚠️ A MALFORMED or UNREADABLE ``:Meta`` read also falls to (2), deliberately:
+    ``read_declaration`` turns all three of absent/malformed/unreadable into
+    ``complete``, and for this leg the fail-safe direction is ASK THE RECORD (a
+    wasted statement) rather than stay silent (the false absence this module
+    exists to end). ``source`` is what separates them, and it is why the check
+    below keys on it rather than on ``coverage``.
+
+    Precondition: this is only meaningful for a deployment whose leg is ARMED
+    (:func:`armed`), which is what supplies the `DSN` half of that statement.
+    The door checks it first; a caller that skips it asks the router a question
+    it has not been given the evidence for.
+
+    ``out`` is a CALLER-OWNED SINK (:meth:`ResidencyRoute` carries the reason,
+    never the provenance) that receives ``{"declaration_source": …,
+    "declaration_read": …}`` — WHAT DECIDED and WHAT THE MARKER HELD — the same
+    caller-owned-sink shape ``tortoise_fts_query`` already uses for
+    ``read_status_out`` / ``leg_trace`` / ``served_out`` (#3862/#8447/#12941), so
+    this adds no method and changes no caller. It exists because the two facts are
+    different: ``route.reason == "residency-miss"`` says WHAT was decided, and
+    ``declaration_source`` says WHICH declaration decided it — an operator's
+    explicit ``:Meta`` node (``meta:residency``) or this leg's own arming
+    (``arming:TORTOISE_RECORD_TEXT_LEG``). Without it a measurement cannot tell
+    *"the cache was declared partial"* from *"the leg was armed"*, and on an armed
+    deployment with no ``:Meta`` node it would read ~100 % miss by construction.
+    ``declaration_read`` is the other half: what the MARKER held, verbatim, in this
+    module's ``source`` vocabulary. Its sentinels are load-bearing —
+    ``absent:no-meta-node`` (read, held nothing: write a ``:Meta`` node) vs
+    ``unread:TORTOISE_RESIDENCY`` (never read: arm the flag) — because those two
+    have different repairs and ``None`` would fold them.
+    """
+    from .residency import (
+        COVERAGE_PARTIAL,
+        DECLARATION_META_KEY,
+        ResidencyDeclaration,
+        mark_residency,
+        read_declaration,
+        residency_enabled,
+    )
+    from .residency_router import route_residency
+
+    marker_on = residency_enabled()
+    declared = read_declaration(g) if marker_on else None
+    if declared is not None and declared.source == f"meta:{DECLARATION_META_KEY}":
+        declaration = declared
+    elif is_truthy(os.environ.get(ARMING_ENV)):
+        declaration = ResidencyDeclaration(
+            coverage=COVERAGE_PARTIAL, source=f"arming:{ARMING_ENV}")
+    else:
+        # NOT ASSESSED — never a verdict. The router routes `serve` for
+        # `marker=None`, which is the pre-existing behaviour.
+        if out is not None:
+            out["declaration_source"] = None
+            out["declaration_read"] = _marker_read(declared, read=marker_on)
+        return route_residency(marker=None, coordinate=None)
+    if out is not None:
+        out["declaration_source"] = declaration.source
+        # ⛔ `declaration_source` says what DECIDED; this says what the MARKER
+        # HELD. They differ exactly where the paragraph above says `source`
+        # separates the cases, and dropping the second would make an operator's
+        # typo read as "nothing was ever declared": with residency armed, an
+        # unreadable `:Meta` read (`unreadable:ConnectionError`) and a malformed
+        # one (`malformed:'partal'`) both fall to this leg's arming, so the sink
+        # would report `arming:TORTOISE_RECORD_TEXT_LEG` — identical to a graph
+        # with no `:Meta` node at all, and identical to each other.
+        out["declaration_read"] = _marker_read(declared, read=marker_on)
+    # ⭐ THE SET-READ ARM OF `mark_residency`, and `hits=0` is not a lie about the
+    # answer. `hits > 0` exists to let a NON-EMPTY answer prove visibility for a
+    # read that NAMED a key; a set read names none, and a non-empty answer proves
+    # the cache could see *those rows*, never that it saw everything the query
+    # matched. With `key=None` the marker reduces to `covers(None)` — COMPLETE
+    # covers everything, PARTIAL covers only what it enumerates — which is the
+    # only residency question a search can ask.
+    return route_residency(
+        marker=mark_residency(declaration, hits=0, key=None),
+        coordinate=None)
 
 
 def _resolve_scope(carried: tuple[str, str] | None = None):
@@ -219,6 +477,8 @@ def text_statement(
     *,
     where: Sequence[str] | None = None,
     key_params: Sequence[Any] = (),
+    keep_numeric: bool = False,
+    expansion_terms: Sequence[str] | None = None,
 ) -> tuple[str, tuple[Any, ...]] | None:
     """The lexical SELECT this module runs, as ``(sql, params)`` — ONE definition.
 
@@ -230,11 +490,18 @@ def text_statement(
     ``where``/``key_params`` let a caller pass a predicate it has already built
     (the folded-status arm's terminal-key exclusion). Omitted, the label's default
     terminal-status predicate is built here.
+
+    ⛔ ``keep_numeric``/``expansion_terms`` ARE THE CALLER'S TOKENISER POLICY and
+    they are THREADED, never decided here. The graph leg is called with
+    ``build_or_query(query, keep_numeric=…, expansion_terms=…)``, so a record
+    read using the defaults while the graph leg used the caller's would tokenise
+    ONE query two ways — and since `#15597` the record is the leg that ANSWERS,
+    i.e. the coarse policy would be the one that ships.
     """
     mapping = LABEL_SERVED.get(entity_type)
     if mapping is None:
         return None
-    table, key_column, text_expr, recency = mapping
+    table, key_column, text_expr, recency, extra = mapping
     if limit <= 0:
         return None
     if where is None:
@@ -242,28 +509,103 @@ def text_statement(
 
         where = list(_status_predicates(entity_type, None))
         key_params = ()
-    # ⚠️ `plainto_tsquery` and not `to_tsquery`: the caller's text is a user's
-    # question, and `to_tsquery` REFUSES a string with no operator between terms
-    # (a syntax ERROR, not an empty answer) — the graph leg never had that
-    # failure mode, so introducing it here would turn a query the graph answered
-    # into a fault-in exception. `plainto_tsquery` is total on arbitrary text.
+    if extra:
+        # The label's own fixed predicate (the D10 split). Appended to the
+        # caller's list rather than replacing it: a label can need both.
+        where = [*where, extra]
+    # ⛔ THE UNION, NOT EITHER HALF ALONE. Two tokenisers are in play and both
+    # are RIGHT about different shapes, so the read asks for both:
+    #
+    #   * ``plainto_tsquery(query)`` — the STORE'S OWN tokenisation. Postgres
+    #     classifies ``tools/test_lane.py`` as ONE ``file`` lexeme, so a query
+    #     that splits it on ``/`` and ``.`` addresses terms the index never
+    #     holds. MEASURED on `#12298`'s 300-name population: our term list alone
+    #     loses **all 30 `path` rows (10 pts) at every width**, because every one
+    #     of those 30 is a file path. That is the ``#8933`` defect one store
+    #     over: a query-side term list that cannot address the stored lexeme.
+    #   * our term list (``or_query_terms``) — the ``#12360`` repair, which
+    #     keeps ``web_search`` retrievable and adds partial-term tolerance the
+    #     store's AND-joined ``plainto`` does not have.
+    #
+    # ⛔ AND THE RANKING IS TWO-TIERED FOR THE SAME MEASURED REASON.
+    # ``ts_rank_cd`` has NO IDF (`#8488`/`#12350`), so the union's score rewards
+    # matching MORE terms — and the split halves of a `_` run are common, so an
+    # OR-only ranking pushes the exact record down. MEASURED on the same
+    # population, `graph->pg_naive` at k=3 on `:Object`: OR-only ranks
+    # **−6.33 pts (p = 0.0026, 28 lost / 9 gained)** against the graph leg — the
+    # arm `docs/research/2026-12-09-15597-text-move/artifact.json` records.
+    # Ranking the exact tier first and the union second — the arm that SHIPS
+    # (`graph->pg_product`) — gives **0.9933 @3, +3.00 pts (p = 0.0039, 9 gained
+    # / 0 lost)**. (The `graph->pg_native` arm reaches 1.0000 @3, +3.67 pts,
+    # p = 0.001, but it is the `plainto_tsquery(raw)` CEILING — no term list, no
+    # tiers — so it is a reference, never the shipped number.)
+    #
+    # ``score = s_exact + s_union × 0.001`` is the order key itself, so the
+    # returned score and the page order cannot disagree (a caller that re-sorts by
+    # score gets the same order it was handed). ⛔ The factor is 0.001 — ONE
+    # THOUSANDTH, not one half; a maintainer reconciling code to a "s_union/2"
+    # reading would restore the additive sum that loses the head.
+    terms, _degenerate = or_query_terms(
+        query, keep_numeric=keep_numeric,
+        expansion_terms=list(expansion_terms) if expansion_terms else None)
     tsv = f"to_tsvector('{TS_CONFIG}', {text_expr})"
+    exact = f"plainto_tsquery('{TS_CONFIG}', %s)"
+    if len(terms) > 1:
+        orq = " || ".join(
+            [f"plainto_tsquery('{TS_CONFIG}', %s)"] * len(terms))
+        match = f"{tsv} @@ ({exact} || ({orq}))"
+        # ⛔ THE EXACT TIER IS PACKED ABOVE THE UNION TIER, because a plain sum
+        # is NOT lexicographic and `ts_rank_cd` has no IDF: an additive sum lets a
+        # document matching MANY common terms (`s0 = 0`, `s1` high) outrank the
+        # document holding ALL of them (`s0` high, `s1` low) — which is the
+        # measured `graph->pg_naive` loss above, and the failure the packing
+        # removes. `s1` is bounded by 1, so `0.001` is below any meaningful
+        # `ts_rank_cd` separation and the total still fits a 0..1 threshold
+        # (max ~1.001). The SCORE IS THE ORDER KEY, so a caller that re-sorts by
+        # score gets the page it was handed.
+        score = (f"ts_rank_cd({tsv}, {exact}) "
+                 f"+ ts_rank_cd({tsv}, ({orq})) * 0.001")
+        score_params: tuple[Any, ...] = (query, *terms)
+        match_params: tuple[Any, ...] = (query, *terms)
+    else:
+        # Degenerate: our term list IS the raw query, so one predicate. This is
+        # the pre-#15597 read byte-for-byte.
+        match = f"{tsv} @@ {exact}"
+        score = f"ts_rank_cd({tsv}, {exact})"
+        score_params = (query,)
+        match_params = (query,)
+    # Tie order MIRRORS `search_engine.recency_tie_clause` — the CASE (not a
+    # plain coalesce) so an empty `updated_at` does not suppress a valid
+    # `created_at`, and `coalesce(key, '') DESC` on the identity. The graph leg
+    # and this one must break a score tie the same way or the two orders diverge
+    # at exactly the window boundary (#13103 round 3, requirement 6).
     tail = []
-    for column in recency:
-        if column:
-            tail.append(f"{column} DESC")
-    tail.append(f"{key_column} ASC")
+    created, updated = recency
+    if updated:
+        fallback = created or updated
+        tail.append(
+            f"CASE WHEN coalesce({updated}, '') = '' "
+            f"THEN coalesce({fallback}, '') ELSE {updated} END DESC")
+    elif created:
+        tail.append(f"coalesce({created}, '') DESC")
+    tail.append(f"coalesce({key_column}, '') DESC")
     sql = (
-        f"SELECT {key_column} AS key, ts_rank_cd({tsv}, q.query) AS score "
-        f"FROM public.{table} AS t, "
-        f"plainto_tsquery('{TS_CONFIG}', %s) AS q(query) "
+        f"SELECT {key_column} AS key, {score} AS score "
+        f"FROM public.{table} AS t "
         f"WHERE t.org_id = %s AND t.graph_id = %s "
-        f"AND {tsv} @@ q.query "
+        f"AND {match} "
     )
     if where:
         sql += f"AND {' AND '.join(where)} "
     sql += f"ORDER BY score DESC, {', '.join(tail)} LIMIT %s"
-    return sql, (query, scope.org_id, scope.graph_id, *key_params, int(limit))
+    # ⛔ THE PARAM ORDER FOLLOWS THE SQL'S OWN CLAUSE ORDER: SELECT's score, then
+    # the WHERE's scope, then the WHERE's match, then the caller's predicates,
+    # then LIMIT. Binding them in any other order shifts every later value by one
+    # — which reads as an empty result, not as an error (measured, this lane).
+    return sql, (
+        *score_params, scope.org_id, scope.graph_id, *match_params,
+        *key_params, int(limit),
+    )
 
 
 def text_search(
@@ -275,13 +617,17 @@ def text_search(
     record_dsn: str | None = None,
     excluded_statuses: tuple | None = None,
     timeout_ms: int | None = None,
+    keep_numeric: bool = False,
+    expansion_terms: Sequence[str] | None = None,
 ) -> list[tuple[str, float]]:
     """Lexical candidates from the record, best-first, in the graph leg's shape.
 
     ``[(id, score), …]`` — the SAME tuple the graph's ``db.idx.fulltext`` leg
-    yields, so the caller's ordering pass consumes both and the ranking cannot
-    drift between them by construction (the property ``record_vector`` protects
-    for the dense leg with the same discipline).
+    yields, so the caller's ordering pass consumes this leg's answer exactly as
+    it consumes the graph's and the ranking cannot drift between them by
+    construction (the property ``record_vector`` protects for the dense leg with
+    the same discipline). Since `#15597` only ONE of the two answers a read, and
+    each is shaped the same, the caller never sees which store it came from.
 
     ⛔ An empty list is a REAL answer ("the record matched nothing"), and the
     caller distinguishes it from "could not ask" by the exception, never by the
@@ -290,11 +636,11 @@ def text_search(
     """
     if not query or not query.strip() or limit <= 0:
         return []
-    mapping = LABEL_SERVED.get(entity_type)
-    if mapping is None:
+    if LABEL_SERVED.get(entity_type) is None:
         raise RecordTextDeclined(
             f"the record serves no lexical set read for `{entity_type}`: "
             f"{LABEL_NOT_SERVED.get(entity_type, 'no record text column')}")
+    key_column = LABEL_SERVED[entity_type][1]
     if scope is None:
         raise RecordTextDeclined(
             "no tenant could be resolved, so the record read would return ZERO "
@@ -337,7 +683,8 @@ def text_search(
             # refuses `status` as a column); the cage comes from the record's own
             # journal fold, through the ONE home `record_vector` already uses. A
             # leg that skipped this would return exactly the rows `#689` exists
-            # to hide — on the tail that is supposed to be strictly a repair.
+            # to hide — on the leg that answers FIRST, where the leak would reach
+            # every read rather than a repair.
             fold = _rv._folded_terminal_keys(
                 conn, cur, scope, entity_type,
                 excluded_statuses if excluded_statuses is not None else None)
@@ -347,10 +694,12 @@ def text_search(
                     "budget")
             terminal_keys, _available = fold
             if terminal_keys:
-                where = [f"{mapping[1]} <> ALL(%s)"]
+                where = [f"{key_column} <> ALL(%s)"]
                 key_params = (terminal_keys,)
         statement = text_statement(entity_type, scope, query, limit,
-                                  where=where, key_params=key_params)
+                                  where=where, key_params=key_params,
+                                  keep_numeric=keep_numeric,
+                                  expansion_terms=expansion_terms)
         if statement is None:  # unreachable — LABEL_SERVED was checked above
             return []
         sql, params = statement
@@ -377,7 +726,7 @@ def text_search(
     return out
 
 
-TextSearcher = Callable[[str, str, int, "tuple | None"], list[tuple[str, float]]]
+TextSearcher = Callable[..., list[tuple[str, float]]]
 
 
 def searcher(
@@ -387,11 +736,15 @@ def searcher(
 ) -> TextSearcher | None:
     """A lexical searcher bound to this request's tenant, or ``None`` when unarmed.
 
-    The returned callable's FOUR-argument shape
-    (``search(entity_type, query, limit, excluded_statuses)``) is deliberate and
-    is the dense leg's own contract: both candidate generators are consumed by one
-    ordering pass, and a per-call extra argument is how the two would start
-    disagreeing about the population.
+    The returned callable keeps the dense leg's FOUR-argument shape —
+    ``search(entity_type, query, limit, excluded_statuses)`` — plus the caller's
+    tokeniser policy as KEYWORD-ONLY arguments, because both candidate generators
+    are consumed by one ordering pass and a positional extra is how the two would
+    start disagreeing about the population. ``keep_numeric``/``expansion_terms``
+    are policy, not population: the graph leg already receives them from the same
+    caller (``build_or_query``), and until `#15597` this leg answered only as a
+    tail, so its coarser default tokenisation never shipped. It answers first now,
+    so the policy is threaded rather than re-decided (the #15597 review P2).
 
     ⛔ RESOLVE THIS ON THE REQUEST'S THREAD. ``record_tenant_effective`` reads a
     ContextVar, and a ``ThreadPoolExecutor`` worker does not inherit ContextVars —
@@ -408,12 +761,17 @@ def searcher(
     def _search(
         entity_type: str, query: str, limit: int,
         excluded_statuses: tuple | None = None,
+        *,
+        keep_numeric: bool = False,
+        expansion_terms: Sequence[str] | None = None,
     ) -> list[tuple[str, float]]:
         return text_search(
             scope, entity_type, query, limit,
             record_dsn=record_dsn,
             excluded_statuses=excluded_statuses,
             timeout_ms=timeout_ms,
+            keep_numeric=keep_numeric,
+            expansion_terms=expansion_terms,
         )
 
     return _search

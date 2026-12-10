@@ -74,12 +74,12 @@ class TestMigratedChains:
     validator (which must go clean on rewired pairs)."""
 
     def test_reverse_chain_rewired_when_intermediate_exists(self):
-        # architecture (pos 6) connects to useCase (pos 1) — reverse chain
+        # component (pos 6) connects to useCase (pos 1) — reverse chain
         # order in productDelivery; a feature (pos 2) entity is the nearest
         # valid intermediate → the enforcer REWIRES the connection through it.
         embed = _embed_with_pair(
             ["arch", "useCase"],
-            ["product-strategy:architecture", "product-strategy:useCase"],
+            ["product-strategy:component", "product-strategy:useCase"],
             extra_entities=[
                 {
                     "name": "feature",
@@ -91,7 +91,7 @@ class TestMigratedChains:
             ],
         )
         result, notes, stats = validate_and_rewire(embed)
-        assert notes, "reverse architecture→useCase must be flagged"
+        assert notes, "reverse component→useCase must be flagged"
         assert notes[0]["action"] == "rewired"
         assert "feature" in notes[0]["note"]
         assert stats["rewired"] == 1
@@ -102,7 +102,7 @@ class TestMigratedChains:
 
     def test_reverse_chain_warned_without_intermediate(self):
         embed = _embed_with_pair(
-            ["arch", "useCase"], ["product-strategy:architecture", "product-strategy:useCase"]
+            ["arch", "useCase"], ["product-strategy:component", "product-strategy:useCase"]
         )
         result, notes, stats = validate_and_rewire(embed)
         assert notes[0]["action"] == "warned"
@@ -123,7 +123,7 @@ class TestMigratedChains:
     def test_never_blocks(self):
         # chain violations surface as notes; the enforcer never raises
         embed = _embed_with_pair(
-            ["arch", "useCase"], ["product-strategy:architecture", "product-strategy:useCase"]
+            ["arch", "useCase"], ["product-strategy:component", "product-strategy:useCase"]
         )
         result, notes, _stats = validate_and_rewire(embed)
         assert any(n["action"] in ("rewired", "warned") for n in notes)
@@ -143,7 +143,7 @@ class TestEnforcerFixtures:
         through the intermediate)."""
         embed = _embed_with_pair(
             ["arch", "useCase"],
-            ["product-strategy:architecture", "product-strategy:useCase"],
+            ["product-strategy:component", "product-strategy:useCase"],
             extra_entities=[
                 {
                     "name": "feature",
@@ -165,7 +165,7 @@ class TestEnforcerFixtures:
         invents one; the inserted ref must be a list entity."""
         embed = _embed_with_pair(
             ["arch", "useCase"],
-            ["product-strategy:architecture", "product-strategy:useCase"],
+            ["product-strategy:component", "product-strategy:useCase"],
             extra_entities=[
                 {
                     "name": "feature",
@@ -189,7 +189,7 @@ class TestEnforcerFixtures:
         is empty → unreachable → warn-and-keep (never skip to a farther hop)."""
         embed = _embed_with_pair(
             ["arch", "useCase"],
-            ["product-strategy:architecture", "product-strategy:useCase"],
+            ["product-strategy:component", "product-strategy:useCase"],
             extra_entities=[
                 {
                     "name": "workflow",
@@ -211,7 +211,7 @@ class TestEnforcerFixtures:
         not unique → warn-and-keep (never guess which one)."""
         embed = _embed_with_pair(
             ["arch", "useCase"],
-            ["product-strategy:architecture", "product-strategy:useCase"],
+            ["product-strategy:component", "product-strategy:useCase"],
             extra_entities=[
                 {
                     "name": "feature",
@@ -242,7 +242,7 @@ class TestEnforcerFixtures:
         embed = _embed_with_pair(
             ["arch", "useCase", "feature"],
             [
-                "product-strategy:architecture",
+                "product-strategy:component",
                 "product-strategy:useCase",
                 "product-strategy:feature",
             ],
@@ -296,7 +296,7 @@ class TestEnforcerFixtures:
         OFF by default; the enforcer behaves identically either way)."""
         embed = _embed_with_pair(
             ["arch", "useCase"],
-            ["product-strategy:architecture", "product-strategy:useCase"],
+            ["product-strategy:component", "product-strategy:useCase"],
             extra_entities=[
                 {
                     "name": "feature",
@@ -316,7 +316,7 @@ class TestEnforcerFixtures:
         untouched (byte-identity safety for the flag-off path)."""
         embed = _embed_with_pair(
             ["arch", "useCase"],
-            ["product-strategy:architecture", "product-strategy:useCase"],
+            ["product-strategy:component", "product-strategy:useCase"],
             extra_entities=[
                 {
                     "name": "feature",
@@ -352,7 +352,7 @@ class TestEnforcerFixtures:
         """The same chain-order repair applies to EVENT about_entities."""
         embed = _embed_with_pair(
             ["arch", "useCase"],
-            ["product-strategy:architecture", "product-strategy:useCase"],
+            ["product-strategy:component", "product-strategy:useCase"],
             extra_entities=[
                 {
                     "name": "feature",
@@ -422,7 +422,7 @@ class TestEnforcerFixtures:
         embed = _embed_with_pair(
             ["arch", "workflow", "useCase"],
             [
-                "product-strategy:architecture",
+                "product-strategy:component",
                 "product-strategy:workflow",
                 "product-strategy:useCase",
             ],
@@ -440,7 +440,7 @@ class TestEnforcerFixtures:
         embed = {"entities": [
             {"name": "customer", "kind": "product-strategy:customer",
              "lifecycle": "created", "supersedes": None, "note": None},
-            {"name": "architecture", "kind": "product-strategy:architecture",
+            {"name": "component", "kind": "product-strategy:component",
              "lifecycle": "created", "supersedes": None, "note": None},
             {"name": "useCase", "kind": "product-strategy:useCase",
              "lifecycle": "created", "supersedes": None, "note": None},
@@ -456,7 +456,7 @@ class TestEnforcerFixtures:
             "link_before_create": [],
             "points": [{"content": "cross-chain connections",
                          "pointKind": "statement",
-                         "about_entities": ["customer", "architecture",
+                         "about_entities": ["customer", "component",
                                              "useCase", "code", "epic"]}]}
         result, notes, stats = validate_and_rewire(embed)
         rewired = [n for n in notes if n["action"] == "rewired"]
@@ -468,7 +468,7 @@ class TestEnforcerFixtures:
         """Never-drop extends to schema-violating non-string refs: the
         rewire carries them through at their slots (final-review P3 pin)."""
         embed = {"entities": [
-            {"name": "arch", "kind": "product-strategy:architecture",
+            {"name": "arch", "kind": "product-strategy:component",
              "lifecycle": "created", "supersedes": None, "note": None},
             {"name": "useCase", "kind": "product-strategy:useCase",
              "lifecycle": "created", "supersedes": None, "note": None},
@@ -496,7 +496,7 @@ class TestEnforcerFixtures:
              "lifecycle": "created", "supersedes": None, "note": None},
             {"name": "feat1", "kind": "product-strategy:feature",
              "lifecycle": "created", "supersedes": None, "note": None},
-            {"name": "arch", "kind": "product-strategy:architecture",
+            {"name": "arch", "kind": "product-strategy:component",
              "lifecycle": "created", "supersedes": None, "note": None}],
             "events": [], "operators": [], "chain_notes": [],
             "link_before_create": [],
@@ -539,7 +539,7 @@ class TestEnforcerFixtures:
             "entities": [
                 {
                     "name": "arch",
-                    "kind": "product-strategy:architecture",
+                    "kind": "product-strategy:component",
                     "lifecycle": "created",
                     "supersedes": None,
                     "note": None,
@@ -609,7 +609,7 @@ class TestEnforcerFixtures:
             "entities": [
                 {
                     "name": "arch",
-                    "kind": "product-strategy:architecture",
+                    "kind": "product-strategy:component",
                     "lifecycle": "created",
                     "supersedes": None,
                     "note": None,

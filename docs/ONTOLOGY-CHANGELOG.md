@@ -33,6 +33,241 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.43 (2026-12-09 — `architecture` is replaced by `component` + `interface` — #15643):**
+>
+> **Owner ruling:** given 2026-12-09 and recorded verbatim on **#15643** (``### RULING`` comment). That
+> issue is the decision; this entry is the build record, and the change is the PR that carries it.
+> The ruling's two boundaries are quoted from it rather than paraphrased below, because they are what
+> makes the two kinds usable and are the part a later reader is likeliest to soften.
+>
+> **What changed.** `product-strategy:architecture` is **retired as a kind**. Two kinds replace it, both
+> declared by `product-strategy`:
+>
+> - **`component`** — *"a unit of functionality behind a well-defined interface; identity is its job and
+>   its interface, never its packaging, size or class count. Polysemy pinned: we mean functionality
+>   behind an interface, not a grouping bucket that organises features (a grouping is a relation, not a
+>   kind)."* (C4's stated criterion — the only published identity test in the field — and unanimous
+>   across ArchiMate, C4/Structurizr/IcePanel, LeanIX, Ardoq, Backstage and the ADL tradition.)
+> - **`interface`** — *"the access-point sense: a part of a component that exposes services to consumers
+>   and carries its own owner, type and specification. Not a peer of a component, not the UML contract
+>   sense, not the reified connection sense."* It earns being an item only because facts attach to it
+>   (owner/type/spec) — Ardoq's own test, and why C4 deliberately does **not** make it one. Identity is
+>   *(owning component, published specification)*.
+>
+> **Why.** `architecture` was not a **sortal**: it answered neither *how many of these are there?* nor
+> *is this the same one as before?*. Measured on a 45-row gold set it took 9 assignments plus 5 for
+> `architectureDoc` — **14 of 45 (31 %)** — and those two supplied **11 of the 14** misses with a stated
+> gold label, while the gold set never used `architecture` at all. Its declaration also contradicted
+> itself: `subclassOf: Document` names an artifact while the description named *decisions*.
+>
+> **The four things that broke, and what was done** (the ruling requires all four; none is dangling):
+> the `productDelivery` chain's **terminal step** is now `component` (in **both** of its homes — the pack
+> manifest and the engine's canonical `CHAINS` table in `tortoise/extractor_v2.py`); the declared relation
+> **`requirement —addresses→`** is re-pointed at `component`; the **`kindDef`** and the
+> `subclassOf: architecture: Document` row are deleted with the kind; and rows already stored as
+> `product-strategy:architecture` stay **readable** through `LEGACY_KIND_ALIASES` (the #7848 precedent) —
+> **stored points are not rewritten**, and both stored spellings (bare and namespaced) answer as one kind.
+>
+> **`api` is a TYPE VALUE, never a second kind — and what that does and does not prevent.** `dev:api`
+> stays **declared** (a stored row, `code`'s near-miss target and the `dev:api → dev:database` relation
+> all name it), but it declares no `kindDef` — and the S2 PACK KINDS section and the LLM tail menu are
+> compiled from `kindDefs` — so it is not offered there as a competing label. ⚠️ **Measured residual, so
+> this is not read as a guarantee:** a declared kind WITHOUT a `kindDef` is still synthesized into the
+> **classify-later kNN index** (`compile_kind_index_spec` → `dev:api` present, `section: "objects"`), so
+> that leg can assign `api` while the write gate refuses the label. Declaring no `kindDef` narrows where
+> `api` can be chosen; it does not close the classify-later path. That is tracked as **#15715**.
+> `interface`'s protocol styles — `openapi | asyncapi | graphql | grpc` (Backstage's `kind: API` +
+> `spec.type`) — are **documented, not declared as a pack key**. A
+> `kindDefs.<kind>.typeValues` key was drafted for them and then **dropped**: it had no ENFORCING
+> reader, so nothing could refuse an `interface` stored with a style outside the list, and no
+> correct reader was available either. The classify-later index text is barred by
+> `compile_kind_index_spec`'s #2818 rule (a declared value field is invisible there, because
+> rendering it would rotate the npz cache key on every pack install); the extraction prompt could
+> display the styles, but a display list still refuses nothing, and it is the surface the
+> calibration runs measure (`calibration_harness._staged_pass1(probe_extractor.EXTRACTION_SYSTEM)`)
+> — this change already touches that prompt ONCE, to remove a stale instruction from the CONFUSABLE
+> GUARD, which is a correction rather than a new claim about a kind. (The oracle A/B below is a
+> different instrument: `tools/kind_oracle.py` builds its own menu from `build_master_list()` and
+> never reads the extraction prompt, so it is unaffected either way.) A declaration nothing
+> enforces is not an enforcement point, so the styles live in a manifest comment beside the
+> `interface` declaration, with `api` named as its type word in the kind's own description. The
+> enforcing reader remains the write door, which is the open follow-up. The ruling itself
+> does not need a key: what keeps `api` off the offered-label list is that `dev:api` declares no
+> `kindDef`, and that is unchanged.
+>
+> **Two relation rows make the new kinds connectable**, in `#15642`'s vocabulary rather than a new one
+> (the ruling's **process requirement (b)** — *"express the capability/component/interface links through
+> the new vocabulary"* — with item 2's wording for the part-of relation):
+> `component —realises→ feature` (the concrete thing realises the capability it embodies; direction `->`)
+> and `component —hasPart→ interface` (the ruling's own words — an interface is *a part of* a component,
+> never a peer, so the whole→part row rather than `related`). Without them both kinds are island objects,
+> and `tools/pack_relation_census.py` recorded `interface` as **dangling** — declared, and named as an
+> endpoint by no relation or hierarchy. Declared relation population 43 → **45** — measured on the
+> tree this lands into, where `main`'s `#15684` had already added `product-strategy:realises`
+> (`feature → capability`) and moved the base from 42 to 43;
+> `docs/evidence/11083/pack-relation-census.json` REGENERATED (never hand-edited): relations 43→45,
+> declared 49→51, distinct_connections 45→47, writable 41→43, probe minted/deleted 80/80→81/81 with no
+> leftovers, `--check` OK.
+>
+> **OVERRIDES:** the common catalogue practice of declaring the api/interface concept as its own
+> **catalogue kind** beside the component kind (Backstage's `Component` + `API`, ArchiMate's `Application
+> Component` + `Application Interface`) — here `interface` is the kind and `api` is a **type value** on it,
+> because a second name for one concept is a coin flip the classifier cannot resolve (the menu rule
+> recorded on #15664).
+>
+> **The re-measurement, and its framing — a CONTROLLED A/B at one commit.** The oracle arm (the GOLD
+> sentence, no extraction) run twice **at the same head**, varying only whether
+> `product-strategy:architecture` is on the menu:
+>
+> | arm | menu | kind matches | gated (A/B) |
+> |---|---|---|---|
+> | control — this head's menu **plus** `architecture` | 48 | 20/45 (44 %) | 15/25 (60 %) |
+> | after — this head's menu, `component` + `interface` | 47 | **24/45 (53 %)** | **18/25 (72 %)** |
+>
+> 11 rows changed assignment and **6 flipped — 5 from miss to match, 1 the other way**. `architecture`
+> took **8 of 45** assignments in the control and **every one was a miss**; with it gone, five of those
+> eight went to the word the reference list actually names. ⛔ This is **agreement with a reference list
+> whose column is literally headed "likely kind"**, never correctness (three of its labels are already
+> overruled), and it does **not** support the general claim that a count-noun replacement improves kind
+> accuracy: the 45 rows all come from a *process* plan, `component` was chosen once and `interface` never,
+> and the arm where they have material (`S2`) was not run. It supports only the narrower claim the ruling
+> makes — on this gold set, with this instrument, the retired label was a net loss. Full record, every
+> changed row, and the residuals: `docs/evidence/14936/oracle-component-interface.md`.
+>
+> ⚠️ **A cross-commit version of this measurement was withdrawn, not quietly re-pointed.** It compared
+> the committed baseline (`runs/kind-oracle.json`, menu 48) with a run at this branch's head and reported
+> "20/45 → 20/45, the collapse relocated into `architectureDoc`". That reading was **falsified by review**
+> and the review was right: `#15666` had already moved `documentKind`s out of the claim menu (#14964), so
+> the comparison measured two variables and the "relocation" was a property of the old menu shape — at
+> this head `architectureDoc` is not offered at all. The controlled arms are the record; the withdrawn
+> reading is named here so nobody re-derives it from the baseline file.
+>
+> **What this does NOT decide.** (1) `architectureDoc` — the document-GENRE axis separation already shipped
+> and is out of scope. (2) Anything on the `productDelivery` chain beyond its new terminal step. (3) A
+> `subclassOf` for either new kind: no core kind is their genus, and `subclassOf` accepts only
+> `CANONICAL_OBJECT_KINDS | CORE_ENTITY_TYPES`, so a pack kind can never be another pack kind's parent.
+>
+> **⚠️ One residual on stored data, stated rather than left to be discovered.** Stored
+> `product-strategy:architecture` rows stay **readable**, but `extractor_v2._chain_positions` no longer has
+> a position for that spelling, so the warn-only chain enforcer **neither flags nor rewires** a legacy row
+> that violates `productDelivery` order (measured: the same reverse pair yields `1 note ['rewired']` for
+> `component` and `0 notes` for the legacy spelling). ⚠️ **And NOTHING bounds it today**: `migrate_kinds`
+> has no `architecture → product-strategy:component` row (`MIGRATIONS` is literal rows, and every existing
+> row names a kind the packs still declare), so the residual does not expire when the opt-in normaliser is
+> run — a permanent residual, not a bounded one. Adding that row is **owed** and is deliberately not done
+> here: a normaliser row REWRITES stored points, which the ruling's item 5 forbids in this change. Giving
+> the retired spelling a chain position instead would re-teach the chain the kind it retired, which is the
+> ruling's opposite.
+>
+> **`docs/ONTOLOGY.md` is NOT touched — and ONE passage there does still name the retired kind.** Unlike
+> v3.42 below, no `ONTOLOGY.md` passage declares it as a kind, but §8's "#15642 amendments" block uses it
+> as an EXAMPLE at `docs/ONTOLOGY.md:1593-1595` — *"Without the narrowing it becomes the next
+> `architecture`: the label the model reaches for because it is vague rather than because it is right."*
+> That sentence is still true as history and reads as a live label; the one-line retirement note that
+> would align it **waits on the owner's approval of the exact diff** (that file carries its own CRITICAL
+> RULE), exactly as v3.42's two passages do. This entry is the record until then. ⚠️ An earlier revision
+> of this paragraph claimed no passage named it at all; review falsified that, and the correction is here
+> rather than in a comment, because a reader consults this entry to decide whether an edit is owed.
+>
+> **Changelog v3.42 (2026-12-09 — `risk` is an Object kind, not a Point — #15683):**
+>
+> **Owner ruling:** given 2026-12-09 and recorded on **#15683**. The ruling had no other home — it existed only
+> in the implementation lane — so #15683 is the transcription and this entry is the build record; the change
+> is PR **#15673**.
+>
+> **What changed.** `risk` moves from `pointKinds` to `objectKinds` in the dev pack, with `subclassOf: Problem`.
+> Its definition becomes, the owner's words verbatim: *"An identified hazard, before it becomes an incident."* —
+> deliberately **not** *"a problem that may occur"*, and deliberately with **no likelihood field**, because
+> likelihood is the EP confidence the Point layer already carries and a property would duplicate it.
+>
+> **Why (and what it overrides).** The problem family's 2026-08-31 statement made `risk` the potential form of
+> the family: a POINT (claim) that a problem may occur, superseded when the problem materialized. That shape
+> cannot carry a hazard that is *managed* — a risk has a window and a status and can be realised into an
+> incident, and its existence does not depend on whether the graph thinks it probable. As a point kind it was
+> also **completely inert**: extraction's points section offers exactly one kind (`statement`), so nothing ever
+> emitted `risk` and nothing read it. As an object kind it is **index-reachable**, i.e. classifiable and
+> linkable (`ownedBy`, `causes` → incident, the requirement it threatens). It completes the family as real
+> structure — `incident` = has occurred, `bug` = a defect in the code, `risk` = has not occurred yet — in place
+> of the `(problem family)` prose parenthetical that pointed at the relationship from three descriptions.
+>
+> **OVERRIDES:** the `risk` sentence of `docs/ONTOLOGY.md`'s *"Problem family (2026-08-31)"* block
+> (`:1097-1100`), which states
+> *"`risk` is its potential form — a dev `risk` POINT (claim) that a problem may occur; when the problem
+> materializes, the claim point is superseded/deprecated"* — `risk` is an Object whose lifecycle is carried by
+> its Object status, and Point supersession cannot express a hazard that is realised into an incident.
+>
+> **Mechanically load-bearing.** `store_as` infers from point-kind membership first, so
+> `store_as("risk")` goes **`"claim"` → `"entity"`**. Pinned both ways
+> (`tests/test_pack_content_v3.py::test_problem_family_kind_axis` measures `technicalDebt` → `claim` beside
+> `risk`/`bug` → `entity`, so the assertion is not constant).
+>
+> **The relation census moves with it.** `dev:risk` is now a *declared* Object kind, so
+> `docs/evidence/11083/pack-relation-census.json` gains it in the census's `dangling` set: declared by the dev
+> pack, and named as an endpoint by no declared relation or hierarchy — the same cell `competitor`,
+> `customer`, `software` and the rest of the declared-but-unconnected kinds occupy. That is the honest reading
+> and it is the substance of the move: `risk` is now classifiable and linkable **in principle**, and no pack
+> yet declares the relation that links it (`ownedBy`, `causes` → incident, or the requirement it threatens).
+> Choosing that relation is a separate decision and this entry does not make it. The artifact is regenerated
+> with `--write-probe` — its `written` column reproduced exactly, so the H1 pin compares a live re-derivation
+> rather than a hand edit.
+>
+> **`docs/ONTOLOGY.md` waits on the owner's approval of the exact diff** (that file's CRITICAL RULE), and two of
+> its passages still teach the retired shape: `:1097-1100` above, and §9's manifest sample at **`:1586`**, whose
+> `pointKinds: [technicalDebt, risk]` predates the move. The one sentence that would align each waits on that
+> approval; this entry is the record until then.
+>
+> **What this does NOT decide.** (1) A retry policy for `risk`: `extraction.enforcement.kinds` gains no `risk`
+> rule, so the default `warn` stands — the axis move is what makes a `risk: retry` rule *live* config rather
+> than dead config, and choosing it is a separate decision. (2) The `(problem family)` parenthetical on the
+> `bug`/`incident` descriptions: it is now the only place their *descriptions* point at the family (the
+> `subclassOf` wiring is the structural statement, and it is untouched), and removing the parenthetical needs
+> both descriptions rewritten with their own genus.
+>
+> **Pins that encoded the old shape, updated rather than worked around.** `tests/test_kind_index.py` and
+> `tests/test_extractor_v2.py` used `dev:risk` as the *"a point-only kind stays ABSENT from the kind-index
+> spec"* example; the absence example moves to `dev:technicalDebt` (still a point kind, so that half stays
+> non-vacuous) and the promotion is pinned positively in `tests/test_kind_index.py`, following the both-ways
+> pattern that file already uses for `bug` and `product-strategy:jobToBeDone` — the positive
+> `dev:risk` pin in `tests/test_extractor_v2.py` is new there. In `tests/test_pack_content_v3.py`, `test_problem_family_subclass_wiring`
+> gains `"risk": "Problem"` in the subclass map, and `test_problem_family_point_kinds` is renamed
+> `test_problem_family_kind_axis`, where it asserts the axis plus `store_as` both ways — the two pins are in two
+> tests, not one.
+>
+> **Changelog v3.41 (2026-12-08 — a decision's SELECTION is edges, not a field — #15195):**
+>
+> **Owner approval of the exact changes:** granted in session 2026-12-08 and recorded on **#15195**;
+> the three edits were presented verbatim and approved as written before any code moved.
+>
+> **What changed.** The `outcome` property is removed from a decision `:Event`. A decision's
+> **menu** is `(any entity)-[:consideredIn]->(:Event)` (unchanged, #15147 S4) and its **selection**
+> is `(any entity)-[:selectedIn]->(:Event)` — one edge per chosen option, so zero and several are
+> both ordinary. The state table now reads `(status, endedAt)` only, and its `selectedIn` column
+> says what a selection may be. `decide_wiring.participation_roles` derives the three roles from
+> those two edge sets plus `endedAt`.
+>
+> **Why (and what it overrides).** `outcome` was a single-valued string carrying THREE facts at
+> once — whether the decision concluded, which option it chose, and the sentinel `"none"` for
+> "concluded without choosing" — and it could not express a decision that ratified more than one
+> option, which the product needs: `decide_wiring` would have labelled the second and third chosen
+> options as **rejected**. Edges make each selection its own fact (auditable, retractable, any
+> number), and "concluded without choosing" becomes zero edges rather than a stored sentinel.
+>
+> **OVERRIDES:** the #15147 S3 decision state table's `outcome` column and its
+> *"a finished live decision MUST carry an outcome"* rule (`ONTOLOGY.md`, owner-approved 2026-12-04,
+> comment `7396045737`) — a concluded decision is `endedAt` set and `live`, with the selection held
+> by `selectedIn` edges; the per-decision outcome string cannot represent multi-selection, which the
+> product requires.
+>
+> **Write-path consequences, all measured:** recording a selection CONCLUDES the decision (an unset
+> `endedAt` is stamped with the current UTC time and the reply ECHOES it, per AX rule 1 — a
+> supplied meaning is never silent); a caller-supplied `endedAt` wins; further selections on an
+> already-concluded decision add to the selection without moving that date; a selection on a
+> `deprecated` or `superseded` decision is REFUSED (reopening is a separate act); and a selection
+> writes the `consideredIn` edge when it is missing, because a selected option was necessarily
+> weighed. Records written with the old `outcome` field are not re-read: the ontology states the
+> current model, and `graph-scripts/decide.py` gained a one-shot migration for the graphs that carry
+> them.
+>
 > **Changelog v3.40 (2026-12-04 — an `:Event` carries a lifecycle, and the decision state table is the model — #15147):**
 >
 > **Owner approval of the exact changes:** the ruling is recorded on **#15147**, comment `7396045737`

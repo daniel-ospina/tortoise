@@ -47,7 +47,7 @@ WHY NOT `tools/surface-target-check.py`
 
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
-    docs/product/canonical-mcp-tools.md (owner, 28 MCP tools) and from the declared SDK
+    docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK
     surface in tortoise/__all__.py (owner, 40 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them. Same ruling, same
     marker as `tools/surface-guard.py`, `tools/surface_manifest.py` and
@@ -97,10 +97,10 @@ class ApprovalUnreadable(Exception):
 # it silently — the same redundancy `tools/surface-target-check.py` relies on. These are
 # the same two patterns, kept as its sibling copy (that file is not importable):
 #
-#   * canonical: `the MCP target count is 28` — PRESENT TENSE only (`is`, never `was`),
+#   * canonical: `the MCP target count is 29` — PRESENT TENSE only (`is`, never `was`),
 #     or the historical `was 26 at that ruling` sentence would be counted too, and
 #     `beta target` names the beta list's own count rather than the MCP target's;
-#   * beta: `**MCP: 28 tools**`.
+#   * beta: `**MCP: 29 tools**`.
 _MCP_COUNT_PATTERNS = {
     "canonical": (
         re.compile(
@@ -115,7 +115,8 @@ _MCP_COUNT_PATTERNS = {
 #: prose tables elsewhere in the doc are not read as surface rows.
 _ROW = re.compile(r"\|\s*(\d+)\s*\|")
 
-#: The #3540 amendment's own sentence: *"the merged list gains `tortoise_manage_sources`"*.
+#: An amendment's own sentence: *"the merged list gains `tortoise_manage_sources`"*
+#: (#3540) and *"the merged list gains `tortoise_choices`"* (#15195).
 _AMENDMENT_TOOL = re.compile(r"merged[\s*]+list[\s*]+gains[\s*]+`tortoise_([a-z0-9_]+)`", re.I)
 
 #: The beta doc's `MCP-only addition (no SDK twin)` table. A tool with no SDK method row
@@ -243,9 +244,9 @@ def _beta_twins(beta: Path) -> list[str]:
 def _amendment_tools(canonical: Path) -> list[str]:
     """Tool names the canonical doc's amendments ADD to the merged list.
 
-    Today that is the #3540 ruling's `tortoise_manage_sources`. Read rather than typed:
-    the amendment is the record that moved the target from 26 to 27, so the name it
-    introduces has to come from it.
+    Today those are the #3540 ruling's `tortoise_manage_sources` and #15195's
+    `tortoise_choices`. Read rather than typed: each amendment is the record that moved
+    the target (26 -> 27 -> 28), so the name it introduces has to come from it.
     """
     return sorted({m.group(1) for m in _AMENDMENT_TOOL.finditer(_read(canonical))})
 

@@ -111,7 +111,10 @@ class TestMasterList:
         for name, c in m["chains"].items():
             assert c["path"], f"chain {name} has an empty path"
             assert c["note"]
-        assert m["chains"]["productDelivery"]["path"][-1] == "architecture"
+        # #15643: the terminal step is `component`, not `architecture` — the
+        # latter is not a declared kind any more, and a chain that ends at a kind
+        # no pack declares has no position, so its last hop is unenforceable.
+        assert m["chains"]["productDelivery"]["path"][-1] == "component"
 
     def test_master_kind_forms(self):
         m = v2.build_master_list()
@@ -4140,7 +4143,12 @@ class TestClassifyStage:
         points = {k for k, md in spec.items()
                   if md.get("section") == "points"}
         assert points == {"statement"}
-        assert "dev:risk" not in spec
+        # #15683 (owner ruling 2026-12-09): `dev:risk` moved pointKind → objectKind
+        # — it is a hazard that is MANAGED, not a belief that is weighed — so it
+        # is classifiable now. `dev:technicalDebt` stays a point kind and so stays
+        # absent from the spec, which keeps the "point-only kinds are not
+        # classifiable" half of the pin alive rather than vacuous.
+        assert spec["dev:risk"]["section"] == "objects"
         assert "dev:technicalDebt" not in spec
 
     def test_flag_off_byte_identical_no_telemetry_growth(self, monkeypatch):

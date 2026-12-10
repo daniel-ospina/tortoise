@@ -349,12 +349,30 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # the registry reason this tuple's header states — `pyproject.toml`'s
     # `*_record_*.sql` glob ships it, so an unlisted file is invisible to
     # `tests/test_9231_record_migrations_trigger.py`'s reverse direction — AND
-    # because the index is what decides whether the fault-in read is a GIN scan
-    # or a sequential scan over the tenant's whole population. ⛔ It does NOT move
-    # the text index: `SEARCH-ARCHITECTURE.md` §6.2 is unchanged, the graph's
-    # `db.idx.fulltext` leg is still primary, and these indexes live in Postgres
-    # and are reached only by the tail that fills what the graph could not answer.
+    # because the index is what decides whether the lexical read is a GIN scan
+    # or a sequential scan over the tenant's whole population.
+    #
+    # ⛔ THE TWO SENTENCES THAT STOOD HERE ARE NOW FALSE and are corrected rather
+    # than left to mislead the next reader: they said "It does NOT move the text
+    # index: §6.2 is unchanged, the graph's `db.idx.fulltext` leg is still
+    # primary, and these indexes are reached only by the tail". `#15597` moved the
+    # index (owner ruling 2026-12-07), so this GIN index IS the primary lexical
+    # surface, and the graph answers only when the record could not.
     "20261206000001_record_text_search_index.sql",
+    # #15597: the two fulltext labels the move needed and #13103 did not index
+    # (`:Event`, `:Source`), so the graph can stop carrying all five. Listed here
+    # because the wheel ships it and the reader iterates THIS tuple — an unlisted
+    # file is read by nobody (the reverse direction of
+    # `tests/test_9231_record_migrations_trigger.py`).
+    "20261209000001_record_text_search_all_labels.sql",
+    # #15597 review P1: `:Point`'s record text must hold `quote`, the third field
+    # of the graph's own index (`sparse.POINT_INDEX_TEXT_FIELDS`), or retiring the
+    # graph index loses a capability `#11682` added on purpose. A FORWARD
+    # migration (drop + recreate) because `20261206000001` has shipped and a
+    # mutated migration is one that never runs again. ⛔ Named `*_record_*.sql`
+    # for the registry reason this tuple's header states — an index-only file
+    # still has to reach the wheel and the reverse-direction pin.
+    "20261209000002_record_point_text_includes_quote.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

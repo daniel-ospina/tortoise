@@ -418,6 +418,88 @@ def test_calibration_harness_core_vocabulary_is_the_canonical_set():
         f"canonical-only={sorted(set(CANONICAL_OBJECT_KINDS) - core)}")
 
 
+def test_calibration_harness_pack_vocabulary_names_no_retired_pack_kind():
+    """``calibration_harness.VOCAB``'s pack half may not name a kind no shipped pack declares.
+
+    The pack axis is the same false-green as the ``core:`` leg above, one layer over: ``minted``
+    is computed against the WHOLE set, so a RETIRED pack kind left in ``VOCAB`` keeps scoring an
+    emission of the retired label as in-vocabulary instead of as a miss, and the kind that
+    replaced it scores ``minted``. Measured at #15643: the owner ruling retired
+    ``product-strategy:architecture`` while the harness still carried it and neither
+    ``component`` nor ``interface``, so a correct emission of either replacement was scored
+    out-of-vocabulary and the retired label was scored clean.
+
+    ⛔ ONE-DIRECTIONAL on purpose, and the sibling leg below is the other half. `VOCAB` is the
+    SCOREABLE vocabulary, not the declared catalogue: `dev:database` is declared with no
+    `kindDef` and appears in no prompt, yet stored rows and relation endpoints carry it, so an
+    equality against `reg.packs` would be the wrong assertion in both directions. The two legs
+    are therefore one-directional: nothing RETIRED may remain here (this leg), and everything
+    the prompt OFFERS must be here (the sibling leg) — a retirement travels into both, since a
+    retired label leaves the declared set and the prompt at once.
+
+    ``declared`` is built from the registry's own axis list (``_pack_kind_set`` — object, event,
+    point, document, ACTION) plus ``kindDefs`` keys, because a kindDef can exist with no
+    positional declaration (``product-strategy:workflow``). The hand-listed transcription this
+    replaced (``tests/test_calibration_tools.py`` at ``aefc9953bf``) read ``objectKinds +
+    pointKinds`` and no ``kindDefs``, and measured against this ``VOCAB`` it falsely RETIRES four
+    shipped kinds: ``dev:architectureDoc``, ``dev:runbook``, ``marketing:contentBrief`` and
+    ``product-strategy:workflow``.
+    """
+    ch = _tool_module("calibration_harness")
+    reg = PackRegistry(_ROOT / "packs")
+    reg.load_all()
+    # Vacuity control: an empty/isolated registry would make the assertion below pass over
+    # nothing, and a registry that lost a pack would silently shrink the declared set.
+    assert reg.packs, "the shipped packs did not load — the leg below would be vacuous"
+    assert not reg.errors, f"a shipped pack failed to load: {reg.errors}"
+    declared = {f"{ns}:{k}" for ns, pack in reg.packs.items()
+                for k in reg._pack_kind_set(pack) | set(pack.kind_defs or ())}
+    stale = {k for k in ch.VOCAB if not k.startswith("core:")} - declared
+    assert not stale, (
+        "calibration_harness.VOCAB names pack kinds no shipped pack declares — a retired kind "
+        f"left here scores as in-vocabulary: {sorted(stale)}")
+
+
+def _prompt_pack_kinds(prompt: str) -> set[str]:
+    """Every namespaced PACK kind the built extraction prompt names.
+
+    ``ns:kind`` is excluded by name: it is the prompt's SCHEMA metavariable (the example value
+    of an entity's ``kind`` field), not a kind a pack declares.
+    """
+    return {f"{ns}:{k}"
+            for ns, k in re.findall(r"\b([a-z][a-z0-9-]*):([A-Za-z][A-Za-z0-9]*)", prompt)
+            if ns != "core"} - {"ns:kind"}
+
+
+def test_calibration_harness_pack_vocabulary_covers_every_kind_the_prompt_names():
+    """Everything the BUILT extraction prompt offers must be scoreable by the harness.
+
+    ``metrics()`` counts an entity whose kind is not in ``VOCAB`` as ``minted``, and
+    ``validate_stream()`` reports it as an error — so a kind the prompt INSTRUCTS the model to
+    emit but ``VOCAB`` omits penalises a COMPLIANT extraction: the harness scores the model's
+    obedience as invention, and a stream the prompt produced fails validation. Measured at the
+    pre-fix head ``aefc9953bf``: the prompt named 40 pack kinds and 20 of them were absent
+    from ``VOCAB`` (which carried 26 pack entries in all) — 18 once the two replacements finding
+    1 adds are counted in. ``dev:architectureDoc`` is the instructive one: it has had a
+    ``kindDef`` since #14003, so the prompt has offered it all along while ``VOCAB`` never
+    carried it. This was LAG, not a rename
+    — which is why this leg reads the PROMPT rather than the rename history, and why the pack
+    half could not be repaired by looking only at what the ruling retired.
+
+    Reading the BUILT prompt (rather than the pack declarations) is deliberate, and is the same
+    surface the sibling core-kind leg reads: the prompt is where labels actually reach the model,
+    and it also names its near-miss kinds (``NEAR_MISS_ENTITY_KINDS``) — those are offered too.
+    """
+    pe = _tool_module("probe_extractor")
+    ch = _tool_module("calibration_harness")
+    named = _prompt_pack_kinds(pe._build_extraction_system(_ROOT / "packs"))
+    # Vacuity control: an empty parse (a renamed builder, an empty packs dir) must not pass.
+    assert named, "no namespaced pack kind found in the prompt at all"
+    assert not named - ch.VOCAB, (
+        "the extraction prompt names pack kinds calibration_harness.VOCAB cannot score — a "
+        f"compliant emission would be counted `minted`: {sorted(named - ch.VOCAB)}")
+
+
 def test_extraction_probe_described_subset_is_sized():
     """The described-subset leg is TWO-directional: the exception is named and sized.
 

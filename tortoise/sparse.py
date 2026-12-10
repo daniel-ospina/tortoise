@@ -790,6 +790,141 @@ def expansion_tokens(
     return out[:max_terms]
 
 
+
+def or_query_terms(
+    query: str,
+    *,
+    max_terms: int = DEFAULT_MAX_OR_TERMS,
+    keep_numeric: bool = False,
+    expansion_terms: list[str] | None = None,
+) -> tuple[list[str], bool]:
+    """``(terms, degenerate)`` — the term list :func:`build_or_query` emits.
+
+    ``build_or_query`` returns a pipe-joined string for RediSearch, which is
+    ONE store's spelling of the terms. Postgres needs the TERMS (it builds its
+    own ``tsquery``), so the list is the primitive and the RediSearch string is
+    derived from it — one definition, two spellings, no second tokeniser.
+
+    ``degenerate`` is ``build_or_query``'s own predicate: the term list is
+    ``[the raw query]`` (plus any ``_``-preserving composites that survived),
+    because no OR-union of ours can be built from what the tokeniser kept. The
+    RETURNED terms are UNESCAPED: RediSearch escaping is a spelling of one store
+    and must not reach a store that tokenises the raw text.
+    """
+    # #8933: the identifier terms are computed SEPARATELY from the capped
+    # original set, so they can never consume one of its slots — the A4
+    # reserved-slot guard survives unchanged (a long alias cannot displace a
+    # shorter ORIGINAL query token).
+    identifiers_on = identifier_tokens_enabled()
+    aliases = identifier_aliases(query) if identifiers_on else []
+    phrases = identifier_phrase_terms(query) if identifiers_on else []
+    tokens = tokenize_sparse_query(
+        query, keep_numeric=keep_numeric, keep_identifiers=False)
+    # The degenerate test counts the identifier terms too: without them,
+    # an identifier-ONLY query (`ERR-4032` -> one surviving token `err`) would
+    # take the escaped-RAW branch and match NOTHING (measured on #8933: the
+    # index stores `err` and `4032` separately, so the composite literal is not
+    # a term the index holds).
+    #
+    # #10203 review P3-1: the predicate must be "no identifier term survived",
+    # not "the total term count is <= 1". `identifier_phrase_terms` DROPS a span
+    # carrying a 1-char segment (:300), so for `A-4032` the alias is the ONLY
+    # term that survives — `len(tokens) + len(aliases) + len(phrases) == 0 + 1 +
+    # 0 == 1` took the raw branch and returned the literal `A\-4032`, discarding
+    # `a4032` and matching nothing. Counting the plain tokens separately keeps
+    # the pre-#8933 degenerate behaviour exactly (`not aliases and not phrases`
+    # makes it `len(tokens) <= 1`) while never taking the raw branch while an
+    # identifier term exists.
+    # #12360: the ``_``-PRESERVING composite runs — computed from the RAW query
+    # for the same reason the identifiers are (an already-split term list cannot
+    # be un-split): the tokenizer above destroyed the very thing that must be
+    # emitted. See :func:`underscore_run_terms` for the measured defect and why
+    # this is a query-side repair rather than a tokenizer change.
+    #
+    # They do NOT enter the degenerate predicate below — `degenerate` stays
+    # `len(tokens) <= 1 and not aliases and not phrases`, and the two branches
+    # under it are what carry the composites (P2, #12368 review: an earlier
+    # wording here said they "count in the degenerate predicate", which is the
+    # opposite of the code — a maintainer aligning the predicate to that prose
+    # would delete the escaped-literal branch and reintroduce the round-3 P1
+    # below). Why they are handled there rather than folded in: a `_`-shaped
+    # input whose plain tokens all die (`a_`, `x__y`, `__a`) would otherwise
+    # fall only into the ESCAPED-RAW branch, and that branch sends the whole
+    # string as one literal — where the index's own term is the composite.
+    # `x__y` emission is the same BYTES either way, `10:00_u` is not (`00_u` vs
+    # `10\:00_u`), so the branches must see both.
+    composites = underscore_run_terms(query) if underscore_terms_enabled() else []
+    # #12360 review round 3 (P1): the branches below must NOT drop the escaped-raw
+    # literal that the degenerate arm used to send. A composite is the INDEX's term
+    # only while the run is pure ASCII (`[A-Za-z0-9_]`); the index treats every
+    # Unicode LETTER as a word character too, so an ASCII-only run class WOULD
+    # build a composite the index does not hold — `año_actual` would yield
+    # `o_actual`. MEASURED on the lane (`_upsert_object` + `run_fts_query`, switch
+    # OFF vs ON) before the abutment rule existed: `año_actual` (o0),
+    # `dé_installer` (o4), `x_café` (o2), `the_café` (o3) and `_café` (o1) were
+    # each returned by their own name with the switch OFF and returned ZERO rows
+    # with it ON — a recall regression inside the very class this issue repairs,
+    # on the default-ON path. ⛔ `underscore_run_terms` now DROPS such a run at the
+    # source (the abutment rule), so today `año_actual` is byte-identical either way
+    # (`underscore_run_terms('año_actual') == []`) and the example is the REASON the
+    # branch keeps the literal, not a live reproduction — a maintainer who checks
+    # that example and finds no composite will otherwise read the paragraph as stale
+    # and delete the arm that `10:00_u` still needs (P2, #12368 review).
+    #
+    # So when the pre-#12360 predicate would have been degenerate, the literal
+    # STAYS and the composites ride beside it: additive by construction, which
+    # is what the zero-loss column claims. `x__y` and `a_` are byte-identical
+    # through the dedupe below (`x__y|x__y` -> `x__y`), and `10:00_u` keeps its
+    # gain (`10\:00_u` + `00_u`) — that is the live reproduction.
+    degenerate = len(tokens) <= 1 and not aliases and not phrases
+    if max_terms < 1:
+        return [query], True
+    if degenerate and not composites:
+        return [query], True
+    if degenerate:
+        # The literal the graph leg sends is the ESCAPED original (#1791);
+        # this function returns the UNESCAPED query so a store that does not
+        # speak RediSearch escaping (Postgres) can tokenise it itself.
+        # ⛔ THE DEDUPE IS CASE-INSENSITIVE, because the INDEX is (review round 10,
+        # P2). ``underscore_run_terms`` lowercases its term while ``literal`` keeps
+        # the query's case, so a bare ``c != literal`` emitted the SAME RediSearch
+        # term twice for a capitalised `_` token: ``build_or_query('A_bc')`` was
+        # ``A_bc|a_bc`` where ``'a_bc'`` is ``a_bc``, MEASURED on a lane to return
+        # the record for either spelling (RediSearch folds case). ``literal.lower()``
+        # equals the composite exactly when the literal is unescaped and IS that run
+        # modulo case, so escaped literals (``10\:00_u``), multi-run literals and
+        # non-ASCII literals are untouched.
+        # ⚠️ NOT "precisely the duplicate case" (#12368 review): a WHITESPACE-PADDED
+        # token escapes the fold, so the same index term is still emitted twice —
+        # measured ``build_or_query('a_b ')`` -> ``'a_b |a_b'`` and
+        # ``build_or_query('  a_b')`` -> ``'  a_b|a_b'``; neither this function nor
+        # ``run_fts_query`` strips its input, so a search-box query with a leading
+        # or trailing space reaches this branch. No recall or ranking harm (both
+        # alternatives address the identical term), but it does spend one OR-budget
+        # slot — stated rather than silently covered by an over-claimed word.
+        tail = [c for c in composites if c != query and c != query.lower()]
+        return [query, *tail], True
+    tokens.sort(key=len, reverse=True)  # stable — ties keep source order
+    original = tokens[:max_terms]
+    terms = list(original)
+    if expansion_terms:
+        extra = expansion_tokens(
+            expansion_terms, reserved=set(original))
+        if extra:
+            terms = original + extra
+    # #8933 Stage 1 + Stage 2 terms ride LAST — additive OR alternatives only.
+    # An alias can only add a match (the write path stores the same token); a
+    # PHRASE adds an OR alternative that only a document holding the segments
+    # ADJACENT can match, so it raises the exact record's score on records
+    # already indexed — a query that matched before still matches.
+    present = set(terms)
+    for term in aliases + phrases + composites:
+        if term not in present:
+            present.add(term)
+            terms.append(term)
+    return terms, False
+
+
 def build_or_query(
     query: str,
     *,
@@ -872,116 +1007,17 @@ def build_or_query(
     literal (``a_b``, ``x__y``, ``a_``) the bytes are unchanged, and an alnum-free
     (``___``) or over-bound run gains nothing (both declared lossy above).
     """
-    # #8933: the identifier terms are computed SEPARATELY from the capped
-    # original set, so they can never consume one of its slots — the A4
-    # reserved-slot guard survives unchanged (a long alias cannot displace a
-    # shorter ORIGINAL query token).
-    identifiers_on = identifier_tokens_enabled()
-    aliases = identifier_aliases(query) if identifiers_on else []
-    phrases = identifier_phrase_terms(query) if identifiers_on else []
-    tokens = tokenize_sparse_query(
-        query, keep_numeric=keep_numeric, keep_identifiers=False)
-    # The degenerate test counts the identifier terms too: without them,
-    # an identifier-ONLY query (`ERR-4032` -> one surviving token `err`) would
-    # take the escaped-RAW branch and match NOTHING (measured on #8933: the
-    # index stores `err` and `4032` separately, so the composite literal is not
-    # a term the index holds).
-    #
-    # #10203 review P3-1: the predicate must be "no identifier term survived",
-    # not "the total term count is <= 1". `identifier_phrase_terms` DROPS a span
-    # carrying a 1-char segment (:300), so for `A-4032` the alias is the ONLY
-    # term that survives — `len(tokens) + len(aliases) + len(phrases) == 0 + 1 +
-    # 0 == 1` took the raw branch and returned the literal `A\-4032`, discarding
-    # `a4032` and matching nothing. Counting the plain tokens separately keeps
-    # the pre-#8933 degenerate behaviour exactly (`not aliases and not phrases`
-    # makes it `len(tokens) <= 1`) while never taking the raw branch while an
-    # identifier term exists.
-    # #12360: the ``_``-PRESERVING composite runs — computed from the RAW query
-    # for the same reason the identifiers are (an already-split term list cannot
-    # be un-split): the tokenizer above destroyed the very thing that must be
-    # emitted. See :func:`underscore_run_terms` for the measured defect and why
-    # this is a query-side repair rather than a tokenizer change.
-    #
-    # They do NOT enter the degenerate predicate below — `degenerate` stays
-    # `len(tokens) <= 1 and not aliases and not phrases`, and the two branches
-    # under it are what carry the composites (P2, #12368 review: an earlier
-    # wording here said they "count in the degenerate predicate", which is the
-    # opposite of the code — a maintainer aligning the predicate to that prose
-    # would delete the escaped-literal branch and reintroduce the round-3 P1
-    # below). Why they are handled there rather than folded in: a `_`-shaped
-    # input whose plain tokens all die (`a_`, `x__y`, `__a`) would otherwise
-    # fall only into the ESCAPED-RAW branch, and that branch sends the whole
-    # string as one literal — where the index's own term is the composite.
-    # `x__y` emission is the same BYTES either way, `10:00_u` is not (`00_u` vs
-    # `10\:00_u`), so the branches must see both.
-    composites = underscore_run_terms(query) if underscore_terms_enabled() else []
-    # #12360 review round 3 (P1): the branches below must NOT drop the escaped-raw
-    # literal that the degenerate arm used to send. A composite is the INDEX's term
-    # only while the run is pure ASCII (`[A-Za-z0-9_]`); the index treats every
-    # Unicode LETTER as a word character too, so an ASCII-only run class WOULD
-    # build a composite the index does not hold — `año_actual` would yield
-    # `o_actual`. MEASURED on the lane (`_upsert_object` + `run_fts_query`, switch
-    # OFF vs ON) before the abutment rule existed: `año_actual` (o0),
-    # `dé_installer` (o4), `x_café` (o2), `the_café` (o3) and `_café` (o1) were
-    # each returned by their own name with the switch OFF and returned ZERO rows
-    # with it ON — a recall regression inside the very class this issue repairs,
-    # on the default-ON path. ⛔ `underscore_run_terms` now DROPS such a run at the
-    # source (the abutment rule), so today `año_actual` is byte-identical either way
-    # (`underscore_run_terms('año_actual') == []`) and the example is the REASON the
-    # branch keeps the literal, not a live reproduction — a maintainer who checks
-    # that example and finds no composite will otherwise read the paragraph as stale
-    # and delete the arm that `10:00_u` still needs (P2, #12368 review).
-    #
-    # So when the pre-#12360 predicate would have been degenerate, the literal
-    # STAYS and the composites ride beside it: additive by construction, which
-    # is what the zero-loss column claims. `x__y` and `a_` are byte-identical
-    # through the dedupe below (`x__y|x__y` -> `x__y`), and `10:00_u` keeps its
-    # gain (`10\:00_u` + `00_u`) — that is the live reproduction.
-    degenerate = len(tokens) <= 1 and not aliases and not phrases
-    if max_terms < 1:
-        return escape_redisearch_literal(query)
-    if degenerate and not composites:
-        return escape_redisearch_literal(query)
-    if degenerate:
-        literal = escape_redisearch_literal(query)
-        # ⛔ THE DEDUPE IS CASE-INSENSITIVE, because the INDEX is (review round 10,
-        # P2). ``underscore_run_terms`` lowercases its term while ``literal`` keeps
-        # the query's case, so a bare ``c != literal`` emitted the SAME RediSearch
-        # term twice for a capitalised `_` token: ``build_or_query('A_bc')`` was
-        # ``A_bc|a_bc`` where ``'a_bc'`` is ``a_bc``, MEASURED on a lane to return
-        # the record for either spelling (RediSearch folds case). ``literal.lower()``
-        # equals the composite exactly when the literal is unescaped and IS that run
-        # modulo case, so escaped literals (``10\:00_u``), multi-run literals and
-        # non-ASCII literals are untouched.
-        # ⚠️ NOT "precisely the duplicate case" (#12368 review): a WHITESPACE-PADDED
-        # token escapes the fold, so the same index term is still emitted twice —
-        # measured ``build_or_query('a_b ')`` -> ``'a_b |a_b'`` and
-        # ``build_or_query('  a_b')`` -> ``'  a_b|a_b'``; neither this function nor
-        # ``run_fts_query`` strips its input, so a search-box query with a leading
-        # or trailing space reaches this branch. No recall or ranking harm (both
-        # alternatives address the identical term), but it does spend one OR-budget
-        # slot — stated rather than silently covered by an over-claimed word.
-        tail = [c for c in composites if c != literal and c != literal.lower()]
-        return "|".join([literal, *tail])
-    tokens.sort(key=len, reverse=True)  # stable — ties keep source order
-    original = tokens[:max_terms]
-    terms = list(original)
-    if expansion_terms:
-        extra = expansion_tokens(
-            expansion_terms, reserved=set(original))
-        if extra:
-            terms = original + extra
-    # #8933 Stage 1 + Stage 2 terms ride LAST — additive OR alternatives only.
-    # An alias can only add a match (the write path stores the same token); a
-    # PHRASE adds an OR alternative that only a document holding the segments
-    # ADJACENT can match, so it raises the exact record's score on records
-    # already indexed — a query that matched before still matches.
-    present = set(terms)
-    for term in aliases + phrases + composites:
-        if term not in present:
-            present.add(term)
-            terms.append(term)
-    return "|".join(terms)
+    terms, degenerate = or_query_terms(
+        query, max_terms=max_terms, keep_numeric=keep_numeric,
+        expansion_terms=expansion_terms)
+    if not degenerate:
+        return "|".join(terms)
+    # The degenerate branch sends the ESCAPED literal (#1791), which is what the
+    # pre-R2 passthrough did for a clean input. Any composites that survived ride
+    # beside it — additive by construction, and deduped against the literal.
+    literal = escape_redisearch_literal(query)
+    tail = terms[1:]
+    return "|".join([literal, *tail]) if tail else literal
 
 
 def index_text(*parts) -> str:

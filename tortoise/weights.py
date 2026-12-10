@@ -861,6 +861,6 @@ def _strongest_modulator(factors: list[float]) -> float | None:
     # DOWN side governs (`min`), which is the documented conservative reading.
     # `min` over the tied set is order-independent, so the choice never depends
     # on the graph's row order.
-    tied = [m for m, x in zip(factors, logs)
+    tied = [m for m, x in zip(factors, logs, strict=True)
             if abs(abs(x) - strongest) <= MITIGATION_TIE_TOLERANCE]
     return min(tied)

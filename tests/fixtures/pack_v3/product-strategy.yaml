@@ -19,6 +19,15 @@ ontology:
     - market
     - requirement        # chain step 5; declared ONCE, as an Object kind (#7848)
     - architecture       # NEW — chain step 6; the design/structural artifact
+    # #15643 added these two to the SHIPPED pack (replacing `architecture`) and
+    # this trimmed fixture has to carry `component` too: the real `dev` pack's
+    # `architectureDoc` `nearMisses` names it, and a target that does not resolve
+    # isolates the whole `dev` pack in the §6.2a scenario below. `architecture`
+    # stays HERE ONLY — it is this fixture's probe for a `subclassOf` parent that
+    # is a core ENTITY type rather than an Object child (`architecture: Document`,
+    # §6.2a), a capability no shipped pack declares any more. It is NOT a mirror
+    # of the shipped pack; that pack has no `architecture` kind.
+    - component
 
   subclassOf:
     feature: WorkItem
