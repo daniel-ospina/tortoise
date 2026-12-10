@@ -1843,9 +1843,9 @@ _WITNESS_KEYS = ("vet", "classify_later")
 #: fail-open `except`, and (classify) the `if items:` gate — an EMPTY ITEM SET
 #: idles it too. A surface added to :func:`_witness_block` must add its cites
 #: here: a plain ``_IDLE_CITES[key]`` lookup fails LOUDLY, never borrows.
-#: ⛔ SYMBOL-ONLY on purpose: at `3e049b9979657` these two carried numbers stale
-#: by +30 (12 cites) / +47 (`_run_vet_pass`) — right when `5c361841c8` wrote
-#: them, moved by this branch's own commits; re-deriving is #15330's treadmill.
+#: ⛔ SYMBOL-ONLY on purpose: at `3e049b9979657` EVERY number these two carried
+#: was stale — right when `5c361841c8` wrote them, moved by this branch's own
+#: later commits; re-deriving them is #15330/#15350's treadmill, not a fix.
 _IDLE_CITES: dict[str, str] = {
     "vet": (
         "The extractor emits exactly this shape when the flag is ON and the list "
@@ -1857,8 +1857,8 @@ _IDLE_CITES: dict[str, str] = {
         "pass is gated on the LIST — `if vet_enabled and embed_list:`, "
         "`if vet_enabled and complete_list:` — so "
         "a block that says enabled=true proves the FLAG, never that the pass "
-        "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass` "
-        "returns {} on its fail-open path, both arms of its `except`)."
+        "ran. A FAILED vet pass leaves the same empty stats — `_run_vet_pass` "
+        "returns {} from its empty-list guard and from its fail-open `except`."
     ),
     "classify_later": (
         "The extractor emits exactly this shape when the flag is ON and the "
