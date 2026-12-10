@@ -65,9 +65,36 @@ LIVE_TOOLS = frozenset(t.name for t in TOOL_REGISTRY)
 
 
 def _lookup(obj, dotted):
-    """Walk `obj` by a dotted path; an integer segment indexes a list, `#` is its length."""
+    """Walk `obj` by a dotted path; an integer segment indexes a list, `#` is its length.
+
+    A `?key=value` segment **selects** instead of indexing: it takes the first row
+    of a list whose `key` equals `value`, and refuses loudly when no row matches.
+    That is the ordinal-free form for a collection whose ORDER the tool's contract
+    does not pin — `_list_sources` orders by `points DESC`, so two rows tied at 0
+    points come back in whatever order the engine chooses, and an `0.` pin grades
+    that choice rather than the row the line is about (#15717 leg 3). Prefer it
+    whenever the `why` line names a *row* ("the seeded source") rather than a
+    *position* ("the best hit").
+
+    ⛔ The `value` is matched AFTER `_fill`, so it must not expand to something
+    containing a `.` — the path is split on `.` first. Selecting on a short kind
+    token (`?sourceKind=web`) and asserting the identity field beside it is the
+    shape that stays safe.
+    """
     for part in dotted.split("."):
-        if part == "#":
+        if part.startswith("?"):
+            key, _, wanted = part[1:].partition("=")
+            if not isinstance(obj, list):
+                raise TypeError(
+                    f"{dotted!r}: '?{key}=' selects from a list, got "
+                    f"{type(obj).__name__} — write the list segment first")
+            picked = [row for row in obj
+                      if isinstance(row, dict) and row.get(key) == wanted]
+            if not picked:
+                raise LookupError(
+                    f"{dotted!r}: no row with {key}={wanted!r} in {obj!r}"[:500])
+            obj = picked[0]
+        elif part == "#":
             obj = len(obj)
         elif isinstance(obj, list):
             obj = obj[int(part)]
@@ -92,6 +119,28 @@ def _fill(obj, seed):
     if isinstance(obj, dict):
         return {k: _fill(v, seed) for k, v in obj.items()}
     return obj
+
+
+def test_lookup_selector_names_a_row_not_a_position():
+    """`?key=value` is the ordinal-free `expect` form (#15717 leg 3).
+
+    The gate this pins is the one that made the eval red: a positional path grades
+    the row's ORDER, so a legitimate new row at position 0 reads as a contract
+    change. A selector names the row, and an ABSENT row is a failure — never a
+    silent fallback to the first element, which would turn every future payload
+    change into a pass.
+    """
+    rows = [
+        {"url": "decision:1a25d5aa461-17cf586b1526", "sourceKind": "document"},
+        {"url": "https://example.test/a", "sourceKind": "web"},
+    ]
+    assert _lookup(rows, "?sourceKind=web.url") == "https://example.test/a"
+    assert _lookup(rows, "0.url") == "decision:1a25d5aa461-17cf586b1526", (
+        "the positional path names whatever is FIRST — the row that made #15717 red")
+    with pytest.raises(LookupError):
+        _lookup(rows, "?sourceKind=batch.url")
+    with pytest.raises(TypeError):
+        _lookup({"sourceKind": "web"}, "?sourceKind=web.url")
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["tool"] for c in CASES])

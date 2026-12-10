@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### The close-reading probe now counts its OWN event's `about*` edges (#15717)
+
+`decision_readings._about_linked` asks the graph whether a stored reading really
+carries its `about*` edge to the option it measures — the probe that exists
+because *"a reply that INFERRED the link from 'the reading exists' would report a
+record it never had"*. Its anchor predicate (`e.id = $r OR e.eventId = $r`) sat in
+one clause and the expansion re-bound `e` in the next, the #6976 shape: on the
+canonical 6.0.1 instance that drops the predicate, so the count could include
+**another event's** `about*` edges — the same silence the probe removes, one door
+over. A load-bearing `WITH e` now separates them; the static rail
+(`tests/test_relationships_bounded.py::test_no_query_loses_its_id_predicate`) is
+what measures it, because the unit lane's 4.20.4 engine binds the shape and no
+behavioural test there can see the defect.
+
+Two further reds from the same commit are internal-only and change no behaviour:
+the module docstring spelled a literal `-[:about*` edge type, which the drift
+guard in `tests/test_security.py` inventories as a TYPE named `about` — one no
+writer mints and `validate_rel_type` rejects — so the prose now names the
+`about*` predicate FAMILY instead; and `evals/mcp-surface/cases.py`'s
+`tortoise_list_knowledge` line pinned ordinal `0` in a `points DESC`-ordered
+collection whose ties are unordered, so it now selects the seeded source by
+identity (`?sourceKind=web`) — an ordinal-free form the eval's `_lookup` gained
+for the purpose.
+
 ### The commit payload's three uncapped collections are now bounded (#4051)
 
 `POST /v1/sessions/commit` bounds its payload per type — points, entities,

@@ -7,9 +7,16 @@ already defines (``docs/plans/2026-11-11-goal-measurement-and-reasoning.md`` §3
 row 1, §4) and :mod:`tortoise.goal_judgement` already reads:
 
     a reading is an ordinary ``:Event`` carrying ``value`` + ``unit`` + an as-of
-    instant (``startedAt``) + a ``:Source``, wired ``(e)-[:about*]->(o)`` to the
-    thing it measures. Readings APPEND — a correction is a new reading, never an
-    edit.
+    instant (``startedAt``) + a ``:Source``, wired from the event to the thing it
+    measures by the ``about*`` predicate family (``aboutPoint``, ``aboutObject``,
+    … — one member per measured kind, §3.2). Readings APPEND — a correction is a
+    new reading, never an edit.
+
+    (The family is spelled here as prose, never as a literal ``-[:`` pattern: the
+    drift guard in ``tests/test_security.py`` inventories LITERAL edge-type
+    spellings out of every docstring in ``tortoise/**/*.py``, so a wildcard
+    spelling would register a type named for the family — ``about`` — that no
+    writer mints and :func:`tortoise.security.validate_rel_type` would reject.)
 
 ⛔ NOTHING HERE IS A NEW NODE KIND, A NEW TABLE OR A FIELD ON THE DECISION. The
 close record is measurement data: the decision event still carries only its
@@ -397,9 +404,19 @@ def _about_linked(sdk, reading_id: str, option_id: str) -> bool:
     ``:Event`` and keyed on both identity spellings, the way ``_resolve_entity``
     documents (``Event.id == eventId`` for current writes, ``eventId``-only
     legacy nodes included).
+
+    ⛔ THE ``WITH e`` IS LOAD-BEARING (#6976). The anchor is chosen by the first
+    clause's ``WHERE``; the second ``MATCH`` re-binds ``e`` as a pattern
+    endpoint, and on the canonical 6.0.1 instance an unbarred re-binding DROPS
+    the predicate — the count then includes *other* events' ``about*`` edges, so
+    this probe would report a link the reading never had. The barrier keeps this
+    an ask about ``$r``'s OWN edges. The static rail that measures it is
+    ``test_relationships_bounded.py::test_no_query_loses_its_id_predicate`` (the
+    unit lane's 4.20.4 engine binds the shape, so no behavioural test can).
     """
     rows = sdk._get_proj().g.ro_query(
         "MATCH (e:Event) WHERE e.id = $r OR e.eventId = $r "
+        "WITH e "
         "MATCH (e)-[rel]->(o) WHERE type(rel) STARTS WITH 'about' "
         "AND (o.id = $o OR o.eventId = $o) RETURN count(rel)",
         params={"r": reading_id, "o": option_id},
