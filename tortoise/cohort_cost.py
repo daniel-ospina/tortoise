@@ -315,14 +315,41 @@ def cohort_org_ids(since: str) -> list[str]:
     except QuotaCheckError:
         raise
     except Exception as e:
+        # The cause is LOGGED, never rendered (#15647). This message reaches the
+        # tenant body: `enforce_cohort_cost_cap` is called unguarded from
+        # `_check_org_limit`/the hosted capture door, whose refusal renders
+        # `detail=f"Quota check failed: {error}"`. A control-plane fault
+        # interpolated here carried the RPC name AND the upstream host/port
+        # (`HTTPConnectionPool(host="cp-internal.supabase.internal",
+        # port=5432)`) straight to the customer. Curated text below; the fault
+        # (with its traceback) stays here at ERROR for the operator.
+        _logger.error(
+            "cohort resolution failed (fail-closed): since=%s error=%r",
+            since, e, exc_info=True)
         raise QuotaCheckError(
-            f"cohort resolution failed (created_at > {since}): {e}"
+            "the cost cohort could not be resolved - refusing rather than "
+            "evaluating the ceiling over a cohort that may be incomplete"
         ) from e
     if len(ids) > _MAX_COHORT_ORGS:
+        # The bound breach is a DIFFERENT state from an unresolvable cohort and
+        # has no fault to log, so its cause is named here (#15647 review): the
+        # attribution line in `enforce_cohort_cost_cap` says only "refused",
+        # and without this an all-tenant capture refusal reads as a
+        # control-plane outage when the cohort simply outgrew the priced bound.
+        _logger.error(
+            "cost cohort exceeds the priced bound (fail-closed): bound=%s "
+            "resolved=%s", _MAX_COHORT_ORGS, len(ids))
+        # ⛔ NO COHORT SIZE IN THE BODY (review round 6, P2 — the same rule the
+        # spend arm now follows): `len(ids)` is every org in the cohort, so it
+        # tells one tenant how many OTHERS share it, and the resolved count is
+        # already on the operator line above. The BOUND is our published
+        # configuration, not tenant data, so naming it is deliberate: it is
+        # what makes the refusal explainable ("we gate up to N") and it does
+        # not describe the cohort itself.
         raise QuotaCheckError(
-            f"cohort is larger than the {_MAX_COHORT_ORGS}-org bound this cap "
-            f"will gate ({len(ids)} orgs) — refusing to evaluate the ceiling "
-            f"over a partial cohort (fail-closed)"
+            f"the cost cohort is larger than the {_MAX_COHORT_ORGS}-org bound "
+            "this cap can gate - refusing to evaluate the ceiling over a "
+            "partial cohort"
         )
     return ids
 
@@ -442,7 +469,22 @@ def enforce_cohort_cost_cap(org: dict | None, *,
     if resolved is None:
         return  # unset → gate off (the default posture)
 
-    ids = cohort_org_ids(resolved.since)
+    # ⛔ ATTRIBUTION (review on #15647): `cohort_org_ids` logs the CAUSE but
+    # cannot name the tenant — it is handed a `since`, never an org — and the
+    # refusal it raises is now a CONSTANT, so the tenant body carries no key at
+    # all. Without this line a customer report of "the cost cohort could not be
+    # resolved" cannot be joined to a record. Attribution only, so the wording
+    # is state-NEUTRAL: this handler sees BOTH the fault arm and the
+    # over-bound arm, and calling the second one "unresolvable" would send
+    # triage to the control plane (#15647 review). Each arm names its own cause
+    # one frame down; it is not repeated here.
+    try:
+        ids = cohort_org_ids(resolved.since)
+    except QuotaCheckError:
+        _logger.error(
+            "cost cohort refused (fail-closed, tenant refused): org=%s "
+            "since=%s", org_id, resolved.since)
+        raise
     if str(org_id) not in ids:
         return  # not in the cohort — the cap never reaches outside it
 
@@ -470,7 +512,19 @@ def enforce_cohort_cost_cap(org: dict | None, *,
     except QuotaCheckError as e:
         report_unenforceable_cap(str(org_id), e)
         return
-    spent = get_cohort_spend_usd(ids, period)
+    # ⛔ ATTRIBUTION for the SPEND arm too (review round 4): `metering` logs the
+    # cause but does not know WHICH tenant was refused, so a tenant quoting the
+    # curated body ("the cohort spend could not be read for this billing
+    # period") is indistinguishable from every other tenant of that cohort. Same
+    # rule as the resolution arm above: the cause one frame down, the attribution
+    # here, the wording state-neutral so it cannot be read as a different fault.
+    try:
+        spent = get_cohort_spend_usd(ids, period)
+    except QuotaCheckError:
+        _logger.error(
+            "cost cohort refused (fail-closed, tenant refused): org=%s "
+            "reason=cohort spend unreadable", org_id)
+        raise
     if spent >= resolved.cap_usd:
         # The client-visible message carries NO cohort-wide figure
         # (code-review cycle 1, P2): ``spent`` is the SUM across every org in

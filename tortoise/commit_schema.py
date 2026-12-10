@@ -916,8 +916,14 @@ class Operator(BaseModel):
       label). ``coherence`` reuses the ``:IMPL`` edge type for storage; the
       mechanism of record is this node's ``op_type`` (#12067).
     * ``MITIGATES`` — the wire spelling of a **bridge-attack**: ``target``
-      names the operator bridge it damps and ``strength`` names the dampening
-      (``w_eff = w × (1 − strength)``, weights.py). The commit path routes this
+      names the operator bridge it damps and ``strength`` is the LEGACY #2315
+      number, which the engine GRADES onto the closed ``decrease`` ladder of the
+      signed modulator (#14936; ``weights.py``): 0.10 ⇒ ×0.80, 0.30 ⇒ ×0.625,
+      0.50 ⇒ ×0.50 at full premise confidence — never a boost. ⛔ ``w_eff = w ×
+      (1 − strength)`` is NOT the engine's arithmetic any more: it is exact only
+      at 0.20 / 0.375 / 0.50 of the legacy scale, so a stated 0.30 prices ×0.625
+      and not the ×0.70 that formula predicts (#15666 review). The commit path
+      routes this
       record to ``mitigate_operator``, which writes a mitigation Point +
       ``(op)-[:mitigated_by]->(m)`` — NEVER a generic operator (#4937, the F1
       ruling on #2552). The spelling is retained for backward compatibility

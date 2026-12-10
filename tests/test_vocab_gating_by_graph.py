@@ -609,14 +609,16 @@ class TestGraphInstalledNamespaces:
 
         FAIL-ON: any ``pointKinds`` entry the pack manifest declares is
         missing from the prompt, or from the write gate's point leg.
-        REACHABLE: the dev manifest declares two pointKinds
-        (risk/technicalDebt), all of which the ungated compile
-        really carries — so both sides have rows, and dropping any one of
-        them from the gate reds this test.
+        REACHABLE: the dev manifest declares ONE point kind
+        (``technicalDebt``), which the ungated compile really carries — so
+        both sides have a row, and dropping ``dev:technicalDebt`` from the
+        gate reds this test.
 
         Residual (stated, not implied): the object/document legs are NOT
         compared. They are validated by the deterministic enforcer, which is
-        still ungated (#5163), so there is no write gate to agree WITH yet.
+        still ungated (#5163), so there is no write gate to agree WITH yet —
+        newly relevant, since #15683 moved ``dev:risk`` off the point axis and
+        into that uncompared object leg, where this test cannot see it.
         """
         _seed_install(sdk, DEV)
         declared_points = {f"{DEV}:{k}"

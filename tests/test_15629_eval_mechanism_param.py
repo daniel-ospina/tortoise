@@ -39,18 +39,33 @@ EVAL = REPO / "evals" / "claim-relations" / "run.py"
 #: and a better band must be allowed to improve them without a re-pin. That distinction
 #: is the repo rule (`AGENTS.md`, "Tests prove the product works"): a test whose only
 #: repair is re-pinning a number is pinning the design, not the behaviour. Measured at
-#: this head: caught 5, replaced 8, false alarms 0, held 37 over 54 cases — the bounds
+#: the merged 83-case head: caught 12, replaced 10, false alarms 0, held 31 — the bounds
 #: below are what must never regress. An earlier cut asserted equality on all three and
 #: would have reddened the day the band learned `conflict-004`.
-#:
-#: ⛔ THE CORPUS GREW FROM 41 TO 54 WHEN `#15645` ADDED THE THIRTEEN CONTINUITY CLASSES,
-#: and the outcome bounds moved with it because they are COUNTS: `replaces` 3 → 8 and
-#: `nothing` 27 → 35 are the new pack's own arithmetic (8 + 11 + 35 = 54), not a change
-#: in how the band decides. `replaced_min` therefore rose from 3 to 8 — the thirteen new
-#: cases include five replacements, and three of those were refused by the pre-#15645
-#: guard (they superseded correctly before it), so the floor that pins them is the run.
-BASELINE = {"caught_min": 5, "conflicts": 11, "replaced_min": 8, "replaces": 8,
-            "false_alarms": 0, "nothing": 35, "held_max": 37}
+#: ⛔ The #15646 corpus (34 report/hedge cases) moved the corpus counts and RAISED the
+#: caught floor from 5 to 12 (measured on ONE corpus: without the leg the `none` arm catches
+#: 6 of the 17 conflict pairs, with it 12 — the floor's rise from the older 41-item corpus's
+#: 5 is a different population, so the two figures are not added together). The leg decides
+#: SIX pairs the band could not (report-002/003/007/009/010/020) and turns the report/hedge
+#: `want: nothing` pairs from `held` into `neutral`, which is the improvement the issue asked
+#: for — so the floor records it rather than leaving room to lose it again. (`report-006` is
+#: NOT one of them:
+#: the localised-refutation band decides it before the leg is reached, which is the band's
+#: authority being intact.)
+#: ⛔ The six cases added for the #15652 review (report-022…027) are the WRITE side of the
+#: same rule — four spellings of ownership (a prepositional `by`, `from`, a role owner, a
+#: relative clause) and two compatible-value pairs (containment, an alias). All six record
+#: nothing, so they move `nothing` and the item count and NOT the outcome floors: the leg
+#: already answered every one of them safely, which is exactly why the corpus had to pin
+#: them — a regression there is a false NAND, the one direction a miss cannot compensate.
+#: ⛔ AND THE CORPUS GREW TO 83 WHEN BOTH PACKS LANDED (`#15646` adds the 29
+#: report/hedge cases, `#15645` the 13 continuity classes): the corpus counts below are
+#: the MERGED pack's own arithmetic (17 + 10 + 56 = 83), and the outcome floors are the
+#: merged run's — `caught 12`, `replaced 10`, `false alarms 0`, `held 31` — measured with
+#: the attribution leg and the pre-#15645 guard BOTH in place (a pair the attribution leg
+#: answers is never asked of the state leg, so the two legs' wins add).
+BASELINE = {"caught_min": 12, "conflicts": 17, "replaced_min": 10, "replaces": 10,
+            "false_alarms": 0, "nothing": 56, "held_max": 31}
 
 
 def _load_eval():
@@ -68,7 +83,7 @@ def run():
 
 class TestTheEvalDrivesTheProductionPath:
     def test_every_case_is_decided_by_triage_pairs(self, run, monkeypatch):
-        """A spy on the PRODUCTION function sees all 54 cases, with real scopes."""
+        """A spy on the PRODUCTION function sees all 83 cases, with real scopes."""
         from tortoise import connection_dispatch
 
         seen: list[dict] = []
@@ -83,7 +98,7 @@ class TestTheEvalDrivesTheProductionPath:
         monkeypatch.setattr(connection_dispatch, "triage_pairs", spy)
         report = run.evaluate("none")
 
-        assert len(seen) == report["items"] == 54
+        assert len(seen) == report["items"] == 83
         for call in seen:
             # ⛔ AN EMPTY CANDIDATE SET IS A REAL PRODUCTION OUTCOME, not a defect: the
             # recall-first generators (`nand_candidates`) refuse a pair they cannot
@@ -126,7 +141,7 @@ class TestTheEvalDrivesTheProductionPath:
         report = run.evaluate("none")
         assert {row["rung"] for row in report["rows"]} == {"spy"}
         # every `want: conflict` is now caught and every `want: nothing` is a
-        # false alarm — because the VERDICT came from the spy, for all 54.
+        # false alarm — because the VERDICT came from the spy, for all 83.
         assert report["caught_count"] == BASELINE["conflicts"]
         assert report["false_alarm_count"] == BASELINE["nothing"]
 
