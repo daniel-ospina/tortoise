@@ -378,14 +378,15 @@ _EMBED_CONTAINER_KEY = "embedding"
 #: writer out of the population entirely (the fail-OPEN direction `#11274` exists to close). The cost
 #: is a declared RESIDUAL — a writer whose only vector-related call is the clear guard is reported as
 #: `unresolved_write` and therefore owes a declaration it cannot honestly write, since the truthful
-#: disposition (`no-live-vector`) is refused by the guard's own `STORE_CLAUSE_MARKERS` (⚠️ that
+#: disposition (`no-live-vector`) is refused by the guard's own store-marker scan (⚠️ that
 #: constant lived in `tests/test_embed_writer_register.py` (DELETED by `#14948` wave 2 as a census
-#: pin), NOT in the register — `tests/` is not
+#: pin) and is now `_STORE_MARKERS` in `tests/test_embed_writer_register_contract.py` — NOT in the
+#: register, because `tests/` is not
 #: shipped in the wheel, so a lane sent to `tortoise/embed_writer_register.py` will not find it; the
 #: register states the rule it enforces, the suite holds the table). No such
 #: writer exists on this tree (population 32; every caller of the helper carries another signal),
 #: so the residual is recorded rather than repaired. Repairing it means dropping the name from this
-#: tuple AND from `STORE_CLAUSE_MARKERS` together, and re-measuring the population.
+#: tuple AND from `_STORE_MARKERS` together, and re-measuring the population.
 #: ⛔ WHY AN ALIAS NEEDS THIS AT ALL (`#11274`): discovery decides a write from the writer's own
 #: SOURCE TEXT and its CALL NAMES. An aliased import renames BOTH, so the writer below was invisible
 #: to BOTH passes — not discovered, not reported, silently absent from the population the register
@@ -7259,11 +7260,15 @@ def score_rule_bullet() -> Row:
 #: accepted BY NAME once it is shaped as one (`_store_reading`). The instrument cannot re-derive
 #: "this writer stores no live vector" — that is `UNDECIDABLE_WRITE_SHAPES`, data flow — so a false
 #: `NO_LIVE_VECTOR` for a writer that DOES store is indistinguishable here from a correct one.
-#: That is row 1's `exempt` residual one row over, and its mitigation WAS both halves re-derived at
-#: HEAD by the register's own suite (`test_every_declared_label_re_derives_at_this_head` for every
-#: declared label, `test_a_no_live_vector_declaration_executes_no_store_clause` for every
-#: `NO_LIVE_VECTOR` entry). ⛔ `#14948` (wave 2) deleted that suite: NEITHER half is re-derived now,
-#: so the only mitigation left is "the register is product code under review" (tracked as #15806).
+#: That is row 1's `exempt` residual one row over, and its mitigation is both halves re-derived at
+#: HEAD by `tests/test_embed_writer_register_contract.py` —
+#: `::test_every_declared_label_names_a_store_and_no_stored_label_is_undeclared` for every declared
+#: label (both directions) and `::test_a_no_live_vector_declaration_executes_no_store_clause` for
+#: every `NO_LIVE_VECTOR` entry. ⛔ `#14948` (wave 2) deleted the census suite that held these, so
+#: for one wave NEITHER half was re-derived; the `#15805` review restored them at one grain, with
+#: the blind spots enumerated in those tests' own docstrings — read there, not here, because a
+#: list restated here re-stales the moment one of them is closed. Beyond those the mitigation is
+#: still "the register is product code under review" — which is what #15806 tracks.
 #: ⛔ State the residual at its true size (round-1 review): the `NO_LIVE_VECTOR` scan proves the
 #: writer's own body executes no store clause, which is NOT the same as proving it stores nothing —
 #: a door that EXECUTES A CALLER-SUPPLIED statement (`sdk::_event_raw_write_door`) cannot be pinned
@@ -7275,8 +7280,11 @@ def score_rule_bullet() -> Row:
 #: statement naming any label outside that set (or one it renders by INTERPOLATION, which no bound can
 #: read off the text), and — since the write-target reader landed — REFUSES a statement whose WRITE
 #: TARGET alias is unbound, unlabelled, outside the set, or whose labels it mutates. ⛔ That
-#: claim USED to be held by a `LABEL_EVIDENCE` needle in `tests/test_embed_writer_register.py`;
-#: `#14948` (wave 2) deleted that suite with the table, so nothing re-derives it at HEAD. ⚠️ The bound
+#: claim used to be held by a `LABEL_EVIDENCE` needle in `tests/test_embed_writer_register.py`,
+#: deleted with that census suite by `#14948` (wave 2); it is re-derived again at one grain by
+#: `tests/test_embed_writer_register_contract.py::test_every_declared_label_names_a_store_and_
+#: no_stored_label_is_undeclared` (restored by the `#15805` review), which reads the declaration
+#: against the writer's own body rather than against a hand-written needle. ⚠️ The bound
 #: narrows that half; it does not close it: review still catches WHICH label the door's own
 #: declaration names, and the bound only catches what the writer's statement TEXT proves. ⛔ THE
 #: RESIDUAL, VERBATIM, because an earlier revision of this paragraph claimed totality and was

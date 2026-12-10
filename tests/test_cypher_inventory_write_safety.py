@@ -443,3 +443,61 @@ def test_the_boundary_walk_reaches_and_PASSES_root() -> None:
     assert "and cursor != ROOT" not in source and "while cursor != ROOT" not in source, (
         "the boundary walk stops at ROOT again — that stop is what made a dangling "
         "`.git` entry on ROOT read as a PERMIT (#14625 round 12). Keep ROOT in the walk")
+
+
+# --------------------------------------------------------------------------- #
+# `--check` can PASS and can FAIL — the drift gate is not a no-op.
+# --------------------------------------------------------------------------- #
+
+
+def test_check_passes_on_the_tracked_source_and_reds_on_a_drifted_pin(tmp_path) -> None:
+    """`check()` grades the tracked doc, and it CAN red — both directions, one grain.
+
+    ⛔ WHY THIS EXISTS (`#14948` wave 2 review, P1). This file's justification for
+    deleting the 5,045-line census suite says, in two places, *"the document is still
+    graded — by `tools/cypher_inventory.py --check`, a TOOL step in
+    `cypher-diff.yml`"*. No surviving test CALLED it: the only importer of the module
+    under `tests/` exercised `--render`. A parser or comparator regression that made
+    `check()` answer 0 would leave `CYPHER-INVENTORY.src.md` ungraded with
+    `cypher-diff` green — the no-op-gate class, where the guard runs and protects
+    nothing.
+
+    ⛔ THE PASS ARM IS THE TRACKED SOURCE, not a synthetic document, because the
+    synthetic version proves only that the comparator is wired to itself: the reading
+    that matters is "the 25 pins this tree SHIPS agree with the tree that ships them",
+    which is exactly what the CI step asserts on a matching PR. `check()` is a pure
+    function (`check(doc, result)`), so the reading costs one census walk and no
+    process, no git and no DB.
+
+    ⛔ THE FAIL ARM IS A MUTATED PIN, at the largest grain: one pin, off by one, in a
+    `tmp_path` copy. A document whose pin disagrees with the tool is the drift the gate
+    exists to name (exit **1**); "could not run" is **2** and is a different verdict, so
+    answering 0 or 2 here is a fail-open in a test that is about being able to fail.
+    """
+    tracked = ROOT / "docs" / "architecture" / "CYPHER-INVENTORY.src.md"
+    # The same call `--check` makes (`census(("tortoise",))` — the PRODUCT surface; the
+    # pins are not an `--all-surface` reading, which `main()` refuses for this verb).
+    result = census.census(("tortoise",))
+    assert census.check(tracked, result) == 0, (
+        "the tracked source's pinned counts do not match this tree. Re-cut the pins with "
+        "`uv run python tools/cypher_inventory.py --render <tmp>` (never paste the "
+        "appendix back) — the CI step `cypher-diff.yml` reads the same verb")
+
+    text = tracked.read_text(encoding="utf-8")
+    pin = census.PINNED.search(text)
+    assert pin, (
+        "the tracked source carries no `<!-- cypher-inventory:<key> = <n> -->` pin at "
+        "all, so the mutation below would have nothing to move — and the green above "
+        "would be a document with no pins to grade")
+    drifted = tmp_path / "CYPHER-INVENTORY.drifted.md"
+    drifted.write_text(
+        text[: pin.start()]
+        + f"<!-- cypher-inventory:{pin.group(1)} = {int(pin.group(2)) + 1} -->"
+        + text[pin.end():],
+        encoding="utf-8",
+    )
+    rc = census.check(drifted, result)
+    assert rc == 1, (
+        f"`check()` answered {rc} on a copy whose `{pin.group(1)}` pin is off by one — "
+        "0 is a FALSE PASS over a wrong number (the one thing this verb exists to "
+        "refuse) and 2 claims the document cannot be graded at all")

@@ -82,10 +82,13 @@ const ROOT_HTML = new Set(
 // 301'd, or that 301s in a CHAIN — and NOT on a file that is DELETED: measured 2026-11-12,
 // deleting `website/sitemap-product.xml` leaves this suite green (`pass 1, fail 0`) because
 // the row disappears together with the file (#12097 review P3). That python-side pin
-// (`test_the_retired_hosts_crawler_surface_covers_every_sitemap_in_the_tree` in
-// `tests/test_website_docs_consistency.py`) was deleted with that suite by `#14948`
-// (wave 2), so THIS file's derived one-hop rows are now the only witness for the
-// `CRAWLER_SURFACE` population.
+// (`test_the_retired_hosts_crawler_surface_covers_every_sitemap_in_the_tree`) was deleted
+// with `tests/test_website_docs_consistency.py` by `#14948` (wave 2) and is RESTORED at
+// `tests/test_website_sitemap_contract.py`, which compares the middleware's hand-kept set
+// with the tree in BOTH directions (a missing row and a row for a file that is gone).
+// ⛔ THE TWO ARE COMPLEMENTS, NOT DUPLICATES, and neither is "the only witness": this file
+// drives the branch for every SERVED path, and is blind to the deletion direction (above);
+// the python pin sees deletion, and cannot see whether a branch actually 301s.
 // ⛔ `*.xml` IS NOT "A SITEMAP" — the predicate is the ROOT ELEMENT, mirroring
 // `_is_sitemap_document` in `tests/test_website_sitemap_contract.py`. A plain root
 // `feed.xml` is served, but it is not a crawler surface: keying the rows on the extension

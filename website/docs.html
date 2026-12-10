@@ -198,10 +198,14 @@
          before or after the #13989 strands land. The durable promise is the one
          the notices make: nothing is lost, and items outside the fast layer are
          fetched when searched, so they can take a moment longer.
-         ⛔ `tests/test_website_docs_consistency.py` pinned the anchor, the
-         plain-language rule and the "nothing is lost" statement against this block;
-         `#14948` (wave 2) deleted that suite, so those three are now UNGRADED and this
-         record is the only thing holding them. -->
+         ⛔ `tests/test_website_docs_consistency.py` pinned the plain-language rule and
+         the "nothing is lost" statement against this block, and its own anchor check;
+         `#14948` (wave 2) deleted that suite, so the WORDING is ungraded and this record
+         is the only thing holding it. ⛔ Two things here are still graded, and neither is
+         prose: the `#storage` ANCHOR — the notice URL #13998 ships resolves it
+         (`tests/test_own_site_fragment_targets.py`) — and the `#mcp` / `#api` section
+         anchors (`tests/test_harness_mcp_config.py`). Renaming any of them is a red, not
+         a review decision. -->
     <h2 id="storage">How your data is stored and searched</h2>
     <p>If you arrived here from a note about your search layer filling up, this is the full explanation behind it — no architecture required.</p>
     <div class="card">

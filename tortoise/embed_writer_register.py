@@ -51,11 +51,21 @@ rule exists to close.
   TEST, kept only so the rationale above still reads as it was argued. The declarations are
   unchanged. The WRITE-PATH refusals are pinned by `tests/test_11641_runtime_vector_label.py`,
   which imports `EMBED_WRITER_CLASSES` and drives the seams; this module's own VALIDATION refusals
-  are pinned by `tests/test_embed_writer_register_contract.py`. ⚠️ NOT re-derived at HEAD: the
-  per-writer `stores` labels (`LABEL_EVIDENCE`) — that arm went with the suite, and
+  are pinned by `tests/test_embed_writer_register_contract.py`. ⛔ THE PER-WRITER `stores` LABELS
+  (`LABEL_EVIDENCE`) ARE RE-DERIVED AGAIN, at one grain, in that same file:
+  `::test_every_declared_label_names_a_store_and_no_stored_label_is_undeclared` for both
+  directions of a label tuple (nothing declared that the code stopped storing; nothing stored
+  that the declaration omits) and `::test_a_no_live_vector_declaration_executes_no_store_clause`
+  for every `NO_LIVE_VECTOR` entry — ⚠️ with two writers whose label SET is carried by a
+  constant instead of a literal binding (`tortoise.sdk::_update_entity` and
+  `tortoise.hosted_backup::restore_graph`), compared against that constant in both directions,
+  and `restore_graph` ALSO under the seam bound `tests/test_11641_runtime_vector_label.py` owns.
+  The `#15805` review restored them because
   `tools/strip_graph_entity_vectors.py` reads `stores` as a destructive strip's population, so an
-  UNDER-declaration is unguarded (recorded on that tool). Anything that ARMS this register
-  (#11086) brings its own behavioural test.
+  UNDER-declaration opens that gate — ⛔ read the residual IN THE TEST that owns the derivation
+  (`::test_every_declared_label_names_a_store_and_no_stored_label_is_undeclared`'s own docstring)
+  rather than a list restated here, which would re-stale the moment one of them is closed.
+  Anything that ARMS this register (#11086) brings its own behavioural test.
   The pin list is
   **not exhaustive** (it carries a row per CLAIM, not per test, and predates several pins), so a
   reader checking ONE half should follow the pin that half names rather than assuming the map
