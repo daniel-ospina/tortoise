@@ -341,6 +341,56 @@ def test_a_reading_whose_source_link_never_landed_is_reported_every_time(sdk):
     assert again["provenance_unlinked"] == [kept["eventId"]]
 
 
+def test_about_linked_reads_only_its_own_event(sdk):
+    """⛔ ANOTHER reading's ``about*`` edge must not answer for THIS reading.
+
+    ``_about_linked`` asks whether *this* reading carries its link, and a reply
+    that reads it from a sibling's edge would retire the gap report the probe
+    exists to produce (#15725). Two readings of the SAME option: one wired, one
+    whose ``about*`` write no-opped (the ``#3586`` silent-miss arm).
+
+    MEASURED ENGINE MATRIX — this test is a real red on the engine that has the
+    defect and is BLIND BY CONSTRUCTION on the one the unit lane pins, so state
+    that here rather than implying a guard the lane does not hold:
+
+      * **FalkorDB 6.0.1 (graph module 60001)** — the shipped query's ``e.id``
+        predicate is DROPPED when no load-bearing ``WITH e`` separates it from
+        the following ``MATCH``, so ``e`` binds ANY ``:Event``: the unlinked
+        reading below answers ``True`` (``count=1``; ``count=21`` with twenty
+        more events in the graph) and this test FAILS. With the barrier it
+        returns ``0`` and the test passes — measured both ways on a throwaway
+        6.0.1 container.
+      * **FalkorDB 4.20.6 (module 42006, this lane) and 6.0.4 (60004)** — the
+        same unbarriered query BINDS (``count=0``), so this test is green before
+        and after the fix. The CI fail-before for the shape is the static rail,
+        ``tests/test_relationships_bounded.py::
+        test_no_query_loses_its_id_predicate``.
+    """
+    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    option_id = filed["option_ids"][0]
+    # Two MORE readings of that same option, written through the ordinary door:
+    # one lands its `about*` edge, the other carries none.
+    linked = sdk._create_event("a reading that landed its link",
+                               decision_readings.READING_EVENT_KIND)
+    unlinked = sdk._create_event("a reading whose link never landed",
+                                 decision_readings.READING_EVENT_KIND)
+    linked_id = linked.get("eventId") or linked["id"]
+    unlinked_id = unlinked.get("eventId") or unlinked["id"]
+    assert sdk._get_proj().create_about_edge(
+        linked_id, option_id, "aboutObject", target_label="Object")
+
+    # CONTROL: the probe still answers YES on this event's OWN edge, so a false
+    # below cannot come from the edge never landing.
+    assert decision_readings._about_linked(sdk, linked_id, option_id) is True
+    # THE REGRESSION: the sibling's edge is not this reading's record.
+    assert decision_readings._about_linked(sdk, unlinked_id, option_id) is False, (
+        "the probe read a SIBLING reading's about* edge as this reading's own — "
+        "the id predicate did not bind (#15725)")
+    # …and the consumer that exists to report the gap says so.
+    assert decision_readings._unlinked_options(
+        sdk, {option_id: unlinked_id}) == [option_id]
+
+
 def test_the_deliberation_window_never_inverts(sdk):
     """``startedAt <= endedAt`` — the end is stamped by the selection, not before it.
 
