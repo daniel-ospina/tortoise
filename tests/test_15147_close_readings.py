@@ -60,13 +60,13 @@ def _close(sdk, decision_id):
 def _drop_about_edges(sdk, predicate: str, params: dict) -> None:
     """Delete the ``about*`` edge(s) matching ``predicate`` — the #3586 gap.
 
-    ⛔ ONE raw write for BOTH callers: ``surface-guard``'s untyped-receiver
-    ratchet counts every ``.query(`` site and REFUSES an increase, so the
-    deletion this file needs twice shares one here rather than adding a third
-    (the same reason the sibling relationships file consolidates its two
-    ``_set_point_props`` writers). ``predicate`` is test-authored Cypher over the
-    already-bound ``e`` — never caller data — and every VALUE is still a
-    parameter.
+    ⛔ ONE raw write for BOTH callers: the untyped-receiver ratchet in
+    ``tools/sdk_privatise.py --check`` counts every ``.query(`` site and REFUSES
+    an increase, so the deletion this file needs twice shares one here rather
+    than adding a third (the same reason the sibling relationships file
+    consolidates its two ``_set_point_props`` writers). ``predicate`` is
+    test-authored Cypher over the already-bound ``e`` — never caller data — and
+    every VALUE is still a parameter.
 
     ⛔ NOT the private ``_query`` alias. It is the SAME guarded path, so routing a
     NEW raw write through it leaves the ratchet reporting "equal to the baseline,
@@ -416,7 +416,18 @@ def test_a_sibling_events_about_edge_does_not_answer_for_the_reading(sdk):
     filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
     decision_id = filed["decision_id"]
     option_id = filed["option_ids"][0]
-    decision_readings.close_readings(sdk, decision_id)
+
+    # ⛔ NOT `decision_readings.close_readings(sdk, decision_id)` — `write_question`
+    # already closed the decision (its own payload reports `written: 2`), so that
+    # call returns `reason="already recorded"` with an EMPTY `written` list: it
+    # seeds nothing while reading as fixture setup (measured). Assert the
+    # precondition instead, so the delete below is shown to remove a REAL link
+    # rather than matching nothing.
+    recorded = decision_readings._recorded_readings(sdk, decision_id)
+    assert decision_readings._about_linked(
+        sdk, recorded[option_id], option_id) is True, (
+        "fixture precondition: the recorded reading must carry its own about* "
+        "link BEFORE the delete, or the delete is not shown to remove anything")
 
     # Make the gap the way the graph really holds it: the RECORDED reading's
     # `about*` edge never landed, while a separate, non-reading event carries one
