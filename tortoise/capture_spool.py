@@ -1590,12 +1590,16 @@ def _is_recordable_conflict(refusal: dict) -> bool:
     (A typed body that merely loses its ``retry_after`` is still excluded — the code
     gate runs first, which is why that is not a residual.)
 
-    Both are false warnings in the fail-closed direction — each supersedes itself
-    on the next pass that files anything (the ``attempted > 0`` arm) — and the
-    opposite error, hiding a real policy block, is the one that matters. Reading
-    the header to close them is not free: :class:`PostOutcome` would have to carry
-    it through both legs' transport, and prose-matching the legacy body is exactly
-    what #4614 forbids.
+    One residual is left (a server that sends NEITHER a wait nor a code, or a proxy
+    that strips both), and it is a false warning in the fail-closed direction: the
+    record supersedes itself as soon as a pass FILES something. The opposite error,
+    hiding a real policy block, is the one that matters. ⛔ The header path is
+    CLOSED, not "would have to be built" (this paragraph said otherwise, and had
+    been false since #14700's review round added it): :class:`PostOutcome` DOES
+    carry ``retry_after_s`` through both legs' transport, and reading it is what
+    keeps the normal pre-#14704 race out of the record at all. Prose-matching the
+    legacy body stays forbidden (#4614) — the header is machine-readable, the body
+    is not.
     """
     if refusal.get("code") == CAPTURE_IN_FLIGHT_CODE:
         return False

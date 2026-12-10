@@ -6053,8 +6053,11 @@ export function conflictRefusal(res: {
  *   - a `409` whose BODY advertises a wait (`retry_after`) with no `code` — a proxy
  *     that drops the code, a partially-typed build. NOT recorded: a wait in the
  *     body is the race's signature.
- *   - a `409` with NO wait and no code — the org-policy refusal ("session recording
- *     is disabled"). `blocked`.
+ *   - a `409` with NO wait — the org-policy refusal ("session recording is
+ *     disabled"). `blocked`. On a current server it arrives TYPED as
+ *     `capture_recording_disabled`; on a pre-#14700 one it carries no `code` at
+ *     all. Either way the ABSENCE of a wait is what decides, which is why this
+ *     predicate is not a code check. (Mirrors the Python twin's bullet.)
  *
  * Keying on the code alone was the review finding that made this a function: an
  * untyped 409 is named `capture_state_conflict`, so a code-only gate promoted a
