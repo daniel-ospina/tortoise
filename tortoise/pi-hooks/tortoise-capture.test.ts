@@ -8026,13 +8026,29 @@ test("#14700: a mixed pass keeps the BOX cause — the legs do not disagree", as
   // did — one box, two causes.
   //
   // MUTATION THAT REDS THIS: make the conflict arm an unconditional `if` again.
+  //
+  // ⛔ The UNTYPED policy body on purpose: `IN_FLIGHT_409` carries
+  // `retry_after: 30`, so `recordableConflict()` answers false, `conflictRecord`
+  // stays undefined and an independent `if (conflictToRecord)` would overwrite
+  // nothing — the row would pin the exclusion, not the CHAIN, and stay green
+  // under the very mutation it names (review finding; measured — the suite
+  // stayed fully green with the chain broken, so only this row pins the CHAIN).
+  // A recordable 409 competing with the quota arm is what makes the precedence
+  // observable. The Python twin writes the same reason at
+  // tests/test_14700_capture_409_conflict_label.py.
   const spool = tmpSpool();
   writeSpoolEntry(spool, snapshot("sess-a"));
   writeSpoolEntry(spool, snapshot("sess-b"));
   const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
     const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
     if (body.session_id === "sess-a") {
-      return { ok: false, status: 409, json: async () => ({ detail: IN_FLIGHT_409 }) };
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({
+          detail: "Session recording is disabled for this team/graph",
+        }),
+      };
     }
     return {
       ok: false,
@@ -8044,6 +8060,60 @@ test("#14700: a mixed pass keeps the BOX cause — the legs do not disagree", as
   const recorded = readCaptureStatus(spool);
   assert.equal(recorded?.reason, "quota_exceeded", "the box cause outranks the entry one");
   assert.equal(recorded?.status, 402);
+});
+
+test("#14700: a standing conflict survives a pass that FILED nothing", async () => {
+  // The `attempted > 0` supersede arm is broader than "the next pass that files
+  // anything": it also fires for a pass that merely ATTEMPTED an unrelated entry
+  // and was refused. Clearing a standing policy block on that evidence made
+  // `tortoise doctor` pass while recording was still switched off — newly
+  // reachable because a 409 can now write `blocked` at all. The Python twin
+  // carries the prior record (`capture_spool._record_capture_status`); this leg
+  // did not, so the two disagreed on the SAME box, in the direction where the
+  // operator gets a false-healthy verdict (review finding).
+  //
+  // MUTATION THAT REDS THIS: drop the `priorIsConflict && summary.filed === 0`
+  // carry from the `attempted > 0` arm in `recordOutcome`.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-other"));
+  writeFileSync(
+    join(spool, SPOOL_STATUS_FILE),
+    JSON.stringify({
+      version: 1,
+      state: "blocked",
+      status: 409,
+      reason: CAPTURE_STATE_CONFLICT_CODE,
+      updated_at: new Date().toISOString(),
+    }),
+  );
+  // The only entry 503s: the pass ATTEMPTS it and files nothing.
+  const offline = statusFetch(503);
+  await sessionStartLines(spool, offline.fetchImpl);
+
+  // ⛔ The OPERATOR surface, not the record's fields: `BLOCKED` needs an integer
+  // `status`, so a carry that dropped it would leave a field-level assertion
+  // green while the box reported "a working drain" (review finding). This line
+  // pins `state` + `reason` + `status` together, and the wording the Python leg
+  // must match byte-for-byte (`test_14350_drain_convergence.py`).
+  assert.equal(
+    captureHealthLine(spool, { apiKey: "k" }).line,
+    "capture: BLOCKED (1 queued, 409 capture state conflict)",
+    "a standing conflict was erased by a pass that filed nothing",
+  );
+
+  // The OTHER half of the carry condition: `&& summary.filed === 0`. A pass that
+  // FILES must clear the standing block — otherwise the carry becomes a permanent
+  // latch and a healthy box reports BLOCKED for as long as anything is queued.
+  // A NEW entry, because the 503 pass put the first one on its backoff clock: an
+  // immediate re-pass ATTEMPTS nothing and never reaches the arm under test.
+  writeSpoolEntry(spool, snapshot("sess-fresh"));
+  const filing = statusFetch(200);
+  await sessionStartLines(spool, filing.fetchImpl);
+  assert.equal(
+    readCaptureStatus(spool)?.state,
+    "ok",
+    "a pass that FILED must clear the carried conflict",
+  );
 });
 
 test("#14700: the RECORD does not depend on queue order (policy, then in-flight)", async () => {

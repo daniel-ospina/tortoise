@@ -1347,7 +1347,13 @@ def _refusal_field_prefix(detail: str, key: str) -> str | None:
     if not value:
         return None
     text = value.group(1)
-    if not text or len(text) > 2000:
+    # ⛔ NO LENGTH BOUND. An earlier cut of this guarded `len(text) > 2000`, which
+    # the Pi twin never had — so on a body whose (intact) message exceeded it the two
+    # legs disagreed about ONE refusal: Python answered `None` and the ledger printed
+    # its generic fallback while the Pi leg carried the server's own sentence. The
+    # value cannot exceed the transport's 4096-byte cap anyway, so the bound bought
+    # nothing and cost the parity this reader exists for.
+    if not text:
         return None
     # A body cut INSIDE the value has no closing quote: refuse rather than hand back
     # a half sentence that reads like the server's own copy.
