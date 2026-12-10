@@ -198,11 +198,14 @@ version: 1
 # member an earlier cut of this clause named, is in BOTH pools here — its delta is the REVERSE
 # set difference (the two suite files `#14948`/ #15732 retires), stated once in the head-delta
 # clause below and never restated as an addition here — the verb
-# packs nine shards at 946.8 s (a, b, f, g, h, i, j, k, l) and three at 946.9 s (c, d, e), so
-# `ceil(946.9/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# and the same emission prints `watchdog_minutes: 32` with `watchdog_headroom: 2.03`
-# (1920 / 946.9 = 2.0277) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
+# packs the pool into twelve shards whose weights sit within a tenth of a second of each other,
+# so `ceil(max_shard_est/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST
+# shard's) — and the same emission prints `watchdog_minutes: 32` with a `watchdog_headroom` above
+# the 2.0x floor on every one of the twelve shards, so the two agree by construction rather than by
+# a hand re-read. ⛔ NO SECONDS ARE CARRIED HERE: a weight is a property of the sweep that
+# collected it (the block's rule at the emission clause below), so the figure an earlier cut of
+# this sentence carried did not reproduce here and is DELETED rather than re-pointed — re-emit
+# with `--emit-push-matrix` on THIS tree instead. The pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
 # that the pre-`#14916` tree did not) MINUS the four suite files it RETIRED FROM THE POOL
@@ -390,16 +393,18 @@ version: 1
 # forward members — `tests/test_14919_rest_ingest.py` (`#15164`) and
 # `tests/test_15144_filing_discipline.py` (`#15144`), both of which `main` landed while this PR
 # sat — with an empty backward direction at that time. ⛔ THAT READING DOES NOT DESCRIBE THIS HEAD
-# and is not presented as one: measured on this tree against the same base, the forward difference
-# is SIXTEEN members — those two plus `#15251`'s, `#15316`'s, `#15284`'s pair,
-# `test_http_fixture_seam.py`, `#4336`'s `test_audit_doc_pins.py`, `main`'s two `#15147` rows
-# (`#15179`), `test_15138_graph_topology.py`, `test_15147_participation_predicate.py`,
+# and is not presented as one: the base-bound counts an earlier cut carried here (SIXTEEN forward,
+# FOURTEEN back against one base; FOURTEEN/FOURTEEN against `189d8831`) DO NOT REPRODUCE on this
+# head — both directions are LARGER — which is the same rot one layer on, so no count is stated
+# here. What survives a re-measure is the OPERATION and the members: the forward side is `main`'s
+# landings since the base (`#15251`'s, `#15316`'s, `#15284`'s pair,
+# `test_http_fixture_seam.py`, `#4336`'s `test_audit_doc_pins.py`, `main`'s two `#15147` rows from
+# `#15179`, `test_15138_graph_topology.py`, `test_15147_participation_predicate.py`,
 # `test_15195_choice_sets.py`, `test_15428_capture_consolidation_diagnostic.py`,
-# `test_mcp_surface_eval.py` and this delta's own ONE row —
-# and the backward direction is FOURTEEN (the eleven document-shape pins `#14924` deletes, plus
-# `test_8920_harness_pointer.py`, `test_13634_9063_pointer_resolves.py` and
-# `test_docs_citation_refs.py`). Against the older base `189d8831` those read FOURTEEN forward and
-# FOURTEEN back on this tree, not the empty pair an earlier cut of this paragraph claimed. The base
+# `test_mcp_surface_eval.py`) plus `test_15429_search_wire_shape.py`, which is `main`'s `#15429`
+# row and NOT this delta's; the backward side is the eleven document-shape pins `#14924` deletes,
+# plus `test_8920_harness_pointer.py`, `test_13634_9063_pointer_resolves.py` and
+# `test_docs_citation_refs.py`. The base
 # alone does not identify a reading; the head does, so a base-bound sentence that does not name its
 # head is a fact about the past stated as one about now.
 # ⛔ THE `#15125` LANDING'S DELTA IS A HISTORY BOUND TO THE SHAS IT WAS MEASURED AT: over its own
@@ -9173,7 +9178,7 @@ surfaces:
   # tool-only diff without the `CORE_ALSO` entry gives `surfaces: []` and the pin is
   # STILL in `test_files` via the `tier1` row, so coverage never vanished —
   # what was missing was the owning surface's own selection (with it: `surfaces:
-  # ['core']`, 879 files). The entry is for intent, not rescue; the same distinction
+  # ['core']`). The entry is for intent, not rescue; the same distinction
   # `tools/ci_selection.py`'s entry for this file records.
   - test_text_gate_13099.py
   # #13098: the Cypher census and its differential harness. `core` because both
