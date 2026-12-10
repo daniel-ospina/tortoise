@@ -109,7 +109,8 @@ OBJECT_KINDS = {
     # the shipped object axis by 33 kinds (65 shipped vs 32 here, re-measured
     # through this module's own `shipped_vocab()`) with every entry here still
     # shipped. ⛔ IT IS NOT THE ONLY ONE, and it never had a parity test to lose:
-    # the level-1 kind fallbacks below are short by the same mechanism —
+    # the other level-1 kind fallbacks in this file (`POINT_KINDS`, `EVENT_KINDS`,
+    # `SOURCE_KINDS`) are short by the same mechanism —
     # `POINT_KINDS` 1 of 21, `EVENT_KINDS` 16 of 54, `SOURCE_KINDS` 8 of 16 — and
     # `validate()` gates `point_kind`/`event_kind`/`source_kind` on those literals
     # on a bare box, so each refuses a correct map there. NOTHING in the suite names
