@@ -182,9 +182,15 @@ ontology:
     #
     # `api` is a TYPE word for `interface`, never a second kind (Backstage's
     # `kind: API` + `spec.type`): the protocol styles are openapi | asyncapi |
-    # graphql | grpc. `dev:api` stays declared only so stored rows and its
-    # relation endpoint resolve, and it declares no `kindDef` — which is what
-    # keeps it out of the S2 PACK KINDS section and the LLM tail menu. ⚠️ It is
+    # graphql | grpc. `dev:api` stays declared because THREE things name it and
+    # removing it breaks all of them: a stored `dev:api` row, `code`'s
+    # `nearMisses` target (under `kindDefs.code.nearMisses` in
+    # `packs/dev/manifest.yaml`), and the `dev:api → dev:database` relation. The
+    # `nearMisses` target and that relation are BOTH load-fatal — either
+    # unresolved reference fails the whole `dev` pack
+    # (`pack_registry._report_unresolved` / manifest validation), not just the
+    # entry. It declares no `kindDef` — which is what keeps it out of the S2 PACK
+    # KINDS section and the LLM tail menu. ⚠️ It is
     # NOT out of the classify-later legacy leg: a declared kind with no
     # `kindDef` is still synthesized into `compile_kind_index_spec`, and
     # `classify_items` takes its top-1 with no `kindDef` filter, so that leg can
