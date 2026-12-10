@@ -4064,6 +4064,19 @@ surfaces:
   # it guards span `tortoise/` — a battery-only or sdk-only change must run it.
   - test_vector_write_seam_4520.py
   core:
+  # #15691: the PROPS DOOR (`sdk._update_entity`, the write surface behind
+  # `update_knowledge`) must mark the belief network for recalculation, and
+  # `#15768` added its suite WITHOUT this row — `--integrity` redded on main
+  # (`manifest drift: ['test_15691_props_door_marks_dirty.py']`) and, because
+  # `manifest-integrity` is in `python-ci-gate`'s `needs`, the REQUIRED aggregate
+  # was red on every PR. `core` on the precedent of the two sibling DOOR suites,
+  # `test_9124_declared_live_doors.py` and
+  # `test_9649_update_entity_point_lifecycle.py`: the subjects it asserts are
+  # `_mark_dirty`'s ids and the `ep_dirty`/`ep_version` write, and the door it
+  # drives is `core`-selecting. (`tortoise/sdk.py` and `tortoise/ep.py` are both
+  # SHARED_MODULES, so a diff touching either already expands to the full
+  # matrix; this row is what keeps the suite awake on a `core`-only diff.)
+  - test_15691_props_door_marks_dirty.py
   # #15707 axis 3: the recording audit trail. `core` because every subject it
   # pins is `core`-selecting — `tortoise/sdk.py::_emit_event`'s envelope,
   # `projection/entities.py`'s skip-sets, `mcp_auth`'s request scope and
