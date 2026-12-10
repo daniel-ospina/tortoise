@@ -537,8 +537,11 @@ INSERT INTO public.object (org_id, graph_id, node_key, id, name, object_kind)
 VALUES ('org_7968','g_7968','rec-schema-object','rec-schema-object',
         'rec-schema-object','other')
 ON CONFLICT DO NOTHING;
-INSERT INTO public.event (org_id, graph_id, node_key, event_id, event_kind, content)
-VALUES ('org_7968','g_7968','evt_7968','evt_7968','decision','an occurrence')
+-- ⛔ #15734: `node_key` is the row's `id` now, so the fixture names it — the
+-- CHECK is `id IS NOT NULL AND event_id IS NOT NULL AND node_key = id`, and a
+-- row that sets only the (mirrored) `event_id` is no longer a legal row.
+INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_kind, content)
+VALUES ('org_7968','g_7968','evt_7968','evt_7968','evt_7968','decision','an occurrence')
 ON CONFLICT DO NOTHING;
 RESET ROLE;
 
