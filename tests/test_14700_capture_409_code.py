@@ -1292,3 +1292,122 @@ def test_the_pi_leg_CARRIES_the_standing_refusal_and_RE_ARMS_what_filed(
     # ⛔ The backoff is NOT reset on the automatic re-arm (review finding), so the
     # legs agree: the marker goes, `attempts`/the window stay.
     assert rearm["attempts"] >= 1 and rearm["window"] > 0, rearm
+
+
+
+def test_the_Pi_leg_does_NOT_park_a_capture_the_server_ALREADY_HOLDS(
+        tmp_path: Path) -> None:
+    """The confirm read outranks the terminal arm (#4675), on the real extension.
+
+    `#4675` exists because a refusal is NOT proof that nothing committed: the
+    transport bound abandons its handler, so a `POST` can answer `409` after the
+    server already wrote the session and its turns. The PYTHON leg runs that read
+    inside `_session_post`, so such a refusal comes back `ok=True`/`filed` and
+    `_flush_one` files it. The Pi leg has no filing-on-refusal path, so its only
+    safe answer is to NOT park: an entry with a `409` whose served turns ARE ours
+    must fall through to the ordinary deferral (attempts armed, bytes kept), where
+    the next replay takes the server's 200.
+
+    Both PASS halves are load-bearing and both are checked below: the arm must sit
+    BELOW the confirm read, and it must be gated on the read being `inconclusive`.
+
+    MUTATIONS THAT RED THIS: (a) move the terminal arm above
+    `refusalOutcomeVerdict` (its cycle-2 position) — the read never runs, so the
+    entry is quarantined; (b) drop the `verdict === "inconclusive"` gate — the same
+    quarantine. Measured: with either mutation `discarded` has one `http_rejected`
+    record and `terminal_failure` is stamped.
+    """
+    node = _node_that_can_strip_ts()
+    ext = (REPO / "tortoise" / "pi-hooks" / "tortoise-capture.ts").as_uri()
+    driver = tmp_path / "capture-409-served.mjs"
+    driver.write_text(
+        f'import {{ flushSpool, writeSpoolEntry, readSpoolEntry }} from "{ext}";\n'
+        "import { mkdtempSync } from 'node:fs';\n"
+        "import { tmpdir } from 'node:os';\n"
+        "import { join } from 'node:path';\n"
+        "const SID = 'sess-served';\n"
+        "const cfg = { apiUrl: 'https://api.example', apiKey: 'tt_test' };\n"
+        "const dir = mkdtempSync(join(tmpdir(), 'cap409-served-'));\n"
+        "writeSpoolEntry(dir, { sessionId: SID,\n"
+        "  turns: [{ role: 'user', content: 'hi' }], source: 't.jsonl',\n"
+        "  machineId: 'm'.repeat(64) });\n"
+        "// POST /v1/sessions -> the typed POLICY 409; GET /v1/sessions/<id> -> the\n"
+        "// detail of a capture that landed: our turn (id `<sid>_t<i>`, deterministic)\n"
+        "// with `extracted`, i.e. the confirm read returns `recorded`, not\n"
+        "// `inconclusive`.\n"
+        "const fetchImpl = (url) => Promise.resolve(\n"
+        "  String(url).includes('/v1/sessions/')\n"
+        "    ? { ok: true, status: 200, json: async () => ({\n"
+        "        session_id: SID, extracted: 1,\n"
+        "        turn_points: [{ id: SID + '_t0', role: 'user', content: 'hi' }],\n"
+        "      }) }\n"
+        "    : { ok: false, status: 409, json: async () => ({ detail: {\n"
+        "        code: 'capture_recording_disabled',\n"
+        "        message: 'Session recording is disabled for this team.' } }) });\n"
+        "const summary = await flushSpool(cfg, { dir, fetchImpl, now: 1000 });\n"
+        "const meta = readSpoolEntry(dir, SID) || {};\n"
+        "console.log(JSON.stringify({\n"
+        "  deferred: summary.deferred,\n"
+        "  discarded: summary.discarded.map((d) => d.reason),\n"
+        "  terminal: Boolean(meta.terminal_failure),\n"
+        "  attempts: meta.attempts || 0,\n"
+        "  conflict: summary.conflict ? summary.conflict.code : null,\n"
+        "}));\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [node, "--experimental-strip-types", str(driver)],
+        capture_output=True, text=True, timeout=120, cwd=str(REPO),
+    )
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert out["conflict"] == CAPTURE_RECORDING_DISABLED_CODE, out
+    assert out["discarded"] == [], (
+        "the confirm read proved the content is on the server, and the Pi leg "
+        f"parked it anyway: {out}"
+    )
+    assert out["terminal"] is False, out
+    assert out["deferred"] == 1, out
+    assert out["attempts"] == 1, "the entry keeps its own retry clock"
+
+
+def test_the_standing_record_is_CLEARED_when_a_pass_earns_NOTHING(
+        tmp_path: Path) -> None:
+    """The carry's other exit: a pass with nothing to attempt must not leave it standing.
+
+    `test_the_standing_carry_is_RELEASED_when_the_parked_evidence_is_GONE` covers the
+    case where the pass earns a DIFFERENT cause (a `402`) — that arm writes a record
+    of its own, so the stale one is replaced. This is the residual it does NOT cover:
+    the parked entries are gone and the pass ATTEMPTS NOTHING (`attempted == 0`, e.g.
+    the whole set evicted by the count/byte ceiling), so no arm speaks and — without
+    a tail clear — nothing is written at all.
+
+    MEASURED DEFECT THIS PINS (post-eviction shape, on the pre-fix head):
+    `pass2 attempted: 0, policy_parked: 0` and `status.json` byte-identical to the
+    policy pass: `blocked` / `capture_recording_disabled` / `409`, which the reader
+    cannot self-heal (`_STANDING_REFUSAL_REASONS`) and so renders
+    `capture: BLOCKED (0 queued, 409 recording disabled)` FOR EVER, for entries that
+    no longer exist.
+
+    MUTATION THAT REDS THIS: delete the `record is None and prior_is_standing` tail
+    clear in `_record_capture_status`.
+    """
+    from tortoise.capture_spool import remove_spool_entry
+
+    write_spool_entry(tmp_path, _snapshot("sess-evicted"))
+    flush_spool(tmp_path, _refusing(409, POLICY_409_BODY, []), now=1000.0)
+    assert read_capture_status(tmp_path).get("reason") == CAPTURE_RECORDING_DISABLED_CODE
+
+    # The parked entry leaves the spool without ever being filed — the ceiling
+    # evicting it, or an operator pruning a box that is out of space.
+    assert remove_spool_entry(tmp_path, "sess-evicted") is None
+
+    summary = flush_spool(tmp_path, _refusing(500, "unused", []), now=2000.0)
+    assert summary.attempted == 0 and summary.policy_parked == 0, summary
+
+    recorded = read_capture_status(tmp_path) or {}
+    assert recorded.get("reason") != CAPTURE_RECORDING_DISABLED_CODE, (
+        "the standing record outlived every entry it described — the box reports a "
+        f"policy block with nothing left to clear it ({recorded})")
+    assert recorded.get("state") == "ok", recorded

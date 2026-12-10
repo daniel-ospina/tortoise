@@ -5020,8 +5020,14 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # With the evidence gone, this pass's own cause may speak.
     prior = read_capture_status(root)
     prior_reason = (prior or {}).get("reason")
-    if (prior is not None and prior_reason in _STANDING_REFUSAL_REASONS
-            and summary.filed == 0 and summary.policy_parked > 0):
+    # ONE name for the predicate, because the TAIL below needs it too (a pass that
+    # earns no record at all) and re-deriving it there is how a stale verdict
+    # survives — the tail clear read an undefined name inside
+    # `contextlib.suppress(Exception)` on the first draft of this fix, i.e. it
+    # silently did nothing.
+    prior_is_standing = (prior is not None
+                         and prior_reason in _STANDING_REFUSAL_REASONS)
+    if prior_is_standing and summary.filed == 0 and summary.policy_parked > 0:
         record = dict(prior)
         record["updated_at"] = _now_iso()
     elif quota is not None:
@@ -5167,6 +5173,19 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
         record["claim_unavailable"] = True
         if prior.get("claim_unavailable_reason") is not None:
             record["claim_unavailable_reason"] = prior["claim_unavailable_reason"]
+
+    # ⛔ A STANDING REFUSAL WITH NO EVIDENCE LEFT IS CLEARED, not carried (review
+    # finding). The carry above is refused when `summary.policy_parked == 0` — the
+    # policy-parked entries are gone (evicted by the count/byte ceiling, or re-armed
+    # and since refused for a DIFFERENT, content-shaped reason). If this pass then
+    # earned NO record of its own (`attempted == 0`: nothing was pending), nothing
+    # was written and the stale cause simply STAYED, so `capture: BLOCKED (0 queued,
+    # 409 recording disabled)` outlived the entries it described for ever — measured
+    # on the post-eviction shape: pass 2 attempts nothing, `policy_parked == 0`, and
+    # the record is byte-identical to before. Same argument as the claim-axis
+    # self-heal above: never keep a verdict on disk that no evidence supports.
+    if record is None and prior_is_standing:
+        record = {"version": 1, "state": "ok", "updated_at": _now_iso()}
 
     if record is not None:
         write_capture_status(root, record)
