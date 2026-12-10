@@ -2212,9 +2212,12 @@ gating (`#1695` — deliberate, and out of scope here).
 | `S2.3` | **conditional** | its trigger is `_collect_classify_items(...) != []`, i.e. a candidate the map could not type. Zero candidates ⇒ the pass has nothing to do, and §4.1's own framing (*"assign each SURVIVING candidate its pack kind"*) is satisfied vacuously. |
 
 The machine-readable form is the `steps:` block in the pins fence above, restated byte-identically in
-`preregistration.json`, and `tools/capstone_preregistration_check.py` fails if the two disagree, if the
-split is not a strict partition of the eight, or if the conditional entry loses its condition, its idle
-evidence or its evidence issue.
+`preregistration.json`, and `tools/capstone_preregistration_check.py` **failed** if the two disagreed, if
+the split was not a strict partition of the eight, or if the conditional entry lost its condition, its
+idle evidence or its evidence issue. ⚠️ STATUS (#15731): that checker was DELETED under the `#14948`
+ruling, so **nothing checks the partition now** — the byte-identity of the two copies, the
+strict-partition test, and the conditional entry's condition / idle-evidence / evidence-issue fields are
+all kept by eye at this head.
 
 ### 11.3 The restated requirement — and why it is not a relaxation
 
