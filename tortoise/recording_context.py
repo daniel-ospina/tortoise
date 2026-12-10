@@ -1,0 +1,334 @@
+"""Axis 3 of provenance — WHO WROTE THIS RECORD INTO TORTOISE (#15707).
+
+Provenance has three axes, and they are deliberately separate:
+
+1. **Epistemic `Source`** — *where did the fact come from?* An external URL or
+   document when the data came from outside the conversation; an
+   ``agentSession`` `Source` only when the knowledge originated in the
+   conversation itself. Drives Belief credibility (`#398`), and is the ONLY
+   axis allowed to do so.
+2. **Author** — *whose assertion is it?* ``authoredBy → Subject``, where the
+   Subject may be a human (`naturalPerson`) or a non-human actor (`agent`,
+   owner ruling 2026-12-09 — see `extractor_v2.SUBJECTS`).
+3. **Recording audit** — *which client/harness/model/session wrote this record
+   into the graph?* THIS module. It is server-owned, never caller-asserted, and
+   it must never be confused with axis 1: an agent recording a fact read from
+   ``https://docs.stripe.com/api`` has that URL as its epistemic Source **and**
+   this module's context as its recorder. Conflating them is *provenance
+   laundering* — the exact failure the parent issue exists to prevent.
+
+**Where it is stored.** The owner ruling of 2026-12-09 is explicit that this is
+an AUDIT trail and not a graph property: it rides the event envelope
+(``recorded_by``) beside `#2600 <https://github.com/daniel-ospina/tortoise/issues/2600>`'s
+``actor_user_id``, and the hosted lane keeps it in the existing
+``audit_events.detail`` JSONB. ⛔ There is NO node-level ``recordedBy``: a
+per-node copy would be a second home for one fact and would have to be folded
+through the projection, the replay and the consistency checker for no gain.
+
+**Client claims are unattested.** Everything this module captures arrives from
+the caller's own environment (``TORTOISE_*`` env vars, HTTP headers) or from the
+MCP ``initialize`` handshake. None of it is verified, so ``client_attestation``
+says which: ``"client-declared"`` for a self-declared name, ``"oauth-client"``
+for a value the OAuth client registry backed (`#8218` — a self-declared
+``client_name`` was measured to be unverifiable). Recording an unattested claim
+as if it were a fact would be the same class of defect as laundering a source;
+naming it is the fix.
+
+Deliberately stdlib-only, and it imports NOTHING from the rest of the tree at
+module scope: the SDK calls it from `_emit_event`, which must not acquire a new
+import-time dependency (a broken import there would fail writes).
+"""
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+
+__all__ = [
+    "RecordingContext",
+    "current_recording_context",
+    "from_env",
+    "from_headers",
+    "parse_recorded_by",
+    "resolve",
+    "use_recording_context",
+]
+
+#: A captured field is bounded: a header or env var is caller-controlled text
+#: and an unbounded value would ride every journal line of the tenant.
+MAX_FIELD_CHARS = 128
+
+#: Control characters are stripped, not escaped: a CR/LF in a ``harness`` value
+#: would otherwise be able to forge a second journal line on any sink that
+#: treats the value as text (the same class as header injection).
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_WS_RE = re.compile(r"\s+")
+
+#: The transports this tree records. A closed set on purpose — ``transport`` is
+#: the one field that is not caller text, so a value outside it is a bug in a
+#: caller of this module rather than something to store.
+TRANSPORTS = frozenset({"mcp-stdio", "mcp-http", "rest", "sdk", "cli"})
+
+#: The captured fields, in the order they are written. ``transport`` first: it
+#: is the one field that is always present and never empty.
+FIELDS: tuple[str, ...] = (
+    "transport",
+    "harness",
+    "client",
+    "client_version",
+    "client_id",
+    "client_attestation",
+    "model",
+    "mcp_session_id",
+    "actor_user_id",
+)
+
+#: HTTP header → field. Only names this tree OWNS are read, and every one of
+#: them begins ``x-tortoise-``: a recording audit trail must be something the
+#: client deliberately declared. ⛔ ``User-Agent`` was captured as
+#: ``client_version`` in the first cut and it was wrong — measured
+#: ``from_headers({"user-agent": "curl/8.5.0"})`` returned a context, so an
+#: AMBIENT header every HTTP client sends became a recorded provenance claim, and
+#: the additivity contract ("no ``X-Tortoise-*`` header ⇒ nothing recorded")
+#: was false. ``Mcp-Session-Id`` stays because it is a protocol-level identifier
+#: the MCP transport itself mints, not a product guess about the caller.
+_HEADER_FIELDS: dict[str, str] = {
+    "x-tortoise-harness": "harness",
+    "x-tortoise-client": "client",
+    "x-tortoise-client-version": "client_version",
+    "x-tortoise-model": "model",
+    "x-tortoise-session-id": "mcp_session_id",
+    "mcp-session-id": "mcp_session_id",
+}
+
+#: Process environment → field. The stdio lane has no request, so the harness
+#: that launched the process is the recording identity it can offer.
+_ENV_FIELDS: dict[str, str] = {
+    "TORTOISE_HARNESS": "harness",
+    "TORTOISE_CLIENT": "client",
+    "TORTOISE_CLIENT_VERSION": "client_version",
+    "TORTOISE_MODEL": "model",
+    "TORTOISE_SESSION_ID": "mcp_session_id",
+    "TORTOISE_TRANSPORT": "transport",
+}
+
+
+def _clean(value: object) -> str | None:
+    """One captured field: stripped of control chars, collapsed, bounded.
+
+    Returns ``None`` for a value that says nothing — an empty string, a value
+    that is only whitespace, or one that is not text at all. Recording ``""``
+    would make "the client declared nothing" indistinguishable from "the client
+    declared emptiness", and the sanitizer must never INVENT a value.
+    """
+    if value is None or isinstance(value, (bytes, bytearray)):
+        if isinstance(value, (bytes, bytearray)):
+            try:
+                value = value.decode("utf-8", "replace")
+            except Exception:
+                return None
+        else:
+            return None
+    if not isinstance(value, str):
+        value = str(value)
+    value = _WS_RE.sub(" ", _CONTROL_RE.sub(" ", value)).strip()
+    if not value:
+        return None
+    return value[:MAX_FIELD_CHARS]
+
+
+@dataclass(frozen=True)
+class RecordingContext:
+    """The recording identity of ONE write — axis 3.
+
+    Frozen because it is shared: it is placed in a `ContextVar` and read by
+    every write in the task it was bound to, so a mutable instance could be
+    altered by one caller and observed by another.
+    """
+
+    transport: str = "sdk"
+    harness: str | None = None
+    client: str | None = None
+    client_version: str | None = None
+    client_id: str | None = None
+    client_attestation: str | None = None
+    model: str | None = None
+    mcp_session_id: str | None = None
+    actor_user_id: str | None = None
+
+    def to_dict(self) -> dict[str, str]:
+        """The storable form: only the fields that carry a value.
+
+        ``transport`` is always present; it is the one field a caller cannot
+        leave empty (it defaults to ``"sdk"``) and it is what makes an audit
+        row legible — "recorded over REST" versus "recorded by the SDK".
+        """
+        out: dict[str, str] = {}
+        transport = _clean(self.transport) or "sdk"
+        if transport not in TRANSPORTS:
+            # A transport outside the closed set is a caller bug, not caller
+            # data: it is replaced rather than stored (never guessed from the
+            # value, which would re-introduce the laundering this module is
+            # here to stop).
+            transport = "sdk"
+        out["transport"] = transport
+        for field in FIELDS:
+            if field == "transport":
+                continue
+            value = _clean(getattr(self, field, None))
+            if value is not None:
+                out[field] = value
+        return out
+
+    def merge(self, **fields: object) -> RecordingContext:
+        """A copy with ``fields`` filled in where this context says nothing.
+
+        Existing-slot-wins, deliberately: a bound MCP context that already
+        knows the harness must not be overwritten by an env var of the same
+        name when the two disagree (the request is the narrower fact).
+        """
+        updates = {
+            key: value for key, value in fields.items()
+            if key in FIELDS and getattr(self, key, None) in (None, "")
+        }
+        return replace(self, **updates) if updates else self
+
+
+_current_recording_context: ContextVar[RecordingContext | None] = ContextVar(
+    "tortoise_recording_context", default=None)
+
+
+def current_recording_context() -> RecordingContext | None:
+    """The context bound to THIS task, or ``None``."""
+    return _current_recording_context.get()
+
+
+@contextmanager
+def use_recording_context(ctx: RecordingContext | None) -> Iterator[None]:
+    """Bind ``ctx`` for the duration of the ``with`` block.
+
+    ``None`` is a no-op rather than an unbind: a caller that resolved nothing
+    must not erase a context an enclosing middleware bound (the REST lane binds
+    once per request and the tool dispatch runs inside it).
+    """
+    if ctx is None:
+        yield
+        return
+    reset = _current_recording_context.set(ctx)
+    try:
+        yield
+    finally:
+        _current_recording_context.reset(reset)
+
+
+def from_headers(headers: Mapping[str, object] | None,
+                 *, transport: str = "mcp-http",
+                 client_id: str | None = None,
+                 client_attestation: str | None = None,
+                 ) -> RecordingContext | None:
+    """Build a context from HTTP/MCP request headers, or ``None`` if none say anything.
+
+    ``None`` (rather than an all-empty context) is the contract that keeps this
+    feature additive: a request that declares nothing records nothing, so every
+    existing journal line stays byte-identical.
+
+    Header names are matched case-insensitively only when the mapping offers a
+    lowercase view (Starlette's `Headers` does); a plain dict is read as given,
+    which is why the caller should pass the framework's header container.
+    """
+    if not headers:
+        return None
+    lowered: dict[str, object] = {}
+    for key, value in headers.items():
+        lowered[str(key).strip().lower()] = value
+    captured: dict[str, object] = {"transport": transport}
+    for header, field in _HEADER_FIELDS.items():
+        value = lowered.get(header)
+        if value is not None and field not in captured:
+            captured[field] = value
+    if client_id:
+        captured["client_id"] = client_id
+        captured["client_attestation"] = client_attestation or "oauth-client"
+    ctx = RecordingContext(**{k: v for k, v in captured.items() if k in FIELDS})
+    # A transport alone is not an identity — see the docstring's additivity
+    # contract.
+    return ctx if len(ctx.to_dict()) > 1 else None
+
+
+def from_env(environ: Mapping[str, str] | None = None,
+             ) -> RecordingContext | None:
+    """Build a context from the process environment, or ``None``.
+
+    The stdio lane's half of the capture: an MCP server launched by a harness
+    inherits that harness's process environment, and nothing else identifies
+    the client there (there is no request, and `clientInfo` arrives only on the
+    ``initialize`` message). Same additivity contract as `from_headers`: an
+    environment that declares nothing records nothing.
+    """
+    env = environ if environ is not None else os.environ
+    captured: dict[str, object] = {}
+    for name, field in _ENV_FIELDS.items():
+        value = env.get(name)
+        if value is not None and field not in captured:
+            captured[field] = value
+    if not captured:
+        return None
+    ctx = RecordingContext(**{k: v for k, v in captured.items() if k in FIELDS})
+    return ctx if ctx.to_dict().keys() - {"transport"} else None
+
+
+def resolve(actor_user_id: str | None = None) -> RecordingContext | None:
+    """The context for a write happening NOW, or ``None``.
+
+    Bound context first (it is the narrowest fact), then the process
+    environment. ``actor_user_id`` is folded in only when the caller supplies
+    it: the server-resolved human actor is `#2600 <https://github.com/daniel-ospina/tortoise/issues/2600>`'s
+    field and lives in the SDK's own `ContextVar`, which this module must not
+    import (see the module docstring).
+
+    ⛔ An actor ALONE does not make a recording context. `actor_user_id` already
+    has its own envelope home, so returning a context that carries nothing but
+    it would duplicate that field onto every existing write and change journal
+    bytes for no new information.
+    """
+    ctx = _current_recording_context.get()
+    if ctx is None:
+        ctx = from_env()
+        if ctx is None:
+            return None
+    if actor_user_id:
+        merged = ctx.merge(actor_user_id=actor_user_id)
+        # `merge` cannot fill a slot the env already set, and `_clean` may have
+        # dropped a blank one — re-apply so the actor is recorded whenever the
+        # caller resolved one.
+        if merged.actor_user_id is None:
+            merged = replace(merged, actor_user_id=actor_user_id)
+        ctx = merged
+    return ctx
+
+
+def parse_recorded_by(raw: object) -> dict | None:
+    """Read a stored ``recorded_by`` back into a dict, or ``None``.
+
+    Accepts the dict form (the graph/record envelope) and the compact JSON
+    scalar form (anything that serialized it). Never raises: a reader of the
+    audit trail must not fail on one malformed historical row.
+    """
+    if isinstance(raw, dict):
+        return {str(k): v for k, v in raw.items() if v is not None}
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            raw = raw.decode("utf-8", "replace")
+        except Exception:
+            return None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    import json
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return None
+    return parsed if isinstance(parsed, dict) else None

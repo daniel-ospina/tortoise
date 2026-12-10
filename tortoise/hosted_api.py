@@ -7690,6 +7690,20 @@ async def _async_audit(
     # record user_agent=None instead of crashing.
     ua = (request.headers.get("user-agent")
           if getattr(request, "headers", None) is not None else None)
+    # #15707 axis 3: the recording audit trail rides the EXISTING
+    # `audit_events.detail` JSONB (owner ruling 2026-12-09 — no new column, no
+    # new table, and `org_id` is the tenant column, never `team_id`). This
+    # function is the ONE audit writer for the hosted lane, so both the REST
+    # door and the MCP capture path that reaches it through a request stand-in
+    # get the same trailer from one place. It OVERWRITES a caller-supplied
+    # `recorded_by` — an audit trail a caller can write is not an audit trail
+    # (`#2600`'s strip-and-ignore posture). Nothing is added when no recording
+    # identity resolves, so an unattributed write's detail stays byte-identical.
+    from tortoise import recording_context as _recording_context
+    _rec_ctx = _recording_context.resolve(actor_user_id=actor_user_id)
+    if _rec_ctx is not None:
+        detail = dict(detail or {})
+        detail["recorded_by"] = _rec_ctx.to_dict()
     await asyncio.to_thread(
         _audit_logger.append,
         org_id=org_id,
@@ -16738,10 +16752,11 @@ def _names_this_layer(kind: str, vocabulary: frozenset[str]) -> bool:
     NAMESPACE approval, ``_require_approved_kind`` #5475/#2714), so
     ``POST /v1/subjects {"subjectKind": "person"}`` stores ``person`` — a bare
     spelling in no layer vocabulary (``kind_layers.subject_kind_names()`` is
-    ``core:legalPerson``/``core:naturalPerson``/``core:organization``/
-    ``core:role``/``core:team``), which this function refuses until a row
-    carries it. MEASURED at this head: ``?kind=person`` answers 400 on a fresh
-    graph and 200 over the same URL once one ``person`` Subject exists.
+    ``core:agent``/``core:legalPerson``/``core:naturalPerson``/
+    ``core:organization``/``core:role``/``core:team``), which this function
+    refuses until a row carries it. MEASURED at this head: ``?kind=person``
+    answers 400 on a fresh graph and 200 over the same URL once one ``person``
+    Subject exists.
     ⛔ That residual is the deliberate direction, not an oversight: the
     alternative — admit every bare spelling — is exactly the silent
     empty-and-complete page this refusal exists to remove, because an open
