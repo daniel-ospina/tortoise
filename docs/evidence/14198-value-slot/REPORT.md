@@ -41,8 +41,10 @@ is.
   predicate's pole is the value that changed.
 * **`substitution`** — `_frame_and_content` is identical (same frame tokens at
   the same offsets, same content arity at the same offsets), the **subject**
-  token is unchanged, the differing tokens sit in **one CONTIGUOUS slot** of
-  ≤ 3 tokens (their offsets must be consecutive, not merely few), they are two
+  token is unchanged, the differing tokens sit in **one slot, which is ONE
+  content token** (every position rule admits only one token of the claim, and
+  `len(offsets) != 1` refuses the rest — there is no contiguity scan and no
+  multi-token slot), they are two
   values of **one DECLARED vocabulary** — `_VALUE_POLES` (state and outcome
   **complement pairs**), `_DEPLOY_TARGETS` **as a prepositional object**, or
   `_UNIT_WORDS` **beside a numeral** — every differing token is **exclusive to
@@ -137,7 +139,7 @@ And the shapes the read must **not** reach — all `ADD`, all still `fold=refuse
 | **attribute** | "the deploy succeeded at 3pm" / "… failed at 3pm" | the same rule's COST, stated: this genuine value change is no longer closed |
 | **two slots** | "we ship red parcels on fridays" / "… blue parcels on mondays" | two changes in two slots, not one value |
 | **two slots** | "the turbine spins fast in winter" / "… slow in summer" | two changes in two slots |
-| **two slots** | "the cache is enabled and the queue is enabled" / "… disabled …" | the ISOLATING case: the same declared pair twice, refused by CONTIGUITY |
+| **two slots** | "the cache is enabled and the queue is enabled" / "… disabled …" | the same declared pair twice — refused by the one-slot bound, and by `_one_declared_value` behind it (NOT the exchange guard: `only_a`/`only_b` are non-empty) |
 | exchange | "3 crates to 2 stores" / "3 stores to 2 crates" | a token both sides carry is an exchange (#5131) — now refused by the vocabulary guard first |
 | exchange | "we ship in 30 days to 30 weeks" / "… in 30 weeks to 30 days" | the exchange guard's own carrier |
 | spelling | "re-sign" / "resign", "co-op" / "coop" | one word, two spellings — the hyphen is the meaning |
@@ -180,7 +182,6 @@ Each row was applied to `tortoise/extractor_v2.py`, run, and reverted
 | delete the SUBJECT guard | `30 days is the retention window` / `30 weeks is …` | becomes `substitution` |
 | delete the EXCHANGE (`only_a`/`only_b`) guard | `we ship in 30 days to 30 weeks` / `… reversed` | becomes `substitution` |
 | delete the `_canon_token` spelling guard | `we deploy to pre-prod` / `we deploy to preprod` | becomes `substitution` |
-| delete the CONTIGUITY check | `the cache is enabled and the queue is enabled` / `… disabled …` | becomes `substitution` |
 | delete the PREPOSITION requirement | `we ship via staging` / `we ship via production` | becomes `substitution` |
 | delete the CONTRASTIVE-coordinator rule | `… but antarctica` / `… but not antarctica` | becomes `negation` |
 | delete the NEGATOR-OCCURRENCE rule | `the cache is required` / `… is not not required` | becomes `negation` |
@@ -211,6 +212,21 @@ Each row above was observed by deleting or neutralising that one rule, running
 the selection (`pytest -q --tb=no`), and restoring the file byte-identically
 (`sha256` verified). A count is not claimed because a count is a fact about a
 run, not about the guard — cite the run, not this table, if a number is needed.
+
+⛔ **NOT EVERY REFUSAL IS A TABLE ROW, and the one-slot bound is the example.**
+`if len(offsets) != 1: return False` has NO isolated carrier, and that is
+MEASURED rather than assumed: neutralising it leaves the two-slot rows refused
+(`the cache is enabled and the queue is enabled` / `… disabled …` still returns
+`(None, frozenset())`), because `_one_declared_value` refuses them next: the
+pair at content index 1 (`enabled`/`disabled`, a pole with content still after
+it) belongs to NO vocabulary, while the pair at the LAST content index is a
+declared pole pair — and `_one_declared_value` requires one vocabulary to
+survive across EVERY pair, so the intersection is empty. `only_a`/`only_b` are
+NON-empty there (`{'enabled'}` / `{'disabled'}`), so the EXCHANGE guard is not
+the refuser; the red/blue and fast/slow rows differ in tokens no vocabulary
+admits at all. That is why the mutation row for it is GONE rather
+than re-pointed: a row whose "observed" column cannot be produced is not a
+measurement.
 
 ⛔ **THESE ROWS HAVE BEEN WRONG TWICE, WHICH IS THE POINT OF KEEPING THEM.**
 Cycle 1 of the `#15678` review measured that the ORIGINAL rows
@@ -369,3 +385,31 @@ is the BOUNDARY's reader and is deliberately not part of this arm.)
    claim that needs its own negative, and the honest residual is that a value
    vocabulary is a finite list deciding a semantic question — which is exactly
    what the recorded ruling says a lexical detector cannot do in general.
+10. **The multi-word subject gap (`tortoise#15720`) is refused at this head, and
+   the price of refusing it is item 5's price.** `tortoise#15720` was filed
+   against `596fe3e6a1` because the subject guard compared ONE content token, so
+   a shared modifier hid a changed head. Measured on this head, **both** of the
+   issue's pairs and **both** adjacent-two-slot pairs its comment adds are
+   refused (no slot):
+
+   ```
+   _value_slot('the regional manager approved the pricing plan',
+               'the regional director approved the pricing plan')  -> (None, ...)
+   _value_slot('Alice ate breakfast', 'Alice ate dinner')            -> (None, ...)
+   _value_slot('the pipeline runs staging nightly',
+               'the pipeline runs production weekly')                -> (None, ...)
+   _value_slot('we ship blue crates east', 'we ship red boxes west')  -> (None, ...)
+   ```
+
+   The first two are the body's; the last two are the "contiguity is a PROXY"
+   residual that the other line carried as open, and they are refused here too
+   because a token that is not a declared value in an admitted position never
+   reaches a slot at all. What closes the gap is therefore not a
+   subject/predicate boundary — it is that neither
+   `manager`/`director` nor `breakfast`/`dinner` is a declared value in ANY
+   admitted position. The same mechanism is
+   why `tortoise#15720`'s second acceptance half does NOT hold: an open-vocabulary
+   substitution such as `'the color is red'` / `'the color is blue'` is refused
+   as well (measured, same head). That is item 5's trade made concrete, and it is
+   the fail-closed direction: a missed `UPDATE` leaves two rivals, where a false
+   `CORRECTS` closes a claim that is still true and cannot be un-closed.

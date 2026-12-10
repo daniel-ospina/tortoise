@@ -10968,12 +10968,12 @@ def _same_slot_substitution(a: str, b: str) -> bool:
     * **The differing offsets are not CONTIGUOUS.** Two changes in two slots is
       at least two value changes, not one: "we ship red parcels on fridays" /
       "we ship blue parcels on mondays" differs at two offsets with an unchanged
-      token between them, and is refused here rather than read as a single slot
-      merely because the COUNT of differences is small. Its ISOLATING case — the
-      one that reddens when only this check is deleted — is a pair whose two
-      differing tokens are the SAME declared pair ("the cache is enabled and
-      the queue is enabled" / "... disabled and ... disabled"); the red/blue row
-      above is now refused by the vocabulary guard first.
+      token between them. ⚠️ There is no separate contiguity check here — the
+      refusal is the ONE-SLOT bound below (`len(offsets) != 1`), which is the
+      cheap statement of the invariant the module note above the vocabularies
+      derives: every position rule admits only one token of the claim, so two
+      differing offsets can never both be values. Do not restore a contiguity
+      scan: it was measured unreachable (`#15678` review cycle 7).
     * **A token the OTHER side also carries is an EXCHANGE, not a
       substitution.** "we shipped 3 crates to 2 stores" against "we shipped 3
       stores to 2 crates" fills the same two slots with the same two tokens in

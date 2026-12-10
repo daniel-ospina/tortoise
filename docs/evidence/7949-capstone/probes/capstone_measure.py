@@ -1848,7 +1848,7 @@ _IDLE_CITES: dict[str, str] = {
         "pass is gated on the LIST — `if vet_enabled and embed_list:`, "
         "`if vet_enabled and complete_list:` — so "
         "a block that says enabled=true proves the FLAG, never that the pass "
-        "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass` "
+        "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass(`"
         "returns {} on its fail-open path)."
     ),
     "classify_later": (

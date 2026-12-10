@@ -105,6 +105,30 @@ NOT_A_VALUE_SLOT = [
      "a LANGUAGE difference is not a value"),
     ("the gym is open at 6", "the yoga studio opens at 7",
      "no shared frame at all"),
+    # ⛔ Two classes NOTHING witnessed until #15678's review, and ONE guard
+    # carries both: `_one_declared_value`. No enumerative CHECK reads a pronoun
+    # or a capitalised name on this path — those were deleted once the
+    # vocabularies made them dead — but do not read that as "the constants are
+    # untouched here": `_ENTITY_PRONOUNS` IS load-bearing ABOVE this point, as
+    # `_CONTENT_STOPWORDS = _FRAME_STOPWORDS - _ENTITY_PRONOUNS`, which is *why*
+    # a pronoun lands in the CONTENT slot at all ("it" is a frame word only if it
+    # were a stopword). The REFUSAL itself is `_one_declared_value` alone:
+    # stubbing it to admit everything flips both rows to `substitution`, and that
+    # is the mutation these two rows witness.
+    ("we shipped it to staging", "we shipped them to staging",
+     "a PRONOUN is not a value — the referent is what changed, and no declared "
+     "vocabulary carries it"),
+    ("Plover is owned by the Platform team",
+     "Plover is owned by the Billing team",
+     "a NAMED token is an ENTITY in the slot, not a value — refused by "
+     "`_one_declared_value`, not by `_proper_nouns` (not on this path)"),
+    # ⛔ And the "one slot" half: a COUNT of differing tokens admitted this pair
+    # while its two differences sit in two separate slots — two facts about one
+    # frame. Refused by the one-slot bound (`len(offsets) != 1`); there is no
+    # contiguity check to isolate (`#15678` review cycle 7).
+    ("we shipped the blue box to the east hub",
+     "we shipped the red box to the west hub",
+     "TWO slots differ — two claims, not one value in two"),
 ]
 
 #: The class `REPORT-14198.md` §"deliberately NOT built" rules out a lexical
@@ -276,9 +300,10 @@ COEXISTING_ATTRIBUTES = [
 #: Two INDEPENDENT changes in two slots is at least two value changes, not one
 #: slot with one value. The first two are the shapes the review measured as
 #: accepted while the arm bounded only the COUNT of differing tokens; the third
-#: is the ISOLATING case — both differing tokens are the SAME declared pair, so
-#: the vocabulary guard passes and CONTIGUITY is the only refusal left (deleting
-#: that check reddens it and nothing else, measured).
+#: is the same shape with both differing tokens drawn from ONE declared pair, so
+#: it pins that a pair made entirely of declared values does not escape the bound
+#: either. ⚠️ All three are refused by the ONE-SLOT bound (`len(offsets) != 1`),
+#: not by a contiguity check — there is none (`#15678` review cycle 7).
 TWO_SLOTS = [
     ("we ship red parcels on fridays", "we ship blue parcels on mondays",
      "two content offsets with an unchanged token between them"),
@@ -286,7 +311,7 @@ TWO_SLOTS = [
      "two content offsets, not one slot"),
     ("the cache is enabled and the queue is enabled",
      "the cache is disabled and the queue is disabled",
-     "the same declared pair twice — refused by CONTIGUITY alone"),
+     "the same declared pair twice — refused by the one-slot bound"),
 ]
 
 #: Pairs whose only refusal is ONE structural guard, so each guard has a case it
@@ -449,13 +474,19 @@ def test_a_different_attribute_in_one_frame_is_not_a_value(
 
 @pytest.mark.parametrize(("prior", "candidate", "why"), TWO_SLOTS)
 def test_two_changes_is_not_one_slot(prior, candidate, why):
-    """A contiguous-slot read, not a count of differing tokens.
+    """Two differing content offsets are two slots, not one value swap.
 
-    The arm's contract is "ONE contiguous slot"; bounding only the NUMBER of
-    differing tokens accepted two changes in two slots as a single value swap
-    (review P1 — measured, both rows). The third row is the isolating case: its
-    only differing tokens are declared values, so the CONTIGUITY check is the
-    guard that refuses it, and deleting that check reddens this row and no other.
+    The arm's contract is "ONE contiguous slot"; a read that bounded only the
+    NUMBER of differing tokens accepted this shape as a single value swap
+    (review P1 — measured, both measured rows). ⚠️ All three rows are refused by
+    the ONE-SLOT bound (`len(offsets) != 1`); with that bound neutralised they
+    are STILL refused, by `_one_declared_value`: the third row's two tokens are
+    the same declared pole pair, but its OTHER differing pair sits at content
+    index 1 with content still after it, which no vocabulary admits — and
+    `_one_declared_value` requires one vocabulary to survive across EVERY pair.
+    So the row pins that being declared does not escape the position rules
+    either. There is no contiguity check to delete (`#15678` review cycle 7;
+    REPORT §5).
     """
     from tortoise import extractor_v2 as v2
 
