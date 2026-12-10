@@ -735,12 +735,16 @@ git grep -n 'create_operator' -- tortoise/extractor_v2.py                 # :104
 # call, which is why it is not a second consumer). §0 above records the change; do not argue A1
 # from the retired premise (that is the "second producer the epic forbids" argument).
 .venv/bin/python3 -m tortoise pack validate packs/dev      # 6 declared hierarchies, exit 0
-git grep -n apply_hierarchy_edges -- tortoise/ tests/   # 12 lines on this merge: 9 in
+git grep -n apply_hierarchy_edges -- tortoise/ tests/   # HISTORICAL reading, at this merge it was 12 lines: 9 in
                                                           # tests/test_pack_hierarchy_11001.py, 1 in
                                                           # tests/test_7949_capstone_measure.py, plus
                                                           # `__all__` and `def` in pack_hierarchy.py
                                                           # (§1 above counts 11 because it says "all in"
                                                           # the one test file and misses the 7949 hit.)
+                                                          # ⛔ #15731 DELETED `tests/test_7949_capstone_measure.py`, so at THIS head
+                                                          # the command returns 11 lines over TWO files
+                                                          # (`test_pack_hierarchy_11001.py` 9, `pack_hierarchy.py` 2) and the
+                                                          # 11-vs-12 parenthetical above no longer explains a reproducible gap.
                                                           # ⚠️ THE SCOPE IS THE CLAIM: unscoped this
                                                           # command returns 22 across 8 files, including
                                                           # this record's own citations,
@@ -819,6 +823,12 @@ git grep -c 'result\["relations"\]' -- tests/          # tree-wide MATCHES — �
                                                           # — 4 — SOURCE-TEXT scans and one prose comment, not
                                                           # consumers: one is the `extractor_v2.py` scan
                                                           # (`:16716`) that derives the doc's cite, two are the
+                                                          # ⛔ THIRD ENTRY IS HISTORICAL: `tests/test_7949_capstone_measure.py` was
+                                                          # DELETED by `#15731`, so at this head `git grep -c
+                                                          # 'result\["relations"\]' -- tests/` returns TWO files
+                                                          # (`test_10999_batch_story_relations.py` 56,
+                                                          # `test_write_path_relation_lane.py` 3). The 4-line
+                                                          # pin entry and the tri-file tally below it are gone.
                                                           # ⛔ NEITHER side of this merge's conflict printed this
                                                           # number: HEAD said `:15100`, `origin/main` said
                                                           # `:15096`, and BOTH were stale on the merged tree
@@ -849,10 +859,11 @@ git grep -c 'result\["relations"\]' -- tests/          # tree-wide MATCHES — �
 #     the file's last line).
 #     A literal `result\["relations"\]` grep is blind to a REBIND — that is this block's own
 #     lesson (see the `-- tortoise/` scope note above), applied to itself.
-#   • `test_7949_capstone_measure.py`: the hit is a scan of `extractor_v2.py`'s source lines used to
-#     DERIVE the cite — a citation pin, not a consumer.
-# So: 1 file reads the channel through the literal name (`test_10999`), 1 reads it through a rebind
-# (`write_path_relation_lane`), and 1 does not read it at all (the pin). `"relations"` is a
+#   • `test_7949_capstone_measure.py`: the hit WAS a scan of `extractor_v2.py`'s source lines used to
+#     DERIVE the cite — a citation pin, not a consumer. (#15731 DELETED that file, so this arm has no
+#     subject at this head.)
+# So, at this merge: 1 file reads the channel through the literal name (`test_10999`), 1 reads it through a rebind
+# (`write_path_relation_lane`), and 1 did not read it at all (the pin, now deleted). `"relations"` is a
 # RESULT-level key (`extractor_v2.py:12749`, `"relations": payload_relations`), which is why both
 # readers can see it at all.
 # ⚠️ The third file was added after this record was written, so the earlier "TWO files … 59"
