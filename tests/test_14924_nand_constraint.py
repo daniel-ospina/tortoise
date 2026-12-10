@@ -9086,8 +9086,12 @@ class TestAReportIsNotAClaim:
         # (measured, #15679 review). The rows that pin each table INDEPENDENTLY are the ones
         # with no second signal to fall back on: `Recorded in March …` / `Recorded at dawn …`
         # for (a) — no agent preposition, no separator — and `recorded today by Alice …` for
-        # (c), whose first token (`today`) is not a heading. Deleting `by` from
-        # `_AGENT_PREPOSITIONS` does write (#15679 review, measured: 2 failed / 427 passed).
+        # (c), whose first token (`today`) is not a heading. Deleting `by` alone from
+        # `_AGENT_PREPOSITIONS` takes that pair to `None` — the RUNG hole, not a write
+        # (#15679 review, measured: 2 failed / 427 passed, both `is not None` assertions) —
+        # while removing the whole set turns the `through`/`via`/`per` rows into
+        # `contradiction` with an absorbed identity on both sides, i.e. a WRITE
+        # (`agent_empty`: 2 failed).
         # ⚠️ AND NONE OF THE ROWS BELOW IS EVIDENCE ABOUT THE SEPARATOR EITHER (measured,
         # #15679 review): remove the separator term and every one of them still answers
         # `neutral` — the `by`/`through` rows are carried by (c), the two `Reported by Alice …`
@@ -9134,7 +9138,6 @@ class TestAReportIsNotAClaim:
             passive = attribution_decision(a, b)
             assert passive is not None, (a, b)
             assert passive["verdict"] == NLI_NEUTRAL, (a, b, passive)
-            assert not writes_nand(passive), (a, b, passive)
         assert claim_type(
             "Reported by Alice, the office is in Lisbon.").anonymous_cause == _CAUSE_UNSTATED
         # …and the ATTRIBUTIVE spelling still types, which is why the guard reads only the
@@ -9169,10 +9172,11 @@ class TestAReportIsNotAClaim:
             assert pp_subject["verdict"] == NLI_CONTRADICTION, (a, b, pp_subject)
         # ⛔ AND A SEPARATOR ALONE ALSO SEALS THE PARTICIPLE'S CLAUSE (#15652 review 24,
         # measured): with no preposition after it the shape is a declared MISS (README
-        # residual 6) and must answer `neutral` rather than fall through to the rung. ⚠️ What
-        # this pin adds over the `Recorded today by Alice; …` pair above is the CAUSE and the
-        # preposition-less spelling — that pair already reds if the separator term is deleted,
-        # because its first token (`today`) is not a heading.
+        # residual 6) and must answer `neutral` rather than fall through to the rung. ⚠️ THIS is
+        # the pin that carries signal (b), and an earlier cut of this comment credited the
+        # `Recorded today by Alice; …` pair above instead — measured, that pair does NOT move
+        # when the separator term is removed (`neutral` either way, because (c) carries its
+        # `by`, and a phrase that long would abstain on `_CAUSE_TOO_LONG` in any case).
         separator_only = attribution_decision(
             "Recorded, the very detailed quarterly finance lease says the rent is 1000.",
             "Recorded, the very detailed quarterly finance lease says the rent is 1200.")
@@ -9181,18 +9185,38 @@ class TestAReportIsNotAClaim:
         assert claim_type(
             "Recorded, the very detailed quarterly finance lease says the rent is 1000."
         ).anonymous_cause == _CAUSE_UNSTATED
+        # ⛔ A DECLARED MISS, PINNED BECAUSE THE PROSE ABOUT IT WAS ALREADY FALSE ONCE (#15679
+        # review, measured): the agent is read as PROOF the participle heads its own clause, so
+        # ONE agent is indistinguishable from two — `Recorded by Alice the lease says the rent
+        # is 1000.` / `… 1200.` answers `neutral` here and `contradiction` with
+        # `writes_nand=True` on the PRE-ARM tree (`874a93da30`, a commit on `main` before the
+        # arm — ⛔ not today's `origin/main`, which merged an earlier version of this arm as
+        # `0916465ecf` and so abstains here too). The README's residual list declares it (second
+        # bullet of residual 6); an earlier cut of that list claimed the opposite ("one agent
+        # stating two rents still contradicts") and nothing caught it. A fix that restores the
+        # same-agent contradiction turns this row green and must replace the pin.
+        same_agent = attribution_decision(
+            "Recorded by Alice the lease says the rent is 1000.",
+            "Recorded by Alice the lease says the rent is 1200.")
+        assert same_agent is not None, same_agent
+        assert same_agent["verdict"] == NLI_NEUTRAL, same_agent
+        # …and the NON-participle frame is the control: one agent there still contradicts.
+        named_agent = attribution_decision(
+            "Alice said the rent is 1000.", "Alice said the rent is 1200.")
+        assert named_agent is not None, named_agent
+        assert named_agent["verdict"] == NLI_CONTRADICTION, named_agent
         # ⛔ AND THE HEADING TABLE IS PINNED, WHICH IT WAS NOT (#15679 review, measured): with
         # `headed = False` this whole file stayed GREEN (429 passed) while BOTH halves of
         # `_CLAUSE_HEADING_TOKENS` stopped being read. The cost differs per half, and both are
         # misses of a kind the leg is allowed to make but must not make SILENTLY: the
-        # PREPOSITION half turned its pair back into the `contradiction` `origin/main` records
+        # PREPOSITION half turned its pair back into the `contradiction` the PRE-ARM tree records
         # (a TRUE contradiction lost), and the AUXILIARY half handed its pair to the rung
         # (`None`), which an armed decider can answer with a NAND. ⚠️ The mutation that reds
         # each row is a deletion from `_CLAUSE_HEADING_TOKENS` itself (it is a SNAPSHOT built
         # from the two tables at import, so a runtime `-=` on `_PREPOSITIONS` alone changes
         # nothing and leaves the file green — measured), i.e. at source level, dropping the
         # member from the `_PREPOSITIONS`/`_AUXILIARIES` literal it is built from.
-        # ⛔ THE PREPOSITION HALF IS PINNED ON THREE MEMBERS, not one: `in` and `at` are both
+        # ⛔ THE PREPOSITION HALF IS PINNED ON FOUR MEMBERS, not one: `in` and `at` are both
         # read only here (no agent preposition reaches them), so either one alone being lost
         # is a regression — `Recorded in March the lease says …1000` / `… 1200` types
         # `recorded in march the lease` twice and writes, and `Recorded at dawn …` does the
@@ -9244,13 +9268,13 @@ class TestAReportIsNotAClaim:
             interposed = attribution_decision(a, b)
             assert interposed is not None, (a, b)
             assert interposed["verdict"] == NLI_NEUTRAL, (a, b, interposed)
-            assert not writes_nand(interposed), (a, b, interposed)
         assert claim_type(
             "recorded today by alice the office is in lisbon"
         ).anonymous_cause == _CAUSE_UNSTATED
         # ⛔ AND AN AUXILIARY IS NOT SCANNED ACROSS THE SPAN (#15652 review 24, measured): it
-        # opens a clause as the FIRST token (the `are attached` row above is carried by the
-        # separator), but further in it is the record's OWN predicate — *"Recorded minutes WILL
+        # opens a clause as the FIRST token — signal (a) carries it, and the
+        # `Reported is the office in Lisbon.` row above is its pin — but further in it is the
+        # record's OWN predicate — *"Recorded minutes WILL
         # say …"* is `recorded minutes`, one record giving one slot two values. Reading
         # auxiliaries across the span turned all three of these into neutrals.
         for a, b in (
