@@ -256,3 +256,186 @@ def test_the_layer_label_rule_does_not_admit_a_real_kind(kind: str) -> None:
     no shipped concept kind is spelled like a layer label."""
     assert kind.casefold().rpartition(":")[2] not in LAYER_LABELS
     assert classify_kind(kind, declared_kind_universe()) == DECLARED
+
+
+# ── #15710: raw-source grounding and the telemetry boundary ────────────────
+#
+# These arms are deliberately COARSE: one behaviour each (an output, not a
+# design), so a better implementation of the same behaviour keeps them green.
+
+
+def _raw(*turns: str) -> list[dict]:
+    return [{"role": "user", "text": text} for text in turns]
+
+
+def _batch(entities, points=(), events=(), operators=()):
+    return {
+        "entities": [{"name": n, "kind": k} for n, k in entities],
+        "points": [dict(p) for p in points],
+        "events": [dict(e) for e in events],
+        "operators": [dict(o) for o in operators],
+        "relations": [],
+    }
+
+
+class TestRawSourceGrounding:
+    def test_a_phantom_entity_is_demoted_and_a_real_one_kept(self) -> None:
+        """The failure the issue was filed for: an LLM hallucination typed into a
+        declared kind used to be admitted unconditionally. World-knowledge bleed,
+        an invented wrapper around a real noun, and prompt-example bleed are all
+        blocked; the entity the document actually names survives."""
+        result = admit_entities(
+            _batch([
+                ("Acme", "core:organization"),
+                ("Kubernetes", "core:organization"),       # world-knowledge
+                ("Acme Deployment Team", "core:team"),     # invented wrapper
+                ("Halcyon", "product-strategy:product"),   # prompt-example bleed
+            ]),
+            edus=_raw("Acme asked for a private deployment in their own region."))
+        assert [e["name"] for e in result["entities"]] == ["Acme"]
+        verdicts = {e["name"]: e["verdict"] for e in result["demoted"]}
+        assert verdicts == {
+            "Kubernetes": "ungrounded_entity",
+            "Acme Deployment Team": "ungrounded_entity",
+            "Halcyon": "ungrounded_entity",
+        }
+        assert result["stats"]["ungrounded_entity"] == 3
+        # ⛔ A positive grounding finding is EVIDENCE, not uncertainty: the test
+        # must not abstain to suppress it.
+        assert result["applied"] is True
+
+    def test_a_legitimate_implicit_claim_keeps_a_grounded_quote(self) -> None:
+        """Classification is ours; grounding is about raw backing. The claim's
+        CONTENT is a synthesis (past tense, inferred cause) — that is legitimate
+        and must be KEPT, because its supporting quote exists verbatim in the raw
+        source. A fabricated quote, and one that moves a number, are blocked."""
+        raw = _raw("Sarah owns the rollout.",
+                   "She said the migration slips a sprint because the schema "
+                   "froze.")
+        result = admit_entities(_batch(
+            [("Sarah", "core:naturalPerson")],
+            points=[
+                {"content": "The migration slipped a sprint because the schema "
+                            "froze.",
+                 "quote": "She said the migration slips a sprint because the "
+                          "schema froze.",
+                 "about_entities": ["Sarah"]},
+                {"content": "The board approved the acquisition.",
+                 "quote": "the board approved the acquisition",
+                 "about_entities": ["Sarah"]},
+                {"content": "Latency dropped.",
+                 "quote": "p99 latency was 120 ms after the fix.",
+                 "about_entities": ["Sarah"]},
+            ]),
+            edus=raw)
+        assert [e["name"] for e in result["entities"]] == ["Sarah"]
+        admitted = [p["content"] for p in result["admitted_points"]]
+        assert admitted == ["The migration slipped a sprint because the schema "
+                            "froze."]
+        reasons = {d["reason"] for d in result["demoted"]
+                   if d["section"] == "points"}
+        assert "ungrounded_quote" in reasons
+        assert "quote_number_mismatch" in reasons
+        assert result["stats"]["points_admitted"] == 1
+
+    def test_a_qualified_or_alias_entity_is_not_a_phantom(self) -> None:
+        """The over-block this gate could cause: a nominalised qualified phrase
+        (`one-year schema freeze` for a raw "frozen for a year") and a
+        store-canonical alias (`Acme Corp` from a raw `Acme`, recorded by Stage
+        1) are the same entity, not inventions."""
+        raw = _raw("Acme asked for a private deployment.",
+                   "They want the schema frozen for a year.")
+        result = admit_entities(
+            _batch([
+                ("one-year schema freeze", "core:Project"),
+                ("Acme Corp", "core:organization"),
+            ]),
+            edus=raw,
+            alias_origins={"acme corp": ("Acme",)})
+        assert {e["name"] for e in result["entities"]} == {
+            "one-year schema freeze", "Acme Corp"}
+        assert result["stats"]["ungrounded_entity"] == 0
+
+    def test_no_raw_source_skips_grounding_cleanly(self) -> None:
+        """⛔ The back-compat contract: a planner caller that passes no `edus`
+        gets the pre-#15710 kind-only behaviour, never a failure-by-absence."""
+        result = admit_entities(_batch([("Kubernetes", "core:organization")]))
+        assert [e["name"] for e in result["entities"]] == ["Kubernetes"]
+        assert result["stats"]["ungrounded_entity"] == 0
+
+    def test_a_session_over_the_prompt_cap_degrades_honestly(self) -> None:
+        """Over `_SOURCE_TRANSCRIPT_CAP` the transcript is omitted from the
+        prompt, so a verbatim quote cannot be expected. The paraphrase is then
+        accepted WITH a recorded reason instead of silently blocked — and the
+        phantom check still runs."""
+        raw = _raw("The team decided to migrate the EP tests to live points "
+                   "rather than change production semantics.")
+        result = admit_entities(
+            _batch([("production semantics", "core:Project")],
+                   points=[{"content": "We migrate the EP tests to live points "
+                                       "instead of changing production semantics.",
+                            "quote": "migrate the EP tests to live points rather "
+                                     "than change production semantics",
+                            "about_entities": ["production semantics"]}]),
+            edus=raw,
+            transcript_in_prompt=False)
+        assert result["stats"]["transcript_in_prompt"] is False
+        assert len(result["admitted_points"]) == 1
+        assert result["stats"]["ungrounded_quote"] == 0
+
+
+class TestStandaloneTelemetry:
+    def test_telemetry_does_not_mint_a_standalone_point(self) -> None:
+        """The owner ruling: operational minutiae is neither an entity nor a
+        `Point` unless it is the REASON something else holds. The bare status
+        line is demoted; the same telemetry cited as a reason is kept."""
+        raw = _raw("build #812 passed 214 tests at 14:32:07. We shipped v2.4 "
+                   "because build #812 passed 214 tests. build #813 failed "
+                   "because lint ok.")
+        result = admit_entities(_batch(
+            [("Tortoise", "product-strategy:product")],
+            points=[
+                {"content": "build #812 passed 214 tests at 14:32:07.",
+                 "quote": "build #812 passed 214 tests at 14:32:07.",
+                 "about_entities": ["Tortoise"]},
+                {"content": "We shipped v2.4 because build #812 passed 214 "
+                            "tests.",
+                 "quote": "We shipped v2.4 because build #812 passed 214 tests.",
+                 "about_entities": ["Tortoise"]},
+                # ⛔ a FAKE causal wrapper around pure telemetry has no
+                # non-telemetry clause, so it is still blocked.
+                {"content": "build #813 failed because lint ok.",
+                 "quote": "build #813 failed because lint ok.",
+                 "about_entities": ["Tortoise"]},
+            ]),
+            edus=raw)
+        admitted = [p["content"] for p in result["admitted_points"]]
+        assert admitted == ["We shipped v2.4 because build #812 passed 214 tests."]
+        assert result["stats"]["standalone_minutiae_points"] == 2
+        assert any(d["verdict"] == "standalone_minutiae"
+                   and d["section"] == "points" for d in result["demoted"])
+
+    def test_a_durable_value_that_looks_like_telemetry_is_kept(self) -> None:
+        """The hard-negative list: a personal best, an SLO and a real latency
+        number are business knowledge, not build noise. Blocking them would be
+        the over-correction the ruling warns about."""
+        from tortoise.admission import is_minutiae_entity, is_standalone_minutiae_point
+
+        for text in ("5K time is 27:12",
+                     "p95 latency SLO is 250 ms",
+                     "the incident degraded checkout for 12:00:00"):
+            assert not is_minutiae_entity(text), text
+        for content in ("my personal best 5K time is 27:12",
+                        "the p95 SLO is 250 ms across all paid seats",
+                        "the outage caused a 12% churn regression"):
+            assert not is_standalone_minutiae_point({"content": content}), content
+
+    def test_a_bare_telemetry_surface_is_not_an_entity(self) -> None:
+        """A timestamp or a test-count typed into a DECLARED kind is still
+        telemetry — the entity layer must not mint it."""
+        from tortoise.admission import is_minutiae_entity
+
+        for surface in ("14:32:07", "214 tests", "build #812", "TICKET-4471",
+                        "lint ok", "210 ms"):
+            assert is_minutiae_entity(surface), surface
+        assert not is_minutiae_entity("Acme Corp")

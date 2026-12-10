@@ -721,10 +721,18 @@ def _surface_grounded(surface: str, index: RawSourceIndex) -> tuple[bool, str]:
     if _acronym_matches(norm, index):
         return True, "entity_acronym"
     # Tier 4 — multi-token qualified phrase.
-    content_tokens = [t for t in tokens
-                      if t not in _STOPWORDS]
-    numbers = [_NUMBER_WORDS.get(t, t) for t in content_tokens]
-    content_tokens = numbers or content_tokens
+    content_tokens = [t for t in tokens if t not in _STOPWORDS]
+    # ⛔ A QUANTITY is not the entity's identity. The corpus states "the schema
+    # frozen for a year", and the recorded entity is `one-year schema freeze` —
+    # the same entity, nominalised. Counting the quantity as a required token
+    # rejected it (measured: T-alias/product-strategy, 1 of 46 entities, the only
+    # ungrounded one in the whole recorded run). Drop digits and number words from
+    # the PHRASE test; a value that IS the entity ("210 ms") still falls back to
+    # the full token list below, and the telemetry gate owns that case.
+    content_tokens = [t for t in content_tokens
+                      if not t.isdigit() and t not in _NUMBER_WORDS]
+    if not content_tokens:
+        content_tokens = [t for t in tokens if t not in _STOPWORDS] or tokens
     if len(content_tokens) >= 2:
         head = content_tokens[-1]
         if (head in _WRAPPER_HEADS
@@ -840,7 +848,11 @@ _SUBSTANCE_RE = re.compile(
     r"strategy|strategic|risk(?:s|ed)?|problem|issue|bug|cause|caused|"
     r"root\s+cause|lesson|learned|insight|impact|affect(?:s|ed)?|"
     r"customer|user|revenue|churn|growth|quality|reliab(?:le|ility)|"
-    r"approve(?:d|s)?|reject(?:ed)?|reason|why|conclusion)\b")
+    r"approve(?:d|s)?|reject(?:ed)?|reason|why|conclusion|"
+    # an ACTION taken BECAUSE of the telemetry is the epistemic payload the
+    # owner ruling keeps ("We shipped release 2.4 because CI build #812 passed")
+    r"ship(?:s|ped)?|releas(?:e|ed|es|ing)|rollout|rolled\s+out|launch(?:ed)?|"
+    r"migrat(?:e|ed|es|ion)|deploy(?:ed|ment|s)?|fix(?:ed|es)?|patch(?:ed)?)\b")
 
 
 def _minutiae_signals(norm_text: str) -> set[str]:
