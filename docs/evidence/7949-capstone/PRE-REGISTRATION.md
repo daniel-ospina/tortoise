@@ -35,6 +35,16 @@ named. Where a number is a judgement, the judgement is stated so it can be attac
 this commit, not carried from the issue body or from an earlier draft. Three claims were
 **corrected** in the process — see §1.3, §1.4 and §1.5.
 
+> ⚠️ **DIGEST RE-CUT (#15731, 2026-12).** This document is FROZEN: `preregistration.json` pins it by
+> `document_sha256`, and `tests/test_s3_prior_ablation.py`'s sibling rule for the `#5087` record is the
+> convention both records follow — **any** edit, an erratum included, must re-cut the pin in the SAME
+> commit. The `#15731` annotation pass (`68ffa6ad71`, which converted the present-tense enforcement
+> claims in §7's rule list and §10's deviations to historical, after deleting the checker that held
+> them) edited this file and left the pin behind at `c0e04fd4…`; the record is re-cut here, in the
+> commit that carries this note, to the document's actual digest. The suite that USED to grade this
+> pair was itself deleted under the `#14948` ruling, so nothing reds on a stale pin at this head —
+> which is why it is stated here rather than left to a check that no longer exists.
+
 ---
 
 ## 0. Disclosure — what predates this file, and why it is still a pre-registration
