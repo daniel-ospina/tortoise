@@ -850,33 +850,77 @@ def make_live_graph_storage_meter(
             return _graph_storage_mb(org_id)
         if combined is None or not getattr(combined, "ok", False):
             return _graph_storage_mb(org_id)
+        return _live_meter_reading(combined, per_graph)
+
+    return _meter
+
+
+def _live_meter_reading(combined: Any, per_graph: Mapping[str, float] | None,
+                        ) -> MeterReading | None:
+    """The ONE conversion from a combined live reading to a `MeterReading`.
+
+    Shared by the write-door meter and the cache-only notice meter so the two
+    cannot disagree about the figure, its note or its provenance (#15822 review
+    cycle 4, P2). ``None`` means the combined reading carried no finite total.
+    """
+    try:
+        used = float(combined.total_mb)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(used):
+        return None
+    return MeterReading(
+        used=used,
+        measured_at=getattr(combined, "measured_at", None) or None,
+        estimated=True,
+        note=("measured LIVE with GRAPH.MEMORY USAGE over the account's "
+              "ACTIVE graphs (retired/trashed graphs excluded), a "
+              "SAMPLES-based ESTIMATE that EXCLUDES per-graph/Redis "
+              "overhead AND the HNSW vector index (~2x low on the total, "
+              "8.5x-21.7x low on the index share); the real figure is AT "
+              "LEAST this one UP TO this estimate's sampling error "
+              "(UNMEASURED on a single sample), it is not invoice-grade, "
+              "and the SUM is still across every ACTIVE graph of the "
+              "account (#11758 — per-graph attribution is carried beside "
+              "it, never enforced separately)"),
+        # A LIVE reading has no recorded repeats, so it publishes no
+        # dispersion — exactly like a one-repeat ledger write (#13102 P1-2).
+        spread=None,
+        repeats=None,
+        low=None,
+        per_graph_mb=dict(per_graph or {}) or None,
+    )
+
+
+def make_cached_graph_storage_meter() -> Callable[[str], MeterReading | None]:
+    """A CACHE-ONLY live ``graph_storage`` meter — no SDK, no projection.
+
+    For a consumer that must report the figure the WRITE GATE refuses on but has
+    no tenant handle and must not open one: the capacity-notice sweep (#13998).
+    It reads the cache the write door already populated, so the notice and the
+    gate cannot disagree.
+
+    ⛔ ``None`` when the cache holds no COMPLETE fresh snapshot for the org. A
+    partial sum understates the account, and this reader's contract is
+    "no figure" rather than a guess — it NEVER falls back to the durable ledger,
+    which after #15822 is a figure the gate no longer acts on (the very
+    disagreement the notice exists to make impossible).
+    """
+    def _meter(org_id: str) -> MeterReading | None:
+        if not meter_is_live() or not org_id:
+            return None
         try:
-            used = float(combined.total_mb)
-        except (TypeError, ValueError):
-            return _graph_storage_mb(org_id)
-        if not math.isfinite(used):
-            return _graph_storage_mb(org_id)
-        return MeterReading(
-            used=used,
-            measured_at=getattr(combined, "measured_at", None) or None,
-            estimated=True,
-            note=("measured LIVE with GRAPH.MEMORY USAGE over the account's "
-                  "ACTIVE graphs (retired/trashed graphs excluded), a "
-                  "SAMPLES-based ESTIMATE that EXCLUDES per-graph/Redis "
-                  "overhead AND the HNSW vector index (~2x low on the total, "
-                  "8.5x-21.7x low on the index share); the real figure is AT "
-                  "LEAST this one UP TO this estimate's sampling error "
-                  "(UNMEASURED on a single sample), it is not invoice-grade, "
-                  "and the SUM is still across every ACTIVE graph of the "
-                  "account (#11758 — per-graph attribution is carried beside "
-                  "it, never enforced separately)"),
-            # A LIVE reading has no recorded repeats, so it publishes no
-            # dispersion — exactly like a one-repeat ledger write (#13102 P1-2).
-            spread=None,
-            repeats=None,
-            low=None,
-            per_graph_mb=dict(per_graph) or None,
-        )
+            from .graph_storage import peek_org_live_storage
+
+            combined, per_graph = peek_org_live_storage(org_id)
+        except Exception:
+            _logger.debug(
+                "cached live graph-storage meter unavailable for %s",
+                org_id, exc_info=True)
+            return None
+        if combined is None or not getattr(combined, "ok", False):
+            return None
+        return _live_meter_reading(combined, per_graph)
 
     return _meter
 
@@ -2348,7 +2392,9 @@ def enforce_allowances(
         raise
 
 
-def read_dimension(dimension: str, org_id: str) -> MeterReading | None:
+def read_dimension(dimension: str, org_id: str,
+                   meter: Callable[[str], MeterReading | None] | None = None,
+                   ) -> MeterReading | None:
     """ONE declared dimension's metered reading for ``org_id`` — READ-ONLY.
 
     The gate's own instrument, exposed for a consumer that must agree with the
@@ -2380,10 +2426,15 @@ def read_dimension(dimension: str, org_id: str) -> MeterReading | None:
 
     Raises ``KeyError`` for an undeclared dimension name — the same loud failure
     ``_dimension`` gives at import, so a typo cannot silently read nothing.
+
+    ``meter`` overrides the dimension's declared meter for THIS read — the seam
+    the capacity notice uses to ask for the CACHE-ONLY live figure (#15822
+    review cycle 4, P2): after the write gate moved to the live meter, the
+    declared ledger meter would answer a number the gate no longer refuses on.
     """
     declared = {dim.dimension: dim for dim in DIMENSIONS}
     dim = declared[dimension]
-    meter = dim.meter
+    meter = meter if meter is not None else dim.meter
     if meter is None:
         return None
     try:

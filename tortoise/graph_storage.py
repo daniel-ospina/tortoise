@@ -122,6 +122,7 @@ __all__ = [
     "measure_org_live_storage",
     "measure_projection_storage",
     "parse_memory_usage",
+    "peek_org_live_storage",
     "record_graph_storage",
 ]
 
@@ -920,6 +921,85 @@ def _cached_active_graph_names(
     return list(entry[1])
 
 
+#: The engine's own "this graph does not exist" replies, the family
+#: ``projection.is_missing_graph_error`` names. A control-plane row whose Redis
+#: key was never created answers this to ``GRAPH.MEMORY USAGE``; it holds ZERO
+#: bytes, not a failure (review cycle 4, P3).
+_MISSING_GRAPH_MARKERS = (
+    "graph not found", "no such graph", "does not exist", "unknown graph",
+    "invalid graph operation", "empty key",
+)
+
+
+def _is_missing_graph_reading(reading: GraphStorageReading) -> bool:
+    """True when a failed reading says the graph does not exist (not a fault)."""
+    text = str(getattr(reading, "error", "") or "").lower()
+    return any(marker in text for marker in _MISSING_GRAPH_MARKERS)
+
+
+def _zero_reading(graph_name: str) -> GraphStorageReading:
+    """A VALID zero-byte reading for a graph that exists as a name only."""
+    return GraphStorageReading(
+        graph_name=graph_name,
+        total_mb=0.0,
+        indices_mb=0.0,
+        samples=SAMPLES_DEFAULT,
+        repeats=1,
+        readings_mb=(0.0,),
+        min_mb=0.0,
+        max_mb=0.0,
+        spread_mb=0.0,
+        measured_at=datetime.now(UTC).isoformat(),
+        ok=True,
+        error=None,
+    )
+
+
+def peek_org_live_storage(
+        org_id: str | None,
+) -> tuple[GraphStorageReading | None, dict[str, float]]:
+    """The CACHED live reading for *org_id* — never measures, never opens anything.
+
+    The capacity-notice sweep (#13998) must report the figure the WRITE GATE
+    refuses on, and since #15822 that figure is this live meter — which needs a
+    projection the sweep does not have and must not open. This answers from the
+    cache the write door already populated, so the notice and the gate read the
+    same reading; a COLD or PARTIAL snapshot answers ``(None, {})``, because a
+    sum missing one active graph UNDERSTATES the account and the notice's own
+    contract is "nothing is sent, never a guessed figure".
+    """
+    if not org_id:
+        return None, {}
+    org = str(org_id)
+    now = time.monotonic()
+    with _live_cache_lock:
+        names_entry = _live_names_cache.get(org)
+        if (names_entry is None
+                or names_entry[0] + LIVE_STORAGE_CACHE_TTL_S <= now):
+            return None, {}
+        names = list(names_entry[1])
+        readings: list[GraphStorageReading] = []
+        for name in names:
+            entry = _live_cache.get((org, name))
+            if (entry is None
+                    or entry[0] + LIVE_STORAGE_CACHE_TTL_S <= now):
+                return None, {}
+            readings.append(entry[1])
+    if not readings:
+        return None, {}
+    combined = combine_graph_storage_readings(readings, graph_name=org)
+    per_graph_mb: dict[str, float] = {}
+    if combined is not None and combined.ok:
+        for reading in readings:
+            if getattr(reading, "ok", False):
+                try:
+                    per_graph_mb[str(reading.graph_name)] = float(
+                        reading.total_mb)
+                except (TypeError, ValueError):
+                    continue
+    return combined, per_graph_mb
+
+
 def measure_org_live_storage(
         org_id: str | None, *,
         sdk: Any = None,
@@ -1040,6 +1120,16 @@ def measure_org_live_storage(
                 "live storage: measurement raised for %s/%s", org, name,
                 exc_info=True)
             reading = _failed_reading(name, SAMPLES_DEFAULT, 1, "", e)
+        if not getattr(reading, "ok", False) and _is_missing_graph_reading(reading):
+            # ⛔ A REGISTERED-BUT-NEVER-WRITTEN GRAPH HOLDS ZERO BYTES, not a
+            # failure. The control plane can carry a row whose Redis key was
+            # never created; `GRAPH.MEMORY USAGE` answers the engine's own
+            # "invalid graph operation on empty key" family, and letting that
+            # ONE row veto `combine_graph_storage_readings` (which fails the
+            # whole org if any input fails) disabled the live meter for the org
+            # for ever — silently, via the ledger fallback (review cycle 4, P3).
+            # Every OTHER fault still fails closed below.
+            reading = _zero_reading(name)
         readings[name] = reading
         with _live_cache_lock:
             _live_cache[(org, name)] = (time.monotonic(), reading)
