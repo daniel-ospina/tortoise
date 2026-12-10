@@ -37,6 +37,7 @@ import {
   CAPTURE_REFUSAL_STAMP_FILE,
   CAPTURE_REFUSAL_STAMP_MAX,
   COHORT_COST_CAP_CODE,
+  QUOTA_EXCEEDED_CODE,
   CAPTURE_CAPACITY_CODE,
   CAPTURE_SESSION_IN_FLIGHT_CODE,
   DISCARD_COUNT_EXCEEDED,
@@ -8323,6 +8324,54 @@ test("#14700: the BOX keeps the record when one pass sees BOTH refusals", async 
   assert.equal(record?.state, "blocked");
   assert.equal(record?.reason, CAPTURE_CAPACITY_CODE, "the box-level cause wins");
   assert.equal(record?.status, 429);
+});
+
+test("#14700: a QUOTA refusal outranks the in-flight one in the shared record", async () => {
+  // The other mixed pass, and the arm the Pi leg had to be rebuilt for: an
+  // in-flight 409 on the OLDEST entry, then the org's 402. The record must carry
+  // the QUOTA cause — the one a human has to act on — exactly as the Python twin's
+  // `elif` chain does. A per-arm `!summary.capacity` guard (round 2's shape) left
+  // the quota arm overwritable, so this pass replaced "your org is out of
+  // allowance" with "nothing is wrong, retry shortly".
+  //
+  // MUTATION THAT REDS THIS: make the in-flight arm a separate `if` again (or move
+  // it above the quota arm) — it then overwrites the 402.
+  const spool = tmpSpool();
+  const entriesPath = join(spool, "entries");
+  writeSpoolEntry(spool, snapshot("sess-mixedq-inflight"));
+  const past = (Date.now() - 60_000) / 1000;
+  for (const name of readdirSync(entriesPath)) {
+    utimesSync(join(entriesPath, name), past, past);
+  }
+  writeSpoolEntry(spool, snapshot("sess-mixedq-quota"));
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    if (String(init?.method ?? "GET").toUpperCase() !== "POST") {
+      return { ok: true, status: 200, json: async () => ({ detail: {} }) };
+    }
+    const posted = String(init?.body ?? "");
+    if (posted.includes("sess-mixedq-inflight")) {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: { code: CAPTURE_SESSION_IN_FLIGHT_CODE, retry_after: 30 } }),
+      };
+    }
+    return {
+      ok: false,
+      status: 402,
+      json: async () => ({
+        detail: { code: QUOTA_EXCEEDED_CODE, message: "graph at its point allowance" },
+      }),
+    };
+  };
+  await sessionStartLines(spool, fetchImpl as never);
+
+  const record = readCaptureStatus(spool);
+  assert.equal(record?.state, "blocked");
+  assert.equal(record?.reason, QUOTA_EXCEEDED_CODE, "the human-actionable cause wins");
+  assert.equal(record?.status, 402);
+  const line = captureHealthLine(spool, { apiKey: "tt_x" }).line;
+  assert.ok(line.includes("402 quota"), line);
 });
 
 test("#14700: an in-flight 409 that LOSES the race does not mark the box BLOCKED", async () => {

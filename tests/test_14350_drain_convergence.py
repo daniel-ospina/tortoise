@@ -3235,15 +3235,22 @@ def test_a_capacity_429_still_takes_the_CAPACITY_path_unchanged(tmp_path):
     not have moved the capacity refusal's behaviour (box-level, charges nothing,
     stops the pass, renders "capture capacity").
 
-    MUTATION THAT REDS THIS: **swap the two arms in `_flush_one`** — read
-    `in_flight_refusal(outcome)` ABOVE `capacity_refusal(outcome)`. The capacity
-    arm `return`s before the in-flight read, so a typed 429 is capacity on the
-    code path today whatever the in-flight predicate accepts; the row's real claim
-    is this ORDER (a capacity stop must never be labelled in flight, and the
-    record must say `capture_capacity_saturated`). ⛔ Broadening the in-flight
-    predicate alone does NOT red this row — measured — which is why the mutation is
-    stated as the ordering, not as "matching on any `code=`" (review finding,
-    cycle 2).
+    MUTATION THAT REDS THIS: **delete the capacity arm's `return`** in
+    `_flush_one` (or drop `summary.capacity_stopped`), so the typed 429 falls
+    through to the entry's own deferral — this row then sees `attempts == 1` and
+    no `capacity_stopped`. Equivalently: make `_record_capture_status`'s capacity
+    arm record the in-flight reason — the row asserts `reason` is the capacity
+    code.
+
+    ⛔ WHAT DOES **NOT** RED THIS ROW, measured, so a later reader is not misled
+    (review findings, cycles 2 and 3): swapping the two arms' ORDER, and
+    broadening the in-flight predicate to accept any `code` — alone or together.
+    The capacity arm `return`s whatever the in-flight predicate accepts, and
+    `in_flight_refusal` is code-keyed, so a typed 429 never reaches it either way.
+    The capacity-vs-in-flight SEPARATION is pinned by
+    `test_the_in_flight_409_is_NAMED_durably_and_is_NOT_a_capacity_refusal` and by
+    the mixed-pass row below; this row's job is that the capacity path itself did
+    not move.
     """
     root = _spool(tmp_path, sessions=3)
     post, _ = _capacity()
@@ -3308,9 +3315,14 @@ def test_a_pass_that_sees_BOTH_refusals_records_the_BOX_cause(tmp_path):
     is wrong with the box, retry shortly" about a saturated box, which is #14700's
     own misdiagnosis in mirror image (review finding, cycle 2).
 
-    MUTATION THAT REDS THIS: move `summary.in_flight = in_flight` (or the whole
-    `in_flight_refusal` read) ABOVE the `capacity_refusal` arm in `_flush_one`, or
-    turn `_record_capture_status`'s in-flight `elif` into an `if`.
+    MUTATION THAT REDS THIS: turn `_record_capture_status`'s in-flight `elif`
+    into an `if` — the in-flight cause then overwrites the capacity one in the
+    shared record (measured). ⛔ NOT a mutation that reds it (also measured,
+    cycle 3): moving `summary.in_flight = in_flight` or the `in_flight_refusal`
+    read above the `capacity_refusal` arm in `_flush_one`. The identity is stamped
+    at the DEFERRAL, and the capacity arm `return`s, so the reordering changes
+    nothing at all — `in_flight_refusal` is code-keyed and a typed 429 never
+    satisfies it.
     """
     root = _spool(tmp_path, sessions=2)
     calls = {"n": 0}
@@ -3330,3 +3342,73 @@ def test_a_pass_that_sees_BOTH_refusals_records_the_BOX_cause(tmp_path):
     assert status["reason"] == CAPTURE_CAPACITY_CODE, (
         "the box-level cause must win the shared record")
     assert status["status"] == 429
+
+
+def test_an_UNREPRESENTABLE_retry_after_is_still_a_refusal_not_a_crash(tmp_path):
+    """A body whose `retry_after` is an integer too large for a float is still a
+    typed REFUSAL: the delay is unrepresentable, the class is not.
+
+    Why this is #14700's business: `in_flight_refusal` made `_retry_after_seconds`
+    reachable from a `409` body it never saw before, and `float(10**400)` raises
+    `OverflowError` — which the drain's per-entry guard catches as
+    `entry_failed` (a spurious discard line, entry left on the spool) while the
+    durable record falls to the `attempted > 0` arm and writes `state: ok`: the
+    exact silent PASS this issue exists to remove. The Pi leg is total on the same
+    input, so a raise here is also a cross-leg asymmetry.
+
+    MUTATION THAT REDS THIS: drop the `contextlib.suppress(OverflowError, …)`
+    around `float(value)` — the call raises and the row fails.
+    """
+    from tortoise.capture_spool import in_flight_refusal
+
+    huge = json.dumps({"detail": {
+        "code": "capture_session_in_flight",
+        "retry_after": 10 ** 400,
+    }})
+    refusal = in_flight_refusal(PostOutcome(ok=False, status=409, detail=huge))
+    assert refusal is not None, "an unrepresentable delay must not void the refusal"
+    assert refusal["code"] == "capture_session_in_flight"
+    assert "retry_after" not in refusal, (
+        "the delay is absent rather than fabricated")
+
+    huge_capacity = json.dumps({"detail": {
+        "code": CAPTURE_CAPACITY_CODE, "retry_after": 10 ** 400}})
+    assert capacity_refusal(
+        PostOutcome(ok=False, status=429, detail=huge_capacity))["code"] == \
+        CAPTURE_CAPACITY_CODE
+
+
+def test_a_pass_that_sees_IN_FLIGHT_then_QUOTA_records_the_QUOTA_cause(tmp_path):
+    """The other mixed pass: an in-flight 409 on the oldest entry, then a 402 quota
+    refusal. The record must carry the QUOTA cause — the one a human has to act on.
+
+    This is the arm-order rule read from the other end of the chain (quota →
+    capacity → in-flight → ok), and it is the arm the Pi leg had to be rebuilt
+    for: a per-arm `!capacity` guard left the quota arm overwritable, so a pass
+    could replace "your org is out of allowance" with "nothing is wrong, retry
+    shortly" — the one misdiagnosis that sends an operator to wait forever.
+
+    MUTATION THAT REDS THIS: turn `_record_capture_status`'s in-flight `elif` into
+    an `if` (it then overwrites the quota record too).
+    """
+    root = _spool(tmp_path, sessions=2)
+    quota_body = json.dumps({"detail": {
+        "code": "quota_exceeded", "message": "graph at its point allowance",
+        "resource": "points", "used": 10, "limit": 10}})
+    calls = {"n": 0}
+
+    def post(_payload):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return PostOutcome(ok=False, status=409, detail=IN_FLIGHT_BODY)
+        return PostOutcome(ok=False, status=402, detail=quota_body)
+
+    summary = flush_spool(root, post, now=1000.0, sleep=lambda _s: None)
+
+    assert summary.in_flight is not None and summary.quota is not None
+    status = read_capture_status(root)
+    assert status["state"] == "blocked"
+    assert status["reason"] == "quota_exceeded"
+    assert status["status"] == 402
+    line = capture_health_line(root, api_key="k").line
+    assert "402 quota" in line, line

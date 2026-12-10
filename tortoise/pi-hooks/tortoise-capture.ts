@@ -7876,28 +7876,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           ...(summary.quota.detail ? { detail: summary.quota.detail.slice(0, 500) } : {}),
           updated_at: new Date().toISOString(),
         };
-      } else if (summary.attempted > 0 && !summary.capacity && !summary.inFlight) {
-        // Some POST was ATTEMPTED and none of them was refused for quota, so the
-        // recorded cause is superseded: the marker is the LAST OBSERVED
-        // 402, not a permanent verdict. Without this, a box that was
-        // quota-blocked yesterday and is now `ECONNREFUSED`/500ing keeps
-        // telling its operator to buy points — the same misdiagnosis as #2100
-        // in mirror image (found in review cycle 2; `updated_at` was written
-        // and never read).
-        //
-        // Note what this does NOT claim: a REPLAY 2xx is accepted without the
-        // points gate (`hosted_api`: `if (not session_existed or
-        // retry_failed_capture) and not store_only`), so a 2xx is evidence the
-        // server accepted a capture, not proof the allowance lifted. The window
-        // is one pass wide: a still-exhausted quota refuses the NEXT attempt
-        // and re-marks it in the same pass that attempted it.
-        next = {
-          version: 1,
-          state: "ok",
-          updated_at: new Date().toISOString(),
-        };
-      }
-      if (summary.capacity) {
+      } else if (summary.capacity) {
         // #14350: the box is at its capture ceiling. Recorded as BLOCKED with the
         // server's own 429 so `capture: BLOCKED (n queued, 429 capture capacity)`
         // names the cause — the same durable half the quota arm gets, for the same
@@ -7915,8 +7894,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
             : {}),
           updated_at: new Date().toISOString(),
         };
-      }
-      if (summary.inFlight && !summary.capacity) {
+      } else if (summary.inFlight) {
         // #14700: the same durable half the quota and capacity arms get, for the
         // same reason — the hook that fired this drain throws its stderr away, so
         // a console line alone leaves the next process to re-POST to find out why
@@ -7927,13 +7905,18 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         // attempts a POST supersedes it, and the health line clears it when the
         // queue empties.
         //
-        // ⛔ `&& !summary.capacity` IS THE PRECEDENCE, and it matches the Python
-        // twin's `elif` chain: BOTH fields can be set in one pass (entry A refused
-        // 409 in flight, entry B refused 429 at the box ceiling), and the box-level
-        // cause must win — telling an operator "nothing is wrong with the box,
-        // retry shortly" about a saturated box is #14700's misdiagnosis in mirror
-        // image. Without the guard the two legs also FLAP over the one shared
-        // `status.json`, each pass overwriting the other's cause (found in review).
+        // ⛔ THIS IS A CHAIN, AND THE ORDER IS THE CONTRACT: quota → capacity →
+        // in-flight → ok — the Python twin's `elif` order in
+        // `capture_spool._record_capture_status`, arm for arm. More than one arm can
+        // fire in a single pass (entry A refused 409 in flight, entry B refused 429
+        // at the box ceiling, entry C refused 402 for the org's allowance), and the
+        // cause that needs a HUMAN must beat the one that clears itself: reporting
+        // "nothing is wrong with the box, retry shortly" about an exhausted
+        // allowance — or about a saturated box — is #14700's misdiagnosis in mirror
+        // image. Per-arm guards (`!summary.capacity`) were tried first and are the
+        // wrong shape: each one leaves the NEXT arm unguarded, so the two legs FLAP
+        // over the ONE shared `status.json`, each pass overwriting the other's cause
+        // (found in review, cycles 2 and 3).
         next = {
           version: 1,
           state: "blocked",
@@ -7942,6 +7925,25 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           ...(summary.inFlight.detail
             ? { detail: summary.inFlight.detail.slice(0, 500) }
             : {}),
+          updated_at: new Date().toISOString(),
+        };
+      } else if (summary.attempted > 0) {
+        // Some POST was ATTEMPTED and none of the three refusal arms fired, so the
+        // recorded cause is superseded: the marker is the LAST OBSERVED refusal,
+        // not a permanent verdict. Without this, a box that was quota-blocked
+        // yesterday and is now `ECONNREFUSED`/500ing keeps telling its operator to
+        // buy points — the same misdiagnosis as #2100 in mirror image (found in
+        // review cycle 2; `updated_at` was written and never read).
+        //
+        // Note what this does NOT claim: a REPLAY 2xx is accepted without the
+        // points gate (`hosted_api`: `if (not session_existed or
+        // retry_failed_capture) and not store_only`), so a 2xx is evidence the
+        // server accepted a capture, not proof the allowance lifted. The window
+        // is one pass wide: a still-exhausted quota refuses the NEXT attempt
+        // and re-marks it in the same pass that attempted it.
+        next = {
+          version: 1,
+          state: "ok",
           updated_at: new Date().toISOString(),
         };
       }

@@ -1178,9 +1178,16 @@ def _retry_after_seconds(detail: str) -> float | None:
     """The server's ``Retry-After`` value from a refusal body, or ``None``.
 
     TOTAL over every shape: an unparseable body, a JSON scalar, a nested
-    ``detail`` object, a string, a negative or non-finite number — each answers
+    ``detail`` object, a string, a negative or non-finite number, and — since
+    #14700 made this reachable from a ``409`` body as well as a ``429`` one — an
+    integer too large to represent as a float (``10**400``: ``float()`` raises
+    ``OverflowError``, which the string branch never had to carry). Each answers
     ``None`` (the caller then falls back to its own bounded cadence) rather than
-    raising inside the drain's per-entry guard.
+    raising inside the drain's per-entry guard: the guard records
+    ``entry_failed`` and leaves the durable record at ``ok``, which is the exact
+    silent PASS #14700 exists to remove. The Pi leg is total on the same input
+    (``retryAfterFrom`` gates on ``Number.isFinite``), so a raise here is also a
+    cross-leg asymmetry.
     """
     if not detail:
         return None
@@ -1199,9 +1206,13 @@ def _retry_after_seconds(detail: str) -> float | None:
         if isinstance(value, bool):
             number = None
         elif isinstance(value, (int, float)):
-            number = float(value)
+            # #14700 review: an oversized JSON integer cannot convert to a float
+            # (`OverflowError`), and a refusal whose DELAY is unrepresentable is
+            # still a refusal — it must not raise on the per-entry path.
+            with contextlib.suppress(OverflowError, TypeError, ValueError):
+                number = float(value)
         elif isinstance(value, str):
-            with contextlib.suppress(ValueError):
+            with contextlib.suppress(ValueError, OverflowError):
                 number = float(value)
         if number is not None and math.isfinite(number) and number >= 0:
             return number
