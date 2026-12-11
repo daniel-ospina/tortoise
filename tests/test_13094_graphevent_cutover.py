@@ -27,6 +27,7 @@ so a new statement fails loudly here rather than silently answering nothing.
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -983,6 +984,23 @@ def _seed(store, graph, graph_rows, record_rows):
 def _payload_triple(seq):
     return (seq, f"ev-{seq}", "PointAdded")
 
+def _peer_claim(key: tuple, *, age: float = 0.0) -> int:
+    """Take a FELLOW caller's in-flight census claim on ``key``, as the code does.
+
+    Goes through the real `_claim_census` so the test cannot drift from the claim's
+    own shape; ``age`` back-dates it to simulate a lease that lapsed without ever
+    releasing (a killed walk), which is the state the lease exists for.
+
+    Returned token is what a release must match — a superseded walker's release must
+    NOT free the current owner's slot (`#15857` review round 7).
+    """
+    token = er._claim_census(key)
+    assert token is not None, "the key was already claimed"
+    if age:
+        with er._COVERAGE_LOCK:
+            er._COVERAGE_INFLIGHT[key] = (time.monotonic() - age, token)
+    return token
+
 
 # ── 1. the gate: short record → every record reader refuses; backfill heals ──
 def test_record_read_and_record_only_refuse_when_record_is_short_and_self_heal_after_backfill(
@@ -1769,8 +1787,6 @@ def test_a_live_census_slot_serves_the_last_verdict_instead_of_a_second_walk(
     verdict, whose staleness is bounded by the peer's walk. The claim is
     TIME-BOUNDED, so a walk that dies cannot pin a verdict for ever.
     """
-    import time
-
     graph = _Graph()
     proj = _proj(graph)
     _seed(store, graph, [_payload_triple(1)], [_payload_triple(1)])
@@ -1783,7 +1799,7 @@ def test_a_live_census_slot_serves_the_last_verdict_instead_of_a_second_walk(
     checked_at, verdict = er._COVERAGE[key]
     er._COVERAGE[key] = (checked_at - 10_000.0, verdict)
     graph.queries.clear()
-    er._COVERAGE_INFLIGHT[key] = time.monotonic()
+    peer = _peer_claim(key)
     try:
         assert er.require_record_coverage(proj).verified, (
             "a live claim means a peer is already re-measuring: the answer must be "
@@ -1791,7 +1807,7 @@ def test_a_live_census_slot_serves_the_last_verdict_instead_of_a_second_walk(
         assert not [q for q in graph.queries if "RETURN count(e)" in q], (
             "the follower started its own census")
     finally:
-        del er._COVERAGE_INFLIGHT[key]
+        er._release_census(key, peer)
 
     # …and once that claim is gone, the expired verdict IS re-taken
     checked_at, verdict = er._COVERAGE[key]
@@ -1899,7 +1915,6 @@ def test_a_live_census_with_nothing_servable_refuses_instead_of_walking_again(
     its own whole-graph walk plus full record stream. At the store's cap that is
     N x O(graph) on the serving path, the OOM the worker was meant to avoid.
     """
-    import time
 
     graph = _Graph()
     proj = _proj(graph)
@@ -1910,7 +1925,7 @@ def test_a_live_census_with_nothing_servable_refuses_instead_of_walking_again(
     # an invalidation clears BOTH maps, then a peer claims the census
     er.reset_coverage_cache()
     assert not er._COVERAGE
-    er._COVERAGE_INFLIGHT[key] = time.monotonic()
+    peer = _peer_claim(key)
     try:
         graph.queries.clear()
         with pytest.raises(event_store.RecordCoverageRefused):
@@ -1918,18 +1933,50 @@ def test_a_live_census_with_nothing_servable_refuses_instead_of_walking_again(
         assert not [q for q in graph.queries if "RETURN count(e)" in q], (
             "the follower ran its own whole-feed census instead of refusing")
     finally:
-        del er._COVERAGE_INFLIGHT[key]
+        er._release_census(key, peer)
 
     # the lease is what makes the refusal BOUNDED: a claim that never released
     # (a killed walk) must not wedge the tenant beyond it
-    er._COVERAGE_INFLIGHT[key] = time.monotonic() - (
-        er.COVERAGE_CENSUS_LEASE_SECONDS + 1.0)
+    peer = _peer_claim(key, age=er.COVERAGE_CENSUS_LEASE_SECONDS + 1.0)
     try:
         assert er.require_record_coverage(proj).verified, (
             "a lapsed lease must be reclaimable — otherwise one dead walk would "
             "refuse the tenant for the life of the process")
     finally:
-        er._COVERAGE_INFLIGHT.pop(key, None)
+        er._release_census(key, peer)
+
+
+def test_a_superseded_walk_releasing_its_slot_does_not_free_the_new_owner(
+        store):
+    """A release belongs to the CLAIM that took it (`#15857` review round 7).
+
+    The slot is reclaimed after a lease lapse (and revoked outright by
+    `reset_coverage_cache`), but the ORIGINAL walker keeps running with its own
+    "I am the owner" flag. An unconditional release let that late `finally` delete
+    the NEW owner's claim, so each completion freed a slot it did not hold and the
+    concurrency climbed past the bound the map exists to enforce — the N-walk
+    stampede, reached through the mechanism meant to prevent it.
+    """
+    graph = _Graph()
+    proj = _proj(graph)
+    _seed(store, graph, [_payload_triple(1)], [_payload_triple(1)])
+    assert er.require_record_coverage(proj).verified
+    key = next(iter(er._COVERAGE))
+
+    # A walk claims, its lease lapses, a SECOND walk claims the same key.
+    first = _peer_claim(key, age=er.COVERAGE_CENSUS_LEASE_SECONDS + 1.0)
+    second = er._claim_census(key)
+    assert second is not None and second != first
+
+    # The superseded walker finishes LAST. Its release must be a no-op.
+    er._release_census(key, first)
+    assert er._COVERAGE_INFLIGHT.get(key, (0.0, None))[1] == second, (
+        "the superseded walker freed the CURRENT owner's claim, so a third walker "
+        "would now be admitted")
+
+    # …and the owner's own release still works.
+    er._release_census(key, second)
+    assert key not in er._COVERAGE_INFLIGHT
 
 
 def test_backfill_copies_an_absent_payload_as_absent_never_as_an_empty_dict(

@@ -1744,7 +1744,7 @@ _COVERAGE_LOCK = threading.Lock()
 #: (`COVERAGE_VERIFIED_TTL_SECONDS`).
 _COVERAGE_GENERATION = 0
 
-#: Census keys a walk is IN FLIGHT for, with the monotonic time it was claimed.
+#: Census keys a walk is IN FLIGHT for, mapped to ``(claimed_at, token)``.
 #: ⛔ ONE WALK PER TENANT AT A TIME (`#15857` review, P2). Without it, N polls that
 #: arrive at the same expiry instant each start their own whole-feed two-store
 #: census — so the published cost ("once per window per worker") was false exactly
@@ -1756,7 +1756,18 @@ _COVERAGE_GENERATION = 0
 #: must not be able to pin a verdict forever — an entry older than
 #: :data:`COVERAGE_CENSUS_LEASE_SECONDS` is treated as dead, so a killed walk costs
 #: at most one lease, never the unbounded staleness this file exists to close.
-_COVERAGE_INFLIGHT: dict[tuple[str, str, str, str, str], float] = {}
+#: ⛔ AND IT CARRIES AN OWNERSHIP TOKEN (`#15857` review round 7). Without one, the
+#: END of a superseded walk popped whoever held the slot: a claim reclaimed after a
+#: lease lapse (or revoked by `reset_coverage_cache`) left the ORIGINAL walker alive
+#: with no entry to release, so its `finally` deleted the CURRENT owner's claim and
+#: admitted a third walker — the N-walk stampede this map exists to prevent, reached
+#: by the mechanism meant to prevent it. A release now only succeeds for the token
+#: that claimed:
+_COVERAGE_INFLIGHT: dict[tuple[str, str, str, str, str], tuple[float, int]] = {}
+
+#: Monotonic source of the ownership tokens above. Process-local and never reused, so
+#: a token identifies one CLAIM rather than one key.
+_COVERAGE_CLAIM_NEXT = 0
 
 #: How long an in-flight census CLAIM stays live (seconds).
 #: ⛔ IT BOUNDS A LEASE, NOT A VERDICT (`#15857` review, P2/P1). A walk that returns,
@@ -1831,37 +1842,56 @@ def _coverage_generation() -> int:
         return _COVERAGE_GENERATION
 
 
-def _claim_census(key: tuple[str, str, str, str, str] | None) -> bool:
-    """Claim the in-flight slot for ``key``; ``True`` when THIS caller owns it.
+def _claim_census(key: tuple[str, str, str, str, str] | None) -> int | None:
+    """Claim the in-flight slot for ``key``; the TOKEN when this caller owns it.
 
     ⛔ NON-BLOCKING BY DESIGN. The serving path must never WAIT on a peer's
     whole-feed walk: a follower uses the last verdict instead (see
     :data:`_COVERAGE_INFLIGHT`), which is the same staleness the window already
     accepts. A stale claim is reclaimable, so a killed walk cannot wedge a key.
+
+    The token is what makes the OWNER identifiable: a re-claim after a lapse, or a
+    revocation by :func:`reset_coverage_cache`, produces a different token, so the
+    superseded walker's release cannot free the new owner's slot.
     """
     if key is None:
-        return False
+        return None
+    global _COVERAGE_CLAIM_NEXT
     now = time.monotonic()
     with _COVERAGE_LOCK:
-        claimed_at = _COVERAGE_INFLIGHT.get(key)
-        if claimed_at is not None and now - claimed_at <= COVERAGE_CENSUS_LEASE_SECONDS:
-            return False
-        _COVERAGE_INFLIGHT[key] = now
-        return True
+        held = _COVERAGE_INFLIGHT.get(key)
+        if held is not None and now - held[0] <= COVERAGE_CENSUS_LEASE_SECONDS:
+            return None
+        _COVERAGE_CLAIM_NEXT += 1
+        token = _COVERAGE_CLAIM_NEXT
+        _COVERAGE_INFLIGHT[key] = (now, token)
+        return token
 
 
-def _release_census(key: tuple[str, str, str, str, str] | None) -> None:
-    if key is None:
+def _release_census(key: tuple[str, str, str, str, str] | None,
+                    token: int | None) -> None:
+    """Release ``key`` ONLY if ``token`` is still its owner.
+
+    ⛔ AN UNCONDITIONAL POP WAS A BUG, not a simplification (`#15857` review round
+    7): the slot may have been re-claimed (lease lapse) or revoked
+    (`reset_coverage_cache` deletes it and the recovering walker re-claims), and the
+    first walker's late release then dropped the SECOND owner's claim — every
+    completion freeing a slot it did not hold, so concurrency climbed past the
+    bound this map exists to enforce.
+    """
+    if key is None or token is None:
         return
     with _COVERAGE_LOCK:
-        _COVERAGE_INFLIGHT.pop(key, None)
+        held = _COVERAGE_INFLIGHT.get(key)
+        if held is not None and held[1] == token:
+            del _COVERAGE_INFLIGHT[key]
 
 
 def _cached_coverage(key: tuple[str, str, str, str, str]) -> CoverageVerdict | None:
     now = time.monotonic()
     with _COVERAGE_LOCK:
         entry = _COVERAGE.get(key)
-        claimed_at = _COVERAGE_INFLIGHT.get(key)
+        held = _COVERAGE_INFLIGHT.get(key)
     if entry is None:
         return None
     checked_at, verdict = entry
@@ -1869,8 +1899,8 @@ def _cached_coverage(key: tuple[str, str, str, str, str]) -> CoverageVerdict | N
     #: A peer is re-measuring this key right now: the last verdict is worth more
     #: than a second whole-feed walk, and its staleness ends when that walk does
     #: (or when its lease lapses, which is what keeps a dead walk from pinning it).
-    measuring = (claimed_at is not None
-                 and now - claimed_at <= COVERAGE_CENSUS_LEASE_SECONDS)
+    measuring = (held is not None
+                 and now - held[0] <= COVERAGE_CENSUS_LEASE_SECONDS)
     if not verdict.verified or verdict.verdict in _COVERAGE_EXPIRING:
         # an unverified verdict is a refusal; the expiring kind is cheap to re-take
         return verdict if measuring or age <= COVERAGE_TTL_SECONDS else None
@@ -2093,8 +2123,8 @@ def verify_record_coverage(proj: Any = None, *,
     # wait: the cached check above already returned the last verdict for a live
     # claim. `force` also measures when a peer owns the claim — the caller asked for
     # a fresh measurement, and it does not disturb the owner's slot.
-    claimed = _claim_census(key) if key is not None else False
-    if key is not None and not claimed and not force:
+    claimed = _claim_census(key)
+    if key is not None and claimed is None and not force:
         # ⛔ A LIVE CLAIM AND NOTHING SERVABLE: a peer is already walking this tenant
         # and there is no verdict to hand out — the entry was just INVALIDATED (a
         # refused mirror write) or this is a cold start. Measuring anyway is exactly
@@ -2126,8 +2156,8 @@ def verify_record_coverage(proj: Any = None, *,
             return (_remember_coverage(key, answer, generation)
                     if key is not None else answer)
         finally:
-            if claimed:
-                _release_census(key)
+            if claimed is not None:
+                _release_census(key, claimed)
 
     try:
         graph_count = event_store.graph_event_count(g)
