@@ -24474,6 +24474,21 @@ class TortoiseSDK:
                 "offer no single verb for this pair — pass relation='<verb>' "
                 "(a structural predicate from the writer's set, or any verb a "
                 "pack declares).")
+        # ── #14936 review P1-C: A QUALIFIED PREDICATE IS NEVER WRITTEN BARE ──
+        # `access` says HOW the doer uses the thing (read/write/read-write) and
+        # that qualifier has no home on this verb (§9.6: the structural mint
+        # takes no property parameter, and an SDK parameter would itself be a
+        # surface change). So this door REFUSES it rather than writing an
+        # unqualified `access`, which asserts no more than `dependsOn`/`uses`
+        # under another name (ONTOLOGY §8, #15642). The qualified channel is the
+        # RELATION RECORD (extraction/narrative), where `qualifier` is validated
+        # before the edge is planned; its writer reaches the private
+        # `_create_edge` for exactly this reason. ONE rule for every generic
+        # door — `pack_registry.bare_edge_refusal`.
+        from .pack_registry import bare_edge_refusal
+        _bare_refusal = bare_edge_refusal(rel)
+        if _bare_refusal is not None:
+            raise ValueError(f"link_entities: {_bare_refusal}")
 
         # What each arm can actually RECORD (#4282). A parameter the caller set
         # that the chosen writer has no home for is refused by `_dispatch`
@@ -30977,13 +30992,15 @@ class TortoiseSDK:
         ``create_direct_edge``'s refusal.
         """
         # #4937 (F1 ruling on #2552, 2026-09-23): MITIGATES is NOT an operator
-        # kind — a mitigation damps the operator bridge it attacks
-        # ((op:Point {is_operator:true})-[:mitigated_by]->(m:Point); the
-        # `strength` it carries is the LEGACY #2315 number, GRADED onto the
-        # closed `decrease` ladder of the signed modulator (#14936): 0.10 ⇒
-        # ×0.80, 0.30 ⇒ ×0.625, 0.50 ⇒ ×0.50 at full premise confidence. ⛔ the
-        # superseded `w_eff = w × (1 − strength)` is exact only at 0.20 / 0.375 /
-        # 0.50, so it is not the arithmetic to reason from). It
+        # kind — a mitigation modulates the operator bridge it attacks
+        # ((op:Point {is_operator:true})-[:mitigated_by]->(m:Point),
+        # w_eff = w × m, weights.py::compute_operator_weight — a ladder cell,
+        # NOT the superseded #2315 `1 - strength`). The `strength` a legacy
+        # caller passes IS that #2315 number, GRADED onto the closed `decrease`
+        # ladder of the signed modulator (#14936): 0.10 ⇒ ×0.80, 0.30 ⇒ ×0.625,
+        # 0.50 ⇒ ×0.50 at full premise confidence. ⛔ the superseded
+        # `w_eff = w × (1 − strength)` is exact only at 0.20 / 0.375 / 0.50, so
+        # it is not the arithmetic to reason from). It
         # has no op_type and no bridge, so it cannot be spelled as an operator
         # here. Refuse loudly and NAME the correct path — a bare
         # "invalid op_type" leaves the caller with no route to the mechanism.
@@ -30993,7 +31010,10 @@ class TortoiseSDK:
                 "the operator bridge it attacks — create the IMPL/NAND operator "
                 "first, then call sdk.mitigate_operator(id=<operator id>, "
                 "reason=..., strength=0.10..0.50) (MCP: "
-                "tortoise_mitigate_operator) to attach the dampener."
+                "tortoise_mitigate_operator) to attach the dampener. The legacy "
+                "`strength` reads as the DECREASE ladder (0.10-0.29 => x0.80, "
+                "0.30-0.44 => x0.625, 0.45-0.50 => x0.50); prefer "
+                "charge=/magnitude= for the closed pair."
             )
         if op_type not in ("IMPL", "NAND", "coherence", "composedOf",
                            "decomposesInto", "contains", "wraps"):
@@ -31955,7 +31975,8 @@ class TortoiseSDK:
         re-assertion RETRACTS a previously declared pair (the two spellings are
         one declaration, and the later write governs — #15666 review P1): the
         call stores the number, clears ``mitigation_charge``/``_magnitude``, and
-        the weight the caller asked for is the weight EP prices.
+        the weight the caller asked for is the weight EP prices. That removal is
+        also the only way to go back to a dampener.
 
         The declaration is NOT how true the reason is and is NOT fused into the
         mitigation point's Beta prior (#2199 knock-on decision 3 — the
