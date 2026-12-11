@@ -2459,38 +2459,51 @@ _SDKISH = re.compile(r"(?i)(?:^|_)sdk\d*(?:_|$)")
 DECLARATION = ROOT / "tortoise" / "__all__.py"
 
 
+def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
+    """Extract string literals from the top-level ``__all__`` binding without exec."""
+    tree = ast.parse(src)
+    for node in tree.body:
+        target_names: list[str] = []
+        value = None
+        if isinstance(node, ast.Assign):
+            target_names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            target_names = [node.target.id]
+            value = node.value
+        if "__all__" in target_names and value is not None:
+            names = ast.literal_eval(value)
+            if not isinstance(names, (tuple, list, set, frozenset)) or not all(
+                isinstance(x, str) for x in names
+            ):
+                raise SystemExit(f"unexpected __all__ value in {origin}")
+            return set(names) - {"Tortoise"}
+    raise SystemExit(f"no top-level `__all__` in {origin}")
+
+
 def approved_methods(rev: str | None = None) -> set[str]:
     """The owner-approved set, read from the declaration — never re-typed here.
 
-    ``rev`` reads `tortoise/__all__.py` at that revision instead of the working tree.
-
-    ⛔ THE TWO SIDES OF `off_surface_names` MUST COME FROM THE SAME TREE (#15886). The
-    subtraction is `public methods on TortoiseSDK at SWEEP_BASE` minus `approved names`, and
-    reading the second side from the WORKING TREE made a surface RENAME look like a new
-    off-surface method: PR #15842 renamed the approved row `mine_knowledge_from_session` ->
-    `ingest_knowledge`, so the OLD spelling (still public at the pinned base, and no longer on
-    today's approval list) appeared in the map as a 67th name — and the non-vacuity guard below
-    then failed EVERY `--check`, on `main` as much as on a PR, with exit 2. MEASURED: the
-    `surface-guard` required check is `failure` on `main` at `32e88853cb9a` (run 48698650768,
-    job 149729040051), step "The privatisation sweep's check reports no typed reference left".
-    A rename is not a privatisation, and the sweep's rewrite would have pointed callers at a
-    private spelling (`_mine_knowledge_from_session`) that no tree has ever defined.
-
-    So: a base-rev derivation compares the base with ITSELF, and the working-tree path (the
-    default, and what `--plan`/`--apply`/`--report` use) is unchanged.
+    When `rev` is given (#15860), reads `tortoise/__all__.py` at THAT revision so
+    `rename_map(rev=SWEEP_BASE)` compares `sdk.py` and `__all__.py` from the SAME
+    commit rather than mixing `SWEEP_BASE`'s class with the live working tree's
+    declaration (which breaks whenever a later PR renames an approved method).
     """
     if rev is not None:
-        # ⛔ PARSED, NOT EXECUTED: a tree you are only READING must never run in this process.
-        # The defaults path below executes the working-tree module for compatibility with the
-        # tests that import it by path; a historical revision has no such reason.
-        tree = ast.parse(_declaration_source(rev))
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and any(
-                    isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets):
-                return set(ast.literal_eval(node.value)) - {"Tortoise"}
-        raise SystemExit(
-            f"no top-level `__all__` literal in tortoise/__all__.py at {rev!r} — the approved "
-            "surface cannot be read from that tree.")
+        out = subprocess.run(
+            ["git", "show", f"{rev}:tortoise/__all__.py"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if out.returncode != 0:
+            raise SystemExit(
+                f"cannot read tortoise/__all__.py at {rev!r}: {out.stderr.strip()}"
+            )
+        return _declaration_names_from_source(
+            out.stdout, origin=f"{rev}:tortoise/__all__.py"
+        )
+
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("_sweep_approved_declaration", DECLARATION)
@@ -2559,14 +2572,8 @@ def class_bindings(src: str | None = None) -> dict[str, str]:
 
 
 def off_surface_names(src: str | None = None, rev: str | None = None) -> list[str]:
-    """Public methods on `TortoiseSDK` that are NOT on the approved surface.
-
-    ⛔ `rev` and `src` MUST DESCRIBE THE SAME TREE — a class read from a revision is
-    subtracted from THAT revision's approval list, never from the working tree's (#15886,
-    see `approved_methods`). Mixing the two turns every surface rename into a phantom
-    off-surface name, and the sweep then offers to privatise a spelling nothing defines.
-    """
-    approved = approved_methods(rev)
+    """Public methods on `TortoiseSDK` that are NOT on the approved surface."""
+    approved = approved_methods(rev=rev)
     public = {
         n.name
         for n in class_body(src).body
