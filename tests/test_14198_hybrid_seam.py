@@ -33,7 +33,6 @@ from tortoise.connection_dispatch import (
     TRIAGE_LABELS,
     _content_symbols,
     _ordered_identity,
-    _provenance_line,
     _same_source,
     dispatch_connections,
     question_scope,
@@ -855,39 +854,53 @@ class TestTheCaptureBatchCarriesNoSourceIdentity:
     numbers cannot see: the eval LABELS each point with a `source_ref` carrying the case's
     `author`, and `extractor_v2`'s `dispatch_connections(complete_list)` stamps nothing
     (`connection_dispatch.nand_candidates` says so in its own comment, with the reason).
-    Measured at `#15808`: conflicts `16/17` labelled, `11/17` unlabelled, `report-005` back
+    Measured at `#15808`: conflicts `15-16/17` labelled, `11/17` unlabelled, `report-005` back
     in the false-alarm list. Filed as `#15892`; the assertions below pin the MECHANISM of
     that gap so it cannot drift silently while the README still claims parity.
     """
 
     def test_an_unlabelled_capture_takes_the_no_identity_arm_and_never_guard_five(self) -> None:
-        pair = batch("The lease says 1000.", "The lease now says 1200.")
+        # ⛔ ASSERTED THROUGH THE SEAM, not on a fixture: the claim is about what the MODEL IS
+        # ASKED on the capture path, so it is read off the message the rung actually receives.
+        # An earlier cut of this arm asserted `"source_ref" not in point` on `batch()`'s own
+        # output — a tautology (the helper only stamps when asked to) that would have stayed
+        # green if `extractor_v2` ever started supplying a source (#15808 review cycle 2, P2).
+        calls: list[dict] = []
         scope = {"same_author": True}
-        # The capture really is unlabelled: the assertion above this one is the caller's
-        # shape, not a synthetic stub.
-        assert all("source_ref" not in p for p in pair["points"]), (
-            "this fixture is meant to be the capture's shape — no source on either point")
-
+        pair = batch("The lease says 1000.", "The lease now says 1200.")
         assert _same_source(pair["points"][0], pair["points"][1], scope) is True, (
             "the both-unstated arm is an ASSUMPTION (_same_source's own words) and must "
             "stay `True`; flipping it would forbid the single-capture replacement the "
             "ruling exists to allow")
-        sentence = _provenance_line(
-            pair["points"][0], pair["points"][1], scope)
-        assert sentence.startswith("No source identity distinguishes the two sides"), (
-            "the capture is told THIS, not `SAME standing source/conversation.` and not "
-            f"the cross-source ruling — got {sentence[:60]!r}")
+
+        out = dispatch_connections(
+            pair, escalate=stub_label(NLI_ENTAILMENT, calls=calls))
+        asked = " ".join(c["text"] for c in calls)
+        assert asked, "the seam decided without asking the model — nothing was measured"
+        assert "No source identity distinguishes the two sides" in asked, (
+            "the CAPTURE is told this sentence, and it is the only provenance steer it "
+            f"ever gets — got: {asked[:200]!r}")
+        assert "DIFFERENT authors/sources" not in asked, (
+            "an unlabelled pair must never be told the cross-source ruling — that would "
+            "claim an identity the batch does not carry")
+        # …and therefore guard 5's precondition cannot hold, so a replacement is not refused
+        # by CODE on the capture path — the sentence is the whole steer there.
+        assert not any(os.get("provenance_downgraded") for os in out.get("nand", [])), out
 
     def test_guard_five_is_reachable_ONLY_where_a_source_is_stated(self) -> None:
-        # Labelled with two DIFFERENT sources: guard 5's precondition holds.
+        calls: list[dict] = []
+        # Two DIFFERENT stated sources: guard 5's precondition holds...
         stated = batch("The lease says 1000.", "The lease now says 1200.",
                        source_a="policy.md", source_b="email.md")
         assert _same_source(
             stated["points"][0], stated["points"][1], {"same_author": True}) is False, (
             "two stated, different sources are the ONLY input guard 5 can act on")
-        # …and the sentence that asks for it is the ruling's, not the no-identity one.
-        assert _provenance_line(
-            stated["points"][0], stated["points"][1], {"same_author": True}
-        ).startswith("DIFFERENT authors/sources"), (
+        # …and the pair is told the ruling, so the model and the code gate agree.
+        dispatch_connections(stated, escalate=stub_label(NLI_SUPERSEDE, calls=calls))
+        asked = " ".join(c["text"] for c in calls)
+        assert asked, "the seam decided without asking the model — nothing was measured"
+        assert "DIFFERENT authors/sources" in asked, (
             "a stated cross-source pair must be told the ruling, so the model and the "
-            "code gate are told the same thing")
+            f"code gate are told the same thing — got: {asked[:200]!r}")
+        assert "No source identity distinguishes" not in asked, (
+            "a pair with identity must NOT be told the unlabelled sentence")

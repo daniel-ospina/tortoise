@@ -63,7 +63,7 @@ the rest, NOT `question_scope` alone, which is only generator 2), and the pairs 
 ⛔ **ONE FIELD APART FROM THE CAPTURE — read the shape block under the table before
 quoting any number below.** Every case here is built with a `source_ref` carrying the
 case's `author`; the capture batch carries no source identity at all, so the two ask the
-model different questions (`--shape labelled` vs `--shape production`, measured: `16/17`
+model different questions (`--shape labelled` vs `--shape production`, measured: `15-16/17`
 vs `11/17` conflicts). `--shape production` is the shipped measurement (#15892).
 through `connection_dispatch.triage_pairs` (Guard 1 exact ordered identity → Guard 2 the
 arithmetic leg → `decider` → `escalate` → `held`). The mechanism is a PARAMETER, so an
@@ -87,8 +87,8 @@ itself.
 python3 evals/claim-relations/run.py                       # --mechanism none: no model, no key
 python3 evals/claim-relations/run.py --mechanism jev       # Jev as the closed-choice rung
 python3 evals/claim-relations/run.py --mechanism llm       # the chat model, SAME slot (3 rounds)
-python3 evals/claim-relations/run.py --mechanism llm-escalate  # chat model, escalate slot (1 triage + 1 confirm/write)
-python3 evals/claim-relations/run.py --mechanism jev+llm   # Jev, then the chat model as escalate
+python3 evals/claim-relations/run.py --mechanism llm-escalate --shape production  # chat model, escalate slot (1 triage + 1 confirm/write) — THE SHIPPED MEASUREMENT
+python3 evals/claim-relations/run.py --mechanism jev+llm --shape production   # Jev, then the chat model as escalate
 python3 evals/claim-relations/run.py --all                 # the five-row table
 ```
 
@@ -104,7 +104,7 @@ DECIDER slot, where the ladder asks 3 times and requires 2-of-3 agreement;
 shape `TORTOISE_S3_DISPATCH_ESCALATE=1` alone actually arms on a capture. Measuring only
 the first would describe a mechanism nobody can arm. ⛔ "Asks once" is the TRIAGE call:
 a proposed `contradiction`/`replacement` then pays ONE MORE call, the reasoned confirm
-(`#14198`), which is why the armed row's call count is 117-119 for 83 cases (it was
+(`#14198`), which is why the armed row's call count is 116-120 for 83 cases (it was
 ~124 before the cross-source provenance fix; quote the row, not this sentence).
 
 ⛔ **WHICH ROW TO QUOTE, because the two flags give two profiles.**
@@ -133,17 +133,19 @@ printing the no-model baseline under the model's name.
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
 none           4/17      0/11       0/55      78      0          -      free  0.4-4 s
-llm-escalate  16/17      11/11      3-5/55      0   117-120  0.0083-0.0087  priced  85-116 s
+llm-escalate  15-16/17   11/11      3-5/55      0   116-120  0.0083-0.0087  priced  85-116 s
 ```
 
 ⛔ **ALL THREE CELLS ARE EVERY RUN'S RANGE, AND THIS TABLE MUST AGREE WITH THE PROSE BELOW
-IT.** Line 143 enumerates the runs the range is built from (`4-5` authoring, `3` later,
-`5` at `b0145ec`), so the aggregate min is **3** and the max is **5**; an earlier cut of
-this table stated `4-5/55`, `117-119`, `$0.0084-0.0085`, `85-86 s` — the AUTHORING runs
-only — which silently dropped the widest run from the very row a reader is told to quote.
-The same understatement reached the approval delta below: at `3/55` it is **1-2 worse**
-than the approval's `1-2/55`, not `2-4`. ⛔ Diff the run's own `false_alarm` LIST, which
-names which rows fired; the count alone cannot tell you which.
+IT.** The paragraph under this table enumerates the runs the range is built from (`4-5`
+authoring, `3` later, `5` at `b0145ec`), so the aggregate min is **3** and the max is **5**;
+an earlier cut of this table stated `4-5/55`, `117-119`, `$0.0084-0.0085`, `85-86 s` — the
+AUTHORING runs only — which silently dropped the widest run from the very row a reader is
+told to quote. The same understatement reached the approval delta below: at `3/55` it is
+**1-2 worse** than the approval's `1-2/55`, not `2-4`. ⛔ Diff the run's own `false_alarm`
+LIST, which names which rows fired; the count alone cannot tell you which. ⛔ **NO LINE
+NUMBERS ARE CITED HERE ON PURPOSE** — this block is edited often, and a `Line NN` reference
+is wrong on arrival, which is the one class of claim `AGENTS.md` forbids outright.
 
 ⛔ **RE-MEASURED AT `#14198`'s HYBRID SEAM, AND THE OLD ROWS ARE SUPERSEDED.** The
 `scope` band, the `#15646` attribution leg and the `#15645` continuity reader are GONE:
@@ -154,16 +156,18 @@ else, which is the fail-closed direction the product wants from a box with no cr
 (`llm_choice.is_available()` false). The armed row is the shipped configuration.
 
 Measured on this box with `deepseek-flash` (the provider accepted `deepseek-v4-flash`
-and served `deepseek-flash`), **runs of the SHIPPED provenance wording**:
-**16/17 caught, 11/11 replaced, 3-5/55 false alarms, 0 held, 117-120 calls,
-`$0.0083-0.0087` priced, 85-116 s**. ⛔ **EACH CELL IS EVERY RUN'S RANGE, SO A CELL THAT DID
-NOT MOVE IS A POINT** (`16/17` and `11/11` have agreed in every run so far) — an earlier cut
-of this paragraph said "four consecutive runs" and quoted an aggregate `74-76/83 = 89-92 %`
+and served `deepseek-flash`), **runs of the SHIPPED provenance wording, on the `labelled`
+shape**: **15-16/17 caught, 11/11 replaced, 3-5/55 false alarms, 0 held, 116-120 calls,
+`$0.0083-0.0087` priced, 85-116 s**. ⛔ **EACH CELL IS EVERY RUN'S RANGE.** `11/11` has
+agreed in every run so far, so THAT cell is a point; ⛔ **`caught` is NOT** — a cycle-2
+re-run measured `15/17` twice out of four (`report-002` → `neutral`), so the conflict cell
+is a RANGE and an earlier cut of this paragraph wrongly called it a point. An earlier cut
+also said "four consecutive runs" and quoted an aggregate `74-76/83 = 89-92 %`
 that no single run produced; the row above is the artefact, and it is what a re-run should
-be compared against. ⛔ **THE FALSE-ALARM AND COST CELLS ARE THE ONES THAT MOVE RUN TO RUN**
+be compared against. ⛔ **THE CONFLICT, FALSE-ALARM AND COST CELLS ALL MOVE RUN TO RUN**
 (the authoring lane measured 4-5 and `$0.0084-0.0085`; a later re-run 3, this PR's own run at
 `b0145ec` **5** at `$0.00861` over 120 calls and 115.8 s), so a re-run outside them is
-expected sampling, not a regression — what must NOT move is `caught`/`replaced`, and the case
+expected sampling, not a regression — what must NOT move is `replaced`, and the case
 to diff is the `false_alarm` list, which names which rows fired.
 
 ⛔ **THE ROW ABOVE IS THE `labelled` SHAPE ONLY — AND THE CAPTURE DOES NOT RUN THAT SHAPE.**
@@ -173,7 +177,7 @@ command, same box, same session, `llm-escalate`):
 
 ```text
 shape        caught  replaced  false alarm  fired
-labelled      16/17     11/11      5/55       subjective-003, subjective-004, report-015,
+labelled      15-16/17   11/11      5/55       subjective-003, subjective-004, report-015,
                                             report-021, polarity-001
 production    11/17     11/11      5/55       subjective-003, subjective-004, report-005,
                                             report-015, report-021
@@ -220,14 +224,14 @@ boundary excludes. `_CROSS_SOURCE_PROVENANCE` now names the ruling's two classes
 impersonal standing records → `contradiction`; a person's report or a record against an
 unattributed world fact → `neutral`), and under the LABELLED shape `report-005` — the
 measured false assertion that sentence produced — leaves the `false_alarm` list, while
-conflict recall moves from `13-15/17` into `16/17`. ⛔ **On the `production` shape it comes
+conflict recall moves from `13-15/17` into `15-16/17`. ⛔ **On the `production` shape it comes
 back** (see above): the fix is real, and its reach is the labelled shape.
 
 ⛔ **THE SHIPPED ROW NOW REPRODUCES THE OWNER-APPROVED CONFLICT AND REPLACEMENT NUMBERS,
 AND STILL CARRIES A FALSE-ALARM DELTA — STATED HERE, NOT ABSORBED.** The approval
 (`#14198` comment `7597462470`) records the validated mechanism as `15-16/17` conflicts,
 `10/10` replacements and `2-3/56` false alarms (`1-2/55` excluding `report-028`) over 238
-pairs and 3 independent repeats. At this head, on the **`labelled`** shape: conflicts `16/17`
+pairs and 3 independent repeats. At this head, on the **`labelled`** shape: conflicts `15-16/17`
 — **inside the approved band**; replacements `11/11` — the approval's `10/10` denominator plus
 `report-028`'s approved fixture update, which moved from `nothing` to `replace`; false alarms
 `3-5/55` — **1-4 worse** than the approval's `1-2/55`, on the two classes named below
@@ -302,7 +306,7 @@ measures that: they are the old matcher's output under those three names.
 `#14924` option B), and the paragraph below is the RETIRED matcher's measurement of it —
 read the table above for the current seam: `TORTOISE_S3_DISPATCH_ESCALATE` resolves ON when unset and the
 explicit `=0` is the escape hatch. ⛔ **The row to quote for a capture is the
-`llm-escalate` row in the CURRENT table (`16/17`, `11/11`, `3-5/55`, `117-120` calls,
+`llm-escalate` row in the CURRENT table (`15-16/17`, `11/11`, `3-5/55`, `116-120` calls,
 `$0.0083-0.0087`) — and it is a `labelled`-shape row, so read it with the shape block above
 before you use it for shipped recall: the unlabelled batch a capture really hands over
 measures `11/17`**, NOT the 24-call figure in this historical paragraph** — an earlier cut of

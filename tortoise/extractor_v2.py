@@ -1340,12 +1340,12 @@ def _s3_dispatch_escalate_enabled() -> bool:
     rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus at
     ``#14198``'s hybrid seam, **two consecutive runs of the SHIPPED provenance wording**
     — the row the README holds, quoted as it holds it: **16/17 disagreements caught,
-    11/11 replacements, 3-5 false alarms of 55, 0 held, 117-120 calls,
+    11/11 replacements, 3-5 false alarms of 55, 0 held, 116-120 calls,
     $0.0083-0.0087 priced, 85-116 s**. ⛔ **READ THAT ROW WITH ITS SHAPE: it is measured on
     the eval's LABELLED batch, which stamps a ``source_ref`` the capture batch does not
     carry. On the unlabelled shape this slot really receives, the same command measures
     ``11/17`` caught and ``report-005`` back in the false-alarm list (#15892) — so the
-    ``16/17`` above is this slot given source identity, and it is NOT the capture's recall
+    ``15-16/17`` above is this slot given source identity, and it is NOT the capture's recall
     until the batch's items carry an episode identity.** ⛔ THOSE NUMBERS ARE PER-RUN
     RANGES, NOT AN AGGREGATE: an earlier cut of this paragraph said "four consecutive
     runs" and quoted ``74-76/83 = 89-92 %``, which is not in the README and which no
@@ -1354,19 +1354,21 @@ def _s3_dispatch_escalate_enabled() -> bool:
     cross-source provenance sentence used to order ``contradiction`` for EVERY
     ``author: different`` pair, including the report-vs-world class the ``#14924``
     ruling's boundary excludes; scoping it dropped ``report-005`` out of the LABELLED
-    false-alarm list and moved recall to ``16/17``. ⛔ THE CALL AND COST FIGURES
+    false-alarm list and moved recall to ``15-16/17``. ⛔ THE CALL AND COST FIGURES
     ARE NOT THE RETIRED MATCHER'S and differ by an order of magnitude, which is the
     point: the matcher pre-filtered pairs with a declared word list before any model was
     asked (``24 calls``), while the seam asks the four-way question of EVERY pair and
-    then confirms every proposed write (``117-119 calls``). Quoting the old row for this
+    then confirms every proposed write (``116-120 calls``). Quoting the old row for this
     slot understated the shipped default's cost ~18x.
 
     The false alarms, BY CLASS (the README carries the table; ids from the run's own
     ``false_alarm`` list): ``subjective-003/004`` are the aesthetic pairs the ``#14924``
     ruling says ARE correctly recorded as disagreements; ``report-005`` is record-vs-world
-    and **NO LONGER FIRES** at this head — it is carried because it is the measurement that
-    SUPPORTS the provenance fix (two post-fix runs of an admittedly intermittent statistic
-    is evidence, not proof); ``report-015`` is ONE record naming which of two people is
+    and **NO LONGER FIRES on the `labelled` shape — it STILL FIRES on `production`**, which
+    is the shape this slot really receives (see the shape note above): it is carried because
+    it is the measurement that
+    SUPPORTS the provenance fix on the labelled batch (two post-fix runs of an admittedly
+    intermittent statistic is evidence, not proof); ``report-015`` is ONE record naming which of two people is
     paid (a swapped OBJECT, not two witnesses); ``report-021`` is a
     **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") — the
     update cue is on A, but the label is positional, so a ``replacement`` there names the

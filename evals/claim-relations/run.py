@@ -96,7 +96,7 @@ CASES = json.loads((HERE / "cases.json").read_text())
 #: alone arms on a capture (ON by default since `#15629`), with no decider beside it
 #: because that slot is gated by ``TORTOISE_S3_DISPATCH_JEV``. ⛔ "ONCE" is the triage
 #: call: a proposed `contradiction`/`replacement` then pays ONE MORE call, the reasoned
-#: confirm (`#14198`), which is why the armed row's call count is `117-119` for 83 cases. Measuring only the
+#: confirm (`#14198`), which is why the armed row's call count is `116-120` for 83 cases. Measuring only the
 #: first would describe a mechanism nobody can arm.
 MECHANISMS = ("none", "jev", "llm", "llm-escalate", "jev+llm")
 
@@ -579,6 +579,12 @@ def predict_ok(row: dict) -> bool:
 
 
 def _print_table(reports: list[dict]) -> None:
+    # ⛔ THE SHAPE IS IN THE CAPTION, not only in `--json`. `labelled` and `production` ask
+    # the model DIFFERENT QUESTIONS (`16/17` vs `11/17` conflicts, measured), so a table that
+    # prints a row without saying which batch it came from is the same false PASS in a
+    # prettier font — the reader has no way to tell what they are looking at (#15892).
+    shapes = {report.get("shape") for report in reports}
+    print(f"shape: {'labelled (source identity supplied by the eval)' if shapes == {'labelled'} else '/'.join(sorted(s or '?' for s in shapes))}")
     print(f"{'mechanism':<10}{'caught':>10}{'replaced':>11}{'false alarm':>14}"
           f"{'held':>7}{'calls':>7}{'cost USD':>11}{'cost src':>11}{'wall':>9}")
     for report in reports:
@@ -673,6 +679,7 @@ def main() -> int:
     else:
         report = reports[0]
         print(f"mechanism: {report['mechanism']} ({report['mechanism_label']})   "
+              f"shape: {report.get('shape')}   "
               f"{report['correct']}/{report['items']} = {report['accuracy']:.0%}")
         for band, counts in report["bands"].items():
             print(f"  {band:<12} {counts['correct']}/{counts['items']}")
