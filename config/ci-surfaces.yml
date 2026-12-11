@@ -11487,8 +11487,8 @@ surfaces:
   # every merge, rebase or replayed commit.
   # ⚠️ NEITHER PR COULD SEE IT LOCALLY: each parent tree held exactly one row, so the
   # duplicate existed only in the merged tree — the `merge=union` class this file already
-  # measures in the `#15208`/`#15204` anchor note above (`:4246`: the SAME row at two
-  # DIFFERENT positions survives as TWO rows). The row is declared ONCE, in the `core:`
+  # measures in the `#15208`/`#15204` "ANCHORED HERE" note higher in this same `core:`
+  # block (the SAME row at two DIFFERENT positions survives as TWO rows). The row is declared ONCE, in the `core:`
   # block above; the rationale stays here because it is the fuller record of WHY. Do not
   # re-add a row at this site.
   # #15638: the mitigation becomes a MODULATOR (up or down, neutral exactly 1.0). Lives

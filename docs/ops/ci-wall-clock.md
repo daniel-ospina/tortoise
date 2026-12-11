@@ -256,15 +256,15 @@ plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed s
 90, x 1.5 = 86.5** — **3.5 m** of headroom (the x 1.5 is taken on the 2-dp total, 57.64 m = the 58.64 m this section records less the 1 m the watchdog gave back → 86.46, headroom 90 − 86.46 = 3.54; ⛔ the 1-dp `57.6 × 1.5 = 86.4 / 3.6` overstates the headroom by 0.06 m, the same ROUNDED-SUM path the `59.6` re-cut below forbids), where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
 `test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** at
-this merge head, worst shard **905.3 s** against the 930.0 s boundary. ⛔ **THE MERGE DID NOT MOVE
+this merge head, worst shard **905.8 s** against the 930.0 s boundary. ⛔ **THE MERGE DID NOT MOVE
 THIS TERM: both parents already emitted 31 m.** Measured by packing each parent's OWN manifest
 (`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`; the control is the same call
-on this tree, which returns 12 shards / 905.3 s / every row 31 m — identical to `--emit-push-matrix`):
+on this tree, which returns 12 shards / 905.8 s / every row 31 m — identical to `--emit-push-matrix`):
 `origin/main` `3a26cbbe140a3` (`#15805` merged) **922.3 s → 31 m**, its parent `3a26cbbe140a3^`
 **941.3 s → 32 m**, and this branch's pre-merge head `64dfdcb4d416f` **924.3 s → 31 m**. So `#15805`'s
 wave-2 deletions took main's 32 m tree back to 31 m, this branch's nine deleted pin suites left its
-own parent at 31 m, and the union re-packs below BOTH — **905.3 s**, i.e. **17.0 s** under
-`origin/main`'s 922.3 s and **19.0 s** under this branch's 924.3 s — without crossing a minute. ⛔ The
+own parent at 31 m, and the union re-packs below BOTH — **905.8 s**, i.e. **16.5 s** under
+`origin/main`'s 922.3 s and **18.5 s** under this branch's 924.3 s — without crossing a minute. ⛔ The
 `930.4 s` / `32 m` pairing an earlier cut of this paragraph carried matches NO tree in either
 ancestry — do not restore it. It read **32 m** at the 2026-12-07 head too (the sweep re-packed the
 worst shard from 27 m, and the pre-phase watchdog 10 m → 5 m is what keeps the SUM where it was); the last re-cut recorded
@@ -397,8 +397,8 @@ SNAPSHOTS OF DIFFERENT MAPS, so each is named here with its OWN — attributing 
 a reader who checks the other finds a different minute and stops trusting either: the
 `config/ci-surfaces.yml` HEADER BLOCK carries the trio as a DATED SNAPSHOT of the 2026-11-30 map (its
 own words: `S=12 packs the same map to 27 m`), and the `test_demo_session_read_exclusion_8290.py`
-ROW carries it as a snapshot of the 2026-12-07 sweep head (its own words: `emitted at the 2026-12-07
-sweep head`, a **32 m** emission). NEITHER is a second reading of the shipped tree: that tree emits
+ROW carries it as a snapshot of the 2026-12-07 sweep head — its own words,
+`AT THE 2026-12-07 SWEEP HEAD`, a **32 m** emission. NEITHER is a second reading of the shipped tree: that tree emits
 **31 m** on a `5 m` pre-phase, so the row above (**57.6 m / 86.5 m / 3.5 m**,
 `5 + 31 + 13.64 + 8 = 57.64 m`) is the live trio and both snapshots are history. ⛔ THE S=11 FIGURES ARE RECORDED, NOT CARRIED: they are what made the
 raise necessary, not what the shipped map emits. At the 56.64 m total that clause read `84.9 / 5.1`
@@ -428,7 +428,7 @@ it with the emission rather than restating it, exactly like the trio above.
 (⛔ `10.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 49.64`. The `58.64 m / 2.04 m`
 the `config/ci-surfaces.yml` copies state is TWO DATED SNAPSHOTS of two different maps, and the copy
 carrying the **32 m** head is the `test_demo_session_read_exclusion_8290.py` ROW (the 2026-12-07 sweep —
-its own words: `emitted at the 2026-12-07 sweep head`) — NOT the header block, which states the same
+its own words: `AT THE 2026-12-07 SWEEP HEAD`) — NOT the header block, which states the same
 trio beside a **27 m** emission of the 2026-11-30 map; a reader who checks the block after this sentence
 finds 27 m there and that is the dated copy it is, not a disagreement. Neither is a second reading of
 the shipped tree, so no number above has to agree with either.)
