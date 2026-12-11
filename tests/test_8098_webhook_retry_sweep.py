@@ -1092,3 +1092,57 @@ def test_every_test_the_plan_cites_exists():
     assert not missing, (
         f"the #8098 plan cites {missing}, which neither this module nor any "
         "file under tests/ defines — §5 would claim coverage that cannot run")
+
+
+def test_the_dispatch_is_handed_the_tenant_the_gate_used(
+        sdk_factory, monkeypatch):
+    """#13094 review P2, DISPATCH half: one tenant per sweep pass.
+
+    ``test_the_gate_asks_the_default_graphs_record_tenant`` pins the TARGET's
+    dict. That is only the input: the pass could still DROP the pair on the way
+    to ``_dispatch_webhooks_sync`` and let ``_bind_dispatch_record_tenant``
+    re-resolve the org's default there — the double resolution this carry
+    exists to remove (a ``promote_default_graph`` between the two reads mixes
+    two graphs in one pass, advancing the wrong cursors).
+
+    ⛔ WHY THIS NEEDS ITS OWN ROW (mutation M4): the binding is FAIL-SOFT by
+    design, and every other pass test mocks targets WITHOUT ``record_tenant``
+    (``.get`` answers None either way), so deleting the forwarded argument left
+    the suite GREEN — the forward had no assertion, only the dict did.
+    """
+    sdk = sdk_factory(ensure_schema=True)
+    proj = sdk._get_proj()
+    db = _Db({"g_default"}, {"g_default": 1})
+    _patch_enumeration(monkeypatch, db)
+    monkeypatch.setattr(db, "select_graph", lambda _name: proj.g)
+
+    import tortoise.supabase_control as sc
+
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+    monkeypatch.setattr(sc, "default_graph_id_for", lambda _cp, _org: "gid-default")
+
+    bound: list[tuple[str, str]] = []
+
+    class _BindingSDK(_FakeSDK):
+        def _bind_record_tenant(self, org_id, graph_id):
+            bound.append((org_id, graph_id))
+
+    monkeypatch.setattr(ha, "_make_sdk", lambda **_kw: _BindingSDK(proj))
+    # the DISPATCH must not look the default graph up a second time
+    monkeypatch.setattr(
+        ha, "_bind_default_graph_record_tenant",
+        lambda *_a, **_k: pytest.fail(
+            "the dispatch re-resolved the org's default graph — the pair the "
+            "gate used must be CARRIED, not looked up again"))
+    _inline_daemon(monkeypatch)
+    # the GATE must find the graph due, or there is no target to dispatch
+    monkeypatch.setattr(wd, "due_subscription_count",
+                        lambda _g, *, tenant=None: 1)
+
+    summary = asyncio.run(ha._webhook_retry_sweep_pass())
+
+    assert summary["targets"] == 1, summary
+    assert bound == [("t1", "gid-default")], (
+        "the dispatch was not handed the tenant the gate used — a pass would "
+        "resolve the org's default graph twice")
