@@ -11403,12 +11403,6 @@ surfaces:
   # blocked that PR's REQUIRED `manifest-integrity` check on the merge tree; the
   # same remedy the `test_10015_organisation_account.py` row records for the
   # identical shape.
-  # #15691's props-door suite is registered under `core:` at the top of this
-  # surface (see that header). ⛔ #15007 re-added the SAME row here — a duplicate
-  # list entry, which `ci_selection.py --integrity` reports as manifest drift
-  # (`duplicate entry ... at .surfaces.core[]`) and reds `manifest-integrity` for
-  # every PR. #15822 removed the duplicate (the row above is the original
-  # registration from #15817); the suite stays covered exactly once.
   # #15638: the mitigation becomes a MODULATOR (up or down, neutral exactly 1.0). Lives
   # beside the relation file because both are #14936 ontology changes, but its subject is
   # the weights band, not the vocabulary: the ladder (`MITIGATION_MODULATOR_LADDER`), the
