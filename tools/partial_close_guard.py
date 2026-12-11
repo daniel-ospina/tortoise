@@ -180,7 +180,14 @@ MARKER_STANDDOWN = "partial-close-guard: stood-down"
 #: and a bare quote inserts itself as an empty claim, which takes every later close down the
 #: stand-down arm. The marker counts only when the account that posts it is the one this tool runs as
 #: in Actions (`github.token` ⇒ `github-actions[bot]`); anything else is prose about the guard.
-MARKER_AUTHORS = frozenset({"github-actions[bot]"})
+#: The accounts a marker may be posted by, in **both spellings the two GitHub APIs use** — and that
+#: is not cosmetic. `_issue_json` reads comments with `gh issue view --json comments`, which is the
+#: GraphQL query, and there the Actions app's login is the slug **`github-actions`**; the REST
+#: spelling is `github-actions[bot]` (measured on this repo: `issues/8040/comments` → REST
+#: `github-actions[bot]`, `gh issue view 8040 --json comments` → `github-actions`). Listing only one
+#: spelling made `read_markers` recognise NOTHING in production, so both marker arms were dead and a
+#: second partial close was reopened again — unboundedly. Keep both; a future surface may use either.
+MARKER_AUTHORS = frozenset({"github-actions[bot]", "github-actions"})
 
 _MARKER_RE = re.compile(
     r"<!--\s*(?P<kind>partial-close-guard:\s*(?:reopened|stood-down))"
@@ -483,8 +490,9 @@ def evaluate(issue: int, repo: str | None) -> Decision:
     if not closing:
         return Decision(issue, NO_CLOSING_PR, closing_prs=prs, markers=decision.markers,
                         detail=(f"issue #{issue} was closed with no merge coinciding with its "
-                                f"`closedAt` ({closed_at.isoformat()}), so it was "
-                                f"a HUMAN close and is left alone ({len(prs)} closing ref(s) "
+                                f"`closedAt` ({closed_at.isoformat()}) — a HUMAN close or a "
+                                f"closing keyword in a commit message, neither attributable from "
+                                f"these artifacts, so it is left alone ({len(prs)} closing ref(s) "
                                 f"considered — none merged in the window before the close)"))
 
     # One `gh issue view` for the issue's own rows/criteria, via the reader's own composition.
@@ -544,6 +552,11 @@ def evaluate(issue: int, repo: str | None) -> Decision:
         # of the first, returning `already-handled` silently where the module promises a stand-down
         # note. A redelivery cannot reach this arm at all (the reopen makes the issue OPEN, which
         # takes the early return), so marker-present ∧ CLOSED always means someone closed it again.
+        # ⛔ THIS ARM IS DEFENSIVE, NOT A REDELIVERY PATH. A redelivery cannot reach it: `act()`
+        # reopens before it comments, so a re-run sees `state == OPEN` and returns at the early
+        # `not-closed` exit. Nor can the SAME PR close the issue twice — a merged PR closes once. So
+        # `same` means "a marker names this exact close and the issue is CLOSED again", which no
+        # production path produces; it is kept so a state we cannot imagine cannot double-write.
         same = marker[0] == decision.flagged_pr and marker[1] == _claim_key(unclaimed)
         if same:
             decision.outcome = ALREADY_HANDLED

@@ -54,9 +54,11 @@ The architecture labels are **derived by GitHub from the host at registration** 
 set by hand: the ARM64 VMs register `self-hosted, Linux, ARM64, self-hosted-arm64, ubuntu-latest`,
 and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`. So:
 
-- `ARM64`/`X64` are **ornaments in DEFAULT routing** — exactly five jobs in the default tree name
+- `ARM64`/`X64` are **ornaments in DEFAULT routing** — exactly six jobs in the default tree name
   one (`ci.yml`'s `repo-harnesses`, the #10237 canary below, the two #13596 housekeeping pins
-  `closes-coherence` + `redis-guard`, and the two #14733 selfhost pins `build-and-publish` + `smoke` — departure 5 below), and nothing else in the tree is class-sensitive today.
+  `closes-coherence` + `redis-guard`, the two #14733 selfhost pins `build-and-publish` + `smoke` —
+  departure 5 below — and `partial-close-guard.yml`'s `guard`, departure 6 below), and nothing else
+  in the tree is class-sensitive today.
   They are NOT unroutable: labels match cumulatively and a custom label routes on its own (that is
   how `ubuntu-latest` reaches the pool, next bullet), so a bare `runs-on: self-hosted-x64` DOES
   select this box. What the repo refuses **as a default** is not a spelling but a CLASS — any
@@ -66,8 +68,8 @@ and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`
   never to `self-hosted`", and the reason is recorded at `:2124-2154` — a `self-hosted` pin removes
   the GitHub-hosted half of the race, so during a hosted outage the required leg WAITS and "the
   aggregate stays pending — not answered yet" instead of being answered by the pool.
-  **Five departures are recorded below** — `CI_SHARD_ROUTING=pool-split` names
-  `[self-hosted, self-hosted-x64]` on the ODD rows (OPT-IN), the #10237 canary pins it by DEFAULT on a non-required job, the two #13596 housekeeping pins do the same on non-required legs, and the #14733 selfhost pair does it because it is arch-coupled end to end (all carry `OVERRIDES:` + outage-wait exposure).
+  **Six departures are recorded below** — `CI_SHARD_ROUTING=pool-split` names
+  `[self-hosted, self-hosted-x64]` on the ODD rows (OPT-IN), the #10237 canary pins it by DEFAULT on a non-required job, the two #13596 housekeeping pins do the same on non-required legs, the #14733 selfhost pair does it because it is arch-coupled end to end, and the #13946 partial-close guard's `guard` job does it because it must run inside the runner pool (all carry `OVERRIDES:` + outage-wait exposure).
 - `ubuntu-latest` is a **custom label** on the pool. `scripts/ci_runner_gate.sh:289`
   (`fallback_on`) attaches it, `:292` (`fallback_off`) detaches it.
 - The ARM64-ness is an accident of the first runner's hardware (OrbStack VMs on an

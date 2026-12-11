@@ -61,8 +61,16 @@ LATER_MERGE = "2026-12-06T21:32:16Z"
 LATER_CLOSE = "2026-12-06T21:32:17Z"
 
 
-#: The login `GH_TOKEN: ${{ github.token }}` resolves to — `MARKER_AUTHORS`' only member.
-MARKER_LOGIN = "github-actions[bot]"
+#: The login `GH_TOKEN: ${{ github.token }}` resolves to, **as `gh issue view --json comments`
+#: returns it**. That query is GraphQL, and there the Actions app's login is the slug
+#: `github-actions`; the REST spelling `github-actions[bot]` is a DIFFERENT string (measured on this
+#: repo: `issues/8040/comments` → `github-actions[bot]`, `gh issue view 8040 --json comments` →
+#: `github-actions`). The fixture must use the spelling the tool READS, or it can only ever confirm
+#: the spelling the tool wishes it read — which is how the author arm was dead in production while
+#: every marker test passed.
+MARKER_LOGIN = "github-actions"
+#: The REST spelling, exercised separately so the two surfaces can never silently diverge again.
+MARKER_LOGIN_REST = "github-actions[bot]"
 
 
 class FakeGh:
@@ -157,6 +165,12 @@ def test_the_filing_instance_reopens_and_names_the_five_unmeasured_rows(seam):
     assert f"<!-- {G.MARKER_REOPEN} pr=13886 claim=V1,V3,V4,V5,V6 -->" in posted
 
 
+#: The CLOSING TAIL of #15434's real body — the only part of it this arm reads. The full artifact is
+#: 131 lines; it ends with a bare `Closes #13036` and names no `V*` row, which is the shape that
+#: makes the reader abstain. Quoted rather than paraphrased so the fixture cannot drift from it.
+LATER_PR_TAIL = "Closes #13036\n"
+
+
 def test_a_stale_closing_ref_is_not_the_closer(seam):
     """MEASURED HAZARD (#13036 today): two closing refs, sixteen days apart. Only the recent one counts.
 
@@ -164,10 +178,14 @@ def test_a_stale_closing_ref_is_not_the_closer(seam):
     artifact the issue was closed 2026-12-06 — by #15434, one second after its merge — while #13886,
     the partial-claim PR, merged sixteen days earlier. A guard that read the ref list as "the closer"
     would reopen a correctly-closed issue on a stale ref, which is worse than not firing at all.
+
+    Fidelity, stated exactly: #13886's body IS its real first line, both merge times ARE the measured
+    ones, and the control's body is #15434's real CLOSING TAIL (`LATER_PR_TAIL`) rather than all 131
+    lines — the arm reads the closing keyword, so the tail is the whole of its input.
     """
     fake = seam(refs=[13886, 15434],
                 prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE),
-                     15434: _pr("Closes #13036\n\nAll six rows measured.\n", LATER_MERGE)},
+                     15434: _pr(LATER_PR_TAIL, LATER_MERGE)},
                 closed_at=LATER_CLOSE)
     assert _run() == G.RC_NOTHING
     assert fake.writes == [], "a stale ref must not close-guard a legitimate close"
@@ -322,8 +340,31 @@ def test_a_close_this_guard_cannot_act_on_is_a_no_op(seam, state, reason):
 
 
 # --- the second close ------------------------------------------------------------------------
-def test_a_second_close_with_the_same_claim_is_idempotent(seam):
-    """A redelivered event finds its own marker and does nothing — no second reopen, no note."""
+@pytest.mark.parametrize("login", [MARKER_LOGIN, MARKER_LOGIN_REST])
+def test_a_marker_in_either_api_spelling_is_the_guards_own_history(seam, login):
+    """Both spellings count: `gh issue view --json comments` (GraphQL) says `github-actions`, the REST
+    API says `github-actions[bot]`, and the tool READS the former.
+
+    Listing only the REST spelling made `read_markers` recognise nothing in production, so both marker
+    arms were dead and a second partial close was reopened again — unboundedly. Asserted from the
+    observation, not from the constant: a complete marker posted by this login must be RECOGNISED
+    (the close is already handled, nothing is written), not treated as a stranger's prose.
+    """
+    fake = seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)},
+                comments=[(login, f"<!-- {G.MARKER_REOPEN} pr=13886 claim=V1,V3,V4,V5,V6 -->")])
+    assert _run() == G.RC_NOTHING
+    assert fake.writes == []
+
+
+def test_a_marker_naming_this_exact_close_is_defensive(seam):
+    """Defensive arm, NOT the redelivery path: a redelivery is a no-op because the issue is OPEN.
+
+    A redelivered `issues: closed` event returns at the `not-closed` early exit (the reopen made the
+    issue OPEN), and a merged PR cannot close the same issue twice — so "marker names this exact
+    close AND the issue is CLOSED again" is a state production does not produce. The arm stays so an
+    unimagined state cannot double-write. The real redelivery witness is
+    `test_a_close_this_guard_cannot_act_on_is_a_no_op` (state OPEN).
+    """
     fake = seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)},
                 comments=[f"<!-- {G.MARKER_REOPEN} pr=13886 claim=V1,V3,V4,V5,V6 -->"])
     assert _run() == G.RC_NOTHING
