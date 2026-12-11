@@ -108,3 +108,56 @@ jobs:
           # rather than a fallback.
           docker buildx imagetools create -t "$target" "$SOURCE"
           printf 'mirrored %s -> %s\n' "$SOURCE" "$target" >> "$GITHUB_STEP_SUMMARY"
+
+  # ── #15851: GHCR retention for the MIRRORED images ────────────────────────
+  #
+  # A daily `docker buildx imagetools create` re-pushes each target tag. When the
+  # upstream digest has moved (what `latest` does) the PREVIOUS version stays in the
+  # package as an UNTAGGED version, forever — container storage bills at
+  # $0.25/GB-month and never expires. `falkordb-server` is ~500 MB per version, so a
+  # year of a daily-moving `latest` is real money for digests nothing references.
+  #
+  # ⛔ IT KEEPS THE NEWEST 8 VERSIONS AND EVERY PROTECTED TAG. `ci_storage_prune.py`'s
+  # protected set is semver / `latest` / `release-*`, so the pinned `v4.20.6` and the
+  # moving `latest` can never be pruned and a rollback target survives; only the
+  # untagged tail goes. `needs: mirror` + `always()` means it runs even when the
+  # mirror half failed — old digests are old whether or not today's pull worked.
+  prune:
+    needs: mirror
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    # `ubuntu-24.04`, NOT `ubuntu-latest`: on this repo `ubuntu-latest` is also answered
+    # by the self-hosted ARM64 pool (see the `mirror` job's own note), and a cleanup does
+    # not need a fresh egress IP but does need a plain x86_64 image with python3.
+    runs-on: ubuntu-24.04
+    # ⛔ 25, not 10: the prune's own `--max-seconds` is 1200 s (the tool's default), and a
+    # job timeout BELOW the tool's bound means the runner kills the step before the bound
+    # can fire — which is precisely the lost-report failure the bound exists to prevent.
+    # 25 min leaves the 1200 s bound room to RETURN a report with `deadline_hit` set.
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prune untagged image versions (#15851)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          if ! command -v python3 >/dev/null 2>&1; then
+            echo "::warning::python3 is absent on this runner — GHCR retention did NOT run (not a clean pass)"
+            exit 0
+          fi
+          rc=0
+          python3 tools/ci_storage_prune.py --repo "$GITHUB_REPOSITORY" \
+            --scope packages --package falkordb-server --package actionlint \
+            --package-keep 8 --apply 2>&1 | tee -a "${GITHUB_STEP_SUMMARY:-/dev/stdout}" || rc=$?
+          # This job is ISOLATED (`needs: mirror`, nothing needs it), so a genuine
+          # delete failure is allowed to red it — that is the only signal pruning broke.
+          # An UNMEASURED scope (exit 3) is the credential's shape, not a regression, and
+          # warns instead.
+          case "$rc" in
+            0) ;;
+            3) echo "::warning::GHCR retention could not MEASURE the package list (needs read:packages) — untagged image versions were NOT pruned" ;;
+            *) echo "::error::GHCR retention failed (exit $rc)"; exit "$rc" ;;
+          esac
