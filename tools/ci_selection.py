@@ -3747,7 +3747,9 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # its justification are gone too. The tool itself still runs in the
              # REQUIRED, path-filter-free `docs` job on every push
              # (`tools/substrate_map_check.py --check`), so a `tools/`-only diff
-             # loses no coverage by falling back to tier-1 smoke.
+             # loses no ENFORCEMENT by falling back to tier-1 smoke — but it DOES lose
+             # coverage: the tool's own negative controls (its exit-code contract, the
+             # drift arms) retired with that unit suite and nothing grades them now.
              # #2820 review round 11 (P3): the memory-substrate map's drift guard
              # has the SAME two arms, and the same hole — `tools/` is a flat
              # NON_PYTHON_PREFIXES entry and no SOURCE_PATTERNS row matches the
