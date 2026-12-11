@@ -347,8 +347,9 @@ now take two closed `choice`s with the multiplier bracketed in the description, 
 onboarding document taught, `tortoise_adjust_relationship`.
 ⚠️ SOFTENED IN SHAPE ONLY, NEVER IN DIRECTION: an existing caller passing `strength=` to the
 container got a `TypeError`, so it accepts the number again as a DEPRECATED alias that RESOLVES to
-the closed pair — `charge='decrease'`, magnitude from `legacy_strength_grade` (band edges |s| ≤
-0.293 / 0.441, so `decisive` is unreachable, exactly as in the migration) — and never forwards it.
+the closed pair — `charge='decrease'`, magnitude from `legacy_strength_grade` (graded on the
+clamped amount, band edges s ≤ 0.293 / 0.441, so `decisive` is unreachable, exactly as in the
+migration) — and never forwards it.
 ⛔ THE POSITIVE ARM DOES NOT BOOST. The first cut of the alias read the SIGN (`s >= 0 → increase`),
 which turned every value a pre-#14936 caller could actually have sent ([0.10, 0.50], a
 NON-NEGATIVE dampening amount under `w_eff = w x (1 - strength)`) into the opposite write: a 0.5
