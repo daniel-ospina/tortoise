@@ -1839,6 +1839,19 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # pin is selected. Pinned by
              # tests/test_published_artifact_canary.py::test_a_tool_only_diff_selects_this_pin.
              "tools/published_artifact_canary.py",
+             # #13946 proposal 3: the partial-close WRITER owns
+             # tests/test_partial_close_guard.py (registered `core`), and it hits the same
+             # silent drop: `tools/` is swallowed by NON_PYTHON_PREFIXES and no SOURCE_PATTERNS
+             # row matches the tool, so a TOOL-ONLY change selects NO surface, takes the
+             # docs-only early return and lands on tier-1 smoke, where that file is not
+             # registered. The PR that can weaken the guard would then be the one PR that never
+             # ran its pins — and the properties it could lose are the safety ones: the
+             # stale-ref window (a hand close must never be reversed), the one-reopen cap (a
+             # guard that argues with a human), and the reopen-before-comment order (the marker
+             # is what makes a re-run idempotent). Same #1349/#3332/#3616 class as the entries
+             # above. Pinned by
+             # tests/test_ci_selection.py::test_partial_close_guard_tool_change_selects_core_not_tier1.
+             "tools/partial_close_guard.py",
              # #4211 / #13919 review: the session-hierarchy re-measurement instrument.
              # Same silent-drop class as the row above, and MEASURED before this entry:
              # `--changed-files tools/measure_4211_session_hierarchy.py --event

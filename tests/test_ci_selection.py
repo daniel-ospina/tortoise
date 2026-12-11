@@ -4566,6 +4566,40 @@ def test_issue_process_lint_tool_change_selects_core_not_tier1():
     assert "test_issue_process_lint.py" in d["test_files"], d
 
 
+def test_partial_close_guard_tool_change_selects_core_not_tier1():
+    """A change to the partial-close WRITER must run the cases pinning it reverse-safe (#13946).
+
+    `tests/test_partial_close_guard.py` is registered on the `core` surface and owns the whole
+    safety envelope of the one surface that reverses a close: the stale-ref window (a HAND close
+    must never be reopened — measured on the filing instance, whose two closing refs are sixteen
+    days apart), the one-reopen cap (a guard that argues with a human), the reopen-before-comment
+    order (the marker is what makes a re-run idempotent, so a comment posted first turns a failed
+    reopen into a silent "already handled"), and UNMEASURED never reading as clean. That
+    registration is INERT for a tool-only diff: `tools/` is a flat NON_PYTHON_PREFIXES entry and no
+    SOURCE_PATTERNS row matches `tools/partial_close_guard.py`, so `select()` returns NO surface,
+    takes the docs-only early return and falls back to the tier-1 smoke set, where the file is not
+    registered — so the PR that widens the close window, drops the marker check, or reorders the
+    writes would be the ONE PR that never ran its own pins. The #1349/#3332/#3616 silent-drop class.
+
+    Mutation check: removing the CORE_ALSO entry fails the FIRST assert (`"core" in r["surfaces"]`)
+    and the second; the docs-only early return also yields `full: False`, so the third passes
+    unexercised. MEASURED both ways in-process (not by editing the tuple): without the entry
+    `surfaces=[]  full=False  test_partial_close_guard.py ABSENT`; with it `surfaces=['core']` and
+    the file PRESENT.
+    """
+    r = _sel(["tools/partial_close_guard.py"])
+    assert "core" in r["surfaces"], r
+    assert "test_partial_close_guard.py" in r["test_files"], r
+    assert r["full"] is False, r
+
+    # The MOUNT is the other half: a writer whose workflow is never selected runs no test and
+    # nothing on the tool can see it. A `.github/` change already selects `full: True`, so this
+    # asserts the mechanism rather than a new entry — the step that would go unlooked-at is the one
+    # in that file.
+    w = _sel([".github/workflows/partial-close-guard.yml"])
+    assert w["full"] is True, w
+
+
 def test_ci_catch_history_tool_change_selects_core_not_tier1():
     """A change to the catch-history instrument must run the rules it pins (#10131 review P1).
 

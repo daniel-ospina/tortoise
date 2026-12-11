@@ -1210,7 +1210,7 @@ Two things this pin keeps TRUE, which is why it is safe on a pool runner:
   `.github/scripts/runner-tools.sh`, no `continue-on-error`), so a pool box without `gh` REDS this
   leg instead of silently reporting the advisory as measured — the property
   `tests/test_runner_tool_contract.py` pins for the `gh`-using jobs that can land on the pool (its
-  `GH_JOBS` literal, **19 jobs across 17 workflows** — count it from the literal), and DECLARES the
+  `GH_JOBS` literal, **20 jobs across 18 workflows** — count it from the literal), and DECLARES the
   rest as gaps in `KNOWN_UNCOVERED` — each with a stated reason, and only the oldest with an owning
   issue (`ai-review-gate`, #9942; the other three name a reason and no owner, so a green run does
   NOT certify an owner for the population) rather than pretending to a gap-free population. A job
@@ -1309,6 +1309,38 @@ every job that publishes or runs such an image does so on ONE host it shares an 
 (`packaging-smoke` builds and runs on the same runner, so the label cannot split it), and FALSE the
 moment the two halves are scheduled by a label two architectures answer. Audit a new arch-sensitive
 job against THAT shape, not against the absence of an `arm64` string in its `runs-on:`.
+
+### Residual: the #13946 partial-close guard is POOL-ONLY — departure 6
+
+**OVERRIDES:** the "any POOL-ONLY label" rule recorded above — `partial-close-guard.yml`'s `guard`
+job reads `runs-on: [self-hosted, self-hosted-x64]` (#13946), under the SAME premise as the two
+housekeeping pins of #13596: it is housekeeping on an `issues: closed` event, not a required context
+(it produces no check on any PR at all), and the owner's 2026-11-18 measurement — **151 runs
+queued, 8 in progress, 21 self-hosted runners online with 3 busy** — is the reason housekeeping does
+not queue behind the hosted pool.
+
+⛔ **What it costs is worse here than for any advisory pin on this page, and it is stated rather than
+inherited.** `tools/partial_close_guard.py` is the only surface that reverses a row-scoped `Closes`
+(#13946) — the reader warns on the PR and is read by nobody once the PR merges — so its verdict is
+worth something only in the minutes after the close. A **WAIT with no hosted half** therefore loses
+the guard's whole effect, not a report: while the x64 pool is down or the label is detached, the
+close is not guarded, no red is produced (an `issues`-event run is not on any PR's tree), and the
+issue stays closed looking finished. The recovery is manual and it exists on purpose:
+
+```bash
+gh workflow run partial-close-guard.yml -f issue=<N>
+```
+
+That is the one non-pool option, and it is a *dispatch*, not a hosted fallback: it re-decides the
+issue from artifacts, so it is idempotent against an already-handled close (the marker in the reopen
+comment is what makes it so) and it cannot double-post.
+
+The other two modes this page records, priced for THIS job: an **`Ensure gh` red** is fail-closed by
+design (a pool box without `gh` reds the run instead of reporting a clean guard — that is the
+reading that would hide the defect), and a **ZERO-step run** on a runner that claims and drops the
+job loses the same verdict as a WAIT. Neither can block a merge: nothing in `.mergify.yml`, the
+branch protection contexts, or `docs/ci/required-contexts.json` names this job, and a workflow that
+only listens to `issues` cannot put a check on a PR tree.
 
 ## A runner can be ONLINE, IDLE and serve NOTHING — the wedged work dir
 
