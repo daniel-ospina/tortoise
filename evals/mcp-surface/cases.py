@@ -268,7 +268,7 @@ CASES = [
         "why": "a HOST filesystem walk is excluded from the tenant door by design — the refusal IS the contract.",
     },
     {
-        "tool": "tortoise_mine_knowledge_from_session",
+        "tool": "tortoise_ingest_knowledge",
         "args": {"items": [{"wing": "surface", "room": "eval", "content": "A mined surface-eval fact."}]},
         "expect": {"filed": 1, "duplicates": 0},
         "why": "the item is filed ONCE — a re-send reporting a duplicate is the only other correct answer. ⛔ LIMIT — `filed` is the request's own item count and `duplicates: 0` is the constant an echo answers, so this line proves the door dispatched and nothing about the write (MEASURED with a request-shaped stub). The discriminating arm is the SECOND call to the same item (`filed: 0, duplicates: 1`), which a one-line-per-tool table cannot chain; V2 owns the write.",
