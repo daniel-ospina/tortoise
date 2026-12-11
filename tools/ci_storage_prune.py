@@ -462,8 +462,13 @@ def prune_runs(
     while deleted + len(failures) < max_deletes:
         # ⛔ The CLOCK, not only the count (see `DEFAULT_MAX_SECONDS`). Returning with
         # `truncated` set writes the report; being KILLED at the job timeout does not.
+        # `deadline_hit` must be set too: `truncated` alone makes the workflow's verdict
+        # read "run cap reached — the next tick continues the drain", so an operator
+        # diagnosing a non-converging drain raises `--max-deletes` (spending more of the
+        # 1,000 req/h bucket) when the binding limit is TIME.
         if _now() >= deadline:
             truncated = True
+            deadline_hit = True
             break
         try:
             status, payload = _request(
@@ -530,6 +535,7 @@ def prune_runs(
             # candidate; this is the same bound in the loop that actually spends the time.
             if _now() >= deadline:
                 truncated = True
+                deadline_hit = True
                 break
             examined += 1
             if str(run.get("status")) != "completed":
@@ -694,8 +700,33 @@ def prune_caches(
     restoring it must not have it pulled out from under it. ``--cache-keep-min`` caps
     the number of deletions, so the sweep can never empty the repo to hit a number.
     """
-    usage = _cache_usage(repo, token=token, deadline=deadline)
-    total = _cache_count(repo, token=token, deadline=deadline)
+    try:
+        usage = _cache_usage(repo, token=token, deadline=deadline)
+        total = _cache_count(repo, token=token, deadline=deadline)
+    except DeadlineReached:
+        # ⛔ Return the scope's FULL report shape, never a 3-key stub: the human render
+        # indexes these fields, so a stub crashed `_emit` — and in `mirror-images.yml`
+        # (which runs `--scope packages` WITHOUT `--json`) a crash in the reporting path
+        # reds a job that had honoured its own bound, losing the report the bound exists
+        # to preserve.
+        return {
+            "scope": "caches",
+            "usage_bytes": 0,
+            "target_bytes": target_bytes,
+            "over_by_bytes": 0,
+            "evicted": 0,
+            "freed_bytes": 0,
+            "dry_run": not apply,
+            "order": order,
+            "skipped": [],
+            "under_target": True,
+            "failures": [],
+            "failure_count": 0,
+            "total_caches": 0,
+            "candidates": 0,
+            "projected_bytes": 0,
+            "deadline_hit": True,
+        }
     if deadline is None:
         deadline = _now() + max_seconds
     report = {
@@ -900,12 +931,19 @@ def prune_packages(
             if deadline is not None and _now() >= deadline:
                 report["deadline_hit"] = True
                 break
-            status, payload = _request(
-                "GET",
-                f"/{namespace}/{owner}/packages/container/{name}/versions?per_page=100&page={page}",
-                token=token,
-                deadline=deadline,
-            )
+            try:
+                status, payload = _request(
+                    "GET",
+                    f"/{namespace}/{owner}/packages/container/{name}/versions"
+                    f"?per_page=100&page={page}",
+                    token=token,
+                    deadline=deadline,
+                )
+            except DeadlineReached:
+                # Bound hit between pages: keep what this scope already did (earlier
+                # packages may have deleted versions) and say the enumeration stopped.
+                report["deadline_hit"] = True
+                break
             if status != 200 or not isinstance(payload, list):
                 # ⛔ 404 IS NOT PROOF OF ABSENCE. GitHub answers 404 — not 403 — for a
                 # package the credential cannot SEE, so folding it to "absent" would
@@ -1021,31 +1059,36 @@ def _protected_tags(tags: list[str]) -> bool:
 
 
 def _emit(report: dict) -> None:
+    # ⛔ `.get()` throughout: this is the REPORTING path, and it must never crash on a
+    # shape it did not construct. A scope that returned a partial report (an enumeration
+    # bound, a backstop stub) raised KeyError here — and `mirror-images.yml` runs the
+    # packages scope WITHOUT `--json`, so a crash in reporting reddED a job that had
+    # honoured its own bound, losing the report the bound exists to preserve.
     runs = report.get("runs")
     if runs:
-        verb = "would delete" if runs["dry_run"] else "deleted"
+        verb = "would delete" if runs.get("dry_run") else "deleted"
         print(
-            f"runs:    cutoff={runs['cutoff']} keep_days={runs['keep_days']} "
-            f"examined={runs['examined']} {verb}={runs['deleted']} "
-            f"skipped-incomplete={runs['skipped_incomplete']}"
-            f"{' TRUNCATED (re-run)' if runs['truncated'] else ''}"
+            f"runs:    cutoff={runs.get('cutoff')} keep_days={runs.get('keep_days')} "
+            f"examined={runs.get('examined')} {verb}={runs.get('deleted')} "
+            f"skipped-incomplete={runs.get('skipped_incomplete')}"
+            f"{' TRUNCATED (re-run)' if runs.get('truncated') else ''}"
         )
     caches = report.get("caches")
     if caches:
         print(
-            f"caches:  usage={caches['usage_bytes']} target={caches['target_bytes']} "
-            f"over={caches['over_by_bytes']} "
-            f"{'would evict' if caches['dry_run'] else 'evicted'}={caches['evicted']} "
-            f"freed={caches['freed_bytes']}"
-            f"{' UNDER TARGET (nothing to do)' if caches['under_target'] else ''}"
+            f"caches:  usage={caches.get('usage_bytes')} target={caches.get('target_bytes')} "
+            f"over={caches.get('over_by_bytes')} "
+            f"{'would evict' if caches.get('dry_run') else 'evicted'}={caches.get('evicted')} "
+            f"freed={caches.get('freed_bytes')}"
+            f"{' UNDER TARGET (nothing to do)' if caches.get('under_target') else ''}"
         )
     packages = report.get("packages")
     if packages:
-        for entry in packages["packages"]:
+        for entry in packages.get("packages") or []:
             print(
                 f"package: {entry['package']} versions={entry.get('versions', 0)}"
                 f"{' TRUNCATED (re-run)' if entry.get('truncated') else ''} "
-                f"{'would delete' if packages['dry_run'] else 'deleted'}"
+                f"{'would delete' if packages.get('dry_run') else 'deleted'}"
                 f"={entry.get('deleted', 0)} status={entry.get('status', 'ok')}"
             )
         # Scope-level summary. The `not any(...)` guard this used to carry made it
@@ -1196,7 +1239,12 @@ def main(argv: list[str] | None = None) -> int:
             # (exit 1) or as unmeasured (exit 3) would tell an operator the API refused
             # something it was never asked for.
             report["deadline_hit"] = True
-            report[scope] = {"scope": scope, "deadline_hit": True, "truncated": True}
+            report[scope] = {
+                "scope": scope,
+                "deadline_hit": True,
+                "truncated": True,
+                "dry_run": not args.apply,
+            }
             continue
         except Unmeasured as exc:
             report["unmeasured"][scope] = str(exc)
