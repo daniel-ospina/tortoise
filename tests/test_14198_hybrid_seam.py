@@ -17,6 +17,7 @@ removed.
 """
 from __future__ import annotations
 
+import unicodedata
 from typing import Any, ClassVar
 
 import pytest
@@ -29,6 +30,7 @@ from tortoise.connection_dispatch import (
     NLI_NEUTRAL,
     NLI_SUPERSEDE,
     TRIAGE_LABELS,
+    _ordered_identity,
     dispatch_connections,
     question_scope,
     triage_pairs,
@@ -94,6 +96,33 @@ class TestTheIdentityGuardIsOrdered:
         assert verdict["verdict"] == NLI_ENTAILMENT, verdict
         assert verdict["rung"] == "identity"
         assert out["operators"] == [], "an identical statement minted an operator"
+
+    def test_every_DASH_PUNCTUATION_glyph_is_a_SIGN(self) -> None:
+        """⛔ `_DASHES` must hold the WHOLE `Pd` category, and this is the pin that keeps it
+        there — derived at TEST time, so it extends itself when Unicode adds a member and
+        reds when one is dropped.
+
+        A seven-glyph literal outlived NINE review rounds: `－` (U+FF0D, fullwidth
+        hyphen-minus) and `﹣` (U+FE63, small hyphen-minus) were missing while their
+        siblings `％`/`﹪`/`＋`/`﹢` were added one round at a time, so `－5` folded onto `5`
+        — a SIGN erased into a silent claim of EQUALITY. A glyph nobody tests cannot fail.
+        `extractor_v2` was taught the identical lesson in `#10513` review cycle 16, one
+        module over.
+
+        ⛔ PINNED AT THE OUTCOME (`<glyph>5` is not `5`), never at the constant, so a
+        different derivation keeps it green. Verified non-vacuous: deleting U+FF0D and
+        U+FE63 from `_DASHES` reds this row while the rest of the suite stays green
+        (measured — before this row existed, that mutation left all 119 tests passing).
+        """
+        dashes = [chr(cp) for cp in range(0x110000)
+                  if unicodedata.category(chr(cp)) == "Pd"]
+        assert len(dashes) >= 20, len(dashes)
+        bare = _ordered_identity("the delta is 5 units")
+        folded = [glyph for glyph in dashes
+                  if _ordered_identity(f"the delta is {glyph}5 units") == bare]
+        assert not folded, [
+            f"U+{ord(glyph):04X} folded onto the bare value — a sign erased"
+            for glyph in folded]
 
     def test_a_double_spaced_sign_is_the_SAME_value_as_a_tight_one(self) -> None:
         """⛔ THE OTHER DIRECTION, and the half that no row pinned.

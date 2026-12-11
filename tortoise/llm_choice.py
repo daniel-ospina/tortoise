@@ -28,9 +28,11 @@ may name, and names no vendor. Swapping the model is configuration, not an edit.
 
 **The model labels; it can never invent a label.** The reply is matched against
 the caller's ``offered`` set, and anything that is not exactly one of them —
-two labels at once (⛔ **two NON-NESTED labels**: a label CONTAINED in another
-matched label is the same answer and resolves to the longer one, see
-:func:`_offered_in`), an invented word, an empty reply, a transport error — is
+two labels at once (⛔ including two NESTED labels: a reply that contains an
+offered label inside a longer one is not an answer, and this docstring used to
+say the longer one "resolves" — :func:`_offered_in` is an EXACT match, so the
+pair is HELD instead; stated here because the over-permissive claim survived
+the code it described), an invented word, an empty reply, a transport error — is
 ``None``. ``connection_dispatch._ask`` reads ``None`` as "this rung did not
 answer" and the pair is HELD, which writes nothing. That is the same
 fail-closed direction the seam's ``classify_tail`` takes: a model that cannot

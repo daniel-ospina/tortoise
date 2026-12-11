@@ -2323,7 +2323,7 @@ _NUMBER = re.compile(
 #: ``−5``/``–5``/``—5``/``- 5`` all folded onto ``5`` — the silent-agreement defect the number
 #: stash exists to close, on the spelling a lot of real text actually uses.
 #: ⛔ THE LIST IS THE WHOLE ``Pd`` CATEGORY plus the minus signs outside it, and that is
-#: pinned by a test (:func:`test_the_dash_family_is_the_whole_Pd_category`), not left to be
+#: pinned by a test (:func:`test_every_DASH_PUNCTUATION_glyph_is_a_SIGN`), not left to be
 #: re-derived: a 7-glyph literal here had already outlived NINE review rounds, because a
 #: glyph nobody tests cannot fail — ``\uff0d`` (FULLWIDTH HYPHEN-MINUS) and ``\ufe63`` (SMALL
 #: HYPHEN-MINUS) were absent while their siblings ``％``/``﹪``/``＋``/``﹢`` were added one
