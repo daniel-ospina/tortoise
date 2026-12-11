@@ -128,7 +128,11 @@ jobs:
             *)
               # ANY code the tool did not define, and its own rc=2, is UNMEASURED: nothing was
               # written and the issue's state was NOT verified. Red, never green.
-              echo "::error title=partial-close-guard UNMEASURED::rc=$rc — the closed issue's claim was not verified and nothing was written; see the step log"
+              # ⛔ NO CLAIM ABOUT WHAT WAS WRITTEN HERE (review P2, #15887): the tool's own rc=2 line
+              # already states it, read from what actually happened. A step that repeated
+              # "nothing was written" asserted it over a reopen that had SUCCEEDED before a failed
+              # comment. This line defers to the tool's sentence rather than guessing in parallel.
+              echo "::error title=partial-close-guard UNMEASURED::rc=$rc — the closed issue's claim was not verified; see the step log's UNMEASURED line for what was and was not written"
               exit "$rc"
               ;;
           esac

@@ -244,6 +244,41 @@ def test_an_unreadable_merge_time_is_unmeasured_not_a_human_close(seam, capsys):
     assert "UNMEASURED" in capsys.readouterr().err
 
 
+def test_the_NEAREST_in_window_merge_is_the_closer_not_the_lowest_ticket(seam):
+    """Two refs inside the window: the LAST merge before `closedAt` closed the issue, not the first.
+
+    `prs` is sorted by ticket NUMBER, and the window admits any merge within ten minutes, so taking
+    the first in-window ref chose by number rather than by time. With #100 (partial, merged 06:36) and
+    #200 (complete, merged 06:40) closing at 06:40:01, that read the STALE #100 and reopened a close
+    #200 had completed — the stale-ref defect the window exists to prevent, resurfacing inside it.
+    """
+    fake = seam(refs=[100, 200],
+                prs={100: _pr(PARTIAL_PR_BODY, "2026-11-20T06:36:00Z"),
+                     200: _pr("Closes #13036\n\nAll six rows measured.\n",
+                              "2026-11-20T06:40:00Z")},
+                closed_at="2026-11-20T06:40:01Z")
+    assert _run() == G.RC_NOTHING
+    assert fake.writes == [], "the nearer, COMPLETE close must not be reopened on the older ref"
+
+
+def test_a_second_close_inside_the_window_is_not_a_re_run(seam):
+    """A second close by the NEARER merge stands down — it must not read as `already-handled`.
+
+    Selecting the closer by ticket number made a genuine second close invisible: the marker named the
+    older PR, `(pr, claim)` matched it, and the run returned `already-handled` with no reopen and no
+    note, leaving the issue closed and unmeasured.
+    """
+    marker = f"<!-- {G.MARKER_REOPEN} pr=100 claim=V1,V3,V4,V5,V6 -->"
+    fake = seam(refs=[100, 200],
+                prs={100: _pr(PARTIAL_PR_BODY, "2026-11-20T06:36:00Z"),
+                     200: _pr(PARTIAL_PR_BODY, "2026-11-20T06:40:00Z")},
+                closed_at="2026-11-20T06:40:01Z", comments=[marker])
+    assert _run() == G.RC_PARTIAL
+    assert [c[:2] for c in fake.writes] == [["issue", "comment"]], (
+        "a second close is deferred to with a note, and never reopened twice")
+    assert f"<!-- {G.MARKER_STANDDOWN} pr=200" in fake.comments[-1][1]
+
+
 def test_a_complete_claim_is_never_reopened(seam):
     """The control pair for every reopen: a PR that claims all six rows must be left alone.
 
@@ -404,6 +439,30 @@ def test_an_unreadable_issue_is_rc2_and_writes_nothing(monkeypatch, capsys):
     assert [c[:2] for c in calls if c[:2] in (["issue", "reopen"], ["issue", "comment"])] == []
     err = capsys.readouterr().err
     assert "UNMEASURED" in err and "rate limited" in err
+
+
+def test_a_failed_comment_after_a_successful_reopen_does_not_claim_nothing_was_written(seam, capsys):
+    """`act()` reopens BEFORE it comments, so a failed comment is a failure AFTER a mutation.
+
+    The rc=2 line used to say "the issue's state was NOT verified and nothing was written" — false on
+    the one path that can produce it: the issue IS open at that moment, and the red run's message is
+    the only place the operator would learn it. The message is now worded from what actually ran.
+    """
+    fake = seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)})
+    real = fake.__call__
+
+    def fail_only_the_comment(args, timeout=60):
+        if list(args)[:2] == ["issue", "comment"]:
+            raise G.lint.Unmeasurable("gh issue comment -> rc=1: 422 Validation Failed")
+        return real(args, timeout)
+
+    G.lint._gh = fail_only_the_comment
+    assert _run() == G.RC_UNMEASURED
+    assert [c[:2] for c in fake.writes] == [["issue", "reopen"]], "the reopen DID happen"
+    err = capsys.readouterr().err
+    assert "WAS REOPENED" in err, err
+    assert "nothing was written" not in err, (
+        "a failed comment follows a successful reopen — the message may not say nothing was written")
 
 
 def test_dry_run_decides_but_writes_nothing(seam, capsys):

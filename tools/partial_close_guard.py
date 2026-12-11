@@ -64,8 +64,9 @@ IT REOPENS ONCE, AND NEVER FIGHTS A SECOND CLOSE
 An automatic reopen is only safe while it stays subordinate to a human decision. So:
 
 * the reopen comment carries a machine-readable marker naming the PR and the rows it flagged;
-* a re-delivery of the same `issues: closed` event (a re-run, a redelivered webhook) finds its own
-  marker and does **nothing** — the run is idempotent, not a second reopen;
+* a re-delivery of the same `issues: closed` event (a re-run, a redelivered webhook) is a no-op for
+  a different reason than the markers: the reopen already made the issue OPEN, so the run returns
+  `not-closed` before it reads a single marker. The marker arms below are SECOND-CLOSE arms;
 * a DIFFERENT claim closing the issue again means someone acted after reading the comment. The
   guard stands down with one note saying so. The suppression is **per close, not global**: a
   `stood-down` marker whose `pr=`/`claim=` match a repeat of the SAME close keeps the run silent,
@@ -483,8 +484,8 @@ def evaluate(issue: int, repo: str | None) -> Decision:
         return Decision(issue, NO_CLOSING_PR, closing_prs=prs, markers=decision.markers,
                         detail=(f"issue #{issue} was closed with no merge coinciding with its "
                                 f"`closedAt` ({closed_at.isoformat()}), so it was "
-                                f"a HUMAN close and is left alone (the {len(prs)} closing "
-                                f"ref(s) are older merges)"))
+                                f"a HUMAN close and is left alone ({len(prs)} closing ref(s) "
+                                f"considered — none merged in the window before the close)"))
 
     # One `gh issue view` for the issue's own rows/criteria, via the reader's own composition.
     #
@@ -502,14 +503,20 @@ def evaluate(issue: int, repo: str | None) -> Decision:
         raise lint.Unmeasurable(
             "the closed issue's own rows/criteria could NOT be read, so the claim cannot be "
             "compared — " + ("; ".join(scope_notes) or "`read_scope` returned no scope"))
-    flagged: list[tuple[int, lint.Finding]] = []
-    for pr in closing:
-        # ⛔ ONE ARM, NOT TWO. The reader's `unread` counter is the SAME condition this scope check
-        # reads (`classify_partial_close` sets it from `scope_by_issue.get(issue) is None`), so a second
-        # guard over it would be dead weight with no mutant that could redden it alone — the shape the
-        # review of this very file has now flagged twice. `stats` is discarded deliberately.
-        found, _stats = lint.classify_partial_close(pr.body, pr.number, scope, repo)
-        flagged.extend((pr.number, f) for f in found)
+    # ⛔ THE WINDOW CAN HOLD MORE THAN ONE MERGE, AND ONLY THE NEAREST ONE IS THE CLOSER (review P1,
+    # #15887). `prs` is sorted by ticket NUMBER, so taking the first in-window PR chose by number
+    # rather than by time: with #100 merged 06:36 and #200 merged 06:40 closing the issue at 06:40:01,
+    # the guard read #100 — the STALE one — named it in the comment, and reopened a close #200 had
+    # completed; it also made a genuine SECOND close by #200 invisible (the marker named #100, so the
+    # run returned `already-handled` and wrote nothing). GitHub closes on merge, so the LAST merge at
+    # or before `closedAt` is the one that closed it, and an earlier in-window ref is stale in exactly
+    # the way the days-old refs are.
+    closer = max(closing, key=lambda p: p.merged_at)
+    # ⛔ ONE ARM, NOT TWO. The reader's `unread` counter is the SAME condition this scope check reads
+    # (`classify_partial_close` sets it from `scope_by_issue.get(issue) is None`), so a second guard
+    # over it would be dead weight with no mutant that could redden it alone — the shape the review of
+    # this very file has now flagged twice. `stats` is discarded deliberately.
+    flagged, _stats = lint.classify_partial_close(closer.body, closer.number, scope, repo)
     if not flagged:
         # `clean`, `abstained` and `ambiguous` all land here ON PURPOSE: an issue that declares no
         # rows cannot be compared, and a silent partial close is indistinguishable from a complete
@@ -520,10 +527,10 @@ def evaluate(issue: int, repo: str | None) -> Decision:
                            f"reopen")
         return decision
 
-    # The finding carries the ISSUE it closes, never the PR, so the PR is kept beside it in the
-    # loop above — the alternative (re-walking the same bodies to recover the number) is a second
-    # pass over the same measurement, and a place for the two to disagree.
-    decision.flagged_pr, finding = flagged[0]
+    # The finding carries the ISSUE it closes, never the PR, so the closer is kept beside it — the
+    # alternative (re-walking the same body to recover the number) is a second pass over the same
+    # measurement, and a place for the two to disagree.
+    decision.flagged_pr, finding = closer.number, flagged[0]
     claimed, unclaimed = _unclaimed_of(finding)
     decision.outcome = REOPENED
     decision.claimed = claimed
@@ -562,7 +569,7 @@ def evaluate(issue: int, repo: str | None) -> Decision:
 
 
 # --- the writes -----------------------------------------------------------------------------
-def act(decision: Decision, repo: str | None) -> None:
+def act(decision: Decision, repo: str | None, wrote: list[str]) -> None:
     """Reopen (when that is the verdict), then explain. In that order, one call each.
 
     REOPEN FIRST is deliberate: the marker lives in the comment, and the comment is what makes a
@@ -570,6 +577,11 @@ def act(decision: Decision, repo: str | None) -> None:
     handled" over an issue that is still closed — a fail-open this ordering cannot have. A failed
     comment after a successful reopen leaves the issue open with a red run (visible) rather than
     closed with a marker (invisible until someone reads a stale comment).
+
+    `wrote` is the RECORD of what actually happened — appended after each call RETURNS — so the
+    failure path can describe the world instead of asserting "nothing was written" over a reopen
+    that succeeded. The reopen half is the one that changes the issue's state; the caller words its
+    message from this list, never from the verdict.
 
     A STAND-DOWN writes the comment and NOT the reopen: the second close is deferred to, so the
     reopen half must be reachable only from `REOPENED` — the two outcomes share a writer, not a
@@ -580,11 +592,13 @@ def act(decision: Decision, repo: str | None) -> None:
         if repo:
             args += ["--repo", repo]
         lint._gh(args)
+        wrote.append("reopened")
     if decision.comment:
         args = ["issue", "comment", str(decision.issue), "--body", decision.comment]
         if repo:
             args += ["--repo", repo]
         lint._gh(args)
+        wrote.append("commented")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -611,17 +625,28 @@ def main(argv: list[str] | None = None) -> int:
                           "write stdout and only one of them is machine-parseable.")
     args = ap.parse_args(argv)
 
+    wrote: list[str] = []
     try:
         repo = lint.resolve_repo(args.repo)
         decision = evaluate(args.issue, repo)
         # `acted` is the reopen; a STAND_DOWN writes its one note through the same writer but
         # reverses nothing. Either way the write is skipped entirely under `--dry-run`.
         if decision.comment and not args.dry_run:
-            act(decision, repo)
+            act(decision, repo, wrote)
     except lint.Unmeasurable as exc:
+        # ⛔ "NOTHING WAS WRITTEN" IS A CLAIM ABOUT THE WORLD, SO IT IS READ FROM WHAT HAPPENED
+        # (review P2, #15887). `act()` reopens BEFORE it comments, so a failed comment raises AFTER a
+        # successful reopen: the old sentence told the operator the issue was untouched when it was
+        # open, and the run log is the only place that says so.
         print(f"partial_close_guard: UNMEASURED — {exc}", file=sys.stderr)
-        print(f"::error title=partial-close-guard UNMEASURED::issue #{args.issue} — {exc}; the "
-              f"issue's state was NOT verified and nothing was written", file=sys.stderr)
+        if wrote:
+            done = ("the issue WAS REOPENED and the explanatory comment FAILED, so no marker is on "
+                    "it — a later run will not see this decision" if wrote == ["reopened"] else
+                    "the issue was reopened and the comment was posted; a later step still failed")
+        else:
+            done = "nothing was written"
+        print(f"::error title=partial-close-guard UNMEASURED::issue #{args.issue} — {exc}; {done}",
+              file=sys.stderr)
         return RC_UNMEASURED
 
     would = (" (dry-run: nothing written)"
