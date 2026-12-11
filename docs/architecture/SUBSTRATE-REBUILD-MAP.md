@@ -283,11 +283,13 @@ interface-map table AND the prose under it — are as-of the frontmatter's
 the NUMBERS only: the table's `*leaf*` cells and its interface symbols are still
 re-measured at HEAD by `tools/substrate_map_check.py --check`, so a maintainer
 must not read "as-of" as "leave this alone". The prose BELOW that heading (this
-subsection) is maintained at HEAD, and two pins hold it there:
-`test_every_symbol_citation_in_section5_lands_on_the_symbol_it_names` for
-`` `SYMBOL` (`file:line`) `` pointers, and
+subsection) is maintained at HEAD, and one pin holds it there:
 `test_every_cited_line_in_this_section_still_carries_the_prose_it_describes` for
-`cache_eviction.py:<n>` pointers. Any OTHER bare `file.py:<n>` pointer in this
+`cache_eviction.py:<n>` pointers. The `SYMBOL` (`file:line`) pin that used to sit
+beside it is GONE under the owner's 2026-12-03 line-citation rule (D10 above states
+why); the SYMBOL half is instead held by `tools/substrate_map_check.py`'s
+`INTERFACE_SYMBOLS`, which grades each name against the FILE it is declared in and
+therefore cannot move with the line. Any OTHER bare `file.py:<n>` pointer in this
 subsection is a re-derivation duty, not a measured fact — stating it as held would
 claim coverage no test has. A pointer that legitimately names a past commit marks
 it ("at `4f68a2aa7`"). Without that sentence the conventions look like one, and a
