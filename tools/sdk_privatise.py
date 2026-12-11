@@ -2524,13 +2524,12 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
     (`_e = exec`, `from builtins import exec as _e`, `_f = builtins.exec`), and
     `getattr(m, "__al" + "l__")`, whose name argument need not be a literal.
 
-    What is NOT refused, and no static reader can close, is the callee reached through a
-    SUBSCRIPT — `__builtins__["exec"](...)`, `builtins.__dict__["get" "attr"](...)` — because the
-    lookup itself is an arbitrary runtime expression. Note the exact boundary, because an
-    earlier spelling of this paragraph put it in the wrong place: the implicit concatenation in
-    `["get" "attr"]` folds at COMPILE time, so a `"__all__"` argument to it is still caught by
-    the exact-string arm; the shape that escapes is a subscript CALL whose name argument is
-    ALSO assembled (`["get" "attr"](m, "__al" + "l__")`).
+    What is NOT refused, and no static reader can close, is a callee reached through a
+    SUBSCRIPT whose key is COMPUTED at runtime — `builtins.__dict__["e" + "xec"](...)`,
+    `__builtins__[NAME](...)` — because the lookup itself is an arbitrary runtime expression.
+    The same subscript with a plainly-spelled key (`__builtins__["exec"]`,
+    `builtins.__dict__["get" "attr"]`, which folds at COMPILE time) IS refused, so the boundary
+    is the computed key, not the subscript.
 
     This is not a live exposure, and the reason is #4282 rather than the reader: `tortoise/__all__.py`
     is the TRUSTED input by design — hand-maintained on purpose — so anyone who can obfuscate a
@@ -2636,6 +2635,17 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
             # ...and refused at the IMPORT site too: `from builtins import exec as _e` produces
             # only an `ast.alias`, so the Name arm above never sees the escaped spelling.
             or (isinstance(node, ast.alias) and node.name in _DYNAMIC_NAMES)
+            # ...and at a plainly-spelled SUBSCRIPT key, which is how the family is reached
+            # without naming it: `builtins.__dict__["exec"]` / `__builtins__["exec"]`. The
+            # key is an ordinary Constant, so it is decidable — measured, the reader answered
+            # `{'a'}` where exec yields `{'a','c'}` (count-preserving). Implicit concatenation
+            # (`["ex" "ec"]`) folds at COMPILE time, so it is caught here too; what remains
+            # is a key computed at runtime, which no static reader can close (#15860 review).
+            or (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and node.value in _DYNAMIC_NAMES
+            )
             or (
                 isinstance(node, ast.Call)
                 and (
