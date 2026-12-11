@@ -194,13 +194,17 @@ version: 1
 # stated once, at its measurement, is the whole remedy.
 # ⛔ HEAD-DELTA CORRECTION FOR THIS PR (`#14948` WAVE 3) — SUPERSEDES EVERY `fast_pool` COUNT AND
 # EVERY EMISSION FIGURE IN THIS BLOCK, INCLUDING `#15840`'s "both pools are 1403 / BOTH differences
-# are `[]`" and "every row `31 m`": those are measurements of `origin/main` at the base that banner
-# took them on, never this head's. Measured at THIS head (re-derived, not carried):
-# `set(fast_pool(head)) - set(fast_pool(origin/main))` -> `[]`, and the REVERSE IS NOT EMPTY — it
+# are `[]`" and "every row `31 m`": those are measurements of the base that banner took them on,
+# never this head's. ⛔ EVERY FIGURE BELOW IS PINNED TO A SHA, NEVER TO THE MOVING REF `origin/main`:
+# that ref advances as `main` lands, so a count stated against it is false a merge later (it took
+# two more pool members while this branch sat in review). The base this branch was rebased onto is
+# `69dcc57e1fa`, and it is the tree every number here names. Measured at THIS head against it
+# (re-derived, not carried):
+# `set(fast_pool(head)) - set(fast_pool(69dcc57e1fa))` -> `[]`, and the REVERSE IS NOT EMPTY — it
 # holds exactly the two suite files THIS PR retires (`tests/test_9397_about_edge_properties.py`,
-# `tests/test_substrate_map.py`), pools `1402` here against `origin/main`'s `1404`. So the delta this
+# `tests/test_substrate_map.py`), pools `1402` here against that base's `1404`. So the delta this
 # PR carries is TWO MEMBERS RETIRED, no added member and no added `durations` key, stated ONCE here.
-# The emission at this head is `12` shards / `895.3 s` / every row `30 m`, against `origin/main`'s
+# The emission at this head is `12` shards / `895.3 s` / every row `30 m`, against `69dcc57e1fa`'s
 # `907.5 s` / `31 m`: the two retired suites' declared weights are what cross the boundary. Both
 # figures are `tools/ci_selection.py --emit-push-matrix` readings of a NAMED tree — re-emit on the
 # tree you care about rather than quoting either.
