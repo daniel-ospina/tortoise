@@ -8071,14 +8071,14 @@ _READ_SEAM_GENERATION_DIGESTS = {
     37: "56e923f63593b326fe5ff7c4e25ebfed89e4fbae60d801b5a363b1a29bbc8708",
     # Generation 38 (#15816): split-plane inject settings + vault-first creds +
     # intent="auto" + visibility="marker" display.
-    38: "cd8cb5cc87791eb27de9e9664a3ba044bf2ab326518b82a33dcaebece57a0d2a",
+    38: "0c35dae7763fed0d6bbf99e7884d4e72fa3b4284c8d5d880a3c6174f6f1d4ea1",
 }
 
 #: The paired pin for the read half, mirroring
 #: ``_PINNED_PI_SEAM_INSTALL_CONTRACT`` above (and pinned to the SAME number,
 #: asserted by the test below: one seam, one contract).
 _PINNED_PI_READ_SEAM_INSTALL_CONTRACT = (
-    38, "cd8cb5cc87791eb27de9e9664a3ba044bf2ab326518b82a33dcaebece57a0d2a")
+    38, "0c35dae7763fed0d6bbf99e7884d4e72fa3b4284c8d5d880a3c6174f6f1d4ea1")
 
 
 def test_a_shipped_pi_seam_byte_change_moves_the_generation():

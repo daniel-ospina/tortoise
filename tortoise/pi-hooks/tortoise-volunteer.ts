@@ -182,6 +182,12 @@ export const EXTENSION_NAME = "tortoise-volunteer.ts";
  *  volunteered context from user text and from capture. */
 export const CUSTOM_TYPE = "tortoise-volunteer";
 export const DEFAULT_API_URL = "https://api.premiselabs.co";
+
+function stripTrailingSlashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+  return s.slice(0, end);
+}
 /**
  * The reflex's budget, in milliseconds — MEASURED, not a guess (#2119).
  *
@@ -803,7 +809,7 @@ export function readVolunteerConfig(
     textOf(seam.command).trim() || String(env.TORTOISE_COMMAND ?? "").trim();
 
   return {
-    apiUrl: apiUrl.replace(/\/+$/, ""),
+    apiUrl: stripTrailingSlashes(apiUrl),
     apiKey,
     command,
     timeoutMs: positiveInt(seam.timeoutMs, DEFAULT_TIMEOUT_MS),
@@ -1268,7 +1274,7 @@ export async function runReflexHosted(
     if (thresholds?.maxPointers !== undefined) {
       reqBody.max_pointers = thresholds.maxPointers;
     }
-    const response = await fetchImpl(`${apiUrl.replace(/\/+$/, "")}/v1/context`, {
+    const response = await fetchImpl(`${stripTrailingSlashes(apiUrl)}/v1/context`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

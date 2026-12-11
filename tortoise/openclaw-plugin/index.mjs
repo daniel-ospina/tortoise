@@ -54,6 +54,12 @@ export const PLUGIN_ID = "tortoise";
 export const DEFAULT_TIMEOUT_MS = 800;
 export const DEFAULT_API_URL = "https://api.premiselabs.co";
 
+function stripTrailingSlashes(s) {
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+  return s.slice(0, end);
+}
+
 // The reflex's WINDOW bound, mirrored from the service it talks to (the plugin is
 // JS, the reflex is Python — and `test_openclaw_seam.py` pins these numbers
 // against `tortoise/volunteer.py` so a drift cannot pass silently).
@@ -413,7 +419,7 @@ export function readConfig(apiConfig, env = process.env, opts = {}) {
         : DEFAULT_API_URL;
   }
   return {
-    apiUrl: apiUrl.replace(/\/+$/, ""),
+    apiUrl: stripTrailingSlashes(apiUrl),
     apiKey,
     command:
       typeof raw.command === "string" && raw.command.trim()
@@ -498,7 +504,7 @@ export async function runHosted(
     };
     if (thresholds?.minConfidence !== undefined) reqBody.min_confidence = thresholds.minConfidence;
     if (thresholds?.maxPointers !== undefined) reqBody.max_pointers = thresholds.maxPointers;
-    const response = await fetch(`${apiUrl.replace(/\/+$/, "")}/v1/context`, {
+    const response = await fetch(`${stripTrailingSlashes(apiUrl)}/v1/context`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

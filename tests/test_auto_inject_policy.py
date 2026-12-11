@@ -14,9 +14,11 @@ Covers:
 """
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from tortoise import hosted_api, selfhost_api, supabase_control
@@ -296,25 +298,58 @@ class TestHostedControlPlaneMutations:
             lambda _cp, oid, gid, val: (writes.append((oid, gid, val)) or True),
         )
 
+        org_state = {"org_id": "org-15816", "suspended_at": None}
+
         async def _fake_org_node(_oid):
-            return {"org_id": "org-15816", "suspended_at": None}
+            return dict(org_state)
+
+        renames: list[tuple] = []
+
+        async def _fake_rename(gid, name, oid, _ctx):
+            renames.append((oid, gid, name))
+            return {"graph_id": gid, "name": name}
 
         monkeypatch.setattr(hosted_api, "_org_node", _fake_org_node)
+        monkeypatch.setattr(hosted_api, "_apply_graph_rename", _fake_rename)
 
         key_ctx = _make_org(graph_id="g-1")
         hosted_api.app.dependency_overrides[hosted_api.get_current_org_session] = lambda: key_ctx
         try:
             client = TestClient(hosted_api.app)
 
-            # Graph-bound key rejected 403
+            # Compound PATCH with a graph-bound key is rejected BEFORE rename runs
+            # (attributes to patch_graph's early atomicity guard — removing it leaves a partial rename).
             r_gb = client.patch(
-                "/v1/graphs/g-1?org_id=org-15816", json={"auto_inject": False}
+                "/v1/graphs/g-1?org_id=org-15816",
+                json={"name": "renamed-g-1", "auto_inject": False},
             )
             assert r_gb.status_code == 403
+            assert renames == []
             assert writes == []
 
-            # Strict bool rejects strings/ints
+            # Direct helper call also rejects graph-bound keys (attributes to
+            # _apply_graph_auto_inject_override's own guard independent of patch_graph).
+            with pytest.raises(HTTPException) as exc_gb:
+                asyncio.run(
+                    hosted_api._apply_graph_auto_inject_override(
+                        "g-1", False, "org-15816", key_ctx
+                    )
+                )
+            assert exc_gb.value.status_code == 403
+            assert writes == []
+
+            # Suspended org rejected (attributes to _ensure_not_suspended inside
+            # _apply_graph_auto_inject_override).
             key_ctx["graph_id"] = None
+            org_state["suspended_at"] = "2026-12-01T00:00:00Z"
+            r_susp = client.patch(
+                "/v1/graphs/g-1?org_id=org-15816", json={"auto_inject": False}
+            )
+            assert r_susp.status_code == 403
+            assert writes == []
+            org_state["suspended_at"] = None
+
+            # Strict bool rejects strings/ints
             for bad in ("false", 1, 0):
                 assert (
                     client.patch(
