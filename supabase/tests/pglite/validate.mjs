@@ -3643,6 +3643,18 @@ try {
       baseline_source: 'inherited-from-source', ep_alpha: 2.5, ep_beta: 2.0,
       baseline_set: true,
     }),
+    // THE CLEAR TRANSITION (review cycle 5, P2-3): an author-set triple that a
+    // LATER snapshot moves to a recomputable token. Its statement is an
+    // `ON CONFLICT DO UPDATE` that must write explicit NULLs — the omission
+    // defect is satisfied by *dropping* the columns, so a same-input replay can
+    // never distinguish the two. Only this transition executes the upsert CLEAR
+    // against both CHECKs.
+    pointAdded13207('p-cleared', {
+      baseline_source: 'set-by-author', baseline_alpha: 1.9, baseline_beta: 1.0,
+      ep_alpha: 1.9, ep_beta: 1.0, baseline_set: true,
+    }),
+    {...pointAdded13207('p-cleared', {baseline_source: 'system-default'}),
+      event_id: 'ev-p-cleared-clear'},
   ];
   const recordsPath = join(tmpdir(), `13207-records-${process.pid}.json`);
   writeFileSync(recordsPath, JSON.stringify(records13207));
@@ -3673,9 +3685,10 @@ try {
   await apply13207();
   const first13207 = await baselineSnapshot13207();
   const rows13207 = JSON.parse(first13207);
-  if (rows13207.length !== records13207.length) {
+  const points13207 = new Set(records13207.map((r) => r.id)).size;
+  if (rows13207.length !== points13207) {
     throw new Error(`the record holds ${rows13207.length} of `
-      + `${records13207.length} points — a refusal rolled the batch back`);
+      + `${points13207} points — a refusal rolled the batch back`);
   }
   const byId13207 = Object.fromEntries(rows13207.map((row) => [row.id, row]));
   const triplet13207 = (row) => [row.baseline_source, row.baseline_alpha, row.baseline_beta];
@@ -3685,6 +3698,9 @@ try {
     'p-default': [null, null, null],
     'p-incomplete': [null, null, null],
     'p-inherited': [null, null, null],
+    // the CLEAR: 1.9 set-by-author first, then a recomputable token in the same
+    // batch — the row must hold explicit NULLs, never the superseded pair
+    'p-cleared': [null, null, null],
   };
   for (const [id, expected] of Object.entries(expected13207)) {
     const got = triplet13207(byId13207[id]).map(
@@ -3713,9 +3729,11 @@ try {
   console.log('✓ #13207: both `chk_point_baseline_author_set` and '
     + '`chk_point_baseline_complete` accept every point shape the producer '
     + 'emits — an author-set prior lands as the complete PRIMARY triple '
-    + '(including from a historical `ep_*` journal), and a recomputable or '
+    + '(including from a historical `ep_*` journal), a recomputable or '
     + 'incomplete baseline lands with NO prior instead of rolling the batch '
-    + 'back — through both the INSERT and the `ON CONFLICT DO UPDATE` path');
+    + 'back, and an author triple a later snapshot SUPERSEDES is CLEARED to '
+    + 'explicit NULLs — through both the INSERT and the `ON CONFLICT DO UPDATE` '
+    + 'path');
 } catch (e) {
   console.error(`✗ #13207 POINT BASELINE DRILL FAILED:\n  ${e.message.split('\n').slice(0, 12).join('\n  ')}`);
   process.exit(1);

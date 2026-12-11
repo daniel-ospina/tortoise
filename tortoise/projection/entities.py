@@ -2649,8 +2649,9 @@ class _EntityHandlers:
         # inherited recompute), so the journal's last word can be a superseded
         # prior. That is a consistency-gate question, not a passthrough one, and
         # it is answered exactly where the codebase already answers it for
-        # `ep_dirty`/`ep_dirty_at`: both names are excluded from the field
-        # comparison in `consistency._EXCLUSION_REASONS` with the
+        # `ep_dirty`/`ep_dirty_at`: both names are PER-POINT excluded from the
+        # field comparison (`consistency._CONDITIONAL_EXCLUSION_REASONS`, gated
+        # on the live token by `_baseline_pair_skip`) with the
         # unjournaled-clear reason. Denying them here instead reddened a faithful
         # graph AND broke live/replay; excluding them from the COMPARISON fixes
         # that red without lying about what the journal holds.
@@ -2751,8 +2752,10 @@ class _EntityHandlers:
         # declared so the shared live+replay writer logs no FALSE
         # `"Point prop %r is not declared"` drift warning on every rebuild of
         # every authored claim. Their CLEAR is the unjournaled half; that is
-        # excluded from the CONSISTENCY comparison, not from the passthrough
-        # (`consistency._EXCLUSION_REASONS`).
+        # excluded from the CONSISTENCY comparison PER POINT, and only for a point
+        # that has moved off the author-set prior
+        # (`consistency._CONDITIONAL_EXCLUSION_REASONS`), never from the
+        # passthrough.
         "baseline_alpha", "baseline_beta",
         # #11822: the JUDGEMENT claim's own properties — the comparator's inputs
         # and the state they produced, carried by a `statement` Point with

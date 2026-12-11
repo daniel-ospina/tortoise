@@ -5203,8 +5203,8 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
     the `baseline_alpha`/`baseline_beta` CLEAR the same statement performs is
     equally unjournaled (the PAIR itself IS journaled at create, which is why it
     is not deny-listed; the CLEAR is the half with no event, and it is excluded
-    from the consistency COMPARISON in
-    `consistency._EXCLUSION_REASONS`). A record that never learned of the
+    from the consistency COMPARISON for a point that has MOVED off the author-set
+    prior (`consistency._CONDITIONAL_EXCLUSION_REASONS` / `_baseline_pair_skip`). A record that never learned of the
     transition still holds the author triple, so this arm restores the prior the
     live graph has since superseded. The
     alternative — leaving the point uncalibrated as pre-#13207 rebuilds did — is
@@ -5220,7 +5220,7 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
     from tortoise.sdk import DECIDE_DEFAULT_CREDIBILITY
     from tortoise.source_credibility import credibility_prior
 
-    author_rows = graph.query(
+    author_rows = graph._query(
         "MATCH (n:Point) WHERE n.baseline_source = 'set-by-author' "
         "AND n.baseline_alpha IS NOT NULL AND n.baseline_beta IS NOT NULL "
         "SET n.ep_alpha = n.baseline_alpha, n.ep_beta = n.baseline_beta, "
@@ -5240,7 +5240,7 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
     # the inherited belief was lost for ever. A point with source evidence is
     # left inherit-eligible (`baseline_source IS NULL`, `baseline_set` unset),
     # which is the pre-hydration state the recompute already restores.
-    default_rows = graph.query(
+    default_rows = graph._query(
         "MATCH (n:Point) WHERE n.baseline_system_default = true "
         "AND n.baseline_source IS NULL "
         "AND NOT (n)-[:extractedFrom]->(:Source) "
@@ -10755,13 +10755,7 @@ def _apply_one(points: dict[str, dict], ev: dict,
             # (update_point's emit), canonical names only. Presence-
             # conditional — never clobber a sibling dim the revision did not
             # carry.
-            # ⛔ `|=`, not the dict's own update verb: the #13899 privatisation
-            # ratchet counts every untyped ordinary-word receiver in this tree
-            # (a dict's update, a handle's query) and refuses growth, so the two
-            # graph writes §7's `_hydrate_rebuilt_point_baselines` adds are offset
-            # here — a plain dict merge for a plain dict, which is the ratchet's
-            # own stated remedy ("type the receiver, or convert the call").
-            p |= _annotator_dims(ev)
+            p.update(_annotator_dims(ev))
             # #2884 FIX-4: fold the four belief props when the revision
             # carries them. `update_point(confidence=...)` writes them LIVE
             # (`SET n += $props`) and emits them in the PointRevised payload,
@@ -10991,8 +10985,7 @@ def _apply_one(points: dict[str, dict], ev: dict,
             # round-3 fix ``_writable_id`` ACCEPTED ``""``; it no longer does,
             # but the shared predicate stays the single home for the rule.)
             p["status"] = "retracted"
-            # ⛔ `|=`, same ratchet offset as the PointRevised fold above.
-            p |= VACUITY_BELIEF
+            p.update(VACUITY_BELIEF)
             if _usable_instant(ev.get("ts")):
                 p["updatedAt"] = ev["ts"]
             # #4282: the WINDOW END the retraction carries, replayed verbatim —

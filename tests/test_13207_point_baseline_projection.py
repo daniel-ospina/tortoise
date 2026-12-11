@@ -340,9 +340,12 @@ def test_an_inherited_recompute_does_not_red_the_consistency_gate(armed):
     since #13207 the producer JOURNALS the pair, so denying it made the replayed
     property map diverge from the live one by two keys. The unjournaled CLEAR is
     therefore answered where the codebase answers `ep_dirty`'s identical shape —
-    excluded from the COMPARISON (`consistency._EXCLUSION_REASONS`), not from
-    the passthrough. This test is the DISCRIMINATING half of that pairing:
-    removing either exclusion entry reddens it.
+    excluded from the COMPARISON for THAT POINT only
+    (`consistency._CONDITIONAL_EXCLUSION_REASONS`, gated on the live token by
+    `_baseline_pair_skip`), not from the passthrough. This test is the
+    DISCRIMINATING half of that pairing: a per-point skip that fails to fire
+    reddens it, and `test_an_out_of_band_author_prior_write_is_reported` is the
+    other half — a STATIC exclusion of the same names reddens that one.
     """
     sdk, log = armed
     url = "https://doi.org/10.9999/inherit-13207"
@@ -360,3 +363,31 @@ def test_an_inherited_recompute_does_not_red_the_consistency_gate(armed):
 
     result = check_consistency(str(log.path), sdk._get_proj())
     assert result["ok"], result.get("divergent_points")
+
+
+def test_an_out_of_band_author_prior_write_is_reported(armed):
+    """A graph-only write to the AUTHOR prior IS a divergence (#13207 review 5).
+
+    The unjournaled CLEAR is the only shape the per-point exclusion answers. On a
+    `set-by-author` point the journal DOES carry the pair (the `PointAdded`
+    snapshot), so the comparison must stay ACTIVE there: `baseline_alpha` is the
+    PRIMARY value #13207 exists to protect, and a STATIC exclusion — the first
+    shape of this fix — read an out-of-band rewrite of it as a clean graph.
+    """
+    sdk, log = armed
+    point = sdk._create_point("statement", "an authored claim",
+                              credibility="high")
+    node = sdk._get_point(point["id"])
+    assert node["baseline_source"] == "set-by-author"
+    assert node["baseline_alpha"] == node["ep_alpha"]
+
+    # Out of band: no journal event states this, and the point has NOT moved off
+    # the author-set prior — so the exclusion must not fire for it.
+    sdk._get_proj().g._query(
+        "MATCH (n:Point {id:$id}) SET n.baseline_alpha = 99.0",
+        params={"id": point["id"]})
+
+    result = check_consistency(str(log.path), sdk._get_proj())
+    assert not result["ok"], result
+    named = {d["id"]: d["fields"] for d in result["divergent_points"]}
+    assert "baseline_alpha" in named.get(point["id"], []), result["divergent_points"]

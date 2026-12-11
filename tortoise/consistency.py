@@ -208,34 +208,6 @@ _EXCLUSION_REASONS: dict[str, str] = {
     # here because the journal's last word is not their current value either way.
     "ep_dirty": "EP operational flag — rewritten live by ep.py/dream.py, no journal event (#5166)",
     "ep_dirty_at": "EP operational timestamp — rewritten live by ep.py/dream.py (#5166)",
-    # #13207: the AUTHOR-SET prior's pair is journal-carried at CREATION (the
-    # `PointAdded` snapshot holds it, and the replay restores it, so
-    # `live == replay` holds there — `test_7951`'s outbox round-trip measures
-    # it). The TRANSITION away from it is what the journal cannot state: the
-    # producer that moves an author-set point to `inherited-from-source`
-    # (`_apply_source_inheritance` → `_set_point_baseline`) clears the pair LIVE
-    # and journals no event carrying the clear. So after a recompute the
-    # journal's last word IS a superseded prior, exactly the `ep_dirty` class
-    # above — and for the same reason these are excluded from the COMPARISON
-    # rather than deny-listed from the passthrough: denying them restored
-    # nothing on replay (breaking live/replay parity, measured) while this
-    # exclusion is what stops a FAITHFUL graph from reddening the gate on
-    # `fields: ['baseline_alpha', 'baseline_beta']`.
-    # ⛔ The record-sourced rebuild does NOT read these off the journal — it
-    # hydrates from `public.point`'s PRIMARY triple (`projection
-    # ._hydrate_rebuilt_point_baselines`, gated on `baseline_source`), whose own
-    # clear is recorded. Stated residual: a JOURNAL rebuild of a point that has
-    # since inherited restores the pair without `baseline_source` (which stays
-    # deny-listed), so the pair is inert there — the #5166 stale-flag shape,
-    # not a prior anything reads.
-    "baseline_alpha": (
-        "#13207 — journal-carried at create; the inherited-recompute CLEAR has "
-        "no journal event, so the journal's last word can be superseded "
-        "(the `ep_dirty` class, #5166)"),
-    "baseline_beta": (
-        "#13207 — journal-carried at create; the inherited-recompute CLEAR has "
-        "no journal event, so the journal's last word can be superseded "
-        "(the `ep_dirty` class, #5166)"),
     # Compared SEPARATELY, not skipped: `provenance` is translated to the flat
     # `provenanceSource`; `embedding` is compared at the store's float width.
     "provenance": "translated — nested source_id → the graph's flat provenanceSource",
@@ -325,6 +297,60 @@ _ONE_SIDED_REASONS: dict[str, str] = {
 
 # Statically excluded + separately handled.
 _NOT_COMPARED: frozenset[str] = frozenset(_EXCLUSION_REASONS)
+
+#: #13207: the AUTHOR-SET prior's pair is journal-carried at CREATION (the
+#: `PointAdded` snapshot holds it and the replay restores it, so `live == replay`
+#: holds there — `test_7951`'s outbox round-trip measures it). The TRANSITION AWAY
+#: from it is what the journal cannot state: the producer that moves an
+#: author-set point to `inherited-from-source` (`_apply_source_inheritance` →
+#: `_set_point_baseline`) clears the pair LIVE and journals no event carrying the
+#: clear. So after a recompute the journal's last word IS a superseded prior —
+#: the `ep_dirty` class above — and a STATIC exclusion answers it the wrong way
+#: round: it also disables the comparison on the majority class of points, where
+#: the journal IS faithful, so an out-of-band write to the authoritative prior
+#: (the one value #13207 exists to protect) read as a clean graph. Measured in
+#: review: with the static entry a graph-only `SET n.baseline_alpha = 99.0` came
+#: back `ok: True`; without it the same write is `unrecorded-mutation`.
+#:
+#: The exclusion is therefore PER POINT, gated on the LIVE node's own token
+#: (`_baseline_pair_skip`) — the comparison stays active exactly where the
+#: journal speaks and is dropped only for a point that has MOVED off the
+#: author-set prior. These reasons are reported only when the per-point skip
+#: actually fires, so a green run does not claim a live comparison is excluded.
+#: ⛔ The record-sourced rebuild does NOT read these off the journal — it hydrates
+#: from `public.point`'s PRIMARY triple (`projection
+#: ._hydrate_rebuilt_point_baselines`, gated on `baseline_source`), whose own
+#: clear is recorded. Stated residual: a JOURNAL rebuild of a point that has
+#: since inherited restores the pair without `baseline_source` (which stays
+#: deny-listed), so the pair is inert there — the #5166 stale-flag shape, not a
+#: prior anything reads.
+_CONDITIONAL_EXCLUSION_REASONS: dict[str, str] = {
+    "baseline_alpha": (
+        "#13207 — the inherited-recompute CLEAR has no journal event, so for a "
+        "point that has MOVED off the author-set prior the journal's last word "
+        "is a superseded prior (the `ep_dirty` class, #5166)"),
+    "baseline_beta": (
+        "#13207 — the inherited-recompute CLEAR has no journal event, so for a "
+        "point that has MOVED off the author-set prior the journal's last word "
+        "is a superseded prior (the `ep_dirty` class, #5166)"),
+}
+_BASELINE_PAIR: frozenset[str] = frozenset(_CONDITIONAL_EXCLUSION_REASONS)
+_BASELINE_AUTHOR_SOURCE = "set-by-author"
+
+
+def _baseline_pair_skip(props: dict) -> frozenset[str]:
+    """The #13207 pair's per-point skip set, read off the LIVE node's token.
+
+    EMPTY — the pair is COMPARED — for the two shapes where the journal's last
+    word is the live value: a `set-by-author` point (the `PointAdded` snapshot
+    carries the pair) and a point with no token at all (nothing to supersede).
+    NON-EMPTY only once the point has moved to a recomputable token
+    (`inherited-from-source` / `system-default`), whose explicit clear is the
+    unjournaled half.
+    """
+    if props.get("baseline_source") in (None, _BASELINE_AUTHOR_SOURCE):
+        return frozenset()
+    return _BASELINE_PAIR
 
 # #5256: `sourceVersionTransit` (the `extractedFrom` read-version carrier —
 # the EDGE scalar `sourceVersion` is the model; this node prop is the replay
@@ -924,7 +950,15 @@ def _compare_views(journal_by_id: dict, graph_by_id: dict,
         for k in set(jprops) | set(gprops):
             if k in _EXCLUSION_REASONS:
                 excluded_seen.setdefault(k, _EXCLUSION_REASONS[k])
-        skip = frozenset(uncarried.get(pid, {}))
+        skip = set(uncarried.get(pid, {}))
+        # #13207 (review cycle 5, P2-1): the baseline pair is excluded PER POINT,
+        # not statically — see `_CONDITIONAL_EXCLUSION_REASONS`.
+        baseline_skip = _baseline_pair_skip(gprops)
+        if baseline_skip:
+            skip |= baseline_skip
+            for k in baseline_skip:
+                excluded_seen.setdefault(k, _CONDITIONAL_EXCLUSION_REASONS[k])
+        skip = frozenset(skip)
         # Both sides are the SAME canonical view now (the #8933 alias is
         # stripped symmetrically — see `_canonical_point_fields`), so neither
         # carries a writer-only derivation the other cannot. `retracted` is the
@@ -1149,6 +1183,11 @@ def _graph_fingerprint(graph_view: dict,
             continue
         skip = set(_ONE_SIDED_REASONS) | set(_GRAPH_DEFAULTED_PROPS)
         skip |= set(uncarried.get(nid, {}))
+        # #13207: the pair is excluded only where it has MOVED off the author-set
+        # prior, mirroring `_compare_views` — a DECLARED per-point asymmetry must
+        # not move the baseline, and a still-author-set prior MUST move it (that
+        # is the value #13207 protects).
+        skip |= _baseline_pair_skip(props)
         view = _canonical_point_fields(props, frozenset(skip),
                                        retracted.get(nid))
         if props.get("is_operator"):

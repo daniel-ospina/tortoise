@@ -46145,7 +46145,8 @@ class TortoiseSDK:
         # unjournaled is THIS statement's CLEAR, so a point moved to
         # `inherited-from-source` still has a journal whose last word is the
         # superseded prior; that half is excluded from the consistency
-        # COMPARISON (`consistency._EXCLUSION_REASONS`) rather than dropped
+        # COMPARISON PER POINT
+        # (`consistency._CONDITIONAL_EXCLUSION_REASONS`) rather than dropped
         # from the replay. A RECORD-sourced rebuild does not read these off the
         # journal at all — it hydrates from the record's PRIMARY triple
         # (`projection._hydrate_rebuilt_point_baselines`). So the "LOST on
