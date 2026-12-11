@@ -2524,12 +2524,22 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
     (`_e = exec`, `from builtins import exec as _e`, `_f = builtins.exec`), and
     `getattr(m, "__al" + "l__")`, whose name argument need not be a literal.
 
-    What is NOT refused, and no static reader can close, is a callee reached through a
-    SUBSCRIPT whose key is COMPUTED at runtime — `builtins.__dict__["e" + "xec"](...)`,
-    `__builtins__[NAME](...)` — because the lookup itself is an arbitrary runtime expression.
-    The same subscript with a plainly-spelled key (`__builtins__["exec"]`,
-    `builtins.__dict__["get" "attr"]`, which folds at COMPILE time) IS refused, so the boundary
-    is the computed key, not the subscript.
+    What is NOT refused, and no static reader can close, is any shape that reaches the name through
+    an identifier COMPUTED at runtime rather than a literal one. Each row below was measured
+    ANSWERING a stale set while `exec` gave another (all count-preserving, so the `SWEEP_NAMES`
+    floor is blind to them):
+
+        __builtins__[NAME](...)                              # a computed SUBSCRIPT key
+        object.__setattr__(m, k, [...])                      # k computed; NO subscript at all
+        type(m).__setattr__(m, k, [...])                     # same, via the metaclass
+        sys.modules[m].__dict__[k] = [...]                   # a computed dict KEY
+
+    ⛔ The boundary is NOT "a subscript", which two earlier spellings of this paragraph claimed.
+    Two of the four rows above contain no subscript at all, and the plainly-spelled ones ARE
+    refused: `__builtins__["exec"](...)` and `builtins.__dict__["get" "attr"](...)` (the
+    concatenation folds at COMPILE time, and its `"__all__"` argument then hits the exact-string
+    arm), as are `getattr(m, "__al" + "l__")` and `object.__setattr__(m, "__all__", …)`. The
+    escape is the COMPUTED identifier, and it does not matter which door it is carried through.
 
     This is not a live exposure, and the reason is #4282 rather than the reader: `tortoise/__all__.py`
     is the TRUSTED input by design — hand-maintained on purpose — so anyone who can obfuscate a
