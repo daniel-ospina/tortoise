@@ -201,6 +201,23 @@ class TestTheIdentityGuardIsOrdered:
             ("cost was \u20a95", "cost was 5"),
             ("cost was \u20bd5", "cost was 5"),
             ("cost was \u20bf5", "cost was 5"),
+            # ⛔ THE SECOND ENUMERATION FAILED THE SAME WAY AS THE FIRST, so the currency
+            # class is now DERIVED from Unicode (`unicodedata.category == "Sc"`, 63 code
+            # points) instead of listed: the nine-glyph list covered 9 of 63, and all 54
+            # unlisted ones still folded to the bare value. These rows are the ones the
+            # nine-glyph cut missed — the fullwidth/`small` CJK forms (the siblings of the
+            # `％`/`﹪` that WERE added) and the everyday non-USD money glyphs. They are not
+            # decoration: each was measured folding to `5` on the previous head.
+            ("the fee is 5\uff04", "the fee is 5"),
+            ("the fee is 5\ufe69", "the fee is 5"),
+            ("the fee is 5\u20aa", "the fee is 5"),
+            ("the fee is 5\u0e3f", "the fee is 5"),
+            ("the fee is 5\u00a2", "the fee is 5"),
+            # The ARABIC-INDIC magnitude signs, which are `Po` like `%` — no general
+            # category exists for the percent family, so that one stays enumerated and
+            # the residue is stated in the source rather than implied away.
+            ("growth was 5\u0609", "growth was 5"),
+            ("growth was 5\u060a", "growth was 5"),
         ],
         ids=["decimal-pct", "decimal", "negative-sign", "hyphen-range",
              "unicode-minus", "em-dash-minus", "spaced-sign", "unicode-minus-attached",
@@ -213,7 +230,10 @@ class TestTheIdentityGuardIsOrdered:
              "digraph-ne", "unicode-tilde-sibling", "unicode-le-sibling",
              "fullwidth-lt", "percent-fullwidth", "percent-smallexclam",
              "percent-arabic", "permille", "per-ten-thousand",
-             "currency-rupee", "currency-won", "currency-ruble", "currency-bitcoin"],
+             "currency-rupee", "currency-won", "currency-ruble", "currency-bitcoin",
+             "currency-fullwidth-dollar", "currency-small-dollar", "currency-shekel",
+             "currency-baht", "currency-cent", "percent-arabic-permille",
+             "percent-arabic-per-ten-thousand"],
     )
     def test_two_DIFFERENT_NUMBERS_are_not_the_same_statement(
             self, a: str, b: str) -> None:

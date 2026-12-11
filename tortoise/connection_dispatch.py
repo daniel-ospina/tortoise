@@ -99,6 +99,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -2265,11 +2266,28 @@ _QTY_MODIFIER = (
 #: asked (#15808 gate review, measured). The fullwidth and Arabic copies are what
 #: PDF/OCR extraction and CJK model output emit; the per-mille signs are ordinary
 #: business data. ⛔ A family, not the spellings someone happened to test.
-_PERCENT = r"[%\uff05\ufe6a\u066a\u2030\u2031]"
+#: ``\u0609``/``\u060a`` are the ARABIC-INDIC per-mille / per-ten-thousand signs and they
+#: folded too: ``5؉`` vs ``5`` was answered ``band="identity"`` on the review head. Unicode
+#: has no general category for the ``%`` family (they are all ``Po``), so this one IS
+#: enumerated — and that residue is named rather than hidden: an unlisted MAGNITUDE glyph
+#: folds to nothing instead of erroring the safe way, so the enumeration must be complete
+#: (follow-up filed rather than grown one glyph per review round).
+_PERCENT = r"[%\uff05\ufe6a\u066a\u2030\u2031\u0609\u060a]"
 
-#: The CURRENCY family, declared once for the same reason: the prefix covered four ASCII
-#: glyphs, so ``₹5`` / ``₩5`` / ``₽5`` / ``₿5`` / ``₺5`` folded onto the bare value too.
-_CURRENCY = r"[$\u00a3\u00a5\u20ac\u20b9\u20a9\u20bd\u20bf\u20ba]"
+#: The CURRENCY family — DERIVED from Unicode, never enumerated. Every code point whose
+#: general category is ``Sc`` (Currency Symbol) rides with the value.
+#: ⛔ TWO enumerations already failed here, and the second failed the same way as the first:
+#: the list held 4 ASCII glyphs, then 9, while the category holds **63** — the 54 unlisted
+#: ones (``＄`` U+FF04, ``﹩`` U+FE69, ``₪``, ``₱``, ``฿``, ``¢`` …) all folded to nothing, so
+#: Guard 1 answered ``entailment`` over a different currency. Derived from the category it
+#: cannot go stale, which is the whole point: *"a family, not the spellings someone happened
+#: to test"* is a claim this file makes about the neighbouring constant, and an enumeration
+#: is exactly "the spellings someone happened to test".
+#: The scan is bounded (0x110000 code points) and costs ~0.1 s ONCE per process — measured,
+#: and accepted: it is paid at import, and the alternative is a silent agreement over money.
+_CURRENCY = "[" + re.escape("".join(
+    chr(_cp) for _cp in range(0x110000)
+    if unicodedata.category(chr(_cp)) == "Sc")) + "]"
 
 #: The value, with an optional modifier on EITHER side (``~5``/``>=60%`` prefix, ``5+``/``60%+``
 #: postfix), a currency glyph and a unit marker riding inside it.
