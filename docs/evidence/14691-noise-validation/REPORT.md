@@ -9,8 +9,8 @@ orientation fix). **Graph:** `xv14691_noise` on this lane's own container
 ≈272× amplification, `cost_usd: 0.0` on all 47 calls** (the product still cannot price its own
 extraction: `calls_without_cost: 47`).
 
-Every write went through `mine_knowledge_from_session` (retired forward into `ingest_knowledge` by
-#15842; the recorded run predates it); every read went through `graph_overview`,
+Every write went through `mine_knowledge_from_session` (retired forward into `ingest_knowledge` by #15842;
+the recorded run predates it); every read went through `graph_overview`,
 `search_knowledge`, `get_entity`, `explore_connections` or `list_knowledge` — the SDK doors the MCP
 tools map onto. No Cypher, no hand-rolled HTTP. A question those doors could not answer is recorded
 in §7, never worked around.
