@@ -2209,6 +2209,25 @@ TRIAGE_LABELS: tuple[str, ...] = ("contradiction", "replacement", "entailment", 
 #: ``replacement``'s record-side name — the labels that may MINT A WRITE.
 _PROMPT_SUPERSEDE = "replacement"
 
+#: The provenance sentence BOTH cross-source arms carry (:func:`_provenance_line`).
+#: ⛔ ONE constant, because the failing shape was two shipped prompts answering the same
+#: class differently: this hint said *"if incompatible, choose contradiction"* for EVERY
+#: cross-source pair, while `llm_choice._SYSTEM_NLI_CONFIRM_REASONED` rule 2 says a
+#: report against an unattributed world fact is `neutral` — and 14 of the eval's 25
+#: `author: different` cases are `want: nothing` (`report-004/005/011/012/014/018/019/
+#: 022-027/029/030`). An unconditional contradiction order therefore steered the model
+#: into the exact class the `#14924` ruling's boundary excludes (`evals/claim-relations/
+#: README.md`, *"it does not reach hedges, reports of what someone said … those stay
+#: nothing"*). What is stated is the RULING, split into the class it names and the class
+#: it excludes; the hard invariant (never a replacement across sources) is enforced in
+#: code by Guard 5, so nothing here is load-bearing on its own.
+_CROSS_SOURCE_PROVENANCE = (
+    "DIFFERENT authors/sources: never replacement — one party cannot update another "
+    "party's claim. Two IMPERSONAL standing records disagreeing on one factual slot is "
+    "`contradiction`; a person's report, or a record set against an unattributed world "
+    "fact, is `neutral`."
+)
+
 
 def _ordered_identity(text: object) -> str:
     """A statement folded to the form two IDENTICAL statements share.
@@ -2225,38 +2244,6 @@ def _ordered_identity(text: object) -> str:
     reach the seam — which is where "different" is distinguished from "competing".
     """
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", "", str(text or "").lower())).strip()
-
-
-#: The provenance sentence a CROSS-source pair carries, and it states BOTH halves of the
-#: ``#14924`` owner ruling — no more and no less.
-#:
-#: ⛔ **THE NEGATIVE HALF is the hard invariant Guard 5 enforces**: one party cannot
-#: update another party's claim, so a ``replacement`` across two sources is downgraded
-#: to a ``contradiction``.
-#:
-#: ⛔ **THE POSITIVE HALF IS SCOPED, and it used to over-extend the ruling.** The ruling's
-#: own boundary (relayed as ``#14924`` comment ``7364569946`` and carried in
-#: ``evals/claim-relations/README.md``) is that it does **not** reach *"hedges, reports of
-#: what someone said, or vague-vs-precise pairs — those stay nothing"*. The sentence this
-#: replaces said *"if incompatible, choose contradiction"* for EVERY cross-source pair,
-#: which is the whole report-vs-world class — and the seam's own two prompts say the
-#: opposite for exactly that class (``llm_choice._SYSTEM_NLI_FAST``'s ``neutral`` clause:
-#: *"one witness/person's report … against an unattributed world claim"*;
-#: ``_SYSTEM_NLI_CONFIRM_REASONED`` rule 2: *"one report/record against an unattributed
-#: world fact, is neutral"*). Three shipped instructions cannot give three answers about
-#: one class, so the positive half now names the shape the ruling actually covers — two
-#: IMPERSONAL official records disagreeing on one factual slot — and hands reports and
-#: witnesses to ``neutral``.
-#:
-#: What the eval measured when the un-narrowed clause shipped: ``report-005`` (*"The 2026
-#: lease says the office is in Porto."* / *"The office is in Lisbon."*) was recorded as a
-#: false assertion, i.e. the expensive direction.
-_CROSS_SOURCE_PROVENANCE = (
-    "DIFFERENT authors/sources — never a `replacement`: one party cannot update "
-    "another party's claim. Two impersonal official records disagreeing about one "
-    "factual slot is a `contradiction`; but a report of what a record or a person "
-    "says, set against an unattributed world claim, or one witness against another, "
-    "is `neutral` — do not judge a report by whether the world agrees with it.")
 
 
 def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:

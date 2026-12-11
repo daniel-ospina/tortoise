@@ -108,9 +108,9 @@ profiles had DIFFERENT false alarms (`report-001` only on the decider rung), whi
 why the report half of the guard was once attributed to Jev rather than to the escalate
 rung. ⚠️ That distinction is MOOT for the corpus `#15646` measured — every armed row
 THERE recorded the same two false alarms, both aesthetic. ⛔ It is NOT moot at this
-head: under `#14198`'s seam the `llm-escalate` row records MORE, including report-class
-alarms, and the SET moves between runs — the by-class table below carries the observed
-union, and the run's own `false_alarm` list is the artifact to diff. Read the row for the
+head: under `#14198`'s seam the `llm-escalate` row records report-class alarms and the
+SET moves between runs — the by-class table below carries what was observed at this head,
+and the run's own `false_alarm` list is the artifact to diff. Read the row for the
 configuration you are arming; do not inherit the pre-`#14198` reading of it.
 
 ⚠️ **A credential that is PRESENT but cannot succeed is refused too, not scored.**
@@ -126,7 +126,7 @@ printing the no-model baseline under the model's name.
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
 none           4/17      0/11       0/55      78      0          -      free  0.4-4 s
-llm-escalate  13-15/17  11/11      4-6/55      0   124-125  0.0087    priced   61-66 s
+llm-escalate  16/17      11/11      4-5/55       0   117-119  0.0084-0.0085  priced  85-86 s
 ```
 
 ⛔ **RE-MEASURED AT `#14198`'s HYBRID SEAM, AND THE OLD ROWS ARE SUPERSEDED.** The
@@ -138,56 +138,56 @@ else, which is the fail-closed direction the product wants from a box with no cr
 (`llm_choice.is_available()` false). The armed row is the shipped configuration.
 
 Measured on this box with `deepseek-flash` (the provider accepted `deepseek-v4-flash`
-and served `deepseek-flash`), two consecutive runs of the same command:
-**13-15/17 caught, 11/11 replaced, 4-6/55 false alarms, 0 held, 124-125 calls,
-`$0.0087` priced, 61-66 s**. ⛔ **EVERY COUNT IN THAT ROW IS A PER-RUN RANGE AND THE
-RUN COUNT IS TWO, EXCEPT WHERE THE CELL IS ITSELF A RANGE** — an earlier cut of this paragraph said "four consecutive runs" and
-quoted an aggregate `74-76/83 = 89-92 %` that no single run produced; the row above is
-the artefact, and it is what a re-run should be compared against.
+and served `deepseek-flash`), **two consecutive runs of the SHIPPED provenance wording**:
+**16/17 caught, 11/11 replaced, 4-5/55 false alarms, 0 held, 117-119 calls,
+`$0.0084-0.0085` priced, 85-86 s**. ⛔ **EACH CELL IS BOTH RUNS' RANGE, SO A CELL THAT DID
+NOT MOVE IS A POINT** (`16/17` and `11/11` happened to agree in both runs) — an earlier cut
+of this paragraph said "four consecutive runs" and quoted an aggregate `74-76/83 = 89-92 %`
+that no single run produced; the row above is the artefact, and it is what a re-run should
+be compared against.
 
-⛔ **THE RECALL REPRODUCES THE OWNER APPROVAL; THE FALSE-ALARM RATE DOES NOT, AND THE
-DELTA IS STATED HERE INSTEAD OF BEING LEFT FOR A READER TO FIND BY FETCHING THE
-APPROVAL.** The decision that authorises this seam
-([`#14198` comment 7597462470](https://github.com/daniel-ospina/tortoise/issues/14198#issuecomment-7597462470))
-records `evals/claim-relations` as **`15–16/17` conflicts, `10/10` replacements,
-`2–3/56` false alarms (`1–2/55` excluding the relabelled `report-028`)** — **238 pairs,
-3 independent repeats, `deepseek-flash`, in an OFFLINE lab harness**. The row above is
-the IN-REPO harness: the same 83 cases and, once `report-028` moved to `replace`, the
-SAME 55-nothing denominator — but **two runs, not three**, and not the lab's 238-pair
-corpus. On that shared denominator the two ranges **do not overlap at all**: approved
-`1–2`, shipped `4–6`. The recall delta (`13-15` against `15-16`) is inside the run-to-run
-wobble this row already declares; the precision delta is not.
+⛔ **THE ROW ABOVE REPLACES `13-15/17` AND `4-6/55`, AND THE REASON IS A FIX, NOT A
+RE-CUT.** Those figures were measured with the cross-source provenance hint that ended
+*"if incompatible, choose contradiction"* — which ordered a contradiction for EVERY
+`author: different` pair, including the report-vs-world class the `#14924` ruling's own
+boundary excludes. `_CROSS_SOURCE_PROVENANCE` now names the ruling's two classes (two
+impersonal standing records → `contradiction`; a person's report or a record against an
+unattributed world fact → `neutral`), and `report-005` — the measured false assertion
+that sentence produced — **no longer appears in any run's `false_alarm` list**, while
+conflict recall moved from `13-15/17` into `16/17`.
 
-⚠️ **The CAUSE of the precision delta is NOT isolated, and this document does not
-get to invent one.** What is measured is the SIZE and the DIRECTION: at least twice the
-approved false-alarm maximum, on a mechanism whose recall is the approved design's. The
-named candidates, none of them tested here: a different harness and population (83
-in-repo cases / 2 runs against 238 lab pairs / 3 repeats), a re-cut prompt since the lab
-run, and a provider snapshot. One class is not a candidate but a KNOWN new surface —
-`polarity-001` (a past-belief cue over a pair where nothing is ruled out) is an
-over-write the approved numbers could not contain, because the retired parser answered
-`neutral` on reported belief BEFORE any model was asked and this seam now asks. Its
-price is the recall this PR bought, and it is carried in the residuals below rather than
-netted out here. ⛔ Re-measuring the lab harness is what would settle it; until then a
-reader comparing this row with the approval is reading a real, unexplained gap, not a
-rounding difference.
+⛔ **THE SHIPPED ROW NOW REPRODUCES THE OWNER-APPROVED CONFLICT AND REPLACEMENT NUMBERS,
+AND STILL CARRIES A FALSE-ALARM DELTA — STATED HERE, NOT ABSORBED.** The approval
+(`#14198` comment `7597462470`) records the validated mechanism as `15-16/17` conflicts,
+`10/10` replacements and `2-3/56` false alarms (`1-2/55` excluding `report-028`) over 238
+pairs and 3 independent repeats. At this head: conflicts `16/17` — **inside the approved
+band**; replacements `11/11` — the approval's `10/10` denominator plus `report-028`'s
+approved fixture update, which moved from `nothing` to `replace`; false alarms `4-5/55`
+— **2-4 worse** than the approval's `1-2/55`, on the two classes named below
+(`report-015` and the reversed-order update) plus one OVER-write class the approval does
+not contain (`polarity-001`, past-belief cue over a COMPATIBLE pair — the direction the
+eval's `failure_means` calls expensive). ⛔ **The false-alarm cause is NOT isolated, and
+this paragraph does not pretend to know it** — a provider snapshot, a re-cut prompt, or
+the approval's with/without protocol would each move it — so it is named, with its
+follow-up on `#15834`, rather than explained away.
 
 The false alarms, BY CLASS — the UNION over the runs on this box, because naming them
 "report-vs-world and its neighbours" hid the one that matters. ⛔ **The SET moves between
-runs as well as the count: 4, 5 and 6 were each observed for the same command on this box**
-(the `false_alarm` list is printed per run, and it is the artifact to diff — not this
-table):
+runs as well as the count: 4 and 5 were each observed for the SHIPPED wording, and 6 for
+the pre-fix wording that still ordered `contradiction` across sources** (the `false_alarm`
+list is printed per run, and it is the artifact to diff — not this table):
 
 | case | shape | what it is |
 |---|---|---|
 | `subjective-003/004` | *"the service is fast" / "slow"* | aesthetic; the `#14924` ruling says these ARE correctly recorded as disagreements |
-| `report-005` | record content vs world (rule 2) | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — **the speaker is the LEASE, not a witness**: one record's stated content set against an unattributed world claim, which rule 2 answers `neutral`. It is carried here as an alarm the seam OVER-WROTE, not as a witness-vs-record pair |
+| `report-005` | record vs world — **NO LONGER FIRES** | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — a report contradicting an unattributed world claim, which the `#14924` ruling's boundary keeps `nothing`. ⛔ It appears here as the measurement that PROVES the provenance fix: under the old `if incompatible, choose contradiction` hint it was a recorded false alarm; under `_CROSS_SOURCE_PROVENANCE` it is absent from both shipped-wording runs |
 | `report-015` | **multi-valued target** (rule 1) | *"the lease says the landlord pays Alice"* / *"…pays Bob"* — `author: same`, ONE record: a landlord can pay two people, so a swapped name is not one slot with two values (it is NOT a witness-vs-record pair, which rule 2 keeps as `contradiction`) |
 | `report-021` *(intermittent)* | **reversed-order update** | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, but the label is positional ("B updates A"), so a `replacement` here marks the FRESH value superseded |
 | `polarity-001` *(intermittent)* | **past-belief cue over a COMPATIBLE pair** | *"the nightly job performs hot-region compaction"* / *"the nightly job was believed to be routine maintenance"* — two DIFFERENT predicates, both true; the confirm prompt's `was believed to be X` keep-rule is meant for a belief the current reality RULES OUT, and here nothing is ruled out |
 
 ⛔ `report-021` and `polarity-001` are the two residuals to watch, and both are named
-rather than tidied.
+rather than tidied — `report-021` fired in both shipped-wording runs, `polarity-001` in
+one of the two, which is what "intermittent" means here.
 
 - `report-021`: the mechanism can express direction only as *"B replaces A"*, and nothing
   downstream can see a REVERSED answer (both points share one session window). A direction
@@ -228,8 +228,8 @@ measures that: they are the old matcher's output under those three names.
 `#14924` option B), and the paragraph below is the RETIRED matcher's measurement of it —
 read the table above for the current seam: `TORTOISE_S3_DISPATCH_ESCALATE` resolves ON when unset and the
 explicit `=0` is the escape hatch. ⛔ **The row to quote for a capture is the
-`llm-escalate` row in the CURRENT table (`13-15/17`, `11/11`, `4-6/55`, `124-125` calls,
-`$0.0087`), NOT the 24-call figure in this historical paragraph** — an earlier cut of
+`llm-escalate` row in the CURRENT table (`16/17`, `11/11`, `4-5/55`, `117-119` calls,
+`$0.0084-0.0085`), NOT the 24-call figure in this historical paragraph** — an earlier cut of
 this sentence pointed at the retired row and so understated the shipped default's cost
 ~18x. `jev+llm` is what both flags arm, and `llm` is a slot no production flag wires. The
 re-measured row at the head this became the default: **15–16/17 caught, 10/10
@@ -768,10 +768,10 @@ not left in a chat — is that aesthetic judgements are *encoded requirements*: 
 and still critical for a founder handing autonomy to agents. Under that reading these two
 are **correct**, so an armed row's recorded false alarms on these two ARE these
 pairs, not errors — rather than carrying them as wrong. ⛔ They are NOT the only false
-alarms any mechanism records at this head: the `llm-escalate` row records more, the count
-moves between runs (4-6 observed), and the report-class alarms include the reversed-order
-update `report-021` (`#15835`) and the past-belief over-write `polarity-001` — see the
-by-class UNION table above, which is the record; this sentence is a pointer, not a figure.
+alarms any mechanism records at this head: the `llm-escalate` row records more and the
+count moves between runs, and the report-class alarms include the reversed-order update
+`report-021` (`#15835`) and the past-belief over-write `polarity-001` — see the by-class
+UNION table above, which is the record; this sentence is a pointer, not a figure.
 
 ⛔ **The ruling's boundary, carried here so a lane applying the guard cannot over-extend
 it:** it does **not** reach hedges, reports of what someone said, or vague-vs-precise
