@@ -1166,10 +1166,21 @@ def measure_org_live_storage(
             names.append(live_graph)
             # The snapshot population follows the measured one, keeping the
             # enumeration's own stamp so this does not re-freshen the TTL.
+            # ⛔ UNITE, DO NOT REPLACE (review cycle 8, P3). The read above
+            # (`_cached_active_graph_names`) and this write are not one critical
+            # section, so two concurrent measures for one org can each be holding
+            # a DIFFERENT generation: replacing would drop a name the other one
+            # measured, and `peek` would then serve a COMPLETE-looking sum that
+            # omits it — the defect this block exists to close, one layer in. And
+            # ⛔ `entry is None` means a whole-org `invalidate_live_storage_cache`
+            # fired inside this window: re-creating the entry there would revive
+            # the invalidation's own target for a full TTL, so the snapshot is
+            # left absent and the next enumeration rebuilds it.
             with _live_cache_lock:
                 entry = _live_names_cache.get(org)
-                stamp = entry[0] if entry is not None else time.monotonic()
-                _live_names_cache[org] = (stamp, tuple(names))
+                if entry is not None:
+                    merged = tuple(dict.fromkeys(entry[1] + tuple(names)))
+                    _live_names_cache[org] = (entry[0], merged)
 
     # ⛔ NEVER CONSTRUCT A PROJECTION HERE (see the guard at the top of this
     # function, which is what makes that a guarantee rather than a hope):

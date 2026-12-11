@@ -208,11 +208,23 @@ def _limits(**overrides) -> dict:
 
 @pytest.fixture(autouse=True)
 def _clean_state():
+    from tortoise import graph_storage as _gs
+
     reset_signal_state_for_tests()
     reset_production_state_for_tests()
+    # ⛔ THE LIVE CACHES ARE PROCESS-GLOBAL TOO, and leaving them dirty made a
+    # test's outcome depend on which test ran before it (review cycle 8, P2): a
+    # sibling test warms `_live_names_cache`/`_live_cache`, so a cold-cache test
+    # later in the file silently read a population it never enumerated.
+    with _gs._live_cache_lock:
+        _gs._live_cache.clear()
+        _gs._live_names_cache.clear()
     yield
     reset_signal_state_for_tests()
     reset_production_state_for_tests()
+    with _gs._live_cache_lock:
+        _gs._live_cache.clear()
+        _gs._live_names_cache.clear()
 
 
 @pytest.fixture()
@@ -1135,6 +1147,14 @@ def test_the_org_total_never_omits_the_graph_the_door_writes(monkeypatch):
 
     class _SDK:
         _proj = _FakeProj(live, db)
+
+        def _get_registry(self, *, create: bool = True):
+            # ⛔ A SOURCE IS REQUIRED even though `_active_graph_names` is patched
+            # below: the function resolves the control-plane source FIRST and
+            # returns `(None, {})` without one, so a fake without this answered
+            # from a leaked cache rather than from the enumeration it claims to
+            # exercise (review cycle 8, P2).
+            return object()
 
     # The control plane lists the OTHER graph only — the divergence.
     monkeypatch.setattr("tortoise.graph_storage._active_graph_names",

@@ -958,9 +958,16 @@ def make_cached_graph_storage_meter() -> Callable[[str], MeterReading | None]:
 
     ⛔ ``None`` when the cache holds no COMPLETE fresh snapshot for the org. A
     partial sum understates the account, and this reader's contract is
-    "no figure" rather than a guess — it NEVER falls back to the durable ledger,
-    which after #15822 is a figure the gate no longer acts on (the very
-    disagreement the notice exists to make impossible).
+    "no figure" rather than a guess — on a LIVE-but-COLD cache it does not fall
+    back to the durable ledger at all, because that is a figure the gate is not
+    acting on in that state (the very disagreement the notice exists to make
+    impossible). ⛔ THE LEDGER IS STILL THE GATE'S FIGURE IN TWO STATES, so this
+    reader follows it into both: the live meter switched OFF
+    (`TORTOISE_LIVE_GRAPH_METER=0`, the rollback contract) and a live read that
+    FAILED — `make_live_graph_storage_meter` falls back to `_graph_storage_mb`
+    and the gate REFUSES on it (``test_a_broken_live_read_enforces_the_ledger_it_
+    falls_back_to``). "After #15822 the gate no longer acts on the ledger" was
+    true only of the healthy-live path (review cycle 8, P3).
     """
     def _meter(org_id: str) -> MeterReading | None:
         if not org_id:
