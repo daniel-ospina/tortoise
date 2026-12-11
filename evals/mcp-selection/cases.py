@@ -72,7 +72,7 @@ EASY = [
      "why": "supersede keeps the old node and moves the edges; retract is `update_knowledge`."},
     {"queries": ["recompute confidence for everything that has gone stale", "refresh beliefs on whatever has drifted"], "tool": "tortoise_refresh_confidence", "args": {"scope": "dirty"},
      "why": "the WRITE that recomputes; `check_confidence` only reads a posterior."},
-    {"queries": ["mine this conversation we just had into memory", "save what we just discussed from this session"], "tool": "tortoise_ingest_knowledge", "args": {"conversation": "@"},
+    {"queries": ["ingest this conversation we just had into memory", "save what we just discussed from this session"], "tool": "tortoise_ingest_knowledge", "args": {"conversation": "@"},
      "why": "one session, extracted; the directory twin is the batch form. The label must be the "
             "CANONICAL door: `#15842` retired `tortoise_mine_knowledge_from_session` forward into it, and "
             "that shim now lives in `RETIRED_TOOL_REGISTRY` — served only through the warning shim, never "

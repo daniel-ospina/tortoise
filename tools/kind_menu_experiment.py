@@ -52,7 +52,7 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/kind_menu_experiment.py requires Python >= 3.12 (got "
         f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
-        f"`uv run python tools/kind_menu_experiment.py`"
+        f"`uv run python tools/kind_menu_experiment.py --help`"
     )
 
 import argparse

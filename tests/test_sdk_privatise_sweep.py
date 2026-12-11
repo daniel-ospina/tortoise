@@ -261,6 +261,12 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         '__all__ = ["a", "b"]\ndel __all__[0]',
         '__all__ = ["a"]\n__all__.append("b")',
         '__all__ = ["a"]\n__all__.extend(["b"])',
+        # ⛔ THE `+=` CONTAINER PAIRS `exec` REJECTS. A replay that only added the operand's
+        # names answered here where executing raises, so the map would carry a surface the
+        # declaration cannot produce — the false PASS this reader exists to prevent. Both are
+        # count-preserving shapes, which the `SWEEP_NAMES == 66` floor cannot see.
+        '__all__ = ("a",)\n__all__ += ["b"]',
+        '__all__ = {"a"}\n__all__ += ["b"]',
         # a binding this reader never sees at top level
         '__all__ = ["a"]\nif True:\n    __all__ = ["a", "b"]',
         '__all__ = ["a"]\ntry:\n    __all__ += ["b"]\nexcept Exception:\n    pass',
@@ -327,6 +333,17 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
             privatise._declaration_names_from_source(src, origin="<assert>")
         message = str(excinfo.value)
         assert "__all__" in message and "<assert>" in message, excinfo.value
+
+    # ⛔ THE ONE ARM THAT MATTERS FOR THE REAL FILE: every case above is synthetic, so
+    # nothing yet proves the static reader stands in for `exec` on the declaration it was
+    # written for. It is not a transcription — the two readers must agree on the LIVE
+    # declaration whatever it says, which is exactly the property `approved_methods(rev=…)`
+    # silently depends on. Needs no `git`, so unlike the pinned-base arm it cannot skip.
+    assert privatise._declaration_names_from_source(
+        privatise.DECLARATION.read_text(encoding="utf-8"), origin="live"
+    ) == privatise.approved_methods(), (
+        "the static reader disagrees with `exec` on the real tortoise/__all__.py — "
+        "`approved_methods(rev=…)` would answer a surface the declaration does not hold")
 
 
 def test_the_refusal_names_what_the_offending_line_actually_holds():

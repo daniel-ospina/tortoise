@@ -748,11 +748,29 @@ BELIEF_PROPS: tuple = ("confidence", "posterior_alpha", "posterior_beta",
 # `isinstance(True, int)` is exactly why it cannot go through the numeric
 # gate, which would persist `1` where every lifecycle reader expects a flag.
 BELIEF_BOOL_PROPS: tuple = ("outdated",)
-# The numeric keys must be a REAL FINITE number. ``bool`` is rejected
-# EXPLICITLY: ``True`` is an ``int`` to Python, but it is not a belief, and
-# persisting it verbatim poisons the next EP run's ``float(...)`` read.
+#: #13207: the AUTHOR-SET prior's own pair — the record's PRIMARY "baseline"
+#: triple's numeric half (`baseline_source` is the token that gives it meaning).
+#: NOT belief state: `set_point_baseline` writes it as its own `PointRevised`
+#: (never a `ConfidenceChanged`), so it is folded by the revision arms rather
+#: than by `_apply_belief_props`. Shared by BOTH folds and by the consistency
+#: comparison, so no reader can disagree about which names carry the prior.
+AUTHOR_BASELINE_PROPS: tuple = ("baseline_alpha", "baseline_beta")
+# The numeric keys these two folds gate: a REAL FINITE number, and `None` for
+# the journaled clear. ``bool`` is rejected EXPLICITLY: ``True`` is an ``int`` to
+# Python, but it is not a belief, and persisting it verbatim poisons the next EP
+# run's ``float(...)`` read.
+#
+# #13207: `baseline_alpha`/`baseline_beta` are here rather than in
+# ``BELIEF_PROPS`` because they are NOT belief state — they are the author-set
+# prior's own node names, folded from a ``PointRevised`` (the producer's
+# ``set_point_baseline`` write) instead of a ``ConfidenceChanged``. What they
+# share with the three numeric belief keys is the GATE, which is the only thing
+# this tuple decides: a non-numeric, boolean, or non-finite operand would be
+# persisted verbatim by the driver and then raise inside every ``float()``
+# reader.
 _BELIEF_NUMERIC_PROPS: tuple = ("confidence", "posterior_alpha",
-                                "posterior_beta")
+                                "posterior_beta",
+                                "baseline_alpha", "baseline_beta")
 
 
 def _belief_bool_value_ok(value) -> bool:
@@ -774,7 +792,7 @@ def _belief_prop_value_ok(key: str, value) -> bool:
     run-evidence pre-write and ``set_point_baseline`` both write JSON null),
     and dropping it would leave a stale prior in place across a rebuild.
 
-    The three numeric keys accept ``int``/``float`` but NOT ``bool`` and NOT
+    The numeric keys (``_BELIEF_NUMERIC_PROPS``) accept ``int``/``float`` but NOT ``bool`` and NOT
     a non-finite float (NaN/±Inf). FalkorDB's parameter parse does NOT reject
     a string/list/bool for a numeric prop — it persists it verbatim — and the
     next EP run then raises ``ValueError`` from ``float(rows[0][0])``,
@@ -2633,6 +2651,26 @@ class _EntityHandlers:
         "reason",
         "c_cal", "posterior_alpha", "posterior_beta",
         "ep_alpha", "ep_beta", "baseline_set", "baseline_source",
+        # ⛔ #13207: `baseline_alpha`/`baseline_beta` are DELIBERATELY NOT here,
+        # and the reason is the live/replay contract rather than tidiness. They
+        # are the author-set prior's own node names, and since #13207 the
+        # producer JOURNALS them (the `PointAdded` snapshot carries the pair), so
+        # denying them broke `live == replay`: `_create_point` wrote the pair
+        # LIVE and `test_7951_create_point_outbox.py::
+        # test_the_journaled_payload_matches_the_live_node_and_replays` measured
+        # the replayed map 2 keys short. A name the journal carries is
+        # RESTORABLE by definition — deny-listing it is the #5166 mistake (drop
+        # the payload's last word instead of deciding whether the journal states
+        # it).
+        #
+        # The CLEAR now HAS a journal event too (#13207, review cycle 5): the
+        # producer appends a `PointRevised` carrying the statement's outcome
+        # (`baseline_alpha`/`baseline_beta` as `None` for a clear), so the
+        # journal's last word IS the live value and the consistency gate
+        # compares the pair UNCONDITIONALLY — the per-point exclusion this note
+        # used to describe is deleted, because the missing record was its only
+        # reason. Denying them here would still red a faithful graph AND break
+        # live/replay.
         "inherited_at", "lastDreamedAt", "expiredAt", "outdated",
     })
     # #2795 (D2): D1's declared payload/capture props (contract.py has not
@@ -2724,6 +2762,15 @@ class _EntityHandlers:
         # does not log a FALSE `"Point prop %r is not declared"` drift warning
         # on every rebuild.
         "baseline_system_default",
+        # #13207: the AUTHOR-SET prior's own pair. Journal-carried at creation
+        # (so replay restores it and `live == replay` holds — the #7951 outbox
+        # round-trip is the test that measured the alternative wrong) AND on
+        # every later transition (`set_point_baseline` journals its own outcome,
+        # clear included), and declared so the shared live+replay writer logs no
+        # FALSE `"Point prop %r is not declared"` drift warning on every rebuild
+        # of every authored claim. Nothing about them is excluded from the
+        # consistency comparison any more — the record states them.
+        "baseline_alpha", "baseline_beta",
         # #11822: the JUDGEMENT claim's own properties — the comparator's inputs
         # and the state they produced, carried by a `statement` Point with
         # `claimClass: 'derived'` (`tortoise/goal_judgement.py`).

@@ -189,7 +189,8 @@ dev = [
     # so local uv.lock and the CI install disagreed. The teardown error
     # tracked in #1940 was a harness bug (tests/e2e/* route handlers), fixed
     # separately; this floor just pins the plugin at the current release
-    # alongside the 1.62 driver.
+    # alongside the driver `uv.lock` pins. It named a literal `1.62 driver`
+    # until the 1.65.3 bump made that stale — a literal here is the drift.
     "pytest-playwright>=0.9",
     "ruff==0.16.4",  # #1685: pin ruff (CI lint-command + local `uv run ruff`
     # align — the unpinned agent-infra job install was the drift vector).

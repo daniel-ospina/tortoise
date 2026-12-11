@@ -28,7 +28,7 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/kind_miss_decisions.py requires Python >= 3.12 (got "
         f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
-        f"`uv run python tools/kind_miss_decisions.py`"
+        f"`uv run python tools/kind_miss_decisions.py --help`"
     )
 
 import argparse
@@ -45,10 +45,18 @@ def bare(k: str) -> str:
     return re.sub(r"[`'\"]", "", (k or "").strip()).split(":")[-1]
 
 
-def full_name(short: str, kinds: dict[str, str]) -> str:
-    """Map a bare name back to its namespaced declaration."""
-    hits = [k for k in kinds if k.split(":")[-1] == short]
-    return hits[0] if hits else short
+def _unresolved(how: str | None) -> str:
+    """Why a spelling names no single declared kind (see `kind_oracle.resolve_kind`).
+
+    ``unrated`` is not a resolution — it is a row whose cell carries no kind at all,
+    which `score_rows()` reports as its own population. The consumer must keep the
+    same distinction, or it relabels a recall question as a vocabulary gap.
+    """
+    if how == "unrated":
+        return "*(no gold kind — an unrated row, a recall question)*"
+    return ("*(ambiguous — two or more declared kinds share this word)*"
+            if how == "ambiguous"
+            else "*(no declared kind — out of vocabulary)*")
 
 
 def main(argv=None) -> int:
@@ -63,25 +71,83 @@ def main(argv=None) -> int:
     import s1_survival as S
 
     import tortoise.extractor_v2 as v2
+    from tools import kind_oracle
 
     master = v2.build_master_list()
-    kinds: dict[str, str] = {}
-    for grp in ("points", "pack_kinds"):
-        for k, d in (master.get(grp) or {}).items():
-            if isinstance(d, str):
-                kinds[k] = d
 
-    rows = {r["id"]: r for r in S.parse_ladder(args.ladder) if r["doc"] == args.only_doc}
+    ladder = S.parse_ladder(args.ladder)
+    # `--only-doc ALL` is the oracle's whole-ladder mode; the oracle's `misses`
+    # then carry ids from every document, so filtering to one here would KeyError
+    # on the first id outside it (an `ALL` run used to be unreadable by its
+    # documented consumer, #15894).
+    scoped = ladder if args.only_doc == "ALL" else [
+        r for r in ladder if r["doc"] == args.only_doc]
+    rows = {r["id"]: r for r in scoped}
     data = json.loads(args.oracle.read_text())
+    # ONE definition of the menu: the oracle's own construction, so a kind this
+    # tool cannot name a definition for is a kind the oracle never offered. But the
+    # FLAG is read off the run being READ, not assumed: `--drop-duplicates` removes
+    # `pm:issue`, and reproducing the un-deduped menu for a deduped run would
+    # re-render an assignment that run resolved to `dev:issue` as "ambiguous". The
+    # oracle records its menu size; the size selects the construction.
+    kinds = kind_oracle.kind_menu(master)
+    deduped = kind_oracle.kind_menu(master, drop_duplicates=True)
+    if len(deduped) != len(kinds) and data.get("menu_size") == len(deduped):
+        kinds = deduped
+    index = kind_oracle.kind_index(kinds)
+    clean = kind_oracle.clean
+
+    def is_unrated(row: dict) -> bool:
+        """A ladder row whose kind cell carries no kind at all (`—`)."""
+        spelling = clean(row["kind"])
+        return not spelling or spelling in kind_oracle.UNRATED_KINDS
+
     misses = [m for m in data["misses"] if m["gold_kind"]]
+    # A scope mismatch (an `ALL` oracle read with `--only-doc S1`, or vice versa)
+    # used to surface as `KeyError: 47` on a raw id, which names neither the flag
+    # nor the file. Refuse with the reason instead.
+    unreadable = [m["id"] for m in misses if m["id"] not in rows]
+    if unreadable:
+        raise SystemExit(
+            f"kind_miss_decisions: the oracle JSON covers rows outside --only-doc "
+            f"{args.only_doc!r} (first id {unreadable[0]}; {len(unreadable)} of "
+            f"{len(misses)} misses). Score and read the same scope: re-run the oracle "
+            f"with --only-doc {args.only_doc!r}, or pass --only-doc ALL if it scored "
+            f"every document.")
+
+    # An oracle JSON written BEFORE the population split carries no counts, so the
+    # header must not assert a split it does not have: "N in-vocabulary misses" over
+    # an unknown N is the blame-shift this tool exists to remove, and a defaulted 0
+    # for ambiguous rows would be a zero nobody measured. What it CAN still count is
+    # the unrated population, from the ladder it already has open.
+    split_known = "oov_rows" in data and "unrated_rows" in data
+    if split_known:
+        exclusion = (
+            f"{len(misses)} in-vocabulary miss{'es' if len(misses) != 1 else ''}. Also "
+            "excluded, and named so the reasons stay apart: "
+            f"{data['oov_rows']} out-of-vocabulary rows (no declared kind shares the gold's word — a "
+            "vocabulary question, not a model one), "
+            f"{data.get('ambiguous_rows', '?')} ambiguous rows (the gold word is declared on two kinds), "
+            f"and {data['unrated_rows']} unrated rows (no gold kind at all, `—` — a recall question)."
+        )
+    else:
+        n_unrated = sum(1 for m in misses if is_unrated(rows[m["id"]]))
+        n_gold = len(misses) - n_unrated
+        exclusion = (
+            f"{n_gold} miss{'es' if n_gold != 1 else ''} with a gold kind and {n_unrated} with no gold "
+            "kind at all (`—`, a recall question). ⛔ This oracle run PREDATES the "
+            "in-vocabulary / out-of-vocabulary split, so how many of the gold-kind misses are model "
+            "errors and how many are ladder labels no declared kind shares is NOT recorded here — "
+            "re-run `tools/kind_oracle.py` to get a census (a legacy run cannot be re-split after the "
+            "fact)."
+        )
 
     out = [
         "# Kind misfiles — one block per miss, for a ruling (#14936)",
         "",
         "**Source:** the oracle run (`kind-oracle.json`) — the model classified the **source sentence itself**, with the",
-        "full 48-kind menu and every definition, so each block below is a **taxonomy/judgement disagreement, not an",
-        f"extraction loss.** {len(misses)} misses with a gold kind (rows whose gold kind is `—` are excluded: they are a",
-        "recall question, not a kind question).",
+        f"{data.get('menu_size', '?')}-kind menu and every definition, so each block below is a **taxonomy/judgement disagreement, not an",
+        f"extraction loss.** {exclusion}",
         "",
         "**How to rule:** for each block, say *gold right* / *model right* / *both defensible* / *neither — the concept is",
         "missing*. A run of \"both defensible\" on the same pair is a **merge or disambiguate** signal.",
@@ -92,11 +158,30 @@ def main(argv=None) -> int:
 
     for n, m in enumerate(misses, 1):
         row = rows[m["id"]]
-        gold_short, got_short = m["gold_kind"], m["assigned"]
-        gold_full = full_name(gold_short, kinds)
-        got_full = full_name(got_short, kinds)
-        gold_def = kinds.get(gold_full, "*(no declaration found)*")
-        got_def = kinds.get(got_full, "*(no declaration found)*")
+        # The RESOLVED declared key is what carries a definition, and resolving beats
+        # guessing: the first bare-name hit is order-dependent over 78 kinds
+        # (measured: `workflow` maps to `core:workflow` or to
+        # `product-strategy:workflow` depending on the dict's order).
+        # A JSON written before the split carries no resolved key, so resolve from the
+        # ladder row/assignment this document already has rather than fall back to it.
+        unrated = is_unrated(row)
+        gold_key, gold_how = m.get("gold_resolved_to"), m.get("gold_resolution")
+        if unrated:
+            gold_key, gold_how = None, "unrated"
+        elif gold_key is None:
+            gold_key, gold_how = kind_oracle.resolve_kind(row["kind"], kinds, index)
+        got_key, got_how = m.get("assigned_resolved_to"), None
+        if got_key is None:
+            got_key, got_how = kind_oracle.resolve_kind(m["assigned"], kinds, index)
+        # an unresolved spelling is shown as the ladder/model wrote it, with the REASON
+        # it resolves to nothing — better than a definition belonging to another kind
+        gold_full = gold_key or clean(row["kind"])
+        got_full = got_key or m["assigned"]
+        gold_def = kinds.get(gold_full) or _unresolved(gold_how)
+        got_def = kinds.get(got_full) or _unresolved(got_how)
+        gold_alias = (("  - *ladder spelling:* `" + clean(row["kind"])
+                       + "` — not a declared kind key; resolved to the key above")
+                      if gold_how == "alias" else None)
 
         # kinds with a description close to the GOLD kind's — the confusion set
         # ⚠️ nearest-to-GOLD alone was the wrong list: it surfaced dev:incident/dev:bug
@@ -130,6 +215,10 @@ def main(argv=None) -> int:
             f"  - *definition:* {got_def}",
             f"- **gold set proposed** — `{gold_full}`",
             f"  - *definition:* {gold_def}",
+        ]
+        if gold_alias:
+            out.append(gold_alias)
+        out += [
             "- **confusion set** (kinds competing with EITHER side, by vocabulary overlap):",
         ]
         for r, k, d in sims:

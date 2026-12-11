@@ -145,6 +145,11 @@ REUSABLE_WORKFLOW_CASCADE: tuple[str, ...] = (
 LITERAL_POOL_JOBS = frozenset({
     ("ci.yml", "repo-harnesses"),
     ("closes-coherence.yml", "closes-coherence"),
+    # #13946 proposal 3: the partial-close WRITER. Same housekeeping pin as `closes-coherence`
+    # (owner decision 2026-11-18: housekeeping jobs were queueing on the hosted pool while 18
+    # self-hosted runners sat idle) and NOT part of this file's fork population — an `issues`
+    # event reaches it and no `pull_request` does, so a fork cannot make it run repo code.
+    ("partial-close-guard.yml", "guard"),
     ("redis-guard.yml", "redis-guard"),
     # Push/dispatch-only publishing jobs — they name the pool by design and no `pull_request`
     # event can reach them (the workflow's triggers), so they are not part of the guard's

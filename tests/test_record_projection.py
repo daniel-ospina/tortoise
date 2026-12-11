@@ -1830,6 +1830,17 @@ def test_every_primary_property_the_journal_carries_is_storable():
             continue
         primary = sorted(classes.get("P", set()))
         payload = {name: "sentinel" for name in primary}
+        if table == "point":
+            # #13207: the ONE narrowed exception (§3.1 / the #7955 correction).
+            # `public.point` stores the author-set prior as a TRIPLE, and BOTH
+            # of its CHECKs refuse a sentinel: `chk_point_baseline_author_set`
+            # accepts only `set-by-author`, and `chk_point_baseline_complete`
+            # refuses a token without `(baseline_alpha, baseline_beta)`. Feed
+            # the STORABLE shape — the question this leg asks is "is every
+            # PRIMARY field storable?", and a sentinel here would pin the
+            # pre-#13207 behaviour the CHECKs exist to forbid.
+            payload = {**payload, "baseline_source": "set-by-author",
+                       "baseline_alpha": 1.5, "baseline_beta": 1.0}
         record = _synthetic_record_for(table, payload)
         statements = rp.mutations_for(record, org_id="o", graph_id="g")
         stored = _stored_names(statements)
@@ -4632,3 +4643,209 @@ def test_a_record_that_never_reaches_the_edge_writer_lands_no_operator_relation(
                   "point": {"id": "op1", "is_operator": True,
                             "operator": {"op_type": "IMPL", "inputs": ["p1"]}}}
         assert _operator_records(record) == [], record_type
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# #13207 — the `public.point` BASELINE TRIPLE is ONE value
+# ════════════════════════════════════════════════════════════════════════════
+#
+# `public.point` carries two paired CHECKs: `chk_point_baseline_author_set`
+# accepts only `baseline_source='set-by-author'` (the recomputable tokens
+# `system-default` / `inherited-from-source` are forbidden), and
+# `chk_point_baseline_complete` pairs `baseline_source` with
+# `(baseline_alpha, baseline_beta)`. The producer used to emit the recomputable
+# token on EVERY decide part and the author's prior under the `ep_*` names the
+# record refuses, so the write was rolled back for 100% of such points on a
+# cut-over graph (measured live, 2026-12-10).
+#
+# These legs pin the SPLIT's decision (the DB-level proof lives in the PGlite
+# drill, `supabase/tests/pglite/validate.mjs`, and the producer/rebuild
+# round-trip in `tests/test_13207_point_baseline_projection.py`). Coarse on
+# purpose (AGENTS.md 2026-12-03): one behaviour — "the triple the record stores
+# is the one the schema accepts" — not one test per key.
+
+def _point_split(props: dict, *, patch: bool = False) -> dict:
+    """The `public.point` column values `_split_properties` would bind."""
+    col_values, _tail = rp._split_properties(
+        "point", props,
+        columns=rp.table_columns(), refused=rp.refused_props_names(),
+        patch=patch,
+    )
+    return {k: v for k, v in col_values.items() if k in rp._BASELINE_TRIPLE_COLUMNS}
+
+
+def test_the_baseline_vocabulary_is_the_one_the_record_accepts():
+    """Every token the PRODUCER can emit is decided by the record, one way or the other.
+
+    Not a shape pin, and not an identity check on private constants (an earlier
+    cut compared `rp._AUTHOR_BASELINE_SOURCE` to `sdk.BASELINE_SOURCE_SET_BY_AUTHOR`,
+    which a rename — a behaviour-free refactor — would red): the assertion rides
+    the token family the producer actually declares and the SPLIT that produces
+    the row. `chk_point_baseline_author_set` is the authority; a token added to
+    `sdk.BASELINE_SOURCE_TOKENS` without deciding its side is either silently
+    dropped or silently stored (and rolls the batch back), and both show up here.
+    """
+    from tortoise import sdk
+
+    pair = {"baseline_alpha": 1.1, "baseline_beta": 1.0}
+    for token in sdk.BASELINE_SOURCE_TOKENS:
+        stored = _point_split({"baseline_source": token, **pair})
+        if token == sdk.BASELINE_SOURCE_SET_BY_AUTHOR:
+            # the ONE narrowed PRIMARY exception (#7955): stored verbatim.
+            assert stored == {"baseline_source": token, **pair}, token
+        else:
+            # every other token is RECOMPUTABLE: the row carries no prior.
+            assert stored == {"baseline_source": None, "baseline_alpha": None,
+                              "baseline_beta": None}, token
+
+
+@pytest.mark.parametrize("patch", [False, True], ids=["snapshot", "patch"])
+def test_the_author_prior_is_bound_under_the_names_the_record_stores(patch):
+    """`set-by-author` binds ALL THREE — from `baseline_*`, or the legacy `ep_*`.
+
+    The `ep_*` fallback is not politeness: every journal written before #13207
+    carries the author's prior under those names (the record refuses them), so
+    without it no historical journal could ever be replayed and the production
+    backfill would still refuse every such point.
+    """
+    modern = _point_split({"baseline_source": "set-by-author",
+                           "baseline_alpha": 1.1, "baseline_beta": 1.0},
+                          patch=patch)
+    assert modern == {"baseline_source": "set-by-author",
+                      "baseline_alpha": 1.1, "baseline_beta": 1.0}
+
+    historical = _point_split({"baseline_source": "set-by-author",
+                               "ep_alpha": 1.1, "ep_beta": 1.0,
+                               "baseline_set": True}, patch=patch)
+    assert historical == {"baseline_source": "set-by-author",
+                          "baseline_alpha": 1.1, "baseline_beta": 1.0}
+    # …and the EP scalars are stored NOWHERE (§17.5's carve-out). ⛔ Asserted on
+    # the SPLIT, both halves: `_point_split` filters to the triple columns, so the
+    # same assertion made through it was true for ANY behaviour (measured
+    # vacuous in #13207 review cycle 3).
+    cols, tail = _point_split_full({"baseline_source": "set-by-author",
+                                   "ep_alpha": 1.1, "ep_beta": 1.0,
+                                   "baseline_set": True})
+    assert not ({"ep_alpha", "ep_beta", "baseline_set"} & (set(cols) | set(tail)))
+
+
+@pytest.mark.parametrize("token", ["system-default", "inherited-from-source"])
+@pytest.mark.parametrize("patch", [False, True], ids=["snapshot", "patch"])
+def test_a_recomputable_baseline_token_is_stored_nowhere(token, patch):
+    """The common case must be SILENT and total: no warning, no raise, all-NULL.
+
+    These tokens ride most points (every decide part is born `system-default`),
+    so warning here would bury the genuine defects — and STORING one is what
+    rolled the batch back. The triple is bound as explicit NULLs rather than
+    omitted, and that is not tidiness: an omitted column is one an `UPDATE` /
+    `ON CONFLICT DO UPDATE` never touches, so a SNAPSHOT that CARRIES the
+    recomputable token would leave a stale author triple in the record for ever
+    (the one producer that moves an author-set point to inherited-from-source
+    does not journal it, so its row is NOT cleared — that residual is stated in
+    `_normalize_point_baseline` and in `projection/__init__.py`).
+    """
+    assert _point_split({"baseline_source": token,
+                         "ep_alpha": 3.1, "ep_beta": 1.0,
+                         "baseline_set": True}, patch=patch) == {
+        "baseline_source": None,
+        "baseline_alpha": None,
+        "baseline_beta": None,
+    }
+
+
+@pytest.mark.parametrize("props", [
+    # an author-set token with no pair at all (the shape that reddened the
+    # production outage's sibling half: the record had a source, no pair)
+    {"baseline_source": "set-by-author"},
+    # the pair is present but not a Beta operand — and the HISTORICAL `ep_*`
+    # fallback may not rescue it: the canonical columns EXIST, so they decide,
+    # and the triple is omitted. A resolution-gated fallback bound (1.1, 1.0)
+    # here — a DERIVED value in the PRIMARY column (#13207 review).
+    {"baseline_source": "set-by-author", "baseline_alpha": float("nan"),
+     "baseline_beta": float("nan"), "ep_alpha": 1.1, "ep_beta": 1.0},
+    {"baseline_source": "set-by-author", "baseline_alpha": True,
+     "baseline_beta": 1.0},
+    # an orphaned pair, and an unknown token — neither is a storable triple
+    {"baseline_alpha": 1.0, "baseline_beta": 1.0},
+    # HALF of each spelling: one canonical operand, one historical `ep_*`. The
+    # `ep_*` fallback exists only for a journal that carries BOTH under that
+    # spelling; resolving it per operand would assemble `(1.1, 9.9)`, a prior
+    # the graph never held (#13207 review, measured).
+    {"baseline_source": "set-by-author", "baseline_alpha": 1.1,
+     "ep_beta": 9.9},
+    {"baseline_source": "banana", "baseline_alpha": 1.0, "baseline_beta": 1.0},
+    # a token of the WRONG TYPE. Not a hypothetical: `EventAPI.add_point`
+    # journals caller `fields` verbatim (it never reaches `_sanitize_props`),
+    # so a hand-authored journal replay can carry one — and a set-membership
+    # test on an unhashable value raised `TypeError` OUT of this taxonomy,
+    # refusing the whole batch (#13207 review, measured). A non-str token is
+    # an UNKNOWN source: warn and omit, like every other arm here.
+    {"baseline_source": ["set-by-author"], "baseline_alpha": 1.0,
+     "baseline_beta": 1.0},
+], ids=["incomplete", "nan", "boolean", "orphaned-pair", "half-canonical-pair",
+        "unknown-token", "non-string-token"])
+def test_an_unrepresentable_baseline_is_omitted_with_a_warning(props, caplog):
+    """Store what can be stored, declare what could not (#11783, #14746).
+
+    The row still lands — a raise here would roll back every unrelated record in
+    the batch — but the omission is REPORTED, never silent, and the triple is
+    omitted WHOLE (a lone `NULL` in one column is either CHECK violation).
+    """
+    with caplog.at_level("WARNING"):
+        assert _point_split(props) == {}
+    assert any("baseline" in rec.message.lower() for rec in caplog.records), (
+        "an unrepresentable baseline triple was dropped without a warning")
+
+
+def _point_split_full(props: dict) -> tuple[dict, dict]:
+    """What `_split_properties` binds: `(columns, props_tail)` for `public.point`."""
+    return rp._split_properties(
+        "point", props, columns=rp.table_columns(),
+        refused=rp.refused_props_names())
+
+
+def test_a_point_without_baseline_keys_is_untouched():
+    """The split may not invent a triple, and no triple may leak into the props.
+
+    A payload that carries NO triple key leaves the record as it was — a partial
+    snapshot must not clear a prior it never mentioned (the difference between
+    "this record says there is no prior" and "this record says nothing"). And a
+    payload that DOES carry a recomputable token must store the triple as
+    COLUMNS, never in the `props` JSON, where a rebuild would read it as node
+    authority. Asserted on the SPLIT (the boundary every writer goes through)
+    rather than on the normaliser's own identity, so inlining it is not a red.
+    """
+    cols, tail = _point_split_full({"content": "a plain claim",
+                                    "pointKind": "statement"})
+    assert not (set(cols) & rp._BASELINE_TRIPLE_COLUMNS)
+    assert not (set(tail) & rp._BASELINE_TRIPLE_COLUMNS)
+    assert cols.get("content") == "a plain claim"
+
+    cols, tail = _point_split_full({"baseline_source": "system-default",
+                                    "content": "c"})
+    assert {k: cols.get(k) for k in rp._BASELINE_TRIPLE_COLUMNS} == {
+        "baseline_source": None, "baseline_alpha": None, "baseline_beta": None}
+    assert not (set(tail) & rp._BASELINE_TRIPLE_COLUMNS)
+
+
+def test_two_spellings_of_one_column_resolve_the_same_way_every_time():
+    """The canonical spelling wins, and the winner never depends on hash order.
+
+    A payload can carry `baseline_alpha` and `baselineAlpha` for the same
+    column. Resolving that through a SET made the winner Python's string-hash
+    order, which is seeded per process — so ONE journal line replayed to
+    different `public.point` rows under different `PYTHONHASHSEED` values (and
+    to MIXED pairs, one column from each spelling), which breaks the record's
+    fidelity in a way no reader can reproduce (#13207 review).
+    """
+    both = {"baseline_source": "set-by-author",
+            "baseline_alpha": 1.1, "baselineAlpha": 9.0,
+            "baseline_beta": 1.0}
+    assert _point_split(both) == {
+        "baseline_source": "set-by-author",
+        "baseline_alpha": 1.1, "baseline_beta": 1.0}
+    # …and the camel spelling alone still binds the canonical COLUMNS.
+    assert _point_split({"baselineSource": "set-by-author",
+                         "baselineAlpha": 2.0, "baselineBeta": 1.0}) == {
+        "baseline_source": "set-by-author",
+        "baseline_alpha": 2.0, "baseline_beta": 1.0}

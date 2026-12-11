@@ -4604,6 +4604,12 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # forged the #2199 provision.
     "ep_alpha", "ep_beta", "baseline_set", "baseline_source",
     "baseline_system_default",
+    # #13207: the record's own names for the author-set prior. Same class — the
+    # dedicated writers (`create_point(credibility=…)`, `set_point_baseline`)
+    # own them, and a caller who forges them writes a "record prior" the EP
+    # scalars beside it contradict. Refused BEFORE the write is attempted, with
+    # `sdk._sanitize_props` as the fail-closed backstop on the direct route.
+    "baseline_alpha", "baseline_beta",
     # #7936 (review P2): the event-name-stub DISCRIMINATOR. `_event_plain_merge`
     # marks its three name stubs `_stub=true` ON CREATE and
     # `_upsert_object`/`_upsert_subject` CLEAR it on adoption; the
@@ -4670,7 +4676,16 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
             _log.warning(
                 "ignoring client-supplied %r at MCP boundary", k)
             props.pop(k)
-    bad = _SERVER_MANAGED_PROPS & set(props or {})
+    # ⛔ #13207: matched on the SNAKE FORM, not the literal spelling. The record
+    # resolves a prop key through `record_projection.snake()`, so the camelCase
+    # alias reaches the same `public.point` COLUMN as its snake spelling — a
+    # spelling list let `baselineAlpha` through this boundary (measured: the
+    # snake form was refused and the camel form was ACCEPTED, and the record then
+    # held a forged author prior the rebuild hydrated into `ep_alpha`).
+    from tortoise.record_projection import snake as _snake  # local: import weight
+    bad = {k for k in (props or {})
+           if k in _SERVER_MANAGED_PROPS
+           or (isinstance(k, str) and _snake(k) in _SERVER_MANAGED_PROPS)}
     if not bad:
         return None
     return ("server-managed field(s) cannot be set via props: "

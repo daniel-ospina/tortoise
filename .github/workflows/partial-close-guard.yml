@@ -1,0 +1,141 @@
+# partial-close-guard — the INVERSE of the `Closes` verb (#13946, proposal 3)
+#
+# THE DEFECT THIS EXISTS FOR. Measured 2026-11-20: PR #13886 opened with
+# `Closes #13036 (row V2 only).` and GitHub closed the six-row capstone ONE SECOND after the
+# squash-merge (`bd020ff45b`, `closedAt 06:36:50Z`) with five rows never measured and the evidence
+# document the issue requires absent from `origin/main`. #13036's own exit rule says a row that
+# cannot be measured is recorded as `UNMEASURED — <why>` and **the issue stays open on it** — so the
+# merge converted the remaining rows into work no tracker pointed at. It was reopened BY HAND.
+#
+# ⛔ NO PRE-MERGE GATE CAN FIX THIS, AND THAT IS NOT A CHOICE. The rail merges with
+# `PUT repos/<owner>/<repo>/pulls/<n>/merge`; **GitHub** closes the issue from the body's closing
+# keyword, and there is no close call for a lane to refuse (`agent-infra`'s `chain-merge.sh:238-243`
+# documents the same shape for the same reason). `closes-coherence.yml` mounts the READER
+# (`tools/issue_process_lint.py --arm pr-partial-close`, #14771) warn-only on the PR — correct for a
+# PR surface, useless once the PR has merged, because a `::notice` on a merged PR is read by nobody.
+#
+# So this is a WRITER, and it is the cheapest of the three options #13946 offered: it needs no new
+# prose convention, no new marker nobody adopts, and no required check. It fires on the event GitHub
+# already emits (`issues: closed`), re-runs the SAME reader on the closing PR, and reopens the issue
+# naming the rows the merge closed unmeasured.
+#
+# ⛔ WHY `issues: write` IS GRANTED HERE AND NOWHERE IN THE READ-ONLY PR PATH.
+# `closes-coherence.yml` declares `contents: read` / `pull-requests: read` / `issues: read` and says
+# so in its own header ("it never writes (no comments, no labels, no closures)") — reopening needs a
+# SEPARATE WRITER workflow, which is exactly what this file is. Keeping the grant out of the PR path
+# is what stops a `pull_request`-triggered run from writing to the repo at all.
+#
+# ⛔ IT REOPENS ONCE AND NEVER FIGHTS A SECOND CLOSE. The reopen comment carries a machine-readable
+# marker (`<!-- partial-close-guard: reopened pr=<n> claim=<rows> -->`), so a re-run or a redelivered
+# event is idempotent, and a second MERGE-caused close is treated as a human decision — the guard
+# stands down with one note rather than reopening again. A hand re-close takes the `no-closing-pr`
+# arm and is left alone SILENTLY (rc 0, no comment): there is no merge to attribute it to. A guard
+# that argues with a human is worse than the defect.
+#
+# ⛔ AND IT ONLY REOPENS A CLOSE A MERGE JUST CAUSED. `closedByPullRequestsReferences` is stale-prone:
+# #13036 still lists #13886 (merged 2026-11-20) beside #15434 (merged 2026-12-06T21:32:16Z, one
+# second before the close that counts). The guard restricts the closer to the merge that coincides
+# with `closedAt`, so a HAND close is never reversed — and a hand close is the ordinary case.
+#
+# ⚠️ WHAT A GREEN RUN DOES **NOT** MEAN. The arm's dominant verdict is `claim-complete-or-
+# unanswerable`. Re-measured at #15887's head over the 30 newest OPEN issues: **0** carry a
+# `## Satisfies` checklist and **0** declare ≥2 row headings (the reading when this arm was written was
+# 0 and 1), so an issue that never declares its rows cannot be compared and the guard says so instead
+# of guessing. A green run is "no partial close could be proved here", never "every close was
+# verified". The step prints the outcome token and the reader's own sentence on every run for that
+# reason.
+#
+# ⚠️ A FAILED RUN IS RED, NOT GREEN (#9018's fail-closed doctrine). A read or write that could not be
+# performed leaves the issue in whatever state it is — possibly still wrongly closed — so this step
+# exits non-zero and emits `::error` rather than reporting a verdict it did not reach. The run list is
+# then the visible record, and `workflow_dispatch -f issue=<N>` is the recovery path.
+name: partial-close-guard
+on:
+  issues:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: 'issue number to guard — the recovery path for a close this job missed'
+        required: true
+
+permissions:
+  contents: read
+  # The write half of the pair. `tools/partial_close_guard.py` reopens the issue and posts ONE
+  # comment; nothing else is written, and nothing here can label, edit or merge.
+  issues: write
+  # Reads the closing PR's body and `mergedAt` — the two fields that decide whether a merge caused
+  # this close.
+  pull-requests: read
+
+# Keyed PER ISSUE, and NOT cancelled in flight: a cancel between the reopen and its explanatory
+# comment would leave an issue reopened with no reason on it — a half-applied mutation no re-run
+# repairs (`inbound-relay.yml`'s recorded reason for the same `false`). Per-issue, not a constant
+# group, for the opposite hazard: a constant group makes a burst of closes replace one another's
+# PENDING runs, so the closes that lose the race are never guarded and nothing says so — the
+# silent-drop shape `security.yml` records ("a constant group was the silent-drop bug"). The unit IS
+# the issue here: one close = one run, and each one is work that must run.
+# `inputs.issue || github.run_id` is the dispatch fallback: an always-truthy trailing term that
+# cannot collapse two different issues into one group.
+concurrency:
+  group: partial-close-guard-${{ github.event.issue.number || inputs.issue || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    # PINNED TO THE FLEET'S x64 POOL (owner decision 2026-11-18, the same pin `closes-coherence.yml`
+    # carries): these housekeeping jobs were queueing on the hosted pool while 18 self-hosted runners
+    # sat idle. No fork-PR guard is needed here and its absence is deliberate — this workflow has no
+    # `pull_request` trigger, so no outsider code can reach the pool through it, and a guard whose
+    # first arm tests a PR condition would be a second, weaker claim about a trigger that cannot fire.
+    runs-on: [self-hosted, self-hosted-x64]
+    # The tool bounds its own `gh` calls (60s each, from the reader's seam). 10m is the runner-stall
+    # floor the rest of the tree uses (`docs/ops/ci-wall-clock.md`), not a measured wall clock: this
+    # job spends its time in three read calls and at most two writes.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # The #9018 contract step: `tools/partial_close_guard.py` reaches `gh` for EVERY read AND for
+      # its writes. `ensure gh` fails CLOSED, so on a pool runner without it THIS step reds the job
+      # before the guard step could report UNMEASURED — a guard that cannot reach `gh` must not look
+      # like a guard that found nothing. Declared in `tests/test_runner_tool_contract.py::GH_JOBS`.
+      - name: Ensure gh
+        run: bash .github/scripts/runner-tools.sh ensure gh
+      # THE MUTATING STEP. Not `continue-on-error`: see the header's fail-closed paragraph.
+      - name: Reopen a partial close (writes)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number || inputs.issue }}
+        run: |
+          # `set +e` because GitHub runs `bash -e`: without it the tool's rc=3 (a partial close it
+          # handled — a reopen, or a stand-down note on a second close) would abort the script before
+          # `rc=$?`, and the step would red on the SUCCESS path.
+          set +e
+          python3 tools/partial_close_guard.py --issue "$ISSUE" --repo "${{ github.repository }}" \
+            --annotate
+          rc=$?
+          set -e
+          case "$rc" in
+            0)
+              # Nothing to do — not closed / closed-not-planned / a human close / a complete claim /
+              # already handled. The step's own output names which, with the reader's sentence.
+              ;;
+            3)
+              # ⛔ NO MESSAGE HERE, ON PURPOSE: the `::notice` is emitted by the TOOL, which is the
+              # only surface that knows whether it REOPENED or STOOD DOWN. A step-level line said
+              # "reopened" for both, asserting a mutation the stand-down does not make.
+              ;;
+            *)
+              # ANY code the tool did not define, and its own rc=2, is UNMEASURED: nothing was
+              # written and the issue's state was NOT verified. Red, never green.
+              # ⛔ NO CLAIM ABOUT WHAT WAS WRITTEN HERE (review P2, #15887): the tool's own rc=2 line
+              # already states it, read from what actually happened. A step that repeated
+              # "nothing was written" asserted it over a reopen that had SUCCEEDED before a failed
+              # comment. This line defers to the tool's sentence rather than guessing in parallel.
+              echo "::error title=partial-close-guard UNMEASURED::rc=$rc — the closed issue's claim was not verified; see the step log's UNMEASURED line for what was and was not written"
+              exit "$rc"
+              ;;
+          esac

@@ -34,10 +34,10 @@ and only ONLINE runners are counted — an offline runner cannot be handed a job
 `ubuntu-latest = 0 of 12 online runner(s)` (a report — the gate is simply not routing that label
 here). ⛔ On THIS tree that block refuses instead — `exit 4` and NO row — because one job has no
 static label set at all (see *Verify it*); it counted 93 / 13 before it stripped whole-line
-comments. Both rows count only jobs whose `runs-on` names a single `ubuntu-*` label, so SIX jobs
+comments. Both rows count only jobs whose `runs-on` names a single `ubuntu-*` label, so SEVEN jobs
 here whose `runs-on:` names no `ubuntu-*` label are in neither — `python-ci.yml`'s `test` (`${{ fromJSON(matrix.runner) }}`, the refusal below),
 `ci.yml`'s `repo-harnesses` (the #10237 canary), the two #13596 housekeeping pins
-(`closes-coherence.yml`, `redis-guard.yml`), and the two #14733 selfhost pins (`publish-selfhost.yml`) — none of whose `runs-on` names an `ubuntu-*` label; `--status` reads every documented `runs-on` form (scalar, array, block
+(`closes-coherence.yml`, `redis-guard.yml`), the two #14733 selfhost pins (`publish-selfhost.yml`), and the #13946 partial-close guard's `guard` (departure 6 below) — none of whose `runs-on` names an `ubuntu-*` label; `--status` reads every documented `runs-on` form (scalar, array, block
 sequence, and a `group:`/`labels:` mapping) and refuses with `exit 4` rather than guess on an
 expression it cannot resolve to a static label set — including when the expression is only ONE
 member of a list that otherwise parses, since a parsed sibling must not answer for an unparsed
@@ -54,9 +54,9 @@ The architecture labels are **derived by GitHub from the host at registration** 
 set by hand: the ARM64 VMs register `self-hosted, Linux, ARM64, self-hosted-arm64, ubuntu-latest`,
 and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`. So:
 
-- `ARM64`/`X64` are **ornaments in DEFAULT routing** — exactly five jobs in the default tree name
+- `ARM64`/`X64` are **ornaments in DEFAULT routing** — exactly six jobs in the default tree name
   one (`ci.yml`'s `repo-harnesses`, the #10237 canary below, the two #13596 housekeeping pins
-  `closes-coherence` + `redis-guard`, and the two #14733 selfhost pins `build-and-publish` + `smoke` — departure 5 below), and nothing else in the tree is class-sensitive today.
+  `closes-coherence` + `redis-guard`, the two #14733 selfhost pins `build-and-publish` + `smoke` — departure 5 below — and `partial-close-guard.yml`'s `guard` — departure 6 below), and nothing else in the tree is class-sensitive today.
   They are NOT unroutable: labels match cumulatively and a custom label routes on its own (that is
   how `ubuntu-latest` reaches the pool, next bullet), so a bare `runs-on: self-hosted-x64` DOES
   select this box. What the repo refuses **as a default** is not a spelling but a CLASS — any
@@ -66,8 +66,8 @@ and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`
   never to `self-hosted`", and the reason is recorded at `:2124-2154` — a `self-hosted` pin removes
   the GitHub-hosted half of the race, so during a hosted outage the required leg WAITS and "the
   aggregate stays pending — not answered yet" instead of being answered by the pool.
-  **Five departures are recorded below** — `CI_SHARD_ROUTING=pool-split` names
-  `[self-hosted, self-hosted-x64]` on the ODD rows (OPT-IN), the #10237 canary pins it by DEFAULT on a non-required job, the two #13596 housekeeping pins do the same on non-required legs, and the #14733 selfhost pair does it because it is arch-coupled end to end (all carry `OVERRIDES:` + outage-wait exposure).
+  **Six departures are recorded below** — `CI_SHARD_ROUTING=pool-split` names
+  `[self-hosted, self-hosted-x64]` on the ODD rows (OPT-IN), the #10237 canary pins it by DEFAULT on a non-required job, the two #13596 housekeeping pins do the same on non-required legs, the #14733 selfhost pair does it because it is arch-coupled end to end, and the #13946 partial-close guard's `guard` job does it because it must run inside the runner pool (all carry `OVERRIDES:` + outage-wait exposure).
 - `ubuntu-latest` is a **custom label** on the pool. `scripts/ci_runner_gate.sh:289`
   (`fallback_on`) attaches it, `:292` (`fallback_off`) detaches it.
 - The ARM64-ness is an accident of the first runner's hardware (OrbStack VMs on an
@@ -1210,7 +1210,7 @@ Two things this pin keeps TRUE, which is why it is safe on a pool runner:
   `.github/scripts/runner-tools.sh`, no `continue-on-error`), so a pool box without `gh` REDS this
   leg instead of silently reporting the advisory as measured — the property
   `tests/test_runner_tool_contract.py` pins for the `gh`-using jobs that can land on the pool (its
-  `GH_JOBS` literal, **19 jobs across 17 workflows** — count it from the literal), and DECLARES the
+  `GH_JOBS` literal, **20 jobs across 18 workflows** — count it from the literal), and DECLARES the
   rest as gaps in `KNOWN_UNCOVERED` — each with a stated reason, and only the oldest with an owning
   issue (`ai-review-gate`, #9942; the other three name a reason and no owner, so a green run does
   NOT certify an owner for the population) rather than pretending to a gap-free population. A job
@@ -1309,6 +1309,44 @@ every job that publishes or runs such an image does so on ONE host it shares an 
 (`packaging-smoke` builds and runs on the same runner, so the label cannot split it), and FALSE the
 moment the two halves are scheduled by a label two architectures answer. Audit a new arch-sensitive
 job against THAT shape, not against the absence of an `arm64` string in its `runs-on:`.
+
+### Residual: the #13946 partial-close guard is POOL-ONLY — departure 6
+
+**OVERRIDES:** the "any POOL-ONLY label" rule recorded above — `partial-close-guard.yml`'s `guard`
+job reads `runs-on: [self-hosted, self-hosted-x64]` (#13946), under the SAME premise as the two
+housekeeping pins of #13596: it is housekeeping on an `issues: closed` event, not a required context
+(it produces no check on any PR at all), and the owner's 2026-11-18 measurement — **151 runs
+queued, 8 in progress, 21 self-hosted runners online with 3 busy** — is the reason housekeeping does
+not queue behind the hosted pool.
+
+⛔ **What it costs is worse here than for any advisory pin on this page, and it is stated rather than
+inherited.** `tools/partial_close_guard.py` is the only surface that reverses a row-scoped `Closes`
+(#13946) — the reader warns on the PR and is read by nobody once the PR merges — so its verdict is
+worth something only in the minutes after the close. A **WAIT with no hosted half** therefore loses
+the guard's whole effect, not a report: while the x64 pool is down or the label is detached, the
+close is not guarded, no red is produced (an `issues`-event run is not on any PR's tree), and the
+issue stays closed looking finished. The recovery is manual and it exists on purpose:
+
+```bash
+gh workflow run partial-close-guard.yml -f issue=<N>
+```
+
+That is the one non-pool option, and it is a *dispatch*, not a hosted fallback: it re-decides the
+issue from artifacts, so it is idempotent against an already-handled close (the marker in the reopen
+comment is what makes it so) and it cannot double-post.
+
+The other two modes this page records, priced for THIS job: an **`Ensure gh` red** is fail-closed by
+design (a pool box without `gh` reds the run instead of reporting a clean guard — that is the
+reading that would hide the defect), and a **ZERO-step run** on a runner that claims and drops the
+job loses the same verdict as a WAIT. Neither can block a merge: nothing in `.mergify.yml`, the
+branch protection contexts, or the `required_contexts` list in `docs/ci/required-contexts.json` names
+this job, and a workflow that only listens to `issues` cannot put a check on a PR tree.
+⛔ **AND THE SAME FILE'S `emitters` MAP DOES NAME IT — that is not a contradiction, and reading it as
+one would make the re-cut look like a mistake.** That map is the whole entry-gate projection (every
+job of every workflow, by effective check name), and `gate_digest` is a hash over it, so adding ANY
+workflow re-cuts the digest — the shape `91ff165f43` took for its two `prune` jobs. The guard job
+appears in `emitters` and is absent from `required_contexts`; those two facts are the record working
+as designed, which is why the re-cut belongs in the same commit as the pin.
 
 ## A runner can be ONLINE, IDLE and serve NOTHING — the wedged work dir
 
