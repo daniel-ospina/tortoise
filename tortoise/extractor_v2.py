@@ -1384,7 +1384,8 @@ def _s3_dispatch_escalate_enabled() -> bool:
     carried. The `caught` column moves ±1-2 cases between runs because the triage asks ONCE
     per pair and the provider is not deterministic - a missing answer falls closed to
     ``held``, so it can never turn into a wrong write; the false-alarm column moves too, and
-    that direction is a WRITE, not a hold, so it is the one to watch (``4-6`` measured).
+    that direction is a WRITE, not a hold, so it is the one to watch (``4-5`` measured for
+    the shipped wording; ``6`` was the pre-fix hint's high end).
 
     Arming it on a box with no chat-model key fails CLOSED at call time
     (``llm_choice.ask`` returns ``None``) and the pair stays ``held``, which writes

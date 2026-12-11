@@ -249,7 +249,7 @@ def batch_for(case: dict) -> dict:
     dimension is inert: ``_triage_one``'s provenance guard asks ``_same_source`` whether
     the two sides have the standing a replacement needs, and an unlabelled pair takes
     that function's BOTH-UNSTATED arm (True — an assumption, in its own words), so
-    all six ``author: different`` cases could be replaced as if one source had said
+    all 25 ``author: different`` cases could be replaced as if one source had said
     both. Labelling them is what makes the three replacements demonstrate the
     same-source ARM instead of the assumption.
     """

@@ -131,6 +131,33 @@ class TestTheArithmeticLegGoesFirst:
             "the model was asked the NLI question about a pair arithmetic proved "
             "already impossible")
 
+    def test_a_scope_row_carries_the_KINDS_the_constraint_gate_reads(self) -> None:
+        """The `kinds` plumbing, as a DATA CONTRACT the gate depends on.
+
+        ⛔ `#14978` round 5: `_triage_one` reads ``a.get("kinds")`` / ``b.get("kinds")``
+        into `check_pair`'s ``kinds_a`` / ``kinds_b``, and a row WITHOUT the key makes a
+        declared `sumBound` a no-op — the declaration loads, validates and NEVER FIRES
+        (measured: `capacityByUnit: {seat: person}` with `kinds=[[], []]`, verdict
+        `None`). `check_pair`'s own per-side behaviour is pinned at the seam
+        (`tests/test_14924_nand_constraint.py`); what was covered nowhere is the LINK —
+        that the rows this module builds actually carry the field.
+
+        ⛔ Not asserted here: that a `capacity` NEEDS kinds, which is FALSE and which an
+        earlier cut of this test wrongly encoded — a capacity reads the units in the
+        sentence (``25 person of demand against a capacity of 20 seat``) and fires with
+        no kind at all. The gate that requires the field is `sumBound`'s shared set.
+        """
+        entities = [{"name": "billing policy", "kind": "policy"}]
+        payload = batch("The billing policy is monthly.", "The billing policy is annual.")
+        payload["entities"] = entities
+        scopes = question_scope(payload, entities)
+        rows = [row for scope in scopes for row in scope["assertions"]]
+        assert rows, "the batch produced no scopes to inspect"
+        for row in rows:
+            assert row.get("kinds") == frozenset({"policy"}), (
+                "a row reached the constraint gate without the entity's declared kind, "
+                f"which makes a declared sumBound unenforceable: {row}")
+
 
 # ── Guard 3/5: the unified question and the provenance invariant ────────────
 
@@ -158,9 +185,10 @@ class TestTheUnifiedQuestion:
         """The hint must not over-extend the `#14924` ruling past its own boundary.
 
         ⛔ The defect this pins: the cross-source sentence ended *"if incompatible,
-        choose contradiction"*, appended to EVERY `author: different` pair — while 14 of
-        the eval's 25 such cases are `want: nothing` (`report-004/005/011/012/014/018/
-        019/022-027/029/030`) and `llm_choice`'s confirm rule 2 says a person's report, or
+        choose contradiction"*, appended to EVERY `author: different` pair — while 17 of
+        the eval's 25 such cases are `want: nothing` (counted from `cases.json`:
+        `report-004/005/011/012/014/018/019/022-027/029/030`, `polarity-001`,
+        `serendipity-004`) and `llm_choice`'s confirm rule 2 says a person's report, or
         a record against an unattributed world fact, is `neutral`. So the hint ordered
         the one class the ruling excludes, measurably (`report-005`).
 
