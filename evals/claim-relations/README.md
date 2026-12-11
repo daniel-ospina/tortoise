@@ -161,10 +161,10 @@ table):
 ⛔ `report-021` and `polarity-001` are the two residuals to watch, and both are named
 rather than tidied.
 
-* `report-021`: the mechanism can express direction only as *"B replaces A"*, and nothing
+- `report-021`: the mechanism can express direction only as *"B replaces A"*, and nothing
   downstream can see a REVERSED answer (both points share one session window). A direction
   check in the confirm leg is an open product question, filed as `#15835`.
-* `polarity-001`: the `was believed to be X` cue is a KEEP rule in the confirm prompt
+- `polarity-001`: the `was believed to be X` cue is a KEEP rule in the confirm prompt
   (`llm_choice._SYSTEM_NLI_CONFIRM_REASONED` rule 5) written for *"an outdated assumption
   ruled out by concrete current reality"*. Both sides here are true under different
   predicates, so nothing is ruled out and the write is a false alarm. It is the same
