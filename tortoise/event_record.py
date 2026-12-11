@@ -2125,6 +2125,13 @@ def verify_record_coverage(proj: Any = None, *,
     # a fresh measurement, and it does not disturb the owner's slot.
     claimed = _claim_census(key)
     if key is not None and claimed is None and not force:
+        # Close the TOCTOU window between `_cached_coverage` and `_claim_census`:
+        # if two callers arrive simultaneously on an expired entry, the winner
+        # just installed `_COVERAGE_INFLIGHT[key]` so the stale verdict is now
+        # servable (`measuring=True`), avoiding a spurious 503 on healthy tenants.
+        cached = _cached_coverage(key)
+        if cached is not None:
+            return cached
         # ⛔ A LIVE CLAIM AND NOTHING SERVABLE: a peer is already walking this tenant
         # and there is no verdict to hand out — the entry was just INVALIDATED (a
         # refused mirror write) or this is a cold start. Measuring anyway is exactly

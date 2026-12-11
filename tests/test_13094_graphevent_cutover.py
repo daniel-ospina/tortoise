@@ -1092,14 +1092,20 @@ def test_record_read_and_record_only_refuse_when_record_is_short_and_self_heal_a
         "the masked hole must be seen as a MISSING id — a count/max_seq gate would "
         f"certify this population as covered: {masked_gate}")
 
-    # 5. backfill ev-3 → served again with NO restart (the TTL is the only thing
-    #    that expires; an operator does not have to bounce the worker)
+    # 5. backfill ev-3 → cached refusal still refuses within TTL, then self-heals
+    #    once COVERAGE_TTL_SECONDS expires with NO worker restart
     _seed(store, graph, [_payload_triple(1), _payload_triple(2), _payload_triple(3)],
           [_payload_triple(1), _payload_triple(2)])
-    monkeypatch.setattr(er, "COVERAGE_TTL_SECONDS", 0.0)
+    with pytest.raises(event_store.RecordCoverageRefused):
+        event_store.read_after(proj, 0)
+    # Populate ev-3 while the cached refusal is still fresh — still refused within TTL
     store.rows[(ORG, GRAPH_ID)].append(
         {"seq": 3, "ts": TS, "type": "PointAdded", "event_id": "ev-3",
          "payload": {}})
+    with pytest.raises(event_store.RecordCoverageRefused):
+        event_store.read_after(proj, 0)
+    # Expire the refusal TTL → next read re-measures and serves all 3 with NO restart
+    monkeypatch.setattr(er, "COVERAGE_TTL_SECONDS", 0.0)
     assert [r["event_id"] for r in event_store.read_after(proj, 0)] == \
         ["ev-1", "ev-2", "ev-3"]
 
@@ -1196,22 +1202,39 @@ def test_coverage_cache_is_o1_after_verification_and_invalidates_on_mirror_refus
     er.clear_deficits()
 
     # ⛔ AN UNCACHEABLE HANDLE IS MEASURED, NEVER CACHED (#15857 review, P2).
-    # `coverage_store_key` answers `None` for a handle that cannot name its STORE,
-    # and `None` must mean "do not cache" — the earlier cut fell back to
-    # `id(graph)`, which both MISSED on every fresh `select_graph(...)` handle (the
-    # webhook door builds one per call, so a verified tenant paid a full two-store
-    # census every pass) and could be REUSED by CPython after a GC, the direction
-    # that certifies a store nobody measured. Asserted as BEHAVIOUR — two censuses
-    # for two calls — so a fallback to any per-handle id reds it.
+    # `coverage_store_key` answers `None` for a raw graph handle (`proj=None`)
+    # that cannot name its STORE, and `None` must mean "do not cache".
     er.reset_coverage_cache()
     graph.client = None
     graph.queries.clear()
-    er.require_record_coverage(proj)
-    er.require_record_coverage(proj)
-    assert len([q for q in graph.queries if "RETURN count(e)" in q]) == 2, (
+    er.require_record_coverage(graph=graph, tenant=(ORG, GRAPH_ID))
+    counts_after_first = len([q for q in graph.queries if "RETURN count(e)" in q])
+    assert counts_after_first >= 1
+    assert not er._COVERAGE, "an unnameable raw graph handle must never populate _COVERAGE"
+    er.require_record_coverage(graph=graph, tenant=(ORG, GRAPH_ID))
+    counts_after_second = len([q for q in graph.queries if "RETURN count(e)" in q])
+    assert counts_after_second == counts_after_first * 2, (
         "an unnameable store must be re-measured on every call: a cached verdict "
         "keyed on the handle cannot be shared safely, because one `id()` may be "
         "reused by a different store after a GC")
+
+    # ⛔ CONCURRENT TTL EXPIRY TOCTOU: if a peer claims the refresh right between
+    # `_cached_coverage` and `_claim_census`, losing the claim re-checks the cache
+    # and serves the stale verified verdict instead of raising a spurious 503.
+    er.reset_coverage_cache()
+    er.require_record_coverage(proj)
+    key = next(iter(er._COVERAGE))
+    checked_at, prev_verdict = er._COVERAGE[key]
+    er._COVERAGE[key] = (checked_at - er.COVERAGE_VERIFIED_TTL_SECONDS - 1.0, prev_verdict)
+    orig_claim = er._claim_census
+    def _peer_wins_claim(k):
+        if k == key:
+            orig_claim(k)  # simulate Thread A taking the in-flight claim first
+            return None    # Thread B loses the claim race
+        return orig_claim(k)
+    monkeypatch.setattr(er, "_claim_census", _peer_wins_claim)
+    res = er.require_record_coverage(proj)
+    assert res.verified, f"concurrent TTL-expiry loser must reuse stale verified verdict, got {res}"
 
 
 # ── 4. /health reports the gate's state without leaking a tenant name ──────
