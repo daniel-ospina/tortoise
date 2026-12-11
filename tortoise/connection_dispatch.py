@@ -2235,6 +2235,16 @@ _CROSS_SOURCE_PROVENANCE = (
 )
 
 
+#: A number, with its sign and decimal point: stashed WHOLE before punctuation folding so
+#: that ``-5``/``5`` and ``1.5``/``15`` cannot collide (see :func:`_ordered_identity`).
+_NUMBER = re.compile(r"[-+]?\d+(?:\.\d+)?")
+
+#: The placeholder :func:`_ordered_identity` restores — alphanumeric only, so it survives
+#: the ``[^\w\s]`` fold it is placed inside, and space-padded so two stashed numbers never
+#: merge across the punctuation that separated them (``10-20`` stays two numbers).
+_STASHED = re.compile(r"zk(\d+)z")
+
+
 def _ordered_identity(text: object) -> str:
     """A statement folded to the form two IDENTICAL statements share.
 
@@ -2248,8 +2258,29 @@ def _ordered_identity(text: object) -> str:
     What survives is what is genuinely the same statement said twice: case, whitespace
     and punctuation folded, the word order kept. Two statements that differ in ANY word
     reach the seam — which is where "different" is distinguished from "competing".
+
+    ⛔ **PUNCTUATION FOLDS TO A SEPARATOR, NEVER TO NOTHING** (#15808 gate review, measured).
+    Deleting it merges the characters AROUND it, so two statements that state DIFFERENT
+    NUMBERS folded to ONE string — ``60.5%`` → ``605``, ``1.5`` → ``15``, ``-5`` → ``5``,
+    ``v1.5`` → ``v15`` — and because this guard runs BEFORE the arithmetic leg, the pair was
+    recorded ``entailment`` (a positive claim of agreement) instead of the provable
+    incompatibility ``constraint_incompatibility.check_pair`` had already detected:
+    ``"Fund A takes 60.5% of the 2027 budget."`` / ``"…605%…"`` → ``verdict="entailment",
+    band="identity"``. A decimal, a percentage or a sign is ordinary product data, and this
+    is the one guard whose wrong answer is silent agreement.
     """
-    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", "", str(text or "").lower())).strip()
+    # ⛔ A NUMBER IS ONE TOKEN, sign and decimal point included: folding punctuation into
+    # a SEPARATOR is not enough on its own, because a leading ``-`` would become the same
+    # separator as a space and ``delta is -5`` would still fold onto ``delta is 5``.
+    kept: list[str] = []
+
+    def _stash(m: re.Match[str]) -> str:
+        kept.append(m.group(0))
+        return f" zk{len(kept) - 1}z "
+
+    marked = _NUMBER.sub(_stash, str(text or "").lower())
+    folded = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", marked)).strip()
+    return _STASHED.sub(lambda m: kept[int(m.group(1))], folded)
 
 
 def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
