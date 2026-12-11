@@ -95,12 +95,28 @@ def main(argv=None) -> int:
     if len(deduped) != len(kinds) and data.get("menu_size") == len(deduped):
         kinds = deduped
     index = kind_oracle.kind_index(kinds)
+    # DOCUMENT kinds are declared, just not offered by a CLAIM chooser (#14936). A
+    # block that showed one as "no declared kind" would tell the reader the model
+    # invented a kind when it reached for a real one — the Source-vs-claim category
+    # error the ruling is about, misreported as a vocabulary gap.
+    doc_kinds = {k: d for k, d in (master.get("document_kinds") or {}).items()
+                 if isinstance(d, str)}
+    doc_index = kind_oracle.kind_index(doc_kinds)
     clean = kind_oracle.clean
 
     def is_unrated(row: dict) -> bool:
         """A ladder row whose kind cell carries no kind at all (`—`)."""
         spelling = clean(row["kind"])
         return not spelling or spelling in kind_oracle.UNRATED_KINDS
+
+    def definition(spelling: str, key: str | None, how: str | None) -> str:
+        """The declared definition for a resolution, or WHY there is none."""
+        if key and key in kinds:
+            return kinds[key]
+        if kind_oracle.resolve_kind(spelling, doc_kinds, doc_index)[0]:
+            return ("*(a DOCUMENT kind — labels a whole `:Source`, so #14936's ruling keeps it "
+                    "out of the claim menu. Not a vocabulary gap.)*")
+        return _unresolved(how)
 
     misses = [m for m in data["misses"] if m["gold_kind"]]
     # A scope mismatch (an `ALL` oracle read with `--only-doc S1`, or vice versa)
@@ -115,31 +131,40 @@ def main(argv=None) -> int:
             f"with --only-doc {args.only_doc!r}, or pass --only-doc ALL if it scored "
             f"every document.")
 
-    # An oracle JSON written BEFORE the population split carries no counts, so the
-    # header must not assert a split it does not have: "N in-vocabulary misses" over
-    # an unknown N is the blame-shift this tool exists to remove, and a defaulted 0
-    # for ambiguous rows would be a zero nobody measured. What it CAN still count is
-    # the unrated population, from the ladder it already has open.
-    split_known = "oov_rows" in data and "unrated_rows" in data
-    if split_known:
+    # The census is COMPUTABLE from the file being read: an oracle JSON carries `items`
+    # with every row's own assignment, the ladder is on disk, and `score_rows()` is
+    # pure (no model, no I/O). So a run that predates the stored counts is re-split
+    # here rather than disclaimed — a re-run is not required, and on a cell with no
+    # provider key it is not even possible.
+    by_id = {it.get("id"): it.get("assigned", "") for it in (data.get("items") or [])}
+    census = None
+    if by_id and all(r["id"] in by_id for r in scoped):
+        census = kind_oracle.score_rows(
+            scoped, [by_id[r["id"]] for r in scoped], kinds)
+
+    stored = data if "oov_rows" in data and "unrated_rows" in data else None
+    counts = census or stored
+    # with a computed census the rendered list may include unrated rows, so the
+    # in-vocabulary figure is the census's own `misses`, not the block count
+    n_in_vocab = len(census["misses"]) if census is not None else len(misses)
+    if counts is not None:
         exclusion = (
-            f"{len(misses)} in-vocabulary miss{'es' if len(misses) != 1 else ''}. Also "
-            "excluded, and named so the reasons stay apart: "
-            f"{data['oov_rows']} out-of-vocabulary rows (no declared kind shares the gold's word — a "
+            f"{n_in_vocab} in-vocabulary miss{'es' if n_in_vocab != 1 else ''}. "
+            "Also excluded, and named so the reasons stay apart: "
+            f"{counts['oov_rows']} out-of-vocabulary rows (no declared kind shares the gold's word — a "
             "vocabulary question, not a model one), "
-            f"{data.get('ambiguous_rows', '?')} ambiguous rows (the gold word is declared on two kinds), "
-            f"and {data['unrated_rows']} unrated rows (no gold kind at all, `—` — a recall question)."
+            f"{counts.get('ambiguous_rows', '?')} ambiguous rows (the gold word is declared on two kinds), "
+            f"and {counts['unrated_rows']} unrated rows (no gold kind at all, `—` — a recall question)."
         )
     else:
+        # only reachable when the JSON carries NEITHER the counts NOR per-row items
         n_unrated = sum(1 for m in misses if is_unrated(rows[m["id"]]))
         n_gold = len(misses) - n_unrated
         exclusion = (
             f"{n_gold} miss{'es' if n_gold != 1 else ''} with a gold kind and {n_unrated} with no gold "
-            "kind at all (`—`, a recall question). ⛔ This oracle run PREDATES the "
-            "in-vocabulary / out-of-vocabulary split, so how many of the gold-kind misses are model "
-            "errors and how many are ladder labels no declared kind shares is NOT recorded here — "
-            "re-run `tools/kind_oracle.py` to get a census (a legacy run cannot be re-split after the "
-            "fact)."
+            "kind at all (`—`, a recall question). This oracle JSON carries neither the population "
+            "counts nor its per-row assignments, so the in-vocabulary / out-of-vocabulary split cannot "
+            "be derived from it — re-run `tools/kind_oracle.py` to get one."
         )
 
     out = [
@@ -148,6 +173,17 @@ def main(argv=None) -> int:
         "**Source:** the oracle run (`kind-oracle.json`) — the model classified the **source sentence itself**, with the",
         f"{data.get('menu_size', '?')}-kind menu and every definition, so each block below is a **taxonomy/judgement disagreement, not an",
         f"extraction loss.** {exclusion}",
+        "",
+        "**On the similarity numbers:** they are low in absolute terms because a kind definition is one",
+        "line — read the ORDER, not the value. A rival at 0.09 out of a 48-kind menu is the near one.",
+        "",
+        # the run's menu and the vocabulary the definitions come from are two
+        # different things once the roster moves: the JSON records the menu it was
+        # SCORED against, while the blocks below resolve against today's kinds.
+        f"**Definitions and confusion sets are resolved against the CURRENT vocabulary "
+        f"({len(kinds)} claim kinds); this run was scored against the {data.get('menu_size', '?')}-kind menu "
+        f"it records.** A kind retired since then resolves to nothing and says so, rather than "
+        f"borrowing a definition from a different kind.",
         "",
         "**How to rule:** for each block, say *gold right* / *model right* / *both defensible* / *neither — the concept is",
         "missing*. A run of \"both defensible\" on the same pair is a **merge or disambiguate** signal.",
@@ -177,8 +213,8 @@ def main(argv=None) -> int:
         # it resolves to nothing — better than a definition belonging to another kind
         gold_full = gold_key or clean(row["kind"])
         got_full = got_key or m["assigned"]
-        gold_def = kinds.get(gold_full) or _unresolved(gold_how)
-        got_def = kinds.get(got_full) or _unresolved(got_how)
+        gold_def = definition(row["kind"], gold_key, gold_how)
+        got_def = definition(m["assigned"], got_key, got_how)
         gold_alias = (("  - *ladder spelling:* `" + clean(row["kind"])
                        + "` — not a declared kind key; resolved to the key above")
                       if gold_how == "alias" else None)
