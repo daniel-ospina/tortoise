@@ -215,10 +215,12 @@ version: 1
 # the 2.0x floor on every one of the twelve shards, so the two agree by construction rather than by
 # a hand re-read. ⛔ THE `32 m` THIS CLAUSE CARRIED WAS TRUE OF THE PRE-`#15805` POOL: `#15805`'s
 # wave-2 deletions took `main` from 32 m back to 31 m, and the fold landed ON `origin/main`'s own
-# 31 m rather than BELOW it — measured: `origin/main` 906.0 s / 31 m, this head 906.0 s / 31 m,
+# 31 m rather than BELOW it — measured: `origin/main` 906.1 s / 31 m, this head 906.1 s / 31 m,
 # delta 0.0 s, because the `#15731` deletions were already in `main` via PR #15745 — so a
 # minute carried beside a re-packed pool is the rot this clause's own rule forbids — re-emitted here
-# on THIS tree rather than re-pointed. (The `906.0 s` pair above is a MEASURED between-tree comparison, not a carried weight.) ⛔ NO SHARD WEIGHT IS CARRIED HERE: a weight is a property of the sweep that
+# on THIS tree rather than re-pointed. (The `906.1 s` pair above is a MEASURED between-tree comparison, not a carried weight, and it
+# moved 906.0 -> 906.1 on BOTH sides when the merge base advanced from `aa31e7de365b0` to
+# `8173eef975ce` — the two trees' manifests parse identically, so the delta stayed 0.0 s.) ⛔ NO SHARD WEIGHT IS CARRIED HERE: a weight is a property of the sweep that
 # collected it (the block's rule at the emission clause below), so the figure an earlier cut of
 # this sentence carried did not reproduce here and is DELETED rather than re-pointed — re-emit
 # with `--emit-push-matrix` on THIS tree instead. The pool is
