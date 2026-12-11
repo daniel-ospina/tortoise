@@ -833,3 +833,40 @@ def test_the_mode_ladder_resolves_one_way_and_refuses_a_typo(monkeypatch):
         env={er.MIRROR_ENV: "1", er.MODE_ENV: er.MODE_GRAPH}) == er.MODE_GRAPH
     with pytest.raises(ValueError, match="must be one of"):
         er.event_store_mode(env={er.MODE_ENV: "record-read"})
+
+
+# ── 6. the journal door: the whole population, in pages, and its domain guard ─
+def test_the_journal_door_pages_the_whole_population_and_refuses_a_zero_page(
+        store):
+    """`record_journal_rows` is a FOLD's input, so a page is never a result cap.
+
+    ⛔ IT HAD NO TEST AT ALL (review P3): no test referenced the symbol, and its
+    only production caller (`choice_sets.read_journal`) passes no `page`, so the
+    default `MAX_PAGE` batch and the keyset walk never took a second page. Two
+    behaviours are pinned here, at the grain that matters — the SET a fold sees:
+
+    * a small `page` still returns the WHOLE population, in `(seq, event_id)`
+      order and exactly once (a keyset that used a non-total order, or an
+      offset page shifted by a concurrent append, would drop or repeat a row
+      and silently change the fold's answer);
+    * `page=0` is REFUSED BY NAME, because `LIMIT 0` renders an empty batch this
+      function reads as "the population ended" — which would make every choice
+      set look empty rather than raising.
+    """
+    proj = _proj()
+    types = ["ChoiceSetDeclared"]
+    for i in range(5):
+        assert _emit(proj, i + 1, types[0], {"id": f"c-{i}"}, f"ev-{i}") is True
+
+    rows = er.record_journal_rows(
+        store, org_id="org-13094", graph_id="graph-13094", types=types, page=2)
+
+    assert [r["event_id"] for r in rows] == [f"ev-{i}" for i in range(5)], (
+        "a paged journal read must return the whole population, in order, once")
+    assert [r["seq"] for r in rows] == [1, 2, 3, 4, 5]
+
+    for bad in (0, -1, True):
+        with pytest.raises(ValueError):
+            er.record_journal_rows(
+                store, org_id="org-13094", graph_id="graph-13094",
+                types=types, page=bad)
