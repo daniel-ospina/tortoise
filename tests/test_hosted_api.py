@@ -12337,15 +12337,41 @@ class TestOnboardingProjectionSamplesTheRegistryOnce:
             return listings[min(len(probes) - 1, len(listings) - 1)]
 
         opened: list[dict] = []
+        closed: list[dict] = []
 
         class _Sdk:
+            def __init__(self, handle):
+                self.handle = handle
+
+            def _get_registry(self):
+                # #15816: the projection now reads `Team.auto_inject` through a
+                # registry handle BEFORE it opens the org graph, so this fake
+                # must model that collaborator. Without it the projection's own
+                # cleanup raised `AttributeError` and the row never reached what
+                # it defends. A read FAILURE is the realistic shape here (the
+                # helper is fail-open), and it keeps this row about the
+                # projection rather than about the auto-inject value.
+                class _Reg:
+                    @staticmethod
+                    def query(*_a, **_kw):
+                        raise RuntimeError("registry read is not under test")
+
+                return _Reg()
+
             def _get_proj(self):
                 return object()
 
+            def close(self):
+                closed.append(dict(self.handle))
+                if self.handle["namespace"] == "registry":
+                    # A release that FAILS must not escape the projection: the
+                    # fail-open guard around `sdk.close()` is what swallows it.
+                    raise RuntimeError("close failed")
+
         def _make_sdk(*, namespace=None, graph_name=None):
-            opened.append({"namespace": namespace,
-                           "graph_name": graph_name})
-            return _Sdk()
+            handle = {"namespace": namespace, "graph_name": graph_name}
+            opened.append(handle)
+            return _Sdk(handle)
 
         monkeypatch.setattr(ha_mod, "_registry_existing_graphs", _probe)
         monkeypatch.setattr(ha_mod, "_get_onboarding_state", lambda o: {})
@@ -12359,12 +12385,31 @@ class TestOnboardingProjectionSamplesTheRegistryOnce:
             f"the projection probed the registry {len(probes)} times — the "
             f"existence verdict and the graph open must share ONE listing "
             f"(#4661)")
-        assert opened == [{"namespace": None,
-                           "graph_name": f"team_{org_id}"}], (
+        # The ORG open is the one this row is about (#4661 pin 4). The registry
+        # handle the #15816 `Team.auto_inject` read constructs is a different
+        # question, asserted on its own below — asserting it INSIDE this list
+        # pinned the incidental count of `_make_sdk` calls, not the open.
+        org_opens = [h for h in opened if h["namespace"] != "registry"]
+        assert org_opens == [{"namespace": None,
+                              "graph_name": f"team_{org_id}"}], (
             "the projection opened a name its own existence verdict never "
             "sampled (pin 4) — pre-fix the SECOND probe decided the open")
+        # #15816: ONE registry handle per projection (a second is a second
+        # FalkorDB connection on the read path) and it IS released.
+        assert [h for h in opened if h["namespace"] == "registry"] == [
+            {"namespace": "registry", "graph_name": None}], (
+            "the projection built the `Team.auto_inject` registry handle "
+            "more than once — one read per fact (#15816)")
+        assert {"namespace": "registry", "graph_name": None} in closed, (
+            "the projection leaked the registry handle the #15816 "
+            "`Team.auto_inject` read opened")
         # The node-absent path still returns FLOW defaults (the probe change
-        # must not alter what the read serves).
+        # must not alter what the read serves). The auto-inject read failed and
+        # its cleanup FAILED too, so this also pins the fail-open contract: a
+        # raise out of `close()` would kill the projection here instead.
+        assert state["auto_inject"] is True, (
+            "a failed `Team.auto_inject` read must fail OPEN (allow), not "
+            "propagate — #15816")
         assert state["fork"] is None
         assert state["completed_steps"] == []
 

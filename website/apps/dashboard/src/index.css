@@ -425,7 +425,7 @@ html { scroll-padding-top: 24px; }
 /* #2784: the Last-backup column makes 6 — the same mobile crush as the keys
    table (#2246), so the same scroller + sane minimum. */
 .graphs-table-wrap { overflow-x: auto; }
-.graphs-table-wrap table { min-width: 560px; }
+.graphs-table-wrap table { min-width: 700px; }
 .key-toggle {
   position: relative; width: 34px; height: 19px; border-radius: 10px;
   border: 1px solid var(--border); background: var(--surface-hover);
@@ -462,6 +462,7 @@ html { scroll-padding-top: 24px; }
    on / off / inherit — so it is a <select>, not a switch. The value is what
    the server stores (true/false/null); the option labels are the human words. */
 .graph-recording-select { padding: 3px 6px; font-size: 13px; background: var(--surface, #0d1a2d); color: var(--text, #e2e8f0); border: 1px solid var(--border, #1e293b); border-radius: 4px; }
+.graph-recording-select:disabled { opacity: 0.5; cursor: not-allowed; }
 .graph-actions { display: inline-flex; align-items: center; gap: 0.5rem; white-space: nowrap; }
 .graph-trash-wrap { display: inline-flex; }
 .graph-trash { font-size: 14px; padding: 3px 7px; }

@@ -1662,7 +1662,7 @@ def test_plugin_falls_back_to_the_venv_that_owns_a_wheel_module_dir(
     console.chmod(0o755)
     (home / ".tortoise").mkdir(parents=True)
     (home / ".tortoise" / "hook-src-dir").write_text(str(site_packages))
-    assert [str(console), "volunteer"] in module._tortoise_candidates()
+    assert [str(console), "volunteer", "--auto", "--harness", "hermes"] in module._tortoise_candidates()
     assert module.on_pre_llm_call(user_message="how is CI deployed?") == {
         "context": _BLOCK}
 
@@ -2655,11 +2655,23 @@ def test_capture_is_fail_open_on_a_missing_store_or_session(
 
 
 def test_capture_kill_switch_files_nothing(tmp_path, monkeypatch):
+    """#15816 bidirectional decoupling: injection kill switches
+    (TORTOISE_VOLUNTEER_DISABLE / TORTOISE_INJECT=0) must NOT stop Hermes
+    session capture; disabling capture.harnesses.hermes=false in
+    ~/.tortoise/settings.json (`tortoise record off --harness hermes`) is what
+    stops capture."""
+    from tortoise import inject_settings
+
     module = _capture_module(tmp_path, monkeypatch)
     _seed_store()
     posted = _record_posts(module)
     monkeypatch.setenv("TORTOISE_VOLUNTEER_DISABLE", "1")
     module.on_session_end(session_id="sess-capture")
+    assert len(posted) == 1, "injection kill switch must not disable Hermes capture"
+
+    posted.clear()
+    inject_settings.set_capture_enabled("hermes", False)
+    module.on_session_end(session_id="sess-capture-2")
     assert posted == []
 
 
@@ -2730,7 +2742,10 @@ def test_record_on_refuses_a_foreign_plugin_directory():
 
 
 def test_record_off_removes_the_plugin_and_keeps_the_mcp_entry():
-    from tortoise import capture_install, hermes_config
+    """#15816 bidirectional decoupling: `record off --harness hermes` sets
+    `capture.harnesses.hermes=false` while keeping the plugin directory (for
+    automatic memory injection) and the MCP entry intact."""
+    from tortoise import capture_install, hermes_config, inject_settings
 
     assert capture_install.install_capture("hermes").ok
     plugin = hermes_config.plugin_root()
@@ -2738,8 +2753,8 @@ def test_record_off_removes_the_plugin_and_keeps_the_mcp_entry():
     stopped = capture_install.remove_capture("hermes")
     assert stopped.ok, stopped.error
     assert stopped.changed is True
-    assert set(stopped.changed_artifacts) == {"__init__.py", "plugin.yaml"}
-    assert not plugin.exists()
+    assert plugin.is_dir(), "record off must preserve the Hermes plugin for memory injection"
+    assert inject_settings.get_capture_enabled("hermes") is False
     # Stopping recording is not disconnecting the tools.
     assert "tortoise:" in hermes_config.config_path().read_text()
 
