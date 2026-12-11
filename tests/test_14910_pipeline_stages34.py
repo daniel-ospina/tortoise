@@ -213,7 +213,7 @@ def test_the_capture_returns_the_alias_surface_it_folded(sdk, monkeypatch):
     # Asserted on the GRAPH, not on an intermediate surface: the whole chain
     # (Stage 1 fold → admission prune → D3 → write) has to agree for this to
     # hold, and the graph is where the addressability actually lives.
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (n:Object) RETURN n.name, n.aliases").result_set
     folded = {alias for _name, aliases in rows
               for alias in (aliases or ()) if isinstance(alias, str)}

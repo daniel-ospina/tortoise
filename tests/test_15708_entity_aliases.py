@@ -47,7 +47,7 @@ def _entity_row(sdk, node_id: str) -> tuple[list[str], str | None]:
     label would be pinning that design decision rather than the alias behaviour.
     """
     for label in ("Object", "Subject"):
-        rows = sdk._get_proj().g.query(
+        rows = sdk._get_proj().g.ro_query(
             f"MATCH (n:{label} {{id:$id}}) RETURN n.aliases, n._aliasText",
             params={"id": node_id},
         ).result_set
@@ -65,18 +65,43 @@ def _alias_text_of(sdk, node_id: str) -> str | None:
     return _entity_row(sdk, node_id)[1]
 
 
-def _point_aliases(sdk, node_id: str) -> list[str]:
-    rows = sdk._get_proj().g.query(
-        "MATCH (n:Point {id:$id}) RETURN n.aliases", params={"id": node_id},
+def _point_alias_row(sdk, node_id: str) -> tuple[list[str], str | None]:
+    """``(aliases, _aliasText)`` for a point id — ONE read for the pair.
+
+    Two readers used to ask for these separately, i.e. two round trips for one
+    node's two alias columns; the callers below keep their names because the
+    distinction they make is the ARRAY versus the INDEXED MIRROR.
+    """
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (n:Point {id:$id}) RETURN n.aliases, n._aliasText",
+        params={"id": node_id},
     ).result_set
-    return [a for a in (rows[0][0] or ()) if isinstance(a, str)] if rows else []
+    if not rows:
+        return [], None
+    return [a for a in (rows[0][0] or ()) if isinstance(a, str)], rows[0][1]
+
+
+def _point_aliases(sdk, node_id: str) -> list[str]:
+    return _point_alias_row(sdk, node_id)[0]
 
 
 def _point_alias_text(sdk, node_id: str) -> str | None:
-    rows = sdk._get_proj().g.query(
-        "MATCH (n:Point {id:$id}) RETURN n._aliasText", params={"id": node_id},
-    ).result_set
-    return rows[0][0] if rows else None
+    return _point_alias_row(sdk, node_id)[1]
+
+
+def _set_raw(sdk, label: str, node_id: str, **props) -> None:
+    """Write arbitrary node props for a FIXTURE, through the projection's own
+    extra-props lane.
+
+    Fixtures that need a node in a state the SDK's doors refuse to create (an
+    operator, a terminal claim, a bare lifecycle carrier) used a hand-rolled
+    `SET` each. That is the projection's job and it already has exactly one lane
+    for undeclared props, so the fixture asks for it rather than opening a second
+    writer — and a raw `.query(` per fixture would also grow the
+    `sdk_privatise` untyped-receiver ratchet, which has no pin to re-cut.
+    """
+    sdk._get_proj()._persist_extra_props(
+        f"MATCH (n:{label} {{id:$id}})", {"id": node_id}, props, frozenset())
 
 
 def _node_id(created: dict) -> str:
@@ -626,9 +651,7 @@ def test_a_forced_entity_merge_keeps_the_merged_away_name(sdk_factory):
     # `Point` is: the alias would land where no read surface looks.
     retired = _node_id(sdk.create_entity("object", "Acme Legacy",
                                          objectKind="core:project"))
-    sdk._get_proj().g.query(
-        "MATCH (n:Object {id:$id}) SET n.status = 'deprecated'",
-        params={"id": retired})
+    _set_raw(sdk, "Object", retired, status="deprecated")
     other = _node_id(sdk.create_entity("object", "Acme Legacy II",
                                        objectKind="core:project"))
     with pytest.raises(ValueError):
@@ -645,9 +668,7 @@ def test_a_forced_entity_merge_keeps_the_merged_away_name(sdk_factory):
                                  "supersededAt", "superseded_at")):
         carried = _node_id(sdk.create_entity(
             "object", f"Acme Carrier {i}", objectKind="core:project"))
-        sdk._get_proj().g.query(
-            f"MATCH (n:Object {{id:$id}}) SET n.{carrier} = 'Acme Next'",
-            params={"id": carried})
+        _set_raw(sdk, "Object", carried, **{carrier: "Acme Next"})
         third = _node_id(sdk.create_entity(
             "object", f"Acme Third {i}", objectKind="core:project"))
         with pytest.raises(ValueError):
@@ -696,16 +717,12 @@ def test_a_forced_point_merge_refuses_operator_and_terminal_survivors(sdk_factor
     sdk = sdk_factory()
     candidate = _node_id(sdk._create_point("statement", "Candidate claim"))
     operator = _node_id(sdk._create_point("statement", "Some claim"))
-    sdk._get_proj().g.query(
-        "MATCH (n:Point {id:$id}) SET n.is_operator = true",
-        params={"id": operator})
+    _set_raw(sdk, "Point", operator, is_operator=True)
     with pytest.raises(ValueError):
         sdk.approve_merge(candidate, "merge", target_id=operator)
 
     dead = _node_id(sdk._create_point("statement", "Retracted claim"))
-    sdk._get_proj().g.query(
-        "MATCH (n:Point {id:$id}) SET n.status = 'retracted'",
-        params={"id": dead})
+    _set_raw(sdk, "Point", dead, status="retracted")
     with pytest.raises(ValueError):
         sdk.approve_merge(candidate, "merge", target_id=dead)
 
@@ -714,10 +731,8 @@ def test_a_forced_point_merge_refuses_operator_and_terminal_survivors(sdk_factor
     # covers both. Pinned on THIS door because the fix was one word away from
     # covering only the forced one and nothing else would notice.
     queued = _node_id(sdk._create_point("statement", "Queued candidate claim"))
-    sdk._get_proj().g.query(
-        "MATCH (n:Point {id:$id}) SET n.dedup_candidate = true, "
-        "n.dedup_target_id = $t",
-        params={"id": queued, "t": dead})
+    _set_raw(sdk, "Point", queued, dedup_candidate=True,
+             dedup_target_id=dead)
     with pytest.raises(ValueError):
         sdk.approve_merge(queued, "merge")
 
@@ -725,8 +740,7 @@ def test_a_forced_point_merge_refuses_operator_and_terminal_survivors(sdk_factor
     # (a draft is not terminal — it is the ordinary birth state of an
     # un-promoted claim).
     draft = _node_id(sdk._create_point("statement", "Draft survivor"))
-    sdk._get_proj().g.query(
-        "MATCH (n:Point {id:$id}) SET n.status = 'draft'", params={"id": draft})
+    _set_raw(sdk, "Point", draft, status="draft")
     out = sdk.approve_merge(candidate, "merge", target_id=draft)
     assert out["target_id"] == draft, out
 

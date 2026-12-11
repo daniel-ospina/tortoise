@@ -22857,8 +22857,9 @@ class TortoiseSDK:
                 _landed_layers.setdefault(name, set()).add(_landed_layer)
                 if _node_id:
                     if _aliases_for_name:
-                        _carried_aliases.setdefault(_node_id, set()).update(
-                            _alias_key(_a) for _a in _aliases_for_name)
+                        _carried_aliases[_node_id] = (
+                            _carried_aliases.get(_node_id, set())
+                            | {_alias_key(_a) for _a in _aliases_for_name})
                     # The LANDED kind, not the declared one: the node carries the
                     # redirected kind, and Layer-1 identity is `(name, kind)`
                     # (#11235) — the relation leg below resolves graph ids from
@@ -30944,7 +30945,7 @@ class TortoiseSDK:
             # about, one door over.
             from tortoise.live import is_terminal_status as _is_terminal
 
-            _trow = proj.g.query(
+            _trow = proj.g.ro_query(
                 "MATCH (n:Point {id:$id}) RETURN properties(n)",
                 params={"id": target_id},
             ).result_set
@@ -31052,7 +31053,7 @@ class TortoiseSDK:
         )
 
         proj = self._get_proj()
-        rows = proj.g.query(
+        rows = proj.g.ro_query(
             "MATCH (n:Point {id:$id}) RETURN n.content, n.aliases",
             params={"id": survivor_id},
         ).result_set
@@ -31070,12 +31071,13 @@ class TortoiseSDK:
         if not new_aliases:
             return []
         alias_text = derive_alias_text(new_aliases)
-        proj.g.query(
-            "MATCH (n:Point {id:$id}) SET n.aliases = $aliases, "
-            "n._aliasText = $alias_text",
-            params={"id": survivor_id, "aliases": new_aliases,
-                    "alias_text": alias_text},
-        )
+        # Routed through the projection's extra-props lane — the one home for
+        # writing props the fold does not declare — rather than a hand-rolled
+        # `SET` from the SDK. Same single statement, one writer of the rule.
+        proj._persist_extra_props(
+            "MATCH (n:Point {id:$id})", {"id": survivor_id},
+            {"aliases": new_aliases, "_aliasText": alias_text},
+            frozenset())
         # APPLY-FIRST, DECLARED: the cache write above, then this record (the
         # lane `approve_merge` carries, and `_preserve_point_merge_alias` is
         # inventoried in `tests/test_9124_declared_live_doors.py`). ⛔ The
@@ -31245,13 +31247,13 @@ class TortoiseSDK:
             # reached with no declared lane (measured: the census redded on this
             # line). The label set is closed and stated here, which is the same
             # reason the sibling probes above spell both.
-            _trow = proj.g.query(
+            _trow = proj.g.ro_query(
                 "MATCH (n:Object {id: $id}) RETURN labels(n), properties(n)",
                 params={"id": str(target_id)},
             ).result_set
             _tlabel = "Object" if _trow else None
             if not _trow:
-                _trow = proj.g.query(
+                _trow = proj.g.ro_query(
                     "MATCH (n:Subject {id: $id}) RETURN labels(n), properties(n)",
                     params={"id": str(target_id)},
                 ).result_set
@@ -58779,7 +58781,7 @@ class TortoiseSDK:
         # derivation, not a second one here). Cost: one query per create that
         # carries aliases; a create carrying none pays nothing.
         if label in ("Object", "Subject") and event.get("aliases"):
-            _stored_alias_rows = proj.g.query(
+            _stored_alias_rows = proj.g.ro_query(
                 f"MATCH (n:{label} {{id: $id}}) RETURN n.aliases",
                 params={"id": id_val}).result_set
             if _stored_alias_rows:

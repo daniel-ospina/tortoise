@@ -272,7 +272,10 @@ _APPLY_FIRST_HELPERS = {
     "_dedup_content_candidates",   # marks the candidate, then records it
     "_embedding_repair_attempt",
     "_promote_incident_operators",
-    "_preserve_point_merge_alias",  # SET aliases+_aliasText, then EntityMutated
+    # ⛔ `_preserve_point_merge_alias` LEFT this set with #15708’s review fix:
+    # its write is now the projection’s `_persist_extra_props` lane, not a
+    # hand-rolled mutating handle call, so the census entry named a call that
+    # no longer exists here (the arm’s own remedy: delete the entry).
     "_session_event_write",
     "_stamp_batch_id",             # SET n.batch_id, then _emit_batch_id_record
 }

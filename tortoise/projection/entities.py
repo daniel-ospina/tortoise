@@ -5201,7 +5201,7 @@ class _EntityHandlers:
         if not incoming:
             return
         name = str(ev.get("name") or "")
-        existing_rows = self.g.query(
+        existing_rows = self.g.ro_query(
             f"MATCH (n:{label} {{id: $id}}) RETURN n.aliases",
             params={"id": node_id},
         ).result_set
@@ -5210,12 +5210,18 @@ class _EntityHandlers:
             existing, incoming, canonical_name=name, filter_generic=False)
         if not aliases:
             return
-        self.g.query(
-            f"MATCH (n:{label} {{id: $id}}) SET n.aliases=$aliases, "
-            "n._aliasText=$alias_text",
-            params={"id": node_id, "aliases": aliases,
-                    "alias_text": derive_alias_text(aliases)},
-        )
+        # The WRITE goes through the layer's own extra-props lane rather than a
+        # second hand-rolled `SET`: it is the projection's one home for writing
+        # props the fold does not declare, and a private `SET` here would be a
+        # second writer of the same rule (and an untyped receiver the
+        # `sdk_privatise` ratchet counts). `aliases`/`_aliasText` are neither
+        # meta nor handled keys, and a list of strings is persistable, so the
+        # lane writes exactly the two names this rule owns.
+        self._persist_extra_props(
+            f"MATCH (n:{label} {{id: $id}})", {"id": node_id},
+            {"aliases": aliases,
+             "_aliasText": derive_alias_text(aliases)},
+            frozenset())
 
     def _upsert_subject(self, ev: dict) -> None:
         """MERGE the Subject by its opaque ``id``; ``name`` is a property."""

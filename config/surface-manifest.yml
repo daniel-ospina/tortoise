@@ -283,7 +283,6 @@
 manifest_version: 1
 issue: 3863
 cut_at_commit: de5de0f83f39d6b55dac7ef8eefe89b372ae8139
-cut_at_commit: 32e88853cb9acf9b032207693438a9b84673f427
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
