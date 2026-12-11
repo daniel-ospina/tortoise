@@ -119,10 +119,10 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
   **without** the server extra (uvicorn/websockets/cyclopts) and without
   fastapi/numpy/scipy/falkordb. The pin is NOT required to equal the server's:
   `tortoise-graph` moved to fastmcp 4 / `mcp` 2 in the `mcp-server-stack` bump
-  (#15311) and this dist followed it in #15310 — each dist owns its pin and the two
-  are not required to match, so that is the batch, not a rule, and "lockstep" must
-  not be read into them. Interop is a
-  PROTOCOL question and it holds: `mcp-types` 2.3.0's
+  (#15311) and this dist followed it in #15310. That the two happened to agree there
+  is the batch, not a rule — each dist owns its pin in its own `pyproject.toml`, and
+  "lockstep" must not be read into them. Interop is a PROTOCOL question and it
+  holds: `mcp-types` 2.3.0's
   `mcp_types.version.HANDSHAKE_PROTOCOL_VERSIONS`
   (`('2024-11-05','2025-03-26','2025-06-18','2025-11-25')`) — not an attribute of the
   `mcp` package itself — still carries the version `mcp` 1.30 speaks, so a 3.x client
