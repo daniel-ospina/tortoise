@@ -535,7 +535,7 @@ the server has its own extractor for them. Handing it the text is ONE call;
 transcribing the same document by hand is N `tortoise_create_entity` calls and
 an agent's guess at which sentences are claims.
 
-```
+```text
 tortoise_ingest_knowledge(text=<the markdown>, title=<name>, source_url=<url>,
                           source_kind=<SourceKind label>, date=<iso>, domain=<label>)
 ```
