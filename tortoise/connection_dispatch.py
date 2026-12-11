@@ -2261,8 +2261,14 @@ _QTY_MODIFIER = (
 #: postfix), a currency glyph and a unit marker riding inside it.
 _NUMBER = re.compile(
     r"(?:" + _QTY_MODIFIER + r"\s*)?"
-    r"[-+]?\s*(?:[$\u00a3\u00a5\u20ac]|%\s*)?"
+    # ⛔ A CURRENCY GLYPH RIDES WITH THE VALUE IN EVERY POSITION, like ``%`` does:
+    # ``$5``/``$ 5`` prefix and ``5$``/``5 €`` postfix. The attached prefix alone left
+    # ``$ 5`` and ``5 €`` folding onto the bare value — the spelling European and OCR text
+    # emits most — so Guard 1 answered ``entailment`` over a statement carrying a unit
+    # marker and the rung was never asked (#15808 gate review).
+    r"[-+]?\s*(?:[$\u00a3\u00a5\u20ac]\s*|%\s*)?"
     r"(?:\d+(?:[.,]\d+)?|[.,]\d+)\s?%?\s?"
+    r"[$£¥€]?"
     r"(?:" + _QTY_MODIFIER + r"|\+|~)?"
 )
 

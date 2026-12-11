@@ -95,6 +95,27 @@ class TestTheIdentityGuardIsOrdered:
         assert verdict["rung"] == "identity"
         assert out["operators"] == [], "an identical statement minted an operator"
 
+    def test_a_double_spaced_sign_is_the_SAME_value_as_a_tight_one(self) -> None:
+        """⛔ THE OTHER DIRECTION, and the half that no row pinned.
+
+        The intra-token whitespace strip is what makes ``-  5`` and ``-5`` the same value
+        spelled differently. Reverting it leaves every "apart" row above GREEN — an
+        over-split does not make two different statements collide, it makes two IDENTICAL
+        ones differ — and the cost lands where this seam's economics live: a restatement
+        stops being free and is paid for with a model call plus a confirm. Measured: with
+        the strip removed the whole selected suite stayed green (624 passed).
+
+        Pinned at the OUTCOME (the same statement folds to `identity`), not at the
+        mechanism, so a different way of normalising the token keeps it green.
+        """
+        out = dispatch_connections(
+            batch("The delta is -  5 units.", "The delta is -5 units."),
+            escalate=stub_label(NLI_CONTRADICTION, calls=[]))
+        verdict = out["nand"][0]
+        assert verdict["rung"] == "identity", verdict
+        assert out["operators"] == [], (
+            "the same statement, spelled with a double-spaced sign, minted an operator")
+
     @pytest.mark.parametrize(
         "a, b",
         [
@@ -134,9 +155,17 @@ class TestTheIdentityGuardIsOrdered:
             ("5 units is the delta", ".5 units is the delta"),
             ("(.5 units)", "(5 units)"),
             ("Delta (\u2212.5) here", "Delta (5) here"),
-            # A unit marker is part of the value: `5%` is not `5`, `$5` is not `5`.
+            # A unit marker is part of the value: `5%` is not `5`, `$5` is not `5` — in
+            # EVERY position, not only the attached prefix. `$ 5` and `5 €` are the
+            # spellings European and OCR text emits most; while only the attached form was
+            # handled they folded onto the bare value, so Guard 1 answered `entailment`
+            # over a statement carrying a unit and the rung was never asked.
             ("growth was 5%", "growth was 5"),
             ("cost was $5", "cost was 5"),
+            ("cost was $ 5", "cost was 5"),
+            ("the fee is 5 \u20ac", "the fee is 5"),
+            ("the fee is 5$", "the fee is 5"),
+            ("the fee is \u00a3 5", "the fee is 5"),
             # A quantity MODIFIER is part of the value: "about five" and "give or take five"
             # are not "exactly five", and folding the glyph away made them the same claim.
             ("growth was ~5%", "growth was 5%"),
@@ -159,6 +188,8 @@ class TestTheIdentityGuardIsOrdered:
              "unicode-minus", "em-dash-minus", "spaced-sign", "unicode-minus-attached",
              "double-spaced-sign", "fraction-only", "fraction-paren",
              "fraction-signed", "percent-unit", "currency-unit",
+             "currency-spaced-prefix", "currency-postfix-euro",
+             "currency-postfix-dollar", "currency-spaced-pound",
              "tilde-modifier", "plus-minus-modifier", "less-than-modifier",
              "postfix-plus", "postfix-pct-plus", "digraph-le", "digraph-ge",
              "digraph-ne", "unicode-tilde-sibling", "unicode-le-sibling",
