@@ -768,10 +768,51 @@ def test_the_write_door_opens_the_projection_the_live_meter_needs(monkeypatch):
 
     sdk = _ColdSDK()
     meters, _make_room = quota._graph_storage_write_seams(sdk, ORG)
-    assert sdk.opened == 1, "the write door did not attach the projection"
+    # ⛔ LAZY ON PURPOSE (review cycle 5, P2): the seam must NOT open a
+    # projection before a reading is actually taken, so a gate that refuses
+    # without consulting this dimension never builds a graph handle. Asserted as
+    # BEHAVIOUR (the handle is still unopened), not as a mock call count.
+    assert sdk._proj is None, "the seam opened a projection before it was needed"
     reading = meters["graph_storage"](ORG)
     assert reading is not None and reading.used == 123.0
     assert reading.per_graph_mb == {GRAPH: 123.0}
+
+
+def test_the_kill_switch_restores_the_ledger_meter_and_opens_nothing(monkeypatch):
+    """`TORTOISE_LIVE_GRAPH_METER=0` is the pre-#15822 path, byte for byte.
+
+    The gate then reads the durable ledger and must NOT pay for a projection to
+    learn that; and the capacity notice must read the SAME ledger (not `None`,
+    which would silently stop every notice on a deployment that turned the live
+    meter off).
+    """
+    from tortoise import quota
+    from tortoise.allowance_gate import (
+        MeterReading,
+        make_cached_graph_storage_meter,
+    )
+
+    monkeypatch.setenv("TORTOISE_LIVE_GRAPH_METER", "0")
+    monkeypatch.setattr("tortoise.allowance_gate._graph_storage_mb",
+                        lambda org: MeterReading(used=7.0))
+
+    class _ColdSDK:
+        def __init__(self) -> None:
+            self._proj = None
+            self.opened = 0
+
+        def _get_proj(self):
+            self.opened += 1
+            raise AssertionError("the live meter was off — nothing may open")
+
+    sdk = _ColdSDK()
+    meters, _make_room = quota._graph_storage_write_seams(sdk, ORG)
+    gate_reading = meters["graph_storage"](ORG)
+    assert gate_reading is not None and gate_reading.used == 7.0
+    notice_reading = make_cached_graph_storage_meter()(ORG)
+    assert notice_reading is not None and notice_reading.used == 7.0, (
+        "the notice must fall back to the SAME ledger the gate refuses on")
+    assert sdk.opened == 0
 
 
 # ── 8. one pass per graph, not one per request ──────────────────────────────
@@ -809,3 +850,84 @@ def test_a_second_pass_declines_on_the_live_lock_and_inside_the_cooldown(wiring)
     assert after_first, "the first pass evicted nothing, so the cooldown is vacuous"
     assert hook(dimension, ORG, 70.0, 105.0) is False
     assert graph.deleted == after_first, "a second pass ran inside the cooldown"
+
+
+# ── 8. the two bounds a live write door must never get wrong ────────────────
+
+
+def test_an_org_already_UNDER_its_target_is_never_swept(wiring, monkeypatch):
+    """⛔ No sweep for a budget nobody exceeded (review cycle 5, P2).
+
+    `shed_target_mb` answers the graph's own `size` when the org is at or under
+    its target ("Nothing to shed" in its own words), and `make_room`'s early
+    return compares a FRESHLY taken `measure_graph_storage` sample against that
+    size. Those are two different computations over the same graph — the live
+    `GRAPH.MEMORY USAGE` fold produced `size`, the per-graph sample produces
+    `before` — so sampling noise alone can make `before > target` and delete a
+    batch on an org that is already under its target.
+
+    The drift is what this test injects: the fresh sample reads 0.5 MB above the
+    live figure, which is the whole distance between "no sweep" and "one batch
+    of cold nodes deleted for a budget nobody exceeded".
+    """
+    from types import SimpleNamespace
+
+    from tortoise.graph_storage import GraphStorageReading
+
+    hook, graph = wiring["hook"], wiring["graph"]
+    base = graph.reading()
+
+    def _drifted(_db, _name, **_kw):
+        return GraphStorageReading(
+            graph_name=base.graph_name, total_mb=base.total_mb + 0.5,
+            indices_mb=0.0, samples=1, repeats=1,
+            readings_mb=(base.total_mb + 0.5,), min_mb=base.total_mb + 0.5,
+            max_mb=base.total_mb + 0.5, spread_mb=0.0,
+            measured_at=base.measured_at, ok=True, error=None)
+
+    monkeypatch.setattr("tortoise.graph_storage.measure_graph_storage", _drifted)
+
+    # The org reads 110 MB (see the fixture) against an allowance of 200 MB, so
+    # `org_target_mb = min(200, 300 * 0.90) = 200` — under the target.
+    assert hook(SimpleNamespace(dimension="graph_storage"), ORG, 200.0, 300.0) is False
+    assert graph.deleted == [], (
+        "the pass deleted nodes for a budget nobody exceeded")
+
+
+def test_the_PARTIAL_marker_lands_BEFORE_the_between_pass_measurement():
+    """⛔ The `:Meta` marker must not lag the deletes (#15546, review cycle 5 P2).
+
+    The re-declaration used to live only in `make_room`'s `finally` — after the
+    last pass. Between passes the code calls `measure()` (a 100-sample
+    `GRAPH.MEMORY USAGE` fold) and then deletes another batch, so a `finally`-only
+    declaration left a window in which the graph had lost nodes while `:Meta`
+    still claimed COMPLETE coverage: a concurrent reader is served `absent` for a
+    node the record holds. The marker is now written by the pass that deleted,
+    BEFORE that pass's re-measurement — which is what the reading captured here
+    asserts.
+    """
+    from tortoise.projection_eviction import make_room
+
+    graph = _FakeGraph({"Point": ["a", "b", "c", "d"]})
+    coverage_at_each_reading: list[object] = []
+
+    def _measure():
+        coverage_at_each_reading.append(graph.meta.get("coverage"))
+        return graph.reading()
+
+    out = make_room(
+        graph, target_mb=10.0, measure=_measure,
+        record_probe=lambda candidate: True,
+        folded=_fold_of("a", "b", "c", "d"),
+        batch=1, max_passes=3, dry_run=False)
+
+    assert out.removed >= 1, out.as_dict()
+    assert graph.meta.get("coverage") == "partial", graph.meta
+    # The FIRST reading is taken before anything was deleted, so it sees no
+    # declaration — that is the honest COMPLETE state, not a pass.
+    assert coverage_at_each_reading[0] is None, coverage_at_each_reading
+    # Every reading taken AFTER a delete already sees `partial`. Under the
+    # `finally`-only declaration these all read `None`.
+    assert coverage_at_each_reading[1:], "the pass took no post-delete reading"
+    assert all(value == "partial" for value in coverage_at_each_reading[1:]), (
+        f"the marker lagged the deletes: {coverage_at_each_reading}")
