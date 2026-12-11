@@ -261,10 +261,10 @@ THIS TERM: `origin/main` — the fold's main-side parent — already emitted it.
 each tree's OWN manifest (`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`;
 the control is the same call on this tree, which returns 12 shards / 905.8 s / every row 31 m —
 identical to `--emit-push-matrix`): this head's parsed manifest IS `origin/main`'s document, so the
-delta against it is **0.0 s**, and the `32 m → 31 m` step in the history below is `#15805`'s — its
-merge commit `3a26cbbe140a3` (a durable cite: an ancestor of `main`) packed **922.3 s → 31 m**,
-where its own parent `3a26cbbe140a3^` packed **941.3 s → 32 m**. The wave-2 deletions took main's
-32 m tree back to 31 m, and this branch's nine deleted pin suites left the pack where it was. ⛔ The
+delta against it is **0.0 s**, and the `32 m → 31 m` step in the history below is `#15805`'s — the
+commit that landed it, `3a26cbbe140a3` (a durable cite: an ancestor of `main`), packed **922.3 s →
+31 m**, where its parent `3a26cbbe140a3^` packed **941.3 s → 32 m**. The wave-2 deletions took main's
+32 m tree to 31 m; the nine pin suites `#15731` deleted (on `main`) left the pack where it was. ⛔ The
 `930.4 s` / `32 m` pairing an earlier cut of this paragraph carried matches NO tree in either
 ancestry — do not restore it. It read **32 m** at the 2026-12-07 head too (the sweep re-packed the
 worst shard from 27 m, and the pre-phase watchdog 10 m → 5 m is what keeps the SUM where it was); the last re-cut recorded
