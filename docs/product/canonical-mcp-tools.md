@@ -524,8 +524,8 @@ agent re-reads the tool list every session), pinned by `tests/test_tool_registry
 row 16 (`tortoise_mine_knowledge_from_session`) is widened and renamed to
 **`tortoise_ingest_knowledge`** (`sdk_method="ingest_knowledge"`), adding a mutually
 exclusive `text=` arm (plain text / Markdown <= 100 KB sync cap in Slice 1, with optional
-`title`, `source_url`, `source_kind`, `date`, `domain`; PDF/DOCX/HTML/URL in Slice 2 via
-#14718; CSV/XLSX two-layer ingestion in Slice 3) alongside existing `conversation=` and
+`title`, `source_url`, `source_kind`, `date`, `domain`; PDF/DOCX/HTML/URL in Slice 2
+via #14718; CSV/XLSX two-layer ingestion in Slice 3) alongside existing `conversation=` and
 `items=` arms. `tortoise_mine_knowledge_from_session` retires forward via
 `RETIRED_USE_INSTEAD` (#3883) and keeps answering as a shim; retired predecessors
 (`tortoise_checkpoint`, `tortoise_session_capture`, `tortoise_mine_conversations`)

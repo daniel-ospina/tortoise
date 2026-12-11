@@ -415,7 +415,7 @@ silent until the session is imported explicitly: the Pi capture extension.
 **This is a local record, not the server's verdict.** A session extracted by
 another path since it was deferred — the hosted MCP `tortoise_ingest_knowledge`
 (the successor to `tortoise_mine_knowledge_from_session` and `tortoise_session_capture`,
-#11609 / #15761), or `TortoiseSDK.capture_session`
+issues #11609 / #15761), or `TortoiseSDK.capture_session`
 (deleted by #4282) — is not visible in the local ledger, so a
 `not-processed` entry can be stale until the next `--process` replays it.
 
