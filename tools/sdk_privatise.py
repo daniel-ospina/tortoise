@@ -135,7 +135,10 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: target mechanically as `_<name>`, and `_mine_knowledge_from_session` exists nowhere: the door was
 #: retired FORWARD into `ingest_knowledge` (the registry shim names it), with the body at
 #: `_capture_session`. So `--apply` is never the remedy for this row — the remedy is re-pointing the
-#: call site at `ingest_knowledge`, which is what the same commit does for the six above.
+#: call site at `ingest_knowledge`, which is what the same commit does for the five EVIDENCE scripts.
+#: (The sixth site, `tests/test_15761_ingest_knowledge.py`'s retirement assertion, was RESHAPED to
+#: `operator.attrgetter` rather than re-pointed: re-pointing it would delete the assertion that the
+#: retired spelling is gone.)
 #: The alternative — deriving the declaration at `SWEEP_BASE` too — would make the map purely
 #: historical and would silently stop catching exactly this class of post-base retirement.
 SWEEP_NAMES = 67
