@@ -360,6 +360,16 @@
         "provenance"
       ]
     ],
+    "prune": [
+      [
+        "ci-storage-retention.yml",
+        "prune"
+      ],
+      [
+        "mirror-images.yml",
+        "prune"
+      ]
+    ],
     "publish": [
       [
         "publish-pypi.yml",
@@ -591,7 +601,7 @@
       ]
     ]
   },
-  "gate_digest": "99ceb1f923f576452dd6c25834e13a89ffeebfdd3cc3001ed233eaa9726fddc9",
+  "gate_digest": "9fce1bcae7b80cbbf3ef3c06435bc4fad58b88c9a90832994b47d0b9c59445c6",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -619,5 +629,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-07T00:39:50Z"
+  "verified_at": "2026-12-11T04:35:00Z"
 }
