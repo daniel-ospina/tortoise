@@ -2570,6 +2570,16 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             bound = [t for t in targets if isinstance(t, ast.Name) and t.id == "__all__"]
+            if bound and len(targets) != 1:
+                # `__all__ = _alias = [...]` leaves a SECOND handle on the same list object, and
+                # a later `_alias[0] = ...` is invisible to this reader — measured: exec gives
+                # `{'z'}` where the replay answered `{'a'}`, one name either way, so the
+                # `SWEEP_NAMES == 66` floor cannot see it. One target only (#15860 review).
+                raise SystemExit(
+                    f"`__all__` is assigned in {origin} at line {node.lineno} together with "
+                    "other targets; a chained assignment leaves a second handle on the same "
+                    "list that this static reader cannot follow — see #15860."
+                )
             if node.value is not None and bound:
                 names, bound_kind = _literal(node.value, "the assigned value")
                 replayed.extend(bound)
@@ -2627,6 +2637,16 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
             or (isinstance(node, ast.keyword) and node.arg == "__all__")
             or (isinstance(node, ast.Attribute) and node.attr == "__all__")
             or (isinstance(node, ast.Constant) and node.value == "__all__")
+            # A member of the dynamic family REFUSED WHEREVER IT APPEARS, not only as the
+            # direct callee of a Call: `_e = exec` / `from builtins import exec as _e` then
+            # `_e('__all__ = [...]')` is the same escape with one hop of aliasing added, and
+            # it was measured answering `{'a','b'}` where exec yields `{'a','c'}` — a
+            # count-preserving false PASS (#15860 review).
+            or (isinstance(node, ast.Name) and node.id in _DYNAMIC_NAMES)
+            or (isinstance(node, ast.Attribute) and node.attr in _DYNAMIC_NAMES)
+            # ...and refused at the IMPORT site too: `from builtins import exec as _e` produces
+            # only an `ast.alias`, so the Name arm above never sees the escaped spelling.
+            or (isinstance(node, ast.alias) and node.name in _DYNAMIC_NAMES)
             or (
                 isinstance(node, ast.Call)
                 and (
@@ -2735,12 +2755,18 @@ def class_bindings(src: str | None = None) -> dict[str, str]:
     return out
 
 
-def off_surface_names(src: str | None = None, rev: str | None = None) -> list[str]:
-    """Public methods on `TortoiseSDK` that are NOT on the approved surface."""
+def off_surface_names(rev: str | None = None) -> list[str]:
+    """Public methods on `TortoiseSDK` that are NOT on the approved surface.
+
+    ⛔ THE SIDES ARE DERIVED FROM THE SAME `rev` BY CONSTRUCTION (#15860). This used to take
+    `src` AND `rev` as independent parameters, which is precisely how the defect arose: a
+    caller passing a PINNED `rev` with the LIVE working tree's source compared two times. The
+    invariant now lives in the signature instead of in a caller's discipline.
+    """
     approved = approved_methods(rev=rev)
     public = {
         n.name
-        for n in class_body(src).body
+        for n in class_body(_sdk_source(rev)).body
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("_")
     }
     return sorted(public - approved)
@@ -2767,7 +2793,7 @@ def rename_map(rev: str | None = None) -> list[Entry]:
     src = _sdk_source(rev)
     bindings = class_bindings(src)
     out = []
-    for name in off_surface_names(src, rev=rev):
+    for name in off_surface_names(rev=rev):
         plain = "_" + name
         if plain in bindings:
             out.append(Entry(name, plain + COLLISION_SUFFIX, True))
