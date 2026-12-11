@@ -795,8 +795,10 @@ def _measured_spread(reading: Mapping[str, Any], used: float) -> float | None:
 #: and the graph LIST is cached under the same TTL, so a write pays each graph's
 #: measurement at most once a minute — each graph's reading is at most a minute
 #: old, rather than re-measured per write (⚠️ it is NOT one measurement per org:
-#: a cold org pays one round trip per active graph, the cost the next sentence
-#: states). The old figure (the metering ledger) cannot move when the live graph is evicted,
+#: a cold org pays one round trip per active graph, and there is no in-flight
+#: marker, so concurrent writes arriving at a TTL boundary can EACH pay one —
+#: the cost the next sentence states). The old figure (the metering ledger)
+#: cannot move when the live graph is evicted,
 #: which is the #13989 defect this exists to fix; ``"0"`` restores it.
 #: ⚠️ The cost is real and stated: on an org with many active graphs the first
 #: write in each 60 s window pays one enumeration plus one engine round trip per

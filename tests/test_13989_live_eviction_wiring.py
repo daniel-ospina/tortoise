@@ -1125,6 +1125,20 @@ def test_a_second_pass_declines_on_the_live_lock_and_inside_the_cooldown(wiring)
     assert hook(dimension, ORG, 70.0, 105.0) is False
     assert graph.deleted == after_first, "a second pass ran inside the cooldown"
 
+    # ⛔ TWO KEYS, and the difference is load-bearing (review cycle 14, P2): the
+    # COOLDOWN is per (org, graph) because its scope is one graph's write storm,
+    # while the LOCK is per org because the quantity a pass restores is the org
+    # total. An org-wide cooldown stamp would refuse a SIBLING graph's pass for
+    # the whole window — and a pass only sends the gate to its re-read on True,
+    # so that graph's write would be refused on an un-refreshed figure.
+    from tortoise.projection_eviction import _EVICTION_LAST_ATTEMPT
+
+    assert (ORG, GRAPH) in _EVICTION_LAST_ATTEMPT, (
+        "the pass did not stamp its own graph's cooldown")
+    assert (ORG, "") not in _EVICTION_LAST_ATTEMPT, (
+        "the cooldown was stamped ORG-wide — a sibling graph's pass is now "
+        "refused for the whole window on an un-refreshed figure")
+
 
 # ── 8. the two bounds a live write door must never get wrong ────────────────
 

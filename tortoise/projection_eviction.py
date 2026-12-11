@@ -539,7 +539,9 @@ EVICTION_TIME_BUDGET_ENV = "TORTOISE_EVICTION_TIME_BUDGET_S"
 DEFAULT_TIME_BUDGET_S = 4.0
 
 #: No second pass for the same `(org, graph)` inside this window. A write storm
-#: over one full projection must not pay an eviction per request.
+#: over one full projection must not pay an eviction per request. ⛔ The
+#: COOLDOWN is per `(org, graph)` and the LOCK is per org — two keys, because the
+#: quantities differ (see `build_production_make_room`).
 EVICTION_COOLDOWN_ENV = "TORTOISE_EVICTION_COOLDOWN_S"
 DEFAULT_COOLDOWN_S = 30.0
 
@@ -1242,15 +1244,22 @@ def rank_from_usage_signal(
 # #15822 — the PRODUCTION make-room hook the write door passes to the gate
 # ════════════════════════════════════════════════════════════════════════════
 
-#: One non-blocking lock per ``(org_id, graph_name)``. ⛔ A dict of locks rather
-#: than a global one: two tenants' orgs must never serialise behind each other,
-#: and a second pass for the SAME graph must decline rather than queue (it is
-#: running on a write door with a wait bound).
+#: One non-blocking lock per ORG — the second element is always ``""``. ⛔ A dict
+#: of locks rather than a global one: two tenants' orgs must never serialise
+#: behind each other, and a second pass for the SAME ORG must decline rather than
+#: queue (it is running on a write door with a wait bound). ⛔ THE LOCK IS PER ORG
+#: AND THE COOLDOWN IS PER ``(org, graph)`` (review cycle 14, P2): a pass restores
+#: the ORG's excess, so two graphs of one org must not measure the same
+#: pre-eviction figure and each shed the whole excess — while the cooldown is
+#: about one graph's write storm and must not block a sibling graph.
 _EVICTION_LOCKS: dict[tuple[str, str], threading.Lock] = {}
 _EVICTION_LOCKS_GUARD = threading.Lock()
 
 #: Last attempt per ``(org_id, graph_name)``, ``time.monotonic()``. Set when the
-#: pass STARTS, so a failing pass also respects the cooldown.
+#: pass STARTS, so a failing pass also respects the cooldown. ⛔ Per GRAPH, not per
+#: org: a pass that short-circuits (the graph cannot absorb the org excess alone)
+#: still stamps, and an org-wide stamp would then refuse a SIBLING graph's pass
+#: for the whole window on an un-refreshed figure.
 _EVICTION_LAST_ATTEMPT: dict[tuple[str, str], float] = {}
 
 
@@ -1275,7 +1284,7 @@ def _note_attempt(key: tuple[str, str], moment: float, cooldown: float) -> None:
 
     ⛔ THE PRUNE NEVER DROPS A LOCK OBJECT: a thread that already fetched a lock
     from :func:`_lock_for` still holds that object, so removing it would let a
-    second pass for the SAME ``(org, graph)`` mint a fresh lock and run
+    second pass for the SAME ORG mint a fresh lock and run
     concurrently — the one thing the mutex exists to prevent. Lock objects are
     cheap and kept for the process lifetime; only the timestamp map is bounded.
     """
@@ -1389,7 +1398,8 @@ def build_production_make_room(
 
     WHAT ONE ATTEMPT DOES, in order:
 
-    1. takes a NON-BLOCKING per-``(org, graph)`` lock — a second pass declines;
+    1. takes a NON-BLOCKING per-ORG lock (the lock's key is ``(org, "")``) — a
+       second pass for the same org declines;
     2. honours a cooldown (``TORTOISE_EVICTION_COOLDOWN_S``, 30 s) so a write
        storm does not pay an eviction per request;
     3. measures the org LIVE (``graph_storage.measure_org_live_storage``) and
@@ -1468,9 +1478,18 @@ def build_production_make_room(
         # routes every set-read to the record until a rebuild. Sequentially that
         # cannot happen (the second pass measures under target and returns), so
         # this is a pure concurrency defect; `graph_name` stays in the LOG LINES,
-        # where it identifies the pass, and leaves the key.
-        key = (org, "")
-        lock = _lock_for(key)
+        # where it identifies the pass.
+        # ⛔ TWO KEYS ON PURPOSE (review cycle 14, P2): the LOCK is per ORG because
+        # the quantity a pass restores is the org total, while the COOLDOWN stays
+        # per (org, graph) because its own scope is "a write storm over ONE full
+        # projection must not pay an eviction per request". Widening the cooldown
+        # too introduced a new ≤30 s refusal for a DIFFERENT graph: a pass that
+        # short-circuits (`shed_target_mb` → None, the graph cannot absorb the org
+        # excess alone) still stamps, and the gate only takes its contained
+        # re-read on `True`, so graph B's write would be refused on an
+        # un-refreshed reading for the rest of that window.
+        lock_key = (org, "")
+        lock = _lock_for(lock_key)
         if not lock.acquire(blocking=False):
             _logger.info(
                 "projection eviction: a pass is already live for %s/%s — "
@@ -1478,7 +1497,8 @@ def build_production_make_room(
             return False
         try:
             cooldown = _env_seconds(EVICTION_COOLDOWN_ENV, DEFAULT_COOLDOWN_S)
-            started = _EVICTION_LAST_ATTEMPT.get(key)
+            cooldown_key = (org, graph_name)
+            started = _EVICTION_LAST_ATTEMPT.get(cooldown_key)
             moment = time.monotonic()
             if started is not None and cooldown > 0 and (moment - started) < cooldown:
                 _logger.info(
@@ -1486,7 +1506,7 @@ def build_production_make_room(
                     "inside the %gs cooldown", org, graph_name,
                     moment - started, cooldown)
                 return False
-            _note_attempt(key, moment, cooldown)
+            _note_attempt(cooldown_key, moment, cooldown)
             return _run_production_pass(
                 sdk=sdk, org_id=org, graph_id=graph_id, graph_name=graph_name,
                 raw_graph=raw_graph, db=db, allowance=allowance,
