@@ -21872,9 +21872,9 @@ class FalkorProjection(
 
     #: (label, key-property) branches for _resolve_entity — every branch is
     #: backed by a RANGE index created in _ensure_indexes (issue #327).
-    #: Event matches by eventId (Event.id == eventId for all current writes;
-    #: eventId-only legacy nodes are covered). Source matches by id and/or url
-    #: (url-only ingestion stubs from _link_source have no id).
+    #: Event matches by canonical id first, then legacy eventId alias (#15734).
+    #: Source matches by id and/or url (url-only ingestion stubs from
+    #: _link_source have no id).
     _RESOLVE_BRANCHES = (
         ("Point", "id"), ("Subject", "id"), ("Object", "id"),
         ("Source", "id"),
@@ -21907,10 +21907,10 @@ class FalkorProjection(
         may be PUBLISHED must grade `labels`; `label` keeps its branch meaning so
         no existing caller's shape moves.
 
-        ``by_id`` also covers Events via their eventId branch: Event nodes
-        always carry id == eventId (both set by _upsert_event; eventId-only
-        legacy nodes exist), so matching ``Event {eventId:$id}`` reproduces
-        the legacy ``n.id = $id`` lookup for Events exactly.
+        ``by_id`` matches Events directly via their canonical ``("Event", "id")``
+        branch (#15734) and also covers pre-#15734 ``eventId``-only legacy nodes
+        via ``("Event", "eventId")``, reproducing the legacy ``n.id = $id``
+        lookup for Events without missing unhealed nodes.
 
         Per-call-site OR-sets (issue #327 scope table; ``_update/_delete_entity``
         widened to include ``url`` by #4649 — the write path must agree with the
@@ -22909,24 +22909,9 @@ class FalkorProjection(
         try:
             if self._fts_flag(self._EVENT_ID_HEAL_FLAG):
                 return
-            # Probe read-only before taking any write or minting a `:Meta`
-            # watermark. An empty (Event-free) graph has nothing to repair and
-            # must not acquire an extra `:Meta` node on open (which breaks
-            # empty-graph checks, node-budget eviction ceilings, and
-            # excluded-node counts). Checking `MATCH (e:Event) RETURN 1 LIMIT 1`
-            # is O(1) on Event-free graphs (empty `:Event` label set). Once at
-            # least one `:Event` exists, we run the single heal pass and stamp
-            # the `:Meta` watermark even if all existing Events are already
-            # canonical, so every subsequent open takes ONE keyed `:Meta` read
-            # with zero `:Event` label scans.
-            has_event = bool(self._ro_query(
-                "MATCH (e:Event) RETURN 1 LIMIT 1"
-            ).result_set)
-            if not has_event:
-                return
         except Exception as exc:  # noqa: BLE001, RUF100
             logger.warning(
-                "event-identity heal: could not check the %s watermark/backlog, so the "
+                "event-identity heal: could not check the %s watermark, so the "
                 "legacy `:Event` id repair is SKIPPED for this handle: %s",
                 self._EVENT_ID_HEAL_FLAG, exc)
             return

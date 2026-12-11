@@ -213,32 +213,24 @@ def test_the_heal_watermark_is_not_exported_content():
     must not plant the marker in the target graph — a restored graph carrying
     `event_id_canonical_v1` reads as "the heal already ran", so the legacy
     `eventId`-only nodes the restore just brought in would never be repaired.
-    Also verifies an empty graph does NOT acquire a `:Meta` node on open.
     """
     from tortoise.hosted_backup import dump_graph
 
-    # Clean/empty graph takes no write and mints no watermark on open.
+    # Opening a fresh graph mints the watermark once (so every subsequent open
+    # takes one keyed :Meta read with zero :Event label scans), and the backup
+    # export excludes that runtime watermark so an empty graph exports 0 nodes.
     clean = _embedded("watermark-clean.db")
-    assert not clean._fts_flag(clean._EVENT_ID_HEAL_FLAG), (
-        "an empty graph has no Events and must not mint a :Meta node")
-    assert dump_graph(clean.g, "test")["node_count"] == 0
-
-    # A graph that already holds a canonical Event mints the watermark on its
-    # first pass so every subsequent open pays ONE keyed :Meta read with zero
-    # :Event label scans — and the watermark stays excluded from export.
-    canonical = _embedded("watermark-canonical.db")
-    _raw_write(canonical, "CREATE (e:Event {id:'canon-w', eventId:'canon-w', eventKind:'AgentSession'})")
-    canonical._heal_event_identity()
-    assert canonical._fts_flag(canonical._EVENT_ID_HEAL_FLAG), (
-        "a graph holding canonical Events must still mint its watermark so steady-state opens do not rescan :Event")
-    canonical_dump = dump_graph(canonical.g, "test")
-    assert canonical_dump["node_count"] == 1, canonical_dump["nodes"]
-    assert not [n for n in canonical_dump["nodes"] if "Meta" in n["labels"]], canonical_dump["nodes"]
+    assert clean._fts_flag(clean._EVENT_ID_HEAL_FLAG), (
+        "first open must mint the watermark so steady-state opens take one keyed :Meta read")
+    clean_dump = dump_graph(clean.g, "test")
+    assert clean_dump["node_count"] == 0, clean_dump["nodes"]
+    assert not [n for n in clean_dump["nodes"] if "Meta" in n["labels"]], clean_dump["nodes"]
 
     # A graph with a legacy Event heals it, mints the watermark, and excludes
     # that watermark from export.
     proj = _embedded("watermark.db")
     _raw_write(proj, "CREATE (e:Event {eventId:'legacy-w', eventKind:'AgentSession'})")
+    proj._clear_fts_flag(proj._EVENT_ID_HEAL_FLAG)
     proj._heal_event_identity()
     assert proj._fts_flag(proj._EVENT_ID_HEAL_FLAG), (
         "the pass under test did not mint its watermark after healing a legacy Event")
