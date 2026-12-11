@@ -88,8 +88,12 @@ def _base_is_readable(rev: str) -> bool:
 def test_the_pinned_base_still_derives_the_whole_batch():
     """The map is derived from `SWEEP_BASE`, so it cannot drift with `origin/main`.
 
-    A grep-able count, not a vibe: 66 off-surface methods is the batch, and it is what the
-    PR body, `tortoise/sdk_retired.py` and the manifest all claim.
+    A grep-able count, not a vibe: 66 off-surface methods was the batch at the rev the sweep was
+    applied, and it is what `tortoise/__all__.py` records ("off-surface 66 -> 0", "Those 66
+    off-surface methods") and what the PR body quotes. The
+    pin is 67 today because #15842 retired `mine_knowledge_from_session` from the declaration
+    AFTER the base was cut, so that still-public `def` now derives as off-surface (#15860) — the
+    count moved, the batch did not.
     """
     if not _base_is_readable(privatise.SWEEP_BASE):
         pytest.skip(
@@ -101,14 +105,9 @@ def test_the_pinned_base_still_derives_the_whole_batch():
     entries = privatise.rename_map(rev=privatise.SWEEP_BASE)
     assert [e.name for e in entries], "the pinned base derived an EMPTY map — `--check` is vacuous"
     assert len(entries) == privatise.SWEEP_NAMES
-    # 66 -> 67 at #15853: `#15761` Slice 1 (PR #15842) renamed the approved
-    # `mine_knowledge_from_session` to `ingest_knowledge` in `tortoise/__all__.py`,
-    # so the retired spelling — still a public method at the frozen `SWEEP_BASE` —
-    # became a 67th off-surface row. The re-pin is recorded in
-    # `tools/sdk_privatise.py`'s `SWEEP_NAMES` comment, with the two rejected
-    # alternatives and why each was worse.
     assert privatise.SWEEP_NAMES == 67, (
-        "SWEEP_NAMES is the non-vacuity floor; changing it is a deliberate re-pin, not drift")
+        "SWEEP_NAMES is the non-vacuity floor; changing it is a deliberate re-pin, not drift — "
+        "66 → 67 is #15842's declaration retirement, recorded in the pin's own comment")
     assert len({e.private for e in entries}) == len(entries), "two names share a private spelling"
 
 
@@ -2668,7 +2667,7 @@ def test_a_tool_only_diff_selects_this_suite(tmp_path):
     list is illustrative rather than exhaustive. ⛔ `--check` covers only PART of the floor:
     it compares the DERIVED map's size against `SWEEP_NAMES` (`VACUOUS CHECK`, exit 2, on every
     PR), so a re-pin that moved `SWEEP_BASE` and `SWEEP_NAMES` together (66 -> 60) stays green
-    there. The literal `SWEEP_NAMES == 66` assertion, and the map/private-spelling assertions of
+    there. The literal `SWEEP_NAMES == 67` assertion, and the map/private-spelling assertions of
     `test_the_pinned_base_still_derives_the_whole_batch`, are NOT recovered by this row — that
     arm is `_base_is_readable`-gated on `SWEEP_BASE`, so it SKIPS on the `fetch-depth: 1`
     `test` job the row selects, and those assertions run only at depth 0.
@@ -3788,3 +3787,40 @@ def test_the_dead_ratchet_notice_survives_every_spelling_of_its_own_base():
             f"`{spelling}` names this commit; the notice must fire")
     assert privatise._is_own_base("HEAD~5") is False, "an older rev is NOT this commit"
     assert privatise._is_own_base("no-such-rev") is False, "an unresolvable rev is not a crash"
+
+
+def test_a_forward_rename_is_not_a_privatisation(tmp_path, monkeypatch):
+    """⛔ The approved side must be read from the SAME TREE as the class (#15886).
+
+    The map is `public methods at SWEEP_BASE` minus `approved names`, and the second side used
+    to come from the WORKING TREE. A surface RENAME then reads as a new off-surface method: PR
+    #15842 renamed the approved row `mine_knowledge_from_session` -> `ingest_knowledge`, so the
+    OLD spelling — still public at the pinned base, gone from today's approval list — entered
+    the map as a 67th name, and `--check`'s non-vacuity guard failed EVERY invocation (on
+    `main` as much as on a PR) with exit 2. The sweep would then have rewritten surviving
+    references to a private spelling that no tree ever defined.
+
+    Both halves are driven here: the same-tree derivation (the fix) and the mixed-tree
+    derivation the same seam produces without it, so a revert reds this arm rather than
+    silently reintroducing the phantom name.
+    """
+    wrong_decl = tmp_path / "__all__.py"
+    wrong_decl.write_text('__all__ = ("Tortoise", "keep", "new_name")\n', encoding="utf-8")
+    monkeypatch.setattr(privatise, "DECLARATION", wrong_decl)
+    base_sdk = (
+        "class TortoiseSDK:\n"
+        "    def keep(self):\n        pass\n"
+        "    def old_name(self):\n        pass\n"
+    )
+    monkeypatch.setattr(privatise, "_sdk_source", lambda rev=None: base_sdk)
+    monkeypatch.setattr(
+        privatise, "_declaration_source",
+        lambda rev: '__all__ = ("Tortoise", "keep", "old_name")\n')
+
+    assert [e.name for e in privatise.rename_map(rev="BASE")] == [], (
+        "the base's own approval list names `old_name`, so nothing was privatised there — a "
+        "map entry here is the phantom name that reds every `--check`")
+    assert "old_name" in privatise.off_surface_names(base_sdk, rev=None), (
+        "this is the pre-fix shape: the base CLASS against today's approval list invents "
+        "`old_name` as off-surface. If this stops holding, this arm can no longer tell the "
+        "two derivations apart")
