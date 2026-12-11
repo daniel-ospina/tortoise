@@ -4881,9 +4881,12 @@ operator who read the line above as "CI defends this" would never run it.
 > 4. the **HOSTED (production) lifespan pre-warm** — `tortoise/hosted_api.py::_lifespan`,
 >    `:3860-3864` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
 >    the thread it starts; the import and the comment above it are not the reader). ⚠️ Re-pinned
->    here by hand: this cite read `:3818-3822` — log lines — until `#14948` retired the arm that
->    flagged it, which is why `main` was red. The other four entries and the resolver cite above
->    were re-read at the same time and still resolve.
+>    here by hand: before this, entry 4 cited lines 3818 to 3822 — `_logger.info("… deferred …")`,
+>    `except`, `_logger.warning(…)` — until `#14948` retired the arm that flagged it, which is why
+>    `main` was red. ⛔ The old range is spelled as PROSE here on purpose: in the arm's own
+>    `` `:NNNN-NNNN` `` form this sentence would itself be a non-resolving cite — the exact shape it
+>    is describing — and the repaired entry above would be one character from red again. The other
+>    four entries and the resolver cite above were re-read at the same time and still resolve.
 > 5. the boot pre-warm in the shell — `entrypoint.sh::_prewarm_embedder`, `:426-446`, the `_flag`
 >    read at `:432`.
 >
