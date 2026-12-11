@@ -354,6 +354,27 @@ def prune_runs(
                     failures,
                 ),
             )
+        # ⛔ A 200 whose LISTING KEY is missing is schema drift, not "nothing left to
+        # drain". Folding it to [] made `examined=0 / truncated=False / exit 0` — the
+        # workflow's summary then printed `storage retention: complete` and went green
+        # over a backlog that was never enumerated. This is the same refusal `_cache_usage`
+        # makes for `active_caches_size_in_bytes` two functions away, on the same path.
+        if "workflow_runs" not in payload:
+            raise Unmeasured(
+                f"runs listing answered 200 without `workflow_runs` at page {page} "
+                f"(keys: {sorted(payload)[:6]}) — cannot tell converged from unreadable",
+                _runs_report(
+                    cutoff,
+                    keep_days,
+                    examined,
+                    deleted,
+                    not apply,
+                    skipped_incomplete,
+                    truncated,
+                    failures,
+                    skipped_open_pr,
+                ),
+            )
         runs = payload.get("workflow_runs") or []
         if not runs:
             break
@@ -527,6 +548,15 @@ def prune_caches(
         if status != 200 or not isinstance(payload, dict):
             raise Unmeasured(
                 f"cache listing refused (HTTP {status}: {_message(payload)}) at page {page}",
+                dict(report),
+            )
+        # Same refusal as the runs listing: a 200 without `actions_caches` is schema
+        # drift, not "no caches to evict" — folded to [] it reports an under-target
+        # cache and exits 0 on an unreadable one.
+        if "actions_caches" not in payload:
+            raise Unmeasured(
+                f"cache listing answered 200 without `actions_caches` at page {page} "
+                f"(keys: {sorted(payload)[:6]}) — cannot tell converged from unreadable",
                 dict(report),
             )
         entries = payload.get("actions_caches") or []
@@ -786,6 +816,25 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     scopes = args.scope or ["runs", "caches"]
+    # ⛔ Bounded, because both are free-text `workflow_dispatch` inputs and both fail
+    # SILENTLY when nonsense is passed. `--max-deletes 0` makes `while deleted <
+    # max_deletes` false on entry: exit 0, `truncated: False`, and the summary reports
+    # `storage retention: complete` having drained nothing — an operator who reads "plan
+    # only" as `max_deletes: 0` instead of `apply: false` gets a permanent no-op that is
+    # indistinguishable from convergence. A NEGATIVE `--run-keep-days` puts the cutoff in
+    # the FUTURE, so the drain targets same-day completed runs (main's post-merge runs)
+    # with an irreversible delete. `parser.error` exits 2, which the workflow already
+    # reds by design — the typo is loud rather than silent.
+    if args.max_deletes < 1:
+        parser.error(
+            "--max-deletes must be >= 1 (omit --apply / set `apply: false` to plan; "
+            "0 makes the sweep a silent no-op that still reports `complete`)"
+        )
+    if args.run_keep_days <= 0:
+        parser.error(
+            "--run-keep-days must be > 0 (a non-positive value puts the cutoff in the "
+            "future and would delete same-day completed runs)"
+        )
     if "packages" in scopes and not args.package:
         # A package list is never guessed: this repo publishes two images from two
         # workflows, and a guess would either miss them or reach into another team's.
