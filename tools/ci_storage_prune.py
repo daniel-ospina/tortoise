@@ -152,9 +152,14 @@ _SLEEP = time.sleep
 MUTATION_PACE_S = 1.0
 
 
-def _pace() -> None:
-    """Sleep the documented gap between mutations. Never called on a read."""
-    _SLEEP(MUTATION_PACE_S)
+def _pace(deadline: float | None = None) -> None:
+    """Sleep the documented gap between mutations. Never called on a read.
+
+    Clamped to the pass deadline: an unclamped pace lets every arm overrun the bound by up
+    to one gap, which is how the packages arm overshot its clock by ~1 s per remaining
+    version.
+    """
+    _sleep_clamped(MUTATION_PACE_S, deadline)
 
 
 class Unmeasured(Exception):
@@ -172,6 +177,19 @@ class Unmeasured(Exception):
 
 class DeleteFailed(Exception):
     """A mutation was accepted for attempt and refused by the API."""
+
+
+class DeadlineReached(Exception):
+    """The PASS ran out of wall clock. Not a refusal, and not an unmeasured read.
+
+    ⛔ It must never travel as an HTTP status. Returned as ``(0, {...})`` every mutation
+    call site classified it as "not in (200, 204, 404)" and appended a FAILURE, so the tick
+    that honoured its own bound redded with a fabricated "delete refused by the API" — and
+    on the READ path it surfaced as ``Unmeasured("... refised (HTTP 0 ...)")``, telling an
+    operator to re-mint a credential for a read that was never attempted. Both are the
+    misdiagnosis this exception exists to make impossible; the repo's precedent is
+    ``ci_catch_history.GhClient``'s ``WalkBoundReached``.
+    """
 
 
 # ── transport ────────────────────────────────────────────────────────────────
@@ -225,7 +243,6 @@ def _request(
     is supplied each attempt's timeout is clamped to the time left, each BACKOFF is clamped
     to it, and an attempt that would begin after it is not made at all.
     """
-    elapsed_out = {"message": "pass deadline reached — no attempt started"}
     url = path if path.startswith("http") else f"{API_ROOT}{path}"
     data = None
     if method in ("POST", "PUT", "PATCH"):
@@ -238,7 +255,10 @@ def _request(
         if deadline is not None:
             left = deadline - _now()
             if left <= 0:
-                return 0, elapsed_out
+                raise DeadlineReached(
+                    "the pass reached its wall-clock bound before this request — "
+                    "truncated, not refused and not unmeasured"
+                )
             timeout = max(0.1, min(timeout, left))
         req = urllib.request.Request(url, data=data, method=method)
         req.add_header("Authorization", f"Bearer {token}")
@@ -413,7 +433,22 @@ def prune_runs(
     # `tools/merge_throughput.py` treats an unresolvable check-run as UNKNOWN, which BLOCKS.
     # Measured 2026-12-11: four open PRs (#14370, #14707, #15245, #15329) were already past
     # the 7-day cutoff. One cheap listing makes the sweep safe to run while PRs are in flight.
-    open_pr_heads = _open_pull_request_heads(repo, token=token, deadline=deadline)
+    try:
+        open_pr_heads = _open_pull_request_heads(repo, token=token, deadline=deadline)
+    except DeadlineReached:
+        # Nothing has been deleted yet: return the (empty) report with the bound recorded
+        # rather than letting the exception escape as a traceback.
+        return _runs_report(
+            cutoff,
+            keep_days,
+            0,
+            0,
+            not apply,
+            0,
+            True,
+            [],
+            deadline_hit=True,
+        )
     query = urllib.parse.urlencode({"created": f"<{cutoff}", "per_page": 100})
     deleted = 0
     skipped_incomplete = 0
@@ -422,6 +457,7 @@ def prune_runs(
     examined = 0
     page = 1
     truncated = False
+    deadline_hit = False
 
     while deleted + len(failures) < max_deletes:
         # ⛔ The CLOCK, not only the count (see `DEFAULT_MAX_SECONDS`). Returning with
@@ -429,12 +465,20 @@ def prune_runs(
         if _now() >= deadline:
             truncated = True
             break
-        status, payload = _request(
-            "GET",
-            f"/repos/{repo}/actions/runs?{query}&page={page}",
-            token=token,
-            deadline=deadline,
-        )
+        try:
+            status, payload = _request(
+                "GET",
+                f"/repos/{repo}/actions/runs?{query}&page={page}",
+                token=token,
+                deadline=deadline,
+            )
+        except DeadlineReached:
+            # A read the bound prevented is TRUNCATED, not unmeasured: `Unmeasured` is this
+            # tool's word for a 403/404/rate-limited read and would send an operator to
+            # re-mint a credential for a request that was never made.
+            deadline_hit = True
+            truncated = True
+            break
         if status != 200 or not isinstance(payload, dict):
             # Carry what this pass ALREADY did: a drain that deleted 800 runs and then hit
             # a rate limit must report those 800, or the summary says nothing happened while
@@ -503,13 +547,21 @@ def prune_runs(
                 deleted += 1
                 page_deletes += 1
             else:
-                _pace()
-                rc, body = _request(
-                    "DELETE",
-                    f"/repos/{repo}/actions/runs/{run['id']}",
-                    token=token,
-                    deadline=deadline,
-                )
+                _pace(deadline)
+                try:
+                    rc, body = _request(
+                        "DELETE",
+                        f"/repos/{repo}/actions/runs/{run['id']}",
+                        token=token,
+                        deadline=deadline,
+                    )
+                except DeadlineReached:
+                    # The bound fired between rows: END the pass with a truncation. This
+                    # must not be recorded as a refused delete — that redded the tick with
+                    # a fabricated failure on the very pass the bound exists for.
+                    deadline_hit = True
+                    truncated = True
+                    break
                 if rc in (204, 200):
                     deleted += 1
                     page_deletes += 1
@@ -547,6 +599,7 @@ def prune_runs(
         truncated,
         failures,
         skipped_open_pr=skipped_open_pr,
+        deadline_hit=deadline_hit,
     )
 
 
@@ -560,6 +613,7 @@ def _runs_report(
     truncated: bool,
     failures: list,
     skipped_open_pr: int = 0,
+    deadline_hit: bool = False,
 ) -> dict:
     """ONE report shape, used by the normal return AND the mid-pass refusal.
 
@@ -578,6 +632,7 @@ def _runs_report(
         "skipped_incomplete": skipped_incomplete,
         "skipped_open_pr": skipped_open_pr,
         "truncated": truncated,
+        "deadline_hit": deadline_hit,
         "failures": failures[:10],
         "failure_count": len(failures),
     }
@@ -740,13 +795,17 @@ def prune_caches(
             break
         size = int(candidate.get("size_in_bytes") or 0)
         if apply:
-            _pace()
-            rc, body = _request(
-                "DELETE",
-                f"/repos/{repo}/actions/caches/{candidate.get('id')}",
-                token=token,
-                deadline=deadline,
-            )
+            _pace(deadline)
+            try:
+                rc, body = _request(
+                    "DELETE",
+                    f"/repos/{repo}/actions/caches/{candidate.get('id')}",
+                    token=token,
+                    deadline=deadline,
+                )
+            except DeadlineReached:
+                report["deadline_hit"] = True
+                break
             if rc not in (200, 204, 404):
                 report["failures"].append(
                     {"key": candidate.get("key"), "status": rc, "message": _message(body)}
@@ -880,6 +939,13 @@ def prune_packages(
             "would_delete": [],
         }
         for index, version in enumerate(ordered):
+            # ⛔ Per VERSION, not per package. This is the only scope with no delete cap,
+            # so the clock is its only bound; checked once per package it overshot the
+            # bound by ~1 s per remaining version, reported `deadline_hit: False` while
+            # doing it, and fabricated one refused-delete per remaining version.
+            if deadline is not None and _now() >= deadline:
+                report["deadline_hit"] = True
+                break
             vid = version.get("id")
             # The container metadata returns tags as PLAIN STRINGS; treat any other
             # shape as a tag object so a schema change cannot crash the sweep.
@@ -895,13 +961,17 @@ def prune_packages(
                 entry["would_delete"].append({"id": vid, "tags": tags[:4]})
                 entry["deleted"] += 1
                 continue
-            _pace()
-            rc, body = _request(
-                "DELETE",
-                f"/{namespace}/{owner}/packages/container/{name}/versions/{vid}",
-                token=token,
-                deadline=deadline,
-            )
+            _pace(deadline)
+            try:
+                rc, body = _request(
+                    "DELETE",
+                    f"/{namespace}/{owner}/packages/container/{name}/versions/{vid}",
+                    token=token,
+                    deadline=deadline,
+                )
+            except DeadlineReached:
+                report["deadline_hit"] = True
+                break
             if rc in (204, 200, 404):
                 entry["deleted"] += 1
             else:
@@ -1116,6 +1186,13 @@ def main(argv: list[str] | None = None) -> int:
                     apply=args.apply,
                     deadline=deadline,
                 )
+        except DeadlineReached:
+            # A scope that ran out of wall clock is TRUNCATED. Reporting it as a failure
+            # (exit 1) or as unmeasured (exit 3) would tell an operator the API refused
+            # something it was never asked for.
+            report["deadline_hit"] = True
+            report[scope] = {"scope": scope, "deadline_hit": True, "truncated": True}
+            continue
         except Unmeasured as exc:
             report["unmeasured"][scope] = str(exc)
             if exc.report:

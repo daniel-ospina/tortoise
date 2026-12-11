@@ -492,6 +492,60 @@ class TestRunsDrain:
             "being consulted between pages instead of between rows"
         )
 
+    def test_the_bound_ends_the_pass_without_redding_or_reading_as_unmeasured(
+        self, gateway, monkeypatch
+    ):
+        """⛔ The deadline must NEVER travel as an HTTP status. Returned as `(0, {...})`
+        every mutation site classified it as a refused DELETE — the tick that honoured its
+        own bound reddED with a fabricated `failure_count`, on exactly the throttled pass
+        the bound exists for — and on the READ path it surfaced as
+        `Unmeasured("... refused (HTTP 0 ...)")`, telling an operator to re-mint a
+        credential for a request that was never made. `DeadlineReached` gives the bound its
+        own outcome: truncated, `deadline_hit`, exit 0."""
+        gw = gateway(
+            {
+                ("GET", "/actions/runs"): (
+                    200,
+                    {
+                        "workflow_runs": [
+                            _run(i, "completed", "2026-11-01T00:00:00Z") for i in range(1, 101)
+                        ]
+                    },
+                )
+            }
+        )
+        real = P._request
+        state = {"deletes": 0}
+
+        def bound_fires_mid_page(method, path, *, token=None, timeout=60.0, retries=2, deadline=None):
+            if method == "DELETE":
+                state["deletes"] += 1
+                if state["deletes"] > 5:
+                    raise P.DeadlineReached("bound")
+            return real(method, path, token=token, timeout=timeout, retries=retries,
+                        deadline=None)
+
+        monkeypatch.setattr(P, "_request", bound_fires_mid_page)
+        monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
+        monkeypatch.setenv("GH_TOKEN", "t")
+        import contextlib
+        import io
+        import json as _json
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            rc = P.main(["--repo", "o/r", "--scope", "runs", "--apply", "--json"])
+        assert rc == 0, "the pass that HONOURED its bound must not red (exit 1) or warn (3)"
+        body = _json.loads(buffer.getvalue())
+        assert body["runs"]["deadline_hit"] is True
+        assert body["runs"]["failure_count"] == 0, (
+            "a DELETE that was never attempted was reported as refused by the API"
+        )
+        assert not body.get("unmeasured"), (
+            "a read the bound prevented was reported as unmeasured — that sends an operator "
+            "to re-mint a credential for a request that was never made"
+        )
+
     def test_the_default_is_a_plan(self, gateway):
         gw = gateway(
             {
@@ -618,7 +672,7 @@ class TestRunsDrain:
 
         monkeypatch.setattr(P, "_request", every_delete_refused)
         monkeypatch.setattr(P, "_token", lambda: "t")
-        monkeypatch.setattr(P, "_pace", lambda: None)
+        monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
         report = P.prune_runs("o/r", token="t", keep_days=7, apply=True, max_deletes=400)
         assert report["deleted"] == 0
         attempts = report["failure_count"]
