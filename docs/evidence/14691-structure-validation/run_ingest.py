@@ -4,10 +4,10 @@
 METHOD RULE (the constraint this lane is judged by): every write here goes
 through the **Tortoise SDK**, over the public door a customer uses:
 
-    TortoiseSDK.mine_knowledge_from_session(conversation=[...], session_id=...)
+    TortoiseSDK.ingest_knowledge(conversation=[...], session_id=...)
 
 `tool_registry` maps the MCP tool `tortoise_mine_knowledge_from_session` straight
-onto that method (`sdk_method="mine_knowledge_from_session"`), which routes to
+onto that method (`sdk_method="ingest_knowledge"`), which routes to
 `_capture_session` -> `_extract_session_v2` -> the extractor-v4 5-stage pipeline
 (S1 story -> S2 map -> S3 search -> S4 gap review -> S5 embed + relation write).
 

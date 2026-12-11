@@ -1935,9 +1935,14 @@ def triage_pairs(
     3. **``held`` with no model** — nothing answered, because nothing was asked: the
        pair is reported, never guessed.
     4. **``jev`` / ``escalated``** — the unified four-way seam: ONE question, four
-       labels, whichever rung answers it. ⛔ ``jev`` and ``escalated`` are asked the
-       IDENTICAL question, so a difference between them is the mechanism. A seam that
-       answers nothing lands back in ``held`` — an inconclusive pair is NOT a clean
+       labels, whichever rung answers it. ⛔ The two rungs get the SAME PAIR TEXT and the
+       SAME OFFERED LABEL SET, and NOT the same instructions: ``jev`` reaches
+       ``batch_normalise.closed_choice`` → ``s2_decision_seam.classify_tail``, whose wording
+       is the KIND-CLASSIFICATION question, while ``llm_choice.ask`` (the shape the
+       ``escalated`` rung is validated on, and what ``evals/claim-relations`` measures) carries
+       the relation legend in :data:`llm_choice._SYSTEM_NLI_FAST`. So a ``jev``-vs-``escalated``
+       delta mixes MECHANISM with PROMPT and is not a clean measurement of the mechanism. A seam
+       that answers nothing lands back in ``held`` — an inconclusive pair is NOT a clean
        negative and says so (``verdict: "held"``), and with no model supplied EVERY
        ambiguous pair lands here: a bag of tokens cannot tell *"a different statement"*
        from *"a competing one"*, and the measured cost of pretending otherwise is
@@ -2388,6 +2393,25 @@ def _ordered_identity(text: object) -> str:
     return _STASHED.sub(lambda m: kept[int(m.group(1))], folded)
 
 
+def _content_symbols(text: object) -> tuple[str, ...]:
+    """The CONTENT symbols in a statement, in order: the glyphs that carry meaning and are
+    NOT punctuation.
+
+    Every code point whose general category starts with ``S`` — ``Sm`` (math/arrows,
+    ``↑``/``↓``/``<``/``>``), ``Sc`` (currency, when it is not attached to a value),
+    ``Sk`` (modifiers) and ``So`` (the check/cross/star family, ``✓``/``✗``/``✅``/``❌``/
+    ``★``). ⛔ DERIVED, never enumerated, for the reason :data:`_CURRENCY` records one
+    constant up: an enumeration is "the spellings someone happened to test".
+
+    ⛔ THE DASH FAMILY IS EXCLUDED BY CONSTRUCTION, not by a list: the text is passed
+    through :data:`_DASHES` first, exactly as :func:`_ordered_identity` does, so ``−``/``➖``
+    normalise to ``-`` (``Pd``, punctuation) and are graded as SIGNS by their own rows
+    instead of appearing here as two different symbols.
+    """
+    marked = _DASHES.sub("-", str(text or "").lower())
+    return tuple(ch for ch in marked if unicodedata.category(ch)[0] == "S")
+
+
 def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     """The provenance sentence the seam's user message carries — the model's ONE hint.
 
@@ -2455,7 +2479,11 @@ def _triage_one(
        callable the pair is HELD and nothing is written.
     4. **Guard 4 — the unified 4-way seam** when a model is supplied — one question, four
        labels, with provenance stated. Both the ``jev`` rung and the caller's ``escalate``
-       model are accepted and are asked the IDENTICAL question.
+       model are accepted and are offered the SAME PAIR TEXT and the SAME LABEL SET; ⛔ they are
+       NOT asked identical instructions — ``jev`` goes through
+       ``s2_decision_seam.classify_tail``'s kind-classification wording, and the relation legend
+       the 2-stage judge was validated on lives only in :func:`llm_choice.ask`, which is the
+       ``escalated`` shape.
     5. **Guard 5 — the provenance invariant, in code** — a ``replacement`` across two
        different sources is DOWNGRADED to ``contradiction``. Different sources never
        replace each other (#14924): the prompt is told, and the gate enforces it anyway.
@@ -2515,13 +2543,29 @@ def _triage_one(
             pass
 
     # ── Guard 1: exact ordered identity — the same statement, said twice ──────
-    if _ordered_identity(a.get("content")) == _ordered_identity(b.get("content")):
+    # ⛔ A SYMBOL IS CONTENT, NOT PUNCTUATION (#15808 gate review, measured).
+    # `_ordered_identity` folds every `[^\w\s]` character to a SEPARATOR, so a meaning-bearing
+    # glyph that is not punctuation — `✓`/`✗`, `✅`/`❌`, `↑`/`↓`, `★★★`/`★`, `priced in $` vs
+    # `priced in €` — folded to NOTHING and two opposite statements became the SAME string:
+    #   "The build is ✓." / "The build is ✗."  -> verdict="entailment", band="identity",
+    #                                             rung="identity", model_calls=0
+    # That is this guard's one silent answer, and it is the defect class the rest of the
+    # PR closes on the numeric axis: a family, not the spellings someone happened to test
+    # (`_PERCENT`/`_CURRENCY`/`_DASHES` are each derived from a Unicode category for exactly
+    # this reason). The symbol families are Sm/Sc/Sk/So, derived the same way.
+    # ⛔ A PRECONDITION, NOT PART OF THE FOLD: the fold's contract is "punctuation becomes a
+    # separator", and a symbol is not punctuation. Expressing it as an extra condition keeps
+    # the ONLY possible effect a refusal to claim identity — the pair falls through to Guard 2
+    # and then the seam — so a wrong answer here costs a call, never a false agreement.
+    if (_ordered_identity(a.get("content")) == _ordered_identity(b.get("content"))
+            and _content_symbols(a.get("content")) == _content_symbols(b.get("content"))):
         record |= {
             "verdict": NLI_ENTAILMENT, "label": NLI_ENTAILMENT,
             "band": "identity", "rung": "identity",
             "evidence": ("the two statements are the same statement once case, "
-                         "whitespace and punctuation are folded, in the same ORDER "
-                         "— an entailment, not a contradiction"),
+                         "whitespace and punctuation are folded, in the same ORDER, "
+                         "with the same meaning-bearing symbols"
+                         " — an entailment, not a contradiction"),
         }
         stats["identity"] = stats.get("identity", 0) + 1
         if record["baseline_would_flag"]:

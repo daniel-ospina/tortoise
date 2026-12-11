@@ -4,7 +4,7 @@
 METHOD RULE (the constraint this lane is judged by): every WRITE goes through the
 public SDK door a customer uses —
 
-    TortoiseSDK.mine_knowledge_from_session(conversation=[...], session_id=...)
+    TortoiseSDK.ingest_knowledge(conversation=[...], session_id=...)
 
 — and every READ through `graph_overview`, `search_knowledge`, `get_entity`,
 `explore_connections`, `list_knowledge`. No Cypher is built here and no socket is
@@ -13,7 +13,7 @@ report, never worked around.
 
 WHAT IS WRITTEN, PER TIER. `out/tier-<profile>-<tier>.json`, one artifact holding:
 
-  `receipts`      the FULL envelope `mine_knowledge_from_session` returned per
+  `receipts`      the FULL envelope `ingest_knowledge` returned per
                   document (vectors elided) — the product's own account of what it
                   created, merged, related and how many tokens it burned.
   `taxonomy`      `graph_overview("taxonomy")` before the tier, after every

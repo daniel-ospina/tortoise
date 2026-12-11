@@ -128,10 +128,15 @@ SWEEP_NAMES = 67
 #: questions about the same line ("is this reference still spelled publicly" vs "does this call a
 #: deleted door"), so neither can answer for the other.
 #:
-#: ⛔ NOT A SUPPRESSION LIST. Each entry must STILL OCCUR in its file, or `--check` reds naming it
-#: (`_stale_probe`): an allowance that outlives its reference lets a future identical shape
-#: through unremarked, which is how a deliberate exception rots into a blanket exemption. A NEW
-#: entry therefore costs an edit that says why, exactly like the residue re-pins above.
+#: ⛔ NOT A SUPPRESSION LIST. Each entry must STILL MATCH a typed reference in its file, or
+#: `tests/test_sdk_privatise_sweep.py::test_every_declared_probe_still_matches_a_typed_reference`
+#: reds naming it. That arm lives in the SUITE and not in `--check` on purpose: `--check`'s own
+#: fixtures (`_stub_walk`) point `ROOT` at a temporary tree, on which every declared probe would
+#: read as stale, and the suite is selected by the `CORE_ALSO` row for a diff that touches this
+#: file, so it runs on exactly the PRs that could orphan an entry. An allowance that outlives its
+#: reference lets a future identical shape through unremarked, which is how a deliberate exception
+#: rots into a blanket exemption; a NEW entry therefore costs an edit that says why, exactly like
+#: the residue re-pins above.
 DELIBERATE_PROBES: dict[tuple[str, str], str] = {
     (
         "tests/test_15761_ingest_knowledge.py",

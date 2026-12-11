@@ -24,12 +24,14 @@ import pytest
 
 from tortoise import llm_choice
 from tortoise.connection_dispatch import (
+    _DASHES,
     NLI_CONSTRAINT,
     NLI_CONTRADICTION,
     NLI_ENTAILMENT,
     NLI_NEUTRAL,
     NLI_SUPERSEDE,
     TRIAGE_LABELS,
+    _content_symbols,
     _ordered_identity,
     dispatch_connections,
     question_scope,
@@ -317,6 +319,56 @@ class TestTheIdentityGuardIsOrdered:
         assert verdict["rung"] != "identity", (
             "two different numbers folded to the same statement, so the identity guard "
             f"answered over the arithmetic leg: {verdict}")
+
+    def test_every_CONTENT_SYMBOL_glyph_keeps_its_statement_apart(self) -> None:
+        """⛔ Guard 1 folds PUNCTUATION and nothing else: a meaning-bearing SYMBOL is content.
+
+        `_ordered_identity` folds every `[^\\w\\s]` character to a separator, so `✓`/`✗`,
+        `✅`/`❌`, `↑`/`↓` and `★★★`/`★` folded to NOTHING and the pair was answered
+        `entailment` on the `identity` rung with ZERO model calls — this guard's one silent
+        answer, over the check/cross/direction family product text uses constantly.
+
+        ⛔ DERIVED at TEST time from the general categories, so the row extends itself when
+        Unicode adds a symbol and reds when the guard's family loses one — the same discipline
+        `test_every_DASH_PUNCTUATION_glyph_is_a_SIGN` applies to `Pd`. The dash family is
+        excluded BY THE SAME DERIVATION the guard uses (`_DASHES` normalises it to `Pd` first),
+        because a sign is graded by its own rows.
+
+        Both directions, because either one alone is passable by the wrong fix: a guard that
+        over-splits (every symbol differing) breaks nothing above, and a guard that under-
+        splits (this defect) breaks nothing either unless the same-glyph arm is present.
+        """
+        symbols = [chr(cp) for cp in range(0x110000)
+                   if unicodedata.category(chr(cp))[0] == "S"
+                   and not _DASHES.fullmatch(chr(cp))]
+        assert len(symbols) > 2000, len(symbols)
+        base = "the deploy status is"
+        # The guard's rule, spelled once: folded-identical AND the same symbols in the same
+        # order. Pinned through the same two functions the guard calls, so a glyph family that
+        # loses its meaning reds here whether the loss is in the fold or in the symbol read.
+        same = [glyph for glyph in symbols
+                if (_ordered_identity(f"{base} {glyph}") == _ordered_identity(base)
+                    and _content_symbols(f"{base} {glyph}") == _content_symbols(base))]
+        assert not same, [
+            f"U+{ord(glyph):04X} ({unicodedata.category(glyph)}) folded onto the bare "
+            "statement — a meaning-bearing symbol erased into a silent claim of agreement"
+            for glyph in same]
+        # The OTHER direction: the SAME glyph, said twice with different case and spacing, is
+        # still two times the same statement — the guard must not start charging a model call
+        # for a restatement.
+        for glyph in ("✓", "✗", "↑", "★", "€"):
+            assert (_ordered_identity(f"{base} {glyph}") == _ordered_identity(
+                        f"the  Deploy Status is {glyph} ")
+                    and _content_symbols(f"{base} {glyph}") == _content_symbols(
+                        f"the  Deploy Status is {glyph} "))
+        # …and the wiring, end to end: the guard must actually CONSULT the symbol read.
+        for a, b in (("✓", "✗"), ("✅", "❌"), ("↑", "↓")):
+            verdict = dispatch_connections(
+                batch(f"The build is {a}.", f"The build is {b}."),
+                escalate=stub_label(NLI_ENTAILMENT, calls=[]))["nand"][0]
+            assert verdict["rung"] != "identity", (
+                f"{a}/{b} was answered on the identity rung — the symbol axis is still folded "
+                f"into silent agreement: {verdict}")
 
     #: ⛔ EVERY declared modifier glyph, spelled LITERALLY — never derived from
     #: `_QTY_MODIFIER`. A row computed from the constant cannot fail when the constant loses

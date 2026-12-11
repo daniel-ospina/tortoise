@@ -9,10 +9,10 @@ run.sh), because the worktree venv cannot be built offline.
 
 The SDK door used is the public one a customer uses:
 
-    TortoiseSDK.mine_knowledge_from_session(conversation=[...], session_id=...)
+    TortoiseSDK.ingest_knowledge(conversation=[...], session_id=...)
 
 which `tool_registry` maps the MCP tool `tortoise_mine_knowledge_from_session`
-straight onto (`sdk_method="mine_knowledge_from_session"`), and which routes to
+straight onto (`sdk_method="ingest_knowledge"`), and which routes to
 `TortoiseSDK._capture_session` -> `_extract_session_v2` -> the extractor-v4
 5-stage pipeline (S1 story -> S2 map -> S3 real-backend search -> S4 gap review
 -> S5 embed) in `tortoise/extractor_v2.py`.
