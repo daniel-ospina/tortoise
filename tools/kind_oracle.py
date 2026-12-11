@@ -66,9 +66,12 @@ def bare(k: str) -> str:
 #: The oracle asks "can the model name the gold kind for this single remembered
 #: item?", so its menu must be the whole vocabulary that question is asked
 #: against: a kind the menu omits is a guaranteed miss no matter how good the
-#: model is. #15894 measured the cost of reading only two of these sections —
-#: `objects`/`events`/`subjects` were left out, and that alone made 41/128 rated
-#: ladder rows unmatchable (`core:decision`, `core:target`, `core:plan`).
+#: model is. #15894 measured the cost of reading only two of these sections: read
+#: alone, that omission made 25 of the 41 unmatchable rated ladder rows matchable
+#: (`core:decision` 22 + `core:target` 2 + `core:plan` 1). 41 is the WHOLE
+#: unmatchable population; the other 16 are undeclared ladder labels
+#: (`core:observation`/`core:hypothesis`/`core:rationale`), which widening the menu
+#: cannot reach and which `score_rows()` now reports as out-of-vocabulary.
 #:
 #: `document_kinds` is deliberately NOT here. #14936's owner ruling — recorded in
 #: `docs/evidence/14936/learnings.md` (§"Applied: document kinds out of the claim

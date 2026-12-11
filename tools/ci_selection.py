@@ -1898,6 +1898,13 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # `config/ci-surfaces.yml`. Pinned by
              # tests/test_15894_kind_oracle_menu.py::test_a_tool_only_diff_selects_its_own_pins.
              "tools/kind_oracle.py",
+             # #15894's documented CONSUMER — same class, same argument, and the same
+             # measurement: `--changed-files tools/kind_miss_decisions.py` ->
+             # `surfaces: []`, so the pin written for that file
+             # (`test_the_decision_list_consumer_reads_every_scope_and_refuses_a_mismatch`)
+             # could not fire on the one diff it protects. Adding the producer without
+             # its consumer left the guard half-applied.
+             "tools/kind_miss_decisions.py",
              # #15007 / #14948: the SELECTION MANIFEST is itself the subject of the
              # `ci_tooling` surface — `tests/test_ci_manifest.py` validates it and
              # `tests/test_ci_selection.py` re-derives every rule in it. Two rows

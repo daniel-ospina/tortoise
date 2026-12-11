@@ -45,10 +45,11 @@ def bare(k: str) -> str:
     return re.sub(r"[`'\"]", "", (k or "").strip()).split(":")[-1]
 
 
-def full_name(short: str, kinds: dict[str, str]) -> str:
-    """Map a bare name back to its namespaced declaration."""
-    hits = [k for k in kinds if k.split(":")[-1] == short]
-    return hits[0] if hits else short
+def _unresolved(how: str | None) -> str:
+    """Why a spelling names no single declared kind (see `kind_oracle.resolve_kind`)."""
+    return ("*(ambiguous — two or more declared kinds share this word)*"
+            if how == "ambiguous"
+            else "*(no declared kind — out of vocabulary)*")
 
 
 def main(argv=None) -> int:
@@ -92,17 +93,34 @@ def main(argv=None) -> int:
             f"with --only-doc {args.only_doc!r}, or pass --only-doc ALL if it scored "
             f"every document.")
 
+    # An oracle JSON written BEFORE the population split carries no counts, so the
+    # header must not assert a split it does not have: "N in-vocabulary misses" over
+    # an unknown N is the blame-shift this tool exists to remove, and a defaulted 0
+    # for ambiguous rows would be a zero nobody measured.
+    split_known = "oov_rows" in data and "unrated_rows" in data
+    if split_known:
+        exclusion = (
+            f"{len(misses)} in-vocabulary miss{'es' if len(misses) != 1 else ''}. Also "
+            "excluded, and named so the reasons stay apart: "
+            f"{data['oov_rows']} out-of-vocabulary rows (no declared kind shares the gold's word — a "
+            "vocabulary question, not a model one), "
+            f"{data.get('ambiguous_rows', '?')} ambiguous rows (the gold word is declared on two kinds), "
+            f"and {data['unrated_rows']} unrated rows (no gold kind at all, `—` — a recall question)."
+        )
+    else:
+        exclusion = (
+            f"{len(misses)} miss{'es' if len(misses) != 1 else ''} with a gold kind. ⛔ This oracle run "
+            "PREDATES the in-vocabulary / out-of-vocabulary split, so how many of these are model misses "
+            "and how many are ladder labels no declared kind shares is NOT recorded here — re-run "
+            "`tools/kind_oracle.py` to get a census (a legacy run cannot be re-split after the fact)."
+        )
+
     out = [
         "# Kind misfiles — one block per miss, for a ruling (#14936)",
         "",
         "**Source:** the oracle run (`kind-oracle.json`) — the model classified the **source sentence itself**, with the",
         f"{data.get('menu_size', '?')}-kind menu and every definition, so each block below is a **taxonomy/judgement disagreement, not an",
-        f"extraction loss.** {len(misses)} in-vocabulary miss{'es' if len(misses) != 1 else ''}. Also "
-        "excluded, and named so the reasons stay apart: "
-        f"{data.get('oov_rows', '?')} out-of-vocabulary rows (no declared kind shares the gold's word — a "
-        "vocabulary question, not a model one), "
-        f"{data.get('ambiguous_rows', 0)} ambiguous rows (the gold word is declared on two kinds), and "
-        f"{data.get('unrated_rows', '?')} unrated rows (no gold kind at all, `—` — a recall question).",
+        f"extraction loss.** {exclusion}",
         "",
         "**How to rule:** for each block, say *gold right* / *model right* / *both defensible* / *neither — the concept is",
         "missing*. A run of \"both defensible\" on the same pair is a **merge or disambiguate** signal.",
@@ -111,21 +129,32 @@ def main(argv=None) -> int:
         "",
     ]
 
+    index = kind_oracle.kind_index(kinds)
+    clean = kind_oracle.clean
+
     for n, m in enumerate(misses, 1):
         row = rows[m["id"]]
-        gold_short, got_short = m["gold_kind"], m["assigned"]
-        # The RESOLVED declared key is what carries a definition. A miss can arrive
-        # with a gold spelling the vocabulary does not declare key-for-key
-        # (`core:statement` for the declared `statement`), so resolve rather than
-        # guess the first bare-name hit — and say so, because which key it resolved
-        # to is itself a ruling the reader has to be able to see.
-        gold_full = m.get("gold_resolved_to") or full_name(gold_short, kinds)
-        got_full = m.get("assigned_resolved_to") or full_name(got_short, kinds)
-        gold_def = kinds.get(gold_full, "*(no declaration found)*")
-        got_def = kinds.get(got_full, "*(no declaration found)*")
-        gold_alias = (("  - *ladder spelling:* `" + str(m.get("gold_spelling"))
+        # The RESOLVED declared key is what carries a definition, and resolving beats
+        # guessing: the first bare-name hit is order-dependent over 78 kinds
+        # (measured: `workflow` maps to `core:workflow` or to
+        # `product-strategy:workflow` depending on the dict's order).
+        # A JSON written before the split carries no resolved key, so resolve from the
+        # ladder row/assignment this document already has rather than fall back to it.
+        gold_key, gold_how = m.get("gold_resolved_to"), m.get("gold_resolution")
+        if gold_key is None:
+            gold_key, gold_how = kind_oracle.resolve_kind(row["kind"], kinds, index)
+        got_key, got_how = m.get("assigned_resolved_to"), None
+        if got_key is None:
+            got_key, got_how = kind_oracle.resolve_kind(m["assigned"], kinds, index)
+        # an unresolved spelling is shown as the ladder/model wrote it, with the REASON
+        # it resolves to nothing — better than a definition belonging to another kind
+        gold_full = gold_key or clean(row["kind"])
+        got_full = got_key or m["assigned"]
+        gold_def = kinds.get(gold_full) or _unresolved(gold_how)
+        got_def = kinds.get(got_full) or _unresolved(got_how)
+        gold_alias = (("  - *ladder spelling:* `" + clean(row["kind"])
                        + "` — not a declared kind key; resolved to the key above")
-                      if m.get("gold_resolution") == "alias" else None)
+                      if gold_how == "alias" else None)
 
         # kinds with a description close to the GOLD kind's — the confusion set
         # ⚠️ nearest-to-GOLD alone was the wrong list: it surfaced dev:incident/dev:bug

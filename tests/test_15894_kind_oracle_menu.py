@@ -282,13 +282,20 @@ def test_the_decision_list_consumer_reads_every_scope_and_refuses_a_mismatch(
 
 
 def test_a_tool_only_diff_selects_its_own_pins():
-    """The instrument's own diff must run the cases that pin it (#1349 class)."""
+    """The instrument's own diff — and its consumer's — must run the cases that pin them.
+
+    #1349 class, and it bit here twice: `tools/` is in `NON_PYTHON_PREFIXES`, so a
+    diff to either file selected NO leg until each was named in `CORE_ALSO`. Adding
+    the producer without the consumer left the consumer's pin unable to fire on the
+    one diff it protects.
+    """
     from tools import ci_selection
 
     manifest = ci_selection.load_manifest()
-    result = ci_selection.select(["tools/kind_oracle.py"], "pull_request", manifest)
-    assert "core" in result["surfaces"], result["surfaces"]
-    assert "test_15894_kind_oracle_menu.py" in result["test_files"]
+    for changed in ("tools/kind_oracle.py", "tools/kind_miss_decisions.py"):
+        result = ci_selection.select([changed], "pull_request", manifest)
+        assert "core" in result["surfaces"], (changed, result["surfaces"])
+        assert "test_15894_kind_oracle_menu.py" in result["test_files"], changed
 
 
 if __name__ == "__main__":  # pragma: no cover
