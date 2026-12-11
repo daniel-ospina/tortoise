@@ -1048,12 +1048,14 @@ def _emit(report: dict) -> None:
                 f"{'would delete' if packages['dry_run'] else 'deleted'}"
                 f"={entry.get('deleted', 0)} status={entry.get('status', 'ok')}"
             )
-        # The scope-level marker too: `truncated` is set by the ENUMERATION bound, which is
-        # per-run and can land before any per-package row exists — the operator's only
-        # signal that the tail was never read must survive that shape.
-        if packages.get("truncated") and not any(
-            entry.get("truncated") for entry in packages["packages"]
-        ):
+        # Scope-level summary. The `not any(...)` guard this used to carry made it
+        # UNREACHABLE: a package can only reach the enumeration bound by completing page
+        # 50, which means its own entry exists and carries `truncated=True`, so `any()`
+        # was always true — a backstop that could never fire, over a flag that (before it
+        # became per-package) was also wrong for every later package. Printed
+        # unconditionally when the scope truncated, because it is the line a workflow
+        # summary quotes.
+        if packages.get("truncated"):
             print("package: enumeration TRUNCATED at the page bound (re-run)")
         if packages.get("deadline_hit"):
             print("package: DEADLINE hit — pass returned early with its report")
