@@ -4719,6 +4719,16 @@ surfaces:
   - test_14186_embedder_seam_batching.py
   - test_14371_offline_embed_json.py
   - test_extractor_cost_measure.py
+  # #15894: the kind oracle's MENU and its three-population scoring. `core` is
+  # LOAD-BEARING, not a default: the menu is built from
+  # `tortoise/extractor_v2.py::build_master_list()` (a `core` SOURCE_PATTERN), so a
+  # diff to the kind vocabulary is exactly the one that must run these pins.
+  # Registered at all because an unregistered file is a `manifest-integrity` red
+  # selected by no leg; and `tools/kind_oracle.py` is in `ci_selection.CORE_ALSO`,
+  # so a tool-only diff selects `core` and actually reaches this row (pinned by
+  # `test_15894_kind_oracle_menu.py::test_a_tool_only_diff_selects_its_own_pins`).
+  # Hermetic: a stubbed adjudicator, no DB, no graph, no network, no provider key.
+  - test_15894_kind_oracle_menu.py
   # #14343: the S4 embed-serialization lever's own pins (`_embed_json_kwargs` in
   # `tortoise/extractor_v2.py` + the `serialization`/`decompose` half of
   # `tools/extractor_cost_measure.py`). Same class as the `test_s4_reeemit_tax.py`

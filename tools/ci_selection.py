@@ -1883,6 +1883,21 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # is selected. Pinned by
              # tests/test_scratch_tenant.py::test_a_tool_only_diff_selects_this_pin.
              "tools/scratch_tenant.py",
+             # #15894: the kind oracle. Same silent-drop class as the rows above, and
+             # MEASURED before this entry: `--changed-files tools/kind_oracle.py`
+             # -> `surfaces: []`, `full: false` — `tools/` is in NON_PYTHON_PREFIXES,
+             # so the path is dropped by `_keep_changed` and `select()` takes its
+             # early (docs-only) return. Its suite
+             # (`tests/test_15894_kind_oracle_menu.py`) was therefore selected by NO
+             # leg on the ONE diff that can break it: the menu build and the
+             # in-vocabulary/out-of-vocabulary split, whose whole point is that a
+             # missing kind is a guaranteed miss. With the entry: `surfaces=['core']`
+             # and the suite is selected. `core` (not `eval`) because the menu's
+             # source is `tortoise/extractor_v2.py::build_master_list()`, a `core`
+             # SOURCE_PATTERN, which is where the pin is registered in
+             # `config/ci-surfaces.yml`. Pinned by
+             # tests/test_15894_kind_oracle_menu.py::test_a_tool_only_diff_selects_its_own_pins.
+             "tools/kind_oracle.py",
              # #15007 / #14948: the SELECTION MANIFEST is itself the subject of the
              # `ci_tooling` surface — `tests/test_ci_manifest.py` validates it and
              # `tests/test_ci_selection.py` re-derives every rule in it. Two rows
