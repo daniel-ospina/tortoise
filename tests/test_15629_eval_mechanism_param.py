@@ -862,3 +862,38 @@ class TestTheShapeParameterIsTheOneThingThatDiffers:
         assert connection_dispatch._provenance_line(
             production[0], production[1], scope).startswith(
                 "No source identity distinguishes the two sides")
+
+    def test_the_flag_reaches_the_batch_it_names(self):
+        """⛔ THE FLAG'S FIRST HOP — `SHAPE = args.shape` — pinned end-to-end through the CLI.
+
+        The arm above pins `batch_for`'s USE of `SHAPE`; this one pins the WIRING that sets it.
+        Both halves can regress independently, and the wiring half is the one that matters to a
+        reader: `--shape production` is the command the README labels **THE SHIPPED MEASUREMENT**,
+        and the published `11/17` is transcribed from its output. Measured before this arm
+        existed — with `global SHAPE` / `SHAPE = args.shape` deleted from `main()`, everything
+        was green and `--shape production` still exited 0 while reporting `"shape": "labelled"`,
+        i.e. the labelled row published under a production request (#15808 review cycle 5, P2).
+
+        A subprocess on purpose: `monkeypatch.setattr(run, "SHAPE", …)` in the arm above cannot
+        see the CLI, so only the real entry point proves the flag arrives.
+        """
+        import json as _json
+
+        proc = subprocess.run(
+            [sys.executable, str(EVAL), "--mechanism", "none",
+             "--shape", "production", "--json"],
+            cwd=str(REPO), capture_output=True, text=True, timeout=300)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        report = _json.loads(proc.stdout)
+        assert report["shape"] == "production", (
+            "the flag must reach `batch_for`; a wiring regression measures the LABELLED batch "
+            "while exiting 0 — which is a published number about a batch nobody asked for")
+        # …and the DEFAULT is unchanged, so adding the flag did not silently re-point the gates
+        # that read `run.py --json`.
+        proc = subprocess.run(
+            [sys.executable, str(EVAL), "--mechanism", "none", "--json"],
+            cwd=str(REPO), capture_output=True, text=True, timeout=300)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        assert _json.loads(proc.stdout)["shape"] == "labelled", (
+            "the default shape must stay `labelled` — every published row and "
+            "`tests/test_14924_nand_constraint.py`'s floor read it")
