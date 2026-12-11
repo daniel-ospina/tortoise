@@ -345,6 +345,43 @@ def test_multi_tab_xlsx_financial_model_distils_assumptions_not_numeric_rows(
         ms._transport_mode.reset(tok)
 
 
+def test_uncached_formula_count_is_measured_at_the_position_not_guessed():
+    """A formula cell's cached value is read when present, and its ABSENCE is
+    reported when not — measured per cell, in both directions.
+
+    The negative half matters: a workbook written by a library that skips the
+    calc chain carries no cached values at all, so `data_only=True` returns
+    nothing for every formula cell. Without the per-position count that reads
+    as an empty model sheet, which is the silent-empty-body failure this Slice
+    exists to prevent. Asserting only the positive half would never catch it.
+    """
+    import openpyxl
+
+    # Positive: hand-built cells carry a cached value → nothing reported missing.
+    cached = parse_tabular_payload(_financial_model_xlsx(), "cached.xlsx")
+    forecast = next(s for s in cached.sheets if s.name == "Forecast")
+    assert forecast.formula_count == 28
+    assert forecast.uncached_formulas == 0
+
+    # Negative: openpyxl does not write cached values → every formula is uncached.
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Model"
+    sheet.append(["Month", "ARR", "Net"])
+    for index in range(2, 6):
+        sheet.append([f"2026-0{index - 1}", 1_000 * index, f"=B{index}-100"])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    uncached = parse_tabular_payload(buffer.getvalue(), "written.xlsx")
+    model = uncached.sheets[0]
+    assert model.formula_count == 4
+    assert model.uncached_formulas == 4, (
+        "a formula with no cached value must be counted as missing, never read "
+        f"as an empty cell: {model.as_dict()}"
+    )
+    assert "carry no cached value" in uncached.brief_markdown
+
+
 def test_thousand_row_numeric_csv_stays_bounded(monkeypatch, tmp_path):
     """#15761 Slice 3 target: a 1,000-row numeric sheet distils to `<= 50`
     Points, never one point per row, and the brief stays far under the cap."""
@@ -514,6 +551,15 @@ def test_tabular_refusals_are_named_and_never_silent(monkeypatch, tmp_path):
         # An empty CSV body is a refusal, not an empty source.
         empty = ms.tortoise_ingest_knowledge(text="   \n  ", filename="empty.csv")
         assert isinstance(empty, ms._SafeError), empty
+
+        # `filename=` is the PARSER SELECTOR: a name this door cannot parse is
+        # refused rather than silently ingested as plain text, which would tell
+        # a caller their PDF was "extracted" when it was read as a text blob.
+        unparsed = ms.tortoise_ingest_knowledge(
+            text="some report body", filename="report.pdf")
+        assert isinstance(unparsed, ms._SafeError), unparsed
+        assert unparsed["code"] == ms.ERR_INVALID
+        assert "14718" in unparsed["error"], unparsed["error"]
     finally:
         ms._transport_mode.reset(tok)
 

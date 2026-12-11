@@ -477,8 +477,18 @@ def _has_formula_elements(zf: zipfile.ZipFile,
     return False
 
 
-def _formulas_by_sheet(raw: bytes, filename: str) -> dict[str, tuple[int, list[str]]]:
-    """Pass B: per-sheet ``(formula cell count, sampled formula strings)``.
+def _formulas_by_sheet(
+    raw: bytes, filename: str,
+) -> dict[str, tuple[int, list[str], dict[int, list[int]]]]:
+    """Pass B: per-sheet ``(formula count, sampled strings, formula COLUMNS by row)``.
+
+    The third element records the tuple INDEX of every formula cell, not just a
+    per-row count: pass A then asks whether *that* position came back empty,
+    which is the only way the "no cached value" note can be true. Counting a
+    row's filled cells instead under-reports to zero on any row that also holds
+    a label and a figure — i.e. on essentially every real model row — and an
+    in-band note that never fires is not a note.
+    
 
     ``data_only=False`` hands back the formula source (``=B2*(1+C2)``) rather
     than the cached value, which is what a financial model's *drivers* are made
@@ -494,23 +504,25 @@ def _formulas_by_sheet(raw: bytes, filename: str) -> dict[str, tuple[int, list[s
         raise TabularIngestError(
             f"{filename!r} could not be re-read for its formulas "
             f"({type(exc).__name__}: {exc})") from exc
-    out: dict[str, tuple[int, list[str]]] = {}
+    out: dict[str, tuple[int, list[str], dict[int, list[int]]]] = {}
     try:
         for title in workbook.sheetnames:
             worksheet = workbook[title]
             count = 0
             samples: list[str] = []
+            per_row: dict[int, list[int]] = {}
             try:
-                for row in _iter_worksheet_rows(worksheet):
-                    for value in row:
+                for row_index, row in enumerate(_iter_worksheet_rows(worksheet)):
+                    for column, value in enumerate(row):
                         if isinstance(value, str) and value.startswith("="):
                             count += 1
+                            per_row.setdefault(row_index, []).append(column)
                             if len(samples) < MAX_FORMULA_SAMPLES:
                                 samples.append(value.strip()[:160])
             except Exception:  # a part that will not stream is not a red
-                out[title] = (count, samples)
+                out[title] = (count, samples, per_row)
                 continue
-            out[title] = (count, samples)
+            out[title] = (count, samples, per_row)
     finally:
         # A close failure must not mask the pass's own verdict.
         with contextlib.suppress(Exception):
@@ -569,10 +581,10 @@ def _parse_xlsx(raw: bytes, filename: str) -> TabularParseResult:
                 "the tabs you need", code="ERR_QUOTA")
 
         for title in titles:
-            count, samples = formulas.get(title, (0, []))
+            count, samples, per_row = formulas.get(title, (0, [], {}))
             accumulated = _accumulate_rows(
                 _iter_worksheet_rows(workbook[title]), name=title,
-                formula_count=count)
+                formula_count=count, formula_columns=per_row)
             if accumulated is None:
                 stats_list.append(SheetStats(
                     name=title, rows=0, cols=0, headers=(),
@@ -581,8 +593,14 @@ def _parse_xlsx(raw: bytes, filename: str) -> TabularParseResult:
                 bodies.append([])
                 formula_notes.append(samples)
                 continue
-            stats, body, empty_cells = accumulated
-            stats = _with_uncached(stats, count, empty_cells)
+            stats, body, uncached = accumulated
+            if uncached:
+                stats = SheetStats(
+                    name=stats.name, rows=stats.rows, cols=stats.cols,
+                    headers=stats.headers, text_ratio=stats.text_ratio,
+                    formula_count=stats.formula_count,
+                    classification=stats.classification,
+                    uncached_formulas=uncached, truncated=stats.truncated)
             stats_list.append(stats)
             bodies.append(body)
             formula_notes.append(samples)
@@ -618,22 +636,6 @@ def _parse_xlsx(raw: bytes, filename: str) -> TabularParseResult:
         schema_summary=_schema_summary(stats_list),
         brief_markdown=brief,
     )
-
-
-def _with_uncached(stats: SheetStats, formula_count: int,
-                   empty_cells: int) -> SheetStats:
-    """Attach the uncached-formula count — pass A read those cells as empty."""
-    if not formula_count:
-        return stats
-    uncached = min(formula_count, empty_cells)
-    if not uncached:
-        return stats
-    return SheetStats(
-        name=stats.name, rows=stats.rows, cols=stats.cols,
-        headers=stats.headers, text_ratio=stats.text_ratio,
-        formula_count=stats.formula_count,
-        classification=stats.classification,
-        uncached_formulas=uncached, truncated=stats.truncated)
 
 
 def _iter_worksheet_rows(worksheet: Any) -> Iterator[tuple[Any, ...]]:
@@ -702,6 +704,7 @@ def _numeric_value(cell: str) -> float | None:
 
 def _accumulate_rows(
     reader: Iterator[Any], *, name: str, formula_count: int,
+    formula_columns: dict[int, list[int]] | None = None,
 ) -> tuple[SheetStats, list[str], int] | None:
     """One streaming pass: stats, quoted rows, and the count of empty cells.
 
@@ -709,10 +712,12 @@ def _accumulate_rows(
     ``MAX_RETAINED_ROWS`` retained rows, never as the full table, so peak memory
     is a function of the bounds rather than of the caller's file.
 
-    The third element is the number of cells the values pass delivered as
-    EMPTY. Paired with the formula count from the ``data_only=False`` pass it
-    is what turns "this sheet looks sparse" into the honest explanation "N of
-    its formula cells carry no cached value".
+    ``formula_columns`` maps a yielded row index to the tuple POSITIONS the
+    ``data_only=False`` pass found formulas at. The third return element is the
+    count of those positions the values pass delivered as EMPTY — measured at
+    the position the claim is about, in both directions: a sheet with fully
+    cached formulas is never told it is missing values, and a formula-only
+    workbook is never told it is empty.
     """
     headers: tuple[str, ...] = ()
     rows = 0
@@ -729,8 +734,13 @@ def _accumulate_rows(
     # single row of it.
     column_stats: list[list[float]] = [[] for _ in range(MAX_SUMMARY_COLUMNS)]
 
-    for raw_row in reader:
+    uncached = 0
+    for row_index, raw_row in enumerate(reader):
         cells = [_coerce_cell(v) for v in raw_row]
+        for column in (formula_columns or {}).get(row_index, ()):
+            # A position the values pass did not even yield is missing too.
+            if column >= len(cells) or not cells[column]:
+                uncached += 1
         if not any(cells):
             empty += len(cells)
             continue
@@ -792,7 +802,7 @@ def _accumulate_rows(
         truncated=truncated,
     )
     body = _render_sheet_body(stats, retained, column_stats)
-    return stats, body, empty
+    return stats, body, uncached
 
 
 # ── Layer 2: the brief ───────────────────────────────────────────────────────

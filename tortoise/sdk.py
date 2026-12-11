@@ -68775,6 +68775,26 @@ class TortoiseSDK:
                     source_kind=source_kind, date=date, domain=domain,
                     is_inline_text=True,
                 )
+            if filename:
+                # `filename=` is the PARSER SELECTOR. Accepting a name this door
+                # does not parse and then ingesting the text as a document is the
+                # silent-degradation shape: a caller who sent `report.pdf` would
+                # be told "extracted" while their document was read as plain
+                # text. Name the supported set and where the rest lands instead.
+                from tortoise.tabular_ingest import (
+                    TABULAR_EXTENSIONS,
+                    TabularIngestError,
+                    unsupported_tabular_reason,
+                )
+                reason = unsupported_tabular_reason(filename)
+                raise TabularIngestError(
+                    f"ingest_knowledge: cannot parse {filename!r} — this door "
+                    f"reads {', '.join(TABULAR_EXTENSIONS)}"
+                    + (f" ({reason})" if reason else
+                       " (PDF/DOCX/HTML binary parsing arrives with #14718)")
+                    + ". Pass `text=` WITHOUT `filename=` to ingest it as plain "
+                      "text, or use `title=` to name the document"
+                )
             return self._ingest_document_text(
                 text, title=title, source_url=source_url,
                 source_kind=(source_kind or "document"), date=date,
