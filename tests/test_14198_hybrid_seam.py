@@ -240,6 +240,9 @@ class TestTheIdentityGuardIsOrdered:
             # WERE declared, so `5＋` recorded a bound as an exact value.
             ("the quota is 5\uff0b", "the quota is 5"),
             ("the quota is 5\ufe62", "the quota is 5"),
+            # The fullwidth tilde is the CJK/OCR spelling of the SAME `~` modifier (both are
+            # `Sm`), and it folded onto the bare value while the ASCII one was declared.
+            ("the quota is \uff5e5", "the quota is 5"),
             # The sign may FOLLOW the unit: `$-5` is how European and OCR text place it, and
             # with the sign slot only before the unit the match backtracked off the `$` and
             # folded a money statement onto a dimensionless number.
@@ -264,7 +267,8 @@ class TestTheIdentityGuardIsOrdered:
              "currency-fullwidth-dollar", "currency-small-dollar", "currency-shekel",
              "currency-baht", "currency-cent", "percent-arabic-permille",
              "percent-arabic-per-ten-thousand", "postfix-fullwidth-plus",
-             "postfix-small-plus", "sign-after-currency-minus",
+             "postfix-small-plus", "fullwidth-tilde-modifier",
+             "sign-after-currency-minus",
              "sign-after-currency-plus", "trailing-attached-minus"],
     )
     def test_two_DIFFERENT_NUMBERS_are_not_the_same_statement(

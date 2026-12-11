@@ -2255,7 +2255,7 @@ _QTY_MODIFIER = (
     r"(?:[<>!]=|~=|"
     r"[~\u00b1\u2213\u2248\u2245\u2243\u2252\u223c\u2244\u2249"
     r"\u2260\u2262\u2264\u2265\u2266\u2267\u226e\u226f\u2270\u2271\u2272\u2273"
-    r"\u2a7d\u2a7e<>\uff1c\uff1e])"
+    r"\u2a7d\u2a7e<>\uff1c\uff1e\uff5e])"
 )
 
 #: The PERCENT / PER-MILLE family, declared once like :data:`_QTY_MODIFIER`. The ASCII
@@ -2322,7 +2322,24 @@ _NUMBER = re.compile(
 #: in copy too. Left to the ``[^\w\s]`` fold they became the same separator as a space, so
 #: ``−5``/``–5``/``—5``/``- 5`` all folded onto ``5`` — the silent-agreement defect the number
 #: stash exists to close, on the spelling a lot of real text actually uses.
-_DASHES = re.compile(r"[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]")
+#: ⛔ THE LIST IS THE WHOLE ``Pd`` CATEGORY plus the minus signs outside it, and that is
+#: pinned by a test (:func:`test_the_dash_family_is_the_whole_Pd_category`), not left to be
+#: re-derived: a 7-glyph literal here had already outlived NINE review rounds, because a
+#: glyph nobody tests cannot fail — ``\uff0d`` (FULLWIDTH HYPHEN-MINUS) and ``\ufe63`` (SMALL
+#: HYPHEN-MINUS) were absent while their siblings ``％``/``﹪``/``＋``/``﹢`` were added one
+#: round at a time, so ``－5`` folded onto ``5``.
+#: ⚠️ This repo had already been taught the same lesson ONE MODULE OVER: ``extractor_v2``'s
+#: sign read was a four-literal tuple until ``#10513`` review cycle 16 measured exactly this
+#: drift and derived it from the ``Pd`` predicate ("two lists that must agree, so read one of
+#: them"). The five extras are the minus signs that are NOT ``Pd`` — there is no Unicode
+#: property for "is a minus", and widening to every name-matching glyph pulls in ``∖``/``⊖``/
+#: ``❖`` (measured: 50 chars, most of them not minus signs at all), so the non-``Pd`` members
+#: are listed and the arbitrary mathematical ones are deliberately excluded.
+_DASHES = re.compile(
+    "[\u002d\u058a\u05be\u1400\u1806\u2010\u2011\u2012\u2013\u2014\u2015\u2e17\u2e1a"
+    "\u2e3a\u2e3b\u2e40\u2e5d\u301c\u3030\u30a0\ufe31\ufe32\ufe58\ufe63\uff0d\U00010ead"
+    "\u2212\u207b\u208b\u02d7\u2796]"
+)
 
 #: The placeholder :func:`_ordered_identity` restores — alphanumeric only, so it survives
 #: the ``[^\w\s]`` fold it is placed inside, and space-padded so two stashed numbers never
