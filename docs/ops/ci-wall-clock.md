@@ -403,13 +403,15 @@ split is S=12 (`53.64 × 1.5 = 80.46` clears the 90 m cap by 9.54 m, so no raise
 needed). The live trio is the row above (**57.6 m / 86.5 m / 3.5 m**, `18.64 + 31 + 8 = 57.64 m`),
 which uses the 5 m pre-phase; this paragraph's is history, on a different base.
 
-The two copies named in the sentence above are each a DATED SNAPSHOT, and each of its OWN head —
+Every copy of that arithmetic in the tree is a DATED SNAPSHOT of its OWN head —
 `config/ci-surfaces.yml`'s header block carries the **2026-11-30** sweep at **27 m** (the same map as
-this paragraph, hence the same 58.64 m trio), while the
-`test_demo_session_read_exclusion_8290.py` row carries the **2026-12-07** sweep head at **32 m**. ⛔
-Neither is a second reading of the shipped tree, which emits **31 m** (`config/ci-surfaces.yml` says of
+this paragraph, hence the same 58.64 m trio), the
+`test_demo_session_read_exclusion_8290.py` row carries the **2026-12-07** sweep head at **32 m**, and
+`.github/workflows/python-ci.yml` carries it **twice** more, both on that same 32 m map — the arm-2
+block (`SUM 58.64, x 1.5 = 87.96`) and the cache-split note (`SUM 50.64 -> 58.64, x 1.5 = 87.96`). ⛔
+None is a second reading of the shipped tree, which emits **31 m** (`config/ci-surfaces.yml` says of
 itself: *a PER-TREE MEASUREMENT … re-measured on the tree this block MERGES INTO*), so reconciling
-either against this tree means re-deriving it, not editing its number. ⛔ THE S=11 FIGURES ARE
+any of them against this tree means re-deriving it, not editing its number. ⛔ THE S=11 FIGURES ARE
 RECORDED, NOT CARRIED: they are what made the
 raise necessary, not what the shipped map emits. At the 56.64 m total that clause read `84.9 / 5.1`
 before the `#14183` re-cut withdrew it: ⛔ **THIS PARAGRAPH WAS RESTATED AT 84.9 m / 5.1 m UNTIL THE `#14183`
@@ -436,10 +438,11 @@ emission was **32 m** (`60 − 50.64`), and `8.36 m` before that, on the **28 m*
 the figure has followed the emission every time while the rest of the paragraph was re-cut. Re-derive
 it with the emission rather than restating it, exactly like the trio above.
 (⛔ `10.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 49.64`. It is NOT
-comparable with the `58.64 m / 2.04 m` pair, and neither are the two copies that carry that pair
+comparable with the `58.64 m / 2.04 m` pair, and neither are the copies that carry that pair
 comparable with each other: each is a DATED SNAPSHOT of its OWN head — the `config/ci-surfaces.yml`
 S=12 header block's is the **2026-11-30** sweep at **27 m**, the
-`test_demo_session_read_exclusion_8290.py` row's is the **2026-12-07** sweep head at **32 m** — and
+`test_demo_session_read_exclusion_8290.py` row's is the **2026-12-07** sweep head at **32 m**, and
+`.github/workflows/python-ci.yml`'s two restatements are on that same 32 m map — and
 `10.36 m` is a different quantity again: the room under the `SUM <= 60` bound on the shipped 31 m
 map, where `2.04 m` is arm 2's headroom above 90 m on those snapshots. A number from one is not
 evidence about any other; re-derive each on the head it names.)
