@@ -1112,3 +1112,34 @@ def test_the_org_total_never_omits_the_graph_the_door_writes(monkeypatch):
     assert per_graph[live.name] == live.reading().total_mb
     assert combined.total_mb >= live.reading().total_mb + listed.reading().total_mb, (
         "the combined org total must be the sum INCLUDING the live graph")
+
+
+
+
+def test_a_broken_live_read_enforces_the_ledger_it_falls_back_to(monkeypatch):
+    """⛔ The fallback is ENFORCED — the docstring said the opposite, and it cost a review round.
+
+    `make_live_graph_storage_meter(sdk=None)` is the documented "a door that
+    cannot hand over its handle" case. The paragraph above that function used to
+    claim a write door "must not be refused because OUR instrument could not
+    run"; the fallback is `_graph_storage_mb`, whose reading is READABLE and
+    stamped, so `unmeasured_is_unarmed` (which `_stale` gates) never applies and
+    the gate refuses exactly as it did before #15822 — the #13989 over-refusal,
+    on the ledger figure. This pins the DIRECTION so the prose cannot drift back.
+    """
+    from tortoise.allowance_gate import MeterReading, enforce_allowances
+    from tortoise.quota import QuotaExceededError
+
+    # The #13989 measurement: 796 MB of ledger against a 102 MB pro cap.
+    monkeypatch.setattr(
+        "tortoise.allowance_gate._graph_storage_mb",
+        lambda org: MeterReading(used=796.0, measured_at=NOW.isoformat()))
+
+    limits = {"org_id": ORG, "max_graph_storage_mb": 102}
+    with pytest.raises(QuotaExceededError) as refused:
+        enforce_allowances(
+            limits, org_id=ORG, resource="points",
+            meters={"graph_storage": make_live_graph_storage_meter(None)})
+
+    assert refused.value.limit == pytest.approx(153.0), refused.value   # 1.5x hard stop
+    assert refused.value.used == pytest.approx(796.0), refused.value

@@ -1105,10 +1105,23 @@ def rank_from_usage_signal(
     if scan_limit is None or int(scan_limit) < 1:
         raise ProjectionPolicyError(
             f"scan_limit must be >= 1, got {scan_limit!r}")
-    # ⛔ THE READING'S OWN PREDICATE DECIDES what is trustworthy, not a
-    # field-by-field re-derivation here (`#15822` review): a second spelling of
-    # `orderable` is how a new refusal class in `usage_signal` would be silently
-    # ignored by the one consumer that deletes nodes.
+    # ⛔ TWO CLASSES OF REFUSAL, AND THIS IS THE SPLIT (`#15822` review, P3).
+    # `reading.orderable` is FALSE for both of them, but they must not share a
+    # fate: an UNTRUSTWORTHY reading (frozen, pooled, stale, incomplete, or one
+    # whose roll-up dropped entries it could not date) must never order a
+    # deletion, whatever the escape says, while a NO-OPINION one (`served_total
+    # == 0`, an empty window) may be overridden by
+    # `TORTOISE_PROJECTION_EVICTION_ALLOW_UNOBSERVED`. So the untrustworthy
+    # fields are re-derived here on purpose, and that IS a second spelling —
+    # `orderable` cannot express the difference. ⚠️ THE OBLIGATION THAT CREATES:
+    # a NEW untrustworthy class added to `usage_signal.UsageReading.orderable`
+    # must be added here too, or the escape at the bottom of this function
+    # bypasses it for the one consumer that deletes nodes. `pruned_undated` is
+    # already this module's own addition (an entry dropped for having no
+    # parseable time is a key the counter cannot place, which `orderable` does
+    # not see). An earlier spelling of this comment claimed the reading's
+    # predicate decided and that nothing was re-derived here; it was false and
+    # told the next reviewer the surface was closed.
     hard_block = (
         getattr(reading, "capped", False)
         or getattr(reading, "pooled", False)
