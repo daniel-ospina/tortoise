@@ -21,9 +21,15 @@ One harness, N mechanisms, no edit to the eval:
                       (``s2_decision_seam.classify_decider``); the vendor and
                       model live in that module's ONE constant.
 ``--mechanism llm``   the box's own chat model in the SAME closed-choice slot
-                      (``llm_choice.as_decider``), so the comparison is the
-                      mechanism and nothing else: both are asked through
-                      ``batch_normalise.closed_choice`` (3 rounds, 2-of-3).
+                      (``llm_choice.as_decider``): both decider rows ride
+                      ``batch_normalise.closed_choice`` (3 rounds, 2-of-3) and are
+                      offered the same label set, so the row is comparable — but it
+                      is ⛔ NOT a clean single-variable comparison: the slots ask
+                      DIFFERENT instructions (Jev's ``classify_tail`` poses the
+                      kinds question; ``llm_choice.ask`` carries the relation
+                      legend) and DIFFER in call count (``ask`` adds the reasoned
+                      confirm on a proposed write, ``classify_tail`` does not). A
+                      delta between them mixes mechanism with prompt and confirm.
 ``--mechanism llm-escalate`` the same model in the ESCALATE slot instead — ONE
                       TRIAGE call per pair plus one confirm call per proposed
                       write, and the only shape a capture can arm

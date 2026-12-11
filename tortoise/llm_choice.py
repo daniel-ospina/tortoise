@@ -591,10 +591,17 @@ def as_decider(model: Any = None, *, model_id_override: str | None = None,
                confirm_on_write: bool = True):
     """The ``decider`` slot, over the SAME model — ``(items) -> (choices, stats)``.
 
-    This is what makes the eval's mechanisms comparable: Jev and the caller's
-    model are asked the identical closed-choice question through the identical
-    rung (``batch_normalise.closed_choice``: 3 rounds, 2-of-3 agreement), so a
-    difference between them is the mechanism and nothing else.
+    This is what makes the eval's mechanisms comparable AT ALL — and ⛔ ONLY comparable,
+    never a clean single-variable comparison. The two decider rows are asked through the
+    same ladder (``batch_normalise.closed_choice``: 3 rounds, 2-of-3 agreement) with the
+    same offered label set, and NOT with the same instructions: this slot reaches
+    :func:`ask` (``_SYSTEM_NLI_FAST``'s relation legend), while Jev's
+    ``s2_decision_seam.classify_decider`` reaches ``classify_tail``'s KINDS question
+    (``_CLASSIFY_QUESTION``). Nor with the same call count: :func:`ask` spends the
+    Stage-2 reasoned confirm whenever the proposed label mutates the graph, and
+    ``classify_tail`` has no confirm leg. So a ``jev``-vs-``llm`` delta mixes mechanism
+    with PROMPT and CONFIRMATION; the same distinction is stated at
+    ``connection_dispatch._triage_one``'s rung 4 and in ``_ask``'s own docstring.
     """
     built = model if model is not None else _build(model_id_override)
 
