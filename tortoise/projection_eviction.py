@@ -1681,9 +1681,14 @@ def _run_production_pass(
     # `PinBudget.resolve()` raises when no window is configured, and resolving it
     # unconditionally would refuse EVERY sweep on a deployment that has never
     # declared a pin — trading an unreachable refusal for an INERT eviction, the
-    # defect class this whole change exists to remove. A declaration that exists
-    # but whose budget cannot be resolved IS a refusal: an unmeasured pin
-    # footprint is the fail-open direction on the one field a sweep reads.
+    # defect class this whole change exists to remove. ⛔ WHICH ARM REFUSES, stated
+    # exactly (review cycle 16, P3 — an earlier cut claimed all three): a
+    # declaration whose budget cannot be resolved AGAINST A RESOLVABLE WINDOW is a
+    # refusal, because an unmeasured pin footprint is the fail-open direction on
+    # the one field a sweep reads. An UNSET or UNPARSEABLE
+    # ``TORTOISE_CACHE_MAX_NODES`` is logged and the declaration is honoured as
+    # read — refusing there would make every sweep inert on a deployment that has
+    # declared pins without a window.
     try:
         pins = resident_pin.read(raw_graph)
     except Exception:

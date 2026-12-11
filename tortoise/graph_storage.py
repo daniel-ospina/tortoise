@@ -810,9 +810,13 @@ def measure_and_record_graph_storage(
 #
 # COST. One ``GRAPH.MEMORY USAGE`` per ACTIVE graph, cached process-locally for
 # :data:`LIVE_STORAGE_CACHE_TTL_S` (60 s). A write door pays the measurement at
-# most once a minute per graph; the cache is invalidated for the written graph
-# immediately after an eviction pass (``invalidate_live_storage_cache``), so the
-# gate's re-read sees the shrink instead of a stale pre-eviction figure.
+# most once a minute per graph ⛔ SERIALLY — there is NO in-flight marker, so N
+# concurrent gated writes arriving at a TTL boundary can each pay one enumeration
+# plus one round trip per active graph (review cycle 16, P3; the sibling copy of
+# this claim in ``allowance_gate`` already states it). The cache is invalidated
+# for the written graph immediately after an eviction pass
+# (``invalidate_live_storage_cache``), so the gate's re-read sees the shrink
+# instead of a stale pre-eviction figure.
 
 #: Process-local TTL for a live per-graph reading. ⛔ A DECLARED CONSTANT, not a
 #: measurement: the instrument is sampling-based and the write door is hot, so
