@@ -282,13 +282,13 @@ def load_oracle_queries() -> dict:
 # ── Authored queries (50, over the real internal graph domain) ──────────────
 
 AUTHORED_QUERIES: list[dict] = [
-    # Pricing / product (product/ strategy docs + pricing.json)
-    {"id": "aq001", "query": "pricing tiers enterprise plans", "domain": "pricing", "rationale": "product/pricing.json + strategy docs"},
+    # Pricing / product (product/pricing.json + the product docs in product/)
+    {"id": "aq001", "query": "pricing tiers enterprise plans", "domain": "pricing", "rationale": "product/pricing.json + the product docs in product/"},
     {"id": "aq002", "query": "unit economics per message cost", "domain": "pricing", "rationale": "pricing research, cost-per-token economics"},
     {"id": "aq003", "query": "free tier limits graph nodes", "domain": "pricing", "rationale": "tier limits / max_graph_nodes"},
-    {"id": "aq004", "query": "launch roadmap milestones phase", "domain": "product", "rationale": "product/archive/2026-08-10-launch-roadmap.md"},
+    {"id": "aq004", "query": "launch roadmap milestones phase", "domain": "product", "rationale": "docs/epics/ + docs/plans/ milestone records"},
     {"id": "aq005", "query": "beta feedback funnel onboarding", "domain": "product", "rationale": "beta feedback docs (#1199)"},
-    {"id": "aq006", "query": "competitor comparison positioning", "domain": "product", "rationale": "product/competition/"},
+    {"id": "aq006", "query": "competitor comparison positioning", "domain": "product", "rationale": "docs/research/2026-09-09-competitor-memory-architecture.md"},
     {"id": "aq007", "query": "three layer memory model", "domain": "product", "rationale": "product/2026-07-31-three-layer-memory-model.md"},
     {"id": "aq008", "query": "agent coordination layer plan", "domain": "product", "rationale": "product/2026-07-10-agent-coordination-layer-plan.md"},
     # Hybrid search engine (tortoise/search_engine.py)
