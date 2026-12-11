@@ -263,16 +263,17 @@ none.
 `aboutDocument` **edge** is retargeted at `:Source` — that asymmetry is the
 whole fold, and it is why L1 and L2 could close. The retirement mechanism is a
 symbol pair this guard does check: the writers' retired-key allowlist
-`_DOC_RETIRED_KEYS` (`projection/entities.py:2383`, at this head — re-derived by
+`_DOC_RETIRED_KEYS` in `projection/entities.py`, located by
 `grep -nF '_DOC_RETIRED_KEYS: frozenset' tortoise/projection/entities.py`, which
-returns that one line; the sentence has followed the symbol through `2297` → `2313` →
-`2343` as `#13971`'s review round corrected the capture path's own docstring above and then
-added the restore-door residual there → `2363` (`#14596`) → `2379` (`#14567`), each of those
-two growing this module above the declaration, and before that
-`2257`, a comment at that head, and `1584` at `4f68a2aa7` — ⛔ and the reading is the
-`grep -nF` above, never the number beside it: this diff touches no line of that module,
-which `git diff --name-only origin/main...HEAD -- tortoise/projection/entities.py` prints
-as nothing) and the graph migration
+returns that one line — ⛔ THE GREP IS THE POINTER AND NO NUMBER IS STATED HERE, deliberately:
+that declaration has been re-pinned seven times (`1584` at `4f68a2aa7`, then `2257`, `2297`,
+`2313`, `2343`, `2363` (`#14596`), `2379` (`#14567`)) because this module keeps growing above
+it on commits that touch nothing on this map, so a number written here is stale by the next
+merge. The assertion that used to red on that drift is GONE under the owner's 2026-12-03 test
+ruling (“a test that reads a doc, a citation, a line number … reddens on any unrelated commit,
+so its only repair is extending it: that is the re-pin treadmill — delete it”; tracking
+tortoise#14948), and this sentence now names the durable reading instead of a
+snapshot. The same guard checks the graph migration
 `relabel_legacy_documents` (`migrate_kinds.py:286`).
 
 **How to read a line pointer in this section:** the LINE NUMBERS from §5's

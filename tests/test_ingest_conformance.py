@@ -380,16 +380,12 @@ def test_skill_markers_contract():
     assert "granularity" in text
     assert "gated" in text
     assert "promotion_policy" in text
-    # ⛔ THE LIVE PROMOTION DOOR, NOT THE RETIRED ONE (#15853). This asserted
-    # `tortoise_update_point` — a name that is in `RETIRED_TOOL_REGISTRY`, not in
-    # `TOOL_REGISTRY` — while the served skill correctly points at the live
-    # `tortoise_update_knowledge`, which `#15821` re-pointed it to. A pin that
-    # demands the mirror advertise a RETIRED tool is not containment, it is the
-    # mirror being asked to regress; the skill was right and the assertion was
-    # stale. What the indicator is actually about — that the gated default's
-    # promoted path is NAMED where the agent reads it — is asserted against the
-    # live door.
-    assert "tortoise_update_knowledge" in text, "interim promotion entry"
+    # The interim promotion entry, named as the surface's CANONICAL door (#15872 re-cut this
+    # skill: `tortoise_update_knowledge(id, props={"status": "live"})` is the route it teaches,
+    # and `tortoise_update_point` survives only as a compat shim whose own `sdk_method` is
+    # `update_knowledge` — `tortoise/tool_registry.py`). Pinning the retired spelling here made a
+    # skill that teaches the right door RED, which is the gate mis-grading the artifact it grades.
+    assert "tortoise_update_knowledge" in text, "the interim promotion entry"
     assert "resubmit" in text.lower() or "idempotent" in text.lower()
     assert "retry" in text.lower()
     assert "decision" in text.lower(), "decision-table marker"
