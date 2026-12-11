@@ -4223,6 +4223,13 @@ surfaces:
   # that a DEFAULT deployment ranks nothing at all. Hermetic on the fake handle;
   # the seven cases that need a real graph are `skipif`-guarded on redislite.
   - test_13989_eviction_arming.py
+  # #15822: the LIVE meter + the production make-room wiring. `core` on the
+  # precedent of the two rows above: every subject it drives
+  # (`quota.enforce_org_limit`/`org_quota_state`, `allowance_gate`'s meter seam,
+  # `graph_storage.measure_org_live_storage`, `projection_eviction`'s production
+  # hook and `projection._eviction_write_scope`) is a `core`-selecting path, so a
+  # diff that can make one of its behaviours untrue selects `core`.
+  - test_13989_live_eviction_wiring.py
   - test_14700_capture_409_conflict_label.py
   - test_14700_capture_409_code.py
   - test_14853_search_door.py
@@ -11373,16 +11380,28 @@ surfaces:
   # re-spelled or reversed (`#14304` measured that shape on `ownedBy`). The embedded
   # engine is `TortoiseSDK(<tmp>/relations15642.db)`: no docker, no network, no model.
   - test_15642_operating_model_relations.py
+  # #15691's props-door suite is registered ONCE, under `core:` above — measured
+  # at this head, not asserted: `grep -c '^  - test_15691_props_door_marks_dirty.py'
+  # config/ci-surfaces.yml` reads 1. ⛔ The duplicate that a textual auto-merge
+  # produced at `e74c5ffa14be0` (count 2) was removed on `main` by `9f51c91e718fb`
+  # (#15837) BEFORE this branch merged it, so THIS PR removes nothing here and
+  # must not claim to. ⛔ BOTH drift gates catch a duplicate list entry, and
+  # `manifest-integrity` runs BOTH: `tools/ci_selection.py --integrity` composes
+  # `duplicate_mapping_key_issues()` (which imports `registry_integrity.check`) and
+  # `duplicate_entries()` for the same-surface `merge=union` class, and
+  # `tools/registry_integrity.py` is the walk they share — measured by duplicating
+  # this row in a scratch copy: `--integrity` reds with `manifest drift:
+  # ["... duplicate entry 'test_15691_props_door_marks_dirty.py' at
+  # .surfaces.core[] (lines 4190, 4191)", ...]`, exit 1.
   # #15691 (landed on `main` in 74755375e2, PR #15768, registered NOWHERE): the
   # props door `sdk._update_entity` marks the belief network for recalculation.
   # ⛔ The omission was not cosmetic — a file in NO surface is in no leg, so every
   # arm of it ran nowhere while `--integrity` redded `main` (measured at main
   # `701c209bd7`: `manifest drift: ['test_15691_props_door_marks_dirty.py']`).
   # Registered here (`core`) because its subject is the write path every engine pin
-  # rides — the `ep_dirty`/`ep_version` mark on a content CORRECTION — beside the
-  # The row itself lives above, beside its #9649 sibling (the duplicate a
-  # textual auto-merge produced); #15007 folded it in because
-  # it blocked that PR's REQUIRED `manifest-integrity` check on the merge tree; the
+  # rides — the `ep_dirty`/`ep_version` mark on a content CORRECTION. The row
+  # itself lives above, beside its #9649 sibling; #15007 folded it in because it
+  # blocked that PR's REQUIRED `manifest-integrity` check on the merge tree; the
   # same remedy the `test_10015_organisation_account.py` row records for the
   # identical shape.
   # #15638: the mitigation becomes a MODULATOR (up or down, neutral exactly 1.0). Lives

@@ -98,23 +98,31 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
+import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 _logger = logging.getLogger(__name__)
 
 __all__ = [
     "EXCLUDED_OVERHEAD",
+    "LIVE_STORAGE_CACHE_TTL_S",
     "PRECISION_NOTE",
     "SAMPLES_DEFAULT",
     "SAMPLES_MAX",
     "VECTOR_INDEX_EXCLUDED",
     "GraphStorageReading",
+    "invalidate_live_storage_cache",
     "measure_and_record_graph_storage",
     "measure_graph_storage",
+    "measure_org_live_storage",
     "measure_projection_storage",
     "parse_memory_usage",
+    "peek_org_live_storage",
     "record_graph_storage",
 ]
 
@@ -449,6 +457,25 @@ def _failed_reading(graph_name: str, samples: int, repeats: int,
     )
 
 
+def _parse_stamp(value: str) -> datetime | None:
+    """A stamp as an INSTANT, or ``None`` when it cannot be read as one.
+
+    Only for ordering: the combined reading's age is the OLDEST input's, and the
+    comparison must be chronological rather than lexicographic (see the fold).
+    ``Z`` is tolerated because some producers spell UTC that way.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = f"{text[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
 def combine_graph_storage_readings(
         readings: Any, *, graph_name: str = "") -> GraphStorageReading | None:
     """Fold per-graph readings into ONE reading at the ledger's grain (#5331).
@@ -509,6 +536,32 @@ def combine_graph_storage_readings(
         for k, v in (getattr(r, "node_attributes_mb", None) or {}).items():
             merged_nodes[k] = merged_nodes.get(k, 0.0) + float(v)
     first = ok[0]
+    # ⛔ THE COMBINED FIGURE IS ONLY AS FRESH AS ITS OLDEST INPUT (review cycle 5,
+    # P1). Taking `ok[0]`'s stamp let a stale sibling masquerade as fresh: the
+    # sum includes bytes measured hours ago, and a consumer that ages the
+    # READING (the capacity notice's `stale_after_seconds`) would accept an
+    # out-of-date total as current. The oldest stamp is the honest age of the
+    # sum.
+    # ⛔ AND "OLDEST" IS COMPARED AS TIME, NOT AS TEXT (review cycle 12, P3).
+    # `min()` over the ISO strings is LEXICOGRAPHIC: an ABSENT stamp (`""`) sorts
+    # oldest, which is the fail-closed direction, but a sibling whose stamp cannot
+    # be PARSED (`"garbage"` against `"2026-11-20T…"`) sorts NEWER than a real
+    # instant and would be DROPPED from the fold — carrying a fresh-looking age
+    # over a figure that includes an un-ageable input, the exact fail-open the
+    # cycle-5 P1 closed. So any unparseable stamp collapses the whole combined
+    # age to `""` (absent, i.e. as old as it gets) rather than being ignored.
+    stamps = [str(getattr(r, "measured_at", "") or "") for r in ok]
+    # `(stamp, instant)` pairs WITHOUT the absent ones: an absent stamp is handled
+    # above by the `"" in stamps` arm, and keeping it here would put a `None`
+    # through the comparison.
+    parsed = [(s, _parse_stamp(s)) for s in stamps if s]
+    if not stamps or "" in stamps or any(instant is None for _s, instant in parsed):
+        measured_at = ""
+    else:
+        # `key=` rather than a bare `min`: mypy cannot narrow `datetime | None`
+        # through the guard above (agent-infra-ci / typecheck caught exactly that
+        # on the first cut of this fold).
+        measured_at = min(parsed, key=lambda pair: pair[1])[0]
     return GraphStorageReading(
         graph_name=graph_name or str(getattr(first, "graph_name", "")),
         total_mb=total,
@@ -522,7 +575,7 @@ def combine_graph_storage_readings(
         node_attributes_mb=merged_nodes,
         ok=True,
         error=None,
-        measured_at=str(getattr(first, "measured_at", "")),
+        measured_at=measured_at,
         estimated=True,
         excludes=tuple(getattr(first, "excludes", EXCLUDED_OVERHEAD)),
         precision_note=str(getattr(first, "precision_note", PRECISION_NOTE)),
@@ -739,3 +792,502 @@ def measure_and_record_graph_storage(
         record_graph_storage(
             org_id, reading, _selfhost_transport=_selfhost_transport)
     return reading
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# #15822 — the LIVE per-graph meter (the cap input the ledger could not be)
+# ════════════════════════════════════════════════════════════════════════════
+#
+# WHY THIS EXISTS. ``allowance_gate._graph_storage_mb`` reads the DURABLE
+# metering ledger, which is written by the backup sweep — up to 24 h stale, and
+# summed over every graph the sweep enumerated INCLUDING retired/trashed ones.
+# That produced the #13989 measurement: a tenant at 796 MB against a 102 MB cap
+# where evicting the live graph could never move the re-read, because the
+# re-read was not about the live graph. A cap input that is not a measurement of
+# the store the write lands in cannot be repaired by evicting that store.
+#
+# So this is the SAME instrument (``GRAPH.MEMORY USAGE``, per graph, with all of
+# its caveats — ``PRECISION_NOTE`` travels on every reading) read LIVE, over the
+# org's ACTIVE graphs, combined org-wide. ⛔ The org-wide fold is NOT negotiable:
+# #11758's recorded decision is that the ``graph_storage`` allowance stays
+# PER-ACCOUNT (77/102/615 MB), never per-graph, so the per-graph figures are
+# carried beside the total for ATTRIBUTION, never enforced separately.
+#
+# COST. One ``GRAPH.MEMORY USAGE`` per ACTIVE graph, cached process-locally for
+# :data:`LIVE_STORAGE_CACHE_TTL_S` (60 s). A write door pays the measurement at
+# most once a minute per graph ⛔ SERIALLY — there is NO in-flight marker, so N
+# concurrent gated writes arriving at a TTL boundary can each pay one enumeration
+# plus one round trip per active graph (review cycle 16, P3; the sibling copy of
+# this claim in ``allowance_gate`` already states it). The cache is invalidated
+# for the written graph immediately after an eviction pass
+# (``invalidate_live_storage_cache``), so the gate's re-read sees the shrink
+# instead of a stale pre-eviction figure.
+
+#: Process-local TTL for a live per-graph reading. ⛔ A DECLARED CONSTANT, not a
+#: measurement: the instrument is sampling-based and the write door is hot, so
+#: 60 s is the compromise between "the gate sees a shrink" and "every gated write
+#: pays an engine round trip per graph". An eviction pass invalidates its OWN
+#: graph explicitly rather than waiting this out.
+LIVE_STORAGE_CACHE_TTL_S = 60.0
+
+#: ``(org_id, graph_name) -> (monotonic stamp, reading)``. The stamp is
+#: ``time.monotonic()`` — a wall-clock jump must not extend or collapse the TTL.
+_live_cache: dict[tuple[str, str], tuple[float, GraphStorageReading]] = {}
+#: ``org_id -> (monotonic stamp, active graph names)``. The ENUMERATION is I/O
+#: too (a PostgREST read or a registry `MATCH`), and it must not run on every
+#: gated write — the write door is hot and production orgs hold 100+ graphs.
+_live_names_cache: dict[str, tuple[float, tuple[str, ...]]] = {}
+_live_cache_lock = threading.Lock()
+
+#: A soft bound on the cache's growth in a long-lived process (one entry per
+#: active graph per org is the steady state; this only stops a churn of
+#: throwaway orgs from growing it without limit).
+_LIVE_CACHE_MAX_ENTRIES = 4096
+
+
+def invalidate_live_storage_cache(org_id: str | None,
+                                  graph_name: str | None = None) -> int:
+    """Drop cached LIVE readings for *org_id* (or one graph of it).
+
+    Returns how many entries were dropped. An eviction pass calls this for the
+    graph it just shrank, so the next ``measure_org_live_storage`` re-reads THAT
+    graph's engine figure and reuses the cached readings of its siblings — the
+    pass pays one round trip, not one per graph.
+
+    ⛔ The invalidation is NOT a measurement: it only removes the cached claim.
+    A caller that needs the new figure calls ``measure_org_live_storage`` (with
+    ``force_refresh_graph=`` when it wants to be certain the cache cannot answer
+    for that graph).
+    """
+    if not org_id:
+        return 0
+    org = str(org_id)
+    with _live_cache_lock:
+        if graph_name is None:
+            keys = [k for k in _live_cache if k[0] == org]
+            # The NAMES are part of the org's cached measurement, so a whole-org
+            # invalidation drops them too. A single-graph invalidation does NOT:
+            # its graph set is unchanged.
+            _live_names_cache.pop(org, None)
+        else:
+            keys = [(org, str(graph_name))]
+        dropped = 0
+        for key in keys:
+            if _live_cache.pop(key, None) is not None:
+                dropped += 1
+    return dropped
+
+
+def _prune_live_cache_locked(now: float, ttl: float) -> None:
+    """Bound the cache (caller holds the lock). Expired entries go first."""
+    if len(_live_cache) <= _LIVE_CACHE_MAX_ENTRIES:
+        return
+    for key, (stamp, _reading) in list(_live_cache.items()):
+        if stamp + ttl <= now:
+            _live_cache.pop(key, None)
+    for name_key, (stamp, _names) in list(_live_names_cache.items()):
+        if stamp + ttl <= now:
+            _live_names_cache.pop(name_key, None)
+    while len(_live_cache) > _LIVE_CACHE_MAX_ENTRIES:
+        _live_cache.pop(next(iter(_live_cache)))
+
+
+def _live_storage_source(sdk: Any) -> Any:
+    """The control-plane source ``backup_sweep._sweep_graph_list`` expects.
+
+    Post-#669 the hosted lane enumerates through the Supabase control plane and
+    a FalkorDB registry handle would answer an EMPTY graph (the silent no-op
+    #669 records), so the dialect is resolved the same way the sweep's own
+    callers resolve it (``supabase_control.is_supabase_enabled``). Selfhost /
+    registry keeps the SDK's cached registry handle.
+
+    ``sdk._get_registry(create=False)`` is the PROBE form on purpose: a read of
+    the graph list must never MINT a registry graph (the read-side mint #669
+    rejected).
+    """
+    try:
+        from .supabase_control import get_control_plane, is_supabase_enabled
+
+        if is_supabase_enabled():
+            return get_control_plane()
+    except Exception:  # noqa: BLE001, RUF100 — fall through to the registry lane
+        _logger.debug("live storage: supabase control plane unavailable", exc_info=True)
+    getter = getattr(sdk, "_get_registry", None)
+    if not callable(getter):
+        return None
+    try:
+        return getter(create=False)
+    except TypeError:
+        # A stub without the `create` keyword (tests, older fakes).
+        try:
+            return getter()
+        except Exception:
+            _logger.debug("live storage: registry handle unavailable", exc_info=True)
+            return None
+    except Exception:
+        _logger.debug("live storage: registry handle unavailable", exc_info=True)
+        return None
+
+
+def _active_graph_names(source: Any, org_id: str) -> list[str]:
+    """ACTIVE graph NAMES of *org_id*, default first (never retired/trashed).
+
+    ``_sweep_graph_list`` is the one seam that owns this list: it filters
+    ``status == 'deleted'`` tombstones in the registry lane, reads active-only
+    rows in the Supabase lane, synthesizes the default graph from the
+    authoritative name seam, and marks a defective row ``_invalid``. ⛔ A second
+    implementation here would drift from the sweep's notion of "active", which
+    is the drift #15138 measured one layer over. Imported lazily because
+    ``backup_sweep`` imports this module at module scope.
+    """
+    from .backup_sweep import _sweep_graph_list
+
+    names: list[str] = []
+    seen: set[str] = set()
+    for row in _sweep_graph_list(source, org_id):
+        if row.get("_invalid"):
+            # A row defect is a REFUSAL, not a zero: skipping it silently would
+            # drop the graph from the org total and understate the cap input.
+            raise ValueError(
+                f"graph {row.get('graph_id')!r} of {org_id} has no usable "
+                f"storage name ({row.get('_invalid_reason') or 'invalid row'})")
+        name = row.get("graph_name") or row.get("namespace") or ""
+        name = str(name)
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    return names
+
+
+def _cached_active_graph_names(
+        org_id: str, now: float, ttl: float) -> list[str] | None:
+    """The cached ACTIVE graph names for *org_id*, or ``None`` when stale/absent."""
+    with _live_cache_lock:
+        entry = _live_names_cache.get(org_id)
+    if entry is None or entry[0] + ttl <= now:
+        return None
+    return list(entry[1])
+
+
+#: Which ``(org, graph)`` pairs have already emitted their zero-substitution
+#: warning. One warning per pair, not per write: a control plane holding a name
+#: the engine never minted would otherwise log on every gated write.
+_zero_substitution_logged: set[tuple[str, str]] = set()
+
+#: Which ``(org, graph)`` pairs have already reported that the graph the DOOR is
+#: about to grow is not among the org's ACTIVE rows. One per pair, for the same
+#: hot-path reason as the set above.
+_unlisted_live_graph_logged: set[tuple[str, str]] = set()
+
+
+def _is_missing_graph_reading(reading: GraphStorageReading) -> bool:
+    """True when a failed reading says the graph does not exist (not a fault).
+
+    ⛔ ONE PREDICATE, NOT A THIRD COPY (review cycle 5, P3): the canonical
+    matcher is :func:`tortoise.projection.is_missing_graph_error`. Restating its
+    marker list here would let the two drift — the same tuple already lives in
+    `tests/_embedded.py` by necessity, and a product-side third copy has no such
+    excuse. An import fault answers False (fail-closed: do NOT substitute a zero
+    for a reading we could not classify).
+    """
+    text = str(getattr(reading, "error", "") or "")
+    if not text:
+        return False
+    try:
+        from .projection import is_missing_graph_error
+
+        return is_missing_graph_error(Exception(text))
+    except Exception:  # pragma: no cover — a broken install must not guess
+        return False
+
+
+def _zero_reading(graph_name: str) -> GraphStorageReading:
+    """A VALID zero-byte reading for a graph that exists as a name only."""
+    return GraphStorageReading(
+        graph_name=graph_name,
+        total_mb=0.0,
+        indices_mb=0.0,
+        samples=SAMPLES_DEFAULT,
+        repeats=1,
+        readings_mb=(0.0,),
+        min_mb=0.0,
+        max_mb=0.0,
+        spread_mb=0.0,
+        measured_at=datetime.now(UTC).isoformat(),
+        ok=True,
+        error=None,
+    )
+
+
+def peek_org_live_storage(
+        org_id: str | None,
+) -> tuple[GraphStorageReading | None, dict[str, float]]:
+    """The CACHED live reading for *org_id* — never measures, never opens anything.
+
+    The capacity-notice sweep (#13998) must report the figure the WRITE GATE
+    refuses on, and since #15822 that figure is this live meter — which needs a
+    projection the sweep does not have and must not open. This answers from the
+    cache the write door already populated, so the notice and the gate read the
+    same reading.
+
+    ⛔ AGE IS NOT CHECKED HERE (review cycle 5, P1): the notice sweep runs every
+    6 h while the write cache re-measures every 60 s, so demanding a 60 s-fresh
+    snapshot made the notice fire only for an org that happened to write in the
+    last minute of its slot — effectively never, and NEVER for the population
+    the email exists for (a tenant that has stopped writing). The snapshot is
+    served when it is COMPLETE, and the consumer's own age bound decides:
+    `read_dimension` applies the dimension's `stale_after_seconds`, and the
+    combined reading carries the OLDEST input's stamp
+    (:func:`combine_graph_storage_readings`).
+
+    A PARTIAL snapshot still answers ``(None, {})``: a sum missing one active
+    graph UNDERSTATES the account, and the notice's own contract is "nothing is
+    sent, never a guessed figure".
+    """
+    if not org_id:
+        return None, {}
+    org = str(org_id)
+    with _live_cache_lock:
+        names_entry = _live_names_cache.get(org)
+        if names_entry is None:
+            return None, {}
+        names = list(names_entry[1])
+        readings: list[GraphStorageReading] = []
+        for name in names:
+            entry = _live_cache.get((org, name))
+            if entry is None:
+                return None, {}
+            readings.append(entry[1])
+    if not readings:
+        return None, {}
+    combined = combine_graph_storage_readings(readings, graph_name=org)
+    per_graph_mb: dict[str, float] = {}
+    if combined is not None and combined.ok:
+        for reading in readings:
+            if getattr(reading, "ok", False):
+                try:
+                    per_graph_mb[str(reading.graph_name)] = float(
+                        reading.total_mb)
+                except (TypeError, ValueError):
+                    continue
+    return combined, per_graph_mb
+
+
+def measure_org_live_storage(
+        org_id: str | None, *,
+        sdk: Any = None,
+        active_graphs: Any = None,
+        force_refresh_graph: str | None = None,
+        ttl_seconds: float = LIVE_STORAGE_CACHE_TTL_S,
+) -> tuple[GraphStorageReading | None, dict[str, float]]:
+    """Measure the org's ACTIVE graphs LIVE and combine them org-wide (#15822).
+
+    Returns ``(combined_reading, per_graph_mb)``. The combined reading is
+    ``combine_graph_storage_readings`` over every active graph — ⛔ the ORG total
+    #11758 requires, never a per-graph cap — and ``per_graph_mb`` is the
+    ATTRIBUTION map beside it (graph name -> MB) that lets an eviction pass know
+    what THIS graph holds.
+
+    ``active_graphs`` is an injected list (a row mapping with ``graph_name``/
+    ``namespace``, or a bare name) — the seam tests use. When omitted the ACTIVE
+    org graphs are enumerated through ``backup_sweep._sweep_graph_list`` (see
+    :func:`_active_graph_names`), which needs a control-plane ``source``; that is
+    resolved from ``sdk`` (or the Supabase control plane).
+
+    ``force_refresh_graph`` re-measures ONE graph even while its cache entry is
+    fresh — the post-eviction read. Its siblings are served from the cache, so a
+    pass pays one round trip rather than one per graph.
+
+    FAIL-SOFT, like every measurement here: a missing SDK/handle, an
+    enumeration fault or any raise returns ``(None, {})`` and the caller falls
+    back to the durable ledger meter. ⛔ It never returns a zero-total reading for
+    a failure — that is the fabricated zero ``_failed_reading`` exists to avoid.
+    """
+    if not org_id:
+        return None, {}
+    org = str(org_id)
+    try:
+        ttl = float(ttl_seconds)
+    except (TypeError, ValueError):
+        ttl = LIVE_STORAGE_CACHE_TTL_S
+    if not math.isfinite(ttl) or ttl < 0:
+        ttl = LIVE_STORAGE_CACHE_TTL_S
+
+    # ⛔ THE PROJECTION CHECK COMES FIRST, BEFORE THE ENUMERATION, and it is not
+    # merely a getattr: `sdk._get_registry()` resolves a control-plane handle by
+    # going through `_get_proj()`, whose cold branch CONSTRUCTS a
+    # `FalkorProjection` — `_auto_health_recover()` (a GRAPH.QUERY that creates a
+    # missing graph) plus `_ensure_indexes()` schema DDL. Enumerating first
+    # therefore made this "read-only" measurement mutate the store from a health
+    # poll (`#15822` review cycle 2, P1). A live read requires a projection this
+    # process ALREADY opened; otherwise the caller falls back to the ledger.
+    proj = getattr(sdk, "_proj", None) if sdk is not None else None
+    if active_graphs is None and getattr(proj, "db", None) is None:
+        _logger.debug(
+            "live storage: no OPEN projection for %s — falling back", org)
+        return None, {}
+
+    names: list[str] = []
+    try:
+        if active_graphs is not None:
+            for row in active_graphs:
+                if isinstance(row, str):
+                    name = row
+                elif isinstance(row, Mapping):
+                    name = row.get("graph_name") or row.get("namespace") or ""
+                else:
+                    continue
+                name = str(name or "")
+                if name and name not in names:
+                    names.append(name)
+        else:
+            if sdk is None:
+                return None, {}
+            cached_names = _cached_active_graph_names(org, time.monotonic(), ttl)
+            if cached_names is not None:
+                names = cached_names
+            else:
+                source = _live_storage_source(sdk)
+                if source is None:
+                    return None, {}
+                names = _active_graph_names(source, org)
+                with _live_cache_lock:
+                    _live_names_cache[org] = (time.monotonic(), tuple(names))
+    except Exception:
+        _logger.debug(
+            "live storage: cannot enumerate the active graphs of %s", org,
+            exc_info=True)
+        return None, {}
+    if not names:
+        return None, {}
+
+    # ⛔ THE GRAPH THE WRITE LANDS IN IS IN THE POPULATION, OR THE TOTAL WOULD
+    # UNDERSTATE THE CAP INPUT IT EXISTS TO BE (review cycle 6, P2). The
+    # enumeration above comes from the CONTROL PLANE's active rows; the write
+    # lands in ``proj.graph_name``. Those are two different sources, and the
+    # divergence is a measured class here (#669's silent no-op, #15138's phantom
+    # scheme): when they disagree, a total summed over the enumerated names OMITS
+    # the very graph about to grow — the cap under-binds, nothing refuses, and
+    # nothing says so. The doctrine is this module's own, stated on the
+    # ``_invalid``-row raise in `_active_graph_names`: "skipping it silently would
+    # drop the graph from the org total and understate the cap input".
+    # So the live graph is ADDED to the population rather than left out: it is
+    # measured with the same read as its siblings (a `GRAPH.MEMORY USAGE` on an
+    # already-open handle — no DDL, no graph mint), which CANNOT understate, and
+    # the divergence is reported once per pair instead of inferred from a log that
+    # says nothing. ⛔ THE SNAPSHOT POPULATION MOVES WITH IT, or `peek` keeps
+    # serving a COMPLETE-LOOKING sum that omits the live graph (review cycle 7,
+    # P2): `peek_org_live_storage` walks `_live_names_cache`, so leaving that tuple
+    # at the enumeration's value let the capacity notice and the health report
+    # publish a total up to that graph's size short of the figure the gate refuses
+    # on — the same divergence one layer in, dressed as a measured green.
+    # ⛔ The injected ``active_graphs=`` seam is exempt: it is a fixture, not a
+    # control plane, and its names are the whole story it tells. ⛔ This block runs
+    # AFTER the `not names` early return, so an org whose control plane enumerates
+    # NOTHING still falls back to the ledger: the claim above is about a
+    # POPULATION THAT EXISTS and leaves out the live graph, not about an
+    # enumeration that failed to answer.
+    if active_graphs is None:
+        live_graph = str(getattr(proj, "graph_name", "") or "")
+        if live_graph and live_graph not in names:
+            if (org, live_graph) not in _unlisted_live_graph_logged:
+                if len(_unlisted_live_graph_logged) > 4096:
+                    _unlisted_live_graph_logged.clear()
+                _unlisted_live_graph_logged.add((org, live_graph))
+                _logger.warning(
+                    "live storage: the graph this door writes (%s/%s) is NOT "
+                    "among the org's ACTIVE rows — measuring it anyway so the "
+                    "org total cannot omit the graph the write grows; if this "
+                    "is unexpected, the control plane and the door disagree "
+                    "about the target", org, live_graph)
+            names.append(live_graph)
+            # The snapshot population follows the measured one, keeping the
+            # enumeration's own stamp so this does not re-freshen the TTL.
+            # ⛔ UNITE, DO NOT REPLACE (review cycle 8, P3). The read above
+            # (`_cached_active_graph_names`) and this write are not one critical
+            # section, so two concurrent measures for one org can each be holding
+            # a DIFFERENT generation: replacing would drop a name the other one
+            # measured, and `peek` would then serve a COMPLETE-looking sum that
+            # omits it — the defect this block exists to close, one layer in. And
+            # ⛔ `entry is None` means a whole-org `invalidate_live_storage_cache`
+            # fired inside this window: re-creating the entry there would revive
+            # the invalidation's own target for a full TTL, so the snapshot is
+            # left absent and the next enumeration rebuilds it.
+            with _live_cache_lock:
+                entry = _live_names_cache.get(org)
+                if entry is not None:
+                    merged = tuple(dict.fromkeys(entry[1] + tuple(names)))
+                    _live_names_cache[org] = (entry[0], merged)
+
+    # ⛔ NEVER CONSTRUCT A PROJECTION HERE (see the guard at the top of this
+    # function, which is what makes that a guarantee rather than a hope):
+    # `FalkorProjection.__init__` runs `_ensure_indexes()` — schema DDL — and
+    # its health probe CREATES a missing graph. `sdk._proj` is the authoritative
+    # handle (`sdk._get_proj` sets it); a door that has not opened one falls back
+    # to the ledger meter.
+    db = getattr(proj, "db", None)
+    if db is None:
+        return None, {}
+
+    now = time.monotonic()
+    readings: dict[str, GraphStorageReading] = {}
+    with _live_cache_lock:
+        for name in names:
+            if name == force_refresh_graph:
+                continue
+            entry = _live_cache.get((org, name))
+            if entry is not None and entry[0] + ttl > now:
+                readings[name] = entry[1]
+
+    for name in names:
+        if name in readings:
+            continue
+        try:
+            handle = db.select_graph(name)
+            reading = measure_projection_storage(
+                SimpleNamespace(g=handle, db=db, graph_name=name))
+        except Exception as e:
+            _logger.debug(
+                "live storage: measurement raised for %s/%s", org, name,
+                exc_info=True)
+            reading = _failed_reading(name, SAMPLES_DEFAULT, 1, "", e)
+        if not getattr(reading, "ok", False) and _is_missing_graph_reading(reading):
+            # ⛔ A REGISTERED-BUT-NEVER-WRITTEN GRAPH HOLDS ZERO BYTES, not a
+            # failure. The control plane can carry a row whose Redis key was
+            # never created; `GRAPH.MEMORY USAGE` answers the engine's own
+            # "invalid graph operation on empty key" family, and letting that
+            # ONE row veto `combine_graph_storage_readings` (which fails the
+            # whole org if any input fails) disabled the live meter for the org
+            # for ever — silently, via the ledger fallback (review cycle 4, P3).
+            # Every OTHER fault still fails closed below.
+            # ⛔ AND IT IS NOT SILENT (review cycle 5, P3): a name whose engine
+            # key is GONE (not merely never minted) also matches this family, and
+            # there the org total genuinely understates. Say so once per pair so
+            # the substitution is visible in the log rather than inferred.
+            if (org, name) not in _zero_substitution_logged:
+                if len(_zero_substitution_logged) > 4096:
+                    _zero_substitution_logged.clear()
+                _zero_substitution_logged.add((org, name))
+                _logger.warning(
+                    "live storage: %s/%s answered as a MISSING graph (%s) — "
+                    "counting it as 0 bytes; if this graph should hold data, "
+                    "the control plane and the engine disagree about its name",
+                    org, name, getattr(reading, "error", ""))
+            reading = _zero_reading(name)
+        readings[name] = reading
+        with _live_cache_lock:
+            _live_cache[(org, name)] = (time.monotonic(), reading)
+            _prune_live_cache_locked(time.monotonic(), ttl)
+
+    ordered = [readings[name] for name in names]
+    combined = combine_graph_storage_readings(ordered, graph_name=org)
+    per_graph_mb: dict[str, float] = {}
+    if combined is not None and combined.ok:
+        for reading in ordered:
+            if getattr(reading, "ok", False):
+                try:
+                    per_graph_mb[str(reading.graph_name)] = float(reading.total_mb)
+                except (TypeError, ValueError):
+                    continue
+    return combined, per_graph_mb
