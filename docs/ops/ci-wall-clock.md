@@ -261,7 +261,10 @@ THIS TERM: both parents already emitted 31 m.** Measured by packing each parent'
 (`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`): main at `#15805`'s merge
 (`3a26cbbe140a3`) **922.3 s → 31 m**, its parent `3a26cbbe140a3^` **941.3 s → 32 m**, and this
 branch's pre-merge head `64dfdcb4d416f` **924.3 s → 31 m**. So `#15805`'s wave-2 deletions took that
-side's 32 m tree back to 31 m, this branch's nine deleted pin suites left its own parent at 31 m, and
+side's 32 m tree back to 31 m, this branch's nine deleted pin suites took its own side only to
+**932.8 s → 32 m** (`15d3659489aef`) — its fork point `c36cc6c9d34a5` is `3a26cbbe140a3^` itself, at
+941.3 s, so those nine deletions crossed nothing — the merge of main (`afec5d5fb4611`) is what
+brought that side to **924.2 s → 31 m**, and
 BOTH sides reached the merge at 31 m. Re-packing the merge tree itself (`ac4b519d53364`, this PR's
 squash on main) gives **905.3 s → 31 m** — **17.0 s** below `3a26cbbe140a3` and **19.0 s** below
 `64dfdcb4d416f`, a third of a minute, so it crosses nothing. ⛔ The control is the same call on the
