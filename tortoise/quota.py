@@ -2200,7 +2200,15 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
         enforce_allowances(
             limits, org_id=org_id, resource=resource,
             meters={_GRAPH_STORAGE_DIMENSION: lambda _org: storage_reading},
-            make_room=None)
+            make_room=None,
+            # ⛔ A REPORT IS NOT A SERVED WRITE (review P2). The gate is asked what
+            # it WOULD decide; without this, every health poll counted as an
+            # under-enforcement event in `unarmed_served_counts` (#9559's
+            # broken-meter-vs-free-tier instrument) and logged "the write is
+            # SERVED" for a write that never happened. The DECISION is unchanged —
+            # this report publishes the same fact itself, as
+            # `dimension_unmeasured`.
+            silence_served=frozenset({_GRAPH_STORAGE_DIMENSION}))
     except (QuotaExceededError, QuotaCheckError) as exc:
         _logger.error(
             "quota state: the allowance gate refuses (reporting closed): "
