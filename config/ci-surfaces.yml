@@ -206,10 +206,13 @@ version: 1
 # set difference (the two suite files `#14948`/ #15732 retires), stated once in the head-delta
 # clause below and never restated as an addition here — the verb
 # packs the pool into twelve shards whose weights sit within a tenth of a second of each other,
-# so `ceil(max_shard_est/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST
-# shard's) — and the same emission prints `watchdog_minutes: 32` with a `watchdog_headroom` above
+# so `ceil(max_shard_est/60 x 2)` = 31 m governs (a shard's job-level wall clock is the SLOWEST
+# shard's) — and the same emission prints `watchdog_minutes: 31` with a `watchdog_headroom` above
 # the 2.0x floor on every one of the twelve shards, so the two agree by construction rather than by
-# a hand re-read. ⛔ NO SECONDS ARE CARRIED HERE: a weight is a property of the sweep that
+# a hand re-read. ⛔ THE `32 m` THIS CLAUSE CARRIED WAS TRUE OF THE PRE-`#15805` POOL: `#15805`'s
+# wave-2 deletions took `main` from 32 m back to 31 m, and the union re-packed below both, so a
+# minute carried beside a re-packed pool is the rot this clause's own rule forbids — re-emitted here
+# on THIS tree rather than re-pointed. ⛔ NO SECONDS ARE CARRIED HERE: a weight is a property of the sweep that
 # collected it (the block's rule at the emission clause below), so the figure an earlier cut of
 # this sentence carried did not reproduce here and is DELETED rather than re-pointed — re-emit
 # with `--emit-push-matrix` on THIS tree instead. The pool is
@@ -11473,7 +11476,15 @@ surfaces:
   # this block explains, then `e74c5ffa14be0` (`#15795`, the `#15007` path-filter) folded
   # in a SECOND row at this site — `--integrity` reads
   # `duplicate entry 'test_15691_props_door_marks_dirty.py' at .surfaces.core[]
-  # (lines 4190, 11367)`, the duplicate-mapping-key class the `#5373` check exists for.
+  # (lines 4190, 11367)` — ⛔ THAT IS THE DUPLICATE SAME-SURFACE ENTRY CLASS, **not** a duplicate
+  # mapping key: the message comes from `tools/registry_integrity.py::_walk`'s SEQUENCE branch
+  # (`duplicate entry … at .surfaces.core[]`), reached through
+  # `ci_selection.duplicate_mapping_key_issues()`, while that module's MAPPING branch emits a
+  # DIFFERENT string (`duplicate mapping key 'x' at …`) and did not fire — the YAML keys here are
+  # unique and only a LIST ELEMENT repeated. The same-surface set-membership gate for exactly this
+  # repeat is `ci_selection.duplicate_entries` (`#2913`), and `#5373` is the issue that made both a
+  # GATE failure rather than a note: `merge=union` keeps BOTH sides' lines. Re-run the check after
+  # every merge, rebase or replayed commit.
   # ⚠️ NEITHER PR COULD SEE IT LOCALLY: each parent tree held exactly one row, so the
   # duplicate existed only in the merged tree — the `merge=union` class this file already
   # measures in the `#15208`/`#15204` anchor note above (`:4246`: the SAME row at two
@@ -16636,7 +16647,7 @@ durations:
   test_cursor_mcp_exit_evidence.py: 2.1  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 2.8
   test_d3_session_identity.py: 3.2  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 5.4
   test_dashboard_unknown_address.py: 0.3  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 0.2
-  test_demo_session_read_exclusion_8290.py: 13.3  # #11576: it WAS declared at 14.0s — ~1.4x the measured body, so a cold leg pays interpreter start and the 1.34 MiB `config/ci-surfaces.yml` parse two of its census pins make — and the 2026-11-16 census replaced that declaration with 12.3, and the 2026-11-23 census re-based it, and this sweep re-based it again, to the value beside this row — still above the body, so the same cold-leg reasoning holds. ⛔ Absent this row the file packs at the flat 2.0s `DEFAULT_FAST_WEIGHT`, understating it by more than an order of magnitude. ⛔ NO FIGURE IS QUOTED FOR EITHER READING: this note used to say `17.1` and `~8.6x`, which was true at the 2026-11-23 head and false one sweep later, and a figure beside a row the sweep rewrites re-stales with no human decision. At S=12 — the shipped split — this map packs the worst shard to a 32 m watchdog (arm-2 SUM 58.64 m x 1.5 = 87.96 m against the 90 m cap, 2.04 m of headroom, emitted at the 2026-12-07 sweep head); ⛔ At S=11 these weights emit a 35 m worst-shard watchdog (worst `est_seconds` 1032.2 → arm-2 SUM 61.64 m, x 1.5 = 92.46 m, i.e. **2.46 m OVER** the cap, not clearing it), at S=10 a 38 m one (1135.4 → 64.64 m, 96.96 m, **6.96 m OVER**) and at S=9 a 43 m one (1261.6 → 69.64 m, 104.46 m, **14.46 m OVER**) — re-derived from `tools/ci_selection.py --emit-push-matrix` on THIS map, not carried: the 27 m / 58.64 m / 87.96 m trio an earlier cut quoted at S=12 belongs to the 2026-11-30 map, and its 29 / 32 / 36 m are the S=11/S=10/S=9 readings of THAT map, not this one's. They are a SNAPSHOT of that emission at this head rather than a hand-derived figure: re-derive them with the verb, and update them when it moves. Refresh from the first post-merge junit artifact — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 32.5
+  test_demo_session_read_exclusion_8290.py: 13.3  # #11576: it WAS declared at 14.0s — ~1.4x the measured body, so a cold leg pays interpreter start and the 1.34 MiB `config/ci-surfaces.yml` parse two of its census pins make — and the 2026-11-16 census replaced that declaration with 12.3, and the 2026-11-23 census re-based it, and this sweep re-based it again, to the value beside this row — still above the body, so the same cold-leg reasoning holds. ⛔ Absent this row the file packs at the flat 2.0s `DEFAULT_FAST_WEIGHT`, understating it by more than an order of magnitude. ⛔ NO FIGURE IS QUOTED FOR EITHER READING: this note used to say `17.1` and `~8.6x`, which was true at the 2026-11-23 head and false one sweep later, and a figure beside a row the sweep rewrites re-stales with no human decision. At S=12 — the shipped split — this map PACKED the worst shard to a 32 m watchdog AT THE 2026-12-07 SWEEP HEAD (arm-2 SUM 58.64 m x 1.5 = 87.96 m against the 90 m cap, 2.04 m of headroom); ⛔ THAT 32 m IS DATED, NOT THE SHIPPED SPLIT'S EMISSION — the pools the later landings retired re-packed this split to 31 m, so read the live minute off `--emit-push-matrix` on THIS tree rather than off this note; ⛔ At S=11 the same 32 m map emits a 35 m worst-shard watchdog (worst `est_seconds` 1032.2 → arm-2 SUM 61.64 m, x 1.5 = 92.46 m, i.e. **2.46 m OVER** the cap, not clearing it), at S=10 a 38 m one (1135.4 → 64.64 m, 96.96 m, **6.96 m OVER**) and at S=9 a 43 m one (1261.6 → 69.64 m, 104.46 m, **14.46 m OVER**) — re-derived from `tools/ci_selection.py --emit-push-matrix` on THIS map, not carried: the 27 m / 58.64 m / 87.96 m trio an earlier cut quoted at S=12 belongs to the 2026-11-30 map, and its 29 / 32 / 36 m are the S=11/S=10/S=9 readings of THAT map, not this one's. They are a SNAPSHOT of that emission at this head rather than a hand-derived figure: re-derive them with the verb, and update them when it moves. Refresh from the first post-merge junit artifact — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 32.5
   test_dream_noop_3139.py: 11.1  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 7.2
   test_durability_posture.py: 12.9  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 13.1
   test_embed_metering.py: 2.8  # #4488: no source leg of the sweep collected it — refresh from CI junit — ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 2.7

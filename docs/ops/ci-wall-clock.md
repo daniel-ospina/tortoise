@@ -392,11 +392,15 @@ today's `5 m`**: `10 + 27 + 6 + 3.03 + 4.23 + 0.38 + 8 = 58.64 m` (×1.5 = 87.96
 S=11 reading only closes that way too — `10 + 29 + 13.64 + 8 = 60.64 m`, ×1.5 = 90.96 m, over the cap
 — where today's `5 m` pre-phase would give 55.64 m and clear it. That is exactly the mechanism the
 paragraph above records: the pre-phase watchdog went `10 m → 5 m` in the `27 m → 32 m` re-pack, so
-`10 + 27 = 5 + 32 = 37` and the two maps' trios COINCIDE at 58.64 m. The copies named in the sentence
-above (`config/ci-surfaces.yml`'s header block and the `test_demo_session_read_exclusion_8290.py` row)
-carry that trio as a DATED SNAPSHOT of the 2026-11-30 map, NOT a second reading of the shipped tree:
-that tree emits **31 m** on a `5 m` pre-phase, so the row above (**57.6 m / 86.5 m / 3.5 m**,
-`5 + 31 + 13.64 + 8 = 57.64 m`) is the live trio and this paragraph's is history. ⛔ THE S=11 FIGURES ARE RECORDED, NOT CARRIED: they are what made the
+`10 + 27 = 5 + 32 = 37` and the two maps' trios COINCIDE at 58.64 m. ⛔ THE TWO SIBLING COPIES ARE
+SNAPSHOTS OF DIFFERENT MAPS, so each is named here with its OWN — attributing both to one of them is how
+a reader who checks the other finds a different minute and stops trusting either: the
+`config/ci-surfaces.yml` HEADER BLOCK carries the trio as a DATED SNAPSHOT of the 2026-11-30 map (its
+own words: `S=12 packs the same map to 27 m`), and the `test_demo_session_read_exclusion_8290.py`
+ROW carries it as a snapshot of the 2026-12-07 sweep head (its own words: `emitted at the 2026-12-07
+sweep head`, a **32 m** emission). NEITHER is a second reading of the shipped tree: that tree emits
+**31 m** on a `5 m` pre-phase, so the row above (**57.6 m / 86.5 m / 3.5 m**,
+`5 + 31 + 13.64 + 8 = 57.64 m`) is the live trio and both snapshots are history. ⛔ THE S=11 FIGURES ARE RECORDED, NOT CARRIED: they are what made the
 raise necessary, not what the shipped map emits. At the 56.64 m total that clause read `84.9 / 5.1`
 before the `#14183` re-cut withdrew it: ⛔ **THIS PARAGRAPH WAS RESTATED AT 84.9 m / 5.1 m UNTIL THE `#14183`
 RE-CUT** — exactly the ROUNDED-SUM path the clause just above forbids — and `origin/main` and this
@@ -422,9 +426,12 @@ emission was **32 m** (`60 − 50.64`), and `8.36 m` before that, on the **28 m*
 the figure has followed the emission every time while the rest of the paragraph was re-cut. Re-derive
 it with the emission rather than restating it, exactly like the trio above.
 (⛔ `10.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 49.64`. The `58.64 m / 2.04 m`
-a sibling copy in `config/ci-surfaces.yml` states is that file's own DATED SNAPSHOT of the 32 m head —
-a different map from the shipped one, not a second reading of it, so the two numbers do not have to
-agree and neither is evidence about the other.)
+the `config/ci-surfaces.yml` copies state is TWO DATED SNAPSHOTS of two different maps, and the copy
+carrying the **32 m** head is the `test_demo_session_read_exclusion_8290.py` ROW (the 2026-12-07 sweep —
+its own words: `emitted at the 2026-12-07 sweep head`) — NOT the header block, which states the same
+trio beside a **27 m** emission of the 2026-11-30 map; a reader who checks the block after this sentence
+finds 27 m there and that is the dated copy it is, not a disagreement. Neither is a second reading of
+the shipped tree, so no number above has to agree with either.)
 `tests/test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step` pins
 that shape — no implicit `actions/cache@` post step anywhere in the job, `~/.cache/uv` written by exactly one `actions/cache/save@` that is time-bounded, `cache-hit`-gated and preceded by a bounded `uv cache prune`, and `~/.cache/pip` restore-only (two other jobs own that key) — and it also holds this section's emitted-watchdog figure to the emission. The watchdog itself comes from
 `uv run python tools/ci_selection.py --emit-push-matrix`, never from `WATCHDOG_FLOOR_MIN`: 19 is the
