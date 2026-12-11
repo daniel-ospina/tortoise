@@ -831,19 +831,29 @@ def make_live_graph_storage_meter(
     the live read is unavailable, so a deployment with no engine still behaves
     exactly as it did before #15822.
 
-    ⛔ THE FALLBACK IS ENFORCED, AND SAYING SO IS THE POINT. A ledger reading is
-    READABLE and stamped, so it is neither absent nor stale — `_stale` is what
-    gives this dimension ``unmeasured_is_unarmed``, and a fallback reading does
-    not take that path. A broken live read therefore REFUSES on the up-to-24 h
-    ledger gauge (which still counts retired graphs): the `#13989` over-refusal
-    returns, ~796 MB against a 102 MB cap measured (`hard_stop=153`). That is the
-    intended trade — the pre-#15822 path restored exactly, the live meter
-    removing the failure mode rather than the fallback hiding it — and
-    `TORTOISE_LIVE_GRAPH_METER=0` chooses it deliberately. ⚠️ An earlier spelling
-    of this paragraph claimed a write door "must not be refused because OUR
-    instrument could not run", which the code has NEVER done; measured by review
-    and pinned by
-    `tests/test_13989_live_eviction_wiring.py::test_a_broken_live_read_enforces_the_ledger_it_falls_back_to`.
+    ⛔ THE FALLBACK IS ENFORCED AS FAR AS THE LEDGER CAN BE, AND THAT IS NOT ONE
+    THING. `_graph_storage_mb` has FOUR outcomes and only the first refuses:
+
+    * a FRESH row (within the dimension's 24 h bound) → a readable, stamped
+      reading, so ``unmeasured_is_unarmed`` does not apply and the gate ENFORCES
+      it. The `#13989` over-refusal returns on the ledger gauge (which still
+      counts retired graphs): ~796 MB against a 102 MB cap measured
+      (`hard_stop=153`);
+    * ``ABSENT`` (no row) and a STALE row → the declared
+      ``unmeasured_is_unarmed``: the write is SERVED;
+    * ``MeterUnavailable`` (a read fault) → also unarmed, for the same reason.
+
+    So a broken live read reproduces the pre-#15822 behaviour *exactly* — including
+    its refusal when the gauge is fresh — and that is the intended trade: the live
+    meter removes the failure mode by making the reading true, not by making the
+    fallback lenient. `TORTOISE_LIVE_GRAPH_METER=0` chooses it deliberately.
+    ⚠️ An earlier spelling of this paragraph claimed a write door "must not be
+    refused because OUR instrument could not run" — which the code has NEVER done
+    — and its first correction then over-corrected in the other direction by
+    naming ``_stale`` as the ONLY unarmed path. Both directions are wrong, which
+    is why the four outcomes are enumerated here and two of them are pinned
+    (`tests/test_13989_live_eviction_wiring.py::
+    test_a_broken_live_read_enforces_a_FRESH_ledger_row_and_is_unarmed_without_one`).
 
     ⛔ ``sdk=None`` (a door that cannot hand over its handle) is an UNAVAILABLE
     live read, not a zero: it falls back, byte-identically to the old path.

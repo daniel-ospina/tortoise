@@ -64,6 +64,20 @@ GRAPH = "org_15822"
 MB_PER_NODE = 10.0
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 
+#: ⛔ A LITERAL STAMP IS A CALENDAR BOMB (#9127, third recurrence). `NOW` is the
+#: fixed instant the HEAT math is evaluated at (`rank_from_usage_signal(now=NOW)`
+#: and the usage entries' `last_served_at`), and it is deliberately frozen. But
+#: the `graph_storage` dimension declares `stale_after_seconds = 24 h`, and the
+#: REAL gate ages every reading it is handed: stamping `NOW` into a reading that
+#: reaches `enforce_allowances` unarms the cap 24 h after `NOW` — the gate then
+#: SERVES the write, and this whole battery inverts (it is registered `core`, so
+#: the leg reddens on its own). Measured at a 24.5 h age: `SERVED (cap unarmed)`.
+#: Every reading a gate sees therefore takes the CLOCK, never `NOW`.
+def _fresh_stamp() -> str:
+    """A `measured_at` the REAL gate can age — the clock, never the frozen NOW."""
+    return datetime.now(UTC).isoformat()
+
+
 
 # ── fakes ───────────────────────────────────────────────────────────────────
 
@@ -101,7 +115,7 @@ class _FakeGraph:
         return GraphStorageReading(
             graph_name=self.name, total_mb=total, indices_mb=0.0, samples=1,
             repeats=1, readings_mb=(total,), min_mb=total, max_mb=total,
-            spread_mb=0.0, measured_at=NOW.isoformat(), ok=True, error=None)
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
 
     def query(self, statement: str, params: dict | None = None) -> object:
         params = params or {}
@@ -178,6 +192,12 @@ class _FakeSDK:
 class _Pins:
     def __init__(self, pinned_keys: set[str]) -> None:
         self._pinned = pinned_keys
+        # ⛔ `.keys` is part of the reading's contract, not an extra: a production
+        # pass resolves a `PinBudget` only when a declaration EXISTS (the operator
+        # tool's own `if pins.keys:`), so a fake without it models a `PinReading`
+        # that cannot be told apart from "no declaration" — and the pass's
+        # budget arm became unreachable behind exactly that absence.
+        self.keys = frozenset(pinned_keys)
 
     def gate_reason(self) -> str | None:
         return None
@@ -268,6 +288,11 @@ def wiring(monkeypatch):
             (lambda candidate: candidate.key not in {"missing"}), (lambda: None)))
     monkeypatch.setattr(
         "tortoise.resident_pin.read", lambda graph, **_kw: _Pins({"pinned"}))
+    # A deployment that DECLARES pins must have a residency window, or the pin
+    # control cannot bound what the declaration claims (`PinBudget.resolve`
+    # raises, and the pass refuses). Set it here so the fixture models a valid
+    # configuration rather than an over-budget claim nobody can measure.
+    monkeypatch.setenv("TORTOISE_CACHE_MAX_NODES", "4096")
     monkeypatch.setattr(
         "tortoise.fallback_snapshot.invalidate_graph",
         lambda name: state["snapshot"].append(name) or 1)
@@ -519,7 +544,7 @@ def test_a_real_projection_evicts_under_the_ENFORCING_handle_guard(monkeypatch):
             return GraphStorageReading(
                 graph_name=proj.graph_name, total_mb=total, indices_mb=0.0,
                 samples=1, repeats=1, readings_mb=(total,), min_mb=total,
-                max_mb=total, spread_mb=0.0, measured_at=NOW.isoformat(),
+                max_mb=total, spread_mb=0.0, measured_at=_fresh_stamp(),
                 ok=True, error=None)
 
         # The projection also holds its own `:Meta` node (40 MB here), so this
@@ -728,7 +753,7 @@ def test_the_pass_stops_on_a_PLATEAU_and_on_its_wall_time_budget():
         return GraphStorageReading(
             graph_name=graph.name, total_mb=100.0, indices_mb=0.0, samples=1,
             repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
-            spread_mb=0.0, measured_at=NOW.isoformat(), ok=True, error=None)
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
 
     plateau = make_room(
         graph, target_mb=0.0, measure=_flat, record_probe=lambda c: True,
@@ -753,7 +778,7 @@ def test_the_pass_stops_on_a_PLATEAU_and_on_its_wall_time_budget():
             graph_name=graph.name, total_mb=value, indices_mb=0.0,
             samples=1, repeats=1, readings_mb=(value,),
             min_mb=value, max_mb=value, spread_mb=0.0,
-            measured_at=NOW.isoformat(), ok=True, error=None)
+            measured_at=_fresh_stamp(), ok=True, error=None)
 
     timed = make_room(
         _FakeGraph({"Point": ["a", "b", "c"]}), target_mb=0.0, measure=_half,
@@ -850,7 +875,7 @@ def test_the_write_door_opens_the_projection_the_live_meter_needs(monkeypatch):
     live = GraphStorageReading(
         graph_name=ORG, total_mb=123.0, indices_mb=0.0, samples=1, repeats=1,
         readings_mb=(123.0,), min_mb=123.0, max_mb=123.0, spread_mb=0.0,
-        measured_at=NOW.isoformat(), ok=True, error=None)
+        measured_at=_fresh_stamp(), ok=True, error=None)
     monkeypatch.setattr(
         "tortoise.graph_storage.measure_org_live_storage",
         lambda org, **_kw: (live, {GRAPH: 123.0}))
@@ -1063,7 +1088,7 @@ def test_an_org_the_gate_SEES_over_stop_is_admitted_once_the_hook_re_measures(
         # First read: the stale, over-stop figure. Every later read: the
         # re-measured, under-target one.
         used = 500.0 if reads["n"] == 1 else 5.0
-        return MeterReading(used=used, measured_at=NOW.isoformat())
+        return MeterReading(used=used, measured_at=_fresh_stamp())
 
     hook_calls = []
 
@@ -1191,7 +1216,8 @@ def test_the_org_total_never_omits_the_graph_the_door_writes(monkeypatch):
         "the snapshot omitted the graph the door writes")
 
 
-def test_a_broken_live_read_enforces_the_ledger_it_falls_back_to(monkeypatch):
+def test_a_broken_live_read_enforces_a_FRESH_ledger_row_and_is_unarmed_without_one(
+        monkeypatch):
     """⛔ The fallback is ENFORCED — the docstring said the opposite, and it cost a review round.
 
     `make_live_graph_storage_meter(sdk=None)` is the documented "a door that
@@ -1208,7 +1234,7 @@ def test_a_broken_live_read_enforces_the_ledger_it_falls_back_to(monkeypatch):
     # The #13989 measurement: 796 MB of ledger against a 102 MB pro cap.
     monkeypatch.setattr(
         "tortoise.allowance_gate._graph_storage_mb",
-        lambda org: MeterReading(used=796.0, measured_at=NOW.isoformat()))
+        lambda org: MeterReading(used=796.0, measured_at=_fresh_stamp()))
 
     limits = {"org_id": ORG, "max_graph_storage_mb": 102}
     with pytest.raises(QuotaExceededError) as refused:
@@ -1218,3 +1244,16 @@ def test_a_broken_live_read_enforces_the_ledger_it_falls_back_to(monkeypatch):
 
     assert refused.value.limit == pytest.approx(153.0), refused.value   # 1.5x hard stop
     assert refused.value.used == pytest.approx(796.0), refused.value
+
+    # ⛔ THE OTHER ARM: an ABSENT ledger row is the dimension's declared
+    # `unmeasured_is_unarmed`, so the write is SERVED. Pinning only the refusal
+    # would tell a reader the fallback always refuses — the same over-claim in
+    # the other direction.
+    from tortoise.allowance_gate import ABSENT
+
+    monkeypatch.setattr(
+        "tortoise.allowance_gate._graph_storage_mb", lambda org: ABSENT)
+    assert enforce_allowances(
+        limits, org_id=ORG, resource="points",
+        meters={"graph_storage": make_live_graph_storage_meter(None)}) is None, (
+        "an unrunnable instrument with no ledger row must serve the write")

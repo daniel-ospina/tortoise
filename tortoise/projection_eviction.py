@@ -1631,6 +1631,19 @@ def _run_production_pass(
             "to sweep without an order", org_id)
         return False
 
+    # ⛔ THE BUDGET ARM MUST BE ARMED, OR `gate_reason` CANNOT SEE IT (review P2).
+    # `PinReading.over_budget()` returns ``None`` when no budget was supplied, so
+    # reading the declaration without one made the over-budget refusal
+    # UNREACHABLE on the door that runs unattended on customer writes — while the
+    # operator tool (`tools/cache_evict.py`) resolves a `PinBudget` and RE-READS
+    # with it for the same control. ⛔ AND THE BUDGET IS RESOLVED ONLY WHEN A
+    # DECLARATION EXISTS, which is exactly what that tool does (`if pins.keys:`):
+    # `PinBudget.resolve()` raises when no window is configured, and resolving it
+    # unconditionally would refuse EVERY sweep on a deployment that has never
+    # declared a pin — trading an unreachable refusal for an INERT eviction, the
+    # defect class this whole change exists to remove. A declaration that exists
+    # but whose budget cannot be resolved IS a refusal: an unmeasured pin
+    # footprint is the fail-open direction on the one field a sweep reads.
     try:
         pins = resident_pin.read(raw_graph)
     except Exception:
@@ -1639,6 +1652,41 @@ def _run_production_pass(
             "— refusing to sweep (a sweep that cannot see the pins deletes "
             "them)", org_id, exc_info=True)
         return False
+    if pins.keys:
+        # ⛔ THE WINDOW IS THE EXECUTOR'S OWN (`TORTOISE_CACHE_MAX_NODES`), so the
+        # budget is checked against the bound this sweep actually enforces rather
+        # than a second spelling of it. ⛔ AND WHEN NO WINDOW IS CONFIGURED THERE IS
+        # NO BOUND TO VIOLATE — the executor is unbounded by entries, so an
+        # over-budget claim has nothing to be over — and `PinBudget.resolve()`
+        # RAISES in that state. Refusing there would make every sweep on such a
+        # deployment inert, which is the defect class this whole change exists to
+        # remove; so the arm is applied exactly where it is meaningful and its
+        # absence is stated rather than assumed.
+        try:
+            from .cache_evictor import EvictionPolicy
+
+            window = EvictionPolicy.resolve().max_nodes
+        except Exception:
+            window = None
+        if window is None:
+            _logger.info(
+                "projection eviction: %s declares resident pins and no cache "
+                "window is configured (%s), so the pin budget's invariant has no "
+                "bound to check — the declaration is honoured as read",
+                org_id, "TORTOISE_CACHE_MAX_NODES")
+        else:
+            try:
+                pins = resident_pin.read(
+                    raw_graph,
+                    budget=resident_pin.PinBudget.resolve(window_nodes=window))
+            except Exception:
+                _logger.warning(
+                    "projection eviction: %s declares resident pins but their "
+                    "budget cannot be resolved against the enforced window (%d) "
+                    "— refusing to sweep (honouring an over-budget claim lets "
+                    "pins take over the fast layer)", org_id, window,
+                    exc_info=True)
+                return False
     gate_reason = pins.gate_reason()
     if gate_reason:
         _logger.warning(
