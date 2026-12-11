@@ -25,7 +25,11 @@ answers, page 100 fails), so a single pass cannot even ENUMERATE the backlog it 
 supposed to drain. Deleting the RUN deletes its artifacts, its logs and its check-runs in
 ONE request (`DELETE /actions/runs/{id}`), and the run listing takes a `created=<cutoff`
 filter, so the work is proportional to RUNS (thousands), not to artifacts (hundreds of
-thousands). That is the difference between ~40 hours of API budget and ~7.
+thousands). That is the difference between work proportional to RUNS (thousands of
+requests) and work proportional to ARTIFACTS (hundreds of thousands) — the duration it
+implies is derived ONCE, in `docs/ops/ci-storage-retention.md` §4 (~12 days on the repo
+token's 1,000 requests/hour), and deliberately not restated here, so the two cannot
+contradict each other again.
 
 The retention windows now declared in the workflows are what keeps the backlog from
 regrowing; this tool is the drain, and it is idempotent — a second pass finds nothing.
@@ -112,6 +116,10 @@ API_VERSION = "2022-11-28"
 DEFAULT_CACHE_TARGET_BYTES = 9 * 1024**3
 #: Runs older than this are drained. 7 days is >1,700x the window the only cross-run
 #: artifact consumer (`ci-timing.yml`'s weekly sample of the LATEST push run) needs.
+#: The open-PR listing's page bound (100 PRs/page). A cap REACHED with a full last page
+#: is REFUSED rather than silently shortening the set — see `_open_pull_request_heads`.
+_OPEN_PR_PAGE_CAP = 10
+
 DEFAULT_RUN_KEEP_DAYS = 7
 #: ⛔ THE BUDGET IS 1,000 REQUESTS/HOUR PER REPOSITORY — that is `GITHUB_TOKEN`'s
 #: documented limit, NOT the 5,000/hour a PAT gets, and this tool is normally run with the
@@ -289,7 +297,20 @@ def _open_pull_request_heads(repo: str, *, token: str) -> set[str]:
     """
     heads: set[str] = set()
     page = 1
-    while page <= 10:
+    while True:
+        if page > _OPEN_PR_PAGE_CAP:
+            # ⛔ The cap was reached with a FULL last page, so the open-PR set may be
+            # TRUNCATED. This is the one enumeration whose truncation makes `prune_runs`
+            # delete an OPEN PR's runs — taking their check-runs with them, which the
+            # module docstring calls a bigger defect than the bill it saves. The same file
+            # refuses to fold a bounded enumeration to "converged" for
+            # `workflow_runs`/`actions_caches`, and reports `truncated` for the run cap;
+            # this arm gets the same treatment instead of a silent short set.
+            raise Unmeasured(
+                f"open-PR listing reached its {_OPEN_PR_PAGE_CAP}-page cap with a FULL "
+                "last page — the open-PR set may be truncated, so a live PR's runs cannot "
+                "be told from history. Raise the cap before draining."
+            )
         status, payload = _request(
             "GET", f"/repos/{repo}/pulls?state=open&per_page=100&page={page}", token=token
         )
