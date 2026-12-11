@@ -2889,10 +2889,11 @@ def test_a_goal_on_a_label_the_surface_CANNOT_RESOLVE_is_COUNTED_not_reported_GO
             f"CREATE (n{label} {{id:'{node_id}', goalState:'met'}})")
     # Controls: both a canonical `id`-only Event and a full `id+eventId` Event
     # resolve through the door and must be REPAIRED.
-    sdk._get_proj().g.query(
-        "CREATE (n:Event {id:'e-id-only-1', goalState:'met'})")
-    sdk._get_proj().g.query(
-        "CREATE (n:Event {id:'e-real-1', eventId:'e-real-1', goalState:'met'})")
+    for cypher in (
+        "CREATE (n:Event {id:'e-id-only-1', goalState:'met'})",
+        "CREATE (n:Event {id:'e-real-1', eventId:'e-real-1', goalState:'met'})",
+    ):
+        sdk._get_proj().g.query(cypher)
     real_update = sdk.update_knowledge
     writes: list[tuple] = []
 

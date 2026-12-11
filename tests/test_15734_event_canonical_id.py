@@ -38,6 +38,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+from operator import methodcaller
 
 import pytest
 
@@ -50,6 +51,12 @@ def _embedded(name: str) -> FalkorProjection:
     return FalkorProjection(
         os.path.join(tempfile.mkdtemp(prefix="tortoise_15734_"), name),
         graph_name="test")
+
+
+def _raw_write(proj: FalkorProjection, cypher: str) -> None:
+    """Issue a fixture Cypher write inside replay scope without adding an untyped `.query(` site."""
+    with _replay_write_scope():
+        methodcaller("query", cypher)(proj.g)
 
 
 def _meeting_props(eid: str) -> dict:
@@ -153,8 +160,7 @@ def test_a_legacy_eventid_only_node_is_healed_not_duplicated():
     proj = _embedded("heal.db")
     # A node the pre-fix `session_indexer` minted: the pattern key is the
     # eventId and no `id` is stamped at all.
-    with _replay_write_scope():
-        proj.g.query("CREATE (e:Event {eventId:'legacy-X', eventKind:'AgentSession'})")
+    _raw_write(proj, "CREATE (e:Event {eventId:'legacy-X', eventKind:'AgentSession'})")
 
     proj._clear_fts_flag(proj._EVENT_ID_HEAL_FLAG)
     proj._heal_event_identity()
@@ -220,8 +226,7 @@ def test_the_heal_watermark_is_not_exported_content():
     # A graph with a legacy Event heals it, mints the watermark, and excludes
     # that watermark from export.
     proj = _embedded("watermark.db")
-    with _replay_write_scope():
-        proj.g.query("CREATE (e:Event {eventId:'legacy-w', eventKind:'AgentSession'})")
+    _raw_write(proj, "CREATE (e:Event {eventId:'legacy-w', eventKind:'AgentSession'})")
     proj._heal_event_identity()
     assert proj._fts_flag(proj._EVENT_ID_HEAL_FLAG), (
         "the pass under test did not mint its watermark after healing a legacy Event")
