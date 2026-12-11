@@ -2479,6 +2479,37 @@ _DYNAMIC_NAMES = frozenset(
 )
 
 
+def _mention_kind(node: ast.AST) -> str:
+    """Name what the offending line actually HOLDS, so the refusal is true of that line.
+
+    ⛔ ONE NOUN FOR EVERY ARM WAS A FALSE STATEMENT, not a style problem: the arms are not all
+    bindings. A star import binds nothing this file can name (only the target module knows), the
+    dynamic family is refused at a CALLEE or a READ, an `ast.keyword` / `ast.arg` is a parameter
+    rather than a binding of `__all__`, and a bare string literal is not a binding either.
+    MEASURED before this helper existed: `exec("__all__ = [...]")` and `print(exec)` each
+    reported "line 2 holds a binding", which is not what those lines do (#15860 review).
+    """
+    if isinstance(node, ast.alias):
+        return "a star import" if node.name == "*" else "an import alias"
+    if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar, ast.MatchMapping)):
+        return "an except/match capture"
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return "a def/class named `__all__`"
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return "a global/nonlocal declaration"
+    if isinstance(node, ast.arg):
+        return "a parameter named `__all__`"
+    if isinstance(node, ast.keyword):
+        return "a keyword argument named `__all__`"
+    if isinstance(node, ast.Attribute):
+        return "an attribute read of `__all__`"
+    if isinstance(node, ast.Constant):
+        return "the bare string literal `__all__`"
+    if isinstance(node, ast.Name):
+        return "a call to or read of a dynamic builtin"
+    return "a construct"
+
+
 def _refuse_mention(origin: str, lineno: int, kind: str) -> NoReturn:
     """The one refusal every unreplayable mention of ``__all__`` funnels through.
 
@@ -2673,7 +2704,7 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
                 and node.value in _DYNAMIC_NAMES
             )
         ):
-            _refuse_mention(origin, getattr(node, "lineno", 0), "a binding")
+            _refuse_mention(origin, getattr(node, "lineno", 0), _mention_kind(node))
 
     if names is None:
         raise SystemExit(f"no top-level `__all__` in {origin}")

@@ -258,6 +258,31 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         assert "__all__" in message and "<assert>" in message, excinfo.value
 
 
+def test_the_refusal_names_what_the_offending_line_actually_holds():
+    """⛔ THE DIAGNOSTIC IS THE PRODUCT on the required `surface-guard` step: it is all the
+    operator gets, and a wrong noun sends them to the wrong line.
+
+    One noun ("a binding") was reported for every arm, which is false for the shapes this
+    reader exists to refuse: a star import binds nothing this file can name, the dynamic family
+    is refused at a CALLEE or a READ, and a bare `__all__` STRING is not a binding either.
+    MEASURED before the fix: `exec("x")` and `print(exec)` each reported "line 2 holds a
+    binding". The assertions are on the noun, not on the wording around it (#15860 review).
+    """
+    for src, expected in (
+        ('__all__ = ["a"]\nfrom _surface import *', "a star import"),
+        ('__all__ = ["a"]\nfrom _surface import __all__', "an import alias"),
+        ('__all__ = ["a"]\nprint(exec)', "a call to or read of a dynamic builtin"),
+        ('__all__ = ["a"]\n_y = m.__all__', "an attribute read of `__all__`"),
+        ('__all__ = ["a"]\nf(__all__=1)', "a keyword argument named `__all__`"),
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            privatise._declaration_names_from_source(src, origin="<noun>")
+        message = str(excinfo.value)
+        assert expected in message, (src, message)
+        assert "holds a binding" not in message, (
+            "the one-noun message is back: these lines do not bind `__all__`", src, message)
+
+
 def test_check_refuses_a_base_whose_map_is_empty(monkeypatch, capsys):
     """⛔ THE F3 REGRESSION ARM: an empty map is a RED (exit 2), never a passing zero.
 
