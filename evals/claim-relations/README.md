@@ -145,6 +145,33 @@ RUN COUNT IS TWO, EXCEPT WHERE THE CELL IS ITSELF A RANGE** — an earlier cut o
 quoted an aggregate `74-76/83 = 89-92 %` that no single run produced; the row above is
 the artefact, and it is what a re-run should be compared against.
 
+⛔ **THE RECALL REPRODUCES THE OWNER APPROVAL; THE FALSE-ALARM RATE DOES NOT, AND THE
+DELTA IS STATED HERE INSTEAD OF BEING LEFT FOR A READER TO FIND BY FETCHING THE
+APPROVAL.** The decision that authorises this seam
+([`#14198` comment 7597462470](https://github.com/daniel-ospina/tortoise/issues/14198#issuecomment-7597462470))
+records `evals/claim-relations` as **`15–16/17` conflicts, `10/10` replacements,
+`2–3/56` false alarms (`1–2/55` excluding the relabelled `report-028`)** — **238 pairs,
+3 independent repeats, `deepseek-flash`, in an OFFLINE lab harness**. The row above is
+the IN-REPO harness: the same 83 cases and, once `report-028` moved to `replace`, the
+SAME 55-nothing denominator — but **two runs, not three**, and not the lab's 238-pair
+corpus. On that shared denominator the two ranges **do not overlap at all**: approved
+`1–2`, shipped `4–6`. The recall delta (`13-15` against `15-16`) is inside the run-to-run
+wobble this row already declares; the precision delta is not.
+
+⚠️ **The CAUSE of the precision delta is NOT isolated, and this document does not
+get to invent one.** What is measured is the SIZE and the DIRECTION: at least twice the
+approved false-alarm maximum, on a mechanism whose recall is the approved design's. The
+named candidates, none of them tested here: a different harness and population (83
+in-repo cases / 2 runs against 238 lab pairs / 3 repeats), a re-cut prompt since the lab
+run, and a provider snapshot. One class is not a candidate but a KNOWN new surface —
+`polarity-001` (a past-belief cue over a pair where nothing is ruled out) is an
+over-write the approved numbers could not contain, because the retired parser answered
+`neutral` on reported belief BEFORE any model was asked and this seam now asks. Its
+price is the recall this PR bought, and it is carried in the residuals below rather than
+netted out here. ⛔ Re-measuring the lab harness is what would settle it; until then a
+reader comparing this row with the approval is reading a real, unexplained gap, not a
+rounding difference.
+
 The false alarms, BY CLASS — the UNION over the runs on this box, because naming them
 "report-vs-world and its neighbours" hid the one that matters. ⛔ **The SET moves between
 runs as well as the count: 4, 5 and 6 were each observed for the same command on this box**
@@ -154,7 +181,7 @@ table):
 | case | shape | what it is |
 |---|---|---|
 | `subjective-003/004` | *"the service is fast" / "slow"* | aesthetic; the `#14924` ruling says these ARE correctly recorded as disagreements |
-| `report-005` | record vs world | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — a witness contradicting an unattributed world claim |
+| `report-005` | record content vs world (rule 2) | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — **the speaker is the LEASE, not a witness**: one record's stated content set against an unattributed world claim, which rule 2 answers `neutral`. It is carried here as an alarm the seam OVER-WROTE, not as a witness-vs-record pair |
 | `report-015` | **multi-valued target** (rule 1) | *"the lease says the landlord pays Alice"* / *"…pays Bob"* — `author: same`, ONE record: a landlord can pay two people, so a swapped name is not one slot with two values (it is NOT a witness-vs-record pair, which rule 2 keeps as `contradiction`) |
 | `report-021` *(intermittent)* | **reversed-order update** | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, but the label is positional ("B updates A"), so a `replacement` here marks the FRESH value superseded |
 | `polarity-001` *(intermittent)* | **past-belief cue over a COMPATIBLE pair** | *"the nightly job performs hot-region compaction"* / *"the nightly job was believed to be routine maintenance"* — two DIFFERENT predicates, both true; the confirm prompt's `was believed to be X` keep-rule is meant for a belief the current reality RULES OUT, and here nothing is ruled out |

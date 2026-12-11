@@ -2227,6 +2227,38 @@ def _ordered_identity(text: object) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", "", str(text or "").lower())).strip()
 
 
+#: The provenance sentence a CROSS-source pair carries, and it states BOTH halves of the
+#: ``#14924`` owner ruling — no more and no less.
+#:
+#: ⛔ **THE NEGATIVE HALF is the hard invariant Guard 5 enforces**: one party cannot
+#: update another party's claim, so a ``replacement`` across two sources is downgraded
+#: to a ``contradiction``.
+#:
+#: ⛔ **THE POSITIVE HALF IS SCOPED, and it used to over-extend the ruling.** The ruling's
+#: own boundary (relayed as ``#14924`` comment ``7364569946`` and carried in
+#: ``evals/claim-relations/README.md``) is that it does **not** reach *"hedges, reports of
+#: what someone said, or vague-vs-precise pairs — those stay nothing"*. The sentence this
+#: replaces said *"if incompatible, choose contradiction"* for EVERY cross-source pair,
+#: which is the whole report-vs-world class — and the seam's own two prompts say the
+#: opposite for exactly that class (``llm_choice._SYSTEM_NLI_FAST``'s ``neutral`` clause:
+#: *"one witness/person's report … against an unattributed world claim"*;
+#: ``_SYSTEM_NLI_CONFIRM_REASONED`` rule 2: *"one report/record against an unattributed
+#: world fact, is neutral"*). Three shipped instructions cannot give three answers about
+#: one class, so the positive half now names the shape the ruling actually covers — two
+#: IMPERSONAL official records disagreeing on one factual slot — and hands reports and
+#: witnesses to ``neutral``.
+#:
+#: What the eval measured when the un-narrowed clause shipped: ``report-005`` (*"The 2026
+#: lease says the office is in Porto."* / *"The office is in Lisbon."*) was recorded as a
+#: false assertion, i.e. the expensive direction.
+_CROSS_SOURCE_PROVENANCE = (
+    "DIFFERENT authors/sources — never a `replacement`: one party cannot update "
+    "another party's claim. Two impersonal official records disagreeing about one "
+    "factual slot is a `contradiction`; but a report of what a record or a person "
+    "says, set against an unattributed world claim, or one witness against another, "
+    "is `neutral` — do not judge a report by whether the world agrees with it.")
+
+
 def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     """The provenance sentence the seam's user message carries — the model's ONE hint.
 
@@ -2234,7 +2266,12 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     different sources disagreeing is a CONFLICT, never a replacement — one party cannot
     update another party's claim. It is stated to the model because a one-token answer
     has no room to work it out, and it is ENFORCED in code below (:func:`_triage_one`'s
-    Guard 4): a prompt is a hint, a hard invariant is a gate.
+    Guard 5): a prompt is a hint, a hard invariant is a gate.
+
+    ⛔ The sentence is RETURNED FROM ONE CONSTANT (:data:`_CROSS_SOURCE_PROVENANCE`) so the
+    two cross-source arms cannot drift apart, and so its SCOPE is argued once, next to the
+    ruling's boundary — the defect this closes is an instruction that told the model to
+    write a conflict on the report class the ruling excludes (see the constant's docstring).
 
     The three shapes are named apart because two of them are measurements and one is an
     assumption (:func:`_same_source`'s both-unstated arm). A caller whose items carry no
@@ -2242,14 +2279,12 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     the sides, which is what the code then relies on.
     """
     if scope.get("same_author") is False:
-        return ("DIFFERENT authors/sources (never replacement; if incompatible, "
-                "choose contradiction).")
+        return _CROSS_SOURCE_PROVENANCE
     src_a, src_b = a.get("source_ref"), b.get("source_ref")
     if src_a and src_b and str(src_a) == str(src_b):
         return "SAME standing source/conversation."
     if src_a or src_b:
-        return ("DIFFERENT authors/sources (never replacement; if incompatible, "
-                "choose contradiction).")
+        return _CROSS_SOURCE_PROVENANCE
     return ("No source identity distinguishes the two sides (treat them as one "
             "conversation; a replacement still needs an explicit update cue).")
 
@@ -2263,7 +2298,7 @@ def _triage_one(
 ) -> dict:
     """One pair's verdict + the cosine baseline it is reported against.
 
-    ⛔ **FOUR GUARDS, IN THIS ORDER, AND NOTHING ELSE DECIDES** — the lean seam that
+    ⛔ **FIVE GUARDS, IN THIS ORDER, AND NOTHING ELSE DECIDES** — the lean seam that
     replaces ``#15646``'s attribution parser (*"a report is not a claim"*) and
     ``#15645``'s clause-scoped continuity reader. Both were built to answer one
     question — *"what is each statement ABOUT, and does one replace the other?"* — with
@@ -2274,19 +2309,27 @@ def _triage_one(
     enumerate English loses to the model that reads it, and every spelling it misses is a
     silent miss in the DROP direction.
 
-    1. **Exact ordered identity** (:func:`_ordered_identity`) — the same statement twice
-       is an entailment and costs no call. ⛔ Ordered, so an opposite comparison is not
-       swallowed (:func:`_ordered_identity` has the measurement).
-    2. **The deterministic arithmetic leg** — :func:`constraint_incompatibility.check_pair`
-       runs BEFORE ANY MODEL and is untouched (#14924): when the numbers make two claims impossible
-       together there is nothing left to judge, and a lexical read cannot see it anyway
-       (*"60 % of the budget"* / *"70 % of the budget"* share almost every word).
-    3. **The unified 4-way seam** when a model is supplied — one question, four labels,
-       with provenance stated. Both the ``jev`` rung and the caller's ``escalate`` model
-       are accepted and are asked the IDENTICAL question.
-    4. **The provenance invariant, in code** — a ``replacement`` across two different
-       sources is DOWNGRADED to ``contradiction``. Different sources never replace each
-       other (#14924): the prompt is told, and the gate enforces it anyway.
+    The numbers below are the SAME numbers the code's own ``Guard N`` comments use, so a
+    reader can map this list onto the source without guessing (``#15808`` review cycle 8:
+    this list said "FOUR" and numbered the seam 3 and the provenance gate 4, while the
+    code labels five arms and calls the seam ``Guard 4`` — every reference off by one).
+
+    1. **Guard 1 — exact ordered identity** (:func:`_ordered_identity`) — the same
+       statement twice is an entailment and costs no call. ⛔ Ordered, so an opposite
+       comparison is not swallowed (:func:`_ordered_identity` has the measurement).
+    2. **Guard 2 — the deterministic arithmetic leg** —
+       :func:`constraint_incompatibility.check_pair` runs BEFORE ANY MODEL and is
+       untouched (#14924): when the numbers make two claims impossible together there is
+       nothing left to judge, and a lexical read cannot see it anyway (*"60 % of the
+       budget"* / *"70 % of the budget"* share almost every word).
+    3. **Guard 3 — no model, no guess** — with neither a ``decider`` nor an ``escalate``
+       callable the pair is HELD and nothing is written.
+    4. **Guard 4 — the unified 4-way seam** when a model is supplied — one question, four
+       labels, with provenance stated. Both the ``jev`` rung and the caller's ``escalate``
+       model are accepted and are asked the IDENTICAL question.
+    5. **Guard 5 — the provenance invariant, in code** — a ``replacement`` across two
+       different sources is DOWNGRADED to ``contradiction``. Different sources never
+       replace each other (#14924): the prompt is told, and the gate enforces it anyway.
 
     ⛔ **NO LEGACY REGEX ARM INTERCEPTS A PAIR BEFORE THE MODEL.** That is the defect this
     replaces: ``_attribution_decides``, the state leg and the continuity refusal each

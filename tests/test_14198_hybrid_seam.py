@@ -154,6 +154,42 @@ class TestTheUnifiedQuestion:
             "the same-source and cross-source questions carry the SAME provenance "
             "sentence, so the model is not told the fact Guard 5 enforces")
 
+    def test_the_cross_source_hint_does_NOT_tell_the_model_to_contradict_a_REPORT(
+            self) -> None:
+        """⛔ THE RULING'S BOUNDARY, pinned on the class it EXCLUDES (``#14924``).
+
+        A record's stated content against an unattributed world claim is ``neutral`` —
+        both shipped prompts say so (``llm_choice._SYSTEM_NLI_FAST``'s ``neutral``
+        clause, ``_SYSTEM_NLI_CONFIRM_REASONED`` rule 2), and the ruling's own boundary
+        (carried in ``evals/claim-relations/README.md``) excludes *"reports of what
+        someone said"* from the disagreement rule.
+
+        The provenance hint used to append *"if incompatible, choose contradiction"* to
+        EVERY cross-source pair, which is exactly that class — ``report-005`` is its
+        fixture and the eval measured it as a FALSE ASSERTION, the expensive direction.
+        Three shipped instructions cannot give three answers about one class.
+
+        ⛔ What is pinned is the LABEL the hint must point the class at, and the absence
+        of the over-extending clause — not the sentence: an eval re-measure may reword
+        the hint at unchanged behaviour without reddening this.
+        """
+        calls: list[dict] = []
+        dispatch_connections(
+            batch("The 2026 lease says the office is in Porto.",
+                  "The office is in Lisbon.",
+                  source_a="capture-a", source_b="capture-b"),
+            escalate=stub_label(NLI_NEUTRAL, calls=calls))
+        nli = [c for c in calls if str(c["item_id"]).startswith("nli:")]
+        assert len(nli) == 1, calls
+        prose = nli[0]["text"].split("Provenance:", 1)[1].lower()
+        assert NLI_NEUTRAL in prose, (
+            "the cross-source hint does not name `neutral`, so the report-vs-world "
+            "class has no instruction that agrees with the shipped prompts: " + prose)
+        assert "if incompatible, choose contradiction" not in prose, (
+            "the hint still tells the model to contradict every incompatible "
+            "cross-source pair, which over-extends the ruling into the class its own "
+            "boundary excludes: " + prose)
+
     @staticmethod
     def _offered(source_a: str, source_b: str) -> dict:
         """The ONE `nli:` question `dispatch_connections` asked, as the stub saw it."""

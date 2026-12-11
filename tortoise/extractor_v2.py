@@ -1350,10 +1350,22 @@ def _s3_dispatch_escalate_enabled() -> bool:
     then confirms every proposed write (``124-125 calls``). Quoting the old row for this
     slot understated the shipped default's cost ~18x.
 
+    ⚠️ **DO NOT QUOTE THIS ROW AS REPRODUCING THE OWNER APPROVAL.** The decision that
+    authorises the seam (``#14198`` comment ``7597462470``) records ``15–16/17`` conflicts,
+    ``10/10`` replacements and ``2–3/56`` false alarms (``1–2/55`` excluding
+    ``report-028``) for a **238-pair offline lab harness, 3 repeats**. The row above is
+    this repo's **83-case harness, 2 runs**: its RECALL is the approved design's, but on
+    the same 55-nothing denominator its false-alarm range (``4–6``) does not overlap the
+    approved ``1–2``. The delta and its untested candidate causes are stated in
+    ``evals/claim-relations/README.md`` — this docstring is a pointer, not the record.
+
     The false alarms, BY CLASS (the README carries the table; ids from the run's own
     ``false_alarm`` list): ``subjective-003/004`` are the aesthetic pairs the ``#14924``
-    ruling says ARE correctly recorded as disagreements; ``report-005`` is record-vs-world;
-    ``report-015`` is record-vs-record; ``report-021`` (INTERMITTENT) is a
+    ruling says ARE correctly recorded as disagreements; ``report-005`` is one RECORD's
+    stated content against an unattributed world claim (the speaker is *the lease*, not a
+    witness — rule 2 answers ``neutral``, so the alarm is an over-write); ``report-015`` is
+    ONE record with a multi-valued target (``author: same``), which rule 1 answers
+    ``neutral``; ``report-021`` (INTERMITTENT) is a
     **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") — the
     update cue is on A, but the label is positional, so a ``replacement`` there names the
     FRESH value superseded; and ``polarity-001`` (INTERMITTENT) is a **past-belief cue over
