@@ -212,6 +212,11 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         '__all__ = ["a", "b"]\nexec("__all__ = [\\"a\\", \\"c\\"]")',
         '__all__ = ["a", "b"]\neval("__all__")[1] = "c"',
         '__all__ = ["a", "b"]\ngetattr(None, "__all__")[1] = "c"',
+        # the ONLY case where `getattr`'s membership in `_DYNAMIC_NAMES` is load-bearing: its
+        # name argument is ASSEMBLED, so it is not an exact-string Constant and no other arm
+        # catches it. Without this row, deleting `getattr` from `_DYNAMIC_NAMES` leaves the
+        # whole suite green (#15860 round-6 review).
+        '__all__ = ["a", "b"]\ngetattr(None, "__al" + "l__").append("z")',
         # one hop of aliasing around the dynamic family — an `ast.alias` or a Name is the same
         # escape as the direct callee, and each was measured answering a stale set that is
         # count-preserving against the right one
