@@ -266,11 +266,14 @@ symbol pair this guard does check: the writers' retired-key allowlist
 `_DOC_RETIRED_KEYS` in `projection/entities.py`, located by
 `grep -nF '_DOC_RETIRED_KEYS: frozenset' tortoise/projection/entities.py`, which
 returns that one line — ⛔ THE GREP IS THE POINTER AND NO NUMBER IS STATED HERE, deliberately:
-that declaration has been re-pinned seven times (`1584` at `4f68a2aa7`, then `2257`, `2297`,
-`2313`, `2343`, `2363` (`#14596`), `2379` (`#14567`), `2383` — the value `origin/main`
-carried before this cut) because this module keeps growing above
-it on commits that touch nothing on this map, so a number written here is stale by the next
-merge. The assertion that used to red on that drift is GONE under the owner's 2026-12-03 test
+that declaration keeps moving because this module grows above it on commits that touch nothing on
+this map, so a number written here is stale by the next merge. (Not hypothetical: this sentence's
+previous form closed with a LIST of the declaration's past positions, and a walk of the file's
+history (`_DOC_RETIRED_KEYS: frozenset`, over every commit that touches it) found the list wrong in
+both directions — it stopped at `2379`/`2383` while the declaration had already run on to `2397` and
+then `2419` (`2419 - 2383` = the 36 lines of drift that reddened the pin the ruling below deleted),
+and it carried a `2313` that was that line in no commit reachable from HEAD.) The assertion that
+used to red on that drift is GONE under the owner's 2026-12-03 test
 ruling (“a test that reads a doc, a citation, a line number … reddens on any unrelated commit,
 so its only repair is extending it: that is the re-pin treadmill — delete it”; tracking
 tortoise#14948), and this sentence now names the durable reading instead of a
