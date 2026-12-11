@@ -108,6 +108,30 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: Non-vacuity of the map: `SWEEP_BASE` holds this many off-surface methods, and a check that
 #: derived a different number is answering about a different tree. A count that silently went to
 #: zero is the vacuous pass again, one level up.
+#:
+#: ⛔ RE-PIN vs RE-DERIVE — THE COLLISION IS RECORDED HERE SO IT IS NOT RE-TIDIED (#15860).
+#: The map's two halves were read from two eras: `rename_map(rev=SWEEP_BASE)` took
+#: `tortoise/sdk.py` at the pinned rev but `approved_methods()` from the WORKING TREE, so a name
+#: RETIRED from the declaration after the base was cut entered the map with no new off-surface
+#: method existing at the base. `#15842` (`de5de0f83f39d`) widened row 16 from
+#: `mine_knowledge_from_session` to `ingest_knowledge` in `tortoise/__all__.py`, and the method is
+#: still a public `def` at `28ca66878d7c`, so the mixed read derived 67.
+#: TWO FIXES EXISTED, and each is green only when it owns BOTH halves of the pair:
+#:   * RE-PIN → 67 — keep the working-tree declaration and raise the pin. The map's size then moves
+#:     with every unrelated declaration merge: the re-pin treadmill this pin exists to stop.
+#:   * RE-DERIVE → 66 — read the declaration AT the rev too. The map is purely historical and its
+#:     size is a function of ONE tree (#15860, #15840, #15862).
+#: THIS TREE TAKES 66. `main` landed the 67 pin (#15886) on top of an `approved_methods(rev)` that
+#: ALSO reads at the rev — a mixed pair — so `--check` exits 2 there. MEASURED on `origin/main` at
+#: `aa31e7de365b`: `VACUOUS CHECK … holds 66 name(s), expected exactly 67`; the same `--check`
+#: exits 0 on this tree. The call-site repair that argued for 67 (`#15871`'s six sites) is carried
+#: by BOTH sides of this merge — the five evidence scripts are re-pointed to `ingest_knowledge` and
+#: `tests/test_15761_ingest_knowledge.py` asserts through `operator.attrgetter` — so it is no
+#: longer a difference between the two.
+#: ⛔ `--apply` IS NOT THE REMEDY for a post-base retirement: `rename_map` derives `_<name>`
+#: mechanically, and for a door retired FORWARD (`mine_knowledge_from_session` → `ingest_knowledge`,
+#: body at `_capture_session`) the private spelling exists nowhere. Re-point the call site; do not
+#: "fix" a 66→67 drift by re-pinning.
 SWEEP_NAMES = 66
 
 #: The residue the sweep REFUSED to guess at, pinned as `(rows, digest)` over the sorted rows so
@@ -2432,36 +2456,54 @@ DECLARATION = ROOT / "tortoise" / "__all__.py"
 def approved_methods(rev: str | None = None) -> set[str]:
     """The owner-approved set, read from the declaration — never re-typed here.
 
-    `rev` reads the declaration AT THAT REVISION, and anything derived from the pinned
-    `SWEEP_BASE` must pass it (#15860). `rename_map(SWEEP_BASE)` asks what the sweep was
-    applied WITH, so pairing the pinned SDK source with the WORKING TREE's approved set made
-    the map's size a function of unrelated merges: `#15842` renamed one approved name
-    (`mine_knowledge_from_session` -> `ingest_knowledge`, row 16), the base's 66 became 67,
-    and `--check` refused `VACUOUS CHECK` on `main` and on every open PR. `None` keeps the
-    working tree, which is the shape every CURRENT-tree grader (`sdk_standin_classes`) wants.
-    """
-    if rev is None:
-        import importlib.util
+    ``rev`` reads `tortoise/__all__.py` at that revision instead of the working tree.
 
-        spec = importlib.util.spec_from_file_location("_sweep_approved_declaration", DECLARATION)
-        assert spec is not None and spec.loader is not None
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return set(module.__all__) - {"Tortoise"}
-    namespace: dict[str, object] = {}
-    exec(compile(_declaration_source(rev), f"<{DECLARATION.name}@{rev}>", "exec"), namespace)
-    return set(namespace["__all__"]) - {"Tortoise"}
+    ⛔ THE TWO SIDES OF `off_surface_names` MUST COME FROM THE SAME TREE (#15886, #15860). The
+    subtraction is `public methods on TortoiseSDK at SWEEP_BASE` minus `approved names`, and
+    reading the second side from the WORKING TREE made a surface RENAME look like a new
+    off-surface method: PR #15842 renamed the approved row `mine_knowledge_from_session` ->
+    `ingest_knowledge`, so the OLD spelling (still public at the pinned base, and no longer on
+    today's approval list) appeared in the map as a 67th name — and the non-vacuity guard below
+    then failed EVERY `--check`, on `main` as much as on a PR, with exit 2. MEASURED: the
+    `surface-guard` required check is `failure` on `main` at `32e88853cb9a` (run 48698650768,
+    job 149729040051), step "The privatisation sweep's check reports no typed reference left".
+    A rename is not a privatisation, and the sweep's rewrite would have pointed callers at a
+    private spelling (`_mine_knowledge_from_session`) that no tree has ever defined.
+
+    So: a base-rev derivation compares the base with ITSELF, and the working-tree path (the
+    default, and what `--plan`/`--apply`/`--report` use) is unchanged.
+    """
+    if rev is not None:
+        # ⛔ PARSED, NOT EXECUTED: a tree you are only READING must never run in this process.
+        # The defaults path below executes the working-tree module for compatibility with the
+        # tests that import it by path; a historical revision has no such reason.
+        tree = ast.parse(_declaration_source(rev))
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets):
+                return set(ast.literal_eval(node.value)) - {"Tortoise"}
+        raise SystemExit(
+            f"no top-level `__all__` literal in tortoise/__all__.py at {rev!r} — the approved "
+            "surface cannot be read from that tree.")
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_sweep_approved_declaration", DECLARATION)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return set(module.__all__) - {"Tortoise"}
 
 
 def _declaration_source(rev: str) -> str:
-    """`tortoise/__all__.py` at `rev` (a git revision)."""
+    """`tortoise/__all__.py` at `rev`. Refuses rather than silently answering about HEAD."""
     out = subprocess.run(
-        ["git", "show", f"{rev}:tortoise/__all__.py"], cwd=ROOT, capture_output=True, text=True
+        ["git", "show", f"{rev}:tortoise/__all__.py"], cwd=ROOT,
+        capture_output=True, text=True,
     )
     if out.returncode != 0:
-        raise SystemExit(f"cannot read tortoise/__all__.py at {rev!r}: {out.stderr.strip()}")
+        raise SystemExit(
+            f"cannot read tortoise/__all__.py at {rev!r}: {out.stderr.strip()}")
     return out.stdout
-
 
 def _sdk_source(rev: str | None = None) -> str:
     """`tortoise/sdk.py` at `rev` (a git revision) or the working tree when `rev` is None."""
@@ -2512,9 +2554,11 @@ def class_bindings(src: str | None = None) -> dict[str, str]:
 def off_surface_names(src: str | None = None, rev: str | None = None) -> list[str]:
     """Public methods on `TortoiseSDK` that are NOT on the approved surface.
 
-    `rev` is the revision BOTH halves are read at. The SDK source is normally passed in as `src`
-    from that same revision; when `src` is omitted it is read AT `rev`, so the two halves can never
-    come from different trees — the cross-time difference #15860 removed.
+    ⛔ `rev` and `src` MUST DESCRIBE THE SAME TREE — a class read from a revision is subtracted
+    from THAT revision's approval list, never from the working tree's (#15886, #15860; see
+    `approved_methods`). Mixing the two turns every surface rename into a phantom off-surface
+    name, and the sweep then offers to privatise a spelling nothing defines. So when `src` is
+    omitted it is read AT `rev` as well, and the two halves can never come from different trees.
     """
     if src is None and rev is not None:
         src = _sdk_source(rev)
@@ -2548,7 +2592,7 @@ def rename_map(rev: str | None = None) -> list[Entry]:
     src = _sdk_source(rev)
     bindings = class_bindings(src)
     out = []
-    for name in off_surface_names(src, rev):
+    for name in off_surface_names(src, rev=rev):
         plain = "_" + name
         if plain in bindings:
             out.append(Entry(name, plain + COLLISION_SUFFIX, True))

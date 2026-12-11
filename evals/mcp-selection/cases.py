@@ -78,9 +78,11 @@ EASY = [
             "that shim now lives in `RETIRED_TOOL_REGISTRY` — served only through the warning shim, never "
             "advertised (`TOOL_REGISTRY = [t for t in _ENTRY_DECLARATIONS if t.name not in "
             "RETIRED_USE_INSTEAD]`), which is why `run.py`'s label check refuses it and why this label was "
-            "retargeted here. So a miss that names the shim is an OFF-CATALOGUE reach for a name the model "
-            "was never shown (the `off_catalogue` counter), not a deprecated-door choice — read it as "
-            "'reached outside the surface', never as 'cannot do the task' (#15842 fallout, #15876 family)."},
+            "retargeted here. `check()` refuses BOTH directions: the stale label, and the live door it "
+            "would leave uncovered. So a miss that names the shim is an OFF-CATALOGUE reach for a name "
+            "the model was never shown (the `off_catalogue` counter), not a deprecated-door choice — read "
+            "it as 'reached outside the surface', never as 'cannot do the task' (#15842 fallout, #15876 "
+            "family)."},
     {"queries": ["register every file in /srv/handbook as a source", "add the files under /srv/handbook as things we read"], "tool": "tortoise_index_sources_from_directory", "args": {"directory": "/srv/handbook"},
      "why": "indexing DECLARES sources and extracts nothing; mining is the extracting twin."},
     {"queries": ["extract the knowledge out of every file in /srv/handbook", "pull the claims out of all the files in /srv/handbook"], "tool": "tortoise_mine_knowledge_from_directory", "args": {"directory": "/srv/handbook"},

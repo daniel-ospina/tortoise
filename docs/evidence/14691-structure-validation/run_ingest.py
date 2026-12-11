@@ -6,8 +6,9 @@ through the **Tortoise SDK**, over the public door a customer uses:
 
     TortoiseSDK.ingest_knowledge(conversation=[...], session_id=...)
 
-`tool_registry` maps the MCP tool `tortoise_mine_knowledge_from_session` straight
-onto that method (`sdk_method="ingest_knowledge"`), which routes to
+`tool_registry` maps the MCP tool `tortoise_ingest_knowledge` straight onto that
+method (`sdk_method="ingest_knowledge"`) — the row-16 door
+`mine_knowledge_from_session` was retired forward into (#15842) — which routes to
 `_capture_session` -> `_extract_session_v2` -> the extractor-v4 5-stage pipeline
 (S1 story -> S2 map -> S3 search -> S4 gap review -> S5 embed + relation write).
 

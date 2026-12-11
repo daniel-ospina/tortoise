@@ -6,6 +6,8 @@ public SDK door a customer uses —
 
     TortoiseSDK.ingest_knowledge(conversation=[...], session_id=...)
 
+(`mine_knowledge_from_session` was retired forward into that row-16 door by #15842.)
+
 — and every READ through `graph_overview`, `search_knowledge`, `get_entity`,
 `explore_connections`, `list_knowledge`. No Cypher is built here and no socket is
 opened by hand. A question those doors cannot answer is recorded as a GAP in the

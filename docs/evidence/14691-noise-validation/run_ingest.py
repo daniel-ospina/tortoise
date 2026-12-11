@@ -6,7 +6,8 @@ METHOD RULE (the constraint this lane is judged by): every write goes through th
 
     TortoiseSDK.ingest_knowledge(conversation=[...], session_id=...)
 
-Nothing here builds a Cypher string or opens a socket of its own.
+(`mine_knowledge_from_session` was retired forward into that row-16 door by
+#15842.) Nothing here builds a Cypher string or opens a socket of its own.
 
 WHY TWO PASSES. T1 is *the* test this issue exists for: feed the same input twice
 and the graph must NOT grow. So the run is pass 1 (every document, once) followed
@@ -208,6 +209,7 @@ def main() -> int:
                 "overview_before": sdk.graph_overview(),
             }
             try:
+
                 # ⛔ `agent_name` IS NOT WHAT SEPARATES THE PASSES: on the `conversation=`
                 # path the SDK hands `_capture_session` only
                 # (conversation, session_id, max_turns, harness), so this label never reaches
