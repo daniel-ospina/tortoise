@@ -941,7 +941,7 @@ _DRIVEN_BY_TEST = (
     "tortoise_supersede_knowledge", "tortoise_delete_knowledge",
     "tortoise_get_historical_knowledge",
     "tortoise_graph_set_recording", "tortoise_manage_sources",
-    "tortoise_mine_knowledge_from_session",
+    "tortoise_ingest_knowledge",
     # #15195's 28th door (#15540). Driven for a PAYLOAD, not a status:
     # `TestWritesAreReadableBack::test_the_choices_door_writes_a_set_the_choices_read_lists_back`
     # arms a journal for itself, drives the write, and reads the set back through
@@ -1829,7 +1829,7 @@ class TestWritesAreReadableBack:
         stdio-only error") passed on that refusal. This asserts the write.
         """
         door, _s, _ = seeded
-        status, out = door.call("tortoise_mine_knowledge_from_session",
+        status, out = door.call("tortoise_ingest_knowledge",
                                 {"items": [{"content":
                                             "A mined statement from the capstone."}]})
         assert status == 200
@@ -1838,7 +1838,7 @@ class TestWritesAreReadableBack:
         assert out.get("duplicates") == 0, out
 
         # the dedup contract: the same item again is a duplicate, not a misfile
-        status, again = door.call("tortoise_mine_knowledge_from_session",
+        status, again = door.call("tortoise_ingest_knowledge",
                                   {"items": [{"content":
                                               "A mined statement from the capstone."}]})
         assert again.get("filed") == 0 and again.get("duplicates") == 1, again

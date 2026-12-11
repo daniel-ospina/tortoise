@@ -6298,6 +6298,8 @@ surfaces:
   # `tests/test_*.py` and redded `manifest-integrity` (a REQUIRED job), because
   # an unclassified file runs in NO leg at all.
   - test_11609_sources_containers.py
+  # #15761 Slice 1: `tortoise_ingest_knowledge` / `sdk.ingest_knowledge` (row 16)
+  - test_15761_ingest_knowledge.py
   # #9206 (§17.1 write-lane DECLARATION, the APPLY-FIRST lane): the SDK doors
   # whose cache write IS the commit point, driven on a REAL ARMED handle, plus
   # the census-driven record-completeness pins. REGISTERED on `core` alone, for
