@@ -4115,8 +4115,8 @@ def test_the_health_build_block_is_documented_for_operators():
     )
 
 
-#: Depths at which the census's historical tree is sought in a SHALLOW clone, mirroring
-#: `tests/test_9397_about_edge_properties.py::_SHALLOW_DEPTHS`. Bounded on purpose: the cost is
+#: Depths at which the census's historical tree is sought in a SHALLOW clone. Adopted from the
+#: `_SHALLOW_DEPTHS` helper of the retired `test_9397_about_edge_properties.py` (#14948). Bounded on purpose: the cost is
 #: one shallow branch fetch and the bound is the point at which the tree is genuinely too old to
 #: reach — reported as a SKIP that says so, never as a measurement of zero.
 _CENSUS_SHALLOW_DEPTHS = (120, 400, 1500)
@@ -4155,8 +4155,8 @@ def _census_deepen_to(
 ) -> bool:
     """Make `rev` reachable IF the checkout is shallow — bounded, best effort.
 
-    ⛔ Gated exactly like `tests/test_9397_about_edge_properties.py::_ensure_commit`, whose
-    docstring records the measurement: `git fetch --depth=N` on a NON-shallow clone turns
+    ⛔ Gated exactly like the `_ensure_commit` helper of the retired
+    `test_9397_about_edge_properties.py` (#14948), whose docstring recorded the measurement: `git fetch --depth=N` on a NON-shallow clone turns
     `--is-shallow-repository` from `false` to `true` and cuts `git rev-list --count
     origin/main` from 6106 to 120 — it TRUNCATES a developer's full history. So a full clone
     that lacks the rev is never shallow-ified: this returns False and the caller SKIPS with a
@@ -10684,7 +10684,7 @@ def test_the_census_git_guard_fails_closed_and_never_reds_a_shallow_checkout(tmp
        inside the `test:` job header at `:689`) this pin failed on a CORRECT tree on every PR. The
        depth-1 clone below reproduces the shape: the old tree is absent, and `_census_deepen_to` reaches it
        with a bounded fetch instead of reddening — while a FULL clone that lacks the rev is
-       never shallow-ified, because `tests/test_9397_about_edge_properties.py::_ensure_commit`
+       never shallow-ified, because the retired `test_9397_about_edge_properties.py::_ensure_commit`
        measured that `git fetch --depth=N` truncates a developer's history.
 
     Non-vacuity: on the pre-fix tree none of these helpers exists (the logic was inline and

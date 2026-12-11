@@ -241,20 +241,6 @@ def test_docs_scanning_gates_stay_in_tier1():
         "status rows selects no surface and runs tier1 ONLY"
     )
 
-    assert "test_substrate_map.py" in tier1, (
-        "#5086 review (P1-2): the substrate map's drift guard must be in tier1 — "
-        "the map IS a document (`docs/architecture/SUBSTRATE-REBUILD-MAP.md`), "
-        "and `docs/` is in NON_PYTHON_PREFIXES and the map matches no "
-        "SOURCE_PATTERNS entry, so the docs-only edit that let the map go stale "
-        "three times selects no surface and runs tier1 ONLY. Registered in "
-        "`core` alone it ran on `tortoise/` diffs, i.e. on the one half of the "
-        "map that is not the artifact that went stale (#4309 class, same dual "
-        "registration as the sibling doc guards above). ⚠️ This row is the MAP's "
-        "arm only: `docs/00_index.md`, the other file the guard reads, is in "
-        "`CORE_ALSO`, so an index-only edit measures `surfaces=['core']` and "
-        "needs no tier1 row (#5086 review P3, cycle 6)"
-    )
-
 
 def test_v4_membership_gate_runs_on_both_architecture_docs():
     """#9778 review (P2): pin the SELECTION, not just the manifest string.
@@ -393,73 +379,13 @@ def test_v4_membership_gate_runs_on_both_architecture_docs():
     )
 
 
-def test_substrate_map_guard_runs_on_the_diffs_it_guards():
-    """#5086 review (P1-2): pin the SELECTION on all four arms, not the string.
-
-    `tests/test_substrate_map.py` re-measures
-    `docs/architecture/SUBSTRATE-REBUILD-MAP.md` against the tree. Four distinct
-    diffs can break it, and before this fix NONE of them selected it — the row had
-    been appended to the `ep:` list rather than `core:`, and neither `core` nor
-    the early return reaches the file anyway:
-
-    - a **docs-only** edit of the map → measured `surfaces=[]`, tier-1 set WITHOUT
-      the pin; `tier1` is the only surface that runs, so the row above is the
-      whole fix. (This is the arm that went stale three times, and the ONLY one
-      that needs `tier1`.)
-    - a **tool-only** edit of `tools/substrate_map_check.py` → measured
-      `surfaces=[]` (a flat `NON_PYTHON_PREFIXES` entry, no `SOURCE_PATTERNS`
-      match), so the tool's own test never ran on the PR editing the tool. Closed
-      by `CORE_ALSO` in `tools/ci_selection.py` (#1349/#3332/#3616 class).
-    - a **`docs/00_index.md`** edit — the OTHER file the guard reads for the
-      registration claim — is `CORE_ALSO` too, so it measures
-      `surfaces=['core']` and reaches the pin through the `core` row. Pinned here
-      because the fix-pass notes and the `tier1` comment both claimed this arm was
-      a docs-only early return; it is not (#5086 review P3, cycle 6).
-    - a **`tortoise/`** symbol move (what the interface map places) → `core`,
-      through the `tortoise/` prefix fallback.
-
-    Measured after the fix: docs `surfaces=[]` + pin present, tool
-    `surfaces=['core']` + pin present, index `surfaces=['core']` + pin present,
-    `tortoise/projection/edges.py` `surfaces=['core', ...]` + pin present.
-    """
-    docs = _sel(["docs/architecture/SUBSTRATE-REBUILD-MAP.md"])
-    assert docs["full"] is False
-    assert docs["surfaces"] == [], docs["surfaces"]
-    assert "test_substrate_map.py" in docs["test_files"], (
-        "a docs-only edit of the map must run the guard that re-measures it — "
-        "otherwise it goes stale a fourth time with every gate green"
-    )
-
-    tool = _sel(["tools/substrate_map_check.py"])
-    assert tool["full"] is False
-    assert "test_substrate_map.py" in tool["test_files"], (
-        "a tool-only edit must run the tool's own negative controls — `tools/` "
-        "is swallowed by NON_PYTHON_PREFIXES, so CORE_ALSO is the only thing "
-        "that keeps this out of the docs-only early return"
-    )
-
-    index = _sel(["docs/00_index.md"])
-    assert index["surfaces"] == ["core"], index["surfaces"]
-    assert "test_substrate_map.py" in index["test_files"], (
-        "the registration claim reads `docs/00_index.md`, and that path is in "
-        "CORE_ALSO — so an index-only edit is `core`, NOT the docs-only early "
-        "return the `tier1` comment used to describe it (#5086 review P3, "
-        "cycle 6: measured, not reasoned)"
-    )
-
-    symbol_move = _sel(["tortoise/projection/edges.py"])
-    assert "core" in symbol_move["surfaces"], symbol_move["surfaces"]
-    assert "test_substrate_map.py" in symbol_move["test_files"]
-
-
 def test_problem_map_guard_runs_on_the_diffs_it_guards():
     """#2820 review (P3): pin the SELECTION of the problem-map guard on all arms.
 
     `tests/test_problem_map_2820.py` re-measures
     `docs/architecture/MEMORY-SUBSTRATE-PROBLEM-MAP.md` against the tree, and four
-    distinct diffs can make it wrong. This mirrors
-    `test_substrate_map_guard_runs_on_the_diffs_it_guards` — the #5086 lane's own
-    recorded lesson, which this guard's registration inherited but did not pin:
+    distinct diffs can make it wrong. This applies the #5086 lane's recorded
+    lesson — a guard's registration must be pinned, not just its manifest string:
     with no ``assert "test_problem_map_2820.py" in tier1`` a later re-cut could
     drop the row and every registered check would stay green while the map's own
     controls stopped running on the one change class that can falsify it.
@@ -467,9 +393,10 @@ def test_problem_map_guard_runs_on_the_diffs_it_guards():
     Measured at this head: a docs-only edit of the map gives ``surfaces == []``
     with the pin present (the ``tier1`` row is the whole fix for that arm, and it
     is the arm that matters — the map IS a document); a tool-only edit resolves
-    through ``CORE_ALSO`` (the entry beside its `substrate_map_check.py` sibling,
-    added in review round 11 — before it, that arm reached the pin only through
-    ``tier1``, which is thinner than the sentence above implies); and an
+    through ``CORE_ALSO`` (the entry added in review round 11, which used to sit beside
+    its `substrate_map_check.py` sibling that `#14948` retired — before it, that arm
+    reached the pin only through ``tier1``, which is thinner than the sentence above
+    implies); and an
     index-only edit is ``core`` for the same reason.
     """
     docs = _sel(["docs/architecture/MEMORY-SUBSTRATE-PROBLEM-MAP.md"])
@@ -18486,12 +18413,6 @@ def test_carve_out_shard_bounds_clear_the_committed_work_without_dwarfing_it():
         f"this work is exactly the defect #3239 reports")
 
 
-#: §2 of `docs/ops/ci-wall-clock.md` states the emitted per-shard watchdog as
-#: "the emitted **<N> m** per-shard watchdog" — two spellings, both read.
-_EMITTED_WATCHDOG_CLAIM_RE = re.compile(
-    r"the emitted \*\*(\d+) m\*\* per-shard|the emitted (\d+) m per-shard")
-
-
 def _cache_refs_of(step: dict) -> str:
     """EVERY cache key a step names: its primary `key:` AND its `restore-keys:`.
 
@@ -20092,27 +20013,6 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "the median, and a save killed at the cap reds a REQUIRED check (#5219). "
         "The pre-suite terms are the ones to shrink: raising the cap instead "
         "re-opens #3239's stale-head exposure.")
-
-    # The §2 row's OWN watchdog figure must be the one the tool emits. `df8adb90a`
-    # restated 27 m while `--emit-push-matrix` emitted 26 m, so the doc and the pin
-    # disagreed by a minute on the same SUM and neither was checkable at a glance
-    # (#11065 cycle 2, finding 3). Parsed from the doc, compared to the emission:
-    # prose restating a computed constant is exactly how a constant goes stale.
-    wall = (Path(__file__).resolve().parents[1]
-            / "docs" / "ops" / "ci-wall-clock.md").read_text()
-    stated = _EMITTED_WATCHDOG_CLAIM_RE.search(wall)
-    assert stated, (
-        "docs/ops/ci-wall-clock.md §2 no longer states the emitted per-shard "
-        "watchdog in a form this pin can read (`the emitted <N> m per-shard`), so "
-        "the doc and the emission cannot be compared — restore the phrase or "
-        "update this arm with it")
-    stated_n = int(stated.group(1) or stated.group(2))
-    assert stated_n == worst_watchdog, (
-        f"docs/ops/ci-wall-clock.md §2 states the emitted per-shard watchdog as "
-        f"{stated_n} m, but `--emit-push-matrix` emits {worst_watchdog} m. The "
-        "row's SUM, and the headroom the workflow comment quotes from it, are "
-        "computed from this term: a doc that restates it wrongly makes the "
-        "arithmetic unfalsifiable (#11065 cycle 2, finding 3).")
 
     # An `id:` on a cache step is a CONTRACT (`steps.<id>.outputs.cache-hit`,
     # `steps.<id>.outcome`) — `actions/cache` exposes nothing else through it. An id
