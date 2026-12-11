@@ -78,9 +78,10 @@ type                    candidate search / constraint / decision
    consumes. No second write path is created, so nothing here can reach the graph
    by a door the guards do not already grade.
 
-**The decision ladder is ``#14398``'s, reusing the stage-1 rung verbatim.** The
-deterministic band answers the easy majority with no model call; the ambiguous
-band asks a **closed ``choice``** through the existing seam
+**The decision ladder is ``#14398``'s, reusing the stage-1 rung verbatim.** The two
+deterministic guards settle only the PROVABLE minority — a restatement (exact ordered
+identity) and an incompatibility the numbers prove (the arithmetic leg); everything else
+is ambiguous and asks a **closed ``choice``** through the existing seam
 (:func:`batch_normalise.closed_choice` → ``s2_decision_seam.classify_tail``);
 no self-consistent answer escalates to the caller's ``escalate`` callable (the
 LLM rung); still nothing → the decision is ``held`` and REPORTED, never guessed.
@@ -2277,7 +2278,7 @@ def _triage_one(
        is an entailment and costs no call. ⛔ Ordered, so an opposite comparison is not
        swallowed (:func:`_ordered_identity` has the measurement).
     2. **The deterministic arithmetic leg** — :func:`constraint_incompatibility.check_pair`
-       runs FIRST and is untouched (#14924): when the numbers make two claims impossible
+       runs BEFORE ANY MODEL and is untouched (#14924): when the numbers make two claims impossible
        together there is nothing left to judge, and a lexical read cannot see it anyway
        (*"60 % of the budget"* / *"70 % of the budget"* share almost every word).
     3. **The unified 4-way seam** when a model is supplied — one question, four labels,
@@ -2290,8 +2291,9 @@ def _triage_one(
     ⛔ **NO LEGACY REGEX ARM INTERCEPTS A PAIR BEFORE THE MODEL.** That is the defect this
     replaces: ``_attribution_decides``, the state leg and the continuity refusal each
     answered before ``_ask`` was ever reached, so the model saw only the pairs the
-    handwritten rules had already given up on. The one deterministic read that stays is
-    the arithmetic leg — arithmetic is not a language question.
+    handwritten rules had already given up on. The TWO deterministic reads that stay are
+    exact ordered identity (a restatement is decidable without understanding) and the
+    arithmetic leg — arithmetic is not a language question.
 
     ⛔ **WITH NO MODEL, AN AMBIGUOUS PAIR IS HELD** — nothing is written, and the record
     says so. A bag of tokens cannot tell *"a different statement"* from *"a competing
@@ -2354,7 +2356,7 @@ def _triage_one(
             stats["baseline_flags"] += 1
         return record
 
-    # ── Guard 2: the arithmetic leg, FIRST (#14924) ──────────────────────────
+    # ── Guard 2: the arithmetic leg, BEFORE ANY MODEL (#14924) ───────────────
     # ⛔ The initializer is LOAD-BEARING: the only other assignment is inside
     # `if check_pair is not None`, so without it a box where
     # `tortoise.constraint_incompatibility` cannot be imported raises

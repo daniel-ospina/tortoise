@@ -25,7 +25,8 @@ One harness, N mechanisms, no edit to the eval:
                       mechanism and nothing else: both are asked through
                       ``batch_normalise.closed_choice`` (3 rounds, 2-of-3).
 ``--mechanism llm-escalate`` the same model in the ESCALATE slot instead — ONE
-                      call per pair, and the only shape a capture can arm
+                      TRIAGE call per pair plus one confirm call per proposed
+                      write, and the only shape a capture can arm
                       (``TORTOISE_S3_DISPATCH_ESCALATE`` alone — ON by default since
                       `#15629`, `=0` disarms it — arms this slot and NO decider,
                       because the decider is gated by ``TORTOISE_S3_DISPATCH_JEV``).

@@ -1311,7 +1311,8 @@ def _s3_dispatch_escalate_enabled() -> bool:
     ALONE that is EVERY ambiguous pair, not only the ones a closed-choice rung
     declined** — ``connection_dispatch._ask`` calls ``escalate`` whenever it is
     supplied, and in this configuration no decider exists to decline first. So
-    escalate-only is the MAXIMUM-network shape: one paid call per ambiguous pair.
+    escalate-only is the MAXIMUM-network shape: one paid TRIAGE call per ambiguous pair,
+    plus the one confirm call a proposed write then pays.
     (With ``TORTOISE_S3_DISPATCH_JEV=1`` as well it does become the rung the
     decider declines to.) An earlier cut of this sentence said "the pairs the
     cheap checks cannot settle AND the closed-choice rung declines", which read as

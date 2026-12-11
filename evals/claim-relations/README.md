@@ -81,7 +81,7 @@ itself.
 python3 evals/claim-relations/run.py                       # --mechanism none: no model, no key
 python3 evals/claim-relations/run.py --mechanism jev       # Jev as the closed-choice rung
 python3 evals/claim-relations/run.py --mechanism llm       # the chat model, SAME slot (3 rounds)
-python3 evals/claim-relations/run.py --mechanism llm-escalate  # the chat model, escalate slot (1 call)
+python3 evals/claim-relations/run.py --mechanism llm-escalate  # chat model, escalate slot (1 triage + 1 confirm/write)
 python3 evals/claim-relations/run.py --mechanism jev+llm   # Jev, then the chat model as escalate
 python3 evals/claim-relations/run.py --all                 # the five-row table
 ```
@@ -94,7 +94,7 @@ refusal a keyless run would reprint the no-model baseline under a model's name.
 ⛔ **`llm` and `llm-escalate` are different sights of the same model, and the
 difference is the one an operator arming the capture needs.** `llm` puts it in the
 DECIDER slot, where the ladder asks 3 times and requires 2-of-3 agreement;
-`llm-escalate` puts it in the ESCALATE slot, which asks ONCE per proposed write — the
+`llm-escalate` puts it in the ESCALATE slot, which asks ONCE per PAIR on the triage — the
 shape `TORTOISE_S3_DISPATCH_ESCALATE=1` alone actually arms on a capture. Measuring only
 the first would describe a mechanism nobody can arm. ⛔ "Asks once" is the TRIAGE call:
 a proposed `contradiction`/`replacement` then pays ONE MORE call, the reasoned confirm
@@ -216,6 +216,11 @@ classes: the seven measured classes of the `#15630` guard plus a control), **83*
 as the record of what that mechanism measured; none of it is reproducible from this tree,
 because neither the band nor the legs exist any more. The `#14198` row above is the
 current reading of the same corpus.
+⚠️ **ONE EXCEPTION, and it is marked: a paragraph below that carries a "⛔ AT THIS HEAD"
+sentence is CURRENT there and history elsewhere.** Those sentences repair, in place, the
+claims that would otherwise send a reader to re-add a leg this change deleted (the
+`conflict-003` bullet and the no-model-path bullet are the two). Reading the banner as
+covering them whole is how a deleted guard gets re-implemented.
 
 The 83-case row is RE-MEASURED here, and it is the two legs adding, not trading: the
 attribution leg answers six of the seventeen conflict pairs the band could not
@@ -284,8 +289,11 @@ range), yet only some reproduce `4/56` — others give `7/56`, `6/56` or `10/56`
 So read the figures as that pre-merge head's, identified by its position, not by the arm's
 absence and not by the branch name.
 
-Same cases, same scopes, same scoring; only the dispatch module differs. The MERGED row reproduces
-`run.py --mechanism none` exactly (12/17, 10/10, 0/56, 31 held, 78 correct).
+Same cases, same scopes, same scoring; only the dispatch module differs. The MERGED row
+reproduced `run.py --mechanism none` on the `#15646` tree exactly (12/17, 10/10, 0/56, 31
+held, 78 correct). ⛔ At this head the same command prints the `#14198` row instead
+(4/17, 0/11, 0/55, 78 held, 59/83) — do not read the figures above as a reproduction you
+can check with today's command.
 
 Each guard alone has a hole the other closes, and neither hole is hypothetical. Without
 the attribution leg only 6 of 17 conflicts are caught, because nothing types a REPORT
@@ -402,11 +410,15 @@ supersession is a model's judgement now). The `#14924` finding stands as history
 band `#14924`'s audit said was absent from real captures was a missing FLAG, not a
 missing capability — but the CURRENT no-model row in the table above is the one to read.
 - **One mechanism-agnostic reference point is still the eval's to record, not to fix.**
-  `conflict-003` ("vendor A is cheaper than B" / "vendor B is cheaper than A") is
-  pre-empted by the mechanical band's set-equality restatement test, so NO rung is ever
-  asked, under every mechanism.
-- ✅ **The ATTRIBUTION leg decides the hedge/report class, with no model and before any
-  rung (`#15646`).** It types each claim — a hedge asserts nothing; a statement whose
+  `conflict-003` ("vendor A is cheaper than B" / "vendor B is cheaper than A") WAS
+  pre-empted by the retired matcher's set-equality restatement test, so no rung was ever
+  asked under any mechanism. ⛔ AT THIS HEAD it is not: Guard 1 is ORDERED, so a
+  model-less run HOLDs the pair (`--mechanism none` measures `got=held`, a MISS) and an
+  armed run asks the four-way question
+  (`test_an_opposite_comparative_REACHES_the_model` is the pin).
+- ⛔ **RETIRED — describes `#15646`'s matcher; decides NOTHING at this head.** The
+  attribution leg USED TO decide the hedge/report class, with no model and before any
+  rung. It types each claim — a hedge asserts nothing; a statement whose
   subject is a source and whose predicate is REPORTED CONTENT is a claim about THAT
   source's content, carrying the source's identity — and then decides:
 
