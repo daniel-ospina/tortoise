@@ -204,18 +204,13 @@ _DOCX_EXTENSIONS = frozenset({".docx"})
 _DOCX_MAIN_PART = "word/document.xml"
 
 
-def _raw_suffix(filename: str | None) -> str:
-    """The name's suffix AS WRITTEN — case preserved."""
+def _suffix(filename: str | None) -> str:
+    """The name's suffix, lowercased (used by ``declares_document_format`` and refusal messages)."""
     if not filename:
         return ""
     base = str(filename).replace("\\", "/").rsplit("/", 1)[-1]
     idx = base.rfind(".")
-    return base[idx:] if idx > 0 else ""
-
-
-def _suffix(filename: str | None) -> str:
-    """The name's suffix, lowercased — for REFUSAL MESSAGES only."""
-    return _raw_suffix(filename).lower()
+    return base[idx:].lower() if idx > 0 else ""
 
 
 def _zip_names(data: bytes) -> set[str] | None:

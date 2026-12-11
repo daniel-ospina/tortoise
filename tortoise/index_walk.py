@@ -59,15 +59,15 @@ DISP_STRUCTURAL = "structural"  # non-regular, non-symlink entry (FIFO/socket/�
 #: ``.html`` are what a customer actually hands us. Matching is CASE-SENSITIVE
 #: (§6.4): ``REPORT.PDF`` is not indexed.
 #:
-#: TWO consumers, ONE RULE — this is not a single shared frozenset, and saying it
-#: was was wrong. The walker asks :func:`is_indexable_name`; the per-file unit's
-#: parse arm asks ``doc_parser.declares_document_format``, which names the three
-#: PARSED formats only (``.md`` is filed raw, never parsed) under the SAME
-#: case-sensitive rule — so the walker still cannot offer a file the parser below
-#: it cannot read, nor refuse one it could. The lists stay separate because this
-#: module is deliberately import-free (it is unit-testable without the SDK, and a
-#: walker test must not pull the parser's dependencies in); the RULE is what has
-#: to agree, and it does.
+#: TWO consumers — this is not a single shared frozenset, and saying it was
+#: was wrong. The directory walker asks :func:`is_indexable_name` (case-sensitive
+#: per §6.4); the per-file unit's parse arm asks ``doc_parser.declares_document_format``,
+#: which names the three PARSED formats only (``.md`` is filed raw, never parsed)
+#: case-insensitively so uppercase ``.HTML`` refs entering via the bulk route
+#: (which bypasses the walker) are still parsed rather than filed raw. The lists
+#: stay separate because this module is deliberately import-free (it is
+#: unit-testable without the SDK, and a walker test must not pull the parser's
+#: dependencies in).
 INDEXABLE_SUFFIXES: frozenset[str] = frozenset({
     ".md", ".pdf", ".docx", ".html", ".htm", ".xhtml",
 })
