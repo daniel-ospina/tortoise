@@ -11379,16 +11379,25 @@ surfaces:
   # re-spelled or reversed (`#14304` measured that shape on `ownedBy`). The embedded
   # engine is `TortoiseSDK(<tmp>/relations15642.db)`: no docker, no network, no model.
   - test_15642_operating_model_relations.py
+  # #15691's props-door suite is registered ONCE, under `core:` above — measured
+  # at this head, not asserted: `grep -c '^  - test_15691_props_door_marks_dirty.py'
+  # config/ci-surfaces.yml` reads 1. ⛔ The duplicate that a textual auto-merge
+  # produced at `e74c5ffa14be0` (count 2) was removed on `main` by `9f51c91e718fb`
+  # (#15837) BEFORE this branch merged it, so THIS PR removes nothing here and
+  # must not claim to. ⛔ And the detector is NOT `ci_selection.py --integrity`
+  # (that one reports UNCLASSIFIED test files only, `tools/ci_selection.py`
+  # `integrity()`): a duplicate list entry is reported by
+  # `tools/registry_integrity.py` (`duplicate entry ... at <path>[]`), which is
+  # what the `manifest-integrity` job runs.
   # #15691 (landed on `main` in 74755375e2, PR #15768, registered NOWHERE): the
   # props door `sdk._update_entity` marks the belief network for recalculation.
   # ⛔ The omission was not cosmetic — a file in NO surface is in no leg, so every
   # arm of it ran nowhere while `--integrity` redded `main` (measured at main
   # `701c209bd7`: `manifest drift: ['test_15691_props_door_marks_dirty.py']`).
   # Registered here (`core`) because its subject is the write path every engine pin
-  # rides — the `ep_dirty`/`ep_version` mark on a content CORRECTION — beside the
-  # The row itself lives above, beside its #9649 sibling (the duplicate a
-  # textual auto-merge produced); #15007 folded it in because
-  # it blocked that PR's REQUIRED `manifest-integrity` check on the merge tree; the
+  # rides — the `ep_dirty`/`ep_version` mark on a content CORRECTION. The row
+  # itself lives above, beside its #9649 sibling; #15007 folded it in because it
+  # blocked that PR's REQUIRED `manifest-integrity` check on the merge tree; the
   # same remedy the `test_10015_organisation_account.py` row records for the
   # identical shape.
   # #15691's props-door suite is registered under `core:` at the top of this
