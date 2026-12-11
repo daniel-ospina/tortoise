@@ -174,14 +174,16 @@ def main(argv=None) -> int:
     # ⚠️ The menu the run was SCORED against is NOT recoverable: the pre-#15897
     # instrument built it from `pack_kinds` + `points`, and the JSON records only its
     # SIZE. What follows is that CONSTRUCTION rebuilt from today's roster — the same key
-    # set, not the same keys, because the roster moves (measured: the run's own era has
-    # 46 of them and today's has 48, a swap of `product-strategy:architecture` for
-    # `component`/`interface`/`capability`). It is used only to read a BARE spelling that
-    # today's vocabulary calls ambiguous, which is otherwise unanswerable — `workflow`
-    # names one kind there and two here, so the bare record re-reads as "ambiguous" and
-    # blames the model for a resolution the run had made (measured: ladder row 32). A
-    # spelling that only the rebuilt roster can resolve is a roster change, and the note
-    # for it says so.
+    # set, not the same keys, because the roster moves: measured, the roster at the commit
+    # that wrote this JSON holds 46 such keys while today's holds 48 (a swap of
+    # `product-strategy:architecture` for `component`/`interface`/`capability`), so the
+    # size the guard below actually matches (48) is today's rebuild, not that era's
+    # roster. A size match is therefore a COINCIDENCE OF SIZE, never provenance — which
+    # is why the block note says "the pre-#15897 menu", not "the menu the run used".
+    # It is consulted only to read a BARE spelling today's vocabulary calls ambiguous,
+    # which is otherwise unanswerable — `workflow` names one kind there and two here, so
+    # the bare record re-reads as "ambiguous" and blames the model for a resolution the
+    # run had made (measured: ladder row 32).
     run_menu = {k: d for section in ("pack_kinds", "points")
                 for k, d in (master.get(section) or {}).items() if isinstance(d, str)}
     if data.get("menu_size") != len(run_menu):
@@ -228,11 +230,19 @@ def main(argv=None) -> int:
     # in-vocabulary figure is the census's own `misses`, not the block count
     n_in_vocab = len(census["misses"]) if census is not None else len(misses)
     if counts is not None:
+        # WHICH vocabulary the count describes, said only when it is true: a computed census
+        # re-counts these assignments against today's kinds, while `stored` is what the run
+        # itself recorded — reporting the second as if it were the first would invent a
+        # re-count nobody performed.
+        measured = (f"counted against the CURRENT vocabulary ({len(kinds)} claim kinds — the run "
+                    f"was scored against the {data.get('menu_size', '?')}-kind menu it records, so "
+                    "this is not the run's own score)"
+                    if census is not None else
+                    "the count this run RECORDED — its own menu, not a re-count against "
+                    f"today's {len(kinds)} claim kinds")
         exclusion = (
-            f"{n_in_vocab} in-vocabulary miss{'es' if n_in_vocab != 1 else ''}, counted against the "
-            f"CURRENT vocabulary ({len(kinds)} claim kinds — the run was scored against the "
-            f"{data.get('menu_size', '?')}-kind menu it records, so the two figures are not the same "
-            "score). Counted apart from those, so every reason stays named: "
+            f"{n_in_vocab} in-vocabulary miss{'es' if n_in_vocab != 1 else ''}, {measured}. "
+            "Counted apart from those, so every reason stays named: "
             f"{counts['oov_rows']} out-of-vocabulary rows (no declared kind shares the gold's word — a "
             "vocabulary question, not a model one), "
             f"{counts.get('ambiguous_rows', '?')} ambiguous rows (the gold word is declared on two kinds), "
@@ -257,9 +267,9 @@ def main(argv=None) -> int:
         "kind is a **taxonomy/judgement disagreement, not an extraction loss**; a block whose gold is `—` is",
         f"an UNRATED row — a recall question, listed here because it has no kind to rule on. {exclusion}",
         "",
-        "**On the similarity numbers:** they are low in absolute terms because a kind definition is one",
-        f"line — read the ORDER, not the value. A rival at 0.09 out of a {len(kinds)}-kind "
-        "menu is the near one.",
+        "**On the similarity numbers:** a kind definition is ONE line, so the values are small and",
+        "are NOT comparable across blocks or against a cut-off — read the RANKING inside one block,",
+        "where the top entry is the nearest rival in the vocabulary the set was ranked over.",
         "",
         # the run's menu and the vocabulary the definitions come from are two
         # different things once the roster moves: the JSON records the menu it was
@@ -325,7 +335,7 @@ def main(argv=None) -> int:
         # resolution, and saying nothing would present it as one.
         got_reresolved = (("  - *run spelling:* `" + clean(m["assigned"])
                            + "` — today's vocabulary declares that word on two kinds; this is the "
-                             "key the run's own construction resolved it to")
+                             "key the pre-#15897 menu (see the header) resolves it to")
                           if got_how == "run" else None)
 
         # kinds with a description close to the GOLD kind's — the confusion set
@@ -370,7 +380,7 @@ def main(argv=None) -> int:
         out += [
             "- **confusion set** (kinds competing with EITHER side, by vocabulary overlap):",
         ]
-        if not sims:
+        if not (gold_desc or got_desc):
             out.append("  - *(neither side resolves to a declared claim kind, so there is no "
                        "vocabulary overlap to rank — see the notes above for why.)*")
         for r, k, d in sims:
