@@ -268,14 +268,13 @@ def _record_deficit(graph: str, stage: str, event_type: str,
                     event_id: str | None, reason: str) -> dict[str, Any]:
     key = (graph, stage)
     # ⛔ A NEW DEFICIT INVALIDATES THE COVERAGE VERDICT IMMEDIATELY (`#15857`).
-    # The verdict is a sticky cache and this is the one WRITE-SIDE event that can
-    # make a VERIFIED one wrong: a mirror write was just refused, so the record now
-    # has a hole the previous census could not have seen. Leaving the cache in place
-    # would keep serving the record through the gap for as long as the process
-    # lives (a verified verdict of a sticky kind does not expire), which is the
-    # silent short page this whole route exists to refuse. The other way a verified
-    # verdict goes wrong is the graph GROWING under a `graph_empty` one, which is
-    # why that verdict expires instead (`_COVERAGE_EXPIRING`).
+    # The verdict is a cache and this is the one WRITE-SIDE event that can
+    # make a VERIFIED one wrong BEFORE its window elapses: a mirror write was just
+    # refused, so the record now has a hole the previous census could not have seen.
+    # Without it the refusal would wait out `COVERAGE_VERIFIED_TTL_SECONDS`, which is
+    # the silent short page this whole route exists to refuse. (The OTHER falsifier —
+    # the graph growing without a mirror — is what the window is for: no process can
+    # see a peer's unmirrored append.)
     # Cleared BEFORE the lock below so the two locks cannot be taken in both
     # orders by two threads.
     _invalidate_coverage_cache(graph)
@@ -485,7 +484,8 @@ def mirror_event(seq: int, type_: str, event_id: str, payload: Any,
 
 def write_event(seq: int, type_: str, event_id: str, payload: Any,
                 *, ts: str, tenant: tuple[str, str] | None = None,
-                graph: str = "", connect: Any = None) -> MirrorOutcome:
+                graph: str = "", connect: Any = None,
+                dsn: str | None = None) -> MirrorOutcome:
     """Write ONE row into `public.graph_event` as the AUTHORITY (`record_only`).
 
     The same INSERT, scope prologue and named-refusal ladder as
@@ -501,6 +501,15 @@ def write_event(seq: int, type_: str, event_id: str, payload: Any,
     own idempotence on a retried ``event_id`` and means "already there", which
     the caller reports as a skip, not a loss.
 
+    ⛔ ``dsn`` NAMES THE TARGET, AND A NAMED TARGET OUTRANKS THE ENVIRONMENT
+    (`#15857` review, P1). ``graphevent_cutover --record-dsn`` reads its census from
+    the store it names; if the WRITE then resolved ``TORTOISE_RECORD_DSN`` instead,
+    the rows landed in a different database than the one the operator authorised and
+    the one the census proved coverage of — the same "the ambient credential decides
+    the destination" failure `AGENTS.md` treats as P1. Passing ``dsn`` therefore
+    skips ``record_dsn()`` entirely; leaving it ``None`` keeps the ambient contract
+    (the mirror, and every serving-path caller) unchanged.
+
     ⚠️ Like the mirror, this records its own refusals and does not raise for a
     CONNECT/SCOPE/INSERT failure (the refusal is returned and named); only a
     failure inside the arming-free prologue — the ``record_writer`` import and
@@ -508,12 +517,13 @@ def write_event(seq: int, type_: str, event_id: str, payload: Any,
     (`event_store._write_record_append`).
     """
     return _write_event(seq, type_, event_id, payload, ts=ts, tenant=tenant,
-                        graph=graph, connect=connect)
+                        graph=graph, connect=connect, dsn=dsn)
 
 
 def _write_event(seq: int, type_: str, event_id: str, payload: Any,
                  *, ts: str, tenant: tuple[str, str] | None,
-                 graph: str, connect: Any) -> MirrorOutcome:
+                 graph: str, connect: Any,
+                 dsn: str | None = None) -> MirrorOutcome:
     """The shared INSERT behind :func:`mirror_event` and :func:`write_event`."""
     resolved = _tenant(tenant)
     if resolved is None:
@@ -524,10 +534,19 @@ def _write_event(seq: int, type_: str, event_id: str, payload: Any,
     org_id, graph_id = resolved
     from .record_writer import _default_connect, record_dsn
 
+    # ⛔ A NAMED TARGET IS NOT OVERRIDDEN BY THE AMBIENT ONE (`#15857` review, P1):
+    # see `write_event`. The environment is consulted ONLY when the caller named
+    # nothing — which is every serving-path caller, and the mirror.
+    explicit_target = dsn is not None
     try:
-        dsn = record_dsn()
+        dsn = dsn if explicit_target else record_dsn()
     except Exception as exc:
         return _refused(graph, "malformed_dsn", type_, event_id, str(exc))
+    if not dsn and explicit_target:
+        return _refused(
+            graph, "unarmed", type_, event_id,
+            "the caller named an EMPTY record DSN, so the write has no target — "
+            "a named destination is never replaced by the ambient one")
     if not dsn:
         # ⛔ THE MESSAGE NAMES THE SWITCH THE OPERATOR ACTUALLY SET (review P2). This
         # helper is shared by `mirror_event` (armed by the legacy flag) and
@@ -1621,26 +1640,46 @@ def _seq(row: Mapping[str, Any]) -> int | None:
 #: How long one tenant's UNVERIFIED coverage verdict is trusted (seconds).
 #:
 #: Both verdicts are cached and they are cached DIFFERENTLY on purpose, the same
-#: discipline `record_vector.COVERAGE_TTL_SECONDS` states for the dense leg:
+#: discipline `record_vector.COVERAGE_TTL_SECONDS` states for the dense leg.
+#: ⛔ THAT PRECEDENT IS PARTIAL, AND SAYING SO IS THE POINT (review, note): the dense
+#: leg still lets a VERIFIED verdict live for the whole process, as a RECORDED
+#: residual (`record_vector._cached_coverage`, `#5090` Q2) — so "the census is
+#: bounded everywhere" is false, and this fix is `event_record`'s alone. Nothing
+#: here should be read as the fleet-wide rule until that leg is revisited in its own
+#: home.
 #:
-#: * a VERIFIED verdict does not normally expire — the census is a whole-feed
-#:   walk, and re-taking it on every poll would put a full two-store comparison on
-#:   the serving path. It is a one-way claim in practice: the record is
-#:   append-only and the graph only loses rows to retention, so a verified tenant
-#:   does not go short on its own. The one event that CAN falsify it mid-process
-#:   is a refused mirror write, which invalidates it at the source
-#:   (`_record_deficit` → `_invalidate_coverage_cache`).
-#:   ⛔ THE ONE EXCEPTION IS ``graph_empty`` (`_COVERAGE_EXPIRING`): "the graph
-#:   holds no `:GraphEvent` rows" is a claim about a population that can GROW, and
-#:   growth falsifies it with no refused write anywhere to invalidate it. It is
-#:   cheap to re-take (ONE O(1) ``count(e)``), so it expires on this window.
+#: * a VERIFIED verdict is trusted for :data:`COVERAGE_VERIFIED_TTL_SECONDS`, not
+#:   for the process's life — the census is a whole-feed walk and re-taking it on
+#:   every poll would put a full two-store comparison on the serving path, so the
+#:   window is minutes, not seconds. Two events falsify a verified verdict, and
+#:   they are NOT the same shape:
+#:   (a) a refused mirror write IN THIS PROCESS, which invalidates at the source
+#:   (`_record_deficit` → `_invalidate_coverage_cache`) — the only one a process can
+#:   see;
+#:   (b) THE GRAPH GROWING WITHOUT A MIRROR, which this process CANNOT see at all:
+#:   a peer box on the `graph` rung appends a `:GraphEvent` row and no record row,
+#:   and records no deficit anywhere, so without a bound the hole would be served
+#:   until the process restarted (#15857 review, P1 — the same root as the
+#:   `graph_empty` arm below, which got its TTL first).
+#:   ``graph_empty`` is the cheapest of the three: ONE O(1) ``count(e)`` re-takes it,
+#:   so it expires on the SHORT window.
 #: * an UNVERIFIED verdict expires after this window, so a backfilled tenant
 #:   starts being served within 30 s of catching up, WITHOUT a worker restart.
 #:   A stale negative costs a refusal it did not need to make; a stale positive
 #:   would serve rows the record does not hold, which is the silent short page.
 #:
-#: ⛔ The window bounds the CACHE, never the measurement.
+#: ⛔ The window bounds the CACHE, never the measurement. The price of (b) is stated
+#: rather than discovered: a verified tenant is re-censused once per window per
+#: worker, and a tenant at the store's cap is a few hundred MB of transient rows
+#: each time — the cost of NOT paying it is a silent short page with no end.
 COVERAGE_TTL_SECONDS = 30.0
+
+#: How long a VERIFIED coverage verdict is trusted (seconds) — see the two
+#: falsifiers above. Deliberately longer than :data:`COVERAGE_TTL_SECONDS`: an
+#: unverified verdict is cheap to revisit (it is a refusal), a verified one costs a
+#: whole-feed census, and a `record_read` serving path already reads the record on
+#: every poll — so minutes, not seconds, is the honest unit for re-proving it.
+COVERAGE_VERIFIED_TTL_SECONDS = 300.0
 
 #: The verdict names. ``COVERED`` / ``SHORT`` / ``NO_VERDICT`` are `compare()`'s
 #: own vocabulary and are reused verbatim (a second spelling for the same
@@ -1682,8 +1721,23 @@ _COVERAGE_LOCK = threading.Lock()
 #: Bumped by every invalidation. A census CAPTURES it before its two walks and
 #: `_remember_coverage` DROPS the result when it has moved since (`#15857` review):
 #: a walk that straddles a refused mirror write would otherwise write its stale
-#: pass back *after* the invalidation and certify the hole for the process's life.
+#: pass back *after* the invalidation and certify the hole for its whole window
+#: (`COVERAGE_VERIFIED_TTL_SECONDS`).
 _COVERAGE_GENERATION = 0
+
+#: Census keys a walk is IN FLIGHT for, with the monotonic time it was claimed.
+#: ⛔ ONE WALK PER TENANT AT A TIME (`#15857` review, P2). Without it, N polls that
+#: arrive at the same expiry instant each start their own whole-feed two-store
+#: census — so the published cost ("once per window per worker") was false exactly
+#: when it mattered, and a tenant at the store's cap paid N × a few hundred MB on
+#: the serving path. A caller that finds a live claim serves the LAST verdict
+#: instead of starting a second walk: the staleness it accepts is bounded by THAT
+#: WALK, not by the process's life.
+#: ⛔ THE ENTRY IS TIME-BOUNDED ON PURPOSE. A walk that returns, raises, or is killed
+#: must not be able to pin a verdict forever — an entry older than
+#: :data:`COVERAGE_VERIFIED_TTL_SECONDS` is treated as dead, so the worst case is
+#: one window plus one walk, never the unbounded staleness this file exists to close.
+_COVERAGE_INFLIGHT: dict[tuple[str, str, str, str, str], float] = {}
 
 #: Verdicts that may NOT be cached stickily even though they are ``verified``.
 #: ⛔ ``graph_empty`` IS ONE, AND THAT IS NOT A DETAIL (`#15857` review, P1):
@@ -1712,9 +1766,12 @@ def reset_coverage_cache(graph: str | None = None) -> None:
         _COVERAGE_GENERATION += 1
         if graph is None:
             _COVERAGE.clear()
+            _COVERAGE_INFLIGHT.clear()
             return
         for key in [k for k in _COVERAGE if k[1] == graph]:
             del _COVERAGE[key]
+        for key in [k for k in _COVERAGE_INFLIGHT if k[1] == graph]:
+            del _COVERAGE_INFLIGHT[key]
 
 
 def _invalidate_coverage_cache(graph: str) -> None:
@@ -1746,16 +1803,54 @@ def _coverage_generation() -> int:
         return _COVERAGE_GENERATION
 
 
+def _claim_census(key: tuple[str, str, str, str, str] | None) -> bool:
+    """Claim the in-flight slot for ``key``; ``True`` when THIS caller owns it.
+
+    ⛔ NON-BLOCKING BY DESIGN. The serving path must never WAIT on a peer's
+    whole-feed walk: a follower uses the last verdict instead (see
+    :data:`_COVERAGE_INFLIGHT`), which is the same staleness the window already
+    accepts. A stale claim is reclaimable, so a killed walk cannot wedge a key.
+    """
+    if key is None:
+        return False
+    now = time.monotonic()
+    with _COVERAGE_LOCK:
+        claimed_at = _COVERAGE_INFLIGHT.get(key)
+        if claimed_at is not None and now - claimed_at <= COVERAGE_VERIFIED_TTL_SECONDS:
+            return False
+        _COVERAGE_INFLIGHT[key] = now
+        return True
+
+
+def _release_census(key: tuple[str, str, str, str, str] | None) -> None:
+    if key is None:
+        return
+    with _COVERAGE_LOCK:
+        _COVERAGE_INFLIGHT.pop(key, None)
+
+
 def _cached_coverage(key: tuple[str, str, str, str, str]) -> CoverageVerdict | None:
+    now = time.monotonic()
     with _COVERAGE_LOCK:
         entry = _COVERAGE.get(key)
+        claimed_at = _COVERAGE_INFLIGHT.get(key)
     if entry is None:
         return None
     checked_at, verdict = entry
-    if (not verdict.verified or verdict.verdict in _COVERAGE_EXPIRING) and (
-            time.monotonic() - checked_at) > COVERAGE_TTL_SECONDS:
-        return None
-    return verdict
+    age = now - checked_at
+    #: A peer is re-measuring this key right now: the last verdict is worth more
+    #: than a second whole-feed walk, and its staleness ends when that walk does.
+    measuring = (claimed_at is not None
+                 and now - claimed_at <= COVERAGE_VERIFIED_TTL_SECONDS)
+    if not verdict.verified or verdict.verdict in _COVERAGE_EXPIRING:
+        # an unverified verdict is a refusal; the expiring kind is cheap to re-take
+        return verdict if measuring or age <= COVERAGE_TTL_SECONDS else None
+    # ⛔ A VERIFIED VERDICT IS BOUNDED TOO (`#15857` review, P1): the graph can GROW
+    # without a mirror — a peer on the `graph` rung appends and records no deficit
+    # anywhere — so "verified" may not mean "for the life of this process".
+    if age <= COVERAGE_VERIFIED_TTL_SECONDS:
+        return verdict
+    return verdict if measuring else None
 
 
 def _remember_coverage(key: tuple[str, str, str, str, str],
@@ -1766,8 +1861,9 @@ def _remember_coverage(key: tuple[str, str, str, str, str],
     ⛔ THE GENERATION CHECK IS THE WHOLE POINT (`#15857` review, P2). A walk of both
     populations takes long enough for a peer thread's refused mirror write to be
     recorded and to invalidate the key; storing unconditionally would then put the
-    STALE PASS back, and a verified pass of a STICKY kind does not expire — so one
-    unlucky interleaving certifies the new hole for the life of the process.
+    STALE PASS back — a verified pass is re-measured only when its window
+    (`COVERAGE_VERIFIED_TTL_SECONDS`) elapses — so one unlucky interleaving serves
+    the new hole for that whole window with nothing else to catch it.
 
     The generation is COMPARED here and never STORED: once the write lands under the
     current generation, a later invalidation deletes the entry outright, so there is
@@ -1886,10 +1982,11 @@ def verify_record_coverage(proj: Any = None, *,
     """Measure (or reuse) the coverage verdict for ONE tenant.
 
     The verdict answers `compare()`'s question, cached per
-    ``(store identity, graph name, dsn fingerprint, org, graph)``. It does not
-    normally expire once verified, with ONE exception (``graph_empty``, a claim
-    about a population that can grow) — see :data:`COVERAGE_TTL_SECONDS` for both
-    halves and why they differ.
+    ``(store identity, graph name, dsn fingerprint, org, graph)``. A verified one is
+    trusted for :data:`COVERAGE_VERIFIED_TTL_SECONDS` (``graph_empty`` for the
+    shorter :data:`COVERAGE_TTL_SECONDS`) and a refused one for
+    :data:`COVERAGE_TTL_SECONDS` — see those two constants for the falsifiers each
+    window is sized against.
 
     THE FOUR EDGE CASES, each a verified counterexample to the naive gate:
 
@@ -1954,14 +2051,28 @@ def verify_record_coverage(proj: Any = None, *,
         if cached is not None:
             return cached
 
+    # ⛔ ONE WALK PER TENANT AT A TIME (`#15857` review, P2). A follower does not
+    # wait: the cached check above already returned the last verdict for a live
+    # claim. `force` also measures when a peer owns the claim — the caller asked for
+    # a fresh measurement, and it does not disturb the owner's slot.
+    claimed = _claim_census(key) if key is not None else False
+
     #: Captured BEFORE the first read, so a verdict measured across an invalidation
     #: is never written back (`_remember_coverage` drops it).
     generation = _coverage_generation()
 
     def _remember(answer: CoverageVerdict) -> CoverageVerdict:
-        """Cache it when the handle can name its store; otherwise just return it."""
-        return (_remember_coverage(key, answer, generation)
-                if key is not None else answer)
+        """Cache it when the handle can name its store; otherwise just return it.
+
+        ⛔ EVERY EXIT PATH OF THIS FUNCTION RETURNS THROUGH HERE, which is why the
+        in-flight slot is released here: there is exactly one place to get it wrong.
+        """
+        try:
+            return (_remember_coverage(key, answer, generation)
+                    if key is not None else answer)
+        finally:
+            if claimed:
+                _release_census(key)
 
     try:
         graph_count = event_store.graph_event_count(g)
@@ -2100,10 +2211,11 @@ def require_record_coverage(proj: Any = None, *,
     the graph. Returns the verdict otherwise, so a caller that wants the counts
     (``_change_feed_health``) has them without a second measurement.
 
-    ⛔ CALLED ON THE SERVING PATH, so on a VERIFIED tenant it is one dict lookup:
-    the census runs at most once per process per tenant — EXCEPT the `graph_empty`
-    verdict, which is re-taken once per :data:`COVERAGE_TTL_SECONDS` because its
-    population can grow — and on a refused one once per that same window.
+    ⛔ CALLED ON THE SERVING PATH, so a verified tenant costs ONE dict lookup
+    between censuses: a verified verdict is re-taken once per
+    :data:`COVERAGE_VERIFIED_TTL_SECONDS` (a `graph_empty` one once per the SHORTER
+    :data:`COVERAGE_TTL_SECONDS`, because a count re-takes it), and a refused one
+    once per :data:`COVERAGE_TTL_SECONDS`.
 
     The refusal message carries the populations, the diagnosis and the remedy —
     an operator reading a 503 has no way to ask a follow-up question.

@@ -81,6 +81,7 @@ import hashlib
 import json
 import os
 import sys as _sys
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -131,9 +132,17 @@ def graph_event_rows(db, graph: str, batch: int = 2000) -> list[dict[str, Any]]:
       shape), so the cursor keeps the value the SERVER returned — an `int()` cast
       would loop forever.
     * a page that adds no new row is a NAMED refusal rather than a truncated read,
-      and the final `len(rows) == count(e)` check is what proves the walk reached
+      and the final `len(rows) >= count(e)` check is what proves the walk reached
       the end of the population. A census over part of a feed certifies holes it
       never looked at.
+    * ⛔ THE COMPARISON IS `len(rows) < total`, NOT `!=` (`#15857` review, P2). The
+      count is taken BEFORE the walk and the cursor is ASC, so a row appended while
+      the walk runs is REACHED — `len(rows)` then exceeds the pre-count and every
+      verb refused with a false diagnosis ("the remaining rows are unreachable by
+      this cursor") on the one rung a cutover is meaningful on, where the graph is
+      still a write home. It is the same polarity `event_record.compare` states at
+      its own `graph_total` check: a walk that saw MORE than the count walked every
+      row the count knew about, plus rows that arrived after it.
     """
     _require_graph(db, graph)
     g = db.select_graph(graph)
@@ -187,11 +196,11 @@ def graph_event_rows(db, graph: str, batch: int = 2000) -> list[dict[str, Any]]:
                 f"the feed could not be paged past seq {cursor_seq!r}: this page "
                 "added no new row, so the rest of the population is unreachable")
         after, last_id = cursor_seq, cursor_id
-    if total != len(rows):
+    if len(rows) < total:
         raise CutoverRefused(
-            f"the label holds {total} row(s) but the cursor reached {len(rows)}: "
-            "the remaining rows are unreachable by this cursor. A partial read is "
-            "not a verdict, so none is produced")
+            f"the label holds {total} row(s) but the cursor reached only "
+            f"{len(rows)}: the remaining rows are unreachable by this cursor. A "
+            "partial read is not a verdict, so none is produced")
     return rows
 
 
@@ -213,7 +222,7 @@ def _record_connection(record_dsn: str, org_id: str):
 
 
 def _census(graph_rows: list[dict[str, Any]],
-            record_rows: list[dict[str, Any]],
+            record_rows: Iterable[Mapping[str, Any]],
             graph_total: int) -> dict[str, Any]:
     """`event_record.compare()` over the two populations — the ONE census.
 
@@ -226,29 +235,44 @@ def _census(graph_rows: list[dict[str, Any]],
                                 graph_total=graph_total)
 
 
-def _record_rows(conn, org_id: str, graph_id: str) -> list[dict[str, Any]]:
-    """The record's whole population, via the product's own keyset reader."""
-    return event_record.record_coverage_rows(conn, org_id=org_id, graph_id=graph_id)
+def _census_stream(args, graph_rows):
+    """The census over the record, STREAMED, plus the graph ids the record held.
+
+    ⛔ THE RECORD IS STREAMED, NOT MATERIALISED — the same reason the runtime gate
+    is (`#15857` review, P2). `public.graph_event` is append-only and untruncated
+    while the graph is trimmed, so the tenant this instrument exists for is exactly
+    the one whose record is larger than the store's cap; materialising it made the
+    REMEDY need O(record) dicts (hundreds of MB to GB) in `verify`/`backfill`/
+    `strip --plan` before a single write. `record_coverage_rows_iter` keeps only the
+    rows the graph needs, so memory is O(graph).
+
+    The held-id set falls out of the SAME pass, so `backfill` needs no second scan
+    of the record to work out what is missing.
+    """
+    graph_ids = {row.get("event_id") for row in graph_rows}
+    held: set[str] = set()
+    conn = _record_connection(args.record_dsn, args.org_id)
+    try:
+        def record_rows():
+            for row in event_record.record_coverage_rows_iter(
+                    conn, org_id=args.org_id, graph_id=args.graph_id):
+                event_id = row.get("event_id")
+                if event_id in graph_ids:
+                    held.add(event_id)
+                yield row
+
+        return _census(graph_rows, record_rows(), len(graph_rows)), held
+    finally:
+        conn.close()
 
 
 def _open(args):
-    """Both sides, or a refusal naming which one could not be read."""
+    """The GRAPH side. The record side is streamed by :func:`_census_stream`."""
     db = _graph_connection(args.graph_uri)
-    graph_rows = graph_event_rows(db, args.graph)
-    conn = _record_connection(args.record_dsn, args.org_id)
-    try:
-        record_rows = _record_rows(conn, args.org_id, args.graph_id)
-    except Exception:
-        conn.close()
-        raise
-    return db, graph_rows, conn, record_rows
+    return db, graph_event_rows(db, args.graph)
 
 
 # ── verify ─────────────────────────────────────────────────────────────────
-
-def _verdict(graph_rows, record_rows) -> dict[str, Any]:
-    return _census(graph_rows, record_rows, len(graph_rows))
-
 
 def _report(verdict: dict[str, Any]) -> None:
     print(json.dumps(verdict, indent=2, default=str))
@@ -256,7 +280,7 @@ def _report(verdict: dict[str, Any]) -> None:
 
 # ── backfill ───────────────────────────────────────────────────────────────
 
-def _missing_rows(graph_rows, record_rows) -> list[dict[str, Any]]:
+def _missing_rows(graph_rows, held: set[str]) -> list[dict[str, Any]]:
     """The graph rows the record does not hold, by `event_id` — the backfill set.
 
     ⛔ KEYED ON `event_id`, not on `seq`: `event_id` is the record's PRIMARY KEY
@@ -264,20 +288,64 @@ def _missing_rows(graph_rows, record_rows) -> list[dict[str, Any]]:
     "missing" — it is REORDERED, and `compare()` refuses that tenant. Rewriting it
     here would launder a permuted backfill into a `covered` verdict, which is the
     exact defect `compare()`'s per-row pairing exists to catch.
+
+    ``held`` is the set the census pass already collected (bounded by the GRAPH's
+    id set, never by the record's length — see :func:`_census_stream`).
     """
-    held = {row.get("event_id") for row in record_rows}
     return [row for row in graph_rows if row.get("event_id") not in held]
 
 
 def _payload_of(row: dict[str, Any]) -> Any:
-    """The graph stores `payload` as JSON TEXT; the record's column is `jsonb`."""
+    """The graph stores `payload` as JSON TEXT; the record's column is `jsonb`.
+
+    ⛔ AN UNPARSEABLE PAYLOAD IS REFUSED, NEVER REPLACED (`#15857` review, P2).
+    Returning `{}` here would write a DIFFERENT row than the graph holds, and
+    `compare()` never compares payloads — so the census would certify `covered`, the
+    strip would delete the graph's only copy, and the re-run would be a no-op
+    (`ON CONFLICT DO NOTHING`). The serving reader passes the value through
+    unchanged (`event_record._feed_payload`), so `{}` is also a shape no reader ever
+    produces. `_refuse_unparseable_payloads` runs before the first write; this is the
+    same refusal at the point of use, so no future caller can launder one.
+    """
     raw = row.get("payload")
     if isinstance(raw, str):
         try:
             return json.loads(raw)
-        except (TypeError, ValueError):
-            return {}
+        except (TypeError, ValueError) as exc:
+            raise CutoverRefused(
+                f"event_id={row.get('event_id')!r} carries a `payload` that is not "
+                "JSON text, so it cannot be copied into the record without "
+                "inventing a different row") from exc
     return raw if raw is not None else {}
+
+
+def _refuse_unparseable_payloads(missing: list[dict[str, Any]]) -> None:
+    """REFUSE the whole backfill on a `payload` the record cannot reproduce.
+
+    ⛔ NOTHING IS WRITTEN BEFORE THIS RUNS (`#15857` review, P2). A graph row whose
+    `payload` is not JSON text is a shape the MIRROR never produces (it copies the
+    graph's own cell) but the store admits — and `compare()` does not compare
+    payloads, so copying `{}` instead would certify a coverage the record does not
+    have, after which `strip` deletes the only real copy. Same rule as the
+    fractional-`seq` guard: refuse the population, do not skip the row.
+    """
+    bad = [row for row in missing
+           if isinstance(row.get("payload"), str) and _payload_unparseable(row)]
+    if bad:
+        raise CutoverRefused(
+            f"{len(bad)} row(s) carry a `payload` that is not JSON text — copying "
+            "it would write a DIFFERENT row than the graph holds, and the census "
+            "never compares payloads, so the strip would then delete the graph's "
+            f"only real copy. First: event_id={bad[0].get('event_id')!r}. NOTHING "
+            "was written")
+
+
+def _payload_unparseable(row: dict[str, Any]) -> bool:
+    try:
+        json.loads(row.get("payload"))
+    except (TypeError, ValueError):
+        return True
+    return False
 
 
 def _refuse_non_integral_seqs(missing: list[dict[str, Any]]) -> None:
@@ -307,11 +375,10 @@ def _refuse_non_integral_seqs(missing: list[dict[str, Any]]) -> None:
 
 
 def backfill(args) -> int:
-    _, graph_rows, conn, record_rows = _open(args)
-    conn.close()
-    missing = _missing_rows(graph_rows, record_rows)
-    verdict = _verdict(graph_rows, record_rows)
-    print(f"graph rows: {len(graph_rows)}  record rows: {len(record_rows)}  "
+    _, graph_rows = _open(args)
+    verdict, held = _census_stream(args, graph_rows)
+    missing = _missing_rows(graph_rows, held)
+    print(f"graph rows: {len(graph_rows)}  record rows: {verdict['record_rows']}  "
           f"missing from the record: {len(missing)}  verdict: {verdict['verdict']}")
     for row in missing[:20]:
         print(f"  would write seq={row['seq']!r} type={row['type']!r} "
@@ -324,15 +391,23 @@ def backfill(args) -> int:
 
     # ⛔ EVERY PRECONDITION RUNS BEFORE THE FIRST WRITE (#15857 review, F5).
     _refuse_non_integral_seqs(missing)
+    _refuse_unparseable_payloads(missing)
 
     inserted = 0
     duplicates = 0
     refused: dict[str, int] = {}
     for row in missing:
+        # ⛔ THE WRITE GOES TO THE DSN THIS TOOL NAMED (`#15857` review, P1).
+        # `dsn=` skips `event_record`'s `record_dsn()` lookup, so the row lands in
+        # the store the census above READ — not in whatever `TORTOISE_RECORD_DSN`
+        # happens to name in this shell. Without it, `--record-dsn` named the census
+        # target and the ENVIRONMENT named the write's: measured, the inserts landed
+        # in a different database (or were refused `unarmed` when the env was unset)
+        # while the operator believed both halves addressed one store.
         outcome = event_record.write_event(
             row["seq"], row["type"], row["event_id"], _payload_of(row),
             ts=str(row.get("ts") or ""), tenant=(args.org_id, args.graph_id),
-            graph=args.graph)
+            graph=args.graph, dsn=args.record_dsn)
         if outcome.mirrored:
             inserted += 1
         elif outcome.status == event_record.DUPLICATE:
@@ -341,16 +416,16 @@ def backfill(args) -> int:
             stage = str(outcome.refusal or outcome.status)
             refused[stage] = refused.get(stage, 0) + 1
     # The cache is process-local, so this only spares THIS process a re-census.
-    # A running worker re-measures on its own within `COVERAGE_TTL_SECONDS`.
+    # A running worker re-measures on its own: a REFUSED verdict within
+    # `COVERAGE_TTL_SECONDS`, a verified one within `COVERAGE_VERIFIED_TTL_SECONDS`.
     event_record.reset_coverage_cache(args.graph)
     print(f"\ninserted {inserted}, already present {duplicates}, "
           f"refused {sum(refused.values())} {refused or ''}")
     if refused:
         print("the record REFUSED some rows — the census below will still report "
               "them missing (this is a real refusal, not a skip)", file=sys.stderr)
-    _, graph_rows, conn, record_rows = _open(args)
-    conn.close()
-    after = _verdict(graph_rows, record_rows)
+    _, graph_rows = _open(args)
+    after, _ = _census_stream(args, graph_rows)
     print(f"verdict after backfill: {after['verdict']}")
     if not graph_rows:
         # `compare()` answers `no_verdict` over an empty graph. There is nothing to
@@ -446,12 +521,11 @@ def strip(args) -> int:
             raise CutoverRefused(
                 "`strip --plan` needs a path: the plan IS the reviewed artefact, "
                 "and there is no default location for one")
-        db, graph_rows, conn, record_rows = _open(args)
-        conn.close()
+        db, graph_rows = _open(args)
         nodes = [_identity(row) for row in graph_rows]
         digest = _write_plan(args.plan, nodes=nodes, graph=args.graph,
                              org_id=args.org_id, graph_id=args.graph_id, mode=mode)
-        verdict = _verdict(graph_rows, record_rows)
+        verdict, _ = _census_stream(args, graph_rows)
         print(f"wrote plan {args.plan} — {len(nodes)} `:GraphEvent` node(s), "
               f"digest {digest}")
         print(f"live census: {verdict['verdict']} "
@@ -485,9 +559,8 @@ def strip(args) -> int:
             "the writer keeps re-creating and the readers still consult — and on "
             "`graph`/`mirror` it would delete the only copy. Nothing was written")
 
-    db, graph_rows, conn, record_rows = _open(args)
-    conn.close()
-    verdict = _verdict(graph_rows, record_rows)
+    db, graph_rows = _open(args)
+    verdict, _ = _census_stream(args, graph_rows)
     if not event_record.record_covers(verdict):
         # ⛔ FALSIFIER (a): the SAME-PROCESS census, taken NOW. A short, permuted,
         # re-typed or no-verdict tenant is refused here, before the first delete —
@@ -545,9 +618,8 @@ def strip(args) -> int:
 # ── verify ─────────────────────────────────────────────────────────────────
 
 def verify(args) -> int:
-    _, graph_rows, conn, record_rows = _open(args)
-    conn.close()
-    verdict = _verdict(graph_rows, record_rows)
+    _, graph_rows = _open(args)
+    verdict, _ = _census_stream(args, graph_rows)
     verdict["graph"] = args.graph
     verdict["org_id"] = args.org_id
     verdict["graph_id"] = args.graph_id

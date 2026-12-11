@@ -1057,11 +1057,22 @@ def test_record_read_and_record_only_refuse_when_record_is_short_and_self_heal_a
            _payload_triple(5)],
           [_payload_triple(1), _payload_triple(2), _payload_triple(4),
            _payload_triple(5)])
-    with pytest.raises(event_store.RecordCoverageRefused) as masked:
+    with pytest.raises(event_store.RecordCoverageRefused):
         event_store.read_after(proj, 0)
-    assert "1 event_id(s) the graph holds are absent" in str(masked.value), (
-        "the masked hole must be named by count — a count/max_seq gate would "
-        "certify this population as covered")
+    # ⛔ ASSERT THE JUDGEMENT THE GATE REACHED, NOT THE SENTENCE (`#15857` review,
+    # P2 + note). The 503 body is operator-facing prose, so pinning its wording reds a
+    # legitimate rewording with the behaviour intact — and asserting a hand-built
+    # `compare()` pair would be decoupled from the path this test justifies. So ask
+    # the GATE: equal COUNT (4) and equal `max_seq` (5), and still one `event_id` the
+    # graph holds and the record does not, refused. `force=True` re-measures instead
+    # of returning the refusal the door above cached.
+    masked_gate = er.verify_record_coverage(proj, force=True)
+    assert (masked_gate.verified, masked_gate.verdict,
+            masked_gate.missing_event_ids, masked_gate.reordered_event_ids,
+            masked_gate.graph_rows, masked_gate.record_rows) == (
+        False, er.SHORT, 1, 0, 4, 4), (
+        "the masked hole must be seen as a MISSING id — a count/max_seq gate would "
+        f"certify this population as covered: {masked_gate}")
 
     # 5. backfill ev-3 → served again with NO restart (the TTL is the only thing
     #    that expires; an operator does not have to bounce the worker)
@@ -1133,11 +1144,13 @@ def test_coverage_cache_is_o1_after_verification_and_invalidates_on_mirror_refus
         store, monkeypatch):
     """A census per poll would put two whole-feed walks on the serving path.
 
-    The verified verdict is sticky (bounded by the invalidation below), and the
-    ONE WRITE-SIDE event that can falsify it mid-process — a refused mirror write —
-    clears it at the source, so a new hole cannot hide behind a pass taken before
-    it. (The other way a verified verdict goes wrong is the graph growing under a
-    `graph_empty` one, which expires on its own TTL — that arm is pinned by
+    The verified verdict is reused between censuses (bounded by the window and by
+    the invalidation below), and the ONE WRITE-SIDE event that can falsify it at
+    the source — a refused mirror write — clears it immediately, so a new hole
+    cannot hide behind a pass taken before it. (The other falsifier, the graph
+    growing without a mirror, is what `COVERAGE_VERIFIED_TTL_SECONDS` bounds —
+    pinned by `test_a_verified_verdict_is_re_measured_after_its_window`; the
+    `graph_empty` arm has the shorter TTL, pinned by
     `test_a_graph_empty_pass_expires_so_a_graph_that_gains_rows_is_re_measured`.)
     """
     graph = _Graph()
@@ -1161,7 +1174,7 @@ def test_coverage_cache_is_o1_after_verification_and_invalidates_on_mirror_refus
     er.require_record_coverage(proj)
     assert [q for q in graph.queries if "RETURN count(e)" in q], (
         "a new deficit must invalidate the verification: otherwise the hole it "
-        "records is served through for the life of the process")
+        "records is served through until `COVERAGE_VERIFIED_TTL_SECONDS` elapses")
     er.clear_deficits()
 
     # ⛔ AN UNCACHEABLE HANDLE IS MEASURED, NEVER CACHED (#15857 review, P2).
@@ -1541,8 +1554,9 @@ def test_a_census_straddling_an_invalidation_is_never_cached(store, monkeypatch)
 
     `#15857` review, P2: the walk takes long enough for a peer thread's refusal to
     invalidate the key, and storing unconditionally afterwards puts the STALE PASS
-    back — and a verified pass of a STICKY kind never expires, so one interleaving
-    certifies the new hole for the life of the process.
+    back — a verified pass is re-measured only when its window
+    (`COVERAGE_VERIFIED_TTL_SECONDS`) elapses — so one interleaving serves the new
+    hole for that whole window with nothing else to catch it.
     """
     graph = _Graph()
     proj = _proj(graph)
@@ -1610,6 +1624,23 @@ def test_graphevent_cutover_refuses_a_fractional_seq_and_deletes_only_the_plans_
         "than an un-backfilled one")
     assert len(store.rows[(ORG, GRAPH_ID)]) == 1
 
+    # …and an UNPARSEABLE payload refuses too, before any write (`#15857` review,
+    # P2): copying `{}` would write a DIFFERENT row, `compare()` never compares
+    # payloads, and the strip would then delete the graph's only real copy.
+    graph.events = [
+        {"seq": 1, "event_id": "ev-1", "type": "PointAdded", "ts": TS,
+         "payload": "{}"},
+        {"seq": 2, "event_id": "ev-2", "type": "PointAdded", "ts": TS,
+         "payload": "not-json"},
+    ]
+    er.reset_coverage_cache()
+    store.statements.clear()
+    assert cutover.main(["backfill", "--execute", *common]) == 2
+    assert not [s for s in store.statements if s[0].lstrip().upper().startswith(
+        "INSERT INTO PUBLIC.GRAPH_EVENT")], (
+        "an unreadable payload must not be replaced with `{}` and written")
+    assert len(store.rows[(ORG, GRAPH_ID)]) == 1
+
     # (F6) the strip deletes the PLAN's ids, so a row written in the window survives
     _seed(store, graph, [_payload_triple(1), _payload_triple(2)],
           [_payload_triple(1), _payload_triple(2)])
@@ -1652,3 +1683,162 @@ def test_a_record_longer_than_the_census_bound_is_measured_not_refused(
     verdict = er.require_record_coverage(proj)
     assert verdict.verified and verdict.verdict == er.SHORT, verdict
     assert (verdict.record_rows, verdict.extra_event_ids) == (4, 2), verdict
+
+
+def test_a_verified_verdict_is_re_measured_after_its_window(store, monkeypatch):
+    """A verified pass may not outlive the graph's growth (`#15857` review, P1).
+
+    Only a refused mirror write IN THIS PROCESS invalidates the cache at the
+    source. A peer box on the `graph` rung appends a `:GraphEvent` row and mirrors
+    NOTHING, and records no deficit anywhere — so without a bound, the
+    `record_read` worker serves its pre-growth pass until the process restarts,
+    advancing every subscriber's cursor past the hole. The window is what bounds it.
+    """
+    graph = _Graph()
+    proj = _proj(graph)
+    _seed(store, graph, [_payload_triple(1)], [_payload_triple(1)])
+    assert er.require_record_coverage(proj).verified
+
+    # a PEER appends to the graph without mirroring: no deficit, no invalidation
+    graph.events.append({"seq": 2, "event_id": "ev-2", "type": "PointAdded",
+                         "ts": TS, "payload": "{}"})
+    graph.queries.clear()
+    assert er.require_record_coverage(proj).verified, (
+        "inside the window the verified pass is reused — the serving path stays O(1)")
+    assert not [q for q in graph.queries if "RETURN count(e)" in q]
+
+    # …and past the window it is re-taken, which finds the hole
+    monkeypatch.setattr(er, "COVERAGE_VERIFIED_TTL_SECONDS", -1.0)
+    with pytest.raises(event_store.RecordCoverageRefused):
+        er.require_record_coverage(proj)
+
+
+def test_a_live_census_slot_serves_the_last_verdict_instead_of_a_second_walk(
+        store, monkeypatch):
+    """ONE walk per tenant at a time (`#15857` review, P2).
+
+    Without a claim, every poll that arrives at the same expiry instant starts its
+    own whole-feed two-store census — so the published cost ("once per window per
+    worker") was false exactly when it mattered, and a tenant at the store's cap
+    paid N x a few hundred MB on the serving path. A follower serves the LAST
+    verdict, whose staleness is bounded by the peer's walk. The claim is
+    TIME-BOUNDED, so a walk that dies cannot pin a verdict for ever.
+    """
+    import time
+
+    graph = _Graph()
+    proj = _proj(graph)
+    _seed(store, graph, [_payload_triple(1)], [_payload_triple(1)])
+    assert er.require_record_coverage(proj).verified
+    key = next(iter(er._COVERAGE))
+
+    # the window elapses while a PEER is walking. AGE THE ENTRY, not the constant:
+    # the claim's own liveness is bounded by the same window on purpose, so
+    # monkeypatching it would expire the peer's claim too and measure the wrong thing.
+    checked_at, verdict = er._COVERAGE[key]
+    er._COVERAGE[key] = (checked_at - 10_000.0, verdict)
+    graph.queries.clear()
+    er._COVERAGE_INFLIGHT[key] = time.monotonic()
+    try:
+        assert er.require_record_coverage(proj).verified, (
+            "a live claim means a peer is already re-measuring: the answer must be "
+            "the last verdict, not a refusal and not a second walk")
+        assert not [q for q in graph.queries if "RETURN count(e)" in q], (
+            "the follower started its own census")
+    finally:
+        del er._COVERAGE_INFLIGHT[key]
+
+    # …and once that claim is gone, the expired verdict IS re-taken
+    checked_at, verdict = er._COVERAGE[key]
+    er._COVERAGE[key] = (checked_at - 10_000.0, verdict)
+    graph.queries.clear()
+    assert er.require_record_coverage(proj).verified
+    assert [q for q in graph.queries if "RETURN count(e)" in q], (
+        "a spent claim must not suppress the re-measurement for ever")
+
+
+class _GrowingGraph(_Graph):
+    """The graph gains a row BETWEEN the pre-count and the keyset walk.
+
+    The shape a `record_read` graph has by definition: it is still a write home, so
+    a cutover runs while the feed is being appended to.
+    """
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self._grew = False
+
+    # ⛔ OVERRIDE `ro_query` (the read verb the walk uses) and delegate by the SAME
+    # spelling: the privatisation ratchet counts every untyped `.query(`/`.update(`/
+    # `.delete(` receiver, and `super().query(...)` or `_Graph.query(...)` is one. The
+    # count query has no `LIMIT`, so it is never the call that grows the feed.
+    def ro_query(self, cypher, params=None, timeout=None):
+        if "LIMIT $limit" in cypher and not self._grew:
+            self._grew = True
+            self.events.append({"seq": 2, "event_id": "ev-2",
+                                "type": "PointAdded", "ts": TS, "payload": "{}"})
+        return _Graph.ro_query(self, cypher, params, timeout)
+
+
+def test_a_row_appended_during_the_walk_is_measured_not_refused_as_unreachable(
+        store, monkeypatch):
+    """`len(rows) < total`, not `!=` (`#15857` review, P2).
+
+    The count is taken BEFORE the keyset walk and the cursor is ASC, so a row
+    appended while the walk runs is REACHED: the walk sees MORE than the pre-count.
+    `!=` refused that with "the remaining rows are unreachable by this cursor" — on
+    `record_read`, the one rung a cutover is meaningful on and the only remedy the
+    runtime 503 names. The verdict is then a PRODUCED negative (exit 1), never the
+    exit-2 "no verdict was produced" that sends an operator to an infrastructure
+    retry.
+    """
+    graph = _GrowingGraph(meta_last_seq=1, meta_first_seq=1)
+    _seed(store, graph, [_payload_triple(1)], [_payload_triple(1)])
+    cutover = _cutover_module(monkeypatch, store, graph)
+    common = ["--graph-uri", "redis://127.0.0.1:6379", "--graph", "cutover-graph",
+              "--record-dsn", "postgresql://u:p@127.0.0.1:5432/record",
+              "--org-id", ORG, "--graph-id", GRAPH_ID]
+    assert cutover.main(["verify", *common]) == 1, (
+        "a row appended mid-walk must be MEASURED: the walk reached every row the "
+        "pre-count saw, plus the one that arrived after it")
+
+
+def test_backfill_writes_to_the_record_dsn_it_was_given_not_the_ambient_one(
+        store, monkeypatch):
+    """`--record-dsn` names the WRITE's destination, not only the read's.
+
+    `#15857` review, P1, measured: the census READ the store `--record-dsn` named
+    while `write_event` resolved `TORTOISE_RECORD_DSN` from the environment, so
+    `backfill --execute` INSERTed into a different database than the operator
+    authorised — with the env unset it refused every row `unarmed` while the flag
+    was correct. Two doubles, one per DSN: the row must land in the NAMED one.
+    """
+    named_dsn = "postgresql://u:p@127.0.0.1:5432/named"
+    graph = _Graph(meta_last_seq=1, meta_first_seq=1)
+    named = _Store()
+    _seed(named, graph, [_payload_triple(1)], [])
+    cutover = _cutover_module(monkeypatch, named, graph)
+
+    from tortoise import record_writer as rw
+
+    ambient = _Store()
+    seen: list[str] = []
+
+    def _connect(dsn, **kw):
+        seen.append(dsn)
+        return named if dsn == named_dsn else ambient
+
+    monkeypatch.setattr(rw, "_default_connect", _connect)
+    monkeypatch.setenv(rw.RECORD_DSN_ENV,
+                       "postgresql://u:p@127.0.0.1:5432/ambient")
+
+    assert cutover.main(["backfill", "--execute",
+                         "--graph-uri", "redis://127.0.0.1:6379",
+                         "--graph", "cutover-graph",
+                         "--record-dsn", named_dsn,
+                         "--org-id", ORG, "--graph-id", GRAPH_ID]) == 0
+    assert [r["event_id"] for r in named.rows.get((ORG, GRAPH_ID), [])] == ["ev-1"], (
+        "the row did not land in the store the census read")
+    assert not ambient.rows, "the rows landed in the AMBIENT record, not the named one"
+    assert seen and all(dsn == named_dsn for dsn in seen), (
+        f"the write opened {seen} — it must open the DSN this run named")

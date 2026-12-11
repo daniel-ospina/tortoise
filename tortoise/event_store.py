@@ -1567,10 +1567,10 @@ def latest_for_node(proj, type_: str, node_id: str, *,
 #:
 #: So the bound is DERIVED (:func:`coverage_max_rows`): the store's declared cap,
 #: floored here. ONE number, never two. The memory cost is real and is stated
-#: rather than discovered — the census materialises both populations, so a tenant
-#: at the cap is a few hundred MB of transient dicts in ONE worker — once per
-#: PROCESS per tenant for an accepted verdict (a verified non-`graph_empty` one is
-#: sticky), once per `COVERAGE_TTL_SECONDS` for a refused or `graph_empty` one.
+#: rather than discovered — the census keeps the GRAPH's rows (the RECORD is
+#: streamed), so a tenant at the cap is a few hundred MB of transient dicts in ONE
+#: worker, once per verdict window (`event_record.COVERAGE_VERIFIED_TTL_SECONDS` for
+#: an accepted one, `COVERAGE_TTL_SECONDS` for a refused or `graph_empty` one).
 #: That is the price of being able to measure a legal
 #: tenant at all; a 503 for a whole permitted population is not a cheaper answer.
 COVERAGE_MAX_ROWS_FLOOR = 250_000
