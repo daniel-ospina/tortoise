@@ -303,21 +303,33 @@ _LINK_RELATION_DOORS = ("tortoise_link_entities", "sdk.link_entities")
 #: The relation argument, matched anywhere inside a call span — order-independent.
 _LINK_RELATION_ARG = re.compile(r"relation\s*=\s*[\"']extractedFrom[\"']")
 
-#: The SDK door's POSITIONAL spelling: `sdk.link_entities("extractedFrom", from_id, to_id)`.
+#: A POSITIONAL relation — the first argument, with no `relation=` in the call at all.
+#: ⛔ BOTH doors take it, not just the SDK arm (`#15872` review, P2): the served corpus
+#: writes the MCP door positionally itself (`research-domain/SKILL.md:77`,
+#: `tortoise_link_entities("IMPL", src, target_ids=[...])`), and `tortoise_link_entities`
+#: declares `relation` as its FIRST parameter (`tortoise/mcp_server.py:7952`), so
+#: `tortoise_link_entities("extractedFrom", <source>, <claim>)` is the same defect in
+#: the positional style this corpus already uses. An optional space before the paren is
+#: tolerated because this is prose, not a parsed call.
 _LINK_RELATION_POSITIONAL = re.compile(
-    r"\bsdk\.link_entities\(\s*[\"']extractedFrom[\"']")
+    r"(?:\bsdk\.link_entities|\btortoise_link_entities)\s*\(\s*[\"']extractedFrom[\"']")
 
 
 def _link_call_spans(text: str) -> list[tuple[int, int]]:
     """Every `<door>(` occurrence paired with the index just past its BALANCED `)`.
 
-    Depth-counted so a call nested in the arguments does not end the span early. An
-    unterminated call spans to the end of the text rather than being skipped: a
-    truncated call is still a call an agent reads.
+    Depth-counted so a call nested in the arguments does not end the span early.
+
+    ⛔ THE SPAN IS ALSO THE `REFUSED` EXEMPTION WINDOW, so an unterminated call must NOT
+    span to the end of the text: that lets a `REFUSED` anywhere later in the file exempt a
+    teaching call written above it, and the same text is then caught when its `)` is closed
+    and exempt when it is not (`#15872` review, P2 — measured). An unterminated call is
+    still a call an agent reads, so it is graded rather than skipped, but clamped at the
+    first blank line: the Markdown paragraph it was written in.
     """
     spans: list[tuple[int, int]] = []
     for door in _LINK_RELATION_DOORS:
-        for m in re.finditer(re.escape(door) + r"\(", text):
+        for m in re.finditer(re.escape(door) + r"\s*\(", text):
             depth = 0
             for j in range(m.end() - 1, len(text)):
                 if text[j] == "(":
@@ -328,7 +340,8 @@ def _link_call_spans(text: str) -> list[tuple[int, int]]:
                         spans.append((m.start(), j + 1))
                         break
             else:
-                spans.append((m.start(), len(text)))
+                para_end = text.find("\n\n", m.end())
+                spans.append((m.start(), len(text) if para_end == -1 else para_end))
     return spans
 
 
@@ -361,8 +374,12 @@ def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
 
     SCOPE, stated rather than implied: the argument NAME `relation` is matched
     ANYWHERE inside the call — any argument order, either quote style, on any line
-    the call spans — over BOTH doors (`tortoise_link_entities` and the SDK's
-    positional `sdk.link_entities("extractedFrom", …)`). A relation smuggled through
+    the call spans — over BOTH doors, in BOTH the keyword and the POSITIONAL
+    spelling: `tortoise_link_entities("extractedFrom", <source>, <claim>)` as well as
+    `sdk.link_entities("extractedFrom", …)`, because `relation` is the first parameter
+    of both and this corpus already writes the MCP door positionally. An unterminated
+    call is clamped at its own Markdown paragraph, never to end-of-file, so its span
+    cannot swallow a later `REFUSED`. A relation smuggled through
     `**{"relation": ...}` or through a variable is NOT matched — that is a different
     class (a programmatic construction, where the server's `Unknown predicate`
     refusal is the guard), and saying so here stops this arm being read as a promise
@@ -389,6 +406,60 @@ def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
         "these served skills teach `extractedFrom` as a link relation, which the "
         "server REFUSES — attach it as a props field in the create call instead "
         f"(`props={{\"extractedFrom\": ...}}`): {offenders}")
+
+
+def test_15852_the_extractedFrom_guard_catches_the_spellings_it_claims():
+    """The positive control for the arm above — it has gone NARROW four times.
+
+    Each of those was the same shape: the matcher caught the spelling the corpus
+    happened to contain and silently missed a sibling an author may equally type
+    (the `⛔` glyph as a marker, a per-physical-line scan, the byte string, and
+    then argument ORDER). ⛔ The last one was found only by hand-probing — the
+    corpus is `relation`-first everywhere, so NOTHING in it would notice if this
+    arm stopped rejecting, which is the one failure a guard must not have. This
+    asserts the DISCRIMINATION directly instead of hoping the corpus exercises it:
+    every spelling below is the same unexecutable instruction, and the two
+    legitimate forms must stay un-flagged.
+    """
+    def flagged(text: str) -> bool:
+        hits = [s for s in _link_call_spans(text)
+                if _LINK_RELATION_ARG.search(text[s[0]:s[1]])]
+        hits += [m.span() for m in _LINK_RELATION_POSITIONAL.finditer(text)]
+        return bool(hits)
+
+    for spelling in (
+        'tortoise_link_entities(relation="extractedFrom", from_id=x)',
+        'tortoise_link_entities(from_id=x, relation="extractedFrom")',
+        'tortoise_link_entities(from_id=x,\n  target_ids=[y],\n  relation="extractedFrom")',
+        "tortoise_link_entities(relation='extractedFrom', from_id=x)",
+        'tortoise_link_entities("extractedFrom", src, claim)',
+        'tortoise_link_entities ("extractedFrom", src, claim)',
+        'sdk.link_entities(from_id=x, relation="extractedFrom")',
+        'sdk.link_entities("extractedFrom", src, claim)',
+    ):
+        assert flagged(f"`{spelling}`"), (
+            f"the guard misses a spelling it claims: {spelling!r} — this is the "
+            "whole instruction `extractedFrom` as a link relation, which the server "
+            "REFUSES")
+
+    for legitimate in (
+        'tortoise_link_entities(relation="selectedIn", from_id=x, to_id=y)',
+        'tortoise_link_entities("IMPL", src, target_ids=[targets])',
+        'tortoise_create_entity(type="point", props={"extractedFrom": url})',
+    ):
+        assert not flagged(f"`{legitimate}`"), (
+            f"the guard flags legitimate guidance: {legitimate!r} — a false red "
+            "here forces the corpus to delete correct text")
+
+    # An unterminated call is graded, but its span is the EXEMPTION window, so it must
+    # stop at its own paragraph: spanning to end-of-text let a `REFUSED` far below
+    # exempt a teaching call above it (measured — the same text is caught with its `)`
+    # closed and was exempt without it).
+    truncated = ('`tortoise_link_entities(relation="extractedFrom", from_id=x`\n\n'
+                 + "filler\n" * 20 + "This call is REFUSED.\n")
+    assert flagged(truncated), "an unterminated teaching call must still be graded"
+    assert all("REFUSED" not in truncated[s:e] for s, e in _link_call_spans(truncated)), (
+        "an unterminated call's span reached a later REFUSED and swallowed it")
 
 
 # `tortoise/onboarding/SKILL.md` is authored HERE (not an upstream mirror) and
