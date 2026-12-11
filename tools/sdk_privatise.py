@@ -2468,21 +2468,57 @@ def approved_methods(rev: str | None = None) -> set[str]:
     )
     if out.returncode != 0:
         raise SystemExit(f"cannot read tortoise/__all__.py at {rev!r}: {out.stderr.strip()}")
-    for node in ast.parse(out.stdout).body:
+    return _declaration_names_from_source(out.stdout, origin=f"tortoise/__all__.py at {rev!r}")
+
+
+def _declaration_names_from_source(src: str, origin: str) -> set[str]:
+    """`__all__` as `src` declares it — parsed, and REFUSING anything it cannot read literally.
+
+    ⛔ EVERY ELEMENT MUST BE A LITERAL `str`, not merely sit inside a literal sequence. A
+    `Starred` (`__all__ = ["a", *BASE]`) or a bare `Name` passes a container-only check and is
+    then silently DROPPED by a filtered comprehension — which hides the one shape where the
+    approval list cannot be derived from this source at all. The refusal matters more than it
+    looks: a dropped approved name grows the map, so the loud symptom would be
+    `VACUOUS CHECK … re-pin SWEEP_BASE / SWEEP_NAMES` — the re-pin-treadmill message this arm
+    exists to remove, pointing the next lane at the wrong object.
+
+    `origin` names the tree the text came from so the refusal says WHERE to look.
+    """
+    for node in ast.parse(src).body:
         if isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
         ):
             if not isinstance(node.value, (ast.Tuple, ast.List)):
                 raise SystemExit(
-                    f"tortoise/__all__.py at {rev!r} no longer declares `__all__` as a literal "
-                    "sequence — the map cannot be derived against this base; re-pin "
-                    "SWEEP_BASE deliberately")
-            return {
-                e.value for e in node.value.elts if isinstance(e, ast.Constant)
-            } - {"Tortoise"}
+                    f"{origin} no longer declares `__all__` as a literal sequence — the approved "
+                    "set cannot be derived from it; re-pin SWEEP_BASE deliberately")
+            elts = node.value.elts
+            if not all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in elts):
+                raise SystemExit(
+                    f"{origin} declares `__all__` with a non-literal element (a `*spread`, a "
+                    "name, or a computed value) — the approved set cannot be read literally, so "
+                    "it is REFUSED rather than read as a subset")
+            return {e.value for e in elts} - {"Tortoise"}
     raise SystemExit(
-        f"tortoise/__all__.py at {rev!r} carries no `__all__` assignment — refusing to answer "
-        "from an empty approved set")
+        f"{origin} carries no `__all__` assignment — refusing to answer from an empty "
+        "approved set")
+
+
+def approved_or_none(rev: str) -> set[str] | None:
+    """The approved set DECLARED at `rev`, or `None` when that tree carries no declaration.
+
+    ⛔ `None` IS NOT A FALLBACK TO THE WORKING TREE — it says the baseline tree has no approval
+    list at all (a synthetic fixture repo, a history predating `tortoise/__all__.py`), so there is
+    nothing to compare against and the caller's own set is the only thing it can mean. A
+    declaration that EXISTS and cannot be read is a different state and stays a refusal, via
+    `approved_methods(rev)`.
+    """
+    probe = subprocess.run(
+        ["git", "cat-file", "-e", f"{rev}:tortoise/__all__.py"],
+        cwd=ROOT, capture_output=True, text=True)
+    if probe.returncode != 0:
+        return None
+    return approved_methods(rev)
 
 
 def _sdk_source(rev: str | None = None) -> str:
@@ -2824,6 +2860,10 @@ def baseline_rows(
     # file at this lane's own growth proof read as "equal to the baseline"). A file the baseline
     # does not have cannot have baseline rows.
     measured_sites = measured_sites or {}
+    # ⛔ THE BASELINE's OWN APPROVAL LIST. A stand-in class in a baseline blob is classified by
+    # the names `rev` approved, not by today's (see `sdk_standin_classes`); `None` says the
+    # baseline tree carries no declaration at all, which is a fixture repo, not a fallback.
+    baseline_approved = approved_or_none(rev)
     per_file: dict[str, Counter] = {
         path: rows for path, rows in measured.items() if path in tree_paths
     }
@@ -2861,7 +2901,7 @@ def baseline_rows(
             src = _git("show", f"{rev}:{src_path}")
         except subprocess.CalledProcessError:
             continue
-        measured_at_src = edits_for(ROOT / src_path, rmap, src=src)
+        measured_at_src = edits_for(ROOT / src_path, rmap, src=src, approved=baseline_approved)
         if measured_at_src.residue:
             per_file[dest] = measured_at_src.residue
             per_file_sites[dest] = measured_at_src.sites
@@ -3178,7 +3218,9 @@ def sdk_typing(tree: ast.Module) -> Typing:
     return Typing(scopes)
 
 
-def sdk_standin_classes(tree: ast.Module, rmap: dict[str, str]) -> set[str]:
+def sdk_standin_classes(
+    tree: ast.Module, rmap: dict[str, str], approved: set[str] | None = None
+) -> set[str]:
     """Classes that STAND IN for the SDK — they implement the APPROVED surface.
 
     This is deliberately stricter than "defines several off-surface names": a FalkorDB
@@ -3187,8 +3229,17 @@ def sdk_standin_classes(tree: ast.Module, rmap: dict[str, str]) -> set[str]:
     through the private spelling, so its `def`s move; those other objects must not. The
     approved-surface requirement is the discriminator, because a real stand-in implements
     the verbs production actually calls and a `g.query` mock implements none of them.
+
+    ⛔ `approved` IS THE APPROVAL LIST OF THE TREE BEING MEASURED. A caller that measures a
+    BASELINE BLOB must pass the set declared at the baseline (`baseline_rows` resolves it with
+    `approved_or_none`): classifying a merge-base blob against the WORKING TREE's list is the
+    same two-tree subtraction `rename_map` was fixed for, and it fails in the OTHER direction —
+    an owner-approved RENAME drops a baseline stand-in below the two-name threshold, its typed
+    accesses become BASELINE residue rows, and the grow-only ratchet then hands the PR exactly
+    that headroom. Default `None` = the working tree, which is the right answer for a file read
+    off disk and the wrong one for a blob.
     """
-    approved = approved_methods()
+    approved = approved_methods() if approved is None else approved
     out: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.ClassDef):
@@ -3297,13 +3348,18 @@ _STRING_CLASS_REF = re.compile(r"(?:^|\.)TortoiseSDK\.([A-Za-z_][A-Za-z0-9_]*)$"
 _STRING_PLAIN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)$")
 
 
-def edits_for(path: Path, rmap: dict[str, str], src: str | None = None) -> FileEdits:
+def edits_for(
+    path: Path, rmap: dict[str, str], src: str | None = None, approved: set[str] | None = None
+) -> FileEdits:
     """The edits and the residue for ONE file.
 
     `src` overrides the file's CONTENT while keeping `path` as its identity — that is how the
     ratchet measures a baseline row set from the merge base's blob without checking the tree out
     (a file that no longer exists in the working tree still needs its old identity for the SDK
-    self-measurement, and `Path.resolve()` is non-strict, so the path need not exist).
+    self-measurement, and `Path.resolve()` is non-strict, so the path need not exist). `approved`
+    travels with `src` for the same reason: a blob must be classified by ITS OWN tree's approval
+    list (see `sdk_standin_classes`). Both default to the working tree, which is what a path read
+    off disk means.
     """
     if src is None:
         src = path.read_text(encoding="utf-8")
@@ -3321,7 +3377,7 @@ def edits_for(path: Path, rmap: dict[str, str], src: str | None = None) -> FileE
     except SyntaxError:
         return FileEdits([], [], [], Counter({"<<syntax-error>>": 1}))
     in_sdk = path.resolve() == SDK_SRC.resolve()
-    standins = sdk_standin_classes(tree, rmap)
+    standins = sdk_standin_classes(tree, rmap, approved)
     typing = sdk_typing(tree)
     ranges = _class_ranges(tree)
     lines = src.splitlines()

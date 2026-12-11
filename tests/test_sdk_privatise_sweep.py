@@ -3166,6 +3166,75 @@ def test_the_baseline_is_reconstructed_from_only_the_moved_paths(tmp_path, monke
         f"`b.py` was never touched, so it must not be blamed for growth: {text}")
 
 
+def test_a_baseline_blob_is_classified_by_the_baseline_s_own_approval_list(tmp_path, monkeypatch):
+    """The SAME one-tree rule as `rename_map`, on the measurement half (#15860).
+
+    A stand-in is a class implementing >= 2 APPROVED names, and a baseline blob used to be
+    classified against the WORKING TREE's list. After an owner-approved RENAME the baseline's
+    class answers the OLD spelling, drops below the threshold, stops being a stand-in — and its
+    typed accesses become BASELINE residue, which is headroom the grow-only ratchet then gives
+    away. Here the base declares `old_name`, the working tree declares `new_name`, and the
+    discriminator is whether `FakeSDK.update` is measured as an EDIT (stand-in, no residue) or as
+    residue (not a stand-in). The working-tree list must be provably the WRONG one, or this arm
+    proves nothing.
+    """
+    repo = _git_repo(tmp_path / "r")
+    decl = repo / "tortoise" / "__all__.py"
+    decl.parent.mkdir()
+    decl.write_text('__all__ = ("Tortoise", "old_name", "create_point")\n', encoding="utf-8")
+    svc = repo / "svc.py"
+    svc.write_text(
+        "class FakeSDK:\n"
+        "    def old_name(self):\n"
+        "        return 1\n"
+        "    def create_point(self):\n"
+        "        return 2\n"
+        "\n"
+        "FakeSDK.update({'a': 1})\n",
+        encoding="utf-8",
+    )
+    _commit_all(repo, "base")
+    monkeypatch.setattr(privatise, "ROOT", repo)
+    rmap = {"update": "_update"}
+
+    # the RENAME lands in the working tree; the base commit keeps `old_name`. The file MOVES so
+    # `baseline_rows` measures its BASE blob instead of seeding it from the measured rows.
+    decl.write_text('__all__ = ("Tortoise", "new_name", "create_point")\n', encoding="utf-8")
+    svc.write_text(svc.read_text(encoding="utf-8") + "# moved\n", encoding="utf-8")
+    assert "old_name" not in privatise.approved_methods(), (
+        "premise: the working tree's list is the WRONG one for this baseline")
+
+    measured = {"svc.py": privatise.edits_for(repo / "svc.py", rmap).residue}
+    base, base_files, _sites = privatise.baseline_rows("HEAD", rmap, measured)
+    assert sum(base.values()) == 0, (
+        "the baseline blob's stand-in must be classified by ITS OWN approval list, so "
+        f"`FakeSDK.update` is an edit and not baseline residue: {base}")
+    assert "svc.py" not in base_files, base_files
+
+
+def test_the_revision_reader_refuses_a_declaration_it_cannot_read_literally():
+    """Fail CLOSED on every shape the parser cannot replay, instead of answering a subset.
+
+    ⛔ THE SPREAD IS THE LOAD-BEARING ROW: `__all__ = ["a", *BASE]` IS a literal sequence shape,
+    so a container-only check accepts it and a filtered comprehension then silently drops the
+    starred element — the approved set shrinks, the map grows, and the loud symptom becomes
+    `VACUOUS CHECK … re-pin SWEEP_BASE / SWEEP_NAMES`, which points the next lane at the wrong
+    object entirely.
+    """
+    literal = '__all__ = ("Tortoise", "a", "b")\n'
+    assert privatise._declaration_names_from_source(literal, origin="<assert>") == {"a", "b"}
+    for src in (
+        '_BASE = ["b"]\n__all__ = ["a", *_BASE]\n',
+        '__all__ = ("a", SOME_NAME)\n',
+        '__all__ = tuple(["a"])\n',
+        'OTHER = ["a"]\n',
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            privatise._declaration_names_from_source(src, origin="<assert>")
+        assert "__all__" in str(excinfo.value) and "<assert>" in str(excinfo.value), (
+            f"the refusal must name the declaration and the tree it came from: {excinfo.value}")
+
+
 def test_the_reported_line_is_singled_out_only_when_the_baseline_can_explain_it():
     """Two arms, because a line list is only as good as its worst case.
 
