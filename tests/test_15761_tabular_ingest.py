@@ -50,7 +50,6 @@ from tortoise.tabular_ingest import (
 )
 from tortoise.tool_registry import TOOL_REGISTRY
 
-
 # ── Fixtures / helpers ───────────────────────────────────────────────────────
 
 
