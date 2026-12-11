@@ -2460,25 +2460,68 @@ DECLARATION = ROOT / "tortoise" / "__all__.py"
 
 
 def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
-    """Extract string literals from the top-level ``__all__`` binding without exec."""
-    tree = ast.parse(src)
-    for node in tree.body:
-        target_names: list[str] = []
-        value = None
-        if isinstance(node, ast.Assign):
-            target_names = [t.id for t in node.targets if isinstance(t, ast.Name)]
-            value = node.value
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            target_names = [node.target.id]
-            value = node.value
-        if "__all__" in target_names and value is not None:
-            names = ast.literal_eval(value)
-            if not isinstance(names, (tuple, list, set, frozenset)) or not all(
-                isinstance(x, str) for x in names
+    """The top-level ``__all__`` value, read WITHOUT executing the declaration.
+
+    The bindings are REPLAYED in source order so the answer is the one ``exec`` would
+    produce — a rebind takes the LAST value and ``__all__ += ...`` extends — rather than
+    whichever binding happens to come first. That replay is the whole point of reading a
+    historical revision statically, so a declaration this reader cannot replay is REFUSED
+    instead of answered differently from the module it stands for (#15860).
+
+    ``ast.literal_eval`` keeps the replay literal-only. It raises ``ValueError`` (among
+    others) on a computed value, and that must surface as this tool's own ``SystemExit``
+    refusal — a bare ``ValueError`` traceback carries no ``origin``, no revision and no
+    "cannot answer" framing, and the caller that reads it is the REQUIRED `surface-guard`
+    step.
+    """
+
+    def _literal(node: ast.expr, what: str) -> list[str]:
+        try:
+            value = ast.literal_eval(node)
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as exc:
+            raise SystemExit(
+                f"cannot read the top-level `__all__` in {origin} without executing it: "
+                f"{what} is not a literal ({exc.__class__.__name__}: {exc}). Keep the "
+                "declaration statically readable — see #15860."
+            ) from exc
+        if not isinstance(value, (tuple, list, set, frozenset)) or not all(
+            isinstance(x, str) for x in value
+        ):
+            raise SystemExit(f"unexpected __all__ value in {origin}")
+        return list(value)
+
+    names: list[str] | None = None
+    for node in ast.parse(src).body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if node.value is not None and any(
+                isinstance(t, ast.Name) and t.id == "__all__" for t in targets
             ):
-                raise SystemExit(f"unexpected __all__ value in {origin}")
-            return set(names) - {"Tortoise"}
-    raise SystemExit(f"no top-level `__all__` in {origin}")
+                names = _literal(node.value, "the assigned value")
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and (
+            node.target.id == "__all__"
+        ):
+            if names is None or not isinstance(node.op, ast.Add):
+                raise SystemExit(
+                    f"`__all__` is updated in {origin} by a form this static reader cannot "
+                    "replay; read it as a sequence of literal assignments — see #15860."
+                )
+            names = names + _literal(node.value, "the `+=` operand")
+        elif (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and node.value.func.attr in {"append", "extend"}
+            and isinstance(node.value.func.value, ast.Name)
+            and node.value.func.value.id == "__all__"
+        ):
+            raise SystemExit(
+                f"`__all__.{node.value.func.attr}()` in {origin} mutates the declaration in a "
+                "form this static reader cannot replay; declare it as a literal — see #15860."
+            )
+    if names is None:
+        raise SystemExit(f"no top-level `__all__` in {origin}")
+    return set(names) - {"Tortoise"}
 
 
 def approved_methods(rev: str | None = None) -> set[str]:
