@@ -40,7 +40,7 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/operating_model_probe.py requires Python >= 3.12 (got "
         f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
-        f"`uv run python tools/operating_model_probe.py`"
+        f"`uv run python tools/operating_model_probe.py --help`"
     )
 
 import argparse

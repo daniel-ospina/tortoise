@@ -1970,7 +1970,19 @@ def _help_advice_corpus() -> list[str]:
             for node in ast.walk(guard)
             if isinstance(node, ast.Constant) and isinstance(node.value, str)
         ]
-        if any(f"uv run python {rel}" in t and "--help" in t for t in texts):
+        # ⛔ The derivation must read the SUFFIX, not "the message mentions `--help`".
+        # The leg below grades the tokens that follow `uv run python <rel>`, so a message of
+        # the shape "run it as `uv run python tools/x.py`; `--help` lists its options" was
+        # DERIVED (it contains both strings) and then graded as naming no flag — `proved`
+        # 0 against `assert proved`, i.e. a false red blaming the derivation for an accurate
+        # message. Deriving with the leg's own regex makes the two the same question.
+        if any(
+            "--help" in match.group("suffix").split()
+            for t in texts
+            for match in re.finditer(
+                rf"uv run python {re.escape(rel)}(?P<suffix>(?: [^\s`]+)*)", t
+            )
+        ):
             out.append(rel)
     return sorted(out)
 
@@ -1996,11 +2008,19 @@ def test_the_help_form_a_refusal_names_actually_resolves(
     `[--check|--json]`) beside a bad flag must not excuse the flag, so the FLAG tokens are
     checked before any placeholder exemption applies.
 
-    ⛔ WHO THIS GRADES, after `origin/main` landed the same #15753 guards in its own form
-    (`d079ef326e`): the five rows that ALREADY named `--help` and were ungraded, not the
-    twelve this PR once carried — those now name main's bare form, so they leave the derived
-    set. That is the derivation working as intended: coverage follows the tree, and a row
-    that stops making the claim stops claiming it.
+    ⛔ WHO THIS GRADES, and why the nine came back. `origin/main` landed the same #15753
+    guards in its own form (`d079ef326e`) naming the BARE invocation, and the merge that
+    folded main in took main's copy for the nine rows this branch had already fixed. That
+    REGRESSED them, measurably: at that head eight of the nine bare forms exit 2
+    (`error: the following arguments are required: --ladder …`), so the refusal named an
+    invocation that does not resolve — the exact defect this leg exists for. The nine were
+    restored to `--help`, which is the form that resolves, so the derivation covers them
+    again.
+
+    Coverage follows the tree in both directions: a row that stops naming the form leaves
+    the derived set. That is why `test_the_new_guards_still_name_the_help_form` also exists
+    — a set built FROM the messages cannot red when a message stops making the claim, it
+    simply shrinks.
 
     ⛔ Not every refusal is held to it. A refusal may name its own flags, and 3 bare-form
     rows name an invocation that exits 2 for reasons that are NOT a message defect —
@@ -2052,6 +2072,42 @@ def test_the_help_form_a_refusal_names_actually_resolves(
             f"{probe.stderr[-800:]}"
         )
     assert proved, f"{rel}: derived as a `--help` row but names none — the derivation is wrong"
+
+
+#: The nine refusals THIS CHANGE wrote, every one of which names a `--help` form. Coverage
+#: stays DERIVED (`_help_advice_corpus`), so this is not an allowlist — it exists only so that
+#: a guard silently reverting to the bare path reds, instead of quietly leaving the derived set
+#: and taking its row with it. Round 6 measured exactly that hole in an enumerated tuple; the
+#: merge that folded `origin/main@d079ef32` in then produced it for real across all nine, and
+#: nothing redded because this assertion had been deleted in a commit that CALLED the tree
+#: correct. Measured at that head, eight of the nine bare forms exit 2.
+_HELP_ADVICE_THIS_CHANGE_WROTE = (
+    "tools/dump_s2_prompt.py",
+    "tools/kind_arm.py",
+    "tools/kind_menu_experiment.py",
+    "tools/kind_miss_decisions.py",
+    "tools/kind_ontology_audit.py",
+    "tools/kind_oracle.py",
+    "tools/operating_model_probe.py",
+    "tools/s1_survival.py",
+    "tools/s1_sweep.py",
+)
+
+
+def test_the_new_guards_still_name_the_help_form():
+    """The derivation is the coverage; this is the half a derivation cannot see.
+
+    A parametrized set built FROM the refusal messages cannot red when a message stops
+    naming the form — the row simply disappears. These nine guards are the ones this change
+    wrote, so they are held to the claim they were written with.
+    """
+    derived = set(_help_advice_corpus())
+    missing = [rel for rel in _HELP_ADVICE_THIS_CHANGE_WROTE if rel not in derived]
+    assert not missing, (
+        f"{missing}: the refusal no longer names a `--help` form. The bare path is the shape "
+        "#15753 was filed for when the tool has required arguments — name `--help`, or add "
+        "the tool's real invocation to the census's proven set."
+    )
 
 
 def test_expected_invocation_matches_the_working_form():
