@@ -4925,6 +4925,23 @@ def _live_write_scope(reason: str = "live-door"):
 #: itself would silently stop being narrowed.
 _REPLAY_WRITE_LANE = "replay"
 
+#: The reason prefix every EVICTION (make-room) write carries (#15822).
+#:
+#: `projection_eviction.make_room` is a DECLARED writer (`#9124`): it deletes
+#: nodes from the projection's own handle and re-declares the `:Meta`
+#: residency marker, and both are mutating statements at a journal-backed
+#: graph. ⛔ It is not a live door: nothing is appended to the journal first,
+#: because an eviction removes a key the RECORD still holds (that is the whole
+#: licence — `cache_evictor`'s per-node record probe), so a replay restores it.
+#: The lane is therefore its own name rather than `_live_write_scope`'s, so a
+#: reader can tell the two apart and a test can pin the width.
+#:
+#: ⛔ DECLARED HERE, ABOVE `_HANDLE_ONLY_WRITE_LANES`, because that set NAMES it
+#: (a definition further down the module would make the set a `NameError` at
+#: import, and a literal spelled into the set instead would break the
+#: `_lane_of`-level link the pin asserts).
+_EVICTION_WRITE_LANE = "eviction"
+
 #: LANE names whose permit is HANDLE-ONLY (`#9391`): they authorize the write
 #: handle `proj.g` — and every guarded client handle below it — but NOT the
 #: PUBLIC RAW-QUERY lane (`FalkorProjection.query`).
@@ -4954,7 +4971,19 @@ _REPLAY_WRITE_LANE = "replay"
 #: Adding a member is a deliberate act and
 #: `tests/test_9391_replay_window_raw_query_width.py` pins the membership
 #: member-exactly.
-_HANDLE_ONLY_WRITE_LANES: frozenset[str] = frozenset({_REPLAY_WRITE_LANE})
+#:
+#: ⛔ `_EVICTION_WRITE_LANE` IS A MEMBER, and that is a DELIBERATE narrowing
+#: (review P3). `projection_eviction.make_room` declares itself a writer so the
+#: guarded handle accepts its DELETEs; it does NOT write through the raw-query
+#: lane — it removes nodes from the projection's own handle and re-declares
+#: `:Meta`. So a permit this lane never needed was the accidental SECOND door
+#: `#9391` exists to close, and it contradicted the scope's own contract ("it
+#: never widens WHAT may be written"): `FalkorProjection.query` was permitted for
+#: the whole width of a make-room pass on a live write door. The narrowing costs
+#: nothing — the executor holds `proj.g` — and it is why the eviction lane is
+#: named here rather than left on the wide default.
+_HANDLE_ONLY_WRITE_LANES: frozenset[str] = frozenset(
+    {_REPLAY_WRITE_LANE, _EVICTION_WRITE_LANE})
 
 #: How many HANDLE-ONLY permits are open around the current write — a DEPTH, not
 #: a boolean, because `#9391`'s property is about the WHOLE WINDOW and not about
@@ -4974,6 +5003,15 @@ _HANDLE_ONLY_WRITE_LANES: frozenset[str] = frozenset({_REPLAY_WRITE_LANE})
 #: exactly the direction the outer declaration should have.
 _RAW_QUERY_CLOSED_DEPTH: ContextVar[int] = ContextVar(
     "tortoise_cache_raw_query_closed", default=0)
+
+#: Depth of the REPLAY windows on the scope stack — a DIFFERENT question from
+#: `_RAW_QUERY_CLOSED_DEPTH` (`review` of #15822). "Is the public raw-query lane
+#: closed?" is true for EVERY handle-only lane; "did this write come FROM the
+#: journal?" is true only inside a replay. One depth answered both for a while,
+#: so an eviction window read as a replay to the three doors that suppress a
+#: recording decision on that answer.
+_REPLAY_WINDOW_DEPTH: ContextVar[int] = ContextVar(
+    "tortoise_cache_replay_window", default=0)
 
 
 def _lane_of(reason: str) -> str:
@@ -5029,11 +5067,16 @@ def replay_window_open() -> bool:
     `_replay_write_scope()`, and an inner lane (`_prewipe_restore_write_scope`,
     `_prewipe_synthetic_write_scope`, `_graph_metadata_write_scope`, or the edge
     lane's own `_structural_edge_write_scope`) SHADOWS the reason while the
-    replay is still running. `_RAW_QUERY_CLOSED_DEPTH` is the depth #9391 built
-    for exactly that property — it is set by `_handle_only_write_scope`, which is
-    what `_replay_write_scope()` returns (and the only other caller is
-    `event_store`'s replay leg) — so `> 0` means "inside a handle-only replay
-    window", inherited by every nested scope.
+    replay is still running. `_REPLAY_WINDOW_DEPTH` is that stack (raised by
+    `_handle_only_write_scope(..., replay=True)`, which is what
+    `_replay_write_scope()` and `event_store`'s replay leg open), so `> 0` means
+    "inside a replay window", inherited by every nested scope.
+
+    ⛔ IT IS NOT THE RAW-LANE DEPTH. `_RAW_QUERY_CLOSED_DEPTH` answers a
+    different question ("is the public raw-query lane closed?", true for every
+    handle-only lane) — reading that one here made an EVICTION window claim to
+    be a replay, which suppresses journaling decisions that assume nothing was
+    appended.
 
     ⛔ WHY A WRITE DOOR ASKS THIS AT ALL. The journal is APPEND-ONLY: a rebuild
     that appended to it makes the log a function of itself — one new
@@ -5041,11 +5084,11 @@ def replay_window_open() -> bool:
     back endpoints resolved AT REPLAY TIME, so drift becomes new durable truth.
     Recovery must read it, never extend it (`docs/durability-posture.md`).
     """
-    return _RAW_QUERY_CLOSED_DEPTH.get() > 0
+    return _REPLAY_WINDOW_DEPTH.get() > 0
 
 
 @contextlib.contextmanager
-def _handle_only_write_scope(reason: str):
+def _handle_only_write_scope(reason: str, *, replay: bool = False):
     """A permit for the write HANDLE only — held for the WHOLE nested window.
 
     The lane reason is the ordinary `_cache_write_authorized` one (so every
@@ -5054,13 +5097,30 @@ def _handle_only_write_scope(reason: str):
     BESIDE it in `_RAW_QUERY_CLOSED_DEPTH`, which nested scopes inherit and
     cannot clear. Entry/reset are paired in a `finally`, like every other scope
     here, so a raising engine cannot leave the closure armed.
+
+    ⛔ TWO QUESTIONS, TWO DEPTHS (`review` of #15822). "Is the raw-query lane
+    closed?" is asked by `_raw_query_lane_permit` and is true for EVERY
+    handle-only lane. "Is this write coming FROM the journal?" is asked by
+    `replay_window_open` and is true ONLY inside a REPLAY (`replay=True`).
+    Folding the second onto the first made an eviction window answer "yes, this
+    is a replay" to `note_live_write_target`, `edges.py`'s structural-edge
+    recorder and `embeddings.py`'s fold budget — every one of which suppresses a
+    journaling or recording decision on that answer, and an eviction appends
+    nothing, so a `DirectEdgeCreated` written there would be LOST. Nothing
+    inside today's pass folds or appends (latent, not live), and the two
+    questions are now carried apart so it cannot become live.
     """
+    replay_token = (
+        _REPLAY_WINDOW_DEPTH.set(_REPLAY_WINDOW_DEPTH.get() + 1)
+        if replay else None)
     token = _RAW_QUERY_CLOSED_DEPTH.set(_RAW_QUERY_CLOSED_DEPTH.get() + 1)
     try:
         with _cache_write_authorized(reason):
             yield
     finally:
         _RAW_QUERY_CLOSED_DEPTH.reset(token)
+        if replay_token is not None:
+            _REPLAY_WINDOW_DEPTH.reset(replay_token)
 
 
 def note_live_write_target(proj) -> None:
@@ -5155,7 +5215,7 @@ def _replay_write_scope():
     derived state through the projection, and the lane exists precisely to bypass
     it.
     """
-    return _handle_only_write_scope(_REPLAY_WRITE_LANE)
+    return _handle_only_write_scope(_REPLAY_WRITE_LANE, replay=True)
 
 
 def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
@@ -6201,6 +6261,35 @@ def _graph_metadata_write_scope(reason: str = "graph-metadata"):
     from its pins, and the value is stable so a reader can grep it.
     """
     return _cache_write_authorized(reason)
+
+
+#: The eviction lane's own constant is declared ABOVE, beside
+#: `_REPLAY_WRITE_LANE` (it is a member of `_HANDLE_ONLY_WRITE_LANES`).
+def _eviction_write_scope(reason: str = "make_room"):
+    """Declare the enclosed writes a sanctioned EVICTION pass (#15822).
+
+    Same primitive as `_replay_write_scope`: `_handle_only_write_scope`, which
+    carries the lane reason in the one `_CACHE_WRITE_AUTHORIZED` ContextVar the
+    `#9124` handle guard reads AND the raw-query closure beside it in
+    `_RAW_QUERY_CLOSED_DEPTH`. Two obligations, both the executor's and neither
+    this scope's: every node it removes must be record-served (`cache_evictor`'s
+    mandatory `record_probe`), and the pass is bounded (`make_room`'s
+    batch/pass/wall-time bounds).
+
+    ⛔ THE DEPTH IS THE HALF THAT MATTERS (review P3). The lane is a member of
+    `_HANDLE_ONLY_WRITE_LANES`, so the PUBLIC raw-query lane is closed while
+    eviction is the innermost reason — but a lane NESTED inside the pass
+    (`_graph_metadata_write_scope("schema-ddl")`, any restore leg) SHADOWS the
+    reason in that one ContextVar, and the set-based test alone would then
+    re-open the door. `_RAW_QUERY_CLOSED_DEPTH` is inherited by nested scopes and
+    cannot be cleared by them, which is the same hole `#9391` closed for the
+    replay window. So the scope only says WHO is writing — it never widens WHAT
+    may be written, at ANY depth.
+
+    The reason is stable and greppable so a test can read it back at the write
+    handle, exactly as the other lanes' reasons are (`#9079`).
+    """
+    return _handle_only_write_scope(f"{_EVICTION_WRITE_LANE}: {reason}")
 
 
 #: The non-Cypher commands that DESTROY the graph they address — or every graph
