@@ -424,7 +424,8 @@ def test_thousand_row_numeric_csv_stays_bounded(monkeypatch, tmp_path):
         assert "Total revenue" in parsed_with_total.brief_markdown
 
         # F7: a text-dominated Assumptions tab with >50 rows is carried in full
-        # (not truncated at MAX_PROSE_ROWS=40).
+        # (not truncated at MAX_PROSE_ROWS=40), and >120 rows emits an in-band
+        # retention omission notice (F6).
         assumptions_csv = "Topic,Rationale\n" + "\n".join(
             f"Assumption {i},Detailed qualitative rationale number {i}"
             for i in range(1, 81)
@@ -432,6 +433,13 @@ def test_thousand_row_numeric_csv_stays_bounded(monkeypatch, tmp_path):
         parsed_assumptions = parse_tabular_payload(assumptions_csv.encode(), "assumptions.csv")
         assert parsed_assumptions.classification == "qualitative_or_assumptions"
         assert "Assumption 80" in parsed_assumptions.brief_markdown
+
+        long_assumptions_csv = "Topic,Rationale\n" + "\n".join(
+            f"Assumption {i},Rationale {i}" for i in range(1, 141)
+        ) + "\n"
+        parsed_long_assumptions = parse_tabular_payload(
+            long_assumptions_csv.encode(), "long-assumptions.csv")
+        assert "omitted at the" in parsed_long_assumptions.brief_markdown
 
         # F5: non-ASCII (CJK) briefs are bounded in UTF-8 BYTES, staying well
         # under MAX_INGEST_TEXT_BYTES even when 1 char = 3 bytes.
@@ -596,13 +604,24 @@ def test_tabular_refusals_are_named_and_never_silent(monkeypatch, tmp_path):
         assert header_only["code"] == ms.ERR_INVALID
         assert "0 data rows" in header_only["error"]
 
-        # F4: binary bytes renamed .csv are refused rather than decoded as mojibake.
+        # F4: binary bytes renamed .csv (both NUL-bearing and NUL-free control
+        # bytes) are refused rather than decoded as mojibake.
         binary_csv = ms.tortoise_ingest_knowledge(
             content_base64=base64.b64encode(b"%PDF-1.4\n\x00\x01\x02\x03binary").decode(),
             filename="fake.csv",
         )
         assert isinstance(binary_csv, ms._SafeError), binary_csv
         assert binary_csv["code"] == ms.ERR_INVALID
+
+        control_csv = ms.tortoise_ingest_knowledge(
+            content_base64=base64.b64encode(
+                b"\x01\x02\x03\x04\x05\x06\x07\x08\n" * 5 + b"a,b\n1,2\n"
+            ).decode(),
+            filename="controls.csv",
+        )
+        assert isinstance(control_csv, ms._SafeError), control_csv
+        assert control_csv["code"] == ms.ERR_INVALID
+        assert "control bytes" in control_csv["error"]
 
         # F8: hosted HTTP wire-cap refusal (between MAX_BODY and encoded_bound).
         from tortoise import mcp_auth as _auth_limits

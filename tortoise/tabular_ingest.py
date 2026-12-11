@@ -77,11 +77,6 @@ MAX_TABULAR_BYTES = 5_000_000
 #: drops tabs produces a brief describing a file the caller did not send.
 MAX_SHEETS = 25
 
-#: At or below this many data rows, with a text-heavy cell population, a sheet
-#: is treated as a qualitative/assumptions table and its rows are carried into
-#: the brief. Above it, or numerically dominated, it is a numeric model.
-SMALL_TABLE_ROW_LIMIT = 50
-
 #: Hard byte bound on the generated brief. Must stay well under
 #: ``tortoise.quota.MAX_INGEST_TEXT_BYTES`` (100 KB UTF-8 bytes) because the
 #: brief is what the extractor seam ingests — enforcing bytes rather than
@@ -348,16 +343,16 @@ def _decode_text(raw: bytes, filename: str) -> str:
         raise TabularIngestError(
             f"cannot decode {filename!r} as text: payload contains NUL bytes "
             "(appears to be binary, not CSV/TSV)")
-    try:
-        return raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        pass
     sample = raw[:4096]
     control = sum(1 for b in sample if b < 0x20 and b not in (9, 10, 13))
     if sample and (control / len(sample)) > 0.10:
         raise TabularIngestError(
             f"cannot decode {filename!r} as UTF-8 or latin-1 text: payload "
             "contains excessive binary control bytes")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
     return raw.decode("latin-1")
 
 
