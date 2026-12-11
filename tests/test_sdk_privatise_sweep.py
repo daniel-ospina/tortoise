@@ -172,13 +172,33 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         )
 
     unreadable = [
-        "_BASE = [\"a\"]\n__all__ = _BASE + [\"b\"]",  # a computed value
-        '__all__ = ["a"]\n__all__.extend(["b"])',  # a mutation this reader cannot replay
+        # a computed value
+        '_BASE = ["a"]\n__all__ = _BASE + ["b"]',
+        # mutations: item assignment, remove, pop, insert, del, setitem, and the
+        # method forms — including the COUNT-PRESERVING ones, which the
+        # `SWEEP_NAMES == 66` floor is blind to, so a stale answer would be a
+        # false PASS rather than a loud re-pin red.
+        '__all__ = ["a"]\n__all__[0] = "z"',
+        '__all__ = ["a", "b"]\n__all__[1] = "c"',
+        '__all__ = ["a", "b"]\n__all__.remove("b")',
+        '__all__ = ["a", "b"]\n__all__.pop()',
+        '__all__ = ["a", "b"]\n__all__.insert(0, "c")',
+        '__all__ = ["a", "b"]\ndel __all__[0]',
+        '__all__ = ["a"]\n__all__.append("b")',
+        '__all__ = ["a"]\n__all__.extend(["b"])',
+        # a binding this reader never sees at top level
+        '__all__ = ["a"]\nif True:\n    __all__ = ["a", "b"]',
+        '__all__ = ["a"]\ntry:\n    __all__ += ["b"]\nexcept Exception:\n    pass',
+        '__all__ = ["a"]\nfor _n in ["b"]:\n    __all__.append(_n)',
+        '__all__ = ["a"]\ndef _f():\n    __all__.append("b")\n_f()',
+        # a read
+        '__all__ = ["a"]\n__all__ = __all__ + ["b"]',
     ]
     for src in unreadable:
         with pytest.raises(SystemExit) as excinfo:
             privatise._declaration_names_from_source(src, origin="<assert>")
-        assert "__all__" in str(excinfo.value), excinfo.value
+        message = str(excinfo.value)
+        assert "__all__" in message and "<assert>" in message, excinfo.value
 
 
 def test_check_refuses_a_base_whose_map_is_empty(monkeypatch, capsys):
