@@ -548,9 +548,8 @@ def test_out_of_band_credibility_and_default_marker_tampering_detected_after_cle
 
     clean = check_consistency(str(log.path), sdk._get_proj())
     assert clean["ok"], clean.get("divergent_points")
-    uncarried_for_pid = clean.get("uncarried_fields", {}).get(pid, {})
-    assert "credibility" not in uncarried_for_pid
-    assert "baseline_system_default" not in uncarried_for_pid
+    assert "credibility" not in clean["uncarried_journal_fields"]
+    assert "baseline_system_default" not in clean["uncarried_journal_fields"]
 
     # Out-of-band graph tampering on both cleared markers must fail consistency
     sdk._get_proj().g._query(
@@ -559,3 +558,7 @@ def test_out_of_band_credibility_and_default_marker_tampering_detected_after_cle
     )
     tampered = check_consistency(str(log.path), sdk._get_proj())
     assert not tampered["ok"], "out-of-band tampering on cleared markers went undetected"
+    named = {d["id"]: d["fields"] for d in tampered["divergent_points"]}
+    assert {"credibility", "baseline_system_default"} <= set(named.get(pid, [])), (
+        tampered["divergent_points"]
+    )
