@@ -2265,7 +2265,8 @@ class TestIntrospectiveQuotaCompleteness:
             # containers pass `_quota_gated` inside a registry-declared handler the
             # old patterns never named.
             ".register_source", ".manage_source_trust",
-            ".index_sources_from_directory", ".mine_knowledge_from_session",
+            ".index_sources_from_directory", ".ingest_knowledge",
+            ".mine_knowledge_from_session",
             ".mine_knowledge_from_directory",
         )
         bulk_only = (".ingest_corpus", ".index_sessions", ".backfill_v25")  # noqa: F841

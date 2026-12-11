@@ -280,10 +280,10 @@ is **per-surface**, not uniform (#3615):
   which its `SessionStart` counterpart runs in the background), `tortoise
   session capture` / `tortoise sessions import`, and the SDK's client
   transmission (`POST /v1/sessions/commit`, the hosted route — the SDK's `TortoiseSDK.commit_session` wrapper that used to call it was deleted by `#4282`).
-- **The hosted MCP tool `tortoise_mine_knowledge_from_session` is not gated by this
+- **The hosted MCP tool `tortoise_ingest_knowledge` is not gated by this
   variable** — it executes on the server, which cannot read the client host's
-  `TORTOISE_CAPTURE` (it is the live door `tortoise_session_capture` was retired
-  into, #11609). It carries the server-side recording policy
+  `TORTOISE_CAPTURE` (it is the live door `tortoise_mine_knowledge_from_session`
+  and `tortoise_session_capture` were retired into, #11609 / #15761). It carries the server-side recording policy
   (`session_recording`, default-ON) instead. This is **decided, not open**
   (#3662, Option 1): an explicit, agent-invoked capture is itself the agreement
   to record the session — the client's switch cannot travel with the request,
@@ -353,11 +353,11 @@ meeting-transcripts section of [quickstart-selfhosted.md](quickstart-selfhosted.
 Over hosted HTTP, `tortoise_mine_knowledge_from_directory` is stdio-only
 (security #1090) — run `tortoise serve` locally and connect your agent to it (stdio)
 for a folder of transcripts, or mine it with the CLI against a local DB.
-`tortoise_mine_knowledge_from_session` **is** served over hosted HTTP, except on its
+`tortoise_ingest_knowledge` **is** served over hosted HTTP, except on its
 raw-transcript arm (`conversation=` as a transcript string with `source_id=`), which
 keeps the retired `tortoise_mine_conversations`' tenant-HTTP exclusion per-arm
-(#11609); its session arms (`conversation=` as a turn list, and `items=`) are the
-hosted door the consent section above names.
+(#11609); its document (`text=`) and session (`conversation=` as a turn list, and `items=`)
+arms are the hosted door the consent section above names.
 
 ### The saved backlog: sessions captured without a provider key
 
@@ -413,8 +413,9 @@ empty. One path does **not** write the ledger yet, so on it the report stays
 silent until the session is imported explicitly: the Pi capture extension.
 
 **This is a local record, not the server's verdict.** A session extracted by
-another path since it was deferred — the hosted MCP `tortoise_mine_knowledge_from_session`
-(the successor to `tortoise_session_capture`, #11609), or `TortoiseSDK.capture_session`
+another path since it was deferred — the hosted MCP `tortoise_ingest_knowledge`
+(the successor to `tortoise_mine_knowledge_from_session` and `tortoise_session_capture`,
+issues #11609 / #15761), or `TortoiseSDK.capture_session`
 (deleted by #4282) — is not visible in the local ledger, so a
 `not-processed` entry can be stale until the next `--process` replays it.
 

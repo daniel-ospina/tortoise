@@ -98,7 +98,7 @@ class TestDe2e7:
         # name answering). Pin both halves — the shim and its destination.
         retired_names = {t.name for t in RETIRED_TOOL_REGISTRY}
         assert "tortoise_mine_conversations" in retired_names, "the retired shim left the registry"
-        assert "tortoise_mine_knowledge_from_session" in names, "Missing #787 container" 
+        assert "tortoise_ingest_knowledge" in names, "Missing #787/#15761 container"
         by_name = {t.name: t for t in TOOL_REGISTRY}
         assert "scope='promote'" in by_name["tortoise_refresh_confidence"].description
         assert by_name["tortoise_review_link_candidates"].sdk_method == "review_link_candidates"

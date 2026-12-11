@@ -569,19 +569,52 @@ def test_an_operator_with_no_mitigation_is_untouched():
         mitigation_factor_for_strength(None))
 
 
-def test_an_operator_that_is_not_in_the_graph_reads_as_neutral():
-    """⛔ #15666 review P2-4: the totality guard `if not rows: return 1.0`.
+def test_an_unknown_operator_reads_as_neutral():
+    """The read's TOTALITY guard: a node that is not there prices at 1.0.
 
-    `_fake_proj` always returns a rating row, so nothing above covers an id the
-    graph does not hold. This stub returns `[]` for EVERY query, which also
-    proves the return is EARLY (a code path that went on to read `rows[0]`
-    would raise instead of pricing 1.0).
+    `compute_operator_weight` returns 1.0 when the opening query yields no row
+    (a deleted operator, a stale id reached during propagation). It is the guard
+    #14936's rewrite of the suite dropped: the canned `_fake_proj` always
+    returns an identity row, so nothing exercised `if not rows`. Restored from
+    the deleted `test_weights_mitigation.py::test_unknown_operator_returns_1`
+    as a behaviour test on the shipped engine, and independently re-added as
+    #15666 review P2-4 by the other fix lane — the two are ONE behaviour, so
+    they are ONE test rather than two that must drift together.
+
+    The stub returns `[]` for EVERY query, which also proves the return is
+    EARLY: a code path that went on to read `rows[0]` would raise instead of
+    pricing 1.0.
     """
-    proj = types.SimpleNamespace(g=types.SimpleNamespace(
-        query=lambda _q, params=None: types.SimpleNamespace(result_set=[])))
-    assert compute_operator_weight(proj, "not-a-real-operator") == 1.0, (
+    def empty_query(_q, params=None):
+        return types.SimpleNamespace(result_set=[])
+
+    proj = types.SimpleNamespace(g=types.SimpleNamespace(query=empty_query))
+    assert compute_operator_weight(proj, "no-such-operator") == 1.0, (
         "an unknown operator id must read as the NEUTRAL weight, not raise and "
         "not inherit a modulator")
+
+
+@pytest.mark.parametrize("magnitude", ("slight", "moderate", "strong"))
+def test_the_tie_break_holds_for_EVERY_symmetric_pair(magnitude):
+    """#14936 review P2-A: on a ``|ln m|`` tie the DOWN side governs — all three.
+
+    The ladder's symmetric pairs are exact reciprocals in ARITHMETIC, not in
+    IEEE-754: `abs(log(0.80))` and `abs(log(1.25))` differ in their last bits, so
+    a float-equality tie test let the UP side win 2 of the 3 pairs (measured
+    "56 % swing in the wrong direction on `decrease×slight` +
+    `increase×slight`"). The tie is therefore compared within a tolerance in log
+    space, and the result must not depend on the row order out of the graph.
+    """
+    down = _weight(mitigations=[_row(MITIGATION_CHARGE_DECREASE, magnitude)])
+    up = _weight(mitigations=[_row(MITIGATION_CHARGE_INCREASE, magnitude)])
+    assert down < up, "fixture: the pair must be symmetric"
+    for first, second in ((MITIGATION_CHARGE_DECREASE, MITIGATION_CHARGE_INCREASE),
+                          (MITIGATION_CHARGE_INCREASE, MITIGATION_CHARGE_DECREASE)):
+        both = _weight(mitigations=[_row(first, magnitude), _row(second, magnitude)])
+        assert both == pytest.approx(down), (
+            f"{magnitude} tie resolved to {both} (down={down}, up={up}) in row "
+            f"order {first}/{second} — doubt must beat enthusiasm, and the choice "
+            "must not depend on the graph's row order")
 
 
 def test_the_annotation_factor_is_still_neutral_by_default():

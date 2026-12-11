@@ -15568,7 +15568,8 @@ ROWED_BY_THIS_FOLD = (
     # real graph: a pure `create_operator` carries no `embedding` in either store, a hybrid
     # `create_point(op_type=…)` carries one in BOTH, `_label_vector_count("operator")`
     # reads the operator SLICE while `("point")` still reads the whole `:Point` label, and
-    # `:Point`'s DR-restore drop is HELD until `#13971`'s per-ID ask. A file this fold
+    # `:Point`'s DR-restore drop asks the PER-ID record read (`#13971`), so the hold is
+    # EMPTY. A file this fold
     # ADDED, and its first cut shipped with NO surface row and NO `durations:` row at all —
     # `--integrity` redded the required `manifest-integrity` leg
     # (`manifest drift: ['test_14560_operator_vectors.py']`), and the larger half is the

@@ -341,6 +341,12 @@ def _point_drop_hold() -> frozenset[str]:
     path cannot be taken down by an arming module it cannot read. The fallback direction
     is the conservative one — the graph keeps the vector, which is the only choice that
     cannot lose a caller's write.
+
+    ⚠️ `#13971` LANDED THE PER-ID ASK, so the set is EMPTY on a current tree and this
+    predicate now holds nothing. It is kept because the declaration is shared with the
+    restore door: a label held THERE must also be held HERE, and reading one declaration
+    is what makes that true by construction rather than by a second list. The per-ID ask
+    (`_record_holds_point_vector`) is what actually protects the row now.
     """
     try:
         from .hosted_backup import _RESTORE_DROP_HELD
@@ -16870,6 +16876,21 @@ class TortoiseSDK:
                     EmbeddingModel.start_warm_up()
             except Exception:  # noqa: BLE001, RUF100 — warm-up is never fatal
                 pass
+        # #13094 (PR 1): the record tenant rides the PROJECTION too, not only this
+        # SDK. Every `proj`-taking reader in `event_store` / `choice_sets` /
+        # `webhook_delivery` resolves it through
+        # `event_record.resolve_tenant_for_proj(proj)`, and those readers run BELOW
+        # the door where the SDK handle is not in scope — a tenant bound only on
+        # `self` is invisible exactly where the cutover's read half needs it. The
+        # `proj` a caller holds is the same object, but `webhook_delivery`'s
+        # dispatcher receives one from `hosted_api` and `choice_sets` folds with
+        # one from anywhere.
+        #
+        # ⚠️ A PLAIN ATTRIBUTE COPY, and it stays `None` on an unbound SDK
+        # (`FalkorProjection` defines no `_record_tenant`), so the ambient-scope /
+        # env-pair answer still applies wherever nothing carried a value — the
+        # #9188 fail-closed direction, not a widened one.
+        self._proj._record_tenant = getattr(self, "_record_tenant", None)
         return self._proj
 
     def _get_event_log(self):
@@ -17227,15 +17248,28 @@ class TortoiseSDK:
         # sentinel (after=None) — it never expires, it just returns all
         # retained events.
         if after_seq != 0:
-            # Watermark: first_seq on GraphEventMeta (maintained by purges) —
-            # a cursor below it was purged/compacted → expired (410). Works
-            # even when the graph is empty after a full purge.
-            rows = proj.g.query(
-                "MATCH (m:GraphEventMeta) RETURN m.first_seq"
-            ).result_set
-            first_seq = rows[0][0] if rows and rows[0][0] is not None else None
-            if first_seq is not None and after_seq < int(first_seq):
-                raise ValueError("cursor expired — replay from tail")
+            # ⛔ THE FLOOR FOLLOWS THE READ HOME (#13094 P0 hazard 1, review P1).
+            # On `record_read`/`record_only` the page below comes from
+            # `public.graph_event`, which NOTHING truncates (a record-side cap is
+            # #13084/#9025's decision), so there is no truncation to report and
+            # the graph's `:GraphEventMeta.first_seq` describes a copy the answer
+            # does not use. Enforcing it there 410'd cursors whose events the
+            # record still held — e.g. a box that ran graph-rung retention before
+            # flipping: its floor sat at the oldest SURVIVING graph seq while the
+            # append-only record still spanned from seq 1. The watermark remains
+            # the right answer on the rungs where the graph IS the read home.
+            from . import event_record as _event_record
+
+            if not _event_record.reads_from_record():
+                # Watermark: first_seq on GraphEventMeta (maintained by purges) —
+                # a cursor below it was purged/compacted → expired (410). Works
+                # even when the graph is empty after a full purge.
+                rows = proj.g.query(
+                    "MATCH (m:GraphEventMeta) RETURN m.first_seq"
+                ).result_set
+                first_seq = rows[0][0] if rows and rows[0][0] is not None else None
+                if first_seq is not None and after_seq < int(first_seq):
+                    raise ValueError("cursor expired — replay from tail")
         evs = read_after(proj, after_seq, types=types, limit=limit)
         last = evs[-1]["seq"] if evs else after_seq
         result: dict = {"events": evs, "next_cursor": self._encode_cursor(last)}
@@ -17939,6 +17973,13 @@ class TortoiseSDK:
                 f"(got {org_id!r}, {graph_id!r})"
             )
         self._record_tenant = (org_id, graph_id)
+        # #13094 (PR 1): the projection carries it too, so `proj`-taking readers
+        # resolve the same tenant this bind just named (`_get_proj` sets it on
+        # creation; a projection that already existed when this is called — the
+        # hosted lane builds the SDK, binds, THEN writes — is updated here).
+        # Guarded because a bind may run before any projection exists.
+        if getattr(self, "_proj", None) is not None:
+            self._proj._record_tenant = self._record_tenant
         # #12943 (reopened): the tenant and the CACHE graph are two answers, and
         # until this line nothing compared them. The hosted REST lane takes both
         # from one credential, so they cannot drift THERE — but this method is
@@ -18002,7 +18043,13 @@ class TortoiseSDK:
         wherever a caller passes a value.
 
         ⚠️ Scope, so this cannot become a silent data-mover: it wraps the graph
-        FOLD only, and only for an SDK that already bound a usable tenant. Nothing
+        FOLD and — since `#13971` — the `_update_entity` gate asks (the five label
+        arms and the `:Point` per-ID read), both for an SDK that already bound a
+        usable tenant and both for ONE write. It supplies the ambient CARRIER and
+        never chooses a tenant or a value: the gate's answer can differ from the
+        un-scoped one (that is the point — `mirror_required` resolves THIS tenant
+        instead of answering "no tenant"), so the thing this helper must never be
+        is the reason a DIFFERENT tenant's data is written or dropped. Nothing
         bound (the MCP lane, a single-tenant process resolving by env, a plain
         `TortoiseSDK(...)`) yields NO scope — the carriers stay exactly as they were
         and `mirror_required` keeps its conservative True. A tenant shape the record
@@ -18021,6 +18068,40 @@ class TortoiseSDK:
             return
         with use_record_tenant(*tenant):
             yield
+
+    def _record_holds_point_vector(self, point_id: str) -> bool:
+        """Does the RECORD already serve a vector for THIS `:Point` id? (`#13971`)
+
+        THE PER-ID ASK the SDK update door needed before it could pop a caller's
+        `:Point` vector out of the props it is about to `SET n += $p`. The coverage
+        counters are AGGREGATES (`record_vectors >= graph_vectors` over a label), and
+        this door runs for an id the record may hold no row for — a graph-only point.
+        `record_read.point_vector_keys` answers the row question;
+        `projection._rebuild_all_replay` already asks it the same way through
+        `projection._record_point_vector_keys`, which this delegates to (one ask, never a
+        second predicate). ⚠️ The capture lane does NOT ask per id — it asks the LABEL gate
+        per turn and re-attaches the vector the record refuses — so it is not a precedent
+        for this door and does not answer this door's question.
+
+        ⛔ FAIL-CLOSED: an unarmed deployment, no usable tenant, an unreachable record
+        and a raised read all answer ``False`` = "the record does not hold this row" =
+        the caller's vector is KEPT. This door journals no embedding record at all
+        (`#4094`), so a wrong pop would reach NEITHER store while the call still returned
+        success — the one direction that loses data.
+
+        The tenant scope is entered HERE (not assumed from the caller) so the answer is
+        asked about THIS SDK's graph; `_record_point_vector_keys` itself asks
+        `record_tenant()`, which is the ambient carrier `use_record_tenant` installs.
+        """
+        if not isinstance(point_id, str) or not point_id:
+            return False
+        try:
+            from .projection import _record_point_vector_keys
+
+            with self._record_tenant_scope():
+                return point_id in _record_point_vector_keys((point_id,))
+        except Exception:  # noqa: BLE001, RUF100 — unknown keeps the caller's vector
+            return False
 
     def _cache_graph_name(self) -> str:
         """The cache graph this SDK WILL fold into — derived, never opened.
@@ -24474,6 +24555,21 @@ class TortoiseSDK:
                 "offer no single verb for this pair — pass relation='<verb>' "
                 "(a structural predicate from the writer's set, or any verb a "
                 "pack declares).")
+        # ── #14936 review P1-C: A QUALIFIED PREDICATE IS NEVER WRITTEN BARE ──
+        # `access` says HOW the doer uses the thing (read/write/read-write) and
+        # that qualifier has no home on this verb (§9.6: the structural mint
+        # takes no property parameter, and an SDK parameter would itself be a
+        # surface change). So this door REFUSES it rather than writing an
+        # unqualified `access`, which asserts no more than `dependsOn`/`uses`
+        # under another name (ONTOLOGY §8, #15642). The qualified channel is the
+        # RELATION RECORD (extraction/narrative), where `qualifier` is validated
+        # before the edge is planned; its writer reaches the private
+        # `_create_edge` for exactly this reason. ONE rule for every generic
+        # door — `pack_registry.bare_edge_refusal`.
+        from .pack_registry import bare_edge_refusal
+        _bare_refusal = bare_edge_refusal(rel)
+        if _bare_refusal is not None:
+            raise ValueError(f"link_entities: {_bare_refusal}")
 
         # What each arm can actually RECORD (#4282). A parameter the caller set
         # that the chosen writer has no home for is refused by `_dispatch`
@@ -30977,13 +31073,15 @@ class TortoiseSDK:
         ``create_direct_edge``'s refusal.
         """
         # #4937 (F1 ruling on #2552, 2026-09-23): MITIGATES is NOT an operator
-        # kind — a mitigation damps the operator bridge it attacks
-        # ((op:Point {is_operator:true})-[:mitigated_by]->(m:Point); the
-        # `strength` it carries is the LEGACY #2315 number, GRADED onto the
-        # closed `decrease` ladder of the signed modulator (#14936): 0.10 ⇒
-        # ×0.80, 0.30 ⇒ ×0.625, 0.50 ⇒ ×0.50 at full premise confidence. ⛔ the
-        # superseded `w_eff = w × (1 − strength)` is exact only at 0.20 / 0.375 /
-        # 0.50, so it is not the arithmetic to reason from). It
+        # kind — a mitigation modulates the operator bridge it attacks
+        # ((op:Point {is_operator:true})-[:mitigated_by]->(m:Point),
+        # w_eff = w × m, weights.py::compute_operator_weight — a ladder cell,
+        # NOT the superseded #2315 `1 - strength`). The `strength` a legacy
+        # caller passes IS that #2315 number, GRADED onto the closed `decrease`
+        # ladder of the signed modulator (#14936): 0.10 ⇒ ×0.80, 0.30 ⇒ ×0.625,
+        # 0.50 ⇒ ×0.50 at full premise confidence. ⛔ the superseded
+        # `w_eff = w × (1 − strength)` is exact only at 0.20 / 0.375 / 0.50, so
+        # it is not the arithmetic to reason from). It
         # has no op_type and no bridge, so it cannot be spelled as an operator
         # here. Refuse loudly and NAME the correct path — a bare
         # "invalid op_type" leaves the caller with no route to the mechanism.
@@ -30993,7 +31091,10 @@ class TortoiseSDK:
                 "the operator bridge it attacks — create the IMPL/NAND operator "
                 "first, then call sdk.mitigate_operator(id=<operator id>, "
                 "reason=..., strength=0.10..0.50) (MCP: "
-                "tortoise_mitigate_operator) to attach the dampener."
+                "tortoise_mitigate_operator) to attach the dampener. The legacy "
+                "`strength` reads as the DECREASE ladder (0.10-0.29 => x0.80, "
+                "0.30-0.44 => x0.625, 0.45-0.50 => x0.50); prefer "
+                "charge=/magnitude= for the closed pair."
             )
         if op_type not in ("IMPL", "NAND", "coherence", "composedOf",
                            "decomposesInto", "contains", "wraps"):
@@ -31962,7 +32063,8 @@ class TortoiseSDK:
         re-assertion RETRACTS a previously declared pair (the two spellings are
         one declaration, and the later write governs — #15666 review P1): the
         call stores the number, clears ``mitigation_charge``/``_magnitude``, and
-        the weight the caller asked for is the weight EP prices.
+        the weight the caller asked for is the weight EP prices. That removal is
+        also the only way to go back to a dampener.
 
         The declaration is NOT how true the reason is and is NOT fused into the
         mitigation point's Beta prior (#2199 knock-on decision 3 — the
@@ -61289,40 +61391,92 @@ class TortoiseSDK:
                 # and the provenance source's), the two counters are over different
                 # populations, and either answer alone is evidence about only half of it.
                 props = _props_base
-                if label == "Subject" and not _derived_mirror_required("subject"):
-                    props = dict(_props_base)
-                    props.pop("embedding", None)
-                if label == "Object" and not _derived_mirror_required("object"):
-                    props = dict(_props_base)
-                    props.pop("embedding", None)
-                if label == "Event" and not _derived_mirror_required("event"):
-                    props = dict(_props_base)
-                    props.pop("embedding", None)
-                if (label == "Source" and not _derived_mirror_required("document")
-                        and not _derived_mirror_required("source")):
-                    props = dict(_props_base)
-                    props.pop("embedding", None)
-                # ⛔ AND `:Point` (#13971), on BOTH of its types. `:Point` is ONE label
-                # serving TWO caller-facing entity types (`point`, `operator`,
-                # `tortoise/security.ENTITY_TYPE_LABELS`), and this door can land on
-                # either — so the vector is retired only when BOTH counters answer stop,
-                # exactly the `:Source` rule directly above. `#5004`'s "a Point vector is
-                # RECORD TRUTH" is why the graph copy is a redundant MIRROR once the
-                # record covers it (`#13330` retired the in-graph index, so nothing reads
-                # the property), not a reason to keep re-writing it.
-                if (label == "Point" and not _derived_mirror_required("point")
-                        and not _derived_mirror_required("operator")
-                        # ⛔ AND THE HOLD (`#14560` review, P1). `#14560` made the operator
-                        # conjunct VERIFY on a deployment whose operator slice is empty, so
-                        # this pop — unreachable for its whole life by ARITHMETIC — became
-                        # reachable on an AGGREGATE. A caller may be handing us a NEW vector
-                        # here (this door journals no embedding record at all, `#4094`), so a
-                        # pop drops the tenant's write from BOTH stores and returns success.
-                        # `:Point` keeps its copy until `#13971`'s per-ID ask, exactly as the
-                        # restore door holds it; lifting is `_RESTORE_DROP_HELD`'s call.
-                        and "Point" not in _point_drop_hold()):
-                    props = dict(_props_base)
-                    props.pop("embedding", None)
+                # ⛔ THE ASKS RUN INSIDE THE RECORD TENANT SCOPE (`#13971`). This door
+                # holds its tenant BY VALUE (`self._record_tenant`), and a caller that holds
+                # it that way (the hosted REST binder's shape) enters no ambient scope — so
+                # without this, `mirror_required` and the per-ID read below answer "no
+                # tenant" for every such write, the gate keeps every mirror, and the double
+                # storage this contract ends stays in place. Same primitive as the fold's
+                # write (`with self._record_tenant_scope():`), not a second precedence.
+                # ⚠️ SCOPE OF THAT EFFECT, stated rather than implied: the per-ID conjunct
+                # below exists for `:Point` ONLY. The other four arms remain aggregate-only,
+                # so a caller that reaches this door HOLDING THE TENANT BY VALUE answers
+                # them on the coverage COUNT alone — a graph-only id's caller vector can
+                # then be popped. ⛔ NO ROUTE REACHES THIS DOOR THAT WAY TODAY: the door's
+                # production entrants are the MCP tool (`_get_org_sdk`, which never calls
+                # `_bind_record_tenant`, so its tenant is AMBIENT and pre-dates this change),
+                # `approve_merge` (via `entity_resolver.apply_entity_merge`), and the
+                # in-repo `update_knowledge` writers (`pipeline`, `capture_fold`,
+                # `derived_invalidation`, `goal_judgement`, `deprecation_cascade`,
+                # `entity_resolver`) — NONE of which supplies an `embedding`;
+                # `hosted_api`'s write surface does not relay here. So
+                # the four arms' production answer is UNCHANGED by this wrap — the exposure
+                # is `#13632` part 3 (the contract compares SIZES, it cannot prove
+                # membership), and closing it means making the contract identity-aware, not
+                # weakening this door back to a permanent keep.
+                # ⛔ AND EVERY ARM IS GATED ON THE VALUE, NOT THE KEY (`#13971`).
+                # `embedding=None` is the caller's DELETE sentinel on this door
+                # (`SET n += {k: null}` REMOVES the property, matching `update_point`),
+                # so popping the KEY turns a documented clear into a silent no-op — and
+                # on the non-`Point` branch it also drops the key from the journaled
+                # `EntityMutated.state`, so the clear would not survive a rebuild either.
+                # `:Point`'s arm below has carried this test since this change; leaving
+                # the other four keyed on PRESENCE made the same caller action ("clear
+                # this vector") do the opposite thing depending on the label. A `None`
+                # is not a vector to retire, so keeping it in the props can never
+                # re-write a mirror the gate retired — it can only remove one.
+                with self._record_tenant_scope():
+                    if (label == "Subject" and not _derived_mirror_required("subject")
+                            and _props_base.get("embedding") is not None):
+                        props = dict(_props_base)
+                        props.pop("embedding", None)
+                    if (label == "Object" and not _derived_mirror_required("object")
+                            and _props_base.get("embedding") is not None):
+                        props = dict(_props_base)
+                        props.pop("embedding", None)
+                    if (label == "Event" and not _derived_mirror_required("event")
+                            and _props_base.get("embedding") is not None):
+                        props = dict(_props_base)
+                        props.pop("embedding", None)
+                    if (label == "Source" and not _derived_mirror_required("document")
+                            and not _derived_mirror_required("source")
+                            and _props_base.get("embedding") is not None):
+                        props = dict(_props_base)
+                        props.pop("embedding", None)
+                    # ⛔ AND `:Point` (#13971), on BOTH of its types. `:Point` is ONE label
+                    # serving TWO caller-facing entity types (`point`, `operator`,
+                    # `tortoise/security.ENTITY_TYPE_LABELS`), and this door can land on
+                    # either — so the vector is retired only when BOTH counters answer stop,
+                    # exactly the `:Source` rule directly above. `#5004`'s "a Point vector is
+                    # RECORD TRUTH" is why the graph copy is a redundant MIRROR once the
+                    # record covers it (`#13330` retired the in-graph index, so nothing reads
+                    # the property), not a reason to keep re-writing it.
+                    # ⛔ `require_substantive=True` (`#14560`): a TRIVIAL `0 >= 0` verdict is
+                    # not evidence about this row, and `#5004` forbids re-encoding a dropped
+                    # vector.
+                    # ⛔ AND THE PER-ID ASK (`#13971`): the counters are AGGREGATES, so the
+                    # record must also hold THIS row. A graph-only point has no record row,
+                    # and this door journals no embedding record at all (`#4094`) — a pop
+                    # here would drop a caller-supplied vector from BOTH stores and still
+                    # return success.
+                    # ⛔ AND THE HOLD (`#14560` review, P1), read from the SAME declaration
+                    # the restore door consults. Empty since `#13971` landed the per-ID ask;
+                    # kept so a future held label cannot be dropped by this door either.
+                    # ⛔ THE VALUE, NOT THE KEY (`#13971` review, P1). `embedding=None`
+                    # is the caller's DELETE sentinel on this door too
+                    # (`SET n += {k: null}` REMOVES the property, matching
+                    # `update_point`) — popping the KEY would turn a documented clear
+                    # into a silent no-op and skip the `embeddingText` clear beside it,
+                    # so the arm asks whether there is a VECTOR to retire.
+                    if (label == "Point" and _props_base.get("embedding") is not None
+                            and not _derived_mirror_required(
+                                "point", require_substantive=True)
+                            and not _derived_mirror_required(
+                                "operator", require_substantive=True)
+                            and self._record_holds_point_vector(id_val)
+                            and "Point" not in _point_drop_hold()):
+                        props = dict(_props_base)
+                        props.pop("embedding", None)
                 # #4649: a canonical label's identity is an OR-SET, not one key.
                 # NOTE: the primary key is not read here any more — `id_keys` below
                 # is derived THROUGH `_entity_identity_probes()`, so the write and the
@@ -68315,41 +68469,268 @@ class TortoiseSDK:
             embedding_repair_backoff=embedding_repair_backoff,
             progress_file=progress_file)
 
-    def mine_knowledge_from_session(self, *,
-                                   conversation: list[dict[str, str]] | None = None,
-                                   session_id: str | None = None,
-                                   items: list[dict] | None = None,
-                                   agent_name: str = "checkpoint",
-                                   threshold: float = 0.95,
-                                   max_turns: int = MAX_SESSION_TURNS,
-                                   harness: str | None = None) -> dict:
-        """Extract claims, operators and entities from ONE conversation (row 16).
+    def _ingest_document_text(
+        self,
+        text: str,
+        *,
+        title: str | None = None,
+        source_url: str | None = None,
+        source_kind: str = "document",
+        date: str | None = None,
+        domain: str | None = None,
+        point_model: object = None,
+        relation_model: object = None,
+    ) -> dict:
+        """Ingest one raw text or Markdown document through the extractor (#15761 Slice 1).
 
-        Absorbs `checkpoint` and `session_capture` (bridge-table Part A:
-        `mine_knowledge_from_session` <- 2 tools, "none — dispatch is by
-        argument"). The discriminator is the SHAPE OF WHAT THE CALLER HOLDS,
-        which is also the honest description of the two members:
+        Validates size against ``MAX_INGEST_TEXT_BYTES``, scrubs secrets via
+        ``redact_secrets`` (#4911), materializes a D10 ``:Source`` via
+        ``EventAPI.add_document``, deduplicates identical ``(source_url, contentHash)``
+        re-ingests, and extracts Points + IMPL/NAND operators via
+        ``extract_from_document(..., allow_plain_text=True)``. When no LLM
+        provider key is configured (#3892), keeps the ``:Source`` registered and
+        returns ``status="stored_no_extractor"`` honestly.
+        """
+        from tortoise.api import EventAPI
+        from tortoise.extractor import LLMExtractor
+        from tortoise.ids import content_hash, ulid
+        from tortoise.quota import MAX_INGEST_TEXT_BYTES
 
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("ingest_knowledge: `text` must be a non-empty string")
+        raw_bytes = len(text.encode("utf-8"))
+        if raw_bytes > MAX_INGEST_TEXT_BYTES:
+            raise ValueError(
+                f"ingest_knowledge: text exceeds the {MAX_INGEST_TEXT_BYTES:,}-byte "
+                f"synchronous ingest cap ({raw_bytes:,} bytes); split the document "
+                "by section and ingest each part"
+            )
+
+        scrubbed_text, text_redactions = redact_secrets(text)
+        redaction_count = sum(text_redactions.values())
+
+        raw_title = (title or "").strip()
+        if not raw_title:
+            for line in scrubbed_text.splitlines():
+                s = line.strip()
+                if s.startswith("#"):
+                    candidate = s.lstrip("#").strip()
+                    if candidate:
+                        raw_title = candidate
+                        break
+        if not raw_title:
+            raw_title = "Untitled document"
+        scrubbed_title, title_redactions = redact_secrets(raw_title)
+        redaction_count += sum(title_redactions.values())
+
+        doc_hash = content_hash(scrubbed_text)
+        raw_url = (source_url or "").strip()
+        if raw_url:
+            scrubbed_url, url_redactions = redact_secrets(raw_url)
+            redaction_count += sum(url_redactions.values())
+        else:
+            scrubbed_url = ""
+        resolved_url = scrubbed_url or f"urn:tortoise:doc:{doc_hash[:16]}"
+        resolved_kind = (source_kind or "document").strip() or "document"
+        resolved_domain = (domain or "").strip() or None
+
+        from tortoise.source_identity import normalize_source_url, resolve_source_key
+
+        proj = self._get_proj()
+        canonical_url = normalize_source_url(resolved_url)
+        stored_key = resolve_source_key(proj.g, resolved_url)
+        effective_url = stored_key or canonical_url or resolved_url
+        lookup_keys = list(dict.fromkeys(
+            k for k in (resolved_url, canonical_url, effective_url) if k
+        ))
+
+        # Idempotency: if this exact (source_url, contentHash) was already extracted,
+        # skip duplicate LLM calls and point writes. Matches both raw and canonical URLs.
+        existing = proj.g.query(
+            "MATCH (s:Source) WHERE s.url IN $keys OR s.canonicalUrl IN $keys "
+            "RETURN s.url, s.contentHash, s.needs_extraction LIMIT 1",
+            params={"keys": lookup_keys},
+        ).result_set
+        if existing:
+            matched_url, stored_hash, stored_needs = (
+                existing[0][0], existing[0][1], existing[0][2],
+            )
+            if stored_hash == doc_hash and stored_needs is False:
+                return {
+                    "source_url": matched_url or effective_url,
+                    "title": scrubbed_title,
+                    "status": "skipped_already_processed",
+                    "points": 0,
+                    "operators": 0,
+                    "sections": 0,
+                    "point_ids": [],
+                    "failed_sections": [],
+                    "capture_redactions": redaction_count,
+                    "warnings": [
+                        "document already ingested with identical contentHash; "
+                        "skipped duplicate extraction"
+                    ],
+                }
+
+        extractor = (
+            LLMExtractor(point_model, relation_model or point_model)
+            if point_model is not None
+            else _build_session_llm_extractor()
+        )
+        agent_ver = extractor.version if extractor is not None else "ingest@1"
+        # §17.1 durability: route through the SDK's real EventLog whenever configured
+        # (including hosted HTTP and journal-backed graphs) so Source, Document,
+        # Points, and Operators land in the durable JSONL journal + Postgres record
+        # rather than only in the ephemeral FalkorDB cache.
+        log = self._get_event_log()
+        if log is None:
+            log = _InMemoryEventLog()
+        api = EventAPI(log, initiated_by="extractor", agent_id=agent_ver,
+                       projection=proj)
+
+        # Register :Source first so §4.6 sourceKind and sourceDate (evidence-age clock)
+        # are durably written via SourceCreated (never overwritten by DocumentCreated's
+        # coalesce(s.sourceKind, 'document')).
+        self._create_source(effective_url, resolved_kind, sourceDate=date)
+
+        doc_event_id = str(ulid())
+        api.add_document(
+            doc_id=effective_url,
+            title=scrubbed_title,
+            document_kind=resolved_kind,
+            document_knowledge_domain=resolved_domain or "",
+            domain=resolved_domain,
+            authored_by="mcp-ingest",
+            format="markdown",
+            content_hash=doc_hash,
+            createdAt=date,
+            event_id=doc_event_id,
+            needs_extraction=True,
+            source_url=effective_url,
+            suppress_embedding=True,
+        )
+
+        if extractor is None:
+            return {
+                "source_url": effective_url,
+                "title": scrubbed_title,
+                "status": "stored_no_extractor",
+                "points": 0,
+                "operators": 0,
+                "sections": 0,
+                "point_ids": [],
+                "failed_sections": [],
+                "capture_redactions": redaction_count,
+                "warnings": [
+                    "document source registered, but no LLM extractor provider is "
+                    "configured; set an extractor provider key to extract claims"
+                ],
+            }
+
+        stats = extractor.extract_from_document(
+            scrubbed_text,
+            effective_url,
+            api,
+            authored_by="mcp-ingest",
+            skip_on_failure=True,
+            domain=resolved_domain,
+            allow_plain_text=True,
+            default_section_title=scrubbed_title,
+        )
+        failed = list(stats.get("failed_sections") or [])
+        n_points = int(stats.get("points") or 0)
+        n_sections = int(stats.get("sections") or 0)
+        warnings: list[str] = []
+        if not failed:
+            # Record needs_extraction=False through the same journaled DocumentCreated
+            # event (inside _live_write_scope; same contentHash does not bump version)
+            # so replay reproduces needs_extraction=False without raw cache Cypher.
+            api.add_document(
+                doc_id=effective_url,
+                title=scrubbed_title,
+                document_kind=resolved_kind,
+                document_knowledge_domain=resolved_domain or "",
+                domain=resolved_domain,
+                authored_by="mcp-ingest",
+                format="markdown",
+                content_hash=doc_hash,
+                createdAt=date,
+                event_id=doc_event_id,
+                needs_extraction=False,
+                source_url=effective_url,
+                suppress_embedding=True,
+            )
+            status = "extracted"
+        else:
+            if n_points == 0 and n_sections > 0 and len(failed) >= n_sections:
+                status = "failed"
+            else:
+                status = "partial"
+            warnings.append(
+                f"{len(failed)} section(s) failed extraction: {', '.join(failed[:5])}"
+            )
+        point_ids = list(stats.get("point_ids") or [])
+        return {
+            "source_url": effective_url,
+            "title": scrubbed_title,
+            "status": status,
+            "points": n_points,
+            "operators": int(stats.get("operators") or 0),
+            "sections": n_sections,
+            "point_ids": point_ids,
+            "failed_sections": failed,
+            "capture_redactions": redaction_count,
+            "warnings": warnings,
+        }
+
+    def ingest_knowledge(self, *,
+                         text: str | None = None,
+                         title: str | None = None,
+                         source_url: str | None = None,
+                         source_kind: str = "document",
+                         date: str | None = None,
+                         domain: str | None = None,
+                         conversation: list[dict[str, str]] | None = None,
+                         session_id: str | None = None,
+                         items: list[dict] | None = None,
+                         agent_name: str = "checkpoint",
+                         threshold: float = 0.95,
+                         max_turns: int = MAX_SESSION_TURNS,
+                         harness: str | None = None) -> dict:
+        """Ingest and extract knowledge from a document, session, or distilled batch (row 16, #15761).
+
+        Widens row 16 (`mine_knowledge_from_session` retired forward) into the
+        unified extraction/ingestion door. Dispatch is BY ARGUMENT (mutually
+        exclusive — supply exactly one of `text=`, `conversation=`, or `items=`):
+
+          * `text=` — raw plain text or Markdown document (<= 100 KB sync cap in
+            Slice 1). Scrubbed for secrets (#4911), materialized as a `:Source`
+            with `contentHash` idempotency, and extracted into Points + IMPL/NAND
+            operators with `extractedFrom` provenance.
           * `conversation=` — a session transcript. The M2 extractor turns the
             turns into epistemic Points (+ IMPL/NAND operators) and links the
             Session to its subject/project entities. `session_id` is the
             idempotency key; `max_turns` and `harness` are the capture's own
-            bounds. **The backend is the target graph's configuration** — the
-            capture harness is resolved from it, never chosen per call.
+            bounds.
           * `items=` — an already-distilled batch of `{content, ...}` items.
             Two-tier dedup (content hash + embedding similarity) files the new
-            ones. `agent_name` and `threshold` are the batch's own knobs, and
-            the `threshold` default (0.95) is the near-IDENTICAL-text bar the
-            two owners keep in sync (`#1349` T14).
-
-        Supplying both is refused: extraction and batch-filing are different
-        pipelines, and a caller that has both must say which one it wants.
+            ones (`agent_name`, `threshold`).
         """
-        if items is not None and conversation is not None:
+        provided = [
+            name for name, val in (
+                ("text", text), ("conversation", conversation), ("items", items)
+            )
+            if val is not None
+        ]
+        if len(provided) > 1:
             raise ValueError(
-                "mine_knowledge_from_session: pass `conversation=` (a transcript "
-                "to extract from) OR `items=` (an already-distilled batch to "
-                "file) — they are different pipelines, not two spellings of one"
+                f"ingest_knowledge: pass only ONE of `text=`, `conversation=`, or "
+                f"`items=` (got {', '.join(provided)}) — they are different pipelines"
+            )
+        if text is not None:
+            return self._ingest_document_text(
+                text, title=title, source_url=source_url,
+                source_kind=source_kind, date=date, domain=domain,
             )
         if items is not None:
             out = self._checkpoint(items, agent_name=agent_name, threshold=threshold)
@@ -68359,8 +68740,9 @@ class TortoiseSDK:
                                        max_turns=max_turns, harness=harness)
             return out if isinstance(out, dict) else {"result": out}
         raise ValueError(
-            "mine_knowledge_from_session: nothing to mine — pass `conversation=` "
-            "for one session transcript, or `items=` for a distilled batch"
+            "ingest_knowledge: nothing to ingest — pass `text=` for a document/"
+            "note, `conversation=` for a session transcript, or `items=` for a "
+            "distilled batch"
         )
 
     def mine_knowledge_from_directory(self, directory: str, *,

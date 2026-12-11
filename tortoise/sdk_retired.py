@@ -188,8 +188,9 @@ RETIRED_SDK_METHODS: dict[str, str] = {
     "assess_source": "manage_source_trust",
     "set_source_tier": "manage_source_trust",
     "index_file": "index_sources_from_directory",
-    "capture_session": "mine_knowledge_from_session",
-    "commit_session": "mine_knowledge_from_session",
+    "capture_session": "ingest_knowledge",
+    "commit_session": "ingest_knowledge",
+    "mine_knowledge_from_session": "ingest_knowledge",
     # ── #4282 Phase 2, the WRITE/MUTATE containers (#11609 lane B) ────────────
     # Each of these six left the surface in the release that landed its
     # replacement, which is the owner's Option B. The replacements are the four
@@ -309,9 +310,9 @@ SURPLUS_DELETION_DESTINATIONS: dict[str, tuple[str, ...]] = {
     "backfill_about_entities": (),
     "backfill_sources": (),
     "batch_create_points": ("write_knowledge_batch",),
-    "capture_session": ("mine_knowledge_from_session",),
+    "capture_session": ("ingest_knowledge",),
     "cleanup_expired_invitations": (),
-    "commit_session": ("mine_knowledge_from_session",),
+    "commit_session": ("ingest_knowledge",),
     "complete_source": (),
     "create_or_update_point": ("create_entity",),
     "get_org_structure": ("explore_connections",),
@@ -1358,12 +1359,16 @@ RETIRED_SDK_APPROVALS: dict[str, str] = {
     # The row states the ordinal itself (`row 16`), so no author choice is being
     # made here — `test_each_retirement_records_the_row_it_chose` derives it.
     "capture_session": (
-        "| `capture_session` / `commit_session` | → row 16 `mine_knowledge_from_session`, "
+        "| `capture_session` / `commit_session` | → row 16 `ingest_knowledge`, "
         "one method. The backend is the target graph's configuration. |"
     ),
     "commit_session": (
-        "| `capture_session` / `commit_session` | → row 16 `mine_knowledge_from_session`, "
+        "| `capture_session` / `commit_session` | → row 16 `ingest_knowledge`, "
         "one method. The backend is the target graph's configuration. |"
+    ),
+    "mine_knowledge_from_session": (
+        "| `mine_knowledge_from_session` | → row 16 `ingest_knowledge` "
+        "(#15761: widened to ingest raw text/markdown documents alongside sessions and items). |"
     ),
     # #11609 lane B (#4282 Phase 2) — the WRITE/MUTATE containers. Each quote is the
     # row's own text, copied whole from the doc's "Removed" table.
@@ -1463,6 +1468,7 @@ RETIRED_SDK_APPROVAL_ROWS: dict[str, int] = {
     "index_file": 15,
     "capture_session": 16,
     "commit_session": 16,
+    "mine_knowledge_from_session": 16,
     # #11609 lane B. `supersede_knowledge` is row 23, `update_knowledge` is row 22,
     # `write_question` is row 20 and `record_decision` is row 21 — read from the
     # beta doc's target table, never typed from memory (the gate re-derives them).

@@ -1082,26 +1082,27 @@ def _require_served_restore_labels(
 _GATED_RESTORE_LABELS: tuple[str, ...] = ("Object", "Subject", "Event", "Source", "Point")
 
 #: Gated labels whose restore drop is HELD: their counters may keep the vector, but may
-#: not yet drop it (`#14560` review F5).
+#: not yet drop it (`#14560` review F5). **Empty since `#13971`.**
 #:
 #: ⛔ THE COUNTERS ARE AGGREGATES AND THE DELETE IS PER ROW. `#5004` forbids re-encoding
 #: a dropped restored vector, so the only sound evidence for a DELETE is "the record
-#: holds THIS row" — the PER-ID ask, which is `#13971`'s remaining work (stated at
-#: `projection/entities.py::_derived_mirror_required`: "the gate stays where it is until
-#: it lands, because the restore is the one writer whose mistake cannot be repaired
-#: afterwards"). An aggregate `record_vectors >= graph_vectors` does not prove it, which
-#: is exactly why `require_substantive` exists one level up — and it is ALSO why `:Point`
-#: is here: `#14560` made `operator`'s denominator kind-aware, so BOTH of `:Point`'s
-#: counters can now answer stop on a strong aggregate for the first time, and the label
-#: whose ~39.6k vectors are the whole reason the gate exists is not the place to open a
-#: per-row delete on aggregate evidence.
+#: holds THIS row" — the PER-ID ask `record_read.point_vector_keys`, which `#14552`
+#: landed for the fold and `#13971` wires into this door. `:Point` was held here while
+#: that ask was outstanding: `#14560` made `operator`'s denominator kind-aware, so BOTH
+#: of `:Point`'s counters could answer stop on a strong aggregate for the first time and
+#: the label whose ~39.6k vectors are the whole reason the gate exists had no per-row
+#: evidence behind it. `_restore_retires_vector` now asks per id, and an id the record
+#: does not hold keeps the vector, so the hold has nothing left to protect WHERE THE ASK
+#: CAN BE TAKEN (a caller with an ambient tenant; see `restore_graph`'s reachability note
+#: — this module installs no scope, so on the hosted per-request lanes the gate answers
+#: keep and every vector is written).
 #:
-#: ⚠️ THIS IS NOT A REVERT OF `#13971`'s GATING: the label stays in
+#: ⚠️ THIS IS NOT AN UN-GATING OF `:Point`: the label stays in
 #: :data:`_GATED_RESTORE_LABELS`, so the strip's own writer census still asks and the
-#: strip's counterweight is untouched. Removing a label from this set
-#: is the deliberate act that follows `#13971`. It costs bytes on a rare restore; the
-#: opposite error costs the vector.
-_RESTORE_DROP_HELD: frozenset[str] = frozenset({"Point"})
+#: strip's counterweight is untouched. The set stays (rather than being deleted) because
+#: the SDK door reads it as its own hold (`sdk._point_drop_hold`) and a future label may
+#: need it. A hold costs bytes on a rare restore; the opposite error costs the vector.
+_RESTORE_DROP_HELD: frozenset[str] = frozenset()
 
 
 def _gated_labels_of(node_labels) -> list[str]:
@@ -1110,7 +1111,40 @@ def _gated_labels_of(node_labels) -> list[str]:
     return [label for label in _GATED_RESTORE_LABELS if label in present]
 
 
-def _restore_retires_vector(node_labels) -> bool:
+def _restore_point_vector_keys(keys) -> frozenset[str]:
+    """Which restored `:Point` ids the RECORD already answers with a vector (`#13971`).
+
+    THE PER-ID ASK this door needed before it could drop a `:Point` vector. An aggregate
+    `record_vectors >= graph_vectors` is not evidence about the row a restore would
+    delete: a GRAPH-ONLY id has no record row at all, so a pop takes the only copy and
+    `#5004` forbids re-encoding it (`#11395`). `record_read.point_vector_keys` answers the
+    row question, and `projection._record_point_vector_keys` is its one armed caller —
+    this is a thin LAZY delegate, never a second predicate.
+
+    ⛔ FAIL-CLOSED, IN THE DIRECTION THAT KEEPS THE VECTOR. An unarmed deployment, no
+    tenant on this call, an unreachable record and a raised read all answer
+    ``frozenset()`` = "the record holds none of these" = every restored `:Point` vector is
+    written. That is the conservative direction for a RESTORE (the store it may be
+    rebuilding from is the record, and a DR verb normally holds no tenant scope), and it
+    is the same answer the fold's own caller gives.
+
+    Lazily imported for the same reason :func:`_restore_retires_vector` imports the gate
+    per call: a DR verb must not be taken down by an arming module it cannot read.
+    """
+    try:
+        from tortoise.projection import _record_point_vector_keys
+
+        return _record_point_vector_keys(keys)
+    except Exception:  # noqa: BLE001, RUF100 — unknown keeps the graph copy
+        logger.warning(
+            "#13971: the record could not be asked which restored `:Point` ids it holds "
+            "a vector for — every restored `:Point` vector is written, so no graph-only "
+            "id loses its only copy", exc_info=True)
+        return frozenset()
+
+
+def _restore_retires_vector(node_labels, *, node_id=None,
+                           record_point_ids=None) -> bool:
     """ONE decision for a node: may its restored vector be dropped?
 
     ⛔ ``all``, NOT ``any`` (#13854 review, F4). The vector serves EVERY gated label
@@ -1135,14 +1169,16 @@ def _restore_retires_vector(node_labels) -> bool:
     The denominator is kind-aware now (which is what lets the strip's `:Point` gate open at
     all), so the door states the rule it actually needs.
 
-    ⛔ AND `:Point`'S DROP IS HELD ANYWAY (:data:`_RESTORE_DROP_HELD`, `#14560` review
-    F5). `require_substantive` closes the VACUOUS aggregate; the SUFFICIENT one is still
-    an aggregate, and it now reaches `:Point` for the first time — so the label the whole
-    gate exists for keeps its copy until `#13971`'s per-ID ask can answer about the row
-    the restore would delete. ⚠️ THE HOLD IS THE SCOPE STATEMENT: before `#14560`,
-    `:Point` never retired on this door because a DIFFERENT population was mis-counted,
-    which is an accident rather than a rule; the hold makes the same outcome deliberate
-    and says when it may be lifted.
+    ⛔ AND `:Point` NEEDS A THIRD FACT THE AGGREGATES CANNOT SUPPLY (`#13971`): the
+    RECORD must hold THIS node's row. `require_substantive` closes the VACUOUS aggregate;
+    the SUFFICIENT one is still an aggregate, and this is the label it reaches with real
+    counts — while a GRAPH-ONLY `:Point` id has no record row at all, so the pop would
+    delete its only copy and `#5004` forbids re-encoding it (`#11395`). The caller
+    therefore passes ``node_id`` (the restored node's `id` property) and
+    ``record_point_ids`` (the record's own answer for the dump's ids), and the arm
+    retires only when the id is IN that set. ⚠️ ``record_point_ids=None`` means the read
+    was never taken — the gate answer flipped mid-pass, or the caller is a direct
+    predicate call — and that keeps the vector, the conservative direction.
     """
     from tortoise.projection.entities import _derived_mirror_required
 
@@ -1169,14 +1205,18 @@ def _restore_retires_vector(node_labels) -> bool:
         return False
     # `:Point` is ONE label serving TWO entity types (`point`, `operator`), so — exactly
     # like `:Source` — the vector may go only when BOTH counters answer stop (`#13971`).
-    # ⛔ AND NEITHER ANSWER IS ACTED ON YET: `:Point` is HELD (`#14560` review F5), so the
-    # arm keeps the copy whatever the two aggregates say. Lifting the hold is deleting
-    # `"Point"` from `_RESTORE_DROP_HELD`, which is `#13971`'s call to make — the
-    # two-counter expression below is kept live so that lift is a one-line act.
+    # ⛔ AND BOTH ANSWERS ARE STILL AGGREGATES, so the per-ID ask is a THIRD conjunct: a
+    # restored vector for an id the record holds no row for has no stored value behind it
+    # (`CREATE ... SET n = $p` into a required-empty graph), and `#5004` forbids
+    # re-encoding what is dropped.
     if "Point" in node_labels:
         if "Point" in _RESTORE_DROP_HELD:
             return False
         if _required("point") or _required("operator"):
+            return False
+        if not (isinstance(node_id, str) and node_id
+                and record_point_ids is not None
+                and node_id in record_point_ids):
             return False
     return bool(_gated_labels_of(node_labels))
 
@@ -1366,9 +1406,46 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
     # The ONE predicate, asked through the fold's helper so an unreadable arming module
     # answers "keep the vector" rather than taking a DR verb down.
     from tortoise.projection.entities import _derived_mirror_required
+    # ⛔ THE PER-ID ASK, TAKEN ONCE AND ONLY WHERE IT CAN CHANGE ANYTHING (#13971). It is
+    # a record read over every `:Point` id the dump would restore — worth one bounded
+    # query, but only in the state where the label's drop can actually happen: the hold
+    # lifted, the dump carrying list vectors, and BOTH `:Point` counters answering stop
+    # SUBSTANTIVELY. In every other state `_restore_retires_vector` has already returned
+    # False, so asking the record there would be a query with no possible effect. `None`
+    # means "not asked" and keeps every `:Point` vector.
+    # ⚠️ REACHABILITY, stated rather than implied: this gate is a CACHE-ONLY verdict on
+    # this door (`_derived_mirror_required` passes no graph population, and a restore is
+    # not the operator tool that holds one), and it resolves its tenant AMBIENTLY
+    # (`record_tenant()`) — this module installs no scope of its own. So the state is reached
+    # by a caller INSIDE `use_record_tenant`, or by a process that declared single tenancy
+    # with the `TORTOISE_RECORD_ORG_ID`/`_GRAPH_ID` pair (a declaration the hosted lane
+    # forbids, `fly.toml`: the multi-tenant lane carries its tenant per request). ⛔ The
+    # hosted REST and IMPORT routes carry the tenant BY VALUE on the SDK they open
+    # (`hosted_api._bind_record_tenant`) and enter no ambient scope, and they call this door
+    # with a raw `db` — so there the gate answers keep, the read is never taken, and every
+    # `:Point` vector is WRITTEN. Stated because it is easy to over-read the lift: on those
+    # lanes nothing is dropped by this change, which is the conservative direction this door
+    # has always had.
+    record_point_ids: frozenset[str] | None = None
+    if "Point" not in _RESTORE_DROP_HELD:
+        _dump_point_ids = [
+            _props.get("id") for _nid, _labels, _props in node_rows
+            if ("Point" in _labels
+                and isinstance(_props.get(EMBEDDING_PROPERTY), list)
+                and isinstance(_props.get("id"), str) and _props.get("id"))
+        ]
+        if (_dump_point_ids
+                and not _derived_mirror_required("point", require_substantive=True)
+                and not _derived_mirror_required("operator",
+                                                 require_substantive=True)):
+            record_point_ids = _restore_point_vector_keys(_dump_point_ids)
+    _restored_point_ids = (record_point_ids if record_point_ids is not None
+                           else frozenset())
     for _node_id, node_labels, node_props in node_rows:
         if not isinstance(node_props.get(EMBEDDING_PROPERTY), list):
             continue
+        _node_point_id = (node_props.get("id")
+                          if "Point" in node_labels else None)
         # ⛔ ONE DECISION FOR THE NODE, THEN the per-label arms (#13854 review, F4). The
         # guard is `all(...)` over EVERY gated label this node carries; the arms below it
         # are the census's grammar — `tools/strip_graph_entity_vectors.py` reads a
@@ -1377,7 +1454,8 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
         # They therefore ask once more each, and the duplication can only ever be
         # fail-CLOSED: a predicate that flipped between the two asks on one node would skip
         # a retirement, never take one the guard refused.
-        if not _restore_retires_vector(node_labels):
+        if not _restore_retires_vector(node_labels, node_id=_node_point_id,
+                                       record_point_ids=record_point_ids):
             continue
         # ⛔ THE LITERAL `"embedding"`, not this module's `EMBEDDING_PROPERTY` — the
         # strip's writer census reads the removed property BY NAME
@@ -1396,7 +1474,8 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
             node_props.pop("embedding", None)
         if ("Point" in node_labels
                 and not _derived_mirror_required("point")
-                and not _derived_mirror_required("operator")):
+                and not _derived_mirror_required("operator")
+                and _node_point_id in _restored_point_ids):
             node_props.pop("embedding", None)
         if not isinstance(node_props.get(EMBEDDING_PROPERTY), list):
             retired_vectors += 1

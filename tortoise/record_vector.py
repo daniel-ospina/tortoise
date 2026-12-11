@@ -1283,12 +1283,12 @@ def mirror_verdict(entity_type: str, *,
       design exists to avoid.
     * ``require_substantive`` — the DESTRUCTIVE caller's form (`#14560`): a TRIVIAL
       verdict (``0 >= 0``, whose count compared two zeroes and proved nothing about any
-      row) keeps the copy instead of licensing its deletion. One caller uses it — the DR
-      restore (`hosted_backup._restore_retires_vector`), whose dropped vector `#5004`
-      forbids re-encoding — and the flag is a keyword rather than a second predicate so
-      there stays exactly ONE place that turns a count into a decision
-      (:func:`_mirror_answer`). ⛔ It cannot be used to make a write STOP: it only ever
-      adds a `True` (keep) arm.
+      row) keeps the copy instead of licensing its deletion. The TWO destructive doors
+      use it — the DR restore (`hosted_backup._restore_retires_vector`) and the SDK
+      update door (`sdk::_update_entity`), whose dropped vectors `#5004` forbids
+      re-encoding — and the flag is a keyword rather than a second predicate so there
+      stays exactly ONE place that turns a count into a decision (:func:`_mirror_answer`).
+      ⛔ It cannot be used to make a write STOP: it only ever adds a `True` (keep) arm.
 
     ``record_dsn`` is the record leg the caller means, when it did not come from the
     ambient ``TORTOISE_RECORD_DSN`` (the stripper's ``--record-dsn``); it is resolved by
@@ -1356,14 +1356,15 @@ def _mirror_answer(verdict: Coverage, require_substantive: bool) -> tuple[bool, 
 
     ⛔ ``require_substantive`` IS FOR A DESTRUCTIVE CALLER, AND ITS ONE CASE IS THE
     TRIVIAL VERDICT (`#14560`). ``0 >= 0`` is VERIFIED and proves nothing about any ROW
-    (`#13798`'s marker), so a caller that would DELETE a copy — the DR restore, whose
-    dropped vector `#5004` forbids re-encoding — may not act on it. `#13798` names this
-    consumer: *"a consumer that may not read a vacuous pass as evidence asks
-    ``verdict.verified and not verdict.trivial``"*. A write fold asks without the flag
-    (writing a redundant vector costs bytes, and the marker is for the delete side); the
-    strip asks without it too, because its plan is measured per key and refuses a stale
-    one. Keeping the copy here is the same fail-closed direction the rest of this
-    function takes in every unknown.
+    (`#13798`'s marker), so a caller that would DELETE a copy — the DR restore
+    (`hosted_backup._restore_retires_vector`) or the SDK update door
+    (`sdk::_update_entity`), whose dropped vectors `#5004` forbids re-encoding — may not
+    act on it. `#13798` names this consumer: *"a consumer that may not read a vacuous pass
+    as evidence asks ``verdict.verified and not verdict.trivial``"*. A write fold asks
+    without the flag (writing a redundant vector costs bytes, and the marker is for the
+    delete side); the strip asks without it too, because its plan is measured per key and
+    refuses a stale one. Keeping the copy here is the same fail-closed direction the rest
+    of this function takes in every unknown.
     """
     if not verdict.verified:
         return True, verdict.reason

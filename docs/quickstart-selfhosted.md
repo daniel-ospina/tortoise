@@ -733,14 +733,14 @@ demonstrates the full mix (meeting + decision + friction).
 
 - SDK: `TortoiseSDK(db_path).mine_corpus(directory)` — batch-mine a folder of
   transcripts (ingest + mine per file, resume + dedup built in).
-- MCP (stdio): `tortoise_mine_knowledge_from_session(conversation=..., source_id=...)`
+- MCP (stdio): `tortoise_ingest_knowledge(conversation=..., source_id=...)`
   for one transcript, or `tortoise_mine_knowledge_from_directory(directory=...)`
   for a batch — the two doors `tortoise_mine_conversations` was retired into
-  (#11609). Hosted HTTP excludes the directory door entirely, and the session door
+  (#11609; row 16 widened into `tortoise_ingest_knowledge` in #15761). Hosted HTTP excludes the directory door entirely, and `tortoise_ingest_knowledge`
   on its raw-transcript arm only (`conversation=` as a string with `source_id=`),
   keeping the retired door's posture per-arm (security #1090) — run `tortoise serve`
-  locally (stdio) for those. The session door's other arms (`conversation=` as a
-  turn list, `items=`) are served over hosted HTTP.
+  locally (stdio) for those. Its other arms (`text=` for documents/notes, `conversation=` as a
+  turn list, and `items=`) are served over hosted HTTP.
 
 Mining details and the W-3 batch gate: `tortoise/mining.py`
 (`ConversationMiner`, `mine_conversation`, `mine_corpus`); the onboarding
@@ -783,11 +783,12 @@ enters the live belief set until you promote it
 `tortoise_refresh_confidence(scope="promote", point_id=…)` MCP tool — the successor to
 `tortoise_promote_point`, #11609).
 
-**Honest difference from the meeting path:** docs mining has **no MCP tool and
-no hosted endpoint** — it is a self-hosted CLI verb only. `tortoise
+**Honest difference from the meeting path:** batch directory docs mining (`tortoise mine-docs`)
+has **no MCP tool and no hosted endpoint** — it is a self-hosted CLI verb only (for single
+documents or notes over MCP, call `tortoise_ingest_knowledge(text=...)`). `tortoise
 mine-conversation` / `tortoise_mine_conversations` remain the transcript path,
-and over MCP that same path is `tortoise_mine_knowledge_from_session` (the door
-`tortoise_mine_conversations` was retired into, #11609).
+and over MCP that same path is `tortoise_ingest_knowledge` (the door
+`tortoise_mine_knowledge_from_session` and `tortoise_mine_conversations` were retired into, #11609 / #15761).
 
 ### Automatic capture (optional Minutes integration)
 

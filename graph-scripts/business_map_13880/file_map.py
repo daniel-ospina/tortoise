@@ -157,6 +157,16 @@ STRUCTURAL_RELS = {"performs", "produces", "uses", "authoredBy", "ownedBy",
 #: vocabularies; the literals are the standalone-box fallback, the same shape
 #: `DIRECTIONS` uses (#13913 round 18).
 _FALLBACK_OP_TYPES = {"IMPL", "NAND", "coherence"}
+#: ...and it must be the WHOLE shipped set: `realises`/`serves`/`access` are the
+#: three #15642 meanings, and a copy that lost them refused a map declaring one
+#: (`validate()`'s `label not in SEMANTICS` arm) on every bare box. ⛔ They are
+#: deliberately ABSENT from `SEMANTICS_MECHANISMS_FALLBACK` below, exactly as
+#: they are absent from the shipped `SEMANTICS_MECHANISMS`: all three are
+#: STRUCTURAL — they say what the connection IS — so they bind no IMPL/NAND
+#: mechanism, the same reason `related`/`transacts`/`ownedBy`/`managedBy` are
+#: absent there (shipped source: `pack_registry.SEMANTICS_MECHANISMS`). ⛔ Do NOT
+#: read that as "no confidence moves": all three run `->` in
+#: `SEMANTICS_DIRECTIONS`, so confidence DOES transfer along them.
 _FALLBACK_SEMANTICS = {"addresses", "supports", "refutes", "mutuallySupportive",
                        "mutuallyExclusive", "hasPart", "causes", "produces",
                        "dependsOn", "transacts", "related", "ownedBy", "managedBy",
@@ -1857,8 +1867,12 @@ FALLBACK_SEMANTICS_DIRECTIONS = {
     "ownedBy": "->", "produces": "<-", "refutes": "->", "supports": "->",
     "hasPart": "<->", "mutuallyExclusive": "<->", "mutuallySupportive": "<->",
     "related": "-", "transacts": "-",
-    # #15642: all three run `->` (source→target) — the verb names its own order.
-    "access": "->", "realises": "->", "serves": "->",
+    # #15642 — all three run `->` (source → target: the concrete thing realises
+    # the capability, the PROVIDER serves the CONSUMER, the doer accesses the
+    # thing; the verb names its own order). A copy that omitted them made
+    # `_fallback_direction` answer `bidirectional` for a meaning the ruling pins
+    # one-way.
+    "realises": "->", "serves": "->", "access": "->",
 }
 
 

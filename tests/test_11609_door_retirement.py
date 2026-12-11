@@ -5479,14 +5479,14 @@ class TestAnAvailabilityClaimMatchesTheRegistry:
         — a guard that reds on the fix is not a guard.
         """
         pre_fix = (
-            "Over hosted HTTP the `tortoise_mine_knowledge_from_session` and "
+            "Over hosted HTTP the `tortoise_ingest_knowledge` and "
             "`tortoise_mine_knowledge_from_directory` tools are stdio-only for "
             "security (#1090)."
         )
         assert self.DENIAL.search(pre_fix), (
             f"the fixture carries no denial phrase, so it grades nothing: {pre_fix}"
         )
-        assert self.served_names_in(pre_fix) == ["tortoise_mine_knowledge_from_session"], (
+        assert self.served_names_in(pre_fix) == ["tortoise_ingest_knowledge"], (
             "the pre-fix sentence must be read as denying hosted HTTP to the SERVED door — "
             "the row above is vacuous if this is empty"
         )
