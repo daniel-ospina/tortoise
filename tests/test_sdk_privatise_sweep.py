@@ -154,6 +154,28 @@ def test_the_map_derives_the_approved_set_at_the_SAME_revision_as_the_sdk(monkey
         "this arm exists to forbid is still one argument away")
 
 
+def test_a_COMPUTED_historical_all_is_refused_not_reported_as_a_sweep_verdict(monkeypatch):
+    """⛔ THE MALFORMED-TREE ARM: a computed `__all__` at a historical rev is UNREADABLE, not red.
+
+    `approved_methods(rev)` PARSES the declaration at that revision, so `ast.literal_eval` meets
+    whatever the historical file happens to hold. A non-literal `__all__` (a call, a name, a
+    comprehension) raises `ValueError` — and exit 1 is this check's FAILURE VERDICT, the same code
+    the "typed references still point at a public name" arm returns. Letting the exception escape
+    would report a tree that cannot be READ as a sweep that FOUND something, which is the worst
+    confusion available to a gate whose other arms are cheap to satisfy: the operator sees a
+    privatisation verdict and the truth is that nothing was ever measured.
+
+    Hermetic: `_declaration_source` is the git seam and it is stubbed, so no object is read and no
+    clone depth is required.
+    """
+    monkeypatch.setattr(privatise, "_declaration_source", lambda rev: "__all__ = compute()\n")
+    with pytest.raises(SystemExit) as refused:
+        privatise.approved_methods("deadbeefcafe")
+    assert "no top-level `__all__` literal" in str(refused.value.code), (
+        "a computed `__all__` must reach the CANNOT-ANSWER refusal; anything else here is a "
+        "verdict about a tree that was never read")
+
+
 def test_reading_the_approved_set_does_not_shadow_the_package_star_import():
     """⛔ THE IMPORT-SHAPE ARM: the declaration is read BY PATH, never as `tortoise.__all__`.
 
