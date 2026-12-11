@@ -2480,14 +2480,23 @@ _DYNAMIC_NAMES = frozenset(
 
 
 def _refuse_mention(origin: str, lineno: int, kind: str) -> NoReturn:
-    """The one refusal every unreplayable mention of ``__all__`` funnels through."""
+    """The one refusal every unreplayable mention of ``__all__`` funnels through.
+
+    ⛔ THE MESSAGE DOES NOT CLAIM THE TOKEN IS ON THAT LINE, because for several arms it is
+    not: a star import produces no `__all__` node at all (the hazard is that only the target
+    module knows what it binds), and the dynamic family is refused at the CALLEE — `_a = exec`
+    — and at a READ of the name. Reporting "`__all__` appears … as a binding" there names the
+    wrong token as the wrong kind, on the required `surface-guard` step, where the message is
+    the only thing the reader gets. It says what the line HOLDS instead, and keeps the name
+    under suspicion in the text so a grep for it still finds the refusal (#15860 review).
+    """
     raise SystemExit(
-        f"`__all__` appears in {origin} at line {lineno} as {kind} this static reader "
-        "cannot replay (item or slice assignment, a method that mutates it, a nested or "
-        "loop binding, an import alias, an except/match capture, a def/class, a "
-        "global/nonlocal, an attribute, or the bare string literal the dynamic forms use). "
-        "Declare it as a sequence of top-level literal assignments — answering from a stale "
-        "binding would report an approved surface the declaration does not hold (#15860)."
+        f"`__all__` cannot be read statically from {origin}: line {lineno} holds {kind} this "
+        "reader cannot replay (item or slice assignment, a method that mutates it, a nested or "
+        "loop binding, an import alias or a star import, an except/match capture, a def/class, a "
+        "global/nonlocal, an attribute or a read of it, or the bare string literal the dynamic "
+        "forms use). Declare it as a sequence of top-level literal assignments — answering from "
+        "a stale binding would report an approved surface the declaration does not hold (#15860)."
     )
 
 
