@@ -477,9 +477,9 @@ def test_an_old_format_run_is_read_against_the_pre_15897_construction(tmp_path):
     # the defect: a resolved answer re-read against today's kinds reads as "ambiguous"
     assert "ambiguous — two or more declared kinds share this word" not in text, text
     assert "no declared kind — out of vocabulary" not in text, text
-    # and the resolution is DISCLOSED as coming from the reconstruction, not silently
-    # presented as a current-vocabulary one
-    assert "*run spelling:*" in text, text
+    # and the resolution is DISCLOSED by the header, which names the reconstruction it
+    # comes from — the block no longer needs a per-row note once the census resolves it
+    assert "BARE recorded spelling" in text, text
 
 
 def test_a_note_is_never_ranked_as_a_competing_kind(tmp_path):

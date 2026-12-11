@@ -5,11 +5,13 @@
 kind is a **taxonomy/judgement disagreement, not an extraction loss**; a block whose gold is `—` is
 an UNRATED row — a recall question, listed here because it has no kind to rule on. 14 in-vocabulary misses, counted against the CURRENT vocabulary (78 claim kinds — the run was scored against the 48-kind menu it records, so this is not the run's own score). Counted apart from those, so every reason stays named: 0 out-of-vocabulary rows (no declared kind shares the gold's word — a vocabulary question, not a model one), 0 ambiguous rows (the gold word is declared on two kinds), and 11 unrated rows (no gold kind at all, `—` — a recall question).
 
-**On the similarity numbers:** a kind definition is ONE line, so the values are small and
-are NOT comparable across blocks or against a cut-off — read the RANKING inside one block,
+**On the similarity numbers:** a kind definition is ONE line, so the values are NOT
+comparable across blocks or against a cut-off — read the RANKING inside one block,
 where the top entry is the nearest rival in the vocabulary the set was ranked over.
 
 **Definitions and confusion sets are resolved against the CURRENT vocabulary (78 claim kinds); this run was scored against the 48-kind menu it records.** A kind retired since then names its declared successor (the old spelling stays readable through `LEGACY_KIND_ALIASES`), and a spelling no kind ever declared says that instead — neither borrows a definition from a different kind.
+
+**A block may name a kind a BARE recorded spelling stood for**: the pre-#15897 instrument recorded only the bare word, and where today's vocabulary declares that word on two kinds the block names the key a REBUILD of that instrument's menu (`pack_kinds` + `points`) resolves it to. That rebuild has the same SIZE as today's, not the run's own key set — its membership has moved — so such a line is a reading of the recording, not a resolution the run made.
 
 **How to rule:** for each block, say *gold right* / *model right* / *both defensible* / *neither — the concept is
 missing*. A run of "both defensible" on the same pair is a **merge or disambiguate** signal.
@@ -199,7 +201,6 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **raw data** — A Kanban card's Role and Domain are derived from the assignee's `github_login` through a four-step chain (webhook → subjects YAML match → role slug → display name), with an unmatched login leaving the field unset.
 - **classified as** — `product-strategy:workflow`
   - *definition:* A reusable procedural sequence (core kind; chain step 4)
-  - *run spelling:* `workflow` — today's vocabulary declares that word on two kinds; this is the key the pre-#15897 menu (see the header) resolves it to
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):

@@ -189,8 +189,20 @@ def main(argv=None) -> int:
     if data.get("menu_size") != len(run_menu):
         run_menu = None
     run_index = kind_oracle.kind_index(run_menu) if run_menu else None
-    by_id = {it.get("id"): (it.get("assigned_resolved_to") or it.get("assigned", ""))
-             for it in (data.get("items") or [])}
+    by_id = {}
+    for it in (data.get("items") or []):
+        # the SAME precedence the block renderer uses below, or the census and the block
+        # disagree about one row: `items[].assigned` is the bare spelling, so re-scoring it
+        # can read "ambiguous" where the renderer resolves it — and the block then lists a
+        # miss whose two sides are the SAME kind (measured on a pre-#15897 JSON).
+        assigned = it.get("assigned_resolved_to")
+        if not assigned:
+            assigned = it.get("assigned", "")
+            if run_menu is not None:
+                run_key, _ = kind_oracle.resolve_kind(assigned, run_menu, run_index)
+                if run_key:
+                    assigned = kind_oracle.resolve_kind(run_key, kinds, index)[0] or assigned
+        by_id[it.get("id")] = assigned
     census = None
     if by_id and all(r["id"] in by_id for r in scoped):
         census = kind_oracle.score_rows(
@@ -228,18 +240,26 @@ def main(argv=None) -> int:
     counts = census or stored
     # with a computed census the rendered list may include unrated rows, so the
     # in-vocabulary figure is the census's own `misses`, not the block count
-    n_in_vocab = len(census["misses"]) if census is not None else len(misses)
+    # the rendered list may include unrated rows, so the in-vocabulary figure is the
+    # census's own `misses` (or, on the stored path, the run's misses MINUS the unrated
+    # ones) — never the block count, which counted them twice
+    n_in_vocab = (len(census["misses"]) if census is not None else
+                  sum(1 for m in misses if not is_unrated(rows[m["id"]])))
     if counts is not None:
         # WHICH vocabulary the count describes, said only when it is true: a computed census
         # re-counts these assignments against today's kinds, while `stored` is what the run
         # itself recorded — reporting the second as if it were the first would invent a
-        # re-count nobody performed.
-        measured = (f"counted against the CURRENT vocabulary ({len(kinds)} claim kinds — the run "
-                    f"was scored against the {data.get('menu_size', '?')}-kind menu it records, so "
-                    "this is not the run's own score)"
-                    if census is not None else
-                    "the count this run RECORDED — its own menu, not a re-count against "
-                    f"today's {len(kinds)} claim kinds")
+        # re-count nobody performed. And when the run was scored against today's own menu,
+        # the census IS that run's score, so it must not be disowned.
+        if census is None:
+            measured = ("the count this run RECORDED — its own menu, not a re-count against "
+                        f"today's {len(kinds)} claim kinds")
+        elif data.get("menu_size") == len(kinds):
+            measured = f"counted against the CURRENT vocabulary ({len(kinds)} claim kinds)"
+        else:
+            measured = (f"counted against the CURRENT vocabulary ({len(kinds)} claim kinds — the "
+                        f"run was scored against the {data.get('menu_size', '?')}-kind menu it "
+                        "records, so this is not the run's own score)")
         exclusion = (
             f"{n_in_vocab} in-vocabulary miss{'es' if n_in_vocab != 1 else ''}, {measured}. "
             "Counted apart from those, so every reason stays named: "
@@ -267,8 +287,8 @@ def main(argv=None) -> int:
         "kind is a **taxonomy/judgement disagreement, not an extraction loss**; a block whose gold is `—` is",
         f"an UNRATED row — a recall question, listed here because it has no kind to rule on. {exclusion}",
         "",
-        "**On the similarity numbers:** a kind definition is ONE line, so the values are small and",
-        "are NOT comparable across blocks or against a cut-off — read the RANKING inside one block,",
+        "**On the similarity numbers:** a kind definition is ONE line, so the values are NOT",
+        "comparable across blocks or against a cut-off — read the RANKING inside one block,",
         "where the top entry is the nearest rival in the vocabulary the set was ranked over.",
         "",
         # the run's menu and the vocabulary the definitions come from are two
@@ -279,6 +299,14 @@ def main(argv=None) -> int:
         f"it records.** A kind retired since then names its declared successor (the old spelling stays "
         f"readable through `LEGACY_KIND_ALIASES`), and a spelling no kind ever declared says that instead "
         f"— neither borrows a definition from a different kind.",
+        "",
+        # the run's own key set is NOT recoverable (only its size is recorded), so the one
+        # case where a block needs it says which reconstruction it used.
+        "**A block may name a kind a BARE recorded spelling stood for**: the pre-#15897 instrument "
+        "recorded only the bare word, and where today's vocabulary declares that word on two kinds "
+        "the block names the key a REBUILD of that instrument's menu (`pack_kinds` + `points`) resolves "
+        "it to. That rebuild has the same SIZE as today's, not the run's own key set — its membership "
+        "has moved — so such a line is a reading of the recording, not a resolution the run made.",
         "",
         "**How to rule:** for each block, say *gold right* / *model right* / *both defensible* / *neither — the concept is",
         "missing*. A run of \"both defensible\" on the same pair is a **merge or disambiguate** signal.",
