@@ -1382,7 +1382,7 @@ def test_the_live_write_race_is_retried_once_and_a_mid_feed_gap_is_not(store, mo
     proj = _proj(graph)
     _seed(store, graph, [_payload_triple(1), _payload_triple(2), _payload_triple(3)],
           [_payload_triple(1), _payload_triple(2)])
-    real = er.record_coverage_rows
+    real = er.record_coverage_rows_iter
     calls: list[int] = []
 
     def racing(conn, **kw):
@@ -1392,9 +1392,9 @@ def test_the_live_write_race_is_retried_once_and_a_mid_feed_gap_is_not(store, mo
             store.rows[(ORG, GRAPH_ID)].append(
                 {"seq": 3, "ts": TS, "type": "PointAdded", "event_id": "ev-3",
                  "payload": {}})
-        return real(conn, **kw)
+        yield from real(conn, **kw)
 
-    monkeypatch.setattr(er, "record_coverage_rows", racing)
+    monkeypatch.setattr(er, "record_coverage_rows_iter", racing)
     verdict = er.require_record_coverage(proj)
     assert verdict.verified and len(calls) == 2, (
         f"the tail-only race must be retried and then pass; got {verdict} "
@@ -1410,7 +1410,7 @@ def test_the_live_write_race_is_retried_once_and_a_mid_feed_gap_is_not(store, mo
            _payload_triple(5)])
     calls.clear()
     monkeypatch.setattr(
-        er, "record_coverage_rows",
+        er, "record_coverage_rows_iter",
         lambda conn, **kw: (calls.append(1) or real(conn, **kw)))
     with pytest.raises(event_store.RecordCoverageRefused):
         er.require_record_coverage(proj)
@@ -1548,15 +1548,15 @@ def test_a_census_straddling_an_invalidation_is_never_cached(store, monkeypatch)
     proj = _proj(graph)
     _seed(store, graph, [_payload_triple(1), _payload_triple(2)],
           [_payload_triple(1), _payload_triple(2)])
-    real = er.record_coverage_rows
+    real = er.record_coverage_rows_iter
 
     def racing(conn, **kw):
         er.reset_coverage_cache()      # the peer's invalidation lands mid-walk
-        return real(conn, **kw)
+        yield from real(conn, **kw)
 
-    monkeypatch.setattr(er, "record_coverage_rows", racing)
+    monkeypatch.setattr(er, "record_coverage_rows_iter", racing)
     assert er.require_record_coverage(proj).verified
-    monkeypatch.setattr(er, "record_coverage_rows", real)
+    monkeypatch.setattr(er, "record_coverage_rows_iter", real)
 
     # the record is short NOW; a written-back stale pass would serve it
     store.rows[(ORG, GRAPH_ID)] = store.rows[(ORG, GRAPH_ID)][:1]
@@ -1626,3 +1626,29 @@ def test_graphevent_cutover_refuses_a_fractional_seq_and_deletes_only_the_plans_
     assert [e["event_id"] for e in graph.events] == ["ev-intruder"], (
         "a row that was NOT in the reviewed plan must survive the strip — deleting "
         "by label would have taken the graph's only copy of an unmirrored event")
+
+
+def test_a_record_longer_than_the_census_bound_is_measured_not_refused(
+        store, monkeypatch):
+    """The RECORD is the longer-lived population and the census may not bound it.
+
+    `#15857` review, P1: the record walk used to refuse above the GRAPH's own
+    retention cap (`TORTOISE_EVENT_MAX_PER_TEAM`). `public.graph_event` is
+    append-only and untruncated (#13084/#9025 own any cap) while the graph is trimmed,
+    so a tenant whose LIFETIME events exceed the cap has `graph <= cap < record` —
+    and that tenant was refused FOREVER (503 on every record reader), while the
+    remedy the 503 named (`graphevent_cutover verify`) ran the same walk and answered
+    `NO VERDICT`. The census streams the record and keeps only what the graph needs,
+    so the record's length is COUNTED, never bounded.
+    """
+    graph = _Graph()
+    proj = _proj(graph)
+    _seed(store, graph, [_payload_triple(3), _payload_triple(4)],
+          [_payload_triple(1), _payload_triple(2), _payload_triple(3),
+           _payload_triple(4)])
+    # the census bound still governs the GRAPH walk (2 rows, exactly at it) …
+    monkeypatch.setattr(event_store, "coverage_max_rows", lambda env=None: 2)
+    # … and the RECORD, twice that size, is measured rather than refused
+    verdict = er.require_record_coverage(proj)
+    assert verdict.verified and verdict.verdict == er.SHORT, verdict
+    assert (verdict.record_rows, verdict.extra_event_ids) == (4, 2), verdict

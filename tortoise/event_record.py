@@ -1108,38 +1108,32 @@ def record_journal_rows(conn: Any, *, org_id: str, graph_id: str,
             return out
 
 
-def record_coverage_rows(conn: Any, *, org_id: str, graph_id: str,
-                         page: int = MAX_PAGE,
-                         limit: int | None = None) -> list[dict[str, Any]]:
-    """EVERY row of the tenant's record, in `(seq, event_id)` order — the census
-    read `compare()` measures (`#15857`).
+def record_coverage_rows_iter(conn: Any, *, org_id: str, graph_id: str,
+                             page: int = MAX_PAGE):
+    """EVERY row of the tenant's record, STREAMED page by page (`#15857`).
+
+    The census read `compare()` measures, as a generator: ``(seq, event_id)``
+    keyset paging in the total order the primary key makes possible, no type
+    predicate and no result cap.
+
+    ⛔ IT IS A GENERATOR, NOT A LIST, AND THAT IS THE POINT (`#15857` review, P1).
+    `public.graph_event` is append-only and UNTRUNCATED (#13084/#9025 own any cap)
+    while the graph is trimmed to `TORTOISE_EVENT_MAX_PER_TEAM`, so a tenant's record
+    legitimately OUTGROWS its graph. The previous cut materialised the whole record
+    and REFUSED above the graph's own bound — so a tenant with more than
+    `TORTOISE_EVENT_MAX_PER_TEAM` lifetime events was refused forever (503 on every
+    record-reading door) and the remedy the 503 named (`graphevent_cutover verify`)
+    ran the same walk and answered `NO VERDICT`. `compare()` keeps only the rows the
+    GRAPH needs while streaming, so its memory is O(graph) and this side needs no
+    bound at all.
 
     Not `record_journal_rows` and not `record_rows`: the first takes a TYPE filter
     (a census that filtered types would certify holes in the types it skipped) and
     the second is ONE page (a census over a page is a census over part of a feed).
-    This walk is the same keyset paging as both — ``(seq, event_id)``, the total
-    order the primary key makes possible — with no type predicate and no result
-    cap: it returns the whole population, or raises.
-
-    ``limit`` is a REFUSAL BOUND, not a page size (the same rule
-    `event_store.graph_events_for_compare` states): a population above it raises
-    rather than certifying part of itself. ⛔ It DEFAULTS TO THE GRAPH SIDE'S OWN
-    BOUND (`event_store.coverage_max_rows()`), resolved lazily because that helper
-    lives in `event_store` and this module already reaches it lazily elsewhere —
-    ONE bound for the census, never two. An earlier cut carried a private
-    ``200_000`` here, so a FULLY COVERED tenant of 200 001–250 000 events was
-    refused permanently (the graph walk allowed it, the record walk raised) and the
-    message blamed the record for a bound the document did not state (#15857
-    review, finding 1).
     """
-    if limit is None:
-        from . import event_store
-
-        limit = event_store.coverage_max_rows()
     if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= MAX_PAGE:
         raise ValueError(
             f"page must be a whole number in 1..{MAX_PAGE}, got {page!r}")
-    out: list[dict[str, Any]] = []
     last_seq = -1
     last_id = ""
     while True:
@@ -1153,18 +1147,26 @@ def record_coverage_rows(conn: Any, *, org_id: str, graph_id: str,
             )
             batch = cur.fetchall()
         if not batch:
-            return out
+            return
         for seq, event_id, row_type in batch:
-            out.append({"seq": seq, "event_id": event_id, "type": row_type})
-        if len(out) > limit:
-            raise ValueError(
-                f"the record holds more than {limit} row(s) for this tenant, above "
-                "the coverage census bound — refusing rather than measuring part "
-                "of it (#15857)")
+            yield {"seq": seq, "event_id": event_id, "type": row_type}
         last_seq = batch[-1][0]
         last_id = batch[-1][1]
         if len(batch) < page:
-            return out
+            return
+
+
+def record_coverage_rows(conn: Any, *, org_id: str, graph_id: str,
+                         page: int = MAX_PAGE) -> list[dict[str, Any]]:
+    """The same population, MATERIALISED — for an operator tool or a test.
+
+    ⛔ The serving path never calls this (`#15857` review, P1): a worker streaming the
+    whole record into a list is what made the census unable to measure a legal,
+    longer-lived record at all. `verify_record_coverage` consumes
+    :func:`record_coverage_rows_iter` directly.
+    """
+    return list(record_coverage_rows_iter(
+        conn, org_id=org_id, graph_id=graph_id, page=page))
 
 
 def record_recent_events(conn: Any, *, org_id: str, graph_id: str,
@@ -1312,7 +1314,7 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
     verdict: dict[str, Any] = {
         "verdict": NO_VERDICT,
         "graph_rows": len(graph_rows),
-        "record_rows": len(record_rows_),
+        "record_rows": 0,  # filled by the single record pass below
         "graph_total": graph_total,
         "graph_max_seq": None,
         "graph_min_seq": None,
@@ -1320,19 +1322,62 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
         "missing_types": [],
         "missing_event_ids": 0,
         "extra_event_ids": 0,
-        #: ⛔ PUBLISHED SO THE GATE AND THE OPERATOR'S INSTRUMENT CANNOT DISAGREE
-        #: (`#15857` review, P2). `compare()` checks that the graph's TYPES are each
-        #: PRESENT in the record — never that a given `event_id` carries the same
-        #: type in both — so this count is the only way a consumer can see a
-        #: same-size population whose rows SWAPPED types (which reads `covered`).
-        #: `record_covers()` is the ONE predicate built on it.
-        "type_mismatched": len(_type_mismatched(graph_rows, record_rows_)),
+        "type_mismatched": 0,  # filled by the single record pass below
         "reason": None,
     }
+    # ── ONE PASS OVER THE RECORD, BOUNDED BY THE GRAPH (`#15857` review, P1) ──
+    # ⛔ THE RECORD IS THE LONGER-LIVED POPULATION AND HAS NO CAP. `public.graph_event`
+    # is append-only and untruncated (#13084/#9025 own any cap) while the graph is
+    # trimmed to `TORTOISE_EVENT_MAX_PER_TEAM` by `purge_overflow`, so a tenant's
+    # record legitimately OUTGROWS its graph — and a census that materialised the
+    # whole record would refuse exactly the retention population `record_covers()`
+    # exists to accept (the record walk raised above its own bound, the gate folded
+    # it into `no_verdict`, and every record-reading door 503'd that tenant forever).
+    # So the record is streamed ONCE, keeping only the rows the graph needs: memory
+    # is O(graph) and the record's length is only COUNTED.
+    graph_by_id = {row.get("event_id"): row for row in graph_rows}
+    record_count = 0
+    record_types: dict[str, int] = {}
+    record_max: int | None = None
+    record_unorderable = 0
+    paired: dict[str, Mapping[str, Any]] = {}
+    extra = 0
+    #: ⛔ PUBLISHED SO THE GATE AND THE OPERATOR'S INSTRUMENT CANNOT DISAGREE
+    #: (`#15857` review, P2). `compare()` checks that the graph's TYPES are each
+    #: PRESENT in the record — never that a given `event_id` carries the same type in
+    #: both — so this count is the only way a consumer can see a same-size population
+    #: whose rows SWAPPED types (which reads `covered`). `record_covers()` is the ONE
+    #: predicate built on it. Counted HERE, in the one pass, because the record is a
+    #: STREAM: a second helper over it would consume the population before the
+    #: census could.
+    type_mismatched = 0
+    for row in record_rows_:
+        record_count += 1
+        type_key = row.get("type") or ""
+        record_types[type_key] = record_types.get(type_key, 0) + 1
+        seq = _seq(row)
+        if seq is None:
+            record_unorderable += 1
+        elif record_max is None or seq > record_max:
+            record_max = seq
+        event_id = row.get("event_id")
+        if event_id in graph_by_id:
+            partner = graph_by_id[event_id]
+            if _seq(partner) == seq and (partner.get("type") or "") != type_key:
+                type_mismatched += 1
+            paired[event_id] = row
+        else:
+            # ⛔ COUNTED PER ROW, not per distinct id. The record's PRIMARY KEY
+            # (org_id, graph_id, event_id) forbids a duplicate id on reachable data,
+            # so the two readings agree there; per-row is the reading that keeps this
+            # pass O(graph) instead of O(every row the retention ever left behind).
+            extra += 1
+    verdict["record_rows"] = record_count
+    verdict["type_mismatched"] = type_mismatched
     if not graph_rows:
         verdict["reason"] = "the GRAPH feed is empty — nothing to cover"
         return verdict
-    if not record_rows_:
+    if not record_count:
         verdict["reason"] = (
             "the RECORD is empty while the graph holds "
             f"{len(graph_rows)} row(s) — that is a tenant/arming question, not a "
@@ -1368,10 +1413,7 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
                 "available")
             return verdict
 
-    graph_by_id = {row.get("event_id"): row for row in graph_rows}
-    record_by_id = {row.get("event_id"): row for row in record_rows_}
-    missing = [eid for eid in graph_by_id if eid not in record_by_id]
-    extra = [eid for eid in record_by_id if eid not in graph_by_id]
+    missing = [eid for eid in graph_by_id if eid not in paired]
     # ⛔ PER-ROW COORDINATE PAIRING, not just the population maximum (review round
     # 13, P2). A PERMUTED population — graph `a@1 b@2 c@3`, record `a@3 b@2 c@1` —
     # passes every other check here: the counts agree, the `event_id` sets agree, the
@@ -1382,17 +1424,12 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
     # `seq` — it comes from a BACKFILL that re-derives `seq` from journal order, and
     # refusing that is precisely what this census is for.
     reordered = [eid for eid, row in graph_by_id.items()
-                 if eid in record_by_id and _seq(row) != _seq(record_by_id[eid])]
+                 if eid in paired and _seq(row) != _seq(paired[eid])]
     graph_types: dict[str, int] = {}
     for row in graph_rows:
         key = row.get("type") or ""
         graph_types[key] = graph_types.get(key, 0) + 1
-    record_types: dict[str, int] = {}
-    for row in record_rows_:
-        key = row.get("type") or ""
-        record_types[key] = record_types.get(key, 0) + 1
     graph_seqs = [_seq(row) for row in graph_rows]
-    record_seqs = [_seq(row) for row in record_rows_]
     # ⛔ AN UNORDERABLE COORDINATE IS A NO-VERDICT, NOT A TRACEBACK (review
     # finding 3). `max()` over a population that mixes a parseable and an
     # unparseable `seq` raises `TypeError` — the census that gates the cutover
@@ -1401,7 +1438,7 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
     # end of the feed), so the mixed population is reachable and the honest answer
     # is "no verdict": a feed whose coordinates cannot all be ordered is not a
     # population any `covered` claim can be made about.
-    unorderable = (graph_seqs.count(None) + record_seqs.count(None))
+    unorderable = graph_seqs.count(None) + record_unorderable
     if unorderable:
         verdict |= {"unorderable_seqs": unorderable}
         verdict["reason"] = (
@@ -1411,7 +1448,6 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
             "available")
         return verdict
     graph_max = max((s for s in graph_seqs if s is not None), default=None)
-    record_max = max((s for s in record_seqs if s is not None), default=None)
     #: The GRAPH's surviving minimum. It is what makes the purge reading checkable
     #: from THIS verdict (`purge_overflow` deletes the oldest first, so a purge leaves
     #: every absent `seq` below it) — the RECORD's own minimum (`record_span`) cannot
@@ -1424,24 +1460,38 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
         "record_max_seq": record_max,
         "missing_types": sorted(t for t in graph_types if t not in record_types),
         "missing_event_ids": len(missing),
-        "extra_event_ids": len(extra),
+        "extra_event_ids": extra,
         "reordered_event_ids": len(reordered),
         "graph_by_type": graph_types,
         "record_by_type": record_types,
     }
     short = (
-        len(record_rows_) != len(graph_rows)
+        record_count != len(graph_rows)
         or bool(missing) or bool(extra) or bool(reordered)
         or graph_max != record_max
         or graph_types != record_types
     )
     if short:
         verdict["verdict"] = SHORT
+        #: ⛔ THE LIVE-WRITE RACE, PUBLISHED (`#15857` review, P1). `append_event`
+        #: writes the graph row and calls `_mirror_append` immediately after, so a
+        #: census taken in the microseconds between them sees the graph one or two
+        #: rows ahead. Those arrive; anything below the last two rows does not, so a
+        #: gap anywhere under them is a REAL hole and is never retried into a pass.
+        #: Published here because THIS is the one place that holds the record rows:
+        #: the gate now streams them, so re-deriving the answer there would mean
+        #: keeping the population it deliberately does not keep.
+        graph_seq_values = [s for s in graph_seqs if s is not None]
+        tail_floor = max(graph_seq_values) - 1 if graph_seq_values else None
+        verdict["missing_only_at_tail"] = bool(
+            missing and tail_floor is not None
+            and all((_seq(graph_by_id[eid]) is not None
+                     and _seq(graph_by_id[eid]) >= tail_floor) for eid in missing))
         verdict["reason"] = (
-            f"record {len(record_rows_)} row(s) against the graph's "
+            f"record {record_count} row(s) against the graph's "
             f"{len(graph_rows)}; max seq {record_max} vs {graph_max}; "
             f"{len(missing)} event_id(s) the graph holds are absent from the "
-            f"record and {len(extra)} the record holds are absent from the graph; "
+            f"record and {extra} the record holds are absent from the graph; "
             f"{len(reordered)} event_id(s) sit at a DIFFERENT seq in the two "
             "populations")
         # ⛔ A RECORD THAT HOLDS **MORE** THAN THE GRAPH IS NOT AUTOMATICALLY A
@@ -1497,9 +1547,9 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
             #: therefore never present without it: how many record-side-only rows this
             #: census tolerated. `#15857`'s gate asks THIS, never the text key — see
             #: this function's docstring.
-            verdict["record_only_rows"] = len(extra)
+            verdict["record_only_rows"] = extra
             verdict["record_only_reading"] = RECORD_ONLY_READING.format(
-                count=len(extra), graph_min=graph_min)
+                count=extra, graph_min=graph_min)
         return verdict
     verdict["verdict"] = COVERED
     return verdict
@@ -1794,51 +1844,6 @@ def _deficit_present(graph_name: str) -> bool:
         return any(key[0] == graph_name for key in _DEFICITS)
 
 
-def _tail_only_missing(graph_rows: Sequence[Mapping[str, Any]],
-                       record_rows: Sequence[Mapping[str, Any]]) -> bool:
-    """Is every `event_id` the record lacks at the very TAIL of the feed?
-
-    The live-write race (`#15857` edge case 4): `append_event` writes the graph
-    row and calls `_mirror_append` immediately after, so a census taken in the
-    microseconds between them sees the graph one or two rows ahead. Those rows
-    arrive; the ones before them do not. ``graph_max - 1`` is the tolerance — a
-    gap ANYWHERE below the last two rows is a real hole and is never retried into
-    a pass.
-    """
-    record_ids = {row.get("event_id") for row in record_rows}
-    missing = [row for row in graph_rows if row.get("event_id") not in record_ids]
-    if not missing:
-        return False
-    seqs = [s for s in (_seq(row) for row in graph_rows) if s is not None]
-    if not seqs:
-        return False
-    floor = max(seqs) - 1
-    return all((_seq(row) is not None and _seq(row) >= floor) for row in missing)
-
-
-def _type_mismatched(graph_rows: Sequence[Mapping[str, Any]],
-                     record_rows: Sequence[Mapping[str, Any]]) -> list[str]:
-    """`event_id`s present in BOTH populations at the SAME `seq` but a DIFFERENT type.
-
-    ⛔ THE RETENTION ARM'S MISSING CONJUNCT (#15857 review, finding 4).
-    `compare()` sets ``record_only_reading`` when the only difference is record-side
-    rows — it checks that the graph's TYPES are each PRESENT in the record, never
-    that a given `event_id` carries the same type in both. So graph
-    ``[{1,ev1,A},{2,ev2,A}]`` against record ``[{1,ev1,A},{2,ev2,B},{3,ev3,B}]``
-    certifies ``short + record_only_reading`` while ``ev2`` is type ``B`` in the
-    record: a type-filtered subscriber (``read_after(types=['A'])``) then gets
-    ``[ev1]`` where the graph holds ``ev1`` and ``ev2`` — a SILENT SHORT PAGE — and
-    ``latest_for_node('A', ev2's node)`` answers ``None`` ("never changed"). The gate
-    therefore accepts the retention reading only when this list is empty.
-    """
-    record_by_id = {row.get("event_id"): row for row in record_rows}
-    return [row.get("event_id") for row in graph_rows
-            if (row.get("event_id") in record_by_id
-                and _seq(row) == _seq(record_by_id[row["event_id"]])
-                and (row.get("type") or "") != (
-                    record_by_id[row["event_id"]].get("type") or ""))]
-
-
 def record_covers(census: Mapping[str, Any]) -> bool:
     """Does this census PROVE the record covers the graph? **ONE** answer, two callers.
 
@@ -1909,9 +1914,9 @@ def verify_record_coverage(proj: Any = None, *,
        ``{2,3,4,5}`` against record ``{1,2,4,5}``, equal count, equal ``max_seq`` —
        does NOT carry ``record_only_reading`` (`compare()` sets it only when there
        are no missing/reordered ids and no missing type), so it is REFUSED.
-    3. **One immediate retry** on ``NO_VERDICT`` or a TAIL-ONLY shortfall
-       (:func:`_tail_only_missing`) — the live-write race. One retry only: a gap
-       that survives a second read is not a race.
+    3. **One immediate retry** on ``NO_VERDICT`` or a TAIL-ONLY shortfall (the
+       ``missing_only_at_tail`` field `compare()` publishes) — the live-write race.
+       One retry only: a gap that survives a second read is not a race.
     4. **Never on ``graph``/``mirror``** — :data:`COVERAGE_NOT_APPLICABLE`, verified,
        without touching either store.
 
@@ -2005,8 +2010,9 @@ def verify_record_coverage(proj: Any = None, *,
         conn = None
         try:
             conn = open_record_for_read()
-            record_rows = record_coverage_rows(
+            record_rows = record_coverage_rows_iter(
                 conn, org_id=org_id, graph_id=graph_id)
+            census = compare(graph_rows, record_rows, graph_total=total)
         except Exception as exc:  # noqa: BLE001, RUF100
             return _remember(CoverageVerdict(
                 verified=False, verdict=NO_VERDICT,
@@ -2016,11 +2022,10 @@ def verify_record_coverage(proj: Any = None, *,
             if conn is not None:
                 with contextlib.suppress(Exception):
                     conn.close()
-
-        census = compare(graph_rows, record_rows, graph_total=total)
         raw = census.get("verdict")
         base = dict(
-            graph_rows=len(graph_rows), record_rows=len(record_rows),
+            graph_rows=len(graph_rows),
+            record_rows=int(census.get("record_rows") or 0),
             missing_event_ids=int(census.get("missing_event_ids") or 0),
             extra_event_ids=int(census.get("extra_event_ids") or 0),
             reordered_event_ids=int(census.get("reordered_event_ids") or 0),
@@ -2032,8 +2037,10 @@ def verify_record_coverage(proj: Any = None, *,
         # per-type counts agree, ids and `seq`s agree). Serving that certifies a
         # type-filtered page which returns the WRONG row and a `latest_for_node(<type>)`
         # that answers "never changed". Reading the mismatch only on the retention arm
-        # left the harm `_type_mismatched` documents open one branch above it.
-        mismatched = _type_mismatched(graph_rows, record_rows)
+        # left that harm open one branch above it. `compare()` counts it in its own
+        # single record pass and publishes `type_mismatched`; the gate READS it —
+        # never re-walks the record, which it now only ever sees as a stream.
+        mismatched = int(census.get("type_mismatched") or 0)
         # ⛔ ONE PREDICATE WITH THE OPERATOR'S INSTRUMENT (see `record_covers`): the
         # gate once accepted a shape the tool refused, which made a purge-matured
         # tenant un-strippable.
@@ -2062,17 +2069,17 @@ def verify_record_coverage(proj: Any = None, *,
             break
         retryable = raw == NO_VERDICT or (
             raw == SHORT and not mismatched
-            and _tail_only_missing(graph_rows, record_rows))
+            and bool(census.get("missing_only_at_tail")))
         if retryable and attempt < 2:
             continue
         answer = CoverageVerdict(
             verified=False, verdict=str(raw),
             reason=(
-                (f"{len(mismatched)} event_id(s) sit at the SAME `seq` but a "
+                (f"{mismatched} event_id(s) sit at the SAME `seq` but a "
                  "DIFFERENT `type` in the two populations (`compare()` does not "
                  "compare per-row types, so a type-filtered page would serve the "
                  "WRONG row — or a short one — and `latest_for_node(<that type>)` "
-                 f"would answer 'never changed'), e.g. {mismatched[:3]}")
+                 "would answer 'never changed')")
                 if mismatched else
                 f"{census.get('reason')}"
                 + (" (retried once: the shortfall is not a live-write race)"
