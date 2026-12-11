@@ -169,13 +169,16 @@ version: 1
 # registrations, ONE pool member each, because the pool is a SET — and each taking its `durations`
 # row with it), so on THIS tree those are `main`'s. So is every row the `#15125`, `#10893` and
 # `#13989` landings added — all three merged before this head was cut — and the head-delta
-# paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is
-# TWO MEMBERS RETIRED and NO added `durations` key, and it is stated ONCE, there: the forward
-# difference returns `[]` and the reverse returns the two suites `#14948`/ #15732 retires.
+# paragraph below names them, so they are not re-enumerated here. The delta this head carried ON THE
+# BASE IT WAS MEASURED ON was TWO MEMBERS RETIRED and NO added `durations` key, and it is stated
+# ONCE, there. ⛔ THAT BASE NO LONGER HOLDS FOR EITHER SIDE: at THIS head the forward difference
+# returns `[]` AND SO DOES THE REVERSE (measured: `set(fast_pool(head)) - set(fast_pool(main))` ->
+# `[]` and `set(fast_pool(main)) - set(fast_pool(head))` -> `[]`, both pools 1395), because the two
+# `#14948`/ #15732 retirements reached `main` before this head was cut — so this delta now retires
+# NOTHING and the reverse is empty rather than "the two retired suites".
 # ⛔ THE SAME RULE APPLIES TO THE `durations` MAP: `set(fast_pool(head)) - set(fast_pool(main))` is
-# `[]` here (the reverse is the two retired suites), so this delta ADDS no member and no row — it
-# RETIRES two memberships and the two `durations` rows that went with them, changing no surviving
-# value, which is why no weight of it is quoted here. Every
+# `[]` here, so this delta ADDS no member and no row, and at this head it RETIRES none either — it
+# changes no surviving value, which is why no weight of it is quoted here. Every
 # "this delta's" below is read as the delta of the BASE it was measured on, never as this head's.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
@@ -202,9 +205,10 @@ version: 1
 # `set(fast_pool(head)) - set(fast_pool(main))` -> `[]`), so the "this delta's own" this
 # sentence used to claim for it was the writing fold's possessive and is re-attributed here.
 # ⛔ THIS HEAD ADDS NO POOL MEMBER AT ALL — `test_15429_search_wire_shape.py`, the ONE added
-# member an earlier cut of this clause named, is in BOTH pools here — its delta is the REVERSE
-# set difference (the two suite files `#14948`/ #15732 retires), stated once in the head-delta
-# clause below and never restated as an addition here — the verb
+# member an earlier cut of this clause named, is in BOTH pools here — and its delta is EMPTY IN BOTH
+# DIRECTIONS at this head (the reverse was the two suite files `#14948`/ #15732 retire on the base
+# this clause was measured on; they reached `main` before this head), stated once in the head-delta
+# clause above and never restated as an addition here — the verb
 # packs the pool into twelve shards whose weights sit within a tenth of a second of each other,
 # so `ceil(max_shard_est/60 x 2)` = 31 m governs (a shard's job-level wall clock is the SLOWEST
 # shard's) — and the same emission prints `watchdog_minutes: 31` with a `watchdog_headroom` above

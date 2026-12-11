@@ -211,7 +211,8 @@ QUEUED_STATUSES = frozenset({"queued", "waiting", "requested", "pending"})
 #:
 #: ⛔ CITE EACH PLACE FOR WHAT IT SAYS. §6 OPENS with *"**It does not bound queue
 #: wait.** §1. No `timeout-minutes` can."* — that sentence is about `timeout-minutes`,
-#: and the SAME BULLET, three lines later, supplies the 81.9 → 90 min derivation. Read
+#: and the SAME BULLET supplies the 81.9 → 90 min derivation a few lines further on
+#: (*"The budget's default is derived from this document's own §1 measurement"*). Read
 #: as a denial of a queue-wait budget it is a misreading that then discards the one
 #: section that supports this floor. A lane re-deriving 5400 s follows §1
 #: (measurement) → §6 / `ci_queue_health.py`'s `DEFAULT_MAX_PR_WAIT_SECONDS` (budget).
