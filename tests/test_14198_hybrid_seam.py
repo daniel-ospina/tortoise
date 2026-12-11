@@ -188,7 +188,7 @@ class TestTheIdentityGuardIsOrdered:
             ("The delta is - 5 units.", "The delta is 5 units."),
             # ⛔ THE SHAPE THAT ACTUALLY DISCRIMINATES FOR `_DASHES`, and the one the rows
             # above do NOT: when a minus glyph sits ATTACHED TO PRECEDING PUNCTUATION there
-            # is no space for `_NUMBER`'s `\\s?` to consume, so the double-space artefact
+            # is no space for `_number_pattern()`'s `\\s?` to consume, so the double-space artefact
             # that masks the unicode rows is absent and losing the dash table really does
             # restore `verdict="entailment", band="identity"` (measured: `($\u22125)` vs
             # `($5)`). Without this row a tidy-up that deletes `_DASHES` keeps the whole

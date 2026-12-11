@@ -36,7 +36,7 @@ the repo's own machinery rather than a second implementation of it:
 
   * the retired-name list is `tortoise/sdk_retired.py`'s, read as data.
 
-⚠️ NOT EVERY MATCH IS A DEFECT, AND THE ALLOWANCES ARE THE POINT. Two references
+⚠️ NOT EVERY MATCH IS A DEFECT, AND THE ALLOWANCES ARE THE POINT. Three references
 survive on purpose: a test that ASSERTS a name is retired must spell the retired
 name. They are listed in `_INTENTIONAL` with their reason and the gate checks each
 one is STILL THERE — a stale allowance is itself a red, so the list cannot rot into
@@ -90,9 +90,8 @@ _INTENTIONAL: dict[tuple[str, str], str] = {
         "sdk.mine_knowledge_from_session` — #15761's regression guard that the RETIRED "
         "row-16 door is gone AND that its migration hint names the approved "
         "replacement. The retired spelling is the SUBJECT of the assertion, not a call "
-        "through it. Recorded in `tools/sdk_privatise.py`'s `DELIBERATE_PROBES` too, "
-        "because that sweep asks a different question about the same line; the two "
-        "cannot answer for each other, so each keeps its own non-vacuity check."
+        "through it, and this gate's own non-vacuity arm "
+        "(`test_the_intentional_allowances_still_exist`) is what keeps the entry honest."
     ),
 }
 
