@@ -580,6 +580,14 @@ kill_timeout = 30
   # the code default and the versioned value reds in review. Attesting a real
   # first-party client means adding its minted `ct_…` client_id here.
   TORTOISE_OAUTH_ATTESTED_CLIENTS = "{}"
+  # ── #13989 / #14011 / #15822 — per-node USAGE recency signal for eviction ───
+  # Enables window-local serve recording (`tortoise/usage_signal.py`) on the
+  # persistent `/data` Fly volume so search/serve recency survives deploys and
+  # builds burn-in history ahead of arming `TORTOISE_PROJECTION_EVICTION_ARMED`.
+  # Eviction itself stays default-OFF (`0`) until burn-in + #15914 / #15138
+  # complete. Declared `fly-toml-env` in `.github/scripts/fly-managed-secrets.txt`.
+  TORTOISE_USAGE_SIGNAL = "1"
+  TORTOISE_USAGE_SIGNAL_PATH = "/data/usage-signal.jsonl"
 
 [deploy]
   wait_timeout = "5m"
