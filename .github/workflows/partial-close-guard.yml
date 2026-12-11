@@ -27,8 +27,10 @@
 #
 # ⛔ IT REOPENS ONCE AND NEVER FIGHTS A SECOND CLOSE. The reopen comment carries a machine-readable
 # marker (`<!-- partial-close-guard: reopened pr=<n> claim=<rows> -->`), so a re-run or a redelivered
-# event is idempotent, and a SECOND close is treated as a human decision — the guard stands down with
-# one note rather than reopening again. A guard that argues with a human is worse than the defect.
+# event is idempotent, and a second MERGE-caused close is treated as a human decision — the guard
+# stands down with one note rather than reopening again. A hand re-close takes the `no-closing-pr`
+# arm and is left alone SILENTLY (rc 0, no comment): there is no merge to attribute it to. A guard
+# that argues with a human is worse than the defect.
 #
 # ⛔ AND IT ONLY REOPENS A CLOSE A MERGE JUST CAUSED. `closedByPullRequestsReferences` is stale-prone:
 # #13036 still lists #13886 (merged 2026-11-20) beside #15434 (merged 2026-12-06T21:32:16Z, one

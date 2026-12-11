@@ -214,9 +214,11 @@ class Decision:
     outcome: str
     closing_prs: list[int] = field(default_factory=list)
     flagged_pr: int | None = None
-    #: The closer's OWN repository when a cross-repo `Closes OWNER/REPO#N` closed the issue. `None`
-    #: when it is the target repo, so every existing render stays `#N` — and a foreign ref renders
-    #: `owner/name#N`, because `#N` alone would point at a DIFFERENT PR in this repo (review P3).
+    #: The closer's OWN repository, set ONLY when it differs from the target repo (a cross-repo
+    #: `Closes OWNER/REPO#N`). `None` for the ordinary case, so every existing render stays `#N`; a
+    #: foreign closer renders `owner/name#N`, because `#N` alone points at a DIFFERENT PR here. The
+    #: API populates `repository` on EVERY ref, so this is a comparison against the target, never a
+    #: presence test (review P2).
     flagged_repo: str | None = None
     #: True when `claimed`/`unclaimed` came from the issue's `## Satisfies` ticks rather than a PR's
     #: named rows, so the comment labels them as the issue's state (review P3, #15887).
@@ -497,7 +499,14 @@ def evaluate(issue: int, repo: str | None) -> Decision:
         repository = r.get("repository") or {}
         owner = ((repository.get("owner") or {}).get("login") or "").strip()
         name = (repository.get("name") or "").strip()
-        refs.append((f"{owner}/{name}" if owner and name else None, r["number"]))
+        # ⛔ THE API ALWAYS NAMES THE REPOSITORY, INCLUDING FOR A SAME-REPO REF (measured on
+        # #13036: both refs carry `daniel-ospina/tortoise`), so "is it foreign?" is a COMPARISON,
+        # not a presence test. Storing the name unconditionally made every comment render
+        # `owner/name#N` — the `#N` form the renderer promises became unreachable (review P2).
+        ref_repo = f"{owner}/{name}" if owner and name else None
+        if ref_repo and repo and ref_repo.lower() == repo.lower():
+            ref_repo = None
+        refs.append((ref_repo, r["number"]))
     refs.sort(key=lambda ref: (ref[0] or "", ref[1]))
     prs = [number for _repo, number in refs]
     if not prs:

@@ -88,7 +88,12 @@ def _ref_dict(ref):
         owner, name = full.split("/", 1)
         return {"number": number,
                 "repository": {"name": name, "owner": {"login": owner}}}
-    return {"number": ref}
+    # A bare int is the TARGET repo — and the API still populates `repository` for it (measured on
+    # #13036: both same-repo refs carry `daniel-ospina/tortoise`). Emitting a bare `{"number": n}`
+    # here would be a shape the API never returns, and would hide the normalisation that keeps the
+    # comment rendering `#N` for a same-repo closer (review P2, #15887).
+    return {"number": ref,
+            "repository": {"name": "tortoise", "owner": {"login": "daniel-ospina"}}}
 
 
 class FakeGh:
@@ -179,6 +184,10 @@ def test_the_filing_instance_reopens_and_names_the_five_unmeasured_rows(seam):
                                             ["issue", "comment", "13036"]], fake.writes
     posted = fake.comments[-1][1]
     assert "V1, V3, V4, V5, V6" in posted
+    # the ORDINARY case must render `#N`: the API names the repository on every ref, so a presence
+    # test would print `daniel-ospina/tortoise#13886` on every comment this guard ever posts.
+    assert "PR #13886 carried a closing keyword" in posted, posted[:400]
+    assert "daniel-ospina/tortoise#13886" not in posted
     assert "Closes #13036" in posted and "Satisfies #13036" in posted
     assert f"<!-- {G.MARKER_REOPEN} pr=13886 claim=V1,V3,V4,V5,V6 -->" in posted
 

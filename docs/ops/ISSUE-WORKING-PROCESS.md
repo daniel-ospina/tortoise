@@ -112,7 +112,8 @@ IN FLIGHT: <ids> — branch <b> — box <c> — since <UTC>
   pre-merge can refuse it, so `tools/partial_close_guard.py` runs on `issues: closed`, re-runs that
   same arm on the closing PR, and when the claim is partial it **reopens the issue** and names the
   rows the merge closed unmeasured (mounted as `.github/workflows/partial-close-guard.yml`). It
-  reopens ONCE: a second close is treated as a human decision and only noted. If a row genuinely
+  reopens ONCE: a second **merge-caused** close is treated as a human decision and only noted, while
+  a hand re-close is left alone silently (there is no merge to attribute it to). If a row genuinely
   cannot be measured, record `UNMEASURED — <why>` on the issue and leave it open — that is the state
   the guard is enforcing, not a state it invents.
 
