@@ -833,7 +833,9 @@ def test_every_node_lands_in_exactly_one_bucket():
 def test_the_ledger_holds_for_a_malformed_snapshot_too():
     dump = _dump()
     dump["nodes"].append("not a node")  # a row that is not an object at all
-    dump["nodes"].append(_node(10_020, ["Point", "Event"], id="p-0000777", eventId="EV-2026-7777"))
+    # Two in-scope labels with distinct contract keys (`Point.id` vs `Source.url`;
+    # `Event` moved onto canonical `id` in #15734 so Point+Event shares one key).
+    dump["nodes"].append(_node(10_020, ["Point", "Source"], id="p-0000777", url="https://example.test/7777"))
     dump["nodes"].append(_node(10_021, ["Point"]))  # in scope, no key
     dump["node_count"] = len(dump["nodes"])
     found = census(dump)
