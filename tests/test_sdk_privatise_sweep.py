@@ -110,6 +110,13 @@ def test_the_pinned_base_still_derives_the_whole_batch():
         "SWEEP_NAMES is the non-vacuity floor; changing it is a deliberate re-pin, not drift — "
         "66 is what a map whose two halves are BOTH read at SWEEP_BASE derives (#15860)")
     assert len({e.private for e in entries}) == len(entries), "two names share a private spelling"
+    # #15860: `rename_map(rev=SWEEP_BASE)` must pair `SWEEP_BASE`'s sdk.py with
+    # `SWEEP_BASE`'s `tortoise/__all__.py` — a later surface rename on `main`
+    # (like #15842 replacing `mine_knowledge_from_session` with `ingest_knowledge`)
+    # must never retroactively inject an approved historical method into the 66-entry
+    # sweep map.
+    assert "mine_knowledge_from_session" in privatise.approved_methods(rev=privatise.SWEEP_BASE)
+    assert "mine_knowledge_from_session" not in {e.name for e in entries}
 
 
 def test_reading_the_approved_set_does_not_shadow_the_package_star_import():
