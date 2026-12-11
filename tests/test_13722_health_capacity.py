@@ -60,9 +60,17 @@ def _write(path: Path, text: str) -> None:
 
 
 def _fixture_tree(root: Path, *, periods: int = 100, throttled: int = 0,
-                  cpu_max: str | None = None, cpu_pressure: str = _PSI_LINES,
+                  cpu_max: str | None = "max 100000",
+                  cpu_pressure: str = _PSI_LINES,
                   write_cpu_stat: bool = True) -> dict:
-    """A synthetic host: one cgroup with the files a cgroup-v2 box publishes."""
+    """A synthetic host: one cgroup with the files a cgroup-v2 box publishes.
+
+    ⛔ THE LEAF `cpu.max` DEFAULTS TO `max 100000`, WHICH IS WHAT A REAL HOST PUBLISHES
+    (kernel `Documentation/admin-guide/cgroup-v2.rst`: the file *"exists on non-root
+    cgroups"* and *"the default is `max 100000`"*). A fixture whose leaf has NO
+    `cpu.max` at all cannot tell an ancestor walk from a leaf read — the pre-fix code
+    passed it too (#15886 review, P2).
+    """
     cg = root / ("cgroup" + _UNIFIED)
     if write_cpu_stat:
         _write(cg / "cpu.stat",
@@ -160,6 +168,11 @@ def test_pressure_and_load_name_a_busy_box_and_an_idle_one_is_not_named(
     busy = _refresh(_fixture_tree(tmp_path / "busy", cpu_pressure=busy_pressure))
     assert "cpu-pressure" in busy["reasons"]
     assert "load-above-cpus" in busy["reasons"]
+    # ⛔ THE DECLARED CLOSED SET IS THE ONE PUBLISHED (#15886 review, P3): `CAPACITY_REASONS`
+    # said "the closed set `reasons` draws from" while nothing read it, so the two could
+    # drift with no red. Every published name must be a member.
+    for block in (idle, busy):
+        assert set(block["reasons"]) <= set(monitoring.CAPACITY_REASONS), block["reasons"]
     assert busy["pressure"]["cpu_some_avg10"] == \
         pytest.approx(monitoring.CAPACITY_PRESSURE_SOME_MIN + 25)
 
@@ -167,12 +180,18 @@ def test_pressure_and_load_name_a_busy_box_and_an_idle_one_is_not_named(
 # ── 3: absence is not a clean measurement, and the arms are the same shape ──
 
 
-def test_an_unreadable_host_reports_null_and_never_zero(tmp_path):
+def test_an_unreadable_host_reports_null_and_never_zero(tmp_path, monkeypatch):
     """No cgroup files: every figure is ``null``, and the names are not claimed.
 
     This is the host class that matters most for a false PASS — a box whose
     kernel does not publish the counters must not read as "no throttling".
+
+    ⛔ THE LOAD IS INJECTED, like every other host read in this file. Leaving it to
+    `os.getloadavg()` made this arm red for NO diff on a contended runner — the
+    repo's own lane boxes run at load 15 on 8 CPUs — and it reds in the *honesty*
+    arm, the most misleading place for a host-dependent false red (#15886 review, P2).
     """
+    monkeypatch.setattr(monitoring.os, "getloadavg", lambda: (0.0, 0.0, 0.0))
     paths = _fixture_tree(tmp_path, write_cpu_stat=False, cpu_max=None)
     block = _refresh(paths)
 
@@ -213,6 +232,8 @@ def test_a_cgroup_quota_bounds_the_effective_cpu_count(tmp_path):
     `CPUQuota=` slice produces, and the one a reader that only looks at its own
     directory misses.
     """
+    # The leaf carries the host default (`max 100000`) and the slice above holds the
+    # quota — the shape a `CPUQuota=` unit actually produces.
     paths = _fixture_tree(tmp_path)
     _write(tmp_path / "cgroup" / "tortoise.slice" / "cpu.max", "200000 100000")
     block = _refresh(paths)
@@ -224,6 +245,12 @@ def test_a_cgroup_quota_bounds_the_effective_cpu_count(tmp_path):
     assert block["load"]["per_cpu"] == pytest.approx(
         block["load"]["one"] / 2, abs=0.01), (
         "the ratio must divide by the QUOTA, not by the host's cpu count")
+
+    # A CHILD CAN TIGHTEN ITS ANCESTOR, NEVER EXCEED IT: two declared quotas bind at
+    # the smaller. Keeping the first (or the deepest) would report the parent's 4.
+    _write(tmp_path / ("cgroup" + _UNIFIED) / "cpu.max", "100000 100000")
+    assert _refresh(paths)["quota_cpus"] == pytest.approx(1.0), (
+        "the BINDING quota is the tightest one on the path")
 
 
 # ── 5: the endpoint reports it, from memory, without deciding `status` ─────
@@ -253,9 +280,37 @@ def test_health_reports_capacity_without_sampling_and_without_folding_it_in(
 
     # ⛔ The block is REPORTED. A starved box is still UP: folding it into
     # `status` would make Fly restart a healthy process forever (#10185).
+    #
+    # ⛔ THE TWO ARMS MUST DIFFER IN `reasons`, OR THIS PIN CANNOT SEE THE MOST
+    # NATURAL REGRESSION (#15886 review, P3). Comparing two blocks that BOTH carry a
+    # reason leaves a `status = "degraded" if reasons else status` fold green — the
+    # verdict is identical in both arms. So the quiet arm is quiet (`reasons: []`)
+    # and the loud one is not; only then does a presence-keyed fold move one of them.
+    # ⛔ AND THE THREE TERMS ARE HELD HEALTHY, or the comparison cannot discriminate: on
+    # a box with no live DB `status` is already "degraded", so a capacity fold would set
+    # the SAME string and the assertion would pass over it. Forcing `db.ok`,
+    # `backup_watcher.ok` and `record.ok` true makes "ok" the expected answer and any fold
+    # a visible difference (#15886 review, P3 — measured: without this the mutant stays GREEN).
+    monkeypatch.setattr(hosted_api._HEALTH_PROBE, "snapshot",
+                        lambda: {"ok": True, "latency_ms": 0.5, "observed": True})
+    monkeypatch.setattr(hosted_api, "_backup_watcher_health", lambda: {"ok": True})
+    monkeypatch.setattr(hosted_api, "_record_health", lambda: {"ok": True})
+
+    quiet = monitoring._capacity_empty_block()
+    quiet["throttle"] = {**quiet["throttle"], "window_share": 0.0}
+    monkeypatch.setattr(monitoring, "capacity_snapshot", lambda: quiet)
+    calm = asyncio.run(hosted_api.health())
+    assert calm["capacity"]["reasons"] == []
+    assert calm["status"] == "ok", (
+        "the fixture holds the three terms healthy, so the quiet arm must read ok — "
+        "if it does not, this arm cannot tell a fold from the baseline")
+
     monkeypatch.setattr(monitoring, "capacity_snapshot", lambda: {
         **monitoring._capacity_empty_block(),
         "reasons": ["cgroup-throttled", "cpu-pressure"],
     })
     loud = asyncio.run(hosted_api.health())
-    assert loud["status"] == body["status"]
+    assert loud["capacity"]["reasons"], "the loud arm must be loud, or it proves nothing"
+    assert loud["status"] == "ok", (
+        "a capacity reading must not move `status`: a starved box is still UP, and folding "
+        "it in makes Fly restart a healthy process forever (#10185)")

@@ -7455,9 +7455,24 @@ def _capacity_quota(cgroup_root: str, unified: str) -> tuple[int, int] | None:
     ``null`` here rather than guessing from a differently-shaped file (the
     hosted deployment is v2, and the other figures in the block are
     unaffected).
+
+    ⛔ AN UNLIMITED LEAF IS SKIPPED, NOT A TERMINAL ANSWER (#15886 review, P2). Every
+    NON-ROOT cgroup on the path carries a `cpu.max` — the kernel's
+    `Documentation/admin-guide/cgroup-v2.rst` says *"A read-write two value file which
+    exists on non-root cgroups. The default is `max 100000`"* — so the first iteration
+    (the process's own cgroup) ALWAYS finds a file and reads `max` on any host that
+    declared the quota on an ancestor. Returning `None` there stopped the walk at the
+    leaf and left the ancestor half dead on every systemd host: the shape this
+    function first shipped, and the one `tests/test_ep_local_395.py::_ac5_quota_walk`
+    already `continue`s past.
+
+    When more than one level declares a quota the BINDING one is the SMALLEST — a
+    child can tighten its parent's limit, never exceed it — so the walk keeps the
+    tightest ratio rather than the first or the deepest.
     """
     rel = "/".join(p for p in unified.split("/") if p)
     parts = [p for p in rel.split("/") if p]
+    best: tuple[int, int] | None = None
     for depth in range(len(parts), -1, -1):
         base = cgroup_root + ("/" + "/".join(parts[:depth]) if depth else "")
         text = _capacity_text(base + "/cpu.max")
@@ -7465,12 +7480,17 @@ def _capacity_quota(cgroup_root: str, unified: str) -> tuple[int, int] | None:
             continue
         fields = text.split()
         if len(fields) < 2 or fields[0] == "max":
-            return None
+            continue
         try:
-            return int(fields[0]), int(fields[1])
+            quota_n, period_n = int(fields[0]), int(fields[1])
         except ValueError:
-            return None
-    return None
+            continue
+        if quota_n <= 0 or period_n <= 0:
+            continue
+        # quota/period, compared by cross-multiplication so no float rounds a tie.
+        if best is None or quota_n * best[1] < best[0] * period_n:
+            best = (quota_n, period_n)
+    return best
 
 
 def _capacity_cpu_stat(text: str | None) -> dict:
@@ -7667,20 +7687,21 @@ def _capacity_block(raw: dict, previous: dict | None) -> dict:
             if d_total > 0 and d_steal >= 0:
                 block["steal"]["window_pct"] = round(100.0 * d_steal / d_total, 3)
 
-    reasons = []
+    # ⛔ THE PUBLISHED SET IS BUILT THROUGH `CAPACITY_REASONS` (#15886 review, P3): the tuple
+    # was declared as "the closed set `reasons` draws from, in the order they are reported"
+    # and read by NOTHING, so the declaration and the emission could drift apart with no red.
+    # Now the tuple IS the emission order and the only source of the vocabulary.
     share = block["throttle"]["window_share"]
-    if share is not None and share >= CAPACITY_THROTTLE_SHARE_MIN:
-        reasons.append("cgroup-throttled")
     steal_pct = block["steal"]["window_pct"]
-    if steal_pct is not None and steal_pct >= CAPACITY_STEAL_PCT_MIN:
-        reasons.append("cpu-steal")
     some10 = block["pressure"]["cpu_some_avg10"]
-    if some10 is not None and some10 >= CAPACITY_PRESSURE_SOME_MIN:
-        reasons.append("cpu-pressure")
     per_cpu = block["load"]["per_cpu"]
-    if per_cpu is not None and per_cpu >= CAPACITY_LOAD_PER_CPU_MIN:
-        reasons.append("load-above-cpus")
-    block["reasons"] = reasons
+    true_conditions = {
+        "cgroup-throttled": share is not None and share >= CAPACITY_THROTTLE_SHARE_MIN,
+        "cpu-steal": steal_pct is not None and steal_pct >= CAPACITY_STEAL_PCT_MIN,
+        "cpu-pressure": some10 is not None and some10 >= CAPACITY_PRESSURE_SOME_MIN,
+        "load-above-cpus": per_cpu is not None and per_cpu >= CAPACITY_LOAD_PER_CPU_MIN,
+    }
+    block["reasons"] = [name for name in CAPACITY_REASONS if true_conditions[name]]
     return block
 
 
