@@ -551,12 +551,17 @@ def combine_graph_storage_readings(
     # cycle-5 P1 closed. So any unparseable stamp collapses the whole combined
     # age to `""` (absent, i.e. as old as it gets) rather than being ignored.
     stamps = [str(getattr(r, "measured_at", "") or "") for r in ok]
-    parsed_stamps = [_parse_stamp(stamp) for stamp in stamps if stamp]
-    if not stamps or "" in stamps or any(p is None for p in parsed_stamps):
+    # `(stamp, instant)` pairs WITHOUT the absent ones: an absent stamp is handled
+    # above by the `"" in stamps` arm, and keeping it here would put a `None`
+    # through the comparison.
+    parsed = [(s, _parse_stamp(s)) for s in stamps if s]
+    if not stamps or "" in stamps or any(instant is None for _s, instant in parsed):
         measured_at = ""
     else:
-        oldest = min(parsed_stamps)
-        measured_at = stamps[parsed_stamps.index(oldest)]
+        # `key=` rather than a bare `min`: mypy cannot narrow `datetime | None`
+        # through the guard above (agent-infra-ci / typecheck caught exactly that
+        # on the first cut of this fold).
+        measured_at = min(parsed, key=lambda pair: pair[1])[0]
     return GraphStorageReading(
         graph_name=graph_name or str(getattr(first, "graph_name", "")),
         total_mb=total,
