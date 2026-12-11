@@ -3625,8 +3625,8 @@ class TestTheReadinessBoundsKnowWhereTheEncoderLives:
         the helper's own row cannot see its caller. ``sdk.py`` is too large to
         boot for a unit row, so this pins the ONE fact the wiring is — the
         engine-init kick sits inside a branch on the helper, with the call in the
-        same block. Same source-level technique ``tests/test_fly_secret_drift.py``
-        already uses to pin a citation.
+        same block. Same source-level technique the runbook line-citation pin in
+        ``tests/test_fly_secret_drift.py`` used before `#14948` retired it.
         """
         import inspect
 

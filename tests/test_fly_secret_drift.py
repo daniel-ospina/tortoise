@@ -2859,16 +2859,21 @@ def test_the_capture_in_flight_tunable_is_staged_UNCONDITIONALLY():
     ⛔ THIS IS THE ARM THE PROSE CANNOT SATISFY (#14448 reviews at `dc3f5f25e39` and
     `5b477e059cc`, P3). `tests/test_deploy_workflow.py` pins the value at `16` and
     that exactly one site assigns it, but its `staging[0].strip().startswith(
-    "ARGS+=(")` check cannot see a guard on the lines ABOVE. The arm credited with
-    covering the guard — `test_workflow_names_whose_staging_is_conditional_are_not_
-    called_unconditional` — only reds while the runbook still CLAIMS unconditionality:
-    wrap the append in an `if [ -n … ]; then … fi`, edit the runbook sentence to
-    "staged **only when** …", and BOTH arms pass while the deploy silently stops
+    "ARGS+=(")` check cannot see a guard on the lines ABOVE. The arm that used to
+    be credited with covering the guard
+    (`test_workflow_names_whose_staging_is_conditional_are_not_called_unconditionally`,
+    a runbook-prose pin RETIRED by `#14948` because it was red only while the
+    runbook still CLAIMED unconditionality) could be defeated by editing the prose
+    alongside the guard: wrap the append in an `if [ -n … ]; then … fi`, edit the
+    runbook sentence to "staged **only when** …", and BOTH passed while the deploy
+    silently stopped
     restating the value (measured at `5b477e059cc`; the provenance gate also stays
     green, because it merely reclassifies the name to `conditionally propagated`).
 
     So the property is asserted HERE against the workflow's own shell structure,
-    through the SAME derived reader `§2`'s clause uses — no prose, no list kept here.
+    through the derived reader `_workflow_arg_staging` — no prose, no list kept
+    here. (`#14948` retired the §2-prose arm that used to share it; this is the
+    half that survives, and it is the half a prose edit cannot defeat.)
     Why it matters: with a guard, Fly's hand-set value survives every deploy and
     "the tunable is unset" is indistinguishable from "deliberately using the live
     value" (the #4126 shape) — which is worse than the quiet `16 -> 8` the value pin

@@ -13903,7 +13903,7 @@ tier1:
 #     an operator reads BEFORE setting the key on the hosted deployment. Delete the
 #     row and it merged green.
 # ⛔ The other runbook READERS are reachable already, each through its own `tier1` arm
-# rather than through this block — `test_deploy_workflow.py`, `test_fly_secret_drift.py`,
+# rather than through this block — `test_deploy_workflow.py`,
 # `test_durability_posture.py` (`#2881` above) and `test_retention_promise.py` (`#4179`)
 # — which is exactly why a census that
 # enumerated only the *runbook-specific* owners could not see the whole set, and
@@ -13959,7 +13959,7 @@ tier1:
 # return (tier1 ONLY). The gate was therefore asleep on the exact change it
 # exists to catch: a fourth adapter copy in a new file would merge green and
 # only red `main` post-merge (the #1349/#3332/#3616/#4309 silent-drop class,
-# the same shape as `test_fly_secret_drift.py` above). It is a fast, no-DB,
+# the same shape as `test_deploy_workflow.py` above). It is a fast, no-DB,
 # source-only file scan (measured weight 0.2 in the durations map), so tier1 is
 # the correct lane. Pinned by
 # tests/test_ci_selection.py::test_cross_subdomain_cookie_sync_gate_runs_on_a_new_file_diff.
