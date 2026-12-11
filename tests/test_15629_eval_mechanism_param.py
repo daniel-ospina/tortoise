@@ -821,3 +821,44 @@ class TestTheReplyMustBeAnOfferedLabel:
         assert _offered_in("Don't Panic Ltd", ["Don't Panic Ltd", "none"]) == (
             "Don't Panic Ltd")
         assert _offered_in("Acme EMEA", ["Acme", "Acme EMEA", "none"]) == "Acme EMEA"
+
+
+class TestTheShapeParameterIsTheOneThingThatDiffers:
+    """⛔ `--shape production` is what makes the eval's divergence from the capture MEASURABLE.
+
+    The eval stamps each point with a `source_ref` carrying the case's `author`; the capture
+    stamps nothing, so `_provenance_line` takes its third arm there and Guard 5 is unreachable
+    (#15892). `--shape production` builds the unlabelled batch, which is how that gap is
+    measured (`11/17` conflicts vs `15-16/17` labelled) instead of asserted. This arm is what
+    stops the flag silently regressing into a no-op: if `batch_for` ever stamps a source under
+    BOTH shapes, the two rows would agree for the wrong reason and every published number would
+    quietly become a claim about a batch the capture does not build.
+    """
+
+    def test_the_two_shapes_stamp_a_source_differently(self, run, monkeypatch):
+        case = next(c for c in run.CASES["items"] if c.get("author") == "different")
+
+        monkeypatch.setattr(run, "SHAPE", "labelled")
+        labelled = run.batch_for(case)["points"]
+        assert all(p.get("source_ref") for p in labelled), (
+            "the labelled shape must stamp a source on BOTH sides — that is what makes the "
+            f"provenance dimension non-inert; got {[p.get('source_ref') for p in labelled]}")
+        assert labelled[0]["source_ref"] != labelled[1]["source_ref"], (
+            "an `author: different` case must be stamped as two DIFFERENT sources, or the "
+            "cross-source ruling and Guard 5 are never exercised")
+
+        monkeypatch.setattr(run, "SHAPE", "production")
+        production = run.batch_for(case)["points"]
+        assert not any(p.get("source_ref") for p in production), (
+            "the production shape must stamp NOTHING — the capture's batch carries no "
+            f"`doc_id`/`source_id`/`source_ref`; got {[p.get('source_ref') for p in production]}")
+
+        # …and the difference is exactly what changes the seam's answer, so the two shapes are
+        # not two spellings of one measurement.
+        from tortoise import connection_dispatch
+        scope = {"same_author": True}
+        assert connection_dispatch._provenance_line(
+            labelled[0], labelled[1], scope).startswith("DIFFERENT authors/sources")
+        assert connection_dispatch._provenance_line(
+            production[0], production[1], scope).startswith(
+                "No source identity distinguishes the two sides")
