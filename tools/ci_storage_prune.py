@@ -748,7 +748,11 @@ def prune_caches(
             # ⛔ `None`, not 0: `total_caches` is the repo's POPULATION, not a count of
             # anything attempted, so 0 here is a measurement claim that nothing measured —
             # and an internally contradictory one (`usage_bytes: null` cannot come from 0
-            # caches). The workflow's own budget arithmetic reads `total - keep_min`.
+            # caches). `None` matches its sibling unmeasured fields (`usage_bytes`,
+            # `under_target`, `over_by_bytes`). Nothing reads it today except the FLOOR
+            # BLOCKED render — ⛔ and do NOT add arithmetic on it without handling `None`:
+            # the `total − keep_min` in `ci-storage-retention.yml` is PROSE in a comment,
+            # not code, and `None - int` would raise inside the verdict step.
             "total_caches": None,
             "candidates": 0,
             "projected_bytes": None,
@@ -983,7 +987,18 @@ def prune_packages(
                     "cannot SEE it as readily as it means it does not exist; this scope "
                     "needs read:packages, which a repo GITHUB_TOKEN normally has only "
                     "for repo-linked packages",
-                    dict(report),
+                    # ⛔ FOLD THE COUNTERS FIRST. `report` only gains `failures`/
+                    # `failure_count` after the whole package loop, so a bare `dict(report)`
+                    # here carried `failure_count: 0` over refusals an EARLIER package had
+                    # already accumulated — and `main` derives the exit code from it, so a
+                    # later unreadable package downgraded exit 1 (a refused delete, red) to
+                    # exit 3 (unmeasured, a warning). `Unmeasured`'s own contract is that the
+                    # report carries what the scope ACCUMULATED before it was refused.
+                    {
+                        **report,
+                        "failures": failures[:10],
+                        "failure_count": len(failures),
+                    },
                 )
             versions.extend(payload)
             if len(payload) < 100:
@@ -1270,16 +1285,22 @@ def main(argv: list[str] | None = None) -> int:
             "--package-keep must be >= 1 (0 or less removes the newest-N floor, so every "
             "UNTAGGED version — the newest digest included — becomes a delete candidate)"
         )
-    if args.cache_keep_min < 0:
+    # ⛔ `< 1`, not `< 0`. The reasons below are one value away from the bound at 0:
+    # `--cache-keep-min 0` makes `max_evict = max(0, total - 0) == total`, i.e. the WHOLE
+    # population is evictable — which falsifies `prune_caches`'s own promise that the floor
+    # means "the sweep can never empty the repo to hit a number"; and
+    # `--cache-keep-minutes 0` sets `fresh_iso = now`, so every cache whose last access is a
+    # second old is stale, including one a live job just restored. A 0 is the natural typo
+    # for `--cache-keep-min 1`, so the guard has to cover it.
+    if args.cache_keep_min < 1:
         parser.error(
-            "--cache-keep-min must be >= 0 (a negative floor makes `total - keep_min` "
-            "larger than the population, so the sweep can evict past the working set it "
-            "exists to protect)"
+            "--cache-keep-min must be >= 1 (0 removes the floor, making `total - keep_min` "
+            "the whole population and the sweep able to empty the repo)"
         )
-    if args.cache_keep_minutes < 0:
+    if args.cache_keep_minutes < 1:
         parser.error(
-            "--cache-keep-minutes must be >= 0 (a negative freshness window marks every "
-            "cache stale, including one a live job is restoring right now)"
+            "--cache-keep-minutes must be >= 1 (0 marks every cache older than a second "
+            "stale, including one a live job is restoring right now)"
         )
     if "packages" in scopes and not args.package:
         # A package list is never guessed: this repo publishes two images from two
