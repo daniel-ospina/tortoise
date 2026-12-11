@@ -129,7 +129,11 @@ jobs:
     # by the self-hosted ARM64 pool (see the `mirror` job's own note), and a cleanup does
     # not need a fresh egress IP but does need a plain x86_64 image with python3.
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # ⛔ 25, not 10: the prune's own `--max-seconds` is 1200 s (the tool's default), and a
+    # job timeout BELOW the tool's bound means the runner kills the step before the bound
+    # can fire — which is precisely the lost-report failure the bound exists to prevent.
+    # 25 min leaves the 1200 s bound room to RETURN a report with `deadline_hit` set.
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
