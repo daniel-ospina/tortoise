@@ -268,13 +268,16 @@ def _record_deficit(graph: str, stage: str, event_type: str,
                     event_id: str | None, reason: str) -> dict[str, Any]:
     key = (graph, stage)
     # ⛔ A NEW DEFICIT INVALIDATES THE COVERAGE VERDICT IMMEDIATELY (`#15857`).
-    # The verdict is a sticky cache and this is the one event that can make a
-    # VERIFIED one wrong: a mirror write was just refused, so the record now has
-    # a hole the previous census could not have seen. Leaving the cache in place
+    # The verdict is a sticky cache and this is the one WRITE-SIDE event that can
+    # make a VERIFIED one wrong: a mirror write was just refused, so the record now
+    # has a hole the previous census could not have seen. Leaving the cache in place
     # would keep serving the record through the gap for as long as the process
-    # lives (a verified verdict never expires), which is the silent short page
-    # this whole route exists to refuse. Cleared BEFORE the lock below so the two
-    # locks cannot be taken in both orders by two threads.
+    # lives (a verified verdict of a sticky kind does not expire), which is the
+    # silent short page this whole route exists to refuse. The other way a verified
+    # verdict goes wrong is the graph GROWING under a `graph_empty` one, which is
+    # why that verdict expires instead (`_COVERAGE_EXPIRING`).
+    # Cleared BEFORE the lock below so the two locks cannot be taken in both
+    # orders by two threads.
     _invalidate_coverage_cache(graph)
     with _DEFICIT_LOCK:
         state = _DEFICITS.get(key)
@@ -1121,7 +1124,7 @@ def record_coverage_rows(conn: Any, *, org_id: str, graph_id: str,
     ``limit`` is a REFUSAL BOUND, not a page size (the same rule
     `event_store.graph_events_for_compare` states): a population above it raises
     rather than certifying part of itself. ⛔ It DEFAULTS TO THE GRAPH SIDE'S OWN
-    BOUND (`event_store.COVERAGE_MAX_ROWS`), resolved lazily because that constant
+    BOUND (`event_store.coverage_max_rows()`), resolved lazily because that helper
     lives in `event_store` and this module already reaches it lazily elsewhere —
     ONE bound for the census, never two. An earlier cut carried a private
     ``200_000`` here, so a FULLY COVERED tenant of 200 001–250 000 events was
@@ -1132,7 +1135,7 @@ def record_coverage_rows(conn: Any, *, org_id: str, graph_id: str,
     if limit is None:
         from . import event_store
 
-        limit = event_store.COVERAGE_MAX_ROWS
+        limit = event_store.coverage_max_rows()
     if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= MAX_PAGE:
         raise ValueError(
             f"page must be a whole number in 1..{MAX_PAGE}, got {page!r}")
@@ -1317,6 +1320,13 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
         "missing_types": [],
         "missing_event_ids": 0,
         "extra_event_ids": 0,
+        #: ⛔ PUBLISHED SO THE GATE AND THE OPERATOR'S INSTRUMENT CANNOT DISAGREE
+        #: (`#15857` review, P2). `compare()` checks that the graph's TYPES are each
+        #: PRESENT in the record — never that a given `event_id` carries the same
+        #: type in both — so this count is the only way a consumer can see a
+        #: same-size population whose rows SWAPPED types (which reads `covered`).
+        #: `record_covers()` is the ONE predicate built on it.
+        "type_mismatched": len(_type_mismatched(graph_rows, record_rows_)),
         "reason": None,
     }
     if not graph_rows:
@@ -1563,13 +1573,17 @@ def _seq(row: Mapping[str, Any]) -> int | None:
 #: Both verdicts are cached and they are cached DIFFERENTLY on purpose, the same
 #: discipline `record_vector.COVERAGE_TTL_SECONDS` states for the dense leg:
 #:
-#: * a VERIFIED verdict NEVER expires — the census is a whole-feed walk, and
-#:   re-taking it on every poll would put a full two-store comparison on the
-#:   serving path. It is a one-way claim in practice: the record is append-only
-#:   and the graph only loses rows to retention, so a verified tenant does not
-#:   go short on its own. The one event that CAN falsify it mid-process is a
-#:   refused mirror write, which invalidates it at the source
+#: * a VERIFIED verdict does not normally expire — the census is a whole-feed
+#:   walk, and re-taking it on every poll would put a full two-store comparison on
+#:   the serving path. It is a one-way claim in practice: the record is
+#:   append-only and the graph only loses rows to retention, so a verified tenant
+#:   does not go short on its own. The one event that CAN falsify it mid-process
+#:   is a refused mirror write, which invalidates it at the source
 #:   (`_record_deficit` → `_invalidate_coverage_cache`).
+#:   ⛔ THE ONE EXCEPTION IS ``graph_empty`` (`_COVERAGE_EXPIRING`): "the graph
+#:   holds no `:GraphEvent` rows" is a claim about a population that can GROW, and
+#:   growth falsifies it with no refused write anywhere to invalidate it. It is
+#:   cheap to re-take (ONE O(1) ``count(e)``), so it expires on this window.
 #: * an UNVERIFIED verdict expires after this window, so a backfilled tenant
 #:   starts being served within 30 s of catching up, WITHOUT a worker restart.
 #:   A stale negative costs a refusal it did not need to make; a stale positive
@@ -1609,9 +1623,29 @@ class CoverageVerdict:
         return dataclasses.asdict(self)
 
 
-#: `(store identity, graph name, dsn fingerprint, org, graph) -> (checked_at, verdict)`.
-_COVERAGE: dict[tuple[str, str, str, str, str], tuple[float, CoverageVerdict]] = {}
+#: `(store identity, graph name, dsn fingerprint, org, graph) ->
+#: (checked_at, verdict)`.
+_COVERAGE: dict[tuple[str, str, str, str, str],
+                tuple[float, CoverageVerdict]] = {}
 _COVERAGE_LOCK = threading.Lock()
+
+#: Bumped by every invalidation. A census CAPTURES it before its two walks and
+#: `_remember_coverage` DROPS the result when it has moved since (`#15857` review):
+#: a walk that straddles a refused mirror write would otherwise write its stale
+#: pass back *after* the invalidation and certify the hole for the process's life.
+_COVERAGE_GENERATION = 0
+
+#: Verdicts that may NOT be cached stickily even though they are ``verified``.
+#: ⛔ ``graph_empty`` IS ONE, AND THAT IS NOT A DETAIL (`#15857` review, P1):
+#: "the graph holds no `:GraphEvent` rows" is a statement about a population that
+#: can GROW. On `record_read` the graph is still a write home, and during a staged
+#: rung rollout a box on `graph` writes `:GraphEvent` rows with no mirror at all —
+#: so the graph acquiring its first rows falsifies this verdict with NO refused
+#: write anywhere to invalidate it. Cached forever, it certifies "nothing to
+#: cover" over a record that has meanwhile fallen behind: the silent short page
+#: this whole gate exists to refuse. It is cheap to re-measure (ONE O(1)
+#: `count(e)`), so it expires with the unverified verdicts.
+_COVERAGE_EXPIRING = frozenset({COVERAGE_GRAPH_EMPTY})
 
 
 def reset_coverage_cache(graph: str | None = None) -> None:
@@ -1624,6 +1658,8 @@ def reset_coverage_cache(graph: str | None = None) -> None:
     has when it is a tool rather than a projection.
     """
     with _COVERAGE_LOCK:
+        global _COVERAGE_GENERATION
+        _COVERAGE_GENERATION += 1
         if graph is None:
             _COVERAGE.clear()
             return
@@ -1654,20 +1690,42 @@ def _coverage_key(store_key: tuple[str, str],
             tenant[0], tenant[1])
 
 
+def _coverage_generation() -> int:
+    """The invalidation counter a census captures BEFORE its walks."""
+    with _COVERAGE_LOCK:
+        return _COVERAGE_GENERATION
+
+
 def _cached_coverage(key: tuple[str, str, str, str, str]) -> CoverageVerdict | None:
     with _COVERAGE_LOCK:
         entry = _COVERAGE.get(key)
     if entry is None:
         return None
     checked_at, verdict = entry
-    if not verdict.verified and (time.monotonic() - checked_at) > COVERAGE_TTL_SECONDS:
+    if (not verdict.verified or verdict.verdict in _COVERAGE_EXPIRING) and (
+            time.monotonic() - checked_at) > COVERAGE_TTL_SECONDS:
         return None
     return verdict
 
 
 def _remember_coverage(key: tuple[str, str, str, str, str],
-                       verdict: CoverageVerdict) -> CoverageVerdict:
+                       verdict: CoverageVerdict,
+                       generation: int | None = None) -> CoverageVerdict:
+    """Cache ``verdict`` unless an invalidation landed while it was being measured.
+
+    ⛔ THE GENERATION CHECK IS THE WHOLE POINT (`#15857` review, P2). A walk of both
+    populations takes long enough for a peer thread's refused mirror write to be
+    recorded and to invalidate the key; storing unconditionally would then put the
+    STALE PASS back, and a verified pass of a STICKY kind does not expire — so one
+    unlucky interleaving certifies the new hole for the life of the process.
+
+    The generation is COMPARED here and never STORED: once the write lands under the
+    current generation, a later invalidation deletes the entry outright, so there is
+    nothing for a stored counter to disambiguate.
+    """
     with _COVERAGE_LOCK:
+        if generation is not None and generation != _COVERAGE_GENERATION:
+            return verdict
         _COVERAGE[key] = (time.monotonic(), verdict)
     return verdict
 
@@ -1781,6 +1839,41 @@ def _type_mismatched(graph_rows: Sequence[Mapping[str, Any]],
                     record_by_id[row["event_id"]].get("type") or ""))]
 
 
+def record_covers(census: Mapping[str, Any]) -> bool:
+    """Does this census PROVE the record covers the graph? **ONE** answer, two callers.
+
+    ⛔ THE GATE AND THE OPERATOR'S INSTRUMENT MUST NOT DISAGREE (`#15857` review, P2).
+    They did: `verify_record_coverage` accepted the RETENTION reading, while
+    `tools/graphevent_cutover.py verify` exited 1 on it and `strip --execute` refused
+    it — so a tenant whose graph had ever purged (the ORDINARY state of an
+    established tenant: `purge_expired`/`purge_overflow` are default-armed) could be
+    served by the runtime gate and never verified or stripped by the tool built to
+    move it. Worse, the strip's refusal message said *"stripping would delete the
+    graph's only copy of them"* while the same verdict reported **0** rows missing.
+
+    The two accepting shapes are the gate's, not a second rule:
+
+    * ``covered`` — the populations pair row for row; AND
+    * ``short`` carrying ``record_only_rows`` — every GRAPH row is present at its own
+      `seq`, the record simply also holds rows the graph's RETENTION purged
+      (append-only record, purging graph). `compare()` withholds that field
+      whenever anything is missing, reordered, re-typed or collapsed, so this is not
+      a weaker test than ``covered`` for the question a strip asks: *is every row I
+      am about to delete present in the record?*
+
+    ⛔ AND ``type_mismatched`` DISQUALIFIES BOTH. A same-size population whose rows
+    SWAP types reads ``covered`` (counts and per-type counts agree), and a re-typed
+    row beside a record-only extra reads ``short + record_only_rows``; either way a
+    type-filtered read serves the WRONG row, so neither may pass.
+    """
+    if int(census.get("type_mismatched") or 0):
+        return False
+    raw = census.get("verdict")
+    if raw == COVERED:
+        return True
+    return raw == SHORT and bool(census.get("record_only_rows"))
+
+
 def verify_record_coverage(proj: Any = None, *,
                            tenant: tuple[str, str] | None = None,
                            graph: Any = None,
@@ -1788,9 +1881,10 @@ def verify_record_coverage(proj: Any = None, *,
     """Measure (or reuse) the coverage verdict for ONE tenant.
 
     The verdict answers `compare()`'s question, cached per
-    ``(store identity, graph name, dsn fingerprint, org, graph)`` and never
-    expires once verified — see :data:`COVERAGE_TTL_SECONDS` for both halves and
-    why they differ.
+    ``(store identity, graph name, dsn fingerprint, org, graph)``. It does not
+    normally expire once verified, with ONE exception (``graph_empty``, a claim
+    about a population that can grow) — see :data:`COVERAGE_TTL_SECONDS` for both
+    halves and why they differ.
 
     THE FOUR EDGE CASES, each a verified counterexample to the naive gate:
 
@@ -1855,9 +1949,14 @@ def verify_record_coverage(proj: Any = None, *,
         if cached is not None:
             return cached
 
+    #: Captured BEFORE the first read, so a verdict measured across an invalidation
+    #: is never written back (`_remember_coverage` drops it).
+    generation = _coverage_generation()
+
     def _remember(answer: CoverageVerdict) -> CoverageVerdict:
         """Cache it when the handle can name its store; otherwise just return it."""
-        return _remember_coverage(key, answer) if key is not None else answer
+        return (_remember_coverage(key, answer, generation)
+                if key is not None else answer)
 
     try:
         graph_count = event_store.graph_event_count(g)
@@ -1935,7 +2034,11 @@ def verify_record_coverage(proj: Any = None, *,
         # that answers "never changed". Reading the mismatch only on the retention arm
         # left the harm `_type_mismatched` documents open one branch above it.
         mismatched = _type_mismatched(graph_rows, record_rows)
-        if raw == COVERED and not mismatched:
+        # ⛔ ONE PREDICATE WITH THE OPERATOR'S INSTRUMENT (see `record_covers`): the
+        # gate once accepted a shape the tool refused, which made a purge-matured
+        # tenant un-strippable.
+        covers = record_covers(census)
+        if raw == COVERED and covers:
             answer = CoverageVerdict(
                 verified=True, verdict=COVERED,
                 reason=f"the record covers all {len(graph_rows)} graph row(s)",
@@ -1948,7 +2051,7 @@ def verify_record_coverage(proj: Any = None, *,
         # branch comes back). `record_only_rows` is set on the same branch, so its
         # presence means exactly what the text key's presence means.
         retention_reading = bool(census.get("record_only_rows"))
-        if raw == SHORT and retention_reading and not mismatched:
+        if raw == SHORT and retention_reading and covers:
             answer = CoverageVerdict(
                 verified=True, verdict=SHORT,
                 reason=("every graph row is present at its own `seq` AND at its own "
@@ -1991,8 +2094,9 @@ def require_record_coverage(proj: Any = None, *,
     (``_change_feed_health``) has them without a second measurement.
 
     ⛔ CALLED ON THE SERVING PATH, so on a VERIFIED tenant it is one dict lookup:
-    the census runs at most once per process per tenant, and on a refused one once
-    per :data:`COVERAGE_TTL_SECONDS`.
+    the census runs at most once per process per tenant — EXCEPT the `graph_empty`
+    verdict, which is re-taken once per :data:`COVERAGE_TTL_SECONDS` because its
+    population can grow — and on a refused one once per that same window.
 
     The refusal message carries the populations, the diagnosis and the remedy —
     an operator reading a 503 has no way to ask a follow-up question.

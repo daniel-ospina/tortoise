@@ -89,7 +89,7 @@ import logging
 import math
 import os
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -1551,16 +1551,63 @@ def latest_for_node(proj, type_: str, node_id: str, *,
     return None
 
 
-#: The largest population the coverage census will WALK (`#15857`).
+#: The FLOOR of the population the coverage census will WALK (`#15857`).
 #:
 #: The census is `compare()`, which pairs the two populations row for row, so its
-#: cost and its memory are linear in the feed. Above this bound the gate answers
-#: ``no_verdict`` and REFUSES, naming `tools/graphevent_cutover.py verify` — the
-#: operator's instrument, which has no request budget. ⛔ Refusing rather than
-#: walking is the fail-closed direction (a tenant that cannot be measured is not
-#: served from a home nobody proved), and the bound is stated here rather than
-#: discovered as an OOM in a worker.
-COVERAGE_MAX_ROWS = 250_000
+#: cost and its memory are linear in the feed. ⛔ Refusing rather than walking an
+#: unbounded population is the fail-closed direction (a tenant that cannot be
+#: measured is not served from a home nobody proved) — but the bound must never be
+#: BELOW what the product itself calls normal, and that is what this constant was
+#: (`#15857` review, P1): it read 250 000 while the store's OWN retention cap is
+#: `TORTOISE_EVENT_MAX_PER_TEAM`, default **500 000** (`sdk.py`'s
+#: `purge_overflow(proj, max_events=cap)`), so every tenant in the 250k–500k band
+#: — the population a change-feed cutover exists FOR — was refused forever, and the
+#: remedy the 503 named (`tools/graphevent_cutover.py verify`) inherited the same
+#: bound and answered `NO VERDICT`.
+#:
+#: So the bound is DERIVED (:func:`coverage_max_rows`): the store's declared cap,
+#: floored here. ONE number, never two. The memory cost is real and is stated
+#: rather than discovered — the census materialises both populations, so a tenant
+#: at the cap is a few hundred MB of transient dicts in ONE worker — once per
+#: PROCESS per tenant for an accepted verdict (a verified non-`graph_empty` one is
+#: sticky), once per `COVERAGE_TTL_SECONDS` for a refused or `graph_empty` one.
+#: That is the price of being able to measure a legal
+#: tenant at all; a 503 for a whole permitted population is not a cheaper answer.
+COVERAGE_MAX_ROWS_FLOOR = 250_000
+
+#: ⛔ THERE IS NO SECOND CONSTANT HERE ANY MORE. An alias named
+#: ``COVERAGE_MAX_ROWS = COVERAGE_MAX_ROWS_FLOOR`` was briefly kept for callers
+#: that might still spell the old name; nothing read it, and keeping the
+#: ``250_000`` spelling alive is exactly how a bound BELOW the store's own cap can
+#: be adopted again (#15857 review, P1). The ONE bound is
+#: :func:`coverage_max_rows`, derived from the store's cap.
+
+#: The store's own per-team event cap — the population above which `purge_overflow`
+#: trims the graph, i.e. the largest feed the product permits.
+_EVENT_CAP_ENV = "TORTOISE_EVENT_MAX_PER_TEAM"
+_EVENT_CAP_DEFAULT = 500_000
+
+
+def coverage_max_rows(env: Mapping[str, str] | None = None) -> int:
+    """The census bound: the STORE's own cap, floored at :data:`COVERAGE_MAX_ROWS_FLOOR`.
+
+    ⛔ ONE NUMBER GOVERNS THE BOUND AND THE STORE (`#15857` review, P1). The gate,
+    both walks and the operator tool all read this, so a feed the product permits
+    is a feed the census can measure — the contradiction that made a legal tenant
+    permanently unservable was two numbers that disagreed.
+
+    An unparseable or non-positive value falls back to the default rather than
+    answering 0 (a bound of 0 refuses EVERY tenant, which is a worse failure than
+    a large walk).
+    """
+    source = os.environ if env is None else env
+    try:
+        cap = int(str(source.get(_EVENT_CAP_ENV, _EVENT_CAP_DEFAULT)).strip())
+    except (TypeError, ValueError):
+        cap = _EVENT_CAP_DEFAULT
+    if cap <= 0:
+        cap = _EVENT_CAP_DEFAULT
+    return max(COVERAGE_MAX_ROWS_FLOOR, cap)
 
 
 #: ⛔ THE TWO CENSUS READS BELOW SPELL ``graph.ro_query(...)`` DIRECTLY, never
@@ -1600,7 +1647,7 @@ def graph_event_count(graph) -> int:
 
 
 def graph_events_for_compare(graph, *, page: int = MAX_PAGE,
-                             limit: int = COVERAGE_MAX_ROWS,
+                             limit: int | None = None,
                              ) -> tuple[list[dict], int]:
     """The graph's WHOLE ``:GraphEvent`` population, for `event_record.compare()`.
 
@@ -1618,13 +1665,15 @@ def graph_events_for_compare(graph, *, page: int = MAX_PAGE,
 
     ⛔ ``limit`` BOUNDS THE WALK, and exceeding it is a REFUSAL (``ValueError``),
     never a truncated population: a census over part of a feed would certify holes
-    it never looked at. :data:`COVERAGE_MAX_ROWS` is the bound and the caller names
+    it never looked at. :func:`coverage_max_rows` is the bound and the caller names
     the remedy.
 
     Only the three fields `compare()` decides on are read (``seq``, ``event_id``,
     ``type``) — ``payload`` and ``ts`` are not part of a coverage verdict, and
     shipping them would make the census cost scale with row SIZE as well as count.
     """
+    if limit is None:
+        limit = coverage_max_rows()
     total = graph_event_count(graph)
     if total > limit:
         raise ValueError(

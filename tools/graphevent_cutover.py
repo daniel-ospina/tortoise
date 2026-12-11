@@ -9,12 +9,15 @@ WHAT THE THREE VERBS ARE FOR, in the order an operator runs them:
     strip     delete the graph's `:GraphEvent` nodes, once `verify` says the
               record is the authority
 
-⛔ THE CENSUS IS THE PRECONDITION, NOT THE EXERCISE. Both write verbs refuse
-unless a SAME-PROCESS `event_record.compare()` proves coverage at the moment they
-run — the falsifier `#15857`'s plan calls (a). A strip that trusted a census
-taken minutes ago is how the graph's only copy of an event is deleted: the two
-stores are written by different paths, so "it was covered when I looked" is a
-claim about a past population. `verify` is the same measurement, as a verb.
+⛔ THE CENSUS IS THE PRECONDITION, NOT THE EXERCISE. `strip` refuses unless a
+SAME-PROCESS `event_record.compare()` proves coverage at the moment it runs — the
+falsifier `#15857`'s plan calls (a). A strip that trusted a census taken minutes
+ago is how the graph's only copy of an event is deleted: the two stores are
+written by different paths, so "it was covered when I looked" is a claim about a
+past population. `backfill` is the verb that REPAIRS a shortfall, so it writes
+first and re-censuses afterwards, refusing (exit 1) if the record still does not
+cover the graph once the writes have landed. `verify` is the same measurement, as
+a verb.
 
 A PREVIEW IS THE DEFAULT FOR `backfill`. There is no `--dry-run`: the ABSENCE of
 `--execute` is the preview, the same contract `tools/strip_graph_entity_vectors.py`
@@ -42,9 +45,15 @@ is the false PASS this tool exists to prevent.
 
 EXIT CODES (the repo's convention — a read that could not run is NOT a verdict):
 
-    0   the measurement or the execution succeeded (`verify`: covered, or the
-        graph holds no rows so there is nothing to cover)
-    1   `verify` only: the record does NOT cover the graph (a produced verdict)
+    0   the measurement or the execution succeeded (`verify`: the record PROVABLY
+        covers the graph — `covered`, or the RETENTION reading (`short` whose
+        extra rows are all record-only, i.e. every graph row is present at its
+        own `seq`), judged by the SAME predicate the runtime gate uses
+        (`event_record.record_covers`) — or the graph holds no rows, so there is
+        nothing to cover)
+    1   `verify` / `backfill`: the record does NOT cover the graph (a produced
+        verdict) — `verify`'s census, or `backfill`'s census taken AFTER its
+        writes landed
     2   REFUSED / no verdict: a store could not be read, a precondition failed,
         the plan was stale or edited, or the target is not `record_only`.
 
@@ -343,7 +352,17 @@ def backfill(args) -> int:
     conn.close()
     after = _verdict(graph_rows, record_rows)
     print(f"verdict after backfill: {after['verdict']}")
-    if after["verdict"] != event_record.COVERED:
+    if not graph_rows:
+        # `compare()` answers `no_verdict` over an empty graph. There is nothing to
+        # backfill and nothing to cover — the same arm `verify` reports as 0.
+        return 0
+    # ⛔ ONE PREDICATE WITH THE OTHER TWO VERBS (`event_record.record_covers`,
+    # `#15857` review): this test used to demand `verdict == covered`, so a tenant
+    # whose graph had ever PURGED — the ordinary state of an established one, and
+    # precisely the population a backfill is usually run for — was reported as a
+    # FAILURE after the backfill had succeeded, while `verify` and `strip` on the
+    # same tenant accepted it.
+    if not event_record.record_covers(after):
         _report(after)
         return 1
     return 0
@@ -469,16 +488,21 @@ def strip(args) -> int:
     db, graph_rows, conn, record_rows = _open(args)
     conn.close()
     verdict = _verdict(graph_rows, record_rows)
-    if verdict["verdict"] != event_record.COVERED:
-        # ⛔ FALSIFIER (a): the SAME-PROCESS census, taken NOW. A short, permuted
-        # or no-verdict tenant is refused here, before the first delete.
+    if not event_record.record_covers(verdict):
+        # ⛔ FALSIFIER (a): the SAME-PROCESS census, taken NOW. A short, permuted,
+        # re-typed or no-verdict tenant is refused here, before the first delete —
+        # with the SAME predicate the runtime gate uses, so a tenant whose graph has
+        # only ever PURGED (the retention reading) is strippable, because every row
+        # about to be deleted is provably in the record.
         _report(verdict)
         raise CutoverRefused(
             f"the record does not PROVE coverage right now (verdict "
             f"{verdict['verdict']!r}; {verdict['missing_event_ids']} graph "
             f"event_id(s) absent from the record, {verdict['reordered_event_ids']} "
-            "at a different seq) — stripping would delete the graph's only copy "
-            "of them. Nothing was written")
+            "at a different seq, "
+            f"{int(verdict.get('type_mismatched') or 0)} event_id(s) carrying a "
+            "DIFFERENT type in the two populations) — stripping would delete "
+            "graph rows the record cannot reproduce. Nothing was written")
     live_digest = _strip_digest([_identity(row) for row in graph_rows],
                                 graph=args.graph, org_id=args.org_id,
                                 graph_id=args.graph_id)
@@ -536,9 +560,23 @@ def verify(args) -> int:
         print("the graph holds no `:GraphEvent` rows — there is nothing to cover.",
               file=sys.stderr)
         return 0
-    if verdict["verdict"] == event_record.COVERED:
+    # ⛔ ONE PREDICATE WITH THE RUNTIME GATE (`event_record.record_covers`, #15857
+    # review P2). This verb used to exit 1 on every `short`, including the RETENTION
+    # reading the gate ACCEPTS — so a tenant whose graph had ever purged (the
+    # ordinary state of an established one: `purge_expired`/`purge_overflow` are
+    # default-armed) could be served by the feed and never verified here, and the
+    # strip below then refused it as a copy loss it had just counted as ZERO.
+    if event_record.record_covers(verdict):
         return 0
-    if verdict["verdict"] == event_record.SHORT:
+    # ⛔ A PRODUCED NEGATIVE IS EXIT 1, NOT EXIT 2 (`#15857` review). The type-swap
+    # arm is the one that used to fall through: `compare()` answers `covered` on a
+    # same-size population whose rows carry each other's `type`s, the predicate
+    # correctly refuses it — and this verb then printed "NO VERDICT was produced",
+    # which is false (a verdict WAS produced, and stdout carries it) and told an
+    # operator or a `verify || backfill` wire to treat a real disagreement as an
+    # infrastructure retry. Exit 2 stays for the shapes where `compare()` itself
+    # produced nothing.
+    if verdict["verdict"] in (event_record.COVERED, event_record.SHORT):
         return 1
     print("NO VERDICT was produced — a store could not be read, or a population "
           "was empty/mistyped.", file=sys.stderr)

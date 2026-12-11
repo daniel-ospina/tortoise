@@ -1444,6 +1444,12 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
         # operator-facing instruction and stays pinned to ONE spelling, so the
         # coverage gate reads this count instead of spelling the key a second time.
         "record_only_rows",
+        # `#15857` review: the count of `event_id`s that sit at the same `seq` but
+        # carry a DIFFERENT `type` in the two populations — the only way a consumer
+        # can see a same-size population that reads `covered` while a type-filtered
+        # read would serve the wrong row. `event_record.record_covers` is the one
+        # predicate built on it (shared with the cutover tool).
+        "type_mismatched",
     }
     # ⛔ …AND THE CARRIER LIST WAS STILL ONE SHORT — THREE TIMES (round-36 review, P2). The
     # collection above read `verdict` by NAME, from four statement shapes, and returned

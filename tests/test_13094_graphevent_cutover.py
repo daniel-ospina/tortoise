@@ -1134,8 +1134,11 @@ def test_coverage_cache_is_o1_after_verification_and_invalidates_on_mirror_refus
     """A census per poll would put two whole-feed walks on the serving path.
 
     The verified verdict is sticky (bounded by the invalidation below), and the
-    ONE event that can falsify it mid-process — a refused mirror write — clears it
-    at the source, so a new hole cannot hide behind a pass taken before it.
+    ONE WRITE-SIDE event that can falsify it mid-process — a refused mirror write —
+    clears it at the source, so a new hole cannot hide behind a pass taken before
+    it. (The other way a verified verdict goes wrong is the graph growing under a
+    `graph_empty` one, which expires on its own TTL — that arm is pinned by
+    `test_a_graph_empty_pass_expires_so_a_graph_that_gains_rows_is_re_measured`.)
     """
     graph = _Graph()
     proj = _proj(graph)
@@ -1290,6 +1293,21 @@ def test_graphevent_cutover_cli_refuses_short_strip_and_completes_backfill_then_
         ["ev-1", "ev-2", "ev-3"]
     assert cutover.main(["verify", *common]) == 0
 
+    # …and the SAME census carrying a record-only extra row is the RETENTION
+    # reading: `backfill`'s post-write census must accept it too (`#15857` review,
+    # blocking) — the ordinary state of an established tenant, whose graph has
+    # been trimmed by `purge_overflow` while the record kept every row.
+    covered_rows = list(store.rows[(ORG, GRAPH_ID)])
+    store.rows[(ORG, GRAPH_ID)] = [
+        *covered_rows,
+        {"seq": 4, "ts": TS, "type": "PointAdded", "event_id": "ev-4",
+         "payload": {}}]
+    er.reset_coverage_cache()
+    assert cutover.main(["backfill", "--execute", *common]) == 0, (
+        "a purge-matured tenant must not be reported as a failed backfill")
+    store.rows[(ORG, GRAPH_ID)] = covered_rows
+    er.reset_coverage_cache()
+
     # ── strip: --plan, then --execute under its refusals ──
     plan_path = str(tmp_path / "plan.json")
     assert cutover.main(["strip", "--plan", plan_path, *common]) == 0
@@ -1424,17 +1442,126 @@ def test_the_retention_arm_refuses_a_record_row_carrying_a_DIFFERENT_type(
     _seed(store, graph, [(1, "ev-1", "PointAdded"), (2, "ev-2", "PointAdded")],
           [(1, "ev-1", "PointAdded"), (2, "ev-2", "OperatorAdded"),
            (3, "ev-3", "OperatorAdded")])
-    with pytest.raises(event_store.RecordCoverageRefused) as refused:
+    # ⛔ ASSERTED AS THE JUDGEMENT, NOT AS THE WORDING (#15857 review, P2): the
+    # refusal's sentence lives in the 503 body, and pinning its text reds a
+    # legitimate rewording with the behaviour intact. `record_covers` is the
+    # predicate both the gate and the cutover tool answer to.
+    with pytest.raises(event_store.RecordCoverageRefused):
         er.require_record_coverage(proj)
-    assert "DIFFERENT `type`" in str(refused.value)
 
-    # (b) the `covered` arm: a same-size population whose two types are SWAPPED
+    # (b) the `covered` arm: a same-size population whose two types are SWAPPED.
+    # Equal counts, equal per-type counts, equal ids, equal seqs — `compare()`
+    # answers `covered`, and ONLY `type_mismatched` says otherwise.
     er.reset_coverage_cache()
     _seed(store, graph, [(1, "ev-1", "PointAdded"), (2, "ev-2", "OperatorAdded")],
           [(1, "ev-1", "OperatorAdded"), (2, "ev-2", "PointAdded")])
-    with pytest.raises(event_store.RecordCoverageRefused) as swapped:
+    with pytest.raises(event_store.RecordCoverageRefused):
         er.require_record_coverage(proj)
-    assert "DIFFERENT `type`" in str(swapped.value)
+    # …and the refusals come from the TYPE arm, not from some other refusal that
+    # happens to fire here: the census says `covered` and the predicate says no.
+    swapped = er.compare(
+        [{"seq": 1, "event_id": "ev-1", "type": "PointAdded"},
+         {"seq": 2, "event_id": "ev-2", "type": "OperatorAdded"}],
+        [{"seq": 1, "event_id": "ev-1", "type": "OperatorAdded"},
+         {"seq": 2, "event_id": "ev-2", "type": "PointAdded"}])
+    assert swapped["verdict"] == er.COVERED, swapped
+    assert swapped["type_mismatched"] == 2 and not er.record_covers(swapped)
+
+    # ⛔ AND THE TOOL'S EXIT CONTRACT ON BOTH ARMS (`#15857` review, blocking):
+    # `verify` exits 0 on the RETENTION reading the gate accepts, and exits **1**
+    # on this produced negative — never the exit-2 "NO VERDICT was produced" arm,
+    # whose message is false here (stdout carries the verdict) and which an
+    # operator or a `verify || backfill` wire reads as an infrastructure retry.
+    # The type-swap shape is the one that used to fall through: it is `covered`,
+    # and the verb only tested for `short`.
+    cutover = _cutover_module(monkeypatch, store, graph)
+    common = ["--graph-uri", "redis://127.0.0.1:6379", "--graph", "cutover-graph",
+              "--record-dsn", "postgresql://u:p@127.0.0.1:5432/record",
+              "--org-id", ORG, "--graph-id", GRAPH_ID]
+    assert cutover.main(["verify", *common]) == 1, (
+        "the swapped population is a PRODUCED negative: exit 1, not 2")
+
+    er.reset_coverage_cache()
+    _seed(store, graph, [(1, "ev-1", "PointAdded")],
+          [(1, "ev-1", "PointAdded"), (2, "ev-2", "OperatorAdded")])
+    assert cutover.main(["verify", *common]) == 0, (
+        "the record-only extra row is the retention reading — every graph row is "
+        "present at its own seq, so the tool accepts what the gate serves")
+
+
+def test_the_coverage_gate_can_measure_any_population_the_store_permits(store):
+    """The census bound must never sit BELOW the store's own retention cap.
+
+    `#15857` review, P1: the bound was a flat 250 000 while `sdk.py`'s
+    `purge_overflow(proj, max_events=int(TORTOISE_EVENT_MAX_PER_TEAM))` defaults the
+    cap to 500 000 — so every tenant in the 250k–500k band was refused FOREVER
+    (503 on the feed) and the remedy the refusal named (`graphevent_cutover verify`)
+    inherited the same bound and answered `NO VERDICT`. One number governs both now.
+    """
+    cap_env = event_store._EVENT_CAP_ENV
+    for cap in (500_000, 1_200_000):
+        assert event_store.coverage_max_rows({cap_env: str(cap)}) >= cap, (
+            f"a {cap}-event tenant is permitted by the store's own cap, so the "
+            "census must be able to walk it")
+    # the floor still applies where the store's cap is smaller …
+    assert event_store.coverage_max_rows(
+        {cap_env: "10"}) == event_store.COVERAGE_MAX_ROWS_FLOOR
+    # … and an unreadable cap must not become a bound of ZERO, which would refuse
+    # every tenant alive
+    assert event_store.coverage_max_rows(
+        {cap_env: "not-a-number"}) >= event_store.COVERAGE_MAX_ROWS_FLOOR
+
+
+def test_a_graph_empty_pass_expires_so_a_graph_that_gains_rows_is_re_measured(
+        store, monkeypatch):
+    """`graph_empty` may not be cached stickily (`#15857` review, P1).
+
+    "the graph holds no `:GraphEvent` rows" is a statement about a population that
+    can GROW — `record_read` still writes the graph, and a box on the `graph` rung
+    during a staged rollout writes it with no mirror at all. Cached as a verified
+    pass, it certifies "nothing to cover" over a record that has meanwhile fallen
+    behind, with no refused write anywhere to invalidate it: the silent short page
+    this gate exists to refuse, delivered by a verdict the process never re-took.
+    """
+    graph = _Graph()
+    proj = _proj(graph)
+    _seed(store, graph, [], [])
+    assert er.require_record_coverage(proj).verdict == er.COVERAGE_GRAPH_EMPTY
+
+    # a peer writer fills the graph; the record does not have the row
+    graph.events = [{"seq": 1, "event_id": "ev-1", "type": "PointAdded", "ts": TS,
+                     "payload": "{}"}]
+    monkeypatch.setattr(er, "COVERAGE_TTL_SECONDS", -1.0)   # the empty arm expires
+    with pytest.raises(event_store.RecordCoverageRefused):
+        er.require_record_coverage(proj)
+
+
+def test_a_census_straddling_an_invalidation_is_never_cached(store, monkeypatch):
+    """A pass measured ACROSS a refused mirror write must not be written back.
+
+    `#15857` review, P2: the walk takes long enough for a peer thread's refusal to
+    invalidate the key, and storing unconditionally afterwards puts the STALE PASS
+    back — and a verified pass of a STICKY kind never expires, so one interleaving
+    certifies the new hole for the life of the process.
+    """
+    graph = _Graph()
+    proj = _proj(graph)
+    _seed(store, graph, [_payload_triple(1), _payload_triple(2)],
+          [_payload_triple(1), _payload_triple(2)])
+    real = er.record_coverage_rows
+
+    def racing(conn, **kw):
+        er.reset_coverage_cache()      # the peer's invalidation lands mid-walk
+        return real(conn, **kw)
+
+    monkeypatch.setattr(er, "record_coverage_rows", racing)
+    assert er.require_record_coverage(proj).verified
+    monkeypatch.setattr(er, "record_coverage_rows", real)
+
+    # the record is short NOW; a written-back stale pass would serve it
+    store.rows[(ORG, GRAPH_ID)] = store.rows[(ORG, GRAPH_ID)][:1]
+    with pytest.raises(event_store.RecordCoverageRefused):
+        er.require_record_coverage(proj)
 
 
 def test_graphevent_cutover_refuses_a_fractional_seq_and_deletes_only_the_plans_ids(
