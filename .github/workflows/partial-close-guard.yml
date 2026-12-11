@@ -36,8 +36,9 @@
 # with `closedAt`, so a HAND close is never reversed — and a hand close is the ordinary case.
 #
 # ⚠️ WHAT A GREEN RUN DOES **NOT** MEAN. The arm's dominant verdict is `claim-complete-or-
-# unanswerable`: 0 of the 30 newest open issues carry a `## Satisfies` checklist and 1 declares ≥2 row
-# headings, so an issue that never declares its rows cannot be compared and the guard says so instead
+# unanswerable`. Re-measured at #15887's head over the 30 newest OPEN issues: **0** carry a
+# `## Satisfies` checklist and **0** declare ≥2 row headings (the reading when this arm was written was
+# 0 and 1), so an issue that never declares its rows cannot be compared and the guard says so instead
 # of guessing. A green run is "no partial close could be proved here", never "every close was
 # verified". The step prints the outcome token and the reader's own sentence on every run for that
 # reason.

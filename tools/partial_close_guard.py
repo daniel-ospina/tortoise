@@ -530,9 +530,12 @@ def evaluate(issue: int, repo: str | None) -> Decision:
         # rows cannot be compared, and a silent partial close is indistinguishable from a complete
         # one — so flagging either would put bureaucracy on correct closes. The abstention is
         # counted by the reader; here the outcome says only that there is nothing to act on.
-        decision.detail = (f"issue #{issue}: {len(closing)} closing PR(s) read — the claim is "
-                           f"complete or unanswerable from the issue's own artifacts; nothing to "
-                           f"reopen")
+        # ⛔ "READ" WAS THE WRONG VERB (review P3, #15887): `closing` is the refs that MERGED inside
+        # the window, while `read_closing_prs` read EVERY ref. On the filing instance the line said
+        # "1 closing PR(s) read" beside a `--json` `closing_prs` of two. Name the window count.
+        decision.detail = (f"issue #{issue}: {len(closing)} of {len(prs)} closing ref(s) merged "
+                           f"inside the close window — the claim is complete or unanswerable from "
+                           f"the issue's own artifacts; nothing to reopen")
         return decision
 
     # The finding carries the ISSUE it closes, never the PR, so the closer is kept beside it — the

@@ -165,10 +165,16 @@ def test_the_filing_instance_reopens_and_names_the_five_unmeasured_rows(seam):
     assert f"<!-- {G.MARKER_REOPEN} pr=13886 claim=V1,V3,V4,V5,V6 -->" in posted
 
 
-#: The CLOSING TAIL of #15434's real body — the only part of it this arm reads. The full artifact is
-#: 131 lines; it ends with a bare `Closes #13036` and names no `V*` row, which is the shape that
-#: makes the reader abstain. Quoted rather than paraphrased so the fixture cannot drift from it.
-LATER_PR_TAIL = "Closes #13036\n"
+#: #15434's body VERBATIM (131 lines), captured with `gh pr view 15434 --json body` at #15887's
+#: head. Kept whole rather than excerpted: this arm reads the WHOLE body — the closing keyword, then
+#: the affirmative-all scan and the proper-subset clause check over the rest — and the real body
+#: names `V2` four times, which is exactly what a "closing tail" excerpt would have hidden. An
+#: earlier excerpt was reported as a false evidence record for that reason (review P2, #15887).
+#: `.txt`, not `.md`: this is a CAPTURED ARTIFACT, not documentation — and `tools/docs_lint_baseline`
+#: takes its population from `git ls-files '*.md'`, so a `.md` here would enter the `docs` check and
+#: make a PR body's prose a lint target of this repo.
+LATER_PR_BODY = (Path(__file__).parent / "fixtures"
+                 / "issue-13946-pr-15434-body.txt").read_text()
 
 
 def test_a_stale_closing_ref_is_not_the_closer(seam):
@@ -180,12 +186,12 @@ def test_a_stale_closing_ref_is_not_the_closer(seam):
     would reopen a correctly-closed issue on a stale ref, which is worse than not firing at all.
 
     Fidelity, stated exactly: #13886's body IS its real first line, both merge times ARE the measured
-    ones, and the control's body is #15434's real CLOSING TAIL (`LATER_PR_TAIL`) rather than all 131
-    lines — the arm reads the closing keyword, so the tail is the whole of its input.
+    ones, and the control's body is #15434's body VERBATIM (`LATER_PR_BODY`, 131 lines) — not an
+    excerpt, because this arm scans the whole body past the closing keyword.
     """
     fake = seam(refs=[13886, 15434],
                 prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE),
-                     15434: _pr(LATER_PR_TAIL, LATER_MERGE)},
+                     15434: _pr(LATER_PR_BODY, LATER_MERGE)},
                 closed_at=LATER_CLOSE)
     assert _run() == G.RC_NOTHING
     assert fake.writes == [], "a stale ref must not close-guard a legitimate close"
@@ -311,9 +317,11 @@ def test_a_complete_claim_is_never_reopened(seam):
 def test_an_issue_that_declares_no_rows_is_unanswerable_not_flagged(seam):
     """A single-row issue: the arm cannot compare, so the guard abstains — and says so.
 
-    This is the dominant live population (0 of the 30 newest open issues carry the checklist, 1
-    declares ≥2 row headings). Treating "cannot compare" as "partial" would put the guard on nearly
-    every correct close, which is the bureaucracy this repo ranks as its own failure mode.
+    This is the dominant live population — measured at this head over the 30 newest OPEN issues:
+    **0** carry a ``## Satisfies`` checklist and **0** declare ≥2 row headings (re-measured after the
+    population moved; the original reading was 0 and 1). Treating "cannot compare" as "partial" would
+    put the guard on nearly every correct close, which is the bureaucracy this repo ranks as its own
+    failure mode.
     """
     fake = seam(refs=[1200], prs={1200: _pr("Closes #13036\n", PARTIAL_MERGE)},
                 issue_body="Fix the thing.\n\n## Done when\n- it works\n")
