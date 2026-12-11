@@ -2614,6 +2614,9 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
             _refuse_mention(origin, node.lineno, "a reference")
         elif (
             (isinstance(node, ast.alias) and (node.asname or node.name) == "__all__")
+            # A star import binds every name in the target module's `__all__`
+            # (including `__all__` itself) without naming `__all__` here.
+            or (isinstance(node, ast.alias) and node.name == "*")
             or (isinstance(node, ast.ExceptHandler) and node.name == "__all__")
             or (isinstance(node, ast.MatchAs) and node.name == "__all__")
             or (isinstance(node, ast.MatchStar) and node.name == "__all__")
@@ -2647,16 +2650,6 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
                 isinstance(node, ast.Constant)
                 and isinstance(node.value, str)
                 and node.value in _DYNAMIC_NAMES
-            )
-            or (
-                isinstance(node, ast.Call)
-                and (
-                    (isinstance(node.func, ast.Name) and node.func.id in _DYNAMIC_NAMES)
-                    or (
-                        isinstance(node.func, ast.Attribute)
-                        and node.func.attr in _DYNAMIC_NAMES
-                    )
-                )
             )
         ):
             _refuse_mention(origin, getattr(node, "lineno", 0), "a binding")

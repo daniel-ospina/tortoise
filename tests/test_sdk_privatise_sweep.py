@@ -202,6 +202,7 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         # binding, count-preservingly
         '__all__ = ["a", "b"]\nfrom _surface import __all__',
         '__all__ = ["a", "b"]\nfrom _surface import x as __all__',
+        '__all__ = ["a"]\nfrom _surface import *',
         '__all__ = ["a"]\ntry:\n    pass\nexcept Exception as __all__:\n    pass',
         '__all__ = ["a"]\ndef __all__():\n    pass',
         '__all__ = ["a"]\nclass __all__:\n    pass',
