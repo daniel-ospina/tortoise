@@ -156,11 +156,12 @@ pattern).** Both dists carry the same version number at release
   patch `X.Y.z` server.
 - The dist VERSIONS stay coupled (this section's decision); the PROTOCOL dependency
   pins are NOT required to match. Each dist owns its pin in its own `pyproject.toml`
-  and the two move independently: they last matched at #15281 (both on the 3.x line),
-  #15311 then moved the engine alone to fastmcp 4 / `mcp` 2, and #15310 re-matched
-  them — each of those is a batch in that history, not a rule, and "lockstep" is not
-  the claim. Whether the two agree on any given day is not a fact this section tracks,
-  because a bump on either side changes it without touching this text. Interop is a PROTOCOL question, and it is a shared
+  and the two move independently: #15281 matched them, #15311 then moved the engine
+  alone to fastmcp 4 / `mcp` 2, #15310 re-matched them, and a bump on either side can
+  separate them again — each of those is a batch in that history, not a rule, and
+  "lockstep" is not the claim. This section therefore tracks the RULE and not the
+  current relation: naming a version, or asserting the pins are equal, is what keeps
+  going stale across the next bump. Interop is a PROTOCOL question, and it is a shared
   VERSION LIST rather than a shared package: `mcp-types` 2.3's
   `mcp_types.version.HANDSHAKE_PROTOCOL_VERSIONS` — not an attribute of the `mcp`
   package itself — still carries `2025-11-25`. The 3.x line speaks it too: in the
@@ -183,13 +184,11 @@ pattern).** Both dists carry the same version number at release
   lone `/client` bump stays a reviewer's decision rather than a gap in the config.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
-  server). **No CI leg COMPARES the two pins.** Measured at this head, as a
-  snapshot — `git grep -ln 'client/pyproject'` returns exactly
-  `client/tortoise/__init__.py`, `docs/client-server-split.md`,
-  `docs/license-notes.md`, `tests/test_client_surface.py` and
-  `validation/check-license-surface.py`, and of those only two READ it: the test,
-  which pins *where* the literal may appear, and the license checker, which reads it
-  for its SPDX string. Separately, `.github/dependabot.yml`
+  server). **No CI leg COMPARES the two pins** — the client's own gates read *its*
+  pin (`tests/test_client_surface.py` pins *where* the literal may appear,
+  `client/verify_client_transport.py` drives the declared extra, and
+  `validation/check-license-surface.py` reads it for its SPDX string), and none of
+  them resolves the engine's. Separately, `.github/dependabot.yml`
   UPDATES that `pyproject.toml` without naming the path (its `directory` is
   `/client`) and, by its own header, cannot span package managers. None of these
   reads either pin to check it against the other, and the `/client` legs build,
