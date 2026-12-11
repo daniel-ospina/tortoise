@@ -2072,6 +2072,20 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
     this report models, so a refactor would change the surface it is measured
     against. The truth-table test is the guard instead of a comment nobody runs.
 
+    ⛔ ONE MEASURED EXEMPTION TO THAT AGREEMENT, and it is a COLD-CACHE case:
+    ``graph_storage``'s live meter (#15822) is process-local with a 60 s TTL, so a
+    process that has not gated a write for this org since boot (and every peer
+    machine in a multi-machine deployment) can report ``state: "open"`` here
+    while the gate — which measures at the door — refuses. That is NOT a
+    disagreement about a figure both surfaces read: this report may not measure
+    it at all (arming a projection from a health probe is what
+    ``_graph_storage_write_seams``'s read-only rule forbids), so the dimension
+    comes back ``None`` and the report says so in ``dimension_unmeasured`` —
+    ``state: "open"`` there means "the armed cap did not bind on a figure this
+    call had", never "the gate would accept". A consumer that must know should
+    read ``dimension_unmeasured`` beside ``state``; the field is additive and
+    changes no existing meaning.
+
     ``error`` explains every state except ``open``, and also the ``closed`` shape
     a REACHED CAP produces (there the numbers themselves are the explanation).
     So ``error`` is ``None`` when the state is ``open``, and ``None`` when it is

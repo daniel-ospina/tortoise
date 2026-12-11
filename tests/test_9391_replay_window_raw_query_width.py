@@ -28,17 +28,19 @@ lane reason (`_handle_only_write_scope` → `_RAW_QUERY_CLOSED_DEPTH`), so it
 travels with the scope stack; `test_a_lane_nested_inside_the_window_cannot_reopen_the_raw_lane`
 is the pin for that, and it is the test the window-only shape failed.
 
-⛔ THE INSTRUMENT IS THE REAL DOOR, not a copy of its predicate. Seven of the nine
+⛔ THE INSTRUMENT IS THE REAL DOOR, not a copy of its predicate. Eight of the nine
 tests issue a real statement through `FalkorProjection.query` (the raw lane) or
 `proj.g.query` (the write handle) on a journal-armed projection and read whether
 it LANDED, and the handle tests flip the REAL switch (`_HANDLE_GUARD_ENFORCES`)
 so "inside the window the handle still works" is measured against a REFUSING door
-rather than a measuring one. The other TWO are STRUCTURAL and say so in their own
-docstrings: `test_the_narrowing_is_declared_and_named_by_the_scope` (reads the
-constants and `_lane_of`) and
-`test_a_second_replay_declaration_site_carries_the_closure` (reads
-`reestablish_watermark`'s source, because its window is internal and cannot be
-entered from a test).
+rather than a measuring one. The ninth is BEHAVIOURAL over a stub projection:
+`test_a_second_replay_declaration_site_carries_the_closure` drives
+`reestablish_watermark` and reads both predicates (`replay_window_open()` and
+`_raw_query_lane_permit()`) inside the write it issues — its window is internal
+to the helper, so the observation is taken there rather than by inspecting the
+helper's source text. The last STRUCTURAL one is
+`test_the_narrowing_is_declared_and_named_by_the_scope` (reads the constants and
+`_lane_of`).
 
 MUTATION — measured on the landed code, and stated for what it is. There are TWO
 mechanisms and they are pinned SEPARATELY, which is the point of the next
@@ -64,7 +66,7 @@ paragraph:
   with no window, and that test pins its SEMANTICS (the literal, a template, a
   monkeypatched member) rather than a live path;
   `test_a_second_replay_declaration_site_carries_the_closure` pins the second site
-  structurally;
+  by driving it and reading both predicates inside its write;
 * `_lane_of` → identity → the declaration pin and the lane-name test red;
 * dropping a member from `_HANDLE_ONLY_WRITE_LANES` → the declaration pin reds
   (member equality), and the lane-name test reds only when the dropped member is
@@ -397,25 +399,57 @@ def test_a_second_replay_declaration_site_carries_the_closure():
     declares the lane itself (its `MERGE` cannot be wrapped by its caller — an
     inner scope shadows an outer one, `#9210`). Declared the plain way, that
     window carries no closure, so a lane nested inside it re-opens the raw-query
-    lane — the exact shape `#9391` closes. Structural, because the window is
-    internal to the helper and cannot be entered from a test; it reds the moment
-    that site reverts to a bare `_cache_write_authorized`.
+    lane — the exact shape `#9391` closes.
+
+    ⛔ BEHAVIOURAL, NOT A SOURCE STRING (review cycle 6, P3). An earlier shape of
+    this test asserted `"_handle_only_write_scope(_REPLAY_WRITE_LANE,
+    replay=True)" in inspect.getsource(...)`, which reds on a reformat and whose
+    only repair is re-pinning the text — the re-pin treadmill. What the change
+    actually promises is two OBSERVABLE facts at the moment the helper writes:
+    `replay_window_open()` is True and the raw-query lane is shut. A stub
+    projection answers the helper's three queries and records both predicates
+    inside each call, so this reds on a revert to a bare
+    `_cache_write_authorized` and stays green on a wrap or a keyword reorder.
     """
-    import inspect
+    from types import SimpleNamespace
 
     from tortoise.event_store import reestablish_watermark
 
-    source = inspect.getsource(reestablish_watermark)
-    # ⛔ BOTH FLAGS, and they answer different questions (`review` of #15822):
-    # the handle-only closure keeps the raw lane shut (including under a nested
-    # lane, #9391), and `replay=True` keeps `replay_window_open()` TRUE — a
-    # journaling door that consulted it and read `False` inside a replay would
-    # append to the journal it is replaying.
-    assert "_handle_only_write_scope(_REPLAY_WRITE_LANE, replay=True)" in source, (
-        "`reestablish_watermark` declares the replay lane WITHOUT the "
-        "handle-only closure or without marking a REPLAY window — a lane "
-        "nested inside it would re-open the raw-query lane (#9391), or a "
-        "producer-side door would append to the journal it is replaying")
+    seen = []
+
+    class _StubGraph:
+        def query(self, statement, params=None):
+            seen.append({
+                "write": statement.lstrip().startswith("MERGE"),
+                # ⛔ BOTH QUESTIONS, read at the SAME instant inside the write
+                # (review of #15822): the handle-only closure keeps the raw lane
+                # shut (including under a nested lane, #9391), and `replay=True`
+                # keeps `replay_window_open()` TRUE — a journaling door that
+                # consulted it and read `False` inside a replay would append to
+                # the journal it is replaying.
+                "replay_window_open": replay_window_open(),
+                "raw_permit": _raw_query_lane_permit(),
+            })
+            if "max(e.seq)" in statement:
+                return SimpleNamespace(result_set=[(None, None)])
+            if "max(m.last_seq)" in statement:
+                return SimpleNamespace(result_set=[(None,)])
+            return SimpleNamespace(result_set=[(params["last"],)])
+
+    stored = reestablish_watermark(SimpleNamespace(g=_StubGraph()), 7)
+
+    assert stored == 7, "the helper did not report the value it wrote"
+    writes = [entry for entry in seen if entry["write"]]
+    assert writes, "the helper issued no :GraphEventMeta write — the stub saw no MERGE"
+    for entry in writes:
+        assert entry["raw_permit"] is None, (
+            "`reestablish_watermark` opens its window WITHOUT the handle-only "
+            "closure — a lane nested inside it re-opens the raw-query lane "
+            "(#9391)")
+        assert entry["replay_window_open"] is True, (
+            "`reestablish_watermark` opens the lane WITHOUT marking a REPLAY "
+            "window — a producer-side door inside it would append to the "
+            "journal it is replaying")
 
 
 # ── the engine that opened the window ────────────────────────────────────

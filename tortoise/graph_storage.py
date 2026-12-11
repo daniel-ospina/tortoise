@@ -937,6 +937,11 @@ def _cached_active_graph_names(
 #: the engine never minted would otherwise log on every gated write.
 _zero_substitution_logged: set[tuple[str, str]] = set()
 
+#: Which ``(org, graph)`` pairs have already reported that the graph the DOOR is
+#: about to grow is not among the org's ACTIVE rows. One per pair, for the same
+#: hot-path reason as the set above.
+_unlisted_live_graph_logged: set[tuple[str, str]] = set()
+
 
 def _is_missing_graph_reading(reading: GraphStorageReading) -> bool:
     """True when a failed reading says the graph does not exist (not a fault).
@@ -1118,6 +1123,37 @@ def measure_org_live_storage(
         return None, {}
     if not names:
         return None, {}
+
+    # ⛔ THE GRAPH THE WRITE LANDS IN IS IN THE POPULATION, OR THE TOTAL WOULD
+    # UNDERSTATE THE CAP INPUT IT EXISTS TO BE (review cycle 6, P2). The
+    # enumeration above comes from the CONTROL PLANE's active rows; the write
+    # lands in ``proj.graph_name``. Those are two different sources, and the
+    # divergence is a measured class here (#669's silent no-op, #15138's phantom
+    # scheme): when they disagree, a total summed over the enumerated names OMITS
+    # the very graph about to grow — the cap under-binds, nothing refuses, and
+    # nothing says so. The doctrine is this module's own, stated on the
+    # ``_invalid``-row raise in `_active_graph_names`: "skipping it silently would
+    # drop the graph from the org total and understate the cap input".
+    # So the live graph is ADDED to the population rather than left out: it is
+    # measured with the same read as its siblings (a `GRAPH.MEMORY USAGE` on an
+    # already-open handle — no DDL, no graph mint), which CANNOT understate, and
+    # the divergence is reported once per pair instead of inferred from a log that
+    # says nothing. ⛔ The injected ``active_graphs=`` seam is exempt: it is a
+    # fixture, not a control plane, and its names are the whole story it tells.
+    if active_graphs is None:
+        live_graph = str(getattr(proj, "graph_name", "") or "")
+        if live_graph and live_graph not in names:
+            if (org, live_graph) not in _unlisted_live_graph_logged:
+                if len(_unlisted_live_graph_logged) > 4096:
+                    _unlisted_live_graph_logged.clear()
+                _unlisted_live_graph_logged.add((org, live_graph))
+                _logger.warning(
+                    "live storage: the graph this door writes (%s/%s) is NOT "
+                    "among the org's ACTIVE rows — measuring it anyway so the "
+                    "org total cannot omit the graph the write grows; if this "
+                    "is unexpected, the control plane and the door disagree "
+                    "about the target", org, live_graph)
+            names.append(live_graph)
 
     # ⛔ NEVER CONSTRUCT A PROJECTION HERE (see the guard at the top of this
     # function, which is what makes that a guarantee rather than a hope):
