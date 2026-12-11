@@ -48,13 +48,13 @@ from __future__ import annotations
 
 import sys
 
-# #5128: refuse a <3.12 interpreter before the imports below — a module-level
-# 3.11+-only import (`from datetime import UTC`) would fail first (D9 shape).
+# #5128: this repo's floor is 3.12, so an older interpreter must refuse here
+# with an ATTRIBUTED message instead of dying on an import (D9 shape).
 if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/s1_survival.py requires Python >= 3.12 (got "
         f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
-        f"`uv run python tools/s1_survival.py`"
+        f"`uv run python tools/s1_survival.py --help`"
     )
 
 import argparse
