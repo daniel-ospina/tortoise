@@ -119,6 +119,66 @@ def _strip_frontmatter(text: str) -> str:
 _DOC_HEADER = re.compile(r"^##\s+(.+)$", re.MULTILINE)
 
 
+def _plain_text_sections(
+    text: str,
+    *,
+    default_title: str = "Document",
+    max_chunk_chars: int = 12_000,
+) -> list[tuple[str, str, tuple[int, int]]]:
+    """Synthesize bounded section tuples for plain text/markdown lacking `## ` headers (#15761).
+
+    Splits on blank-line paragraph boundaries so long plain-text memos stay
+    inside a single LLM section prompt without silently dropping content.
+    """
+    stripped = _strip_frontmatter(text).strip()
+    if not stripped:
+        return []
+    base_title = (default_title or "Document").strip() or "Document"
+    if len(stripped) <= max_chunk_chars:
+        return [(base_title, stripped, (0, len(stripped)))]
+
+    chunks: list[tuple[str, str, tuple[int, int]]] = []
+    paragraphs = re.split(r"\n\s*\n", stripped)
+    buf: list[str] = []
+    buf_len = 0
+    chunk_start = 0
+    cursor = 0
+    for para in paragraphs:
+        p = para.strip()
+        if not p:
+            continue
+        p_idx = stripped.find(p, cursor)
+        if p_idx < 0:
+            p_idx = cursor
+        if buf and buf_len + len(p) + 2 > max_chunk_chars:
+            body = "\n\n".join(buf)
+            chunks.append((f"{base_title} (part {len(chunks) + 1})", body, (chunk_start, cursor)))
+            buf = []
+            buf_len = 0
+            chunk_start = p_idx
+        if not buf:
+            chunk_start = p_idx
+        if len(p) > max_chunk_chars:
+            for offset in range(0, len(p), max_chunk_chars):
+                piece = p[offset:offset + max_chunk_chars]
+                chunks.append((
+                    f"{base_title} (part {len(chunks) + 1})",
+                    piece,
+                    (p_idx + offset, p_idx + offset + len(piece)),
+                ))
+            cursor = p_idx + len(p)
+            chunk_start = cursor
+            continue
+        buf.append(p)
+        buf_len += len(p) + (2 if len(buf) > 1 else 0)
+        cursor = p_idx + len(p)
+    if buf:
+        body = "\n\n".join(buf)
+        label = base_title if not chunks else f"{base_title} (part {len(chunks) + 1})"
+        chunks.append((label, body, (chunk_start, len(stripped))))
+    return chunks
+
+
 def _document_sections(transcript: str):
     """Split markdown on ## section headers for document-mode ingestion.
 
@@ -167,6 +227,9 @@ def _document_sections(transcript: str):
         title = m.group(1).strip()
         start = m.start()
         sections.append((title, start, m.end()))
+
+    if not sections:
+        return False, []
 
     results = []
     first_start = sections[0][1]
@@ -1339,6 +1402,13 @@ class LLMExtractor:
         _warn_unrecognized_kinds(seen_kinds)
 
         if not all_point_ids:
+            self._last_result = {
+                "points": 0,
+                "operators": 0,
+                "sections": len(sections),
+                "point_ids": [],
+                "failed_sections": failed,
+            }
             return
 
         # Batch relation extraction
@@ -1392,16 +1462,26 @@ class LLMExtractor:
                                max_sections: int = 0,
                                max_points_per_batch: int = 40,
                                skip_on_failure: bool = False,
-                               domain: str | None = None) -> dict:
-        """Extract Points + IMPL/NAND from a markdown document.
+                               domain: str | None = None,
+                               allow_plain_text: bool = False,
+                               default_section_title: str = "Document") -> dict:
+        """Extract Points + IMPL/NAND from a markdown or plain-text document.
+
+        When ``allow_plain_text=True`` (#15761), documents without ``## ``
+        markdown headers are synthesized into balanced paragraph sections
+        instead of returning 0 points.
 
         Returns: {"points": N, "operators": M, "sections": S,
                   "point_ids": [...], "failed_sections": [...]}
         """
         is_doc, doc_sections = _document_sections(text)
-        if not is_doc:
-            return {"points": 0, "operators": 0, "sections": 0,
-                    "point_ids": [], "failed_sections": []}
+        if not is_doc or not doc_sections:
+            if allow_plain_text:
+                doc_sections = _plain_text_sections(
+                    text, default_title=default_section_title)
+            if not doc_sections:
+                return {"points": 0, "operators": 0, "sections": 0,
+                        "point_ids": [], "failed_sections": []}
         self._run_document(doc_sections, source_id, api,
                             max_utterances=max_sections,
                             max_points_per_batch=max_points_per_batch,
@@ -1820,29 +1900,25 @@ def extract_from_document(
     max_points_per_batch: int = 40,
     skip_on_failure: bool = False,
     domain: str | None = None,
+    allow_plain_text: bool = False,
+    default_section_title: str = "Document",
 ) -> dict:
-    """Extract Points + IMPL/NAND from a markdown document.
+    """Extract Points + IMPL/NAND from a markdown or plain-text document.
 
     Returns: {"points": N, "operators": M, "sections": S,
               "point_ids": [...], "failed_sections": [...]}
     """
     extractor = LLMExtractor(point_model, relation_model)
-    is_doc, doc_sections = _document_sections(text)
-    if not is_doc:
-        return {"points": 0, "operators": 0, "sections": 0,
-                "point_ids": [], "failed_sections": []}
-    extractor._run_document(
-        doc_sections, source_id, api,
-        max_utterances=max_sections,
+    return extractor.extract_from_document(
+        text, source_id, api,
+        authored_by=authored_by,
+        max_sections=max_sections,
         max_points_per_batch=max_points_per_batch,
         skip_on_failure=skip_on_failure,
-        authored_by=authored_by,
         domain=domain,
+        allow_plain_text=allow_plain_text,
+        default_section_title=default_section_title,
     )
-    return getattr(extractor, "_last_result", {
-        "points": 0, "operators": 0, "sections": 0,
-        "point_ids": [], "failed_sections": [],
-    })
 
 
 def extract_conversation_entities(
