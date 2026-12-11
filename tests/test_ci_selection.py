@@ -19542,28 +19542,51 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # `!cancelled()` means "success OR failure", so it PRESERVES the #6142/#11063
     # behaviour (a red suite still saves, and still prunes before saving) while
     # excluding the one status that must not start a write. An OMITTED `if:` is
-    # accepted (GitHub's default `success()` is strictly narrower); `always()` is
-    # not, and neither is an unnegated `cancelled()`.
+    # accepted (GitHub's default `success()` is strictly narrower); an unnegated
+    # `cancelled()` is not, and neither is any even number of negations on it.
+    # `always()` is refused as a HOUSE RULE, not as a hazard claim: bare `always()`
+    # does run on a cancelled run, while `always() && !cancelled()` is safe but
+    # re-arms the `grep 'always()'` false positive this fix has to survive.
     def _cancel_guarded(gate: str) -> bool:
         """Does this step's `if:` refuse to run on an already-CANCELLED job?
 
-        True for `!cancelled()`, `!cancelled() && …`, and an omitted `if:`
-        (default `success()`). False for `always()`, `always() && !cancelled()`,
-        `cancelled()`, `!!cancelled()` and `failure() || cancelled()`.
+        True for `!cancelled()`, `!cancelled() && …`, `!(cancelled())` and an
+        omitted `if:` (default `success()`, strictly narrower). False for bare
+        `cancelled()`, `failure() || cancelled()`, and every spelling whose
+        effective polarity is an EVEN negation count — `!!cancelled()` and
+        `!(!cancelled())` both mean `cancelled()`.
+
+        `always() && !cancelled()` is cancellation-SAFE and is refused anyway: the
+        census keeps ONE spelling so the `grep 'always()'` audit stays clean and a
+        later edit that drops the `!cancelled()` term cannot re-introduce the
+        defect silently (#15856). The refusal says so, and never claims such a
+        gate can start on a cancelled run.
         """
         if re.search(r"\balways\s*\(", gate, re.IGNORECASE):
             return False
-        # Normalise negation so `! cancelled()` and `!!cancelled()` read alike:
-        # the first is a valid spelling (YAML needs the `${{ … }}` wrapper, not
-        # the glue), the second is a no-op double negation meaning `cancelled()`.
-        norm = re.sub(r"!\s+", "!", gate)
-        while "!!" in norm:
-            norm = norm.replace("!!", "")
-        # `(?<![!])` — an UNNEGATED `cancelled()` anywhere in the expression is a
-        # red: `failure() || cancelled()` runs precisely on the status this arm
-        # exists to exclude, while a substring search for `cancelled()` is
-        # satisfied by the correct `!cancelled()` too.
-        return not re.search(r"(?<![!])\bcancelled\s*\(", norm, re.IGNORECASE)
+        # Polarity is counted ACROSS parentheses, never by adjacency. A juxtaposed
+        # `!!` collapse reads `!(!cancelled())` as NEGATED when it is the bare
+        # `cancelled()` (a FAIL-OPEN), and `!(cancelled())` as unnegated when it is
+        # the safe negation (a false red) — both measured on this arm (#15865
+        # review, P3). Walk backwards from each `cancelled(` over whitespace and
+        # parens and count the `!`s.
+        for call in re.finditer(r"\bcancelled\s*\(", gate, re.IGNORECASE):
+            negations = 0
+            i = call.start() - 1
+            while i >= 0:
+                ch = gate[i]
+                if ch in " \t\r\n()":
+                    i -= 1
+                elif ch == "!":
+                    negations += 1
+                    i -= 1
+                else:
+                    break
+            if negations % 2 == 0:
+                # Bare `cancelled()` — `failure() || cancelled()` included — or an
+                # even negation count, which is the same truth value.
+                return False
+        return True
 
     cancel_writers = []
     for job_id, job_def in wf["jobs"].items():
@@ -19583,17 +19606,37 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "a table that stops matching silently stops enforcing).")
     for job_id, st in cancel_writers:
         gate = str(st.get("if") or "").strip()
+        if re.search(r"\balways\s*\(", gate, re.IGNORECASE):
+            # ⛔ DO NOT ASSERT A FALSE CONDITION (#15865 review, P3). `always() &&
+            # !cancelled()` CANNOT start on a cancelled run — refusing it is a
+            # house-style call, and `deploy-hosted.yml` / `consent-key-drift.yml`
+            # already use that spelling deliberately for other steps. Saying it
+            # "can start on a CANCELLED run" would be false, and a red that lies
+            # about the risk is the #12069 class this repo already fixed once.
+            why = (
+                "it carries `always()`, which this census refuses by HOUSE RULE: "
+                "`!cancelled()` is the one spelling. `always() && !cancelled()` is "
+                "cancellation-SAFE, but it re-arms the `grep 'always()'` false "
+                "positive this audit exists to survive, and a later edit that "
+                "drops the `!cancelled()` term would re-introduce the defect with "
+                "nothing left to catch it.")
+        else:
+            why = (
+                "its `cancelled()` term is unnegated — or negated an even number "
+                "of times (`!!cancelled()`, `!(!cancelled())`), which is the same "
+                "truth value — so the step RUNS on an already-cancelled run.")
         assert _cancel_guarded(gate), (
-            f"`{job_id}`'s cache write {st.get('name')!r} can start on a CANCELLED "
-            f"run: `if: {gate}`. #15856: a cache save started after cancellation is "
-            "doomed — `Runner.Listener` SIGKILLs `Runner.Worker` at its "
-            "cancellation timeout (exit 137), the orphan sweep never runs, and the "
-            "just-started `save-only/index.js` is reparented to PID 1 and spins CPU "
-            "forever. Use `if: ${{ !cancelled() && … }}`: it still runs on success "
-            "AND failure (a RED suite keeps saving, #6142/#11063) and skips only "
-            "cancelled. ⛔ This does NOT cover teardown that holds a HOST resource: "
-            "`Stop FalkorDB services (#6673)` keeps `always()` on purpose — a "
-            "container left holding memory is a host-level fault, not a cache write.")
+            f"`{job_id}`'s cache write {st.get('name')!r} is not "
+            f"`!cancelled()`-gated: `if: {gate}` — {why} "
+            "#15856: a cache save started after cancellation is doomed — "
+            "`Runner.Listener` SIGKILLs `Runner.Worker` at its cancellation timeout "
+            "(exit 137), the orphan sweep never runs, and the just-started "
+            "`save-only/index.js` is reparented to PID 1 and spins CPU forever. Use "
+            "`if: ${{ !cancelled() && … }}`: it still runs on success AND failure "
+            "(a RED suite keeps saving, #6142/#11063) and skips only cancelled. "
+            "⛔ This does NOT cover teardown that holds a HOST resource: `Stop "
+            "FalkorDB services (#6673)` keeps `always()` on purpose — a container "
+            "left holding memory is a host-level fault, not a cache write.")
 
     # The HF key takes the READ-ONLY remedy: three sibling jobs write it.
     hf_here = [s for s in steps if "~/.cache/huggingface" in _path_of(s)]
