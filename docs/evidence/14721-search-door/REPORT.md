@@ -12,7 +12,7 @@ reached `recall(mode="state")` only; the door the defect was **reported on** —
 | Lane | `fix/14721-search-door` |
 | Graph | `xv14721_search_door` on this lane's own private FalkorDB (`fdb-lane-f9c6ac1d9f`, `127.0.0.1:16392`) |
 | Corpus | `docs/evidence/14592-operating-model-validation/corpus/corpus.json` — the committed corpus, unchanged |
-| Writes | `TortoiseSDK.mine_knowledge_from_session` (ingest) + `TortoiseSDK.supersede_knowledge` (the replacement) |
+| Writes | `TortoiseSDK.mine_knowledge_from_session` (ingest; retired forward into `ingest_knowledge` by #15842 — the recorded run predates it) + `TortoiseSDK.supersede_knowledge` (the replacement) |
 | Reads | `TortoiseSDK.search_knowledge` — the product door (see §2 for why not an MCP tool) |
 
 ---

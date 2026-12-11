@@ -2481,7 +2481,14 @@ def approved_methods(rev: str | None = None) -> set[str]:
         for node in tree.body:
             if isinstance(node, ast.Assign) and any(
                     isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets):
-                return set(ast.literal_eval(node.value)) - {"Tortoise"}
+                try:
+                    return set(ast.literal_eval(node.value)) - {"Tortoise"}
+                except (ValueError, TypeError):
+                    # A COMPUTED `__all__` (a call, a name, a comprehension) is not a literal.
+                    # Fall through to the refusal below instead of letting ValueError escape: in
+                    # this tool exit 1 means "typed references survive", so an uncaught exception
+                    # would report a malformed historical declaration as a SWEEP FAILURE.
+                    break
         raise SystemExit(
             f"no top-level `__all__` literal in tortoise/__all__.py at {rev!r} — the approved "
             "surface cannot be read from that tree.")

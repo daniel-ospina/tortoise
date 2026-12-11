@@ -1940,7 +1940,7 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # of the floor: it compares the DERIVED map's size against `SWEEP_NAMES` (a map of
              # the wrong size is `VACUOUS CHECK`, exit 2, on every PR), so a re-pin that moved
              # `SWEEP_BASE` and `SWEEP_NAMES` together (66 -> 60) stays GREEN there. The literal
-             # `SWEEP_NAMES == 67` floor is pinned ONLY by the depth-0 `assert` inside
+             # `SWEEP_NAMES == 66` floor is pinned ONLY by the depth-0 `assert` inside
              # `test_the_pinned_base_still_derives_the_whole_batch`, which this row still does
              # NOT recover on a PR: that arm is `_base_is_readable`-gated on `SWEEP_BASE`, so it
              # SKIPS on the `fetch-depth: 1` `test` job the row selects. The arm's
