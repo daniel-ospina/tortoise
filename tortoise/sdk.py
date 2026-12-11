@@ -45808,12 +45808,15 @@ class TortoiseSDK:
         measured: a pre-#6151 mitigation that acquires the marker only on an
         existing-point re-stamp would lose it exactly as ``credibility`` does.
 
-        The ``credibility`` half is the SAME class as the pre-existing
-        ``set_point_baseline`` gap (see its #2884 note: ``ep_alpha`` /
-        ``ep_beta`` / ``baseline_set`` / ``baseline_source`` are in
-        ``_POINT_DENY`` and no journaled event carries them — while since
-        #13207 ``baseline_alpha``/``baseline_beta`` are journaled at CREATE and
-        only their CLEAR is unjournaled). Closing it is NOT a small, safe change: it needs
+        The ``credibility`` half is a NARROWER class than the
+        ``set_point_baseline`` gap it used to share: since #13207 that writer
+        journals its own outcome (a ``PointRevised`` carrying the pair, its
+        token and the ``credibility`` CLEAR), so only a label this stamp SETS on
+        an existing point is still unrecorded. ``ep_alpha`` / ``ep_beta`` /
+        ``baseline_set`` also remain in ``_POINT_DENY`` with no record stating
+        them (``baseline_source`` IS carried by that revision record and folded
+        by both replay arms; what still drops it is the PointAdded PASSTHROUGH,
+        which has no explicit token clause). Closing that remainder is NOT a small, safe change: it needs
         either a second ``PointAdded`` for a point that already exists
         (mis-stating a re-write as a creation, with the pass-1a creation
         boundary reading it as delete→recreate) or an open-set fold in
@@ -45950,11 +45953,11 @@ class TortoiseSDK:
         # `baseline_source` flipped to `inherited-from-source` — the author's
         # value silently overwritten in both cases.
         #
-        # The clear rides the SAME statement as the baseline, so it shares the
-        # baseline's journal class exactly: no new event, and `credibility`
-        # joins `ep_alpha`/`baseline_*` in the documented live≠rebuild residual
-        # below (this method emits no `PointAdded`/`PointRevised` at all) — the
-        # gap is neither widened nor narrowed.
+        # #13207: the clear used to ride the SAME statement with NO event at
+        # all, so `credibility` joined `ep_alpha`/`baseline_*` in the documented
+        # live≠rebuild residual below. It is now JOURNALED — this method appends
+        # one `PointRevised` per committed row carrying the pair, the token and
+        # this clear — so the residual no longer covers it.
         #
         # `source=BASELINE_SOURCE_INHERITED` is the recompute's OWN write: it is
         # the derivation the label exists to enable, so it does NOT clear the
@@ -46128,9 +46131,10 @@ class TortoiseSDK:
         # `baseline_set` and `baseline_source`, and NO journaled event carries
         # those four — they are in `_POINT_DENY`, so the PointAdded passthrough
         # drops them, and `_REPLAY_GAP_PROPS` restores only synthetic
-        # graph-only ids. An author-set baseline is therefore LOST on rebuild
-        # (and `_hydrate_evidence` then finds no prior, refusing the next EP
-        # run). That is a pre-existing gap this fix deliberately does not
+        # graph-only ids. The PRIOR a rebuild sees is therefore incomplete (the
+        # pair survives, its token does not — see the #13207 update below), and
+        # `_hydrate_evidence` finds no `baseline_set` row. That is a pre-existing
+        # gap this fix deliberately does not
         # widen into: journaling an EP prior is a design decision (the E3
         # pre-write writes `ep_alpha`/`ep_beta` CONDITIONALLY on the
         # pre-existing `baseline_set`, so the correct payload is the
@@ -46139,19 +46143,25 @@ class TortoiseSDK:
         #
         # ⛔ #13207 UPDATE TO THIS SCOPE NOTE: the AUTHOR-SET pair itself
         # (`baseline_alpha`/`baseline_beta`) is no longer in `_POINT_DENY`. It
-        # is JOURNALED at CREATE (`_baseline_create_fields`), so the replayed
+        # is JOURNALED at CREATE (`_baseline_create_fields`) so the replayed
         # property map matches the live one — `test_7951_create_point_outbox
-        # .py` measured the deny-list version 2 keys short. What remains
-        # unjournaled is THIS statement's CLEAR, so a point moved to
-        # `inherited-from-source` still has a journal whose last word is the
-        # superseded prior; that half is excluded from the consistency
-        # COMPARISON PER POINT
-        # (`consistency._CONDITIONAL_EXCLUSION_REASONS`) rather than dropped
-        # from the replay. A RECORD-sourced rebuild does not read these off the
-        # journal at all — it hydrates from the record's PRIMARY triple
-        # (`projection._hydrate_rebuilt_point_baselines`). So the "LOST on
-        # rebuild" sentence above now holds only for the post-create explicit
-        # baseline whose clear this note describes.
+        # .py` measured the deny-list version 2 keys short — AND this statement
+        # now journals its own OUTCOME too (the `PointRevised` below), so a
+        # post-create explicit write and the inherited CLEAR are both recorded.
+        # That second half is what lets `consistency` compare the pair
+        # UNCONDITIONALLY: before it, the journal's last word here could be a
+        # superseded prior (or silent where a live-only write bound one), so the
+        # checker had to exclude the pair per point — which made an out-of-band
+        # `SET n.baseline_alpha` on a faithful graph read as clean.
+        # The SCOPE residual that REMAINS: `ep_alpha`, `ep_beta` and
+        # `baseline_set` are still `_POINT_DENY` and no record states them, and
+        # `baseline_source` — although this record now carries it and both
+        # replay arms fold it (`projection._apply_one` / `_revise_point`) — is
+        # still dropped by the PointAdded PASSTHROUGH, so a point whose only
+        # source of the token is its create snapshot rebuilds without it (the
+        # pair is then inert; stated at `projection._hydrate_rebuilt_point_
+        # baselines`). A RECORD-sourced rebuild does not read any of it off the
+        # journal at all — it hydrates from the record's PRIMARY triple.
         #
         # ⛔ #11702: the mirror IS journaled, because this statement now MOVES
         # it (`n.confidence = $c` above). Leaving it out made live and rebuilt
@@ -46170,10 +46180,64 @@ class TortoiseSDK:
             # `belief_value` for the same reason the `c` param is.
             _mirror = belief_value(posterior_alpha=alpha, posterior_beta=beta,
                                    round_to=4)
+            # ── #13207: the WRITE ITSELF is journalled (§17.1) ──
+            # The pair and the `credibility` clear this statement performs used
+            # to have NO record. That is what made the consistency gate unable
+            # to compare them: the journal's last word could be a superseded
+            # prior (the inherited CLEAR), or silent where a LIVE-ONLY write had
+            # bound one (the public `tortoise_set_point_baseline` tool, the
+            # idempotent re-mitigation, a dedup hit) — and a PROMOTION snapshot
+            # then laundered that live-only value into the journal, so a
+            # FAITHFUL graph reported `divergence=content` and its offered
+            # remedy ("replay the journal") reinstated the superseded prior
+            # (review cycle 4, reproduced). One record per committed row fixes
+            # the class instead of the symptom: the journal's last word IS the
+            # live value again.
+            #
+            # Payload = the statement's OUTCOME, never its inputs: a NON-
+            # author-set source CLEARS the pair (`n.baseline_alpha = null`
+            # drops the property), so the record states the clear as `None`,
+            # which both folds already treat as the documented clear. The
+            # `credibility` clear rides only its own source classes (`source !=
+            # inherited` is exactly the clause above), so the recompute's own
+            # write does NOT journal a label clear it does not perform.
+            #
+            # ORDER: emitted AFTER the `written` check, unlike the capture
+            # provenance stamp (which journals first). The difference is
+            # deliberate: every refusal path above pops the in-memory prior and
+            # RAISES, so a record appended before the statement would assert a
+            # baseline the graph does not hold — the journal must never LEAD the
+            # graph. A crash between the write and this append leaves the
+            # pre-#13207 shape (live holds it, the journal does not), which the
+            # checker reports rather than a value no graph ever held.
+            _author_set = source == BASELINE_SOURCE_SET_BY_AUTHOR
+            # The COMPLETE triple, not just its numeric half: `public.point`
+            # pairs the columns (`chk_point_baseline_complete`), so a record
+            # PATCH carrying an orphaned pair is OMITTED by
+            # `record_projection._normalize_point_baseline` — the record would
+            # stay stale, which is the cycle-4 P2 shape (`rp.replay_plan` giving
+            # the record `1.1/1.0` while the graph held `0.6/0.4`). The token
+            # names the class, so it is the piece that makes the pair legible to
+            # the record at all.
+            #
+            # ⛔ This does NOT un-deny `baseline_source` in `_POINT_DENY`: the
+            # PointAdded PASSTHROUGH still drops it (a caller-supplied token in
+            # a create payload is a forgery surface — `EventAPI.add_point`
+            # journals caller fields verbatim), while the REVISION arms fold it
+            # explicitly, exactly as `posterior_alpha`/`lastDreamedAt` are
+            # deny-listed yet restored from `ConfidenceChanged`.
+            _revision: dict[str, Any] = {
+                "baseline_source": source,
+                "baseline_alpha": alpha if _author_set else None,
+                "baseline_beta": beta if _author_set else None,
+            }
+            if source != BASELINE_SOURCE_INHERITED:
+                _revision["credibility"] = None
             for row in written:
                 self._emit_event(
                     "ConfidenceChanged", id=row[0], confidence=_mirror,
                     posterior_alpha=None, posterior_beta=None)
+                self._emit_event("PointRevised", id=row[0], **_revision)
         # Dreaming (#85, P1): a baseline change alters the prior — neighbors
         # whose confidence derived from this claim are now stale.
         self._mark_dirty([claim_id])

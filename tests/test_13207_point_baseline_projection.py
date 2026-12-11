@@ -131,8 +131,9 @@ def test_a_system_default_point_produces_no_storable_triple(armed):
     # rather than omitting the columns (an omitted column is one an UPDATE never
     # touches, so a carried token would leave a stale author triple in the row).
     # ⛔ Scope: this is the SHAPE rule, not the author-set → inherited transition
-    # — that producer journals no event, so its row is not cleared (the residual
-    # stated in `record_projection._normalize_point_baseline`).
+    # — that producer uses the same normalisation from the other side, and it is
+    # exercised by `test_an_inherited_recompute_does_not_red_the_consistency_gate`
+    # (the writer journals the recomputable token, so the row is CLEARED).
     assert _baseline_columns(snapshot) == {
         "baseline_source": None, "baseline_alpha": None, "baseline_beta": None}
 
@@ -328,24 +329,18 @@ def test_an_inherited_recompute_does_not_red_the_consistency_gate(armed):
     """A FAITHFUL graph is not reported as diverged after a recompute (#13207).
 
     The producer that moves an author-set point to `inherited-from-source`
-    clears the pair LIVE and journals no event carrying the clear, so the
-    checker's `derived == replay(journal)` comparison cannot see it. While the
-    pair was merely DECLARED and absent from `consistency._EXCLUSION_REASONS`, a
-    FAITHFUL graph reddened `check_consistency` on `fields: ['baseline_alpha',
-    'baseline_beta']`, and the repair it prints — "replay the journal" —
-    reproduces exactly the superseded pair, so the operator's only offered
-    action reinstated a prior the graph had discarded.
+    CLEARS the pair live, and it journals that outcome
+    (`set_point_baseline`'s own `PointRevised`), so the checker's
+    `derived == replay(journal)` comparison sees the same value the graph holds.
 
-    The names are NOT deny-listed, and `test_7951_create_point_outbox.py` is why:
-    since #13207 the producer JOURNALS the pair, so denying it made the replayed
-    property map diverge from the live one by two keys. The unjournaled CLEAR is
-    therefore answered where the codebase answers `ep_dirty`'s identical shape —
-    excluded from the COMPARISON for THAT POINT only
-    (`consistency._CONDITIONAL_EXCLUSION_REASONS`, gated on the journal's own
-    last word by `_baseline_pair_skip`), not from the passthrough. This test is
-    the DISCRIMINATING half of that pairing: a per-point skip that fails to fire
-    reddens it, and `test_an_out_of_band_author_prior_write_is_reported` is the
-    other half — a STATIC exclusion of the same names reddens that one.
+    ⛔ THIS IS THE LEG THAT KEEPS THE RECORD IN PLACE. Before the write was
+    journaled, this shape could only be handled by EXCLUDING the pair from the
+    comparison — and an exclusion cannot tell a faithful graph from an
+    out-of-band rewrite of the same property, which is the one value #13207
+    exists to protect (`test_an_out_of_band_author_prior_write_is_reported` is
+    the other half: it reds if the pair is ever excluded again). Denying the
+    names instead would break `test_7951_create_point_outbox.py`, which measures
+    the replayed property map against the live one.
     """
     sdk, log = armed
     url = "https://doi.org/10.9999/inherit-13207"
@@ -361,18 +356,29 @@ def test_an_inherited_recompute_does_not_red_the_consistency_gate(armed):
     assert node.get("baseline_alpha") is None
     assert node["ep_alpha"] is not None
 
+    # ...and the journal states the SAME transition, which is why the checker
+    # has nothing to exclude.
+    revisions = [r for r in log.read_all()
+                 if r.get("type") == "PointRevised"
+                 and r.get("id") == point["id"]
+                 and "baseline_source" in r]
+    assert revisions, "the inherited recompute was not journaled"
+    assert revisions[-1]["baseline_source"] == "inherited-from-source"
+    assert revisions[-1]["baseline_alpha"] is None
+
     result = check_consistency(str(log.path), sdk._get_proj())
     assert result["ok"], result.get("divergent_points")
 
 
 def test_an_out_of_band_author_prior_write_is_reported(armed):
-    """A graph-only write to the AUTHOR prior IS a divergence (#13207 review 5).
+    """A graph-only write to the AUTHOR prior IS a divergence (#13207).
 
-    The unjournaled CLEAR is the only shape the per-point exclusion answers. On a
-    `set-by-author` point the journal DOES carry the pair (the `PointAdded`
-    snapshot), so the comparison must stay ACTIVE there: `baseline_alpha` is the
-    PRIMARY value #13207 exists to protect, and a STATIC exclusion — the first
-    shape of this fix — read an out-of-band rewrite of it as a clean graph.
+    `baseline_alpha` is the PRIMARY value #13207 exists to protect, and the
+    journal now states every value the producer writes, so there is NO shape in
+    which the pair may be excluded from the comparison: an out-of-band rewrite is
+    a write the journal did not record, and must be reported as one. The earlier
+    per-point exclusion read this exact graph as clean (measured in review), so
+    this leg is the guard against reintroducing any exclusion.
     """
     sdk, log = armed
     point = sdk._create_point("statement", "an authored claim",
@@ -381,8 +387,7 @@ def test_an_out_of_band_author_prior_write_is_reported(armed):
     assert node["baseline_source"] == "set-by-author"
     assert node["baseline_alpha"] == node["ep_alpha"]
 
-    # Out of band: no journal event states this, and the point has NOT moved off
-    # the author-set prior — so the exclusion must not fire for it.
+    # Out of band: no journal event states this.
     sdk._get_proj().g._query(
         "MATCH (n:Point {id:$id}) SET n.baseline_alpha = 99.0",
         params={"id": point["id"]})
@@ -393,16 +398,18 @@ def test_an_out_of_band_author_prior_write_is_reported(armed):
     assert "baseline_alpha" in named.get(point["id"], []), result["divergent_points"]
 
 
-def test_an_explicit_post_create_baseline_write_does_not_red_the_gate(armed):
-    """A post-create explicit prior write is FAITHFUL and must not red (#13207).
+def test_a_post_create_baseline_write_is_journaled_and_reaches_the_record(armed):
+    """The prior set AFTER creation is recorded, and `public.point` learns it.
 
-    `_set_point_baseline` (the public `tortoise_set_point_baseline` tool, and
-    `mitigate_operator`'s re-assert on an existing mitigation) binds the pair
-    LIVE on a point whose `PointAdded` snapshot carried none, and journals no
-    event. The journal is therefore SILENT about the pair — not wrong about it —
-    so the comparison must not fire. A live-token-only gate did fire here and
-    reported `divergence="content"`, whose offered remedy ("replay the journal")
-    discards the author's prior; that is the measured shape this leg pins.
+    `_set_point_baseline` (the public `tortoise_set_point_baseline` tool,
+    `mitigate_operator`'s re-assert on an existing mitigation, a dedup hit) used
+    to bind the pair LIVE with no event at all. That made the record's PRIMARY
+    triple go STALE: the row kept the prior from the point's creation while the
+    graph held a newer one, so a record-sourced rebuild reinstated a superseded
+    prior (measured in review: the record planned `1.1/1.0` against a live
+    `0.6/0.4`). The writer now journals its own outcome, and this leg pins both
+    halves of that — the graph/replay agreement AND the statement the record
+    layer gets.
     """
     sdk, log = armed
     point = sdk._create_point("statement", "a claim whose prior is set later")
@@ -412,6 +419,45 @@ def test_an_explicit_post_create_baseline_write_does_not_red_the_gate(armed):
     node = sdk._get_point(point["id"])
     assert node["baseline_source"] == "set-by-author"
     assert node["baseline_alpha"] == pytest.approx(0.6)
+
+    # The replayed view agrees with the live graph, so a faithful graph is clean.
+    assert check_consistency(str(log.path), sdk._get_proj())["ok"]
+
+    # ...and the record's own statement carries the complete triple. A pair
+    # WITHOUT its token is an orphan `chk_point_baseline_complete` requires the
+    # record to refuse, which is how the row stayed stale before.
+    plan = rp.replay_plan(log.read_all(), org_id="o", graph_id="g")
+    patches = [st for st in plan
+               if "public.point" in getattr(st, "sql", "")
+               and "baseline_alpha" in getattr(st, "sql", "")]
+    assert patches, "the record layer was not told about the prior write"
+    assert any(0.6 in tuple(getattr(st, "params", ()) or ())
+               and "set-by-author" in tuple(getattr(st, "params", ()) or ())
+               for st in patches), [getattr(st, "params", None) for st in patches]
+
+
+def test_a_promotion_does_not_launder_a_superseded_prior(armed):
+    """A draft promoted mid-sequence keeps replay == live (#13207 review 4, P1).
+
+    The promotion SNAPSHOT is taken from the live node, so it carries whatever
+    pair the graph holds at that moment — including one bound by a LIVE-ONLY
+    write. With the write journaled the snapshot is simply one more truthful
+    record; without it the snapshot LAUNDERED a live-only pair into the journal,
+    and a later prior write left the journal's last word at the promoted value,
+    so a FAITHFUL graph reported `divergence=content` and its offered remedy
+    ("replay the journal") reinstated the superseded prior. This is the exact
+    sequence the reviewer reproduced, kept as the regression.
+    """
+    sdk, log = armed
+    point = sdk._create_point("statement", "a draft claim", status="draft")
+    sdk._set_point_baseline(point["id"], 0.6, 0.4)
+    sdk._promote_point(point["id"])
+    sdk._set_point_baseline(point["id"], 0.7, 0.3)
+
+    node = sdk._get_point(point["id"])
+    assert node["baseline_source"] == "set-by-author"
+    assert node["baseline_alpha"] == pytest.approx(0.7)
+    assert node["baseline_beta"] == pytest.approx(0.3)
 
     result = check_consistency(str(log.path), sdk._get_proj())
     assert result["ok"], result.get("divergent_points")

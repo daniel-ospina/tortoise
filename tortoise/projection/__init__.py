@@ -5196,24 +5196,24 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
     ⛔ RESIDUAL THIS ARM CANNOT CLOSE, stated because it is the one shape where
     the arm is not obviously right: the record can only carry what the journal
     carried, and the producer that moves an AUTHOR-SET point to
-    `inherited-from-source` does NOT journal it — `_apply_source_inheritance`
-    calls `_set_point_baseline`, whose own scope note records that `ep_alpha`,
-    `ep_beta`, `baseline_set` and `baseline_source` are all in `_POINT_DENY`, so
-    "NO journaled event carries those four" (`sdk.py`, the `#2884 A4` note) — and
-    the `baseline_alpha`/`baseline_beta` CLEAR the same statement performs is
-    equally unjournaled (the PAIR itself IS journaled at create, which is why it
-    is not deny-listed; the CLEAR is the half with no event, and it is excluded
-    from the consistency COMPARISON for a point that has MOVED off the author-set
-    prior (`consistency._CONDITIONAL_EXCLUSION_REASONS` / `_baseline_pair_skip`). A record that never learned of the
-    transition still holds the author triple, so this arm restores the prior the
-    live graph has since superseded. The
+    `inherited-from-source` DOES journal the transition — `_apply_source_
+    inheritance` calls `_set_point_baseline`, which appends a `PointRevised`
+    carrying the statement's outcome (the pair cleared, `credibility` cleared),
+    so the journal states the new value. `ep_alpha`, `ep_beta` and
+    `baseline_set` remain in `_POINT_DENY` and no record carries them
+    (`baseline_source` IS carried by that record and folded by the replay arms,
+    but the PointAdded passthrough still drops it). A RECORD that never learned
+    of the transition still holds the author triple, so this arm restores the
+    prior the live graph has since superseded. The
     alternative — leaving the point uncalibrated as pre-#13207 rebuilds did — is
     the louder failure but not a better record: the record's truth IS the
-    author triple, and the defect is the unjournaled write, not the hydration.
-    Stated as a residual rather than gated, because NO on-record witness of that
-    transition exists to gate on: the `(None, None, None)` clear in
-    `record_projection._normalize_point_baseline` fires only where a SNAPSHOT
-    carries the recomputable token, which this producer never emits.
+    author triple, and the defect was the unjournaled write, not the hydration.
+    ⛔ THE WINDOW IS NOW THE HISTORICAL ONE, and it is stated rather than gated:
+    since #13207 journals the transition, `record_projection._normalize_point_
+    baseline` DOES clear the row when it meets the recomputable token, so a
+    record written after this writer records it cannot hold the superseded
+    triple. What remains is a row materialised BEFORE the writer recorded it
+    (and not yet re-replayed), where no on-record witness exists to gate on.
     """
     # Local imports (#13207): `sdk` imports this module, so the constant is read
     # at CALL time rather than binding an import cycle at module load.
@@ -8031,6 +8031,7 @@ def journal_mint_write_ahead(graph_name: str) -> None:
 
 # ── Mixins ────────────────────────────────────────────────────────────────
 from tortoise.projection.entities import (  # noqa: E402, I001
+    AUTHOR_BASELINE_PROPS,
     BELIEF_BOOL_PROPS,
     BELIEF_PROPS,
     _belief_bool_value_ok,
@@ -10768,6 +10769,45 @@ def _apply_one(points: dict[str, dict], ev: dict,
             for _bk in BELIEF_PROPS:
                 if _bk in ev and _belief_prop_value_ok(_bk, ev[_bk]):
                     p[_bk] = ev[_bk]
+            # #13207: the AUTHOR-SET prior's pair, and the `credibility` CLEAR
+            # that rides the same write. `set_point_baseline` journals its own
+            # outcome (one `PointRevised` per committed row), so this fold is
+            # what makes the journal's last word the live value again — without
+            # it the checker had to EXCLUDE the pair per point, which is exactly
+            # how an out-of-band `SET n.baseline_alpha = 99.0` on an otherwise
+            # faithful graph read as clean (review cycle 5, P2-1, measured).
+            # Presence-conditional and gated by the SAME numeric gate the belief
+            # keys use: `None` is the journaled CLEAR (the writer's
+            # `n.baseline_alpha = null` drops the property, and
+            # `_canonical_point_fields` drops a `None` on BOTH sides), while a
+            # corrupt line's bool/non-finite/string operand DROPS rather than
+            # aborting the recovery pass.
+            for _ab in AUTHOR_BASELINE_PROPS:
+                if _ab in ev and _belief_prop_value_ok(_ab, ev[_ab]):
+                    p[_ab] = ev[_ab]
+            # The TOKEN that gives the pair its meaning. Held in `_POINT_DENY`
+            # for the create PASSTHROUGH (a caller-supplied token in a
+            # `PointAdded` payload is a forgery surface) but explicitly folded
+            # from the revision record the producer writes — the same asymmetry
+            # `posterior_alpha`/`lastDreamedAt` already have. Without it the pair
+            # reaches the record as an ORPHAN, which
+            # `record_projection._normalize_point_baseline` correctly omits, so a
+            # post-create prior would never reach `public.point`.
+            _src = ev.get("baseline_source")
+            if isinstance(_src, str) and "baseline_source" in ev:
+                p["baseline_source"] = _src
+            # The #398 word LABEL's clear. `set_point_baseline` SUPERSEDES an
+            # authored word for its two frozen provenance classes, so it wrote
+            # `n.credibility = null` — with no record — while `credibility` IS
+            # compared, so any explicit write on a word-bearing point reddened a
+            # FAITHFUL graph (review cycle 4, P2, reproduced on the base too).
+            # A label VALUE is still NOT journaled here: `_stamp_authored_word`
+            # has its own documented live≠rebuild gap on the existing-point
+            # paths, which a revision arm cannot close without an open-set fold.
+            if "credibility" in ev:
+                _cred = ev["credibility"]
+                if _cred is None or isinstance(_cred, str):
+                    p["credibility"] = _cred
             # #5048: fold a revised mitigation strength — parity with
             # ``_revise_point`` (the graph fold). ``update_point(mid,
             # mitigation_strength=…)`` is the idempotent re-mitigation write;
@@ -24454,6 +24494,30 @@ class FalkorProjection(
                 if key in ev and _belief_prop_value_ok(key, ev[key]):
                     set_clauses.append(f"n.{key} = ${key}")
                     params[key] = ev[key]
+            # #13207: `set_point_baseline` journals its own outcome — the
+            # author-set PRIOR PAIR (or its CLEAR) and, for its two frozen
+            # provenance classes, the `credibility` label clear. Without these
+            # clauses a journal-only `rebuild_all` dropped a prior the live
+            # graph holds, which is the #5048 class and, worse here, the prior
+            # the record's PRIMARY triple carries. Presence-conditional with the
+            # SAME numeric gate the belief keys use: `None` is the journaled
+            # clear and `SET n.x = null` REMOVES the property live, so the fold
+            # must remove it too (a truthy-only clause would leave the
+            # superseded prior on the rebuilt node). `credibility` is a label
+            # string; its `None` is the same documented clear.
+            for key in AUTHOR_BASELINE_PROPS:
+                if key in ev and _belief_prop_value_ok(key, ev[key]):
+                    set_clauses.append(f"n.{key} = ${key}")
+                    params[key] = ev[key]
+            _src = ev.get("baseline_source")
+            if isinstance(_src, str) and "baseline_source" in ev:
+                set_clauses.append("n.baseline_source = $baseline_source")
+                params["baseline_source"] = _src
+            if "credibility" in ev:
+                _cred = ev["credibility"]
+                if _cred is None or isinstance(_cred, str):
+                    set_clauses.append("n.credibility = $credibility")
+                    params["credibility"] = _cred
 
         # #4042: every clause can now be suppressed at once (a superseded
         # props-only revision carrying no dims). FalkorDB rejects a `SET` with

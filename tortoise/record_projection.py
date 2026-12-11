@@ -3921,18 +3921,15 @@ def _normalize_point_baseline(props: Mapping[str, Any]) -> dict[str, Any]:
         token would leave a stale author triple in the record for ever and a
         record-sourced rebuild would hydrate the author's discarded prior back
         onto the graph — all-NULL is a legal row under both CHECKs.
-        ⛔ **SCOPE OF THAT GUARD, stated because an earlier cut of this
-        docstring claimed more than it delivers:** the cleared arm fires only
-        when a SNAPSHOT carries the recomputable token, and the one producer
-        that moves an author-set point to `inherited-from-source` does NOT
-        journal it — `_apply_source_inheritance` calls `_set_point_baseline`,
-        whose note records that `ep_alpha`, `ep_beta`, `baseline_set` and
-        `baseline_source` are all in `_POINT_DENY` so "NO journaled event
-        carries those four" (`sdk.py`, the `#2884 A4` scope note). A record
-        that never learns of the transition therefore still holds the author
-        triple, and a rebuild restores it. That residual belongs to the
-        unjournaled-recompute gap, not to this normalisation, and is tracked
-        where the writer records it.
+        ⛔ **SCOPE OF THAT GUARD:** the cleared arm fires when a payload carries
+        the recomputable token, and since #13207 the producer that moves an
+        author-set point to `inherited-from-source` DOES journal it —
+        `_apply_source_inheritance` calls `_set_point_baseline`, which appends a
+        `PointRevised` carrying the statement's outcome (token + pair cleared),
+        so this normalisation CLEARS the row on the transition instead of
+        leaving a stale triple for a record-sourced rebuild to hydrate back.
+        (`ep_alpha`/`ep_beta`/`baseline_set` stay in `_POINT_DENY` and no record
+        carries them; that residual is the writer's, not this normalisation's.)
       * **anything else** — a missing/unknown source, an orphaned pair, a
         non-finite or non-numeric operand, an incomplete author-set triple →
         the triple is OMITTED (not cleared) and ONE warning names what was in
