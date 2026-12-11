@@ -40,6 +40,7 @@ INSTALLER = os.path.join(
     "install-tortoise-skills.sh")
 DECIDE = os.path.join(SERVED, "tortoise-decide", "SKILL.md")
 WIZARD_DOC = os.path.join(REPO_ROOT, "docs", "onboarding.md")
+ONBOARD = os.path.join(REPO_ROOT, "tortoise", "onboarding", "SKILL.md")
 
 # #1652: the two skills this issue ships.
 NEW_SKILLS = ("research-domain", "analyse-for-contradictions")
@@ -237,6 +238,68 @@ def test_1652_served_skills_name_only_advertised_tools():
         "row must name the file, the destination and the upstream issue carrying "
         "the fix (see `config/served-skills-upstream.yml` for the mirror set — the rows "
         "this map once carried for them were the `#15762` re-cut's to shrink out).")
+
+
+# ── #15852: the ingest door, and the provenance door that does not exist ────
+
+# Every served skill that TELLS an agent how to put a document into the graph
+# must name the live door for it. `tortoise_ingest_knowledge(text=...)` is what
+# makes a README/roadmap/memo one call instead of N hand-transcribed claims, and
+# it is advertised (asserted above), so it is executable by any granted client.
+INGEST_DOC_SKILLS = (
+    ONBOARD,                                                    # authored here
+    os.path.join(SERVED, "how-to-use-tortoise", "SKILL.md"),     # upstream mirror
+    os.path.join(SERVED, "tortoise-decide", "SKILL.md"),        # upstream mirror
+)
+
+def test_15852_the_document_ingest_door_is_named_where_a_document_is_filed():
+    """#15852 — a served skill must name `tortoise_ingest_knowledge(text=...)`.
+
+    The defect class is an instruction that leaves the agent the only route it
+    was told about (create one claim at a time), so a whole-document ingest is
+    done by hand or not at all. The door is live on both transports, so a served
+    skill that omits it is an instruction missing a capability, not a choice.
+    """
+    for path in INGEST_DOC_SKILLS:
+        text = _read(path)
+        assert "tortoise_ingest_knowledge(" in text and "text=" in text, (
+            f"{os.path.relpath(path, REPO_ROOT)} must name the document ingest "
+            "door `tortoise_ingest_knowledge(text=...)` — agents file documents "
+            "by hand otherwise")
+
+
+def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
+    """#15852 — `extractedFrom` is a props field, NEVER a link relation.
+
+    `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED by the
+    server (`Unknown predicate: extractedFrom`), so any served skill that shows
+    it as the way to attach provenance hands the agent an unexecutable call.
+
+    The negative occurrences are the CORRECT guidance and must stay: three
+    mirrors and this repo's onboarding document the refusal explicitly (⛔ …
+    REFUSED), and deleting those would re-open the defect for the next reader.
+    So the rule is per LINE — a line may carry the call only when it also carries
+    a refusal marker on that same line.
+    """
+    offenders: dict[str, list[str]] = {}
+    for name in _served_skill_dirs():
+        path = os.path.join(SERVED, name, "SKILL.md")
+        for lineno, line in enumerate(_read(path).splitlines(), 1):
+            if 'tortoise_link_entities(relation="extractedFrom"' not in line:
+                continue
+            if "REFUSED" in line or "⛔" in line:
+                continue
+            offenders.setdefault(name, []).append(f"{name}/SKILL.md:{lineno}")
+    assert not offenders, (
+        "these served skills teach `extractedFrom` as a link relation, which the "
+        "server REFUSES — attach it as a props field in the create call instead "
+        f"(`props={{\"extractedFrom\": ...}}`): {offenders}")
+
+
+# `tortoise/onboarding/SKILL.md` is authored HERE (not an upstream mirror) and
+# `tests/test_onboarding_variants.py` already pins its served mirror byte-identical
+# (`assert_copies_parity(LIVE_SKILL, MIRROR_SKILL)`), so this module does not
+# duplicate that check — it only grades the INSTRUCTIONS themselves.
 
 
 def test_1652_tortoise_decide_names_the_research_domain_loop():
