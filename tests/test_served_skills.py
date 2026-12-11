@@ -281,16 +281,55 @@ def test_15852_the_document_ingest_door_is_named_where_a_document_is_filed():
             "by hand otherwise")
 
 
-#: The CALL in any spelling an author may type: `relation` is matched as an
-#: argument NAME with optional spaces and either quote style, because the byte
-#: string `relation="extractedFrom"` is one spelling of the defect and
-#: `relation='extractedFrom'` / `relation = "extractedFrom"` are the same
-#: instruction to the model that reads it (the `#15852` review measured both
-#: passing the byte-string matcher). Every LIVE occurrence today is the
-#: double-quoted, unspaced form, so this widens what is REJECTED without moving
-#: what is exempted.
-EXTRACTED_FROM_CALL = re.compile(
-    r"tortoise_link_entities\(\s*relation\s*=\s*[\"']extractedFrom[\"']")
+#: The CALL in any spelling an author may type: the relation argument is matched
+#: ANYWHERE inside the call's span, because the byte string
+#: `relation="extractedFrom"` is one spelling of the defect and
+#: `relation='extractedFrom'` / `relation = "extractedFrom"` / a different ARGUMENT
+#: ORDER are the same instruction to the model that reads it (the `#15852` review
+#: measured both passing the byte-string matcher). Every LIVE occurrence today is the
+#: double-quoted, unspaced, `relation`-first form, so this widens what is REJECTED
+#: without moving what is exempted.
+#:
+#: ⛔ ARGUMENT ORDER IS NOT PART OF THE DEFECT, and anchoring `relation` to the opening
+#: paren made it part of the matcher: `tortoise_link_entities(from_id=…,
+#: relation="extractedFrom")` passed the previous regex, which is the rejected call in
+#: a different order (`#15872` review, P2). So the argument is searched over the WHOLE
+#: balanced call span, and BOTH doors are scanned — `sdk.link_entities` is the SDK arm
+#: of the same door and its signature is POSITIONAL
+#: (`link_entities(self, relation, from_id, to_id, ...)`), so its relation can be the
+#: first argument with no `relation=` to match at all.
+_LINK_RELATION_DOORS = ("tortoise_link_entities", "sdk.link_entities")
+
+#: The relation argument, matched anywhere inside a call span — order-independent.
+_LINK_RELATION_ARG = re.compile(r"relation\s*=\s*[\"']extractedFrom[\"']")
+
+#: The SDK door's POSITIONAL spelling: `sdk.link_entities("extractedFrom", from_id, to_id)`.
+_LINK_RELATION_POSITIONAL = re.compile(
+    r"\bsdk\.link_entities\(\s*[\"']extractedFrom[\"']")
+
+
+def _link_call_spans(text: str) -> list[tuple[int, int]]:
+    """Every `<door>(` occurrence paired with the index just past its BALANCED `)`.
+
+    Depth-counted so a call nested in the arguments does not end the span early. An
+    unterminated call spans to the end of the text rather than being skipped: a
+    truncated call is still a call an agent reads.
+    """
+    spans: list[tuple[int, int]] = []
+    for door in _LINK_RELATION_DOORS:
+        for m in re.finditer(re.escape(door) + r"\(", text):
+            depth = 0
+            for j in range(m.end() - 1, len(text)):
+                if text[j] == "(":
+                    depth += 1
+                elif text[j] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        spans.append((m.start(), j + 1))
+                        break
+            else:
+                spans.append((m.start(), len(text)))
+    return spans
 
 
 def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
@@ -320,24 +359,29 @@ def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
     alone. Every LIVE occurrence of the call already carries REFUSED, so the
     tightening costs nothing the corpus needs.
 
-    SCOPE, stated rather than implied: this matches the argument NAME `relation`
-    written AT THE CALL SITE, in either quote style, on any line the call spans.
-    A relation smuggled through `**{"relation": ...}` or through a variable is
-    NOT matched — that is a different class (a programmatic construction, where
-    the server's `Unknown predicate` refusal is the guard), and saying so here
-    stops this arm being read as a promise it does not make.
+    SCOPE, stated rather than implied: the argument NAME `relation` is matched
+    ANYWHERE inside the call — any argument order, either quote style, on any line
+    the call spans — over BOTH doors (`tortoise_link_entities` and the SDK's
+    positional `sdk.link_entities("extractedFrom", …)`). A relation smuggled through
+    `**{"relation": ...}` or through a variable is NOT matched — that is a different
+    class (a programmatic construction, where the server's `Unknown predicate`
+    refusal is the guard), and saying so here stops this arm being read as a promise
+    it does not make.
     """
     offenders: dict[str, list[str]] = {}
     for name in _served_skill_dirs():
         path = os.path.join(SERVED, name, "SKILL.md")
         text = _read(path)
         lines = text.splitlines()
-        # ⛔ NOT a per-line loop: `splitlines()` would make the matcher's own
-        # `\s*` dead code and admit the wrapped call, which is the form this
-        # corpus actually uses (the siblings above wrap their arguments).
-        for match in EXTRACTED_FROM_CALL.finditer(text):
-            first = text.count("\n", 0, match.start())
-            last = text.count("\n", 0, match.end())
+        # ⛔ NOT a per-line loop: `splitlines()` would make the span walk dead code and
+        # admit the wrapped call, which is the form this corpus actually uses (the
+        # siblings above wrap their arguments).
+        hits = [s for s in _link_call_spans(text)
+                if _LINK_RELATION_ARG.search(text[s[0]:s[1]])]
+        hits += [m.span() for m in _LINK_RELATION_POSITIONAL.finditer(text)]
+        for start, end in sorted(set(hits)):
+            first = text.count("\n", 0, start)
+            last = text.count("\n", 0, end)
             if "REFUSED" in "\n".join(lines[first:last + 1]):
                 continue
             offenders.setdefault(name, []).append(f"{name}/SKILL.md:{first + 1}")
