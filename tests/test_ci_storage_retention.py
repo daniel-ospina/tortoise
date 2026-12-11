@@ -38,6 +38,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import json  # noqa: E402
 from datetime import UTC  # noqa: E402  (sys.path first — the repo's tools/ import pattern)
 
 from tools import ci_storage_prune as P  # noqa: E402
@@ -432,28 +433,74 @@ class TestRunsDrain:
         with pytest.raises(P.Unmeasured):
             P.prune_runs("o/r", token="t", keep_days=7, apply=True)
 
-    def test_the_wall_clock_bound_returns_a_report_instead_of_being_killed(self, gateway):
+    def test_the_wall_clock_bound_returns_a_report_instead_of_being_killed(
+        self, gateway, monkeypatch
+    ):
         """The attempt cap bounds the COUNT, not the CLOCK. A counted attempt is 1 request
         plus 1 s pace only for the non-retried refusal class; for a rate-limit 403 it is 3
         requests and its backoff, so 400 attempts can exceed the job's `timeout-minutes: 30`
         — and a pass KILLED at the timeout writes no report, losing every counter. A pass
         that hits the clock must RETURN its report with the truncation flag set."""
-        gw = gateway(
-            {
-                ("GET", "/actions/runs"): (
-                    200,
-                    {
-                        "workflow_runs": [
-                            _run(i, "completed", "2026-11-01T00:00:00Z") for i in range(1, 101)
-                        ]
-                    },
-                )
-            }
+        # ⛔ Driven through the REAL `_request` (patched at the `urlopen` syscall
+        # boundary), not a fake of it. Every other test in this file monkeypatches
+        # `P._request`, so reverting `_request`'s own `raise DeadlineReached` back to the
+        # pre-fix `return 0, {...}` left the whole suite green while the shipped behaviour
+        # went back to exit 3 / a fabricated refusal. This is the case that sees it.
+        clock = {"t": 1000.0}
+        monkeypatch.setattr(P, "_now", lambda: clock["t"])
+
+        def advance(seconds):
+            clock["t"] += seconds
+
+        monkeypatch.setattr(P, "_SLEEP", advance)
+
+        class _Resp:
+            def __init__(self, status, payload):
+                self.status = status
+                self._body = json.dumps(payload).encode()
+
+            def read(self):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            url = req.full_url
+            if "/pulls" in url:
+                return _Resp(200, [])
+            if req.get_method() == "DELETE":
+                advance(20.0)  # one mutation costs real wall clock
+                return _Resp(204, {})
+            return _Resp(
+                200,
+                {"workflow_runs": [_run(i, "completed", "2026-11-01T00:00:00Z") for i in range(1, 101)]},
+            )
+
+        monkeypatch.setattr(P.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setenv("GH_TOKEN", "t")
+        import contextlib
+        import io
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            rc = P.main(
+                ["--repo", "o/r", "--scope", "runs", "--apply", "--json", "--max-seconds", "70"]
+            )
+        assert rc == 0, "the pass that HONOURED its bound must not red (exit 1) or warn (3)"
+        body = json.loads(buffer.getvalue())
+        assert body["runs"]["deadline_hit"] is True
+        assert body["runs"]["failure_count"] == 0, (
+            "a DELETE that was never attempted was reported as refused by the API"
         )
-        report = P.prune_runs("o/r", token="t", keep_days=7, apply=True, max_seconds=0)
-        assert report["truncated"] is True
-        assert report["deleted"] == 0
-        assert gw.deletes() == [], "the clock must stop the pass before it mutates anything"
+        assert not body.get("unmeasured"), (
+            "a read the bound prevented was reported as unmeasured — that sends an operator "
+            "to re-mint a credential for a request that was never made"
+        )
+        assert body["runs"]["deleted"] < 100, "the bound did not stop the drain"
 
     def test_the_clock_bounds_a_page_not_just_the_pages(self, gateway, monkeypatch):
         """⛔ The check must be INSIDE the row loop. Consulted only between pages, one page
@@ -492,60 +539,16 @@ class TestRunsDrain:
             "being consulted between pages instead of between rows"
         )
 
-    def test_the_bound_ends_the_pass_without_redding_or_reading_as_unmeasured(
-        self, gateway, monkeypatch
-    ):
-        """⛔ The deadline must NEVER travel as an HTTP status. Returned as `(0, {...})`
-        every mutation site classified it as a refused DELETE — the tick that honoured its
-        own bound reddED with a fabricated `failure_count`, on exactly the throttled pass
-        the bound exists for — and on the READ path it surfaced as
-        `Unmeasured("... refused (HTTP 0 ...)")`, telling an operator to re-mint a
-        credential for a request that was never made. `DeadlineReached` gives the bound its
-        own outcome: truncated, `deadline_hit`, exit 0."""
-        gateway(
-            {
-                ("GET", "/actions/runs"): (
-                    200,
-                    {
-                        "workflow_runs": [
-                            _run(i, "completed", "2026-11-01T00:00:00Z") for i in range(1, 101)
-                        ]
-                    },
-                )
-            }
-        )
-        real = P._request
-        state = {"deletes": 0}
-
-        def bound_fires_mid_page(
-            method, path, *, token=None, timeout=60.0, retries=2, deadline=None
-        ):
-            if method == "DELETE":
-                state["deletes"] += 1
-                if state["deletes"] > 5:
-                    raise P.DeadlineReached("bound")
-            return real(method, path, token=token, timeout=timeout, retries=retries, deadline=None)
-
-        monkeypatch.setattr(P, "_request", bound_fires_mid_page)
-        monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
-        monkeypatch.setenv("GH_TOKEN", "t")
-        import contextlib
-        import io
-        import json as _json
-
-        buffer = io.StringIO()
-        with contextlib.redirect_stdout(buffer):
-            rc = P.main(["--repo", "o/r", "--scope", "runs", "--apply", "--json"])
-        assert rc == 0, "the pass that HONOURED its bound must not red (exit 1) or warn (3)"
-        body = _json.loads(buffer.getvalue())
-        assert body["runs"]["deadline_hit"] is True
-        assert body["runs"]["failure_count"] == 0, (
-            "a DELETE that was never attempted was reported as refused by the API"
-        )
-        assert not body.get("unmeasured"), (
-            "a read the bound prevented was reported as unmeasured — that sends an operator "
-            "to re-mint a credential for a request that was never made"
-        )
+    def test_the_report_render_survives_a_partial_scope_report(self, capsys):
+        """⛔ The RENDER must never crash on a shape it did not build. A scope that returns
+        a partial report (an enumeration bound, or the `main()` backstop) raised KeyError
+        here — and `mirror-images.yml` runs the packages scope WITHOUT `--json`, so the
+        crash reddED a job that had honoured its own bound and lost the very report the
+        bound exists to preserve."""
+        partial = {"scope": "x", "deadline_hit": True, "truncated": True, "dry_run": False}
+        P._emit({"runs": dict(partial), "caches": dict(partial), "packages": dict(partial)})
+        out = capsys.readouterr().out
+        assert "TRUNCATED" in out and "DEADLINE" in out
 
     def test_the_default_is_a_plan(self, gateway):
         gw = gateway(
