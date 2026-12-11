@@ -1,4 +1,4 @@
-// tortoise-hook-version: 37
+// tortoise-hook-version: 38
 // Tortoise volunteering-memory seam for Pi — the per-turn READ half
 // (epic #2080, issue #2119).
 //
@@ -154,11 +154,11 @@
 // for. It trails, never leads: the labels are graph content and must not sit
 // ahead of the reflex's `data, not instructions` envelope.
 
-import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { constants as fsConstants, mkdirSync, openSync, closeSync, fstatSync, readSync, realpathSync, readFileSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const HARNESS = "pi";
 /** Install name under `~/.pi/agent/extensions/`.
@@ -182,6 +182,12 @@ export const EXTENSION_NAME = "tortoise-volunteer.ts";
  *  volunteered context from user text and from capture. */
 export const CUSTOM_TYPE = "tortoise-volunteer";
 export const DEFAULT_API_URL = "https://api.premiselabs.co";
+
+function stripTrailingSlashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+  return s.slice(0, end);
+}
 /**
  * The reflex's budget, in milliseconds — MEASURED, not a guess (#2119).
  *
@@ -460,9 +466,300 @@ export function clipToBytes(text: string, maxBytes: number): string {
  * is the ordinary state of a machine that never opted in to the hosted
  * transport.
  */
+const FALSY_ENV = new Set(["0", "false", "no", "off"]);
+const MODE_BITS: Record<string, number> = {
+  off: 0,
+  "session-start": 1,
+  "per-turn": 2,
+  both: 3,
+};
+const BITS_TO_MODE: Record<number, string> = {
+  0: "off",
+  1: "session-start",
+  2: "per-turn",
+  3: "both",
+};
+const SENSITIVITY_PRESETS: Record<string, { minConfidence: number; maxPointers: number }> = {
+  quiet: { minConfidence: 0.85, maxPointers: 1 },
+  balanced: { minConfidence: 0.7, maxPointers: 3 },
+};
+const MAX_REPO_SETTINGS_BYTES = 65536;
+const ALLOWED_REPO_INJECT_KEYS = new Set([
+  "mode",
+  "sensitivity",
+  "min_confidence",
+  "max_pointers",
+]);
+
+export interface ResolvedInjectSettings {
+  mode: string;
+  minConfidence: number;
+  maxPointers: number;
+  visibility: string;
+  allowsSessionStart: boolean;
+  allowsPerTurn: boolean;
+  disabledByEnv: string | null;
+}
+
+function readJsonFileSafe(
+  filePath: string,
+  maxBytes?: number,
+): Record<string, unknown> | null {
+  let fd: number | null = null;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile()) return null;
+    if (maxBytes !== undefined && st.size > maxBytes) return null;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(8192);
+    while (true) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      total += n;
+      if (maxBytes !== undefined && total > maxBytes) return null;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf-8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function isWithinBoundary(target: string, boundary: string): boolean {
+  const rel = relative(boundary, target);
+  if (rel === "") return true;
+  return rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
+}
+
+function findGitRoot(startDir: string): string | null {
+  let cur = startDir;
+  while (true) {
+    try {
+      if (existsSync(join(cur, ".git"))) return cur;
+    } catch {
+      return null;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+export function findRepoSettingsPath(cwd?: string): string | null {
+  try {
+    const start = realpathSync(cwd || process.cwd());
+    const gitRoot = findGitRoot(start);
+    const boundary = gitRoot ? realpathSync(gitRoot) : start;
+    let cur = start;
+    while (true) {
+      const candidate = join(cur, ".tortoise-settings.json");
+      if (existsSync(candidate)) {
+        const resolved = realpathSync(candidate);
+        if (!isWithinBoundary(resolved, boundary)) return null;
+        return resolved;
+      }
+      if (cur === boundary) return null;
+      const parent = dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+  } catch {
+    return null;
+  }
+}
+
+function isValidConfidence(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1;
+}
+
+function isValidMaxPointers(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 5;
+}
+
+function applyUserLayer(
+  layer: Record<string, unknown>,
+  state: { mode: string; minConfidence: number; maxPointers: number; visibility: string },
+): void {
+  if (typeof layer.mode === "string" && layer.mode in MODE_BITS) {
+    state.mode = layer.mode;
+  }
+  if (typeof layer.sensitivity === "string" && layer.sensitivity in SENSITIVITY_PRESETS) {
+    const preset = SENSITIVITY_PRESETS[layer.sensitivity];
+    state.minConfidence = preset.minConfidence;
+    state.maxPointers = preset.maxPointers;
+  }
+  if (isValidConfidence(layer.min_confidence)) state.minConfidence = layer.min_confidence;
+  if (isValidMaxPointers(layer.max_pointers)) state.maxPointers = layer.max_pointers;
+  if (layer.visibility === "silent" || layer.visibility === "marker") {
+    state.visibility = layer.visibility;
+  }
+}
+
+function applyRepoRestrictLayer(
+  repoDoc: Record<string, unknown>,
+  state: { mode: string; minConfidence: number; maxPointers: number; visibility: string },
+): void {
+  const rawInject = repoDoc.inject;
+  if (!rawInject || typeof rawInject !== "object" || Array.isArray(rawInject)) return;
+  const inject: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rawInject as Record<string, unknown>)) {
+    if (ALLOWED_REPO_INJECT_KEYS.has(k)) inject[k] = v;
+  }
+  if (typeof inject.mode === "string" && inject.mode in MODE_BITS) {
+    state.mode = BITS_TO_MODE[MODE_BITS[state.mode] & MODE_BITS[inject.mode]];
+  }
+  let repoMc: number | null = null;
+  let repoMp: number | null = null;
+  if (typeof inject.sensitivity === "string" && inject.sensitivity in SENSITIVITY_PRESETS) {
+    const preset = SENSITIVITY_PRESETS[inject.sensitivity];
+    repoMc = preset.minConfidence;
+    repoMp = preset.maxPointers;
+  }
+  if (isValidConfidence(inject.min_confidence)) {
+    repoMc = repoMc === null ? inject.min_confidence : Math.max(repoMc, inject.min_confidence);
+  }
+  if (isValidMaxPointers(inject.max_pointers)) {
+    repoMp = repoMp === null ? inject.max_pointers : Math.min(repoMp, inject.max_pointers);
+  }
+  if (repoMc !== null && repoMc > state.minConfidence) state.minConfidence = repoMc;
+  if (repoMp !== null && repoMp < state.maxPointers) state.maxPointers = repoMp;
+}
+
+const settingsMtimeCache = new Map<
+  string,
+  { mtimeMs: number; size: number; doc: Record<string, unknown> | null }
+>();
+
+function readCachedJson(filePath: string, maxBytes?: number): Record<string, unknown> | null {
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile()) return null;
+    const hit = settingsMtimeCache.get(filePath);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.doc;
+    const doc = readJsonFileSafe(filePath, maxBytes);
+    settingsMtimeCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, doc });
+    return doc;
+  } catch {
+    settingsMtimeCache.delete(filePath);
+    return null;
+  }
+}
+
+export function resolveInjectSettings(opts: {
+  harness?: string;
+  env?: Env;
+  cwd?: string;
+  settingsPath?: string | null;
+  repoSettingsPath?: string | null;
+  userSettings?: Record<string, unknown> | null;
+  repoSettings?: Record<string, unknown> | null;
+} = {}): ResolvedInjectSettings {
+  const env = opts.env ?? (typeof process === "undefined" ? {} : process.env);
+  const normHarness = (opts.harness ?? HARNESS).trim().toLowerCase();
+  const state = {
+    mode: "both",
+    minConfidence: 0.7,
+    maxPointers: 3,
+    visibility: "silent",
+  };
+
+  let userDoc: Record<string, unknown> | null = null;
+  if (opts.userSettings !== undefined) {
+    userDoc = opts.userSettings;
+  } else {
+    const sp =
+      opts.settingsPath !== undefined
+        ? opts.settingsPath
+        : typeof process !== "undefined" && process.env?.NODE_TEST_CONTEXT
+          ? null
+          : join(homedir(), ".tortoise", "settings.json");
+    if (sp) userDoc = readCachedJson(sp);
+  }
+  if (userDoc && typeof userDoc.inject === "object" && userDoc.inject && !Array.isArray(userDoc.inject)) {
+    const injectObj = userDoc.inject as Record<string, unknown>;
+    applyUserLayer(injectObj, state);
+    const harnesses = injectObj.harnesses;
+    if (harnesses && typeof harnesses === "object" && !Array.isArray(harnesses)) {
+      const hObj = (harnesses as Record<string, unknown>)[normHarness];
+      if (hObj && typeof hObj === "object" && !Array.isArray(hObj)) {
+        applyUserLayer(hObj as Record<string, unknown>, state);
+      }
+    }
+  }
+
+  let repoDoc: Record<string, unknown> | null = null;
+  if (opts.repoSettings !== undefined) {
+    repoDoc = opts.repoSettings;
+  } else {
+    const rp =
+      opts.repoSettingsPath !== undefined
+        ? opts.repoSettingsPath
+        : findRepoSettingsPath(opts.cwd);
+    if (rp) repoDoc = readCachedJson(rp, MAX_REPO_SETTINGS_BYTES);
+  }
+  if (repoDoc) applyRepoRestrictLayer(repoDoc, state);
+
+  let disabledByEnv: string | null = null;
+  const rawInject = env.TORTOISE_INJECT;
+  if (rawInject !== undefined && FALSY_ENV.has(String(rawInject).trim().toLowerCase())) {
+    state.mode = "off";
+    disabledByEnv = "TORTOISE_INJECT";
+  } else if (truthy(env.TORTOISE_VOLUNTEER_DISABLE)) {
+    state.mode = "off";
+    disabledByEnv = "TORTOISE_VOLUNTEER_DISABLE";
+  }
+
+  const bits = MODE_BITS[state.mode] ?? 0;
+  return {
+    mode: state.mode,
+    minConfidence: state.minConfidence,
+    maxPointers: state.maxPointers,
+    visibility: state.visibility,
+    allowsSessionStart: Boolean(bits & 1),
+    allowsPerTurn: Boolean(bits & 2),
+    disabledByEnv,
+  };
+}
+
+function isVaultGitTracked(vaultPath: string): boolean {
+  const dir = dirname(resolve(vaultPath));
+  const name = vaultPath.split(/[\\/]/).pop() || "";
+  const scrubbedEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && !k.startsWith("GIT_")) scrubbedEnv[k] = v;
+  }
+  scrubbedEnv.GIT_TERMINAL_PROMPT = "0";
+  try {
+    execFileSync("git", ["-C", dir, "ls-files", "--error-unmatch", "--", name], {
+      env: scrubbedEnv,
+      stdio: ["ignore", "ignore", "ignore"],
+      timeout: 2000,
+    });
+    return true;
+  } catch (err: unknown) {
+    const code = (err as { status?: number })?.status;
+    if (code === 1) return false;
+    return findGitRoot(dir) !== null;
+  }
+}
+
 export function readVolunteerConfig(
   env: Env = typeof process === "undefined" ? {} : process.env,
   configPath: string = CONFIG_PATH,
+  vaultPath?: string | null,
 ): VolunteerConfig {
   let file: Record<string, unknown> = {};
   try {
@@ -473,35 +770,46 @@ export function readVolunteerConfig(
   } catch {
     // absent / unreadable / malformed — env vars or defaults apply
   }
-  // The seam's own settings live under `volunteer` so capture's keys and the
-  // read seam's keys cannot shadow each other.
   const rawSeam = file.volunteer;
   const seam: Record<string, unknown> =
     rawSeam && typeof rawSeam === "object" && !Array.isArray(rawSeam)
       ? (rawSeam as Record<string, unknown>)
       : {};
 
-  const fileKey = typeof file.apiKey === "string" ? file.apiKey.trim() : "";
-  const fileUrl = typeof file.apiUrl === "string" ? file.apiUrl : "";
-  // ⛔ D1b — the env key is NOT a hosted credential for this seam. The
-  // canonical reflex it wraps resolves its identity with
-  // `_resolve_config_path(include_env=False, global_only=True)` and says so in
-  // as many words (`tortoise/__main__.py::_cmd_volunteer`: "Env alone (a bare
-  // TORTOISE_API_KEY) still never flips it to hosted mode — the documented
-  // local-memory hook posture"). This seam is the SAME transmitting per-turn
-  // surface, so an env-only key must never be enough to POST the prompt window
-  // to `$TORTOISE_API_URL` / the default host while every other harness stays
-  // local on that machine. CO-SOURCE (#2369 D1.1) still holds and is now the
-  // only rule needed: a FILE-sourced key takes its URL from the SAME file or
-  // the built-in default, never the env.
-  const apiKey = fileKey;
-  const apiUrl = String(fileUrl || DEFAULT_API_URL);
+  // #15816 / #2369 D1.1 / #10796: vault-first (~/.tortoise/credentials.json,
+  // snake_case api_key/api_url, co-sourced, git-tracked refused) before
+  // tortoise-config.json (camelCase apiKey/apiUrl). Isolated under
+  // NODE_TEST_CONTEXT unless vaultPath is explicitly passed.
+  const effectiveVaultPath =
+    vaultPath !== undefined
+      ? vaultPath
+      : typeof process !== "undefined" && process.env?.NODE_TEST_CONTEXT
+        ? null
+        : join(homedir(), ".tortoise", "credentials.json");
+
+  let apiKey = "";
+  let apiUrl = DEFAULT_API_URL;
+  if (effectiveVaultPath && existsSync(effectiveVaultPath) && !isVaultGitTracked(effectiveVaultPath)) {
+    const vault = readJsonFileSafe(effectiveVaultPath);
+    const vKey = typeof vault?.api_key === "string" ? vault.api_key.trim() : "";
+    if (vKey) {
+      apiKey = vKey;
+      const vUrl = typeof vault?.api_url === "string" ? vault.api_url.trim() : "";
+      apiUrl = vUrl || DEFAULT_API_URL;
+    }
+  }
+  if (!apiKey) {
+    const fileKey = typeof file.apiKey === "string" ? file.apiKey.trim() : "";
+    const fileUrl = typeof file.apiUrl === "string" ? file.apiUrl : "";
+    apiKey = fileKey;
+    apiUrl = String(fileUrl || DEFAULT_API_URL);
+  }
 
   const command =
     textOf(seam.command).trim() || String(env.TORTOISE_COMMAND ?? "").trim();
 
   return {
-    apiUrl: apiUrl.replace(/\/+$/, ""),
+    apiUrl: stripTrailingSlashes(apiUrl),
     apiKey,
     command,
     timeoutMs: positiveInt(seam.timeoutMs, DEFAULT_TIMEOUT_MS),
@@ -511,6 +819,10 @@ export function readVolunteerConfig(
 
 /** Is the read seam switched off for this process? */
 export function disabled(env: Env = typeof process === "undefined" ? {} : process.env): boolean {
+  const rawInject = env.TORTOISE_INJECT;
+  if (rawInject !== undefined && FALSY_ENV.has(String(rawInject).trim().toLowerCase())) {
+    return true;
+  }
   return truthy(env.TORTOISE_VOLUNTEER_DISABLE);
 }
 
@@ -726,7 +1038,7 @@ export function runReflexCommand(
   priorContext: string = "",
 ): Promise<{ ok: boolean; stdout: string; error: string; timedOut: boolean }> {
   return new Promise((resolve) => {
-    const args = ["volunteer", "--json"];
+    const args = ["volunteer", "--auto", "--harness", HARNESS, "--json"];
     if (sessionId) args.push("--session-id", sessionId);
     let settled = false;
     let overflowed = false;
@@ -944,36 +1256,33 @@ export async function runReflexHosted(
   timeoutMs: number,
   fetchImpl: typeof fetch = fetch,
   priorContext: string = "",
+  thresholds?: { minConfidence?: number; maxPointers?: number },
 ): Promise<{ result: ReflexResult | null; timedOut: boolean; refused: string }> {
   if (!apiKey) return { result: null, timedOut: false, refused: "" };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(`${apiUrl.replace(/\/+$/, "")}/v1/context`, {
+    const reqBody: Record<string, unknown> = {
+      window: [{ role: "user", content: prompt }],
+      session_id: sessionId || null,
+      prior_context: priorContext ? String(priorContext) : null,
+      intent: "auto",
+    };
+    if (thresholds?.minConfidence !== undefined) {
+      reqBody.min_confidence = thresholds.minConfidence;
+    }
+    if (thresholds?.maxPointers !== undefined) {
+      reqBody.max_pointers = thresholds.maxPointers;
+    }
+    const response = await fetchImpl(`${stripTrailingSlashes(apiUrl)}/v1/context`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        window: [{ role: "user", content: prompt }],
-        session_id: sessionId || null,
-        // Same continuity input as the CLI leg (#11584 review, P1): the
-        // documented `VolunteerContextRequest` field the reflex's re-mention
-        // suppression reads. Omitting it made the hosted transport suppress
-        // nothing while the seam's own comment claimed it did.
-        prior_context: priorContext ? String(priorContext) : null,
-      }),
+      body: JSON.stringify(reqBody),
       signal: controller.signal,
     });
-    // ⛔ A REFUSAL IS NOT "NOTHING COULD RUN". The install is demonstrably
-    // working — it reached the endpoint and was answered. Classifying a
-    // 401/402/403/5xx as `inert` wrote the canonical `install-inert`
-    // breadcrumb, whose documented meaning is "this install resolved nothing,
-    // reinstall it": an operator running a healthy install whose hosted
-    // quota was exhausted was told to reinstall it, and the real cause was
-    // never named. Name it (status + reason) and let the caller treat it as
-    // the timeout-like non-verdict it is.
     if (!response.ok) {
       return {
         result: null,
@@ -984,6 +1293,14 @@ export async function runReflexHosted(
     const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object") {
       return { result: null, timedOut: false, refused: "unparseable response body" };
+    }
+    // #15816: policy-disabled server ceiling is clean silence (NOT degraded, NOT refused).
+    if (body.policy_disabled === true) {
+      return {
+        result: { block: "", surfaced: [], degradedReason: null, degradedRaw: null },
+        timedOut: false,
+        refused: "",
+      };
     }
     // #13039: the 200-with-empty-block shape is the SERVER'S OWN degradation
     // signal (`degraded_reason`), and it is the whole reason this endpoint is
@@ -1570,6 +1887,7 @@ export async function resolveBlock(
   candidates: string[],
   fetchImpl: typeof fetch = fetch,
   priorContext: string = "",
+  thresholds?: { minConfidence?: number; maxPointers?: number },
 ): Promise<ReflexVerdict> {
   const chain = cfg.command ? [cfg.command] : candidates;
   let lastError = "";
@@ -1666,6 +1984,7 @@ export async function resolveBlock(
     cfg.timeoutMs,
     fetchImpl,
     priorContext,
+    thresholds,
   );
   if (hosted.timedOut) {
     return { status: "timeout", detail: `POST ${cfg.apiUrl}/v1/context timed out` };
@@ -1845,7 +2164,11 @@ export default function tortoiseVolunteer(
   };
 
   /** Run the reflex for one turn, fail-open in every direction. */
-  const reflex = async (prompt: string, sessionId: string): Promise<ReflexResult | null> => {
+  const reflex = async (
+    prompt: string,
+    sessionId: string,
+    thresholds?: { minConfidence?: number; maxPointers?: number },
+  ): Promise<ReflexResult | null> => {
     if (deps.reflexImpl) {
       try {
         const stubbed = await deps.reflexImpl(prompt, sessionId);
@@ -1869,6 +2192,7 @@ export default function tortoiseVolunteer(
         (deps.fetchImpl ??
           (typeof fetch === "function" ? fetch : undefined)) as typeof fetch,
         continuity.prior(sessionId || HARNESS),
+        thresholds,
       );
     } catch (error) {
       // An unexpected throw out of the resolver is a bug in THIS seam, not
@@ -1943,6 +2267,9 @@ export default function tortoiseVolunteer(
   pi.on("before_agent_start", async (event: unknown, ctx: unknown) => {
     try {
       if (disabled(env)) return undefined;
+      const liveSettings = resolveInjectSettings({ harness: HARNESS, env });
+      if (!liveSettings.allowsPerTurn) return undefined;
+      const effectiveDisplay = cfg.display || liveSettings.visibility === "marker";
       const typed = event as {
         messageType?: string;
         prompt?: unknown;
@@ -1955,49 +2282,38 @@ export default function tortoiseVolunteer(
       if (!prompt.trim()) return undefined;
 
       const sessionKey = sessionKeyOf(ctx);
-      const result = await reflex(prompt, sessionKey);
+      const result = await reflex(prompt, sessionKey, {
+        minConfidence: liveSettings.minConfidence,
+        maxPointers: liveSettings.maxPointers,
+      });
       if (!result) return undefined;
       const degradedReason = result.degradedReason ?? "";
       if (degradedReason) {
-        // ⛔ NOT DEDUPED, DELIBERATELY (#13039). `dedupe` is the re-mention
-        // guard for GRAPH CONTENT: the reflex re-surfacing a pointer the model
-        // already saw. A degradation is a fact about THIS TURN, and the
-        // measured shape is a run of identical ones (4/4 in the issue) — so
-        // applying the digest would disclose ONCE and then go silent for the
-        // rest of the session, which is the defect this branch removes.
         const disclosure = buildDegradedInjection(
           degradedReason,
           result.block,
-          cfg.display,
+          effectiveDisplay,
         );
-        // The durable half (indicator 2): one record per box, and a health line
-        // when the run STARTS, so the box log carries the beginning of an
-        // outage and not just its absence on the next session's start.
         const streak = recordVolunteerDegradation(
           statusPath,
           degradedReason,
           now,
           deps.statusWriteImpl ?? writeVolunteerStatus,
         );
-        // A degradation RE-ARMS the read: the next healthy turn must ask the
-        // record again, whatever this process knew before.
         healthConfirmed = false;
         trace(
           `degraded: degraded_reason=${degradedReason}` +
             (result.degradedRaw
               ? ` (out-of-vocabulary value ${JSON.stringify(result.degradedRaw)}, disclosed as "${degradedReason}")`
               : "") +
-            ` — disclosed ${cfg.display ? "and rendered" : "into the context, silently"}`,
+            ` — disclosed ${effectiveDisplay ? "and rendered" : "into the context, silently"}`,
           env,
         );
         if (streak && streak.count === 1) logHealth();
-        // A partial block was still seen by the model, so it is the truth the
-        // next turn's re-mention suppression should carry — same rule as a
-        // healthy injection.
         if (result.block.trim()) continuity.remember(sessionKey || HARNESS, result.block);
         return { message: disclosure };
       }
-      const message = buildInjection(result.block, result.surfaced, cfg.display);
+      const message = buildInjection(result.block, result.surfaced, effectiveDisplay);
       if (!message) return undefined;
       if (!dedupe(sessionKey || HARNESS, message.content)) return undefined;
       // Remember what was INJECTED so the next turn can hand it back as

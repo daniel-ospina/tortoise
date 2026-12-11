@@ -2756,8 +2756,8 @@ def test_the_shared_ladder_covers_every_declared_tier():
     members = [tuple(t) for t in sc._ORG_ADDITIVE_TIERS]
     assert members, "the shared ladder is empty — the scan is broken, not green"
     assert len(set(members)) == len(members), f"duplicate tier in {members}"
-    # newest-first: the #13998 mark's tier is the newest additive migration.
-    assert members[0] == tuple(sc._ORG_ADDITIVE_STORAGE_NOTICE_TIER), (
+    # newest-first: the #15816 auto_inject tier is the newest additive migration.
+    assert members[0] == tuple(sc._ORG_ADDITIVE_AUTO_INJECT_TIER), (
         f"the ladder must drop the NEWEST migration's tier first; it starts "
         f"with {members[0]} — {members}")
     assert members[-1] == tuple(sc._ORG_ADDITIVE_BILLING_TIER), members

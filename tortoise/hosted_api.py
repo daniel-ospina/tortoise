@@ -37,6 +37,7 @@ from collections.abc import Hashable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -10675,23 +10676,30 @@ async def get_current_org(request: Request) -> dict:
             # #1623: subscription_status/customer_email (the Stripe webhook's
             # store, #310) ride the same round-trip so the dashboard Billing
             # page can render plan state.
-            "MATCH (t:Team {id: $id}) RETURN t.tier, t.max_users, t.max_graphs, "
+            # #15816: t.auto_inject + default graph auto_inject ride the SAME
+            # round-trip so GET/POST /v1/context pay 0 extra round-trips.
+            "MATCH (t:Team {id: $id}) "
+            "OPTIONAL MATCH (dg:Graph {org_id: $id, kind: 'default'}) "
+            "WHERE coalesce(dg.status, 'active') <> 'deleted' "
+            "RETURN t.tier, t.max_users, t.max_graphs, "
             "t.max_points, t.max_api_keys, t.max_sessions, t.suspended_at, "
             "t.flagged_at, t.email, t.subscription_status, t.customer_email, "
-            "t.graph_name, t.backup_enabled",
+            "t.graph_name, t.backup_enabled, t.auto_inject, dg.auto_inject",
             params={"id": org_id},
         )
         row = org.result_set[0] if org.result_set else None
         if row:
             (tier, mu, mg, mp, mak, _ms, t_suspended, t_flagged, t_email,
              t_sub_status, t_customer_email, t_graph_name,
-             t_backup_enabled) = row
+             t_backup_enabled, t_auto_inject, dg_auto_inject) = row
         else:
             tier, mu, mg, mp, mak, _ms = ("free", None, None, None, None, None)
             t_suspended = t_flagged = t_email = None
             t_sub_status = t_customer_email = None
             t_graph_name = None
             t_backup_enabled = None
+            t_auto_inject = None
+            dg_auto_inject = None
         # #308 (R5): durable suspension check (registry mode — the
         # MemoryAbuseStore registry_write callback wired in
         # supabase_control.get_abuse_store writes these props).
@@ -10705,12 +10713,15 @@ async def get_current_org(request: Request) -> dict:
         # org_{org_id} for provision_tenant/signup-shaped Org nodes that
         # never store graph_name (history review P1).
         graph_namespace = t_graph_name or f"org_{org_id}"
+        graph_auto_inject = dg_auto_inject
         if graph_id:
             g_rows = sdk._get_registry().query(
-                "MATCH (g:Graph {id:$gid, org_id:$tid}) RETURN g.namespace",
+                "MATCH (g:Graph {id:$gid, org_id:$tid}) "
+                "RETURN g.namespace, g.auto_inject",
                 params={"gid": graph_id, "tid": org_id},
             ).result_set
             graph_namespace = g_rows[0][0] if (g_rows and g_rows[0][0]) else None
+            graph_auto_inject = g_rows[0][1] if g_rows else None
         # D2 (epic key model): legacy full-access = deleg NULL + empty scopes.
         legacy_full_access = (delegation_depth is None) and (scopes == [])
         from tortoise.pricing import tier_limits
@@ -10768,6 +10779,9 @@ async def get_current_org(request: Request) -> dict:
                 # #1148: dashboard key-login acceptance. Registry mode
                 # defaults true (selfhost operators control access directly).
                 "dashboard_key_login": True,
+                # #15816: org/graph auto-inject ceiling (None/absent -> True/inherit).
+                "auto_inject": True if t_auto_inject is None else t_auto_inject,
+                "graph_auto_inject": graph_auto_inject,
                 # C1 (#2110) tenancy fields — the resolution point (registry
                 # parity with supabase_control.resolve_api_key). graph_bound
                 # key → Graph node namespace; org-wide (graph_id NULL) →
@@ -11152,6 +11166,9 @@ async def _session_user_org(request: Request, user: dict) -> dict:
         # _check_dashboard_key_login by design, so this lane never consults
         # the flag for enforcement — only the UI renders from it.
         "dashboard_key_login": row.get("dashboard_key_login") is not False,
+        # #15816: org auto-inject ceiling (False or AUTO_INJECT_UNREADABLE preserved;
+        # None/absent defaults to True for drift/legacy rows).
+        "auto_inject": True if row.get("auto_inject") is None else row.get("auto_inject"),
     }
     # #10046: the RECORD tenant for a SESSION/JWT credential. This lane never
     # goes through `resolve_api_key`, so nothing else on it puts the org's
@@ -11188,13 +11205,18 @@ async def _session_user_org(request: Request, user: dict) -> dict:
     _resolved_default_pair = await _cp_offload(
         lambda: default_graph_for_credential(
             cp, org_id, row.get("graph_name"),
-            context="session auth self-heal"),
+            context="session auth self-heal",
+            include_auto_inject=True),
         op="default_graph_row", best_effort=True)
-    _pair_namespace, _pair_row_id = (
-        _resolved_default_pair
-        if isinstance(_resolved_default_pair, tuple)
-        and len(_resolved_default_pair) == 2
-        else (None, None))
+    if isinstance(_resolved_default_pair, tuple) and len(_resolved_default_pair) == 3:
+        _pair_namespace, _pair_row_id, _pair_auto_inject = _resolved_default_pair
+    elif isinstance(_resolved_default_pair, tuple) and len(_resolved_default_pair) == 2:
+        _pair_namespace, _pair_row_id = _resolved_default_pair
+        _pair_auto_inject = None
+    else:
+        from tortoise.supabase_control import AUTO_INJECT_UNREADABLE
+        _pair_namespace, _pair_row_id = (None, None)
+        _pair_auto_inject = AUTO_INJECT_UNREADABLE
     org["default_graph_id"] = (
         _pair_row_id
         if isinstance(_pair_row_id, str) and _pair_row_id
@@ -11203,6 +11225,7 @@ async def _session_user_org(request: Request, user: dict) -> dict:
         _pair_namespace
         if isinstance(_pair_namespace, str) and _pair_namespace
         else row.get("graph_name"))
+    org["graph_auto_inject"] = _pair_auto_inject
     # #1913: post-auth abuse evaluation — the session-JWT lane was the
     # abuse-blind hole (key lanes call _abuse_post_auth in get_current_org /
     # _get_current_org_supabase; session-driven REST calls never recorded an
@@ -13633,6 +13656,10 @@ class OrgInfoResponse(BaseModel):
     # The Protect-your-account banner + the toggle read this. Registry mode
     # defaults true (selfhost operators control access directly).
     dashboard_key_login: bool = True
+    # #15816: organization-level ceiling for automatic memory injection
+    # (default True). Exposed on /v1/team so the Graphs tab can reflect
+    # Org-OFF > Graph-ON when rendering per-graph overrides.
+    auto_inject: bool = True
     # #3376: per-org backup eligibility — the second half of the sweep
     # predicate (backup_sweep.enumerate_eligible_orgs: ``tier != 'free' AND
     # backup_enabled = true``). Exposed so the Graphs tab's Last-backup column
@@ -18402,6 +18429,8 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
         # Coerce None → True (legacy/registry dicts may omit it; a falsy None
         # would fail the Pydantic bool and 500 every /v1/team call).
         dashboard_key_login=org.get("dashboard_key_login", True) is not False,
+        # #15816: organization-level automatic memory injection ceiling.
+        auto_inject=org.get("auto_inject") not in (False, "unreadable"),
         # #1623: billing surface — subscription state + catalog-resolved
         # price ids (best-effort None/{} when STRIPE_PRICE_IDS is unset).
         subscription_status=org.get("subscription_status"),
@@ -24077,6 +24106,10 @@ class VolunteerContextRequest(BaseModel):
     min_confidence: float = Field(0.7, ge=0.0, le=1.0)  # SETTLED only — see EOF
     max_pointers: int = Field(3, ge=1, le=5)
     why: bool = True
+    # #15816: automatic injection vs explicit manual read. Defaults to "auto"
+    # (fail-closed) so older hooks/clients omitting the field still obey the
+    # Organization -> Graph server ceiling.
+    intent: Literal["auto", "manual"] = "auto"
 
 
 class ContextSubscriptionRequest(BaseModel):
@@ -34405,6 +34438,7 @@ class GraphPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     recording: bool | None = None
+    auto_inject: bool | None = None
     name: str | None = None
 
     @field_validator("recording", mode="before")
@@ -34412,6 +34446,13 @@ class GraphPatch(BaseModel):
     def _strict_bool(cls, v):
         if v is not None and not isinstance(v, bool):
             raise ValueError("recording must be true, false or null")
+        return v
+
+    @field_validator("auto_inject", mode="before")
+    @classmethod
+    def _strict_auto_inject(cls, v):
+        if v is not None and not isinstance(v, bool):
+            raise ValueError("auto_inject must be true, false or null")
         return v
 
     @field_validator("name")
@@ -34428,9 +34469,10 @@ class GraphPatch(BaseModel):
 
     @model_validator(mode="after")
     def _at_least_one(self):
-        if "recording" not in self.model_fields_set \
-                and "name" not in self.model_fields_set:
-            raise ValueError("provide recording and/or name")
+        if ("recording" not in self.model_fields_set
+                and "auto_inject" not in self.model_fields_set
+                and "name" not in self.model_fields_set):
+            raise ValueError("provide recording, auto_inject, and/or name")
         # A provided-but-null name has no meaning (unlike recording null =
         # clear the override) — reject it instead of a silent 200 no-op.
         if "name" in self.model_fields_set and self.name is None:
@@ -34532,6 +34574,83 @@ async def _apply_graph_recording_override(
     if not written:
         raise HTTPException(status_code=404, detail="Unknown graph")
     return {"graph_id": graph_id, "recording": body.recording}
+
+
+async def _apply_graph_auto_inject_override(
+        graph_id: str, auto_inject: bool | None, org_id: str,
+        key_ctx: dict) -> dict:
+    """#15816 — Per-graph automatic memory injection override core.
+
+    Mirrors ``_apply_graph_recording_override`` (org ownership, suspension,
+    team:manage / owner-admin auth, default + custom graph resolution) AND
+    explicitly rejects graph-bound keys (403) so data-plane keys cannot alter
+    the server policy ceiling.
+    """
+    if key_ctx.get("org_id") != org_id:
+        raise HTTPException(status_code=404, detail="Unknown organization")
+    if key_ctx.get("graph_id") is not None:
+        raise HTTPException(
+            status_code=403,
+            detail="Graph-bound keys cannot modify graph auto_inject policy",
+        )
+    org = await _org_node(org_id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Unknown organization")
+    _ensure_not_suspended(org)
+    if key_ctx.get("key_id"):
+        scopes = key_ctx.get("scopes") or []
+        if "team:manage" not in scopes and not key_ctx.get("legacy_full_access"):
+            raise HTTPException(status_code=403,
+                                detail="Missing team:manage scope")
+    else:
+        membership = await _membership_org(
+            key_ctx.get("session_user_id") or "", org_id)
+        if membership is None or membership.get("role") not in ("owner", "admin"):
+            raise HTTPException(status_code=403,
+                                detail="Requires owner or admin role in team")
+    from tortoise.supabase_control import (
+        get_control_plane,
+        is_supabase_enabled,
+    )
+    from tortoise.supabase_control import set_graph_auto_inject as sb_set_ai
+    if is_supabase_enabled():
+        cp = get_control_plane()
+        if graph_id == "default":
+            kind = "default"
+        else:
+            rows = await _cp_offload(
+                lambda: cp.query(
+                    "graphs", select=["kind"],
+                    filters=[("id", "eq", graph_id), ("org_id", "eq", org_id),
+                             ("status", "eq", "active")],
+                ),
+                op="query")
+            kind = rows[0].get("kind") if rows else None
+        if kind is None:
+            raise HTTPException(status_code=404, detail="Unknown graph")
+        written = await _cp_offload(
+            lambda: sb_set_ai(cp, org_id, graph_id, auto_inject),
+            op="set_graph_auto_inject")
+    else:
+        sdk = _make_sdk(namespace="registry")
+        try:
+            rows = sdk._get_registry().query(
+                "MATCH (g:Graph {org_id:$tid}) RETURN g.id, g.kind, "
+                "coalesce(g.status, 'active')",
+                params={"tid": org_id},
+            ).result_set
+            if graph_id == "default":
+                found = any(r[1] == "default" and r[2] != "deleted" for r in rows)
+            else:
+                found = any(r[0] == graph_id and r[2] != "deleted" for r in rows)
+            if not found:
+                raise HTTPException(status_code=404, detail="Unknown graph")
+            written = sdk._set_graph_auto_inject(org_id, graph_id, auto_inject)
+        finally:
+            sdk.close()
+    if not written:
+        raise HTTPException(status_code=404, detail="Unknown graph")
+    return {"graph_id": graph_id, "auto_inject": auto_inject}
 
 
 # ── #2728: per-graph pack selection — the management surface ──────────────
@@ -35116,6 +35235,15 @@ async def patch_graph(graph_id: str, body: GraphPatch,
     {graph_id, recording} shape).
     """
     result = {"graph_id": graph_id}
+    # #15816: reject graph-bound keys up front on compound PATCHes so a
+    # disallowed `auto_inject` never leaves `name`/`recording` partially mutated.
+    if ("auto_inject" in body.model_fields_set
+            and not key_ctx.get("session_user_id")
+            and key_ctx.get("graph_id") is not None):
+        raise HTTPException(
+            status_code=403,
+            detail="Graph-bound API keys cannot change graph auto_inject policy",
+        )
     if body.name is not None:
         renamed = await _apply_graph_rename(graph_id, body.name, org_id,
                                             key_ctx)
@@ -35125,6 +35253,10 @@ async def patch_graph(graph_id: str, body: GraphPatch,
             graph_id, GraphRecordingPatch(recording=body.recording),
             org_id, key_ctx)
         result["recording"] = rec["recording"]
+    if "auto_inject" in body.model_fields_set:
+        ai = await _apply_graph_auto_inject_override(
+            graph_id, body.auto_inject, org_id, key_ctx)
+        result["auto_inject"] = ai["auto_inject"]
     return result
 
 
@@ -36975,6 +37107,9 @@ async def list_graphs(org_id: str, user: dict = Depends(get_current_user_graph_l
             # it in both lanes (registry node prop / supabase row); closes
             # the write-only override gap (PATCH echoes, list confirms).
             "recording": g.get("recording"),
+            # #15816: per-graph automatic memory injection override (None =
+            # inherit org default; Org-OFF > Graph-ON ceiling enforced at read).
+            "auto_inject": g.get("auto_inject"),
             "key_count": key_count,
         })
     return out
@@ -44506,14 +44641,49 @@ async def _session_key_supabase(body: dict, request: Request, user: dict,
     return resp
 
 
+def resolve_auto_inject_policy(
+    org: dict,
+) -> tuple[bool, Literal["org", "graph"] | None]:
+    """Evaluate the Organization -> Graph automatic memory injection ceiling (#15816).
+
+    Precedence: Org-OFF > Graph-ON. Default is allowed (True) when absent/None.
+    Non-drift DB read failures stamp ``AUTO_INJECT_UNREADABLE`` and fail closed.
+    """
+    from tortoise.supabase_control import AUTO_INJECT_UNREADABLE
+
+    org_val = org.get("auto_inject")
+    if org_val is False or org_val == AUTO_INJECT_UNREADABLE:
+        return (False, "org")
+    graph_val = org.get("graph_auto_inject")
+    if graph_val is False or graph_val == AUTO_INJECT_UNREADABLE:
+        return (False, "graph")
+    return (True, None)
+
+
 @app.get("/v1/context")
-async def session_context(org: dict = Depends(get_current_org_gated)):  # noqa: B008
+async def session_context(
+    intent: Literal["auto", "manual"] = Query("auto"),
+    org: dict = Depends(get_current_org_gated),  # noqa: B008
+):
     """Memory digest for agent session-start hooks (tortoise context CLI).
 
     Mirrors TortoiseSDK.session_context() so hosted users get the same
     injection payload as local users.
     """
     _require_scope(org, "graphs:read", "session_context")
+    if intent == "auto":
+        allowed, scope = resolve_auto_inject_policy(org)
+        if not allowed:
+            return {
+                "no_prior_sessions": True,
+                "diary_entries": [],
+                "recent_points": [],
+                "recent_events": [],
+                "confidence_changes": [],
+                "degraded_reason": None,
+                "policy_disabled": True,
+                "policy_scope": scope,
+            }
     # #3718: BOTH the construction and the round trip were inline here. Building
     # the SDK on the loop froze it on the handler's first statement (embedded
     # `_make_sdk` probes the anchor and may eagerly connect with the socket
@@ -44737,6 +44907,19 @@ async def volunteer_context(
             status_code=422,
             detail={"error_code": e.code, "message": e.message},
         ) from e
+
+    # #15816: server-plane Organization -> Graph ceiling check BEFORE any
+    # FalkorDB read or SDK open (0 graph reads, degraded_reason=None so hooks
+    # never trip circuit breakers or log failures).
+    if body.intent == "auto":
+        allowed, scope = resolve_auto_inject_policy(org)
+        if not allowed:
+            from tortoise.volunteer import empty_response
+            return {
+                **empty_response(),
+                "policy_disabled": True,
+                "policy_scope": scope,
+            }
 
     # Metering: the per-key read rate limit is enforced by the shared
     # RateLimitMiddleware (429 + Retry-After) — reads are not charged.
@@ -46469,6 +46652,42 @@ def _graph_available(org_id: str) -> bool:
         return False
 
 
+def _org_auto_inject_read(org_id: str) -> bool:
+    """Read the org's ``auto_inject`` column directly (never JSONB, #15816)."""
+    from tortoise.supabase_control import (
+        get_control_plane,
+        get_org_auto_inject,
+        is_supabase_enabled,
+    )
+    if is_supabase_enabled():
+        return get_org_auto_inject(get_control_plane(), org_id)
+    sdk = None
+    try:
+        sdk = _make_sdk(namespace="registry")
+        rows = sdk._get_registry().query(
+            "MATCH (t:Team {id: $id}) RETURN t.auto_inject",
+            params={"id": org_id},
+        ).result_set
+        if rows and rows[0][0] is not None:
+            return bool(rows[0][0])
+    except Exception:
+        pass
+    finally:
+        if sdk is not None:
+            # #15816: releasing the handle is CLEANUP, never part of the
+            # answer. This helper's contract is fail-open (`True`) and its
+            # caller `_get_onboarding_projection` invokes it BEFORE any
+            # try/except on the read path, so a raise here would not be
+            # degraded to `flow_unavailable()` — it would escape the whole
+            # projection and turn GET /v1/onboarding/state (and the MCP
+            # onboarding gate) into a 500. The `except Exception` above cannot
+            # cover it: an exception raised in `finally` REPLACES the one it
+            # was catching.
+            with contextlib.suppress(Exception):
+                sdk.close()
+    return True
+
+
 def _get_onboarding_projection(org_id: str) -> dict:
     """Merged onboarding state — OPERATIONAL keys from jsonb (the raw
     reader, byte-unchanged) + FLOW keys from the OnboardingState node
@@ -46484,6 +46703,9 @@ def _get_onboarding_projection(org_id: str) -> dict:
     ONE projection site for GET + PATCH echo + the MCP gate/tool — they
     cannot diverge."""
     raw = _get_onboarding_state(org_id)
+    # #15816: project organizations.auto_inject / Team.auto_inject directly
+    # (never dual-written into onboarding_state JSONB).
+    org_auto_inject = _org_auto_inject_read(org_id)
     # #4661: ONE registry probe per projection. The existence verdict and the
     # graph OPEN below both need the listing, and each used to run its own
     # `_registry_existing_graphs()` — in URI mode a fresh FalkorDB connection
@@ -46502,6 +46724,7 @@ def _get_onboarding_projection(org_id: str) -> dict:
     moved = _org_default_namespace(org_id) if listed else _NAMESPACE_NOT_RESOLVED
     if not _graph_has_org_namespace(org_id, listed=listed, moved=moved):
         state = dict(raw)
+        state["auto_inject"] = org_auto_inject
         state.update(_os.flow_defaults())
         state["onboarding_complete"] = _os.resolve_wire_completion(
             None, bool(raw.get("onboarding_complete")), [])
@@ -46524,6 +46747,7 @@ def _get_onboarding_projection(org_id: str) -> dict:
         steps = _os.completed_steps(proj, org_id) if node is not None else []
     except Exception:
         state = dict(raw)
+        state["auto_inject"] = org_auto_inject
         state.update(_os.flow_unavailable())
         # graph-down must NEVER fabricate a completion verdict from stale
         # legacy jsonb — 'unavailable' keeps the wire honest and the MCP
@@ -46535,6 +46759,7 @@ def _get_onboarding_projection(org_id: str) -> dict:
         state["restart_pending"] = "unavailable"
         return state
     state = dict(raw)
+    state["auto_inject"] = org_auto_inject
     if node is None:
         state.update(_os.flow_defaults())
         state["onboarding_complete"] = _os.resolve_wire_completion(
@@ -46637,7 +46862,18 @@ class OnboardingStatePatchRequest(BaseModel):
     # #4258: per-org user setting (default ON, #3892 owner ruling) — off means a
     # capture stores its turns but skips extraction into memory points.
     capture_extract: bool | None = None
+    # #15816: organization-level ceiling for automatic memory injection
+    # (written directly to organizations.auto_inject / Team.auto_inject, NEVER
+    # to onboarding_state JSONB). Strict bool — explicit null or string/int is 422.
+    auto_inject: bool | None = None
     org_created: bool | None = None
+
+    @field_validator("auto_inject", mode="before")
+    @classmethod
+    def _strict_auto_inject(cls, v):
+        if v is None or not isinstance(v, bool):
+            raise ValueError("auto_inject must be true or false")
+        return v
     prompt_pasted: bool | None = None
     onboarding_complete: bool | None = None
     # #1725 (Slice 0): registered state keys (see the registration table).
@@ -46902,6 +47138,7 @@ async def get_onboarding_state(org: dict = Depends(get_current_org_session_ungat
 
 @app.patch("/v1/onboarding/state", response_model=OnboardingStateResponse)
 async def patch_onboarding_state(body: OnboardingStatePatchRequest,
+                                request: Request,
                                 org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Merge provided onboarding fields into the org's state.
 
@@ -46911,7 +47148,33 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
     # C5 #2114: onboarding state lives on the DEFAULT graph + the registry
     # Org node — a graph-bound key writing it would be a cross-graph write.
     _reject_graph_bound_org_surface(org, "onboarding")
+    # #15816: field-scoped management authorization for `auto_inject` runs at
+    # the TOP of the handler (before analytics beacons or JSONB writes) so a
+    # member, read-only key, delegated key, or disabled dashboard-key-login key
+    # gets 403 cleanly with zero side effects.
+    has_auto_inject = "auto_inject" in body.model_fields_set
+    auto_inject_val: bool | None = None
+    if has_auto_inject:
+        _reject_minted_delegated_key(org, "auto_inject")
+        _check_dashboard_key_login(org, request)
+        _ensure_not_suspended(org)
+        if org.get("key_id"):
+            scopes = org.get("scopes") or []
+            if "team:manage" not in scopes and not org.get("legacy_full_access"):
+                raise HTTPException(
+                    status_code=403, detail="Missing team:manage scope")
+        else:
+            membership = await _membership_org(
+                org.get("session_user_id") or "", org["org_id"])
+            if membership is None or membership.get("role") not in ("owner", "admin"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Requires owner or admin role in team")
+        auto_inject_val = bool(body.auto_inject)
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    # Never write auto_inject into onboarding_state JSONB — it lives solely on
+    # organizations.auto_inject / Team.auto_inject.
+    updates.pop("auto_inject", None)
     # #1727 (Task 11): translate underscore PATCH fields back to hyphenated
     # per-harness state keys (pydantic cannot carry hyphens; the allowlist
     # filter would silently drop the underscore form).
@@ -47046,7 +47309,36 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
     # (and the #3540 partition) asserts against.
     if "session_recording" in updates and "capture_revised" not in updates:
         updates["capture_revised"] = True
-    state = _update_onboarding_state(org["org_id"], **updates)
+    # #15816: persist organizations.auto_inject / Team.auto_inject AFTER
+    # sibling validation succeeds and BEFORE the JSONB/projection read so the
+    # echo reflects the new column value (no JSONB dual-write).
+    if has_auto_inject:
+        from tortoise.supabase_control import (
+            get_control_plane,
+            is_supabase_enabled,
+            set_org_auto_inject,
+        )
+        if is_supabase_enabled():
+            cp = get_control_plane()
+            await _cp_offload(
+                lambda: set_org_auto_inject(cp, org["org_id"], bool(auto_inject_val)),
+                op="set_org_auto_inject",
+            )
+        else:
+            def _write_registry_auto_inject():
+                reg_sdk = _make_sdk(namespace="registry")
+                try:
+                    reg_sdk._get_registry().query(
+                        "MATCH (t:Team {id: $id}) SET t.auto_inject = $val",
+                        params={"id": org["org_id"], "val": bool(auto_inject_val)},
+                    )
+                finally:
+                    reg_sdk.close()
+            await asyncio.to_thread(_write_registry_auto_inject)
+    if updates:
+        state = _update_onboarding_state(org["org_id"], **updates)
+    else:
+        state = await _get_onboarding_projection_off_loop(org["org_id"])
     if catalog is True:
         try:
             # grandfathered no-re-onboarding: seed the create-on-write node's
