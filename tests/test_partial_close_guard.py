@@ -201,6 +201,35 @@ def test_an_unreadable_close_time_is_unmeasured_not_a_human_close(seam, capsys, 
     assert "UNMEASURED" in capsys.readouterr().err
 
 
+def test_a_merge_AFTER_the_close_is_not_the_closer(seam):
+    """The window is ONE-SIDED: a merge that happened after `closedAt` cannot have caused it.
+
+    The measured hazard is real, not hypothetical — `#15629` (`closedAt 2026-12-09T12:45:13Z`) lists
+    `#15752`, merged 2026-12-10T13:49:22Z, 25 h LATER. That gap is outside any window, but the same
+    shape at five minutes would, under a symmetric `abs()` comparison, be selected as the closer and
+    REOPEN A HAND CLOSE — the false positive every other arm of this guard exists to make impossible.
+    """
+    fake = seam(refs=[15999], prs={15999: _pr(PARTIAL_PR_BODY, "2026-11-20T06:41:50Z")},
+                closed_at=PARTIAL_CLOSE)   # the merge is 5 min AFTER the close: not the closer
+    assert _run() == G.RC_NOTHING
+    assert fake.writes == []
+
+
+@pytest.mark.parametrize("kwargs", [{"state": ""}, {"state_reason": ""}])
+def test_an_unread_state_or_reason_is_unmeasured(seam, capsys, kwargs):
+    """An unread `state`/`stateReason` is a non-measurement, never a verdict.
+
+    `state` absent used to fall through to `not-closed` — rc 0 GREEN while the sentence itself said
+    "in an unknown state". `stateReason` absent used to be read as COMPLETED, the WRONG POLARITY:
+    a deliberate `NOT_PLANNED` close (duplicate / won't-fix) became indistinguishable from a merge
+    close, bypassing the one arm that keeps this guard off deliberate closes.
+    """
+    fake = seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)}, **kwargs)
+    assert _run() == G.RC_UNMEASURED
+    assert fake.writes == []
+    assert "UNMEASURED" in capsys.readouterr().err
+
+
 def test_a_complete_claim_is_never_reopened(seam):
     """The control pair for every reopen: a PR that claims all six rows must be left alone.
 

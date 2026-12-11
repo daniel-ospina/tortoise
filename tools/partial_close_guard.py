@@ -51,10 +51,11 @@ itself — `#13036` carries **two** refs:
     issue   closedAt 2026-12-06T21:32:17Z — ONE second after #15434, sixteen DAYS after #13886
 
 A guard that read the refs alone would reopen a legitimately-closed issue on the strength of a
-stale ref, which is worse than not firing at all. So the closer is the PR whose `mergedAt` is within
-:data:`CLOSE_WINDOW_SECONDS` of the issue's `closedAt` — GitHub closes on merge synchronously (the
-one-second gap above is the measured shape) — and a close with **no** such PR is a HUMAN close and
-is left alone, silently and by design.
+stale ref, which is worse than not firing at all. So the closer is the PR whose `mergedAt` is at most
+:data:`CLOSE_WINDOW_SECONDS` **before** the issue's `closedAt` — GitHub closes on merge synchronously
+(the one-second gap above is the measured shape), and a merge AFTER the close cannot have caused it
+(the ref list does carry those: `#15629` lists a PR merged 25 h later) — and a close with **no** such
+PR is a HUMAN close and is left alone, silently and by design.
 
 IT REOPENS ONCE, AND NEVER FIGHTS A SECOND CLOSE
 ------------------------------------------------
@@ -137,11 +138,18 @@ CLEAN = "claim-complete-or-unanswerable"
 REOPENED = "reopened"
 STAND_DOWN = "stood-down"
 
-#: How far apart a merge and the issue's `closedAt` may be and still be the SAME event. GitHub closes
+#: How long BEFORE the issue's `closedAt` a merge may be and still be the SAME event. GitHub closes
 #: on merge synchronously — the measured gap on the filing instance is ONE second (`#15434` merged
-#: 21:32:16Z, `#13036` closed 21:32:17Z) — so this is a generous bound for queueing and clock skew,
-#: not a tolerance to hide latency in. Its job is to EXCLUDE a ref that merged days earlier (#13886,
-#: sixteen days before the close), which is the false reopen this bound exists to prevent.
+#: 21:32:16Z, `#13036` closed 21:32:17Z) — so this is a generous bound for queueing latency, not a
+#: tolerance to hide it in. Its job is to EXCLUDE a ref that merged days earlier (#13886, sixteen
+#: days before the close), which is the false reopen this bound exists to prevent.
+#:
+#: ⛔ ONE-SIDED, AND THE DIRECTION IS THE POINT. A merge AFTER `closedAt` CANNOT have caused that
+#: close, so it must never be selected — and the ref list really does carry such merges: measured on
+#: #15629 (`closedAt 2026-12-09T12:45:13Z`, refs `[15633, 15752]`, where `#15752` merged
+#: 2026-12-10T13:49:22Z, 25 h later). That gap is outside the window today, but `abs()` would admit
+#: the same shape at five minutes — and would then REOPEN A HAND CLOSE, the false positive every
+#: other arm of this module exists to make impossible.
 CLOSE_WINDOW_SECONDS = 600
 
 #: Markers live in the comment body, so the state the guard keys on is the issue's OWN artifact —
@@ -258,7 +266,8 @@ def closers_of(closed_at: datetime.datetime | None,
     if closed_at is None:
         return []
     window = datetime.timedelta(seconds=CLOSE_WINDOW_SECONDS)
-    return [p for p in prs if p.merged_at is not None and abs(closed_at - p.merged_at) <= window]
+    return [p for p in prs
+            if p.merged_at is not None and datetime.timedelta(0) <= (closed_at - p.merged_at) <= window]
 
 
 def read_markers(comments: list[dict]) -> dict[str, tuple[int | None, str]]:
@@ -383,13 +392,29 @@ def evaluate(issue: int, repo: str | None) -> Decision:
     """
     data = _issue_json(issue, repo)
     state = str(data.get("state") or "").upper()
+    if not state:
+        # ⛔ AN UNREAD STATE IS UNMEASURED, NOT "NOT CLOSED" (review P2, #15887). The old fall-through
+        # returned rc 0 GREEN while its own sentence said "in an unknown state" — the tool naming the
+        # non-measurement and reporting the "nothing to do" verdict in the same breath.
+        raise lint.Unmeasurable(
+            f"issue #{issue}: `gh issue view` returned no `state` ({data.get('state')!r}) — whether "
+            f"the issue is CLOSED is UNKNOWN, so nothing can be verified about the close")
     if state != "CLOSED":
         # Includes the ordinary re-run after a successful reopen: the issue is OPEN, so the event is
         # already satisfied. Never a second reopen, never a comment.
         return Decision(issue, NOT_CLOSED,
                         detail=f"issue #{issue} is {state or 'in an unknown state'}, not CLOSED")
     reason = str(data.get("stateReason") or "").upper()
-    if reason and reason != "COMPLETED":
+    if not reason:
+        # ⛔ AN UNREAD CLOSE REASON IS UNMEASURED (review P2, #15887). Reading a missing `stateReason`
+        # as COMPLETED is the WRONG POLARITY: it cannot distinguish a deliberate `NOT_PLANNED` close
+        # (duplicate / won't-fix / superseded) from a merge close, so the one arm that exists to keep
+        # this guard off deliberate closes would be bypassed and the issue reopened.
+        raise lint.Unmeasurable(
+            f"issue #{issue} is CLOSED but `gh issue view` returned no `stateReason` "
+            f"({data.get('stateReason')!r}) — a deliberate close cannot be told from a merge close, "
+            f"so the close is UNMEASURED")
+    if reason != "COMPLETED":
         # A `NOT_PLANNED` close is a decision already taken (duplicate / won't fix / superseded).
         # Reopening it would be bureaucracy pointed at a deliberate close.
         return Decision(issue, NOT_PLANNED,

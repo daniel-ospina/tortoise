@@ -147,9 +147,12 @@ reaches a CLOSED issue with `issues: write` — the read-only PR path grants non
 stays `contents/pull-requests/issues: read`), which is the claim its header makes. It:
 
 1. finds the PRs GitHub recorded as closing the issue, and keeps only the one whose **merge time
-   coincides with `closedAt`** — the ref list is stale-prone (measured: `#13036` still lists `#13886`,
-   merged sixteen days before the close that counts, beside `#15434`, one second before), so a close
-   no merge coincides with is a **HAND close and is never reversed**;
+   is at most ten minutes BEFORE `closedAt`** — the window is one-sided on purpose: a merge that
+   happened after the close cannot have caused it, and the ref list does carry such merges
+   (measured: `#15629`, closed `2026-12-09T12:45:13Z`, lists `#15752`, merged 25 h later). The ref
+   list is also stale-prone (`#13036` still lists `#13886`, merged sixteen days before the close that
+   counts, beside `#15434`, one second before), so a close no merge precedes is a **HAND close and is
+   never reversed**;
 2. re-runs `issue_process_lint`'s own `classify_partial_close` on that PR's body — one grammar, two
    surfaces, no second parser;
 3. `REOPEN`s the issue and posts one comment naming the unclaimed rows, why GitHub closes the whole
