@@ -1290,9 +1290,12 @@ Tortoise.
    - **A whole document** (README, roadmap, strategy memo, Notion export): hand
      the raw Markdown to `tortoise_ingest_knowledge(text=..., title=...,
      source_url=..., source_kind=...)`. The server scrubs secrets (#4911),
-     registers the `:Source` under a content hash (so re-ingesting the same
-     document converges instead of duplicating), and files the Points plus
-     their IMPL/NAND operators with `extractedFrom` provenance in ONE call.
+     registers the `:Source` under a content hash (so re-ingesting a document
+     that COMPLETED is skipped, `status: "skipped_already_processed"`; a
+     `partial` ingest is NOT a duplicate-free retry, so read `status` and
+     re-send only the sections named in `failed_sections`), and files the
+     Points plus their IMPL/NAND operators with `extractedFrom` provenance in
+     ONE call.
      `text=` caps at 100,000 bytes per call and a larger document returns
      `ERR_QUOTA`, so split it by section and ingest each part.
    - **An individual verified fact** from the mini-interview:

@@ -543,9 +543,14 @@ tortoise_ingest_knowledge(text=<the markdown>, title=<name>, source_url=<url>,
 What one call does, in this order:
 
 1. **Scrubs secrets** (#4911) before anything is stored.
-2. **Registers the `:Source`** under a content hash — so re-ingesting the same
-   document CONVERGES instead of duplicating, and a retry after a transport
-   death is the safe move.
+2. **Registers the `:Source`** under a content hash, so re-ingesting a document
+   that COMPLETED is skipped (`status: "skipped_already_processed"`, 0 new
+   Points) — a retry after a completed call is the safe move. ⛔ It is **not** a
+   retry guard for an interrupted or `partial` ingest: the skip is keyed on the
+   completed-extraction marker, which a partial run never sets, and the filed
+   Points carry no content dedup — so re-sending a partially extracted document
+   files a **second** set of Points. Read `status` in the reply; on `partial`,
+   re-send only the sections named in `failed_sections`.
 3. **Extracts Points + IMPL/NAND operators** and stamps `extractedFrom`
    provenance on what it files, pointing at the `:Source` from step 2. You do
    not pass `extractedFrom` yourself, and you do not call
@@ -554,9 +559,12 @@ What one call does, in this order:
 
 **Caps and errors — the `text=` arm.** One call takes at most **100,000 bytes**
 of UTF-8. A larger document comes back `ERR_QUOTA` naming the byte counts: split
-it by section and ingest each part. ⛔ On THIS arm `ERR_QUOTA` is the SIZE cap,
-not the team's storage cap that the bundle retry table below describes — do not
-"stop and escalate" a document that just needs splitting.
+it by section and ingest each part. ⛔ **Two different refusals share this code
+on this arm — read the MESSAGE, not the code.** The SIZE cap's message names
+both byte counts ("exceeds the 100,000-byte synchronous ingest cap"): split it
+and re-send. Any other `ERR_QUOTA` from this call is the team's storage cap that
+the bundle retry table below describes (pre-write count-then-act): **stop and
+escalate** — splitting will never clear it.
 
 ⛔ **Dispatch is BY ARGUMENT: exactly ONE of `text=`, `conversation=`, `items=`.**
 They are different pipelines, and passing two is `ERR_INVALID`, not a merge.

@@ -89,8 +89,10 @@ number.
    `tortoise_ingest_knowledge(text=..., title=..., source_url=...,
    source_kind=...)` instead of transcribing its claims one by one: the server
    scrubs secrets, registers the `:Source` under a content hash (so a re-ingest
-   converges), and files the Points + IMPL/NAND operators with `extractedFrom`
-   provenance in one call. `text=` caps at 100,000 bytes — split a larger
+   of a COMPLETED document is skipped — `status: "skipped_already_processed"`;
+   a `partial` one is NOT a duplicate-free retry, so read `status` and re-send
+   only its `failed_sections`), and files the Points + IMPL/NAND operators with
+   `extractedFrom` provenance in one call. `text=` caps at 100,000 bytes — split a larger
    document by section. Then wire what landed to the options (steps 4-5); the
    extracted Points are ordinary claims and take the same `IMPL`/`NAND` edges as
    any other finding.
