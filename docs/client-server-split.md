@@ -119,8 +119,9 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
   **without** the server extra (uvicorn/websockets/cyclopts) and without
   fastapi/numpy/scipy/falkordb. The pin is NOT required to equal the server's:
   `tortoise-graph` moved to fastmcp 4 / `mcp` 2 in the `mcp-server-stack` bump
-  (#15311) and this dist followed it in #15310, so the two agree today — that is
-  the batch, not a rule, and "lockstep" must not be read into them. Interop is a
+  (#15311) and this dist followed it in #15310 — each dist owns its pin and the two
+  are not required to match, so that is the batch, not a rule, and "lockstep" must
+  not be read into them. Interop is a
   PROTOCOL question and it holds: `mcp-types` 2.3.0's
   `mcp_types.version.HANDSHAKE_PROTOCOL_VERSIONS`
   (`('2024-11-05','2025-03-26','2025-06-18','2025-11-25')`) — not an attribute of the
@@ -154,10 +155,12 @@ pattern).** Both dists carry the same version number at release
   or renames tools mid-minor, so any patch `X.Y.z` client works against any
   patch `X.Y.z` server.
 - The dist VERSIONS stay coupled (this section's decision); the PROTOCOL dependency
-  pins are NOT required to match. They last matched at #15281 (both on the 3.x line);
+  pins are NOT required to match. Each dist owns its pin in its own `pyproject.toml`
+  and the two move independently: they last matched at #15281 (both on the 3.x line),
   #15311 then moved the engine alone to fastmcp 4 / `mcp` 2, and #15310 re-matched
-  them, so today both dists carry the same one — that is the batch, not a rule, and
-  "lockstep" is not the claim. Interop is a PROTOCOL question, and it is a shared
+  them — each of those is a batch in that history, not a rule, and "lockstep" is not
+  the claim. Whether the two agree on any given day is not a fact this section tracks,
+  because a bump on either side changes it without touching this text. Interop is a PROTOCOL question, and it is a shared
   VERSION LIST rather than a shared package: `mcp-types` 2.3's
   `mcp_types.version.HANDSHAKE_PROTOCOL_VERSIONS` — not an attribute of the `mcp`
   package itself — still carries `2025-11-25`. The 3.x line speaks it too: in the
