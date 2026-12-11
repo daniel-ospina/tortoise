@@ -420,10 +420,10 @@ def test_cache_restore_precedes_run_and_save_follows_even_on_red():
     # during cancellation teardown is SIGKILLed with its worker and can orphan
     # `save-only/index.js` at PPID=1 (#15856). `!cancelled()` is the only
     # spelling that means "success or failure, never cancelled" — `always()`
-    # also runs on an already-cancelled job, which is the defect.
-    save_gate = steps[save].get("if", "")
-    assert "!cancelled()" in save_gate, save_gate
-    assert "always()" not in save_gate, save_gate
+    # also runs on an already-cancelled job, which is the defect. The exact
+    # expression is pinned below, which is STRICTLY stronger than a substring
+    # check on `!cancelled()`/`always()`; a third assertion pair for the same
+    # gate was dropped (#15865 review cycle 2, P3 — one assertion per behaviour).
     # and BOTH cache steps are PR-only: `main` must always run the full set.
     for i in (restore, save):
         assert "pull_request" in steps[i].get("if", ""), names[i]

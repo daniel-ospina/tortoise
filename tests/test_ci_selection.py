@@ -19552,9 +19552,10 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
 
         True for `!cancelled()`, `!cancelled() && …`, `!(cancelled())` and an
         omitted `if:` (default `success()`, strictly narrower). False for bare
-        `cancelled()`, `failure() || cancelled()`, and every spelling whose
-        effective polarity is an EVEN negation count — `!!cancelled()` and
-        `!(!cancelled())` both mean `cancelled()`.
+        `cancelled()`, `failure() || cancelled()`, every spelling whose effective
+        polarity is an EVEN negation count (`!!cancelled()`, `!(!cancelled())`),
+        and ANY gate containing `||` — a disjunction is true on a cancelled run
+        whenever another term is, so it cannot be certified term by term.
 
         `always() && !cancelled()` is cancellation-SAFE and is refused anyway: the
         census keeps ONE spelling so the `grep 'always()'` audit stays clean and a
@@ -19563,6 +19564,16 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         gate can start on a cancelled run.
         """
         if re.search(r"\balways\s*\(", gate, re.IGNORECASE):
+            return False
+        # ⛔ `||` IS REFUSED AS AN EXPRESSION, not term by term (#15865 review
+        # cycle 2, P2 — measured: `${{ !cancelled() || failure() }}` certified
+        # GREEN while it is TRUE on a failed-then-cancelled run, which is exactly
+        # how a superseded PR push cancels). A disjunction is true on a cancelled
+        # run whenever ANY other term is, so no polarity count can certify it:
+        # `!cancelled()` must be a CONJUNCT. A future `!cancelled() && (a || b)` is
+        # refused too — over-blocking, the safe direction for a cancellation guard,
+        # and no gate carries one.
+        if "||" in gate:
             return False
         # Polarity is counted ACROSS parentheses, never by adjacency. A juxtaposed
         # `!!` collapse reads `!(!cancelled())` as NEGATED when it is the bare
@@ -19606,7 +19617,15 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "a table that stops matching silently stops enforcing).")
     for job_id, st in cancel_writers:
         gate = str(st.get("if") or "").strip()
-        if re.search(r"\balways\s*\(", gate, re.IGNORECASE):
+        if "||" in gate:
+            why = (
+                "its `if:` contains a DISJUNCTION (`||`), which cannot be certified "
+                "term by term: `!cancelled() || <other>` is TRUE on a cancelled run "
+                "whenever `<other>` is — and a superseded PR push cancels the run "
+                "exactly when an earlier step has already failed, which is the "
+                "state `failure()` is true in. `!cancelled()` must be a CONJUNCT "
+                "(`&&`).")
+        elif re.search(r"\balways\s*\(", gate, re.IGNORECASE):
             # ⛔ DO NOT ASSERT A FALSE CONDITION (#15865 review, P3). `always() &&
             # !cancelled()` CANNOT start on a cancelled run — refusing it is a
             # house-style call, and `deploy-hosted.yml` / `consent-key-drift.yml`
@@ -19621,10 +19640,17 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
                 "drops the `!cancelled()` term would re-introduce the defect with "
                 "nothing left to catch it.")
         else:
+            # ⛔ Worded about the TERM, not the step (#15865 cycle 2, P3): for a
+            # self-contradictory `!cancelled() && cancelled()` the step can never
+            # run, so "the step RUNS on a cancelled run" would itself be false.
+            # Only the `!` spellings are certified; a `cancelled() == false`
+            # comparison is refused by house rule (no gate uses it).
             why = (
-                "its `cancelled()` term is unnegated — or negated an even number "
-                "of times (`!!cancelled()`, `!(!cancelled())`), which is the same "
-                "truth value — so the step RUNS on an already-cancelled run.")
+                "its `cancelled()` term is not negated with `!` — or is negated an "
+                "even number of times (`!!cancelled()`, `!(!cancelled())`), the "
+                "same truth value — so this arm cannot certify that the gate "
+                "excludes an already-cancelled run. Only `!cancelled()` and "
+                "`!(cancelled())` are accepted.")
         assert _cancel_guarded(gate), (
             f"`{job_id}`'s cache write {st.get('name')!r} is not "
             f"`!cancelled()`-gated: `if: {gate}` — {why} "
