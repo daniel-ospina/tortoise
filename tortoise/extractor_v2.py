@@ -1352,14 +1352,15 @@ def _s3_dispatch_escalate_enabled() -> bool:
     ARE NOT THE RETIRED MATCHER'S and differ by an order of magnitude, which is the
     point: the matcher pre-filtered pairs with a declared word list before any model was
     asked (``24 calls``), while the seam asks the four-way question of EVERY pair and
-    then confirms every proposed write (``124-125 calls``). Quoting the old row for this
+    then confirms every proposed write (``117-119 calls``). Quoting the old row for this
     slot understated the shipped default's cost ~18x.
 
     The false alarms, BY CLASS (the README carries the table; ids from the run's own
     ``false_alarm`` list): ``subjective-003/004`` are the aesthetic pairs the ``#14924``
     ruling says ARE correctly recorded as disagreements; ``report-005`` is record-vs-world
     and **NO LONGER FIRES** at this head — it is carried because it is the measurement that
-    proves the provenance fix; ``report-015`` is ONE record naming which of two people is
+    SUPPORTS the provenance fix (two post-fix runs of an admittedly intermittent statistic
+    is evidence, not proof); ``report-015`` is ONE record naming which of two people is
     paid (a swapped OBJECT, not two witnesses); ``report-021`` (INTERMITTENT) is a
     **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") — the
     update cue is on A, but the label is positional, so a ``replacement`` there names the

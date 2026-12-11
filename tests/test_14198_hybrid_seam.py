@@ -165,14 +165,26 @@ class TestTheUnifiedQuestion:
         the one class the ruling excludes, measurably (`report-005`).
 
         Wording is pinned only where the DEFECT lives: the invariant Guard 5 enforces is
-        stated, the excluded class is named, and no unconditional contradiction order is
-        present. A reworded hint that keeps those three properties stays green.
+        stated, the excluded class is named, and NO clause orders a contradiction except
+        the one the ruling names. ⛔ A phrase check is not enough — a reworded recurrence
+        ("…a person's report is neutral unless incompatible, in which case record a
+        contradiction") satisfies "contains neutral" and "lacks the old phrase" while
+        re-introducing the over-extension. So the assertion is per-CLAUSE: the sentence is
+        split on its own clause separators, and every clause that MENTIONS a contradiction
+        must also scope it to the IMPERSONAL-record class.
         """
         across = self._offered("capture-a", "capture-b")
         prose = across["text"].split("Provenance:", 1)[1].lower()
         assert "never replacement" in prose, prose
         assert "neutral" in prose, prose
         assert "if incompatible" not in prose, prose
+        clauses = [c for c in prose.replace(";", ".").split(".") if c.strip()]
+        ordering = [c for c in clauses if "contradiction" in c]
+        assert ordering, prose
+        for clause in ordering:
+            assert "impersonal" in clause, (
+                "a clause orders a contradiction without scoping it to two IMPERSONAL "
+                f"records, which re-extends the ruling past its boundary: {clause!r}")
 
     @staticmethod
     def _offered(source_a: str, source_b: str) -> dict:

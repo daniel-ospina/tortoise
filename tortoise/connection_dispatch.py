@@ -2213,9 +2213,10 @@ _PROMPT_SUPERSEDE = "replacement"
 #: ⛔ ONE constant, because the failing shape was two shipped prompts answering the same
 #: class differently: this hint said *"if incompatible, choose contradiction"* for EVERY
 #: cross-source pair, while `llm_choice._SYSTEM_NLI_CONFIRM_REASONED` rule 2 says a
-#: report against an unattributed world fact is `neutral` — and 14 of the eval's 25
+#: report against an unattributed world fact is `neutral` — and 17 of the eval's 25
 #: `author: different` cases are `want: nothing` (`report-004/005/011/012/014/018/019/
-#: 022-027/029/030`). An unconditional contradiction order therefore steered the model
+#: 022-027/029/030`, `polarity-001`, `serendipity-004` — counted from `cases.json`, not
+#: carried from an earlier cut). An unconditional contradiction order therefore steered the model
 #: into the exact class the `#14924` ruling's boundary excludes (`evals/claim-relations/
 #: README.md`, *"it does not reach hedges, reports of what someone said … those stay
 #: nothing"*). What is stated is the RULING, split into the class it names and the class

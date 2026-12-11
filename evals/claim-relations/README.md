@@ -98,7 +98,8 @@ DECIDER slot, where the ladder asks 3 times and requires 2-of-3 agreement;
 shape `TORTOISE_S3_DISPATCH_ESCALATE=1` alone actually arms on a capture. Measuring only
 the first would describe a mechanism nobody can arm. ⛔ "Asks once" is the TRIAGE call:
 a proposed `contradiction`/`replacement` then pays ONE MORE call, the reasoned confirm
-(`#14198`), which is why the armed row's call count is ~124 for 83 cases.
+(`#14198`), which is why the armed row's call count is 117-119 for 83 cases (it was
+~124 before the cross-source provenance fix; quote the row, not this sentence).
 
 ⛔ **WHICH ROW TO QUOTE, because the two flags give two profiles.**
 `TORTOISE_S3_DISPATCH_ESCALATE=1` alone → the `llm-escalate` row. **Both**
@@ -180,7 +181,7 @@ list is printed per run, and it is the artifact to diff — not this table):
 | case | shape | what it is |
 |---|---|---|
 | `subjective-003/004` | *"the service is fast" / "slow"* | aesthetic; the `#14924` ruling says these ARE correctly recorded as disagreements |
-| `report-005` | record vs world — **NO LONGER FIRES** | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — a report contradicting an unattributed world claim, which the `#14924` ruling's boundary keeps `nothing`. ⛔ It appears here as the measurement that PROVES the provenance fix: under the old `if incompatible, choose contradiction` hint it was a recorded false alarm; under `_CROSS_SOURCE_PROVENANCE` it is absent from both shipped-wording runs |
+| `report-005` | record vs world — **NO LONGER FIRES** | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — a report contradicting an unattributed world claim, which the `#14924` ruling's boundary keeps `nothing`. ⛔ It is kept as a row because it is the one measurement that SUPPORTS the provenance fix (not "proves": two post-fix runs of an admittedly intermittent statistic is evidence, and no per-run `false_alarm` list is committed): it was recorded under the old `if incompatible, choose contradiction` hint and is absent from both shipped-wording runs |
 | `report-015` | **multi-valued target** (rule 1) | *"the lease says the landlord pays Alice"* / *"…pays Bob"* — `author: same`, ONE record: a landlord can pay two people, so a swapped name is not one slot with two values (it is NOT a witness-vs-record pair, which rule 2 keeps as `contradiction`) |
 | `report-021` *(intermittent)* | **reversed-order update** | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, but the label is positional ("B updates A"), so a `replacement` here marks the FRESH value superseded |
 | `polarity-001` *(intermittent)* | **past-belief cue over a COMPATIBLE pair** | *"the nightly job performs hot-region compaction"* / *"the nightly job was believed to be routine maintenance"* — two DIFFERENT predicates, both true; the confirm prompt's `was believed to be X` keep-rule is meant for a belief the current reality RULES OUT, and here nothing is ruled out |
@@ -789,7 +790,7 @@ decider answers `act: "denies"` — correctly — and the controller then return
 because a same-topic signal was read as a different-thing signal. A DENIAL is a denial
 whatever the granularity. ⛔ **The production path does not solve this pair, and the run
 is the evidence:** under `--mechanism none` it is `held` (`verdict: "held"`,
-`rung: "held"`) — one of the five misses, NOT one of the 12 catches — and under
+`rung: "held"`) — one of the `none` row's **78 held**, NOT one of its **4 catches** — and under
 `--mechanism llm` the closed-choice slot answers `neutral`, which is also a miss. So the
 granularity bug was real and the shipped band has the same blind spot on this pair,
 which is exactly what measuring the real path was for. An earlier cut of this paragraph
