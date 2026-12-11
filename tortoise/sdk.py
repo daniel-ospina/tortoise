@@ -22724,6 +22724,18 @@ class TortoiseSDK:
         #: the projection unions the array either way).
         _alias_map: dict[str, list[str]] = {}
         _alias_fold_map: dict[str, list[str]] = {}
+        # #15708: ONE alias vocabulary for both halves of this loop — the
+        # admission/union rule (`alias_policy`) the projection's `ON MATCH` also
+        # uses, so the write path and the fold cannot diverge.
+        from .alias_policy import entity_alias_key as _alias_key
+        from .alias_policy import union_entity_aliases as _union_aliases
+        #: #15708 review P1 — `{entity id: {alias key, …}}`, the spellings this
+        #: capture ACTUALLY carried on a `create_entity` for that id. It is the
+        #: only sound reason to skip a `reuse_entity_aliases` row below: an id
+        #: being in `entity_index` says a write happened, NOT that it carried
+        #: THIS cluster's variants (they live in `reuse_aliases`, not
+        #: `entity_aliases`, so the create passed no `aliases` at all).
+        _carried_aliases: dict[str, set[str]] = {}
         for _k, _v in (out.get("entity_aliases") or {}).items():
             if isinstance(_k, str) and _v:
                 _alias_map[_k] = list(_v)
@@ -22799,6 +22811,9 @@ class TortoiseSDK:
                     _written, "subject" if _is_subject else "object", _ekind)
                 _landed_layers.setdefault(name, set()).add(_landed_layer)
                 if _node_id:
+                    if _aliases_for_name:
+                        _carried_aliases.setdefault(_node_id, set()).update(
+                            _alias_key(_a) for _a in _aliases_for_name)
                     # The LANDED kind, not the declared one: the node carries the
                     # redirected kind, and Layer-1 identity is `(name, kind)`
                     # (#11235) — the relation leg below resolves graph ids from
@@ -22843,24 +22858,63 @@ class TortoiseSDK:
         # holds.
         subject_entity_names_folded = {
             _fold(_n) for _n in subject_entity_names}
-        # ── #15708: aliases for a STORE-BOUND cluster not in the payload ──
-        # Stage 1 can bind a mention to an existing node whose spelling the
-        # extractor then renames the payload away from entirely (the mention had
-        # no claim of its own), so there is no `create_entity` call to carry the
-        # alias. `reuse_entity_aliases` names those ids directly, and the union is
-        # the same one the projection applies — a repeat is a no-op, so an id that
-        # was ALSO written above is not a double write, it is the same value.
-        _written_ids = {_i for _pairs in entity_index.values()
-                        for _i, _k in _pairs if _i}
+        # ── #15708: aliases for a STORE-BOUND cluster ──
+        # Stage 1 binds a mention to an existing store node and RENAMES the
+        # payload to that node's spelling (`batch_normalise.plan_batch`), so the
+        # cluster's own variants never ride `entity_aliases` — they ride
+        # `reuse_entity_aliases`, naming the store id directly. Two defects have
+        # lived here, and they must be fixed TOGETHER because fixing either one
+        # alone exposes the other (`#15794` review P1/P2):
+        #
+        # ⛔ P1 — the skip must be about the SPELLINGS, never about the id. The
+        # rename means the reuse target IS in the payload, so its node id lands
+        # in `entity_index` in the ordinary case; a guard on "was this id written
+        # above" therefore skipped this write EVERY time, and a second capture
+        # that re-mentioned an existing entity never persisted the new spelling
+        # (`T-alias` stayed 0 for exactly the re-mention stream that needs a
+        # durable lookup key most). The id was also not evidence of coverage: the
+        # create path passes `aliases` only from `entity_aliases`, which for a
+        # reuse cluster is empty. So the skip is now keyed on
+        # `_carried_aliases` — did THIS capture already put these spellings on
+        # that node — and only when every incoming spelling is covered.
+        #
+        # ⛔ P2 — the write must be a UNION, never a replacement. `_update_entity`
+        # writes `SET n += $props`, so passing this batch's array alone REPLACED
+        # the stored one (and its `_aliasText` mirror): an alias the node already
+        # answered to was durably dropped, and the record row received the same
+        # replaced array, so a replay reproduced the loss instead of healing it.
+        # The union is the SAME rule the projection's `ON MATCH` applies
+        # (`projection.entities._union_entity_aliases`), and it is written through
+        # `update_knowledge` so the live node, the `EntityMutated` journal line
+        # (`state.aliases` + `state._aliasText`) and the replay fold all carry one
+        # array — `derived == replay(journal)`.
         for _row in (out.get("reuse_entity_aliases") or []):
             if not isinstance(_row, dict):
                 continue
             _rid = str(_row.get("id") or "")
             _reuse_aliases = _row.get("aliases")
-            if not _rid or not _reuse_aliases or _rid in _written_ids:
+            if not _rid or not _reuse_aliases:
+                continue
+            _already_carried = _carried_aliases.get(_rid) or set()
+            if all(_alias_key(_a) in _already_carried
+                   for _a in _reuse_aliases):
+                # A true repeat: this capture already wrote every one of these
+                # spellings onto that very node. Nothing to add.
                 continue
             try:
-                self.update_knowledge(_rid, aliases=list(_reuse_aliases))
+                # The node's OWN state is read here, not assumed: the union is
+                # only as good as the array it starts from, and `_get_entity` is
+                # the SDK's internal cache-only accessor (no record-seam
+                # round trip mid-write).
+                _stored = self._get_entity(_rid) or {}
+                _stored_name = str(_stored.get("name") or "")
+                self.update_knowledge(
+                    _rid,
+                    aliases=_union_aliases(
+                        _stored.get("aliases"), _reuse_aliases,
+                        canonical_name=_stored_name or
+                        str(_row.get("name") or ""),
+                        filter_generic=False))
             except Exception as exc:  # noqa: BLE001, RUF100 — warning-grade
                 # An alias is a courtesy lookup key; losing one must never fail a
                 # capture whose entities and claims are already written. NAMED,

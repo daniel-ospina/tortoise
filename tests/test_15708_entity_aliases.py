@@ -387,6 +387,16 @@ def test_a_demoted_mention_never_becomes_a_durable_alias():
     v2._prune_alias_candidates(punct, {"Acme Corp."})
     assert punct["entity_aliases"] == {}, punct
 
+    # ⛔ AND A SPELLING ADMISSION **KEPT** IS NEVER PRUNED, whatever else was
+    # demoted for the same NAME — `_row_key` is `(name, kind)`, so one spelling
+    # under two kinds is two rows, and the demoted row must not cancel the
+    # address the kept row is about to write. This is the over-prune guard, and
+    # it is graded HERE because the alias maps never reach the capture receipt;
+    # deleting the kept-folds subtraction empties the map below.
+    kept = {"entity_aliases": {"Acme Corp": ["Acme"]}, "reuse_aliases": []}
+    v2._prune_alias_candidates(kept, {"Acme"}, admitted_names=["Acme"])
+    assert kept["entity_aliases"] == {"Acme Corp": ["Acme"]}, kept
+
 
 # ── 2. user-forced ENTITY merge ───────────────────────────────────────────
 
@@ -451,6 +461,97 @@ def test_a_re_mention_never_shrinks_the_record_leg(sdk_factory, tmp_path):
                     bound = decoded
     assert bound.get("aliases") == ["Acme Inc.", "Acme Holdings"], bound
     assert bound.get("_aliasText") == "Acme Inc. Acme Holdings", bound
+
+
+def test_a_store_bound_re_mention_lands_its_spelling_and_UNIONS(
+        sdk_factory, monkeypatch, tmp_path):
+    """A SECOND document that binds to an existing node still lands its spelling.
+
+    `#15794` review P1/P2 — two defects on ONE door, kept in one test because
+    fixing either alone exposes the other:
+
+    * **P1, the skip.** `plan_batch` RENAMES the payload to the store's spelling,
+      so the store node is written by `create_entity` in the ordinary case and
+      its id lands in `_written_ids`; the reuse write was gated on that id, so it
+      was skipped EVERY time. A re-mention stream therefore never persisted a new
+      spelling (`T-alias` stayed 0 for exactly the documents where a durable
+      lookup key matters most).
+    * **P2, the clobber.** `_update_entity` writes `SET n += $props`, so the write
+      that did fire stored ONLY this batch's array — durably dropping an alias the
+      node already answered to, mirror included, and journaling the same replaced
+      array so a replay reproduced the loss instead of healing it.
+
+    The state is chosen so EITHER half alone reds: the node already holds
+    `Acme Corporation`, and the re-mentioned cluster brings `Acme`. A skip loses
+    `Acme`; a replacement loses `Acme Corporation`.
+    """
+    sdk = sdk_factory()
+    journal = str(tmp_path / "reuse-alias-journal.jsonl")
+    sdk._event_log_path = journal
+    sdk._event_log = None
+
+    survivor = _node_id(sdk.create_entity(
+        "object", "Acme Corp", objectKind="core:organization",
+        aliases=["Acme Corporation"]))
+    assert survivor
+
+    # Stage 1 over the SECOND document. The store row is what S3 would hand it;
+    # the planner binds the cluster to it and renames the payload to the store's
+    # spelling, which is why the alias rides `reuse_aliases` and NOT
+    # `entity_aliases` — the split the old id-gated skip misread.
+    batch = batch_normalise.plan_batch(
+        _embed_list([("Acme Corp", "core:organization"),
+                     ("Acme", "core:organization")]),
+        {"entities": [{"id": survivor, "name": "Acme Corp",
+                       "kind": "core:organization",
+                       "aliases": ["Acme Corporation"]}]})
+    assert batch["stats"]["store_reuses"] == 1, batch["stats"]
+    assert batch["clusters"][0]["plan"]["decision"] == "reuse", batch["clusters"]
+    assert batch["rename_map"] == {"Acme": "Acme Corp"}, batch["rename_map"]
+    assert batch["entity_aliases"] == {}, batch["entity_aliases"]
+    assert batch["reuse_aliases"] == [
+        {"id": survivor, "name": "Acme Corp", "aliases": ["Acme"]}], batch
+
+    # The write half through the REAL capture door: the payload is what the
+    # rename left behind (one entity, the store's spelling) and the alias
+    # surface is Stage 1's own output. Only the LLM pipeline is stubbed — the
+    # write loop under test is production code.
+    out = {
+        "payload": {"entities": [{"name": "Acme Corp",
+                                  "kind": "core:organization"}],
+                    "points": [], "events": [], "operators": []},
+        "entity_aliases": dict(batch["entity_aliases"]),
+        "reuse_entity_aliases": list(batch["reuse_aliases"]),
+        "errors": [], "warnings": [],
+    }
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(v2, "extract_session_v2", lambda *a, **k: out)
+    _extracted, meta = sdk._extract_session_v2(
+        [{"role": "user", "content": "Acme re-mentioned."}],
+        "sess-reuse", "2026-12-11T00:00:00+00:00")
+    assert not [w for w in (meta.get("warnings") or [])
+                if "alias write failed" in w], meta
+
+    # BOTH spellings: the stored one AND the re-mentioned one.
+    assert _aliases_of(sdk, survivor) == ["Acme Corporation", "Acme"]
+    assert _alias_text_of(sdk, survivor) == "Acme Corporation Acme"
+
+    # …and the JOURNAL carries the same union, so the record row (and a replay)
+    # reproduce the node rather than the loss.
+    with open(journal) as fh:
+        records = [json.loads(line) for line in fh]
+    mutations = [r for r in records if r.get("type") == "EntityMutated"]
+    assert mutations, [r.get("type") for r in records]
+    state = mutations[-1].get("state") or {}
+    assert state.get("aliases") == ["Acme Corporation", "Acme"], mutations[-1]
+    assert state.get("_aliasText") == "Acme Corporation Acme", mutations[-1]
+
+    # Durable: replay the journal into an empty graph and read the node again.
+    report = sdk._get_proj().rebuild_all(
+        str(tmp_path), confirm_destructive=True)
+    assert report.get("corrupt_lines") == 0, report
+    assert _aliases_of(sdk, survivor) == ["Acme Corporation", "Acme"]
+    assert _alias_text_of(sdk, survivor) == "Acme Corporation Acme"
 
 
 def test_a_merge_at_the_alias_cap_still_lands_the_folded_name(sdk_factory):

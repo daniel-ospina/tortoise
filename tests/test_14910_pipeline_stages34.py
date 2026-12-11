@@ -179,8 +179,17 @@ def test_the_capture_returns_the_alias_surface_it_folded(sdk, monkeypatch):
 
     ⛔ And the SECOND half is the over-prune guard: the same spelling typed a
     second time under an undeclared kind (`Object`) is demoted, but the name IS
-    materialised under its declared kind — so the alias must survive. Pruning by
-    demoted NAME alone would delete an address the capture is about to write.
+    materialised under its declared kind — so the alias must survive, and the
+    `in folded` assertion above is its discriminator (an over-prune leaves the
+    surviving node with no alias at all).
+    ⚠️ An earlier revision also asserted, on the graph, that no `Object` was
+    named `Tortoise`. That cannot vary under any mutation of this diff — a node
+    name is written from the payload, which the alias path never touches — so it
+    graded nothing and is deleted rather than kept as a non-discriminating row.
+    The guard also has a direct arm on the production prune in
+    `tests/test_15708_entity_aliases.py`
+    (`test_a_demoted_mention_never_becomes_a_durable_alias`), which is the grain
+    that can pin the kept-vs-demoted subtraction itself.
     """
     embed = {
         "entities": [
@@ -211,9 +220,6 @@ def test_the_capture_returns_the_alias_surface_it_folded(sdk, monkeypatch):
     assert "Tortoise" in folded, (
         f"the folded spelling was not persisted as an alias on the surviving "
         f"node; graph rows={rows!r}")
-    # The demoted duplicate did not cancel it (the over-prune guard): the name IS
-    # materialised under its declared kind, so it is not a phantom.
-    assert not any(_name == "Tortoise" for _name, _al in rows), rows
 
 
 def test_the_capture_records_what_the_two_stages_decided(sdk, monkeypatch):

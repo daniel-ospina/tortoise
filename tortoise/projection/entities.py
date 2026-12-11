@@ -5135,8 +5135,14 @@ class _EntityHandlers:
         around its resolve-and-write, so two writers of the SAME NAME are
         serialised. Two writers that reach ONE id under DIFFERENT names take
         different locks and can lose an alias: explicit-id adoption, and
-        `sdk._reuse_entity_aliases` -> `update_knowledge`, whose write goes
-        through the open-props lane rather than here. Closing it needs a
+        `sdk._extract_session_v2`'s `reuse_entity_aliases` loop ->
+        `update_knowledge`, which reads the stored array and writes the union
+        through the open-props lane rather than here. That loop applies THIS
+        rule (the same `union_entity_aliases(stored, incoming,
+        canonical_name=…, filter_generic=False)` call, then `_aliasText` derived
+        by the same function) — it is a second WRITER of one rule, not a second
+        rule — and its read-then-write window has the same shape as this one's.
+        Closing either needs a
         single-statement union (a second implementation of the policy, and of an
         ordering that IS `_aliasText`'s value) or a compare-and-retry on the read
         value; neither is worth a fork of the rule, so the residual is stated
