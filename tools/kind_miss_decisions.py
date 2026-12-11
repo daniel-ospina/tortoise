@@ -258,7 +258,7 @@ def main(argv=None) -> int:
         f"an UNRATED row — a recall question, listed here because it has no kind to rule on. {exclusion}",
         "",
         "**On the similarity numbers:** they are low in absolute terms because a kind definition is one",
-        f"line — read the ORDER, not the value. A rival at 0.09 out of a {data.get('menu_size', '?')}-kind "
+        f"line — read the ORDER, not the value. A rival at 0.09 out of a {len(kinds)}-kind "
         "menu is the near one.",
         "",
         # the run's menu and the vocabulary the definitions come from are two
@@ -295,11 +295,12 @@ def main(argv=None) -> int:
         if got_key is None:
             got_key, got_how = kind_oracle.resolve_kind(m["assigned"], kinds, index)
             if got_key is None and run_menu is not None:
-                # the run recorded only the bare spelling: resolve it against the menu the
-                # RUN was scored with, then name the current key that spelling resolves to
+                # the run recorded only the bare spelling: resolve it against the pre-#15897
+                # CONSTRUCTION rebuilt above (NOT the run's own key set — see the note where
+                # it is built), then name the current key that spelling resolves to
                 run_key, _ = kind_oracle.resolve_kind(m["assigned"], run_menu, run_index)
                 if run_key:
-                    got_key, got_how = kind_oracle.resolve_kind(run_key, kinds, index)[0], "alias"
+                    got_key, got_how = kind_oracle.resolve_kind(run_key, kinds, index)[0], "run"
         # an unresolved spelling is shown as the ladder/model wrote it, with the REASON
         # it resolves to nothing — better than a definition belonging to another kind
         gold_full = gold_key or clean(row["kind"])
@@ -318,6 +319,14 @@ def main(argv=None) -> int:
         gold_alias = (("  - *ladder spelling:* `" + clean(row["kind"])
                        + "` — not a declared kind key; resolved to the key above")
                       if gold_how == "alias" else None)
+        # the model side needs the same disclosure for a different reason: the run recorded
+        # only a bare word that TODAY'S vocabulary declares on two kinds, so the key above
+        # is the one the run's own construction resolved it to — not a current-vocabulary
+        # resolution, and saying nothing would present it as one.
+        got_reresolved = (("  - *run spelling:* `" + clean(m["assigned"])
+                           + "` — today's vocabulary declares that word on two kinds; this is the "
+                             "key the run's own construction resolved it to")
+                          if got_how == "run" else None)
 
         # kinds with a description close to the GOLD kind's — the confusion set
         # ⚠️ nearest-to-GOLD alone was the wrong list: it surfaced dev:incident/dev:bug
@@ -349,6 +358,10 @@ def main(argv=None) -> int:
             f"- **raw data** — {row['text']}",
             f"- **classified as** — `{got_full}`",
             f"  - *definition:* {got_def}",
+        ]
+        if got_reresolved:
+            out.append(got_reresolved)
+        out += [
             f"- **gold set proposed** — `{gold_full}`",
             f"  - *definition:* {gold_def}",
         ]

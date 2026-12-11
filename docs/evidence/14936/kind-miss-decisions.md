@@ -6,7 +6,7 @@ kind is a **taxonomy/judgement disagreement, not an extraction loss**; a block w
 an UNRATED row — a recall question, listed here because it has no kind to rule on. 14 in-vocabulary misses, counted against the CURRENT vocabulary (78 claim kinds — the run was scored against the 48-kind menu it records, so the two figures are not the same score). Counted apart from those, so every reason stays named: 0 out-of-vocabulary rows (no declared kind shares the gold's word — a vocabulary question, not a model one), 0 ambiguous rows (the gold word is declared on two kinds), and 11 unrated rows (no gold kind at all, `—` — a recall question).
 
 **On the similarity numbers:** they are low in absolute terms because a kind definition is one
-line — read the ORDER, not the value. A rival at 0.09 out of a 48-kind menu is the near one.
+line — read the ORDER, not the value. A rival at 0.09 out of a 78-kind menu is the near one.
 
 **Definitions and confusion sets are resolved against the CURRENT vocabulary (78 claim kinds); this run was scored against the 48-kind menu it records.** A kind retired since then names its declared successor (the old spelling stays readable through `LEGACY_KIND_ALIASES`), and a spelling no kind ever declared says that instead — neither borrows a definition from a different kind.
 
@@ -198,6 +198,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **raw data** — A Kanban card's Role and Domain are derived from the assignee's `github_login` through a four-step chain (webhook → subjects YAML match → role slug → display name), with an unmatched login leaving the field unset.
 - **classified as** — `product-strategy:workflow`
   - *definition:* A reusable procedural sequence (core kind; chain step 4)
+  - *run spelling:* `workflow` — today's vocabulary declares that word on two kinds; this is the key the run's own construction resolved it to
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
