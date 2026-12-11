@@ -107,8 +107,12 @@ so a **coverage** figure and never a population precision — is stated in that 
 
 **Fixture (DM-3):** `{session_id, harness, conversation: [{role, content}]}`
 — adapter-visible fields ONLY (gbrain-evals Cat-35 rule). Harness values are
-the session-capture boundary set (`claude`, `claude-desktop`, `claude-web`,
-`codex`, `cursor`, `pi`). A `gold` key anywhere inside a fixture is a
+the session-capture boundary set (`tortoise/hosted_api.py`'s
+`_SESSION_HARNESS_VALUES`, mirrored as `schema.HARNESS_VALUES`). ⛔ Named as the
+symbol, not enumerated: a hand-kept list here went stale twice (#2120 added
+`openclaw`, #2121 `hermes`, #15607 `antigravity`) and told a corpus author that a
+legal row was illegal (#15841). The set is enforced by
+`test_write_path_runner.py::test_harness_values_mirror_the_capture_boundary`. A `gold` key anywhere inside a fixture is a
 **validation error** — answer-key content lives only in the sealed gold file.
 
 **Gold (DM-4):** sealed per-session answer key in a separate dir:

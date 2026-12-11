@@ -226,6 +226,7 @@ class TestTheRiskAxis:
             # ADDITIVE and sits in the `write` pin below.
             "tortoise_index_sources_from_directory",
             "tortoise_mine_knowledge_from_directory",
+            "tortoise_ingest_knowledge",
             "tortoise_mine_knowledge_from_session",
             "tortoise_manage_source_trust",
             # #15195/#15540: the choice-set door. Registered `destructive` — its `retire`
@@ -726,6 +727,7 @@ IDENTITY_UPSERT_OVERWRITERS = (
     # client-facing hint assertion. The absorbing door that performs the same
     # re-ingest-then-mine write is the live one, and it is the entry a client now
     # sees, so it is what the hint must hold true for.
+    "tortoise_ingest_knowledge",
     "tortoise_mine_knowledge_from_session",
 )
 
@@ -741,7 +743,7 @@ IDENTITY_UPSERT_OVERWRITERS = (
 #: different questions that this file asks separately.
 IDENTITY_UPSERT_OVERWRITERS_LISTED = (
     "tortoise_create_entity",
-    "tortoise_mine_knowledge_from_session",
+    "tortoise_ingest_knowledge",
 )
 
 

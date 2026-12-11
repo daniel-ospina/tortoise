@@ -82,6 +82,7 @@ guarded handle (#9124 part 2), not a declaration.
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import logging
@@ -385,6 +386,47 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat()  # noqa: UP017
 
 
+def _record_span_for_proj(proj) -> dict | None:
+    """`event_record.record_span` for this projection's tenant, or ``None``.
+
+    ``None`` means "no usable tenant, or no record DSN" — the two conditions the
+    caller must handle differently from an EMPTY span (which is a real answer:
+    this tenant holds no record rows). Kept here rather than in `event_record`
+    because the projection→tenant resolution is this module's caller contract.
+    """
+    from . import event_record
+
+    tenant = event_record.resolve_tenant_for_proj(proj)
+    if tenant is None:
+        return None
+    org_id, graph_id = tenant
+    # ⛔ `open_record_for_read()` RAISES for "no DSN" (a `RecordServeError`) and
+    # for an unreachable record (a `RecordUnavailable`) — it never returns None,
+    # so without this guard the documented ``None`` arm was DEAD and the
+    # exception escaped BEFORE `reestablish_watermark`'s monotone
+    # `:GraphEventMeta` write, leaving a rebuild without its watermark (the state
+    # that lets `next_seq` re-issue used seqs) and aborting the purge floor.
+    # A span nobody could read is "no answer", never a zero.
+    try:
+        conn = event_record.open_record_for_read()
+    except Exception as exc:  # noqa: BLE001, RUF100 - absence is not a zero
+        logger.warning(
+            "event_store: the change feed's record could not be opened for a "
+            "span read (%s: %s) — treating the record span as unavailable "
+            "(#13094)", type(exc).__name__, exc)
+        return None
+    try:
+        return event_record.record_span(conn, org_id=org_id, graph_id=graph_id)
+    except Exception as exc:  # noqa: BLE001, RUF100 - same rule as the open
+        logger.warning(
+            "event_store: the change feed's record span read failed (%s: %s) — "
+            "treating it as unavailable (#13094)", type(exc).__name__, exc)
+        return None
+    finally:
+        with contextlib.suppress(Exception):
+            conn.close()
+
+
 def ensure_event_schema(proj) -> None:
     """Create index + unique constraint for :GraphEvent (idempotent, non-fatal).
 
@@ -392,8 +434,20 @@ def ensure_event_schema(proj) -> None:
     creation is wrapped — FalkorDB #664 crash reports on string-property
     unique constraints; the defensive try/except + verification pattern keeps
     schema creation non-fatal.
+
+    ⛔ NO DDL IN ``record_only`` (#13094 PR 1). On that rung the graph holds ZERO
+    ``:GraphEvent`` nodes and is not the write home at all, so issuing three
+    ``CREATE INDEX``/``GRAPH.CONSTRAINT`` statements would be paying the graph
+    for a label the cutover has already retired — and, on a post-strip graph, a
+    reader must not mint the store's schema for a shape the product no longer
+    writes. The cache flag is NOT set on that path, so a later rollback to a
+    graph-writing rung still creates the schema on its first append.
     """
+    from . import event_record
+
     if getattr(proj, _SCHEMA_ATTR, False):
+        return
+    if not event_record.writes_to_graph():
         return
     # Lazy import: `tortoise.projection` imports THIS module lazily for the same
     # reason (see its `capture_watermark` call sites), so neither direction can
@@ -646,6 +700,30 @@ def reestablish_watermark(proj, carried_last_seq: int | None, *,
     max_seq, min_seq = (rows[0] if rows else (None, None))
     max_seq = int(max_seq) if max_seq is not None else None
     min_seq = int(min_seq) if min_seq is not None else None
+    # #13094 PR 1 — in a RECORD-READING mode the events live in
+    # `public.graph_event`, so the graph's own aggregate above is empty (or a
+    # pre-strip residue) and folding only it would carry a watermark with no
+    # relation to the stream. The record span is folded in as a SECOND source,
+    # never as a replacement: a graph still writing rows during `record_read`
+    # keeps contributing, and `record_only` (where the graph aggregate is NULL)
+    # gets the record's range. Both directions are monotone-safe because the
+    # `last_seq` fold below takes the maximum and `first_seq` takes the minimum.
+    from . import event_record
+
+    if event_record.reads_from_record():
+        span = _record_span_for_proj(proj)
+        if span is None:
+            logger.warning(
+                "event_store: could not read the change feed's record span while "
+                "re-establishing :GraphEventMeta — no tenant/DSN resolvable, so "
+                "the watermark is derived from the graph alone (#13094)")
+        else:
+            if span.get("max_seq") is not None:
+                rec_max = int(span["max_seq"])
+                max_seq = rec_max if max_seq is None else max(max_seq, rec_max)
+            if span.get("min_seq") is not None:
+                rec_min = int(span["min_seq"])
+                min_seq = rec_min if min_seq is None else min(min_seq, rec_min)
     last_seq = int(carried_last_seq) if carried_last_seq is not None else None
     # A live counter is folded in BEFORE the arithmetic, not left to the
     # monotone write below: `first_seq` is derived from the FINAL `last_seq`
@@ -804,6 +882,19 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
     """
     ensure_event_schema(proj)
     ts = ts or _iso_now()
+    # #13094 PR 1 — the ``record_only`` rung. The graph is not the write home
+    # here, so the graph dedupe pre-check and the ``CREATE`` are both skipped and
+    # the row goes to `public.graph_event` INSTEAD. ⛔ THE OUTCOME SEMANTICS
+    # INVERT ON THIS RUNG: a refused record write is no longer a copy that
+    # failed beside an authoritative graph row — it is the event having NO home
+    # at all — so it latches the `#9208` degraded state that `poll_events`
+    # refuses over, exactly as a refused graph write does on the rungs above.
+    from . import event_record
+
+    if not event_record.writes_to_graph():
+        return _write_record_append(
+            proj, seq=seq, ts=ts, type_=type_, payload=payload,
+            event_id=event_id, tenant=mirror_tenant)
     # Dedup by event_id — APP-SIDE pre-check (FalkorDBLite has no
     # GRAPH.CONSTRAINT support; the unique constraint stays as the production
     # belt on FalkorDB Cloud, this check is the suspenders that also work in
@@ -882,6 +973,86 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
     return True
 
 
+def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
+                         event_id: str,
+                         tenant: tuple[str, str] | None) -> bool:
+    """`append_event`'s ``record_only`` arm — the record is the event's ONLY home.
+
+    ⛔ THE FAILURE SEMANTICS ARE NOT THE MIRROR'S. On every graph-writing rung a
+    refused mirror loses nothing (the graph row is the authority) and
+    `event_record`'s named deficit is the whole report. Here there is no graph
+    row: a ``REFUSED`` outcome means the event exists NOWHERE, so it is recorded
+    through `record_degraded` — the `#9208` latch `poll_events` refuses to answer
+    over — rather than left to the census to notice later.
+
+    ``DUPLICATE`` is NOT a loss: `event_id` is a server-side ULID and the record's
+    PRIMARY KEY is `(org_id, graph_id, event_id)`, so a repeat is a retry
+    artifact. It is reported as a skip (``False``), exactly as the graph's own
+    duplicate skip is, and it does NOT latch the degraded state.
+    """
+    from . import event_record
+
+    try:
+        # ⛔ THE SAME RESOLUTION THE READERS USE (review P2). The hosted lane
+        # carries the tenant BY VALUE on the SDK/projection and enters no ambient
+        # scope, so resolving only the ambient/env pair refused `no_tenant` every
+        # fold emit — and on THIS rung a refusal is a LOST event that latches
+        # `#9208`, so the feed would go degraded over a tenant the request had
+        # named all along.
+        outcome = event_record.write_event(
+            seq, type_, event_id, payload, ts=ts,
+            tenant=tenant or event_record.resolve_tenant_for_proj(proj),
+            graph=str(getattr(proj, "graph_name", None) or ""))
+    except Exception as exc:  # noqa: BLE001, RUF100
+        # The pre-insert prologue (`record_writer`'s DSN/tenant resolution) can
+        # raise; the INSERT itself reports through the outcome. Neither is silent.
+        state = record_degraded(proj, "record-write", type_, event_id, exc)
+        logger.warning(
+            "event_store: record write could not run for event_id %r — the "
+            "change feed is DEGRADED (%s lost, %s: %s); the record is the only "
+            "home in record_only mode, so this event exists NOWHERE until it "
+            "is re-emitted (#13094 / #9208)",
+            event_id, state["lost"], type(exc).__name__, exc)
+        return False
+    if outcome.status == event_record.MIRRORED:
+        return True
+    if outcome.status == event_record.DUPLICATE:
+        logger.warning(
+            "event_store: duplicate event_id %r skipped (the record already "
+            "holds it — a retry artifact, not a loss)", event_id)
+        return False
+    # REFUSED (or any status this build does not know): LOST on this rung.
+    detail = f"{outcome.refusal or outcome.status}: {outcome.detail or ''}".strip()
+    state = record_degraded(proj, "record-write", type_, event_id,
+                            RuntimeError(detail))
+    logger.warning(
+        "event_store: record write REFUSED for event_id %r (%s) — the change "
+        "feed is DEGRADED (%s lost); the record is the only home in "
+        "record_only mode, so this event exists NOWHERE until it is re-emitted "
+        "(#13094 / #9208)",
+        event_id, detail, state["lost"])
+    return False
+
+
+def _reads_record() -> bool:
+    """Whether this deployment serves the feed from the RECORD (#13094).
+
+    A one-line seam so the mirror's two failure arms ask the same question their
+    latches do — and so neither has to import `event_record` a second time.
+    """
+    from . import event_record
+
+    try:
+        return event_record.reads_from_record()
+    except Exception:  # noqa: BLE001, RUF100 - an unreadable rung is not "record"
+        # Fail-SOFT and FALSE, deliberately, and it is the direction the LOG wants:
+        # a rung nobody can read means no reader moves onto the record, so the
+        # graph's row is still the one a graph-rung reader consults. It is NOT the
+        # direction that silences a diagnosis — this arm has already recorded the
+        # deficit, and `_refused`'s own log is the loud half.
+        return False
+
+
 def _mirror_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
                    event_id: str,
                    tenant: tuple[str, str] | None) -> None:
@@ -906,11 +1077,50 @@ def _mirror_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
     try:
         from . import event_record
 
-        if not event_record.mirror_armed():
+        # ⛔ THE GATE IS THE LADDER'S, NOT THE LEGACY FLAG'S (review P0). This
+        # read `mirror_armed()` — `TORTOISE_RECORD_GRAPH_EVENT_MIRROR` only — so
+        # selecting a rung with `TORTOISE_RECORD_GRAPH_EVENT_MODE` alone returned
+        # HERE, before `mirror_event`'s own gate ever ran: `mirror` and
+        # `record_read` wrote the graph and NO record row, recorded no deficit,
+        # latched nothing, and `append_event` returned True — while every reader
+        # on those rungs asks the record, so the feed served EMPTY and the
+        # failure was silent. `mirrors_to_record()` is mode-aware and still maps
+        # the legacy flag to `mirror`, so backwards compatibility is preserved.
+        if not event_record.mirrors_to_record():
             return
-        event_record.mirror_event(
-            seq, type_, event_id, payload, ts=ts, tenant=tenant,
+        # ⛔ A PROJECTION-CARRIED TENANT IS THE TENANT (review P2). `tenant` is
+        # the caller-carried pair; the readers additionally resolve
+        # `proj._record_tenant`, and a write that resolved ONLY the ambient scope
+        # would be refused `no_tenant` on the hosted lane — which enters no
+        # ambient scope by design — while the read half of the same request
+        # answered happily. One resolution for both halves.
+        outcome = event_record.mirror_event(
+            seq, type_, event_id, payload, ts=ts,
+            tenant=tenant or event_record.resolve_tenant_for_proj(proj),
             graph=str(getattr(proj, "graph_name", None) or ""))
+        # ⛔ ON A RECORD-READING RUNG A REFUSED COPY IS A LOST EVENT (review P1).
+        # The mirror's own log says "the graph holds it, so nothing is lost yet" —
+        # true of STORAGE, false of DELIVERY once `reads_from_record()` moved the
+        # readers onto `public.graph_event`: `poll_events` would serve a short page
+        # and advance the cursor past the hole, with no 410 and nothing latched.
+        # So the same #9208 latch `_write_record_append` uses fires here whenever
+        # the record is the READ home; on `graph`/`mirror` rungs the graph really
+        # is the authority and the deficit map remains the only signal.
+        if (event_record.reads_from_record()
+                and outcome.status not in (event_record.MIRRORED,
+                                           event_record.DUPLICATE)):
+            detail = (f"{outcome.refusal or outcome.status}: "
+                      f"{outcome.detail or ''}").strip()
+            state = record_degraded(proj, "record-write", type_, event_id,
+                                    RuntimeError(detail))
+            logger.warning(
+                "event_store: the change feed's record MIRROR refused "
+                "event_id %r (%s) while the RECORD is this box's READ home "
+                "(mode=%s) — the feed is DEGRADED (%s lost); the graph holds a "
+                "copy no reader consults, so this event is missing from the "
+                "served stream until it is re-emitted (#13094 / #9208)",
+                event_id, detail, event_record.event_store_mode(),
+                state["lost"])
     except Exception as exc:  # noqa: BLE001, RUF100 - the graph holds the row
         # ⛔ A HANDLER THAT ONLY LOGS IS THE SILENCE THE MODULE DOCSTRING FORBIDS
         # (review round 4, P3-3). This one catches the failures that arrive BEFORE
@@ -919,20 +1129,44 @@ def _mirror_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
         # is then wholly empty `compare()` answered `no_verdict` ("a tenant/arming
         # question") rather than `short`. Both halves are recorded now.
         detail = f"{type(exc).__name__}: {exc}"
+        # ⛔ THE SIBLING ARM'S RULE APPLIES HERE TOO (review P3). This catches the
+        # failures that arrive BEFORE `mirror_event`'s own try (the lazy import,
+        # the arming gate, the tenant resolution), and on a record-reading rung the
+        # consequence is the one the returned-refusal arm now latches: every reader
+        # asks `public.graph_event`, so the event is missing from the served stream.
+        # "Nothing is lost" was true of storage and false of delivery, and
+        # `deficits()` has no production caller — so this arm latches too.
+        # ⛔ THE DEFICIT IS RECORDED FIRST, AND EACH ARM HAS ITS OWN GUARD
+        # (review P3). They shared ONE `try` with the latch ahead of the deficit,
+        # so a raise in `reads_from_record()` — a typo'd rung IS a `ValueError` by
+        # design — skipped the deficit this handler exists to record. Two
+        # independent sides of one diagnosis must not be able to cancel each
+        # other. And the latch asks the SAME fail-soft question the log below
+        # asks (`_reads_record()`), because two answers to one question is how
+        # the log and the latch drifted apart in the first place.
         try:
             from . import event_record as _er
 
-            _er.record_refusal(
-                str(getattr(proj, "graph_name", None) or ""), "mirror-unavailable",
-                type_, event_id, detail)
+            with contextlib.suppress(Exception):
+                _er.record_refusal(
+                    str(getattr(proj, "graph_name", None) or ""),
+                    "mirror-unavailable", type_, event_id, detail)
+            with contextlib.suppress(Exception):
+                if _reads_record():
+                    record_degraded(proj, "record-write", type_, event_id,
+                                    RuntimeError(detail))
         except Exception:  # noqa: BLE001, RUF100 - a diagnostic must not raise here
             pass
         logger.warning(
             "event_store: the change feed's record mirror could not run for "
-            "event_id %r (%s); the graph holds the row, so nothing is lost — but "
-            "the record for this graph is now INCOMPLETE and a coverage census "
-            "will report it short (#13094)",
-            event_id, detail)
+            "event_id %r (%s); %s (#13094)",
+            event_id, detail,
+            ("this box reads the RECORD, so the event is MISSING from the served "
+             "stream until it is re-emitted and the feed is now DEGRADED"
+             if _reads_record() else
+             "the graph holds the row and is also the read home, so nothing is "
+             "lost — but the record for this graph is now INCOMPLETE and a "
+             "coverage census will report it short"))
 
 
 def _event_row_exists(proj, event_id: str) -> bool | None:
@@ -1024,6 +1258,14 @@ def read_after(proj, after_seq: int, types: list[str] | None = None,
 
     Dedup: a duplicate event_id (defense in depth — the unique constraint
     normally prevents them) keeps the FIRST occurrence.
+
+    #13094 PR 1 — ``record_read``/``record_only`` ask the RECORD instead. The
+    page contract above is unchanged field for field (the record's `ts` is
+    re-serialized to this door's ISO-8601 string and `payload` is parsed, see
+    `event_record.record_rows`), so a caller cannot tell which home answered.
+    ⛔ A MISSING TENANT OR DSN IN A RECORD-READING MODE IS A `RuntimeError`, never
+    an empty page: `[]` here means "the stream ends after your cursor", which is
+    the silent subscriber gap (`#8447`/`#4653`) this route is ordered around.
     """
     raw = limit
     try:
@@ -1056,6 +1298,10 @@ def read_after(proj, after_seq: int, types: list[str] | None = None,
             f"so the caller cannot tell {MAX_PAGE} rows from \"the stream ends "
             "here\". Ask for a page within the bound and continue from the "
             "last seq you received (#8447).")
+    from . import event_record
+
+    if event_record.reads_from_record():
+        return _read_after_record(proj, after_seq, types, limit)
     params: dict = {"after": int(after_seq), "limit": limit}
     if types:
         params["types"] = list(types)
@@ -1083,6 +1329,32 @@ def read_after(proj, after_seq: int, types: list[str] | None = None,
                 pass
         out.append(props)
     return out
+
+
+def _read_after_record(proj, after_seq: int, types: list[str] | None,
+                       limit: int) -> list[dict]:
+    """`read_after`'s ``record_read`` arm — the SAME page, from the record home."""
+    from . import event_record
+
+    tenant = event_record.resolve_tenant_for_proj(proj)
+    if tenant is None:
+        raise RuntimeError(
+            "the change feed reads from the RECORD in this mode ("
+            f"{event_record.MODE_ENV}={event_record.event_store_mode()}) but no "
+            "(org_id, graph_id) tenant is resolvable for this projection — an "
+            "empty page would claim the stream ended, which is the silent "
+            "subscriber gap #4653/#8447 refuse. Bind a tenant on the SDK "
+            "(`_bind_record_tenant`), enter `use_record_tenant`, or declare the "
+            "single-tenant env pair (#13094).")
+    org_id, graph_id = tenant
+    conn = event_record.open_record_for_read()
+    try:
+        return event_record.record_rows(
+            conn, org_id=org_id, graph_id=graph_id,
+            after_seq=int(after_seq), types=types, limit=limit)
+    finally:
+        with contextlib.suppress(Exception):
+            conn.close()
 
 
 #: How many rows `latest_for_node` will RETAIN and scan in Python before
@@ -1144,6 +1416,26 @@ def latest_for_node(proj, type_: str, node_id: str, *,
     """
     if not isinstance(scan, int) or isinstance(scan, bool) or scan < 1:
         raise ValueError(f"scan must be a positive whole number, got {scan!r}")
+    from . import event_record
+
+    if event_record.reads_from_record():
+        tenant = event_record.resolve_tenant_for_proj(proj)
+        if tenant is None:
+            raise RuntimeError(
+                "latest_for_node reads from the RECORD in this mode ("
+                f"{event_record.MODE_ENV}={event_record.event_store_mode()}) but "
+                "no (org_id, graph_id) tenant is resolvable for this projection "
+                "— `None` would claim this node never changed, which this read "
+                "cannot know (#13094).")
+        org_id, graph_id = tenant
+        conn = event_record.open_record_for_read()
+        try:
+            return event_record.record_latest_for_node(
+                conn, org_id=org_id, graph_id=graph_id, type_=type_,
+                node_id=node_id, scan=scan)
+        finally:
+            with contextlib.suppress(Exception):
+                conn.close()
     # `ro_query` (GRAPH.RO_QUERY): this is a READ, and `query` is GRAPH.QUERY —
     # the verb that CREATES the named graph when it does not exist (the rule
     # `cache_eviction.py` states at its own read boundary, and the one the
@@ -1178,7 +1470,30 @@ def purge_expired(proj, retention_days: int = 30) -> int:
 
     Per-graph = per-org — no org_id filter (plan-review P2). Idempotent.
     Returns the number of deleted nodes.
+
+    ⛔ NO-OP IN ``record_only``, AND THAT IS A P0 GUARD, NOT AN OPTIMISATION
+    (#13094 P0 hazard 1). After the strip the graph holds ZERO ``:GraphEvent``
+    nodes, so this purge would delete nothing and then call `_refresh_first_seq`,
+    whose `min(:GraphEvent.seq)` is NULL on an empty label — which sets
+    ``first_seq = last_seq + 1`` and permanently 410s EVERY subscriber cursor
+    (`poll_events`' `after_seq < first_seq` guard). The truthful floor after a
+    strip is the RECORD's minimum, which `_refresh_first_seq` derives on that
+    rung; and there is nothing on the graph to expire in the first place, so
+    returning 0 is the honest answer rather than a skipped step.
     """
+    from . import event_record
+
+    if event_record.is_record_only():
+        # ⛔ THE METADATA STILL CONVERGES (review P1). Returning 0 here is the
+        # P0 guard, but it also left the record-derived floor arm below with NO
+        # production caller on this rung, so a box that had raised the floor under
+        # graph-rung retention kept that stale floor forever. `poll_events` no
+        # longer enforces a graph watermark on a record-reading rung (the record is
+        # append-only), and this refresh keeps the node truthful for every other
+        # reader of it. It cannot storm: the record arm derives the floor from the
+        # record's own minimum, never from an empty label.
+        _refresh_first_seq(proj)
+        return 0
     from datetime import timedelta
 
     cutoff = (datetime.now(timezone.utc) - timedelta(days=int(retention_days))).isoformat()  # noqa: UP017
@@ -1201,7 +1516,20 @@ def purge_overflow(proj, max_events: int) -> int:
     """Enforce a per-org size cap: delete the OLDEST events over `max_events`.
 
     Returns the number of deleted nodes.
+
+    ⛔ NO-OP IN ``record_only`` — the same P0 guard as `purge_expired`, for the
+    same reason: the graph has no ``:GraphEvent`` rows to cap, and the read this
+    path performs would drive a `_refresh_first_seq` whose empty-label minimum
+    is NULL. A size cap on the RECORD is `#13084`/`#9025`'s decision, not this
+    change's.
     """
+    from . import event_record
+
+    if event_record.is_record_only():
+        # The same convergence as `purge_expired`'s arm (review P1): the graph has
+        # no rows to cap, but the floor must still follow the record's minimum.
+        _refresh_first_seq(proj)
+        return 0
     rows = proj.g.query("MATCH (n:GraphEvent) RETURN count(n)").result_set
     total = int(rows[0][0]) if rows and rows[0][0] is not None else 0
     overflow = total - int(max_events)
@@ -1256,7 +1584,73 @@ def _refresh_first_seq(proj) -> None:
     branch instead of the wrap branch. Saturation makes both out-of-domain
     inputs produce a floor above every cursor, so both answer 410.
     """
+    from . import event_record
     from .projection import _graph_metadata_write_scope
+
+    if event_record.reads_from_record():
+        # ⛔ THE FLOOR FOLLOWS THE **READ** HOME (#13094 P0 hazard 1; review P2).
+        # It was gated on `record_only`, which left `record_read` exposed: that
+        # rung keeps writing the graph, so the purges still run there, and a
+        # retention purge that empties the label makes `min(:GraphEvent.seq)`
+        # NULL → `first_seq = last_seq + 1` → a FALSE 410 for cursors whose
+        # events `read_after` would serve from the RECORD. Whenever the record is
+        # the read home, the record's minimum IS the truthful floor. The overflow
+        # guard is kept identical: an out-of-domain counter still saturates to
+        # MAX_INT64 so both out-of-domain inputs produce a floor above every
+        # cursor.
+        span = _record_span_for_proj(proj)
+        if span is None:
+            # No tenant / no DSN: a floor cannot be derived, and RAISING one from
+            # an empty graph would be the 410 storm. Leaving the watermark as it
+            # is cannot expire a cursor that is not expired, so it is the safe
+            # branch — but it is NOT silent, because a floor nobody can derive is
+            # a diagnosis an operator needs.
+            logger.warning(
+                "event_store: cannot re-derive :GraphEventMeta.first_seq in "
+                "%s mode — no (org_id, graph_id) tenant or no record "
+                "DSN is resolvable, so the floor is left unchanged (#13094)",
+                event_record.event_store_mode())
+            return
+        try:
+            with _graph_metadata_write_scope("event-store-purge"):
+                proj.g.query(
+                    # ⛔ THE GRAPH'S OWN SURVIVING MINIMUM IS THE FIRST CHOICE
+                    # (review P1). This arm is reached on `record_read` too, where
+                    # the graph is STILL PURGED — so `$mn` alone is wrong in both
+                    # directions: with a populated record it would LOWER the floor
+                    # under the graph's surviving rows (a silent gap on the
+                    # documented rollback), and with an EMPTY record (`min_seq`
+                    # None) the coalesce fell through to `last_seq + 1`, raising
+                    # the floor above every row the graph holds — a permanent 410
+                    # storm after that same rollback. `gmn` (the graph arm's own
+                    # population) answers the rollback truthfully, `$mn` covers a
+                    # populated record whose minimum predates the surviving graph
+                    # rows, and `nxt` stays the both-empty rule.
+                    "MATCH (m:GraphEventMeta) "
+                    "OPTIONAL MATCH (e:GraphEvent) "
+                    "WITH m, min(e.seq) AS gmn, "
+                    "CASE WHEN m.last_seq < 0 THEN $max_int64 "
+                    "WHEN m.last_seq + 1 < 0 THEN $max_int64 "
+                    "ELSE m.last_seq + 1 END AS nxt "
+                    "WITH m, coalesce(gmn, $mn, nxt) AS floor "
+                    # ⛔ RAISE-ONLY (review P2). The record arm derives from a
+                    # home the GRAPH rung will enforce after a documented
+                    # rollback, and `record_read` keeps purging the graph — so an
+                    # unconditional SET could LOWER the floor to the record's
+                    # minimum while the graph's own surviving rows start higher,
+                    # and `poll_events` would then serve the gap as "nothing
+                    # happened" (#4653/#8447). Nothing on a record rung consults
+                    # this node, so lowering buys nothing; the monotone clause is
+                    # the same one the rebuild path uses.
+                    "SET m.first_seq = CASE WHEN floor < 0 THEN 0 "
+                    "WHEN m.first_seq IS NULL OR floor > m.first_seq THEN floor "
+                    "ELSE m.first_seq END",
+                    params={"max_int64": MAX_INT64,
+                            "mn": span.get("min_seq")},
+                )
+        except Exception:  # noqa: BLE001, RUF100
+            pass  # best-effort watermark
+        return
     try:
         # §17.1 (#9124): the purge FLOOR is the same graph-metadata lane as the
         # purge that triggers it — it describes the store, not the corpus.
