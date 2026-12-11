@@ -95,6 +95,11 @@ MAX_FILE_DECISION_EVIDENCE = 100
 MAX_TAGS_PER_POINT = 50
 MAX_OPERATOR_TARGETS = 500
 MAX_SESSION_TURNS = 500
+#: #15761 Slice 1: synchronous raw text/markdown ceiling (~25k tokens) for
+#: `tortoise_ingest_knowledge(text=...)`. Keeps hosted HTTP MCP extraction
+#: safely inside client timeouts; larger documents and binary formats route to
+#: async jobs in Slice 2 (#14718).
+MAX_INGEST_TEXT_BYTES = 100_000
 MAX_EXTRACTIONS_PER_TURN = 200
 MAX_ANALYZE_LLM_PER_MIN = 60
 #: #1987 Task 6: per-org per-minute LLM-call budget for the ask lane

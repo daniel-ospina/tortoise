@@ -59,7 +59,7 @@ CONTAINERS = {
     "tortoise_register_source",
     "tortoise_manage_source_trust",
     "tortoise_index_sources_from_directory",
-    "tortoise_mine_knowledge_from_session",
+    "tortoise_ingest_knowledge",
     "tortoise_mine_knowledge_from_directory",
     "tortoise_check_connection",
 }
@@ -72,9 +72,10 @@ RETIRED_INTO_CONTAINER = {
     "tortoise_assess_source": "tortoise_manage_source_trust",
     "tortoise_set_source_tier": "tortoise_manage_source_trust",
     "tortoise_index_files": "tortoise_index_sources_from_directory",
-    "tortoise_checkpoint": "tortoise_mine_knowledge_from_session",
-    "tortoise_session_capture": "tortoise_mine_knowledge_from_session",
+    "tortoise_checkpoint": "tortoise_ingest_knowledge",
+    "tortoise_session_capture": "tortoise_ingest_knowledge",
     "tortoise_mine_conversations": "tortoise_mine_knowledge_from_directory",
+    "tortoise_mine_knowledge_from_session": "tortoise_ingest_knowledge",
 }
 
 #: The SDK names that left WITH a replacement named — a RENAME, so `__getattr__`
@@ -83,8 +84,9 @@ RETIRED_SDK_WITH_HINT = {
     "assess_source": "manage_source_trust",
     "set_source_tier": "manage_source_trust",
     "index_file": "index_sources_from_directory",
-    "capture_session": "mine_knowledge_from_session",
-    "commit_session": "mine_knowledge_from_session",
+    "capture_session": "ingest_knowledge",
+    "commit_session": "ingest_knowledge",
+    "mine_knowledge_from_session": "ingest_knowledge",
 }
 
 #: The SDK names that WENT INTERNAL (the body lives on as the private door). These
@@ -218,6 +220,9 @@ class TestSDKRetirement:
             "index_sessions": "_index_sessions",
             "mine_corpus": "_mine_corpus",
             "checkpoint": "_checkpoint",
+            # #15761 Option A: row 16 widened into `ingest_knowledge`, preserving both
+            # `_capture_session` and `_checkpoint` alongside the new document-text arm.
+            "mine_knowledge_from_session": "ingest_knowledge",
         }
         assert hasattr(TortoiseSDK, privates[name]), (
             f"{name} left the surface and {privates[name]} does not exist — the "
@@ -323,7 +328,7 @@ class TestMineKnowledgeFromSessionDispatch:
     def test_items_arm_reaches_the_batch_door(self, sdk, monkeypatch):
         batches = _spy(monkeypatch, "_checkpoint")
         sessions = _spy(monkeypatch, "_capture_session")
-        out = sdk.mine_knowledge_from_session(items=[{"content": "x"}],
+        out = sdk.ingest_knowledge(items=[{"content": "x"}],
                                              agent_name="lane", threshold=0.9)
         assert batches == [(([{"content": "x"}],), {"agent_name": "lane", "threshold": 0.9})]
         assert sessions == [], "a distilled batch is not a transcript"
@@ -333,7 +338,7 @@ class TestMineKnowledgeFromSessionDispatch:
         batches = _spy(monkeypatch, "_checkpoint")
         sessions = _spy(monkeypatch, "_capture_session")
         turns = [{"role": "user", "content": "hi"}]
-        out = sdk.mine_knowledge_from_session(conversation=turns, session_id="s-1",
+        out = sdk.ingest_knowledge(conversation=turns, session_id="s-1",
                                              max_turns=11, harness="pi")
         assert sessions == [((turns, "s-1"), {"max_turns": 11, "harness": "pi"})]
         assert batches == [], "a transcript is not a distilled batch"
@@ -343,7 +348,7 @@ class TestMineKnowledgeFromSessionDispatch:
         batches = _spy(monkeypatch, "_checkpoint")
         sessions = _spy(monkeypatch, "_capture_session")
         with pytest.raises(ValueError) as excinfo:
-            sdk.mine_knowledge_from_session(items=[{"content": "x"}],
+            sdk.ingest_knowledge(items=[{"content": "x"}],
                                            conversation=[{"role": "user", "content": "hi"}])
         assert "different pipelines" in str(excinfo.value)
         assert batches == [] and sessions == []
@@ -352,8 +357,8 @@ class TestMineKnowledgeFromSessionDispatch:
         batches = _spy(monkeypatch, "_checkpoint")
         sessions = _spy(monkeypatch, "_capture_session")
         with pytest.raises(ValueError) as excinfo:
-            sdk.mine_knowledge_from_session()
-        assert "nothing to mine" in str(excinfo.value)
+            sdk.ingest_knowledge()
+        assert "nothing to ingest" in str(excinfo.value)
         assert batches == [] and sessions == []
 
 

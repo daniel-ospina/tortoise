@@ -35,7 +35,7 @@ class TestCheckpoint:
             {"wing": "proj", "room": "backend", "content": "backend note B"},
             {"wing": "other", "room": "meetings", "content": "meeting note C"},
         ]
-        result = sdk.mine_knowledge_from_session(items=items)
+        result = sdk.ingest_knowledge(items=items)
         assert result["filed"] == 3
         assert result["duplicates"] == 0
 
@@ -48,7 +48,7 @@ class TestCheckpoint:
             {"wing": "p", "room": "r", "content": "same content"},
             {"wing": "p", "room": "r", "content": "same content"},
         ]
-        result = sdk.mine_knowledge_from_session(items=items)
+        result = sdk.ingest_knowledge(items=items)
         assert result["filed"] == 1
         assert result["duplicates"] == 1
 
@@ -56,7 +56,7 @@ class TestCheckpoint:
         assert len(points) == 1
 
     def test_empty_items(self, sdk):
-        result = sdk.mine_knowledge_from_session(items=[])
+        result = sdk.ingest_knowledge(items=[])
         assert result == {"filed": 0, "duplicates": 0}
 
     def test_emits_provenance_events(self, sdk):
@@ -65,7 +65,7 @@ class TestCheckpoint:
             {"wing": "proj", "room": "decisions", "content": "decision A"},
             {"wing": "proj", "room": "backend", "content": "backend note B"},
         ]
-        result = sdk.mine_knowledge_from_session(items=items, agent_name="pi-agent")
+        result = sdk.ingest_knowledge(items=items, agent_name="pi-agent")
         assert result["filed"] == 2
 
         proj = sdk._get_proj()
@@ -90,7 +90,7 @@ class TestCheckpoint:
             {"wing": "p", "room": "r", "content": "same content"},
             {"wing": "p", "room": "r", "content": "same content"},
         ]
-        result = sdk.mine_knowledge_from_session(items=items, agent_name="test-agent")
+        result = sdk.ingest_knowledge(items=items, agent_name="test-agent")
         assert result["filed"] == 1
         assert result["duplicates"] == 1
 
@@ -118,7 +118,7 @@ class TestCheckpoint:
 
         for bad in (None, 123, 4.5, b"bytes", ["a"], {"x": 1}, True):
             with pytest.raises(BundleValidationError) as exc:
-                sdk.mine_knowledge_from_session(items=[{"wing": "w", "room": "r", "content": bad}])
+                sdk.ingest_knowledge(items=[{"wing": "w", "room": "r", "content": bad}])
             msg = str(exc.value)
             assert "checkpoint" in msg, f"must name the surface: {msg}"
             assert "items[0]" in msg, f"must name the item index: {msg}"
@@ -127,7 +127,7 @@ class TestCheckpoint:
         # An ABSENT content key is the same violation (not a bare KeyError) —
         # the same "absent == None" test ingest's Phase-1 gate uses.
         with pytest.raises(BundleValidationError, match="requires 'content'"):
-            sdk.mine_knowledge_from_session(items=[{"wing": "w", "room": "r"}])
+            sdk.ingest_knowledge(items=[{"wing": "w", "room": "r"}])
 
     def test_every_bad_item_is_reported_and_nothing_is_written(self, sdk):
         """The whole batch is refused in one pass, with zero partial writes.
@@ -145,7 +145,7 @@ class TestCheckpoint:
             {"content": 7},
         ]
         with pytest.raises(BundleValidationError) as exc:
-            sdk.mine_knowledge_from_session(items=items)
+            sdk.ingest_knowledge(items=items)
         assert [v["index"] for v in exc.value.violations] == [1, 3]
         for v in exc.value.violations:
             assert {"section", "index", "message"} <= set(v)
@@ -163,7 +163,7 @@ class TestCheckpoint:
             ({"content": "x"}, "must be a list"),
         ):
             with pytest.raises(BundleValidationError) as exc:
-                sdk.mine_knowledge_from_session(items=bad_items)
+                sdk.ingest_knowledge(items=bad_items)
             assert needle in str(exc.value), str(exc.value)
             assert "checkpoint" in str(exc.value)
 
@@ -172,17 +172,17 @@ class TestCheckpoint:
         # BOTH arms instead of handing `None` to the batch door. An explicitly empty
         # batch is `items=[]`, and that still files zero (`test_empty_items`).
         with pytest.raises(ValueError) as exc:
-            sdk.mine_knowledge_from_session(items=None)
+            sdk.ingest_knowledge(items=None)
         assert "conversation=" in str(exc.value) and "items=" in str(exc.value)
 
         with pytest.raises(BundleValidationError, match=r"items\[0\] must be a dict"):
-            sdk.mine_knowledge_from_session(items=[["a"]])
+            sdk.ingest_knowledge(items=[["a"]])
 
     def test_a_tuple_batch_still_files(self, sdk):
         """No-regression pin: a tuple of items iterated fine before #8554, so
         the container check must not refuse it — the fix is about ``content``,
         not about an unrelated container-type detail."""
-        result = sdk.mine_knowledge_from_session(items=({"content": "tuple batch item A"},
+        result = sdk.ingest_knowledge(items=({"content": "tuple batch item A"},
                                  {"content": "tuple batch item B"}))
         assert result == {"filed": 2, "duplicates": 0}
 
@@ -226,9 +226,9 @@ class TestCheckpoint:
             except ImportError:
                 pytest.skip("semantic dedup requires sklearn or sentence_transformers — neither available")
         original = "deploy the new feature to production servers tonight"
-        sdk.mine_knowledge_from_session(items=[{"content": original}])
+        sdk.ingest_knowledge(items=[{"content": original}])
         # Near-duplicate: one word changed, same structure
-        result = sdk.mine_knowledge_from_session(items=[{"content": "deploy the new feature to production servers today"}], threshold=0.7)
+        result = sdk.ingest_knowledge(items=[{"content": "deploy the new feature to production servers today"}], threshold=0.7)
         assert result["duplicates"] == 1
         assert result["filed"] == 0
 
@@ -260,10 +260,10 @@ class TestCheckpoint:
                 # constants so the pin is deterministic on every machine (#880).
                 monkeypatch.setattr(hf_const, "HF_HUB_CACHE", empty_hf)
                 monkeypatch.setattr(hf_const, "HF_HUB_OFFLINE", True)
-                sdk.mine_knowledge_from_session(items=[{"content":
+                sdk.ingest_knowledge(items=[{"content":
                                  "deploy the new feature to production servers tonight"}])
                 with caplog.at_level(logging.WARNING, logger="tortoise.embeddings"):
-                    result = sdk.mine_knowledge_from_session(items=[{"content":
+                    result = sdk.ingest_knowledge(items=[{"content":
                           "deploy the new feature to production servers today"}], threshold=0.7)
         finally:
             EmbeddingModel._reset()
@@ -276,13 +276,13 @@ class TestCheckpoint:
 
         """GAP-08: threshold=1.0 disables semantic dedup — hash-only fallback."""
         original = "original content about deployment strategy"
-        sdk.mine_knowledge_from_session(items=[{"content": original}])
+        sdk.ingest_knowledge(items=[{"content": original}])
         # Similar but not exact — should file since semantic dedup is off
-        result = sdk.mine_knowledge_from_session(items=[{"content": "original content about deployment strategies"}], threshold=1.0)
+        result = sdk.ingest_knowledge(items=[{"content": "original content about deployment strategies"}], threshold=1.0)
         assert result["filed"] == 1
         assert result["duplicates"] == 0
         # Exact dup still caught by hash
-        result2 = sdk.mine_knowledge_from_session(items=[{"content": "original content about deployment strategies"}], threshold=1.0)
+        result2 = sdk.ingest_knowledge(items=[{"content": "original content about deployment strategies"}], threshold=1.0)
         assert result2["duplicates"] == 1
 
 
@@ -552,7 +552,7 @@ class TestCheckpointDedupObservability:
         def boom(candidates, threshold):
             raise RuntimeError("simulated dedup backend failure")
         monkeypatch.setattr(sdk, "_semantic_dedup", boom)
-        result = sdk.mine_knowledge_from_session(items=[{"wing": "p", "room": "r", "content": "unique content X"}])
+        result = sdk.ingest_knowledge(items=[{"wing": "p", "room": "r", "content": "unique content X"}])
         assert result["filed"] == 1      # hash-only fallback worked
         assert result["duplicates"] == 0
 
@@ -563,7 +563,7 @@ class TestCheckpointDedupObservability:
             raise RuntimeError("simulated dedup backend failure")
         monkeypatch.setattr(sdk, "_semantic_dedup", boom)
         with caplog.at_level(logging.WARNING, logger="tortoise.sdk"):
-            sdk.mine_knowledge_from_session(items=[{"wing": "p", "room": "r", "content": "unique content Y"}])
+            sdk.ingest_knowledge(items=[{"wing": "p", "room": "r", "content": "unique content Y"}])
         assert any("dedup" in r.message for r in caplog.records), (
             "semantic-dedup failure was swallowed silently — no log record"
         )

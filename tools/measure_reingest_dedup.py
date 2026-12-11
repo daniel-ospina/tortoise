@@ -1392,7 +1392,7 @@ def _capture_block(sdk, *, session_id: str, text: str,
                    counter: dict[str, int]) -> dict[str, Any]:
     before = _point_count(sdk)
     before_calls = counter["calls"]
-    result = sdk.mine_knowledge_from_session(
+    result = sdk.ingest_knowledge(
         conversation=[{"role": "user", "content": text}],
         session_id=session_id)
     return {

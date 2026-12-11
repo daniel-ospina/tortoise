@@ -262,7 +262,9 @@ class TestRegistryEquivalence:
         # registered their destinations (`create_edge`, `create_operator`,
         # `events_poll`, `delete`, `list_graphs`).
         # #11609 lane P11: 73 -> 82 — the nine envelope doors (see the paragraph above).
-        assert len(retired) == 82, f"Expected 82 retired, got {len(retired)}"
+        # #15761 Option A: 82 -> 83 — `tortoise_mine_knowledge_from_session` retired forward
+        # into `tortoise_ingest_knowledge` (live stays 29, Net 0).
+        assert len(retired) == 83, f"Expected 83 retired, got {len(retired)}"
         assert not (retired & names), f"Retired names still live: {retired & names}"
         # #405's `validate_domain` capability is not lost: #4282 retired the door into the
         # `graph_overview` container, which dispatches `section="validate_domain"`. Asserting
@@ -417,7 +419,7 @@ class TestRegistryEquivalence:
         from tortoise.tool_registry import RETIRED_TOOL_REGISTRY as _RETIRED
         served_names = {t.name for t in (*TOOL_REGISTRY, *_RETIRED)}
         assert "tortoise_mine_conversations" in served_names, "still-served retired shim left the registry"
-        assert "tortoise_mine_knowledge_from_session" in names, "Missing #787 container destination"
+        assert "tortoise_ingest_knowledge" in names, "Missing #787 / #15761 container destination"
 
     def test_no_duplicate_names(self):
         """No two registry entries share the same name."""
@@ -560,10 +562,10 @@ class TestCurationGroups:
             tools_by_group,
         )
         entry = next(t for t in TOOL_REGISTRY
-                     if t.name == "tortoise_mine_knowledge_from_session")
+                     if t.name == "tortoise_ingest_knowledge")
         assert entry.group == "sessions", f"got {entry.group}"
         assert entry.http_policy is True, "must be exposed on HTTP surfaces"
-        assert any(t.name == "tortoise_mine_knowledge_from_session"
+        assert any(t.name == "tortoise_ingest_knowledge"
                    for t in tools_by_group("sessions"))
         shim = next(t for t in RETIRED_TOOL_REGISTRY
                     if t.name == "tortoise_session_capture")
@@ -929,7 +931,7 @@ class TestDescriptionImprovements:
         # too: the shim keeps answering, but it is no longer ADVERTISED, and a
         # consent basis that only ships on a retired name is a basis the next agent
         # never sees (#11609 batch 2 review).
-        for name in ("tortoise_mine_knowledge_from_session", "tortoise_session_capture"):
+        for name in ("tortoise_ingest_knowledge", "tortoise_session_capture"):
             d = self._desc(name)
             assert "consent" in d.lower(), (name, d)
             assert "agreement" in d.lower(), (name, d)
@@ -1003,7 +1005,6 @@ class TestDescriptionCap:
         "tortoise_create_entity": 868,
         "tortoise_check_confidence": 929,
         "tortoise_manage_sources": 1079,
-        "tortoise_mine_knowledge_from_session": 1086,
         "tortoise_search_knowledge": 4077,
         "tortoise_choices": 2167,
     }
@@ -2916,7 +2917,10 @@ class TestToolIdentity:
         # halves move by one (a retirement swaps a live writer for a shim and moves
         # only LIVE). The capability is new: membership had no writer the fold could
         # see before it (§8.0 of the design).
-        assert len(WRITE_TOOL_NAMES) == 55, f"write census moved: {len(WRITE_TOOL_NAMES)}"
+        # #15761 Option A: SERVED 55 -> 56, LIVE stays 18 — `tortoise_ingest_knowledge`
+        # replaces `tortoise_mine_knowledge_from_session` on the live surface while the
+        # retired name stays served as a #3883 shim (+1 retired writer, Net 0 live).
+        assert len(WRITE_TOOL_NAMES) == 56, f"write census moved: {len(WRITE_TOOL_NAMES)}"
         live = frozenset(t.name for t in TOOL_REGISTRY if t.writes)
         assert len(live) == 18, f"live write census moved: {len(live)}"
 
@@ -2971,7 +2975,9 @@ class TestToolIdentity:
         # writer arriving with no shim, so the derived case list below covers one
         # more writer. The sibling census arm above states the same pair from the
         # other direction.
-        assert len(writers) == 55, writers
+        # #15761 Option A: 55 -> 56 served writers (live stays 18, +1 retired shim
+        # `tortoise_mine_knowledge_from_session` alongside live `tortoise_ingest_knowledge`).
+        assert len(writers) == 56, writers
         for name in ("tortoise_index_files", "tortoise_dream",
                      "tortoise_index_sessions", "tortoise_ingest_corpus"):
             assert name in writers, f"#4474 case dropped: {name}"
