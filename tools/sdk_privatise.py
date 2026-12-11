@@ -2474,8 +2474,8 @@ def _refuse_mention(origin: str, lineno: int, kind: str) -> NoReturn:
     raise SystemExit(
         f"`__all__` appears in {origin} at line {lineno} as {kind} this static reader "
         "cannot replay (item or slice assignment, a method that mutates it, a nested or "
-        "loop binding, an import alias, an except/match capture, a def/class, a "
-        "global/nonlocal, an attribute, or the bare string literal the dynamic forms use). "
+        "loop binding, an import alias, a star import, an except/match capture, a def/class, "
+        "a global/nonlocal, an attribute, or the bare string literal the dynamic forms use). "
         "Declare it as a sequence of top-level literal assignments — answering from a stale "
         "binding would report an approved surface the declaration does not hold (#15860)."
     )
@@ -2505,6 +2505,10 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
     demand the sweep of a name that IS approved and stay silent about a public name that is
     not — a false PASS, not a re-pin red. Fail closed on the shape, not on a list.
 
+    A star import is the other shape that rebinds the global WITHOUT naming it here:
+    `from _surface import *` binds every name in that module's `__all__`, `"__all__"`
+    included, and produces no `__all__` node at all — so it is refused too (#15860 review).
+
     ⛔ THE ONE THING THIS CANNOT CLOSE, stated rather than claimed away: a mention that never
     appears in the source text — an `exec` of a string assembled at runtime (`"__al" + "l__"`)
     — is undecidable by static reading. That is why the exact literal `"__all__"` is refused
@@ -2518,7 +2522,7 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
     step.
     """
 
-    def _literal(node: ast.expr, what: str) -> list[str]:
+    def _literal(node: ast.expr, what: str) -> tuple[list[str], str]:
         try:
             value = ast.literal_eval(node)
         except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as exc:
@@ -2531,7 +2535,7 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
             isinstance(x, str) for x in value
         ):
             raise SystemExit(f"unexpected __all__ value in {origin}")
-        return list(value)
+        return list(value), type(value).__name__
 
     try:
         tree = ast.parse(src)
@@ -2542,6 +2546,10 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
         ) from exc
 
     names: list[str] | None = None
+    #: The container type `names` was bound to. `+=` is NOT the same operation on a list and
+    #: on a tuple — `list += <iterable>` extends, `tuple += <non-tuple>` raises TypeError —
+    #: so the kind has to survive the replay or the answer is a set `exec` could not produce.
+    bound_kind = "list"
     # The `__all__` Name nodes THIS replay accounts for, by identity. Anything else that
     # mentions the name anywhere in the tree is a shape the replay does not model.
     replayed: list[ast.Name] = []
@@ -2551,7 +2559,7 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             bound = [t for t in targets if isinstance(t, ast.Name) and t.id == "__all__"]
             if node.value is not None and bound:
-                names = _literal(node.value, "the assigned value")
+                names, bound_kind = _literal(node.value, "the assigned value")
                 replayed.extend(bound)
         elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and (
             node.target.id == "__all__"
@@ -2561,7 +2569,19 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
                     f"`__all__` is updated in {origin} by a form this static reader cannot "
                     "replay; read it as a sequence of literal assignments — see #15860."
                 )
-            names = names + _literal(node.value, "the `+=` operand")
+            operand, operand_kind = _literal(node.value, "the `+=` operand")
+            # Replay exactly the `+=` forms `exec` accepts and refuse the rest: a set or
+            # frozenset has no `+=` at all, and `tuple += list` is a TypeError. Answering
+            # them would break this reader's promise to return what the declaration holds.
+            if not (
+                bound_kind == "list" or (bound_kind == "tuple" and operand_kind == "tuple")
+            ):
+                raise SystemExit(
+                    f"`__all__` is a {bound_kind} in {origin} and `+=`s a {operand_kind}, "
+                    "which raises TypeError when the declaration is executed; this static "
+                    "reader will not answer a set `exec` could not produce — see #15860."
+                )
+            names = names + operand
             replayed.append(node.target)
 
     for node in ast.walk(tree):
@@ -2571,6 +2591,10 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
             _refuse_mention(origin, node.lineno, "a reference")
         elif (
             (isinstance(node, ast.alias) and (node.asname or node.name) == "__all__")
+            # `from _surface import *` binds the module's `__all__` entries — the string
+            # `"__all__"` among them — with no `__all__` node anywhere in THIS source, so
+            # the walk cannot see it and the replay would answer a stale binding.
+            or (isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names))
             or (isinstance(node, ast.ExceptHandler) and node.name == "__all__")
             or (isinstance(node, ast.MatchAs) and node.name == "__all__")
             or (isinstance(node, ast.MatchStar) and node.name == "__all__")

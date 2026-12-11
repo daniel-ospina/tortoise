@@ -198,6 +198,8 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         # binding, count-preservingly
         '__all__ = ["a", "b"]\nfrom _surface import __all__',
         '__all__ = ["a", "b"]\nfrom _surface import x as __all__',
+        # a star import rebinds the global with NO `__all__` node in this source at all
+        '__all__ = ["a", "b"]\nfrom _surface import *',
         '__all__ = ["a"]\ntry:\n    pass\nexcept Exception as __all__:\n    pass',
         '__all__ = ["a"]\ndef __all__():\n    pass',
         '__all__ = ["a"]\nclass __all__:\n    pass',
@@ -207,12 +209,27 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         '__all__ = ["a", "b"]\nsetattr(None, "__all__", ["a", "c"])',
         '__all__ = ["a", "b"]\nexec("__all__ = [\\"a\\", \\"c\\"]")',
         '__all__ = ["a", "b"]\neval("__all__")[1] = "c"',
+        # a `+=` whose container/operand pairing raises TypeError when executed — the
+        # replay must refuse it rather than answer a set `exec` could never produce
+        '__all__ = ("a",)\n__all__ += ["b"]',
+        '__all__ = {"a"}\n__all__ += ["b"]',
     ]
     for src in unreadable:
         with pytest.raises(SystemExit) as excinfo:
             privatise._declaration_names_from_source(src, origin="<assert>")
         message = str(excinfo.value)
         assert "__all__" in message and "<assert>" in message, excinfo.value
+
+    # ⛔ THE ONE ARM THAT MATTERS FOR THE REAL FILE: every case above is synthetic, so
+    # nothing yet proves the static reader stands in for `exec` on the declaration it was
+    # written for. It is not a transcription — the two readers must agree on the LIVE
+    # declaration whatever it says, which is exactly the property `approved_methods(rev=…)`
+    # silently depends on. Needs no `git`, so unlike the pinned-base arm it cannot skip.
+    assert privatise._declaration_names_from_source(
+        privatise.DECLARATION.read_text(encoding="utf-8"), origin="live"
+    ) == privatise.approved_methods(), (
+        "the static reader disagrees with `exec` on the real tortoise/__all__.py — "
+        "`approved_methods(rev=…)` would answer a surface the declaration does not hold")
 
 
 def test_check_refuses_a_base_whose_map_is_empty(monkeypatch, capsys):
