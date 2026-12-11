@@ -621,6 +621,16 @@ class TestCacheBound:
         assert report["under_target"] is True and report["evicted"] == 0
         assert gw.deletes() == []
 
+    def test_the_under_target_report_still_carries_projected_bytes(self, gateway):
+        """Under target is the STEADY STATE the drain exists to reach, and the workflow's
+        verdict step renders `after=<projected_bytes>`. Left unset on that early return it
+        printed `cache usage=… after=None evicted=0` every 30 minutes — the operator's
+        readout reading `None`, which is indistinguishable from \"the field did not
+        report\". Evicting nothing means projected equals current usage."""
+        gateway(self._routes([_cache(1, "big", 10**9, OLD)], 5 * 1024**3, 3))
+        report = P.prune_caches("o/r", token="t", apply=True)
+        assert report["projected_bytes"] == 5 * 1024**3
+
     def test_the_byte_bound_is_met_by_evicting_the_LARGEST_stale_cache(self, gateway):
         """Measured on this repo: an LRU-first sweep freed 8.8 MB across 100 deletions
         (the tail is ~88 KB `pytest-lastfailed-*` churn) while the overage was 1.03 GB.
