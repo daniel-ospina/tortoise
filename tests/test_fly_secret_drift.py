@@ -2861,7 +2861,7 @@ def test_the_capture_in_flight_tunable_is_staged_UNCONDITIONALLY():
     that exactly one site assigns it, but its `staging[0].strip().startswith(
     "ARGS+=(")` check cannot see a guard on the lines ABOVE. The arm that used to
     be credited with covering the guard
-    (`test_workflow_names_whose_staging_is_conditional_are_not_called_unconditionally`,
+    (`test_workflow_names_whose_staging_is_conditional_are_not_called_unconditional`,
     a runbook-prose pin RETIRED by `#14948` because it was red only while the
     runbook still CLAIMED unconditionality) could be defeated by editing the prose
     alongside the guard: wrap the append in an `if [ -n … ]; then … fi`, edit the

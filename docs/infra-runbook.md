@@ -213,6 +213,14 @@ would put a *second* value on Fly, which the next deploy overwrites with
 GitHub's: a rotation that never actually rotated. The `NEW=` line below is that
 rule, not decoration.
 
+> ⛔ **Nothing enforces the two rules above any more — they are on the reader.** `#14948` retired the
+> guards that did: the Secrets Matrix column pins (a `gh-secret:` name whose GitHub Actions cell read
+> `—`/`-`/`n/a`/`none` instead of `✅`) and the recipe scan (a `fly`/`flyctl secrets set <gh-secret>=$(…)`
+> inline-minted value). They graded THIS document, so their only repair was editing it, which is the
+> re-pin treadmill that ruling ends. The consequence is concrete and it is the #8614 silent-revert
+> class: write `fly secrets set FASTAPI_INTERNAL_KEY=$(openssl rand -hex 32)` here and **nothing reds** —
+> the next deploy silently re-stages GitHub's value over it. Check your own edit against the two rules.
+
 ```bash
 # Rotate FASTAPI_INTERNAL_KEY (no downtime — old key works during deploy)
 NEW=$(openssl rand -hex 32)
@@ -4867,8 +4875,11 @@ operator who read the line above as "CI defends this" would never run it.
 > 3. the SDK **read-path** bound — `tortoise/embeddings.py::await_read_ready_reason`,
 >    `:1636` (#13528);
 > 4. the **HOSTED (production) lifespan pre-warm** — `tortoise/hosted_api.py::_lifespan`,
->    `:3818-3822` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
->    the thread it starts; the import and the comment above it are not the reader);
+>    `:3860-3864` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
+>    the thread it starts; the import and the comment above it are not the reader). ⚠️ Re-pinned
+>    here by hand: this cite read `:3818-3822` — log lines — until `#14948` retired the arm that
+>    flagged it, which is why `main` was red. The other four entries and the resolver cite above
+>    were re-read at the same time and still resolve.
 > 5. the boot pre-warm in the shell — `entrypoint.sh::_prewarm_embedder`, `:426-446`, the `_flag`
 >    read at `:432`.
 >

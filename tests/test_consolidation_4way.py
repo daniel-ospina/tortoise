@@ -923,7 +923,7 @@ class TestResolutionNarrativeInPipeline:
         assert out["payload"]["points"], (
             "the claim was demoted before resolution — the fixture's quote is not "
             "grounded in the transcript, so this test proves nothing about the "
-            "hold (see `stats['admission']['ungrounded_quote']`)")
+            "hold (see `out['admission']['stats']['ungrounded_quote']`)")
         # no evidence → NO fold, and the unresolved name is HELD (#11653/#11693),
         # never asserted new: it is absent from `entities[]` and recorded in
         # `resolution_held` with its reason. ⚠️ Until this was re-pointed the

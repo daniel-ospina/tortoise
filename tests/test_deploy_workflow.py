@@ -3954,9 +3954,13 @@ def test_record_arming_secret_is_staged_from_its_own_github_secret():
     workflow, not because they are its only pin — and the closing block asserts
     those owners still exist under those names, so this note cannot rot into a
     pointer at a renamed test. What this test ALONE owns is the matrix **row's
-    existence**: a `gh-secret:` declaration landing with no row is unpinned
-    anywhere else (#14948 retired the derived matrix-column guard, which was a
-    runbook-prose pin).
+    existence** for its own hardcoded name — a `gh-secret:` declaration landing
+    with no row is unpinned THERE. ⚠️ Scoped deliberately, measured at `#14948`:
+    the manifest declares 44 `gh-secret:` names, the Secrets Matrix carries 19
+    rows, and 31 of the 44 have no row at all, so this test covers ONE of them.
+    `#14948` did not widen that (it retired the derived matrix-COLUMN guard, which
+    read the runbook's cells); a completeness guard over rows would be a new doc
+    pin, and the ruling is against new ones.
     """
     gate = _steps()[_PROVENANCE_STEP]
     payload = _steps()[_SET_STEP]
