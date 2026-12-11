@@ -80,8 +80,8 @@ EASY = [
     # ("live tools with no labelled case"). `tortoise_ingest_knowledge` is that live door
     # and takes the same `conversation=` argument, so the item retargets without changing
     # what it measures.
-    {"queries": ["mine this conversation we just had into memory", "save what we just discussed from this session"], "tool": "tortoise_ingest_knowledge", "args": {"conversation": "@"},
-     "why": "one session, extracted; the directory twin is the batch form."},
+    {"queries": ["ingest this conversation we just had into memory", "save what we just discussed from this session"], "tool": "tortoise_ingest_knowledge", "args": {"conversation": "@"},
+     "why": "one session of text, ingested; the directory twin (`tortoise_mine_knowledge_from_directory`) is the batch form. The `tool` label was still the retired spelling `tortoise_mine_knowledge_from_session`, which #15842 renamed — so the live door read as unlabelled. The SECOND wording stays free of the door's own vocabulary on purpose: the first measures string matching, this one measures the mechanism (evals/README.md)."},
 
     {"queries": ["register every file in /srv/handbook as a source", "add the files under /srv/handbook as things we read"], "tool": "tortoise_index_sources_from_directory", "args": {"directory": "/srv/handbook"},
      "why": "indexing DECLARES sources and extracts nothing; mining is the extracting twin."},
