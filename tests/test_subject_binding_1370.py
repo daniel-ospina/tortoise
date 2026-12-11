@@ -23,8 +23,17 @@ import pytest
 
 from tortoise.sdk import TortoiseSDK
 
+#: ⛔ The transcript has to NAME what every payload below claims, because
+#: #15710's raw-source grounding arm demotes an entity that traces to no
+#: mention in it — and a demoted entity is never admitted, which on this file
+#: means the whole capture silently writes nothing: `the team` grounds
+#: `The Team`/`the team`, and `Acme Corp` is named for `_FOLD_VARIANT_PAYLOAD`,
+#: whose leg pins that a FOLD-ONLY carrier gets no `aboutObject` edge — a pin
+#: that can only distinguish the narrowing from a blanket drop when the entity
+#: is actually admitted (#15758).
 CONV = [
-    {"role": "user", "content": "the team approved the plan today"},
+    {"role": "user",
+     "content": "the team approved the plan today — Acme Corp will ship it"},
     {"role": "assistant", "content": "agreed"},
 ]
 

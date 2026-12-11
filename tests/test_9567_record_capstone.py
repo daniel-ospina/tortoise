@@ -176,9 +176,20 @@ _DRILL_KEY = b"0123456789abcdef0123456789abcdef"
 _TOUCHED = ("session", "event", "source", "point", "journal_event")
 
 #: The turn text the capture writes; D7 reads it back from the record only.
+#: ⛔ It also has to NAME what the offline seam's canned payload claims. The
+#: deterministic `_V2SessionMock` (`tortoise/sdk.py`) always emits the entity
+#: `the strategy` and the point `the new strategy is durable`, and #15710's
+#: raw-source grounding arm demotes an entity that traces to no mention in the
+#: transcript — so a fixture that talks only about FalkorDB silently loses its
+#: `ObjectRegistered` record, and D3's pinned fold population loses the pair it
+#: is pinned to (#15758).
 _TURNS = [
-    {"role": "user", "content": "We chose FalkorDB for the hot cache."},
-    {"role": "assistant", "content": "Noted: FalkorDB holds the hot cache."},
+    {"role": "user",
+     "content": "We chose FalkorDB for the hot cache; the strategy is to keep "
+                "reads local."},
+    {"role": "assistant",
+     "content": "Noted: FalkorDB holds the hot cache, and the new strategy is "
+                "durable."},
 ]
 
 

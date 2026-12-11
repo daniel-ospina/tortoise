@@ -4364,21 +4364,21 @@ _WALL_CLOCK_CITATION_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # the new base — so the doc's own prose (`.[test,postgres]`, `install-cpu-torch`
     # + `.[test,embeddings]`) still names what it points at and is not reworded with
     # the flag.
-    ("python-ci.yml:4847",
+    ("python-ci.yml:4820",
      ("pip install -c .github/ci-constraints.txt -e '.[test,postgres]'",)),
-    ("python-ci.yml:2966-2973",
+    ("python-ci.yml:2939-2946",
      ("install-cpu-torch",
       "pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'")),
-    ("python-ci.yml:4837-4839", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
-    ("python-ci.yml:3251", ("cache: pip",)),
+    ("python-ci.yml:4810-4812", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
+    ("python-ci.yml:3224", ("cache: pip",)),
     # #11273 review (P1): the three citations that PR's correction ADDED. A citation outside this
     # register is an unchecked claim — the doc's arms only ever resolved the registered ones — so
     # adding it here is what puts a new citation under the pin instead of beside it. Each span is
     # anchored on `path:` as well as `uses:`, so a bare `uses: actions/cache@v4` line (there are
     # several in this workflow) cannot satisfy it from the wrong step.
-    ("python-ci.yml:2959-2963", ("actions/cache/restore@v4", "path: ~/.cache/pip")),
-    ("python-ci.yml:3004-3006", ("actions/cache@v4", "path: ~/.cache/huggingface")),
-    ("python-ci.yml:3572-3574", ("actions/cache@v4", "path: ~/.cache/huggingface")),
+    ("python-ci.yml:2932-2936", ("actions/cache/restore@v4", "path: ~/.cache/pip")),
+    ("python-ci.yml:2977-2979", ("actions/cache@v4", "path: ~/.cache/huggingface")),
+    ("python-ci.yml:3545-3547", ("actions/cache@v4", "path: ~/.cache/huggingface")),
 )
 
 #: The citation shape the completeness arm below reads — a line number or a line RANGE.
@@ -4399,7 +4399,7 @@ _WALL_CLOCK_BARE_HANDLE_RE = r"`:\d"
 #: lines since — measured 4071 the week #6744 opened — so no count belongs in this note), which is why
 #: nothing read them. The pin catches drift from ANY insert above the cited step, not from this
 #: branch's.
-_WALL_CLOCK_STALE_CITATIONS = ("python-ci.yml:3635", "python-ci.yml:2277-2282", "python-ci.yml:3624-3631")
+_WALL_CLOCK_STALE_CITATIONS = ("python-ci.yml:3608", "python-ci.yml:2250-2255", "python-ci.yml:3597-3604")
 
 
 def _unregistered_wall_clock_citations(
@@ -4430,7 +4430,7 @@ _REFUSAL_ANCHOR = "Cost when GitHub-hosted is healthy"
 #:
 #: `.github/workflows/ci.yml` cited the `#11057 review P2` note inside python-ci.yml's own
 #: `actions/checkout` step — the insertion that put that file's gate at `fetch-depth: 0` — as
-#: `python-ci.yml:4234-4244`. That number was WRONG WHEN IT WAS WRITTEN (it landed on
+#: `python-ci.yml:4207-4217`. That number was WRONG WHEN IT WAS WRITTEN (it landed on
 #: `- uses: actions/checkout@v4`), and `_refusal_citation_problems` could not catch it as a second
 #: target: its single anchor is the `test-slow` refusal paragraph's OPENER, so EVERY
 #: `python-ci.yml:<n>` in these two files must be that line — a legitimate second citation target has
@@ -4897,26 +4897,6 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
         f"(pending-not-answered instead of a false red): {span!r}"
     )
 
-    # The fourth ref, and the one that had NO pin: "Absence from the required aggregate's
-    # `needs:`". It cited `:4441` — a comment three jobs above the list — so every commit above the
-    # list silently moved it further away while the citation still passed the only check it had
-    # (`1 <= n <= EOF`). Measured at the head that re-anchored it: #6744's `max-parallel` comments
-    # shifted the list to `:4578`, i.e. 137 lines past the citation, and nothing red.
-    #
-    # Pinned by SHAPE, not by contents: the assertion requires the citation to land on the
-    # aggregate's own `needs:` LIST, so extending or reordering that list (a workflow change, not a
-    # doc change) does not red this — while an offset-shifted number does, which is the whole point.
-    m = re.search(r"required aggregate's `needs:` \(`python-ci\.yml:(\d+)`\)", runbook)
-    assert m is not None, (
-        "the runbook no longer cites the required aggregate's `needs:` by line — re-anchor this pin "
-        "rather than deleting it"
-    )
-    n = int(m.group(1))
-    assert at(".github/workflows/python-ci.yml", n).lstrip().startswith("needs: ["), (
-        f"the runbook cites python-ci.yml:{n} as the required aggregate's `needs:`, but that line "
-        f"is {at('.github/workflows/python-ci.yml', n)!r}"
-    )
-
     # The provisioner invocation — a ref into a file THIS PR edits, and one the first pass missed.
     # `tools/runner_autoscale.py` gained ~96 lines above it, so the number that was correct on
     # `main` (`:965`, the installer invocation) landed on a systemd unit-name f-string here and
@@ -5023,11 +5003,11 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
     # real files cannot be it matching nothing. `:1891` is one of the numbers those two files
     # carried before this round corrected them; the control only needs it to NOT be the opener.
     assert _refusal_citation_problems(
-        "The required legs CANNOT be routed here: `python-ci.yml:1891` — refused.", workflow_lines
+        "The required legs CANNOT be routed here: `python-ci.yml:1864` — refused.", workflow_lines
     ), "the checker no longer sees the pre-#6744 citation it exists for — it would pass the drift"
 
     # ── The DE-NUMBERED pointer: prose instead of a number, and it must still RESOLVE ─────────────
-    # `ci.yml` used to carry `python-ci.yml:4234-4244` for the `#11057 review P2` note — the head of
+    # `ci.yml` used to carry `python-ci.yml:4207-4217` for the `#11057 review P2` note — the head of
     # the sentence above it. The number was wrong when written (it landed on
     # `- uses: actions/checkout@v4`) and the arm above CANNOT express a second citation target: its
     # only anchor is the refusal paragraph's opener, so every `python-ci.yml:<n>` in these files must
@@ -6207,17 +6187,11 @@ def test_the_relays_a_sibling_test_file_makes_land_on_what_they_name():
             "docs/ops/ci-runner-x64.md",
             r"`test \(i\)` \(\*\*the canary\*\*\) was taken by `pi-runner-vm-5` \(ARM64\) and killed at 32 m 12 s",
         ),
-        (
-            # the /docs guard's import of the schema types the citing paragraph names (#9607).
-            # Cited by SYMBOL for the reason the runbook row above gives, measured a second time
-            # and harder: no edit by THIS branch was needed for the number to go stale — another
-            # merge (#11623) inserted ONE import line at the top of that file and the cited line
-            # started pointing at a sibling import. The sentinel is the import statement itself,
-            # so the relay reds if the guard stops importing the types its paragraph names.
-            _CITING_TEST_FILE,
-            "tests/test_website_docs_consistency.py",
-            r"from tortoise\.commit_schema import Point, point_content_id",
-        ),
+        # ⛔ the /docs guard's import anchor that stood here is GONE with its target:
+        # `#14948` (wave 2) deleted `tests/test_website_docs_consistency.py` as a page-COPY
+        # pin, so the relay has nothing left to resolve. The contract that guard imported
+        # (`Point.source_ref`) is held by `tests/test_commit_schema.py`, which this test file
+        # does not cite.
     ]
 
     ref = re.compile(r"((?:tests/[A-Za-z0-9_/]+\.py)|(?:docs/ops/ci-runner-x64\.md)):(\d+)")

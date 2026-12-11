@@ -10680,7 +10680,7 @@ def test_the_census_git_guard_fails_closed_and_never_reds_a_shallow_checkout(tmp
        `0` would be satisfied by a command that never ran: the `#4309` shape this block exists
        to close, reproduced inside its own pin.
     2. FALSE RED — that same empty stdout was compared against a real count, so on python-ci's
-       depth-1 `test` job (its bare `actions/checkout@v4` — `.github/workflows/python-ci.yml:977`,
+       depth-1 `test` job (its bare `actions/checkout@v4` — `.github/workflows/python-ci.yml:950`,
        inside the `test:` job header at `:689`) this pin failed on a CORRECT tree on every PR. The
        depth-1 clone below reproduces the shape: the old tree is absent, and `_census_deepen_to` reaches it
        with a bounded fetch instead of reddening — while a FULL clone that lacks the rev is
@@ -11388,7 +11388,7 @@ def test_any_workflow_line_citation_here_resolves_to_a_real_line_and_the_test_jo
     The census guard's premise — *the `test` job's only checkout is a bare `actions/checkout@v4`,
     so the job runs at the default `fetch-depth: 1`* — was cited as `.github/workflows/python-ci.yml`
     line 898. ⚠️ Quoted WITHOUT the `:<n>` suffix on purpose: this pin reads this file's own source,
-    so a live-looking `python-ci.yml:907` in a docstring would be treated as a claim (the sibling
+    so a live-looking `python-ci.yml:880` in a docstring would be treated as a claim (the sibling
     `ci-surfaces` pin documents the same convention). That number was CORRECT at the head the
     sentence was
     written on and rotted **during this PR's own merge of `origin/main`**: at `fc92a8e3c` the line

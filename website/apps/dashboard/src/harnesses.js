@@ -1143,11 +1143,10 @@ export function analyticsHarnessOf(leaf) {
 // Contract (DE2E-5), and where each clause is now pinned:
 //   • every harness reaching a connected state verifiable through an ADVERTISED
 //     tool — pinned on the RENDERED step-2 prompt for all NINE harnesses
-//     (harnesses.test.js). Eight of them call `tortoise_health` (still answered on
-//     `get_tool`); chatgpt cannot, because its grant is built from `tools/list`
-//     and retired names are not advertised there, so its body names
-//     `tortoise_graph_overview(section="health")` (wizardPrompts.js
-//     ADVERTISED_VERIFY_FILE_STEP_TEXT / the legacy list). The workflows prompt is
+//     (harnesses.test.js). Every harness now calls
+//     `tortoise_graph_overview(section="health")` and
+//     `tortoise_create_entity(type="point", ...)` (wizardPrompts.js
+//     ADVERTISED_VERIFY_FILE_STEP_TEXT / WIZARD_STEP2_TEXT). The workflows prompt is
 //     asserted too, but it embeds
 //     that same step-2 text, so it is a restatement, not second coverage;
 //   • the key never lands in a project-scoped/committable config (env-var
@@ -1247,5 +1246,5 @@ bearer_token_env_var = "TORTOISE_API_KEY"
 # instructions at ${ONBOARDING_INSTRUCTIONS_URL} after you say "Set up Tortoise".
 
 # Then say "Set up Tortoise" in Codex Desktop — it verifies with
-# tortoise_health and reports the checkpoint. First-time MCP calls may prompt
-# for approval — tortoise_health and the read-only tools are safe to allow.`
+# tortoise_graph_overview(section="health") and reports the checkpoint. First-time MCP calls may prompt
+# for approval — tortoise_graph_overview and the read-only tools are safe to allow.`

@@ -23,7 +23,8 @@ that hid that would be worth less than none.
 
 **Why it exists.** Without it, an E1 run is scored against whatever threshold the gate happens to
 hit — the exact failure the epic's closing rule exists to prevent. Nothing here may be decided after
-the first **scored** evidence log lands (§7, machine-checked).
+the first **scored** evidence log lands (§7 — machine-checked until `#15731` deleted the checker; see
+§7's own STATUS note).
 
 **Authority.** The thresholds below are **argued in this document against measured in-repo facts**,
 not adopted from any comparable or industry default (`EXTRACTOR-V4-ARCHITECTURE.md` §12's
@@ -111,8 +112,10 @@ file.
 The corpus is a **fixture generator** — hermetic, deterministic seeds, sealed gold, committed
 `_manifest.json`. It is pinned **by fixture revision, not by a graph dump**: a graph dump would carry
 a store's state, its 10,000-row read cap, and a date, and none of those are reproducible on a
-re-run. `fixtures_hash` is the pin, and `tools/capstone_preregistration_check.py` re-derives it
-(§7) so a corpus change cannot pass silently.
+re-run. `fixtures_hash` is the pin, and `tools/capstone_preregistration_check.py` used to re-derive it
+(§7) so a corpus change could not pass silently. ⚠️ STATUS (#15731): that checker was DELETED under the
+`#14948` ruling, so nothing re-derives the hash in CI any more; §7 carries the same note where its
+command is written.
 
 ### 1.2 The before-figure, and the mismatch this section exists to prevent
 
@@ -211,8 +214,13 @@ one door with an optional HTTP boundary in front of it. The probe drives `sdk.ca
 the SDK side of that one door. The `m2` lane (`_extract_session_llm` → `tortoise/extractor.py`) is the
 **opt-in, non-default** extractor and is *not* the door.
 
-Every citation above is resolved from the tree by `tests/test_7949_c2_door.py`, not typed — a renamed
-or relocated function reds that suite.
+Every citation above was resolved from the tree by `tests/test_7949_c2_door.py`, not typed — a renamed
+or relocated function redded that suite.
+
+> ⚠️ **STATUS (#15731, 2026-12): each present-tense claim below about `tests/test_7949_c2_door.py` is
+> HISTORICAL.** That suite was DELETED with the rest of the `#7949`/`#9075` document-pin suite under the
+> `#14948` ruling, so nothing reds if a name or a section-1.5 citation stops resolving. The claims are
+> kept as the record of what was checked when the door census was written.
 
 #### 1.6.2 The seam set, as the CODE resolves it at this head
 
@@ -231,8 +239,9 @@ unless the flag says otherwise (`is_truthy(os.environ.get(ENV_FLAG, "1"))`), and
 into `vet_enabled`. **The S2.2 VET pass is therefore armed on the fleet's default write path even
 with `TORTOISE_VET` unset**, so "VET is off by default" is true of the flag and false of the pass.
 `#10983`'s own ledger and the epic's "the fleet's write path performs zero selection" both predate
-that change; this table is the record at this head, and the pin suite resolves every row against the
-modules so it cannot rot quietly.
+that change; this table is the record at this head, and the pin suite that resolved every row against
+the modules — `tests/test_7949_c2_door.py`, DELETED by `#15731` — is why it did not rot quietly while
+that suite lived.
 
 **What the acceptance run arms:** `TORTOISE_VET=1`, `TORTOISE_CLASSIFY_LATER=1`,
 `TORTOISE_VALUE_GATE=0`, `TORTOISE_S2_DECISION_SEAM=0`; the lane pinned to (unset ⇒) `v2`;
@@ -259,11 +268,11 @@ cycle-11 review findings (`TORTOISE_CONTEXT_ENRICH`/`TORTOISE_JSON_MODE`, then `
 then `TORTOISE_IDENTIFIER_TOKENS`, then `TORTOISE_SUBJECT_TAU_HI`/`_LO`, then
 `TORTOISE_STATE_VALUE_VERBATIM`) each sits on the acceptance
 path and was in no pin, no ledger row and no closure. The authoritative list is
-`capstone_measure.DOOR_PINNED_OFF` / `DOOR_PINNED_ON`, which `tests/test_7949_c2_door.py` resolves
+`capstone_measure.DOOR_PINNED_OFF` / `DOOR_PINNED_ON`, which `tests/test_7949_c2_door.py` resolved
 against the tree — this sentence is the reader's map, not the control. The set
 is CLOSED over the **measurement modules the path renders with**, and what
-`tests/test_7949_c2_door.py` enforces **mechanically is the CENSUS over that
-list, not the list's membership**: `path_modules` is a hand-maintained tuple, and every
+`tests/test_7949_c2_door.py` enforced **mechanically was the CENSUS over that
+list, not the list's membership** (⚠️ both are HISTORICAL per the STATUS note above): `path_modules` is a hand-maintained tuple, and every
 `TORTOISE_*` read inside those modules must be classified (an arm seam, a pin, a declared input, or
 an acknowledged non-seam with a stated reason) or the suite reds. Membership is hand-kept, so a read
 added to a module *outside* that tuple is **not** caught by it — stated plainly rather than left to
@@ -553,8 +562,8 @@ marker under this pinned lexeme set (case-insensitive, word-bounded): `probably`
 `at least`, `up to`, `no more than`, `unless`, `except`, `only`, `until`, `tentative`, `pending`,
 `assuming`, `depending on`, `should`, `must`, `need to`. The set is **declared here, before the run**,
 because choosing it after seeing which markers survived is the whole failure mode. 29 is a usable
-denominator (the 4-edge disaster was 4); §7's check re-derives it, so a corpus change cannot move it
-silently.
+denominator (the 4-edge disaster was 4); §7's check re-derived it, so a corpus change could not move it
+silently. ⚠️ STATUS (#15731): that check was DELETED with its tool, so nothing re-derives it now.
 
 **Two thresholds, both required.** `>= 0.90` **ratio** *and* `>= 0.80` **raw absolute**. The ratio alone
 is degenerate — two arms that both recover 20% give a ratio of 1.0 and would read as a pass while the
@@ -824,6 +833,8 @@ including in a historical aside. The history is stated in words (§1.4) for exac
 ## 7. How this registration is enforced
 
 ```bash
+# ⚠️ HISTORICAL: `tools/capstone_preregistration_check.py` was deleted by #15731 (the #14948
+# ruling), so this command needs that file restored from a pre-deletion commit.
 uv run python tools/capstone_preregistration_check.py --dir docs/evidence/7949-capstone
 ```
 
@@ -834,10 +845,12 @@ authoring, **or for a half that runs elsewhere** (CI is the standing case: `--no
 they SKIP a half, and the report says so (`OK (halves NOT checked) — … ordering NOT checked (…)`),
 so neither can be mistaken for a verified run. Do not drop `--no-corpus` from the `changes` job to
 "tighten" it — that job does not install the package, and the corpus half already runs in `test`. The acceptance command above runs both
-halves; **CI runs the ordering half in the `changes` job** (the one job that checks out at
+halves; **CI used to run the ordering half in the `changes` job** (the one job that checks out at
 `fetch-depth: 0`) with `--no-corpus`, and the corpus half in the `test` job via
-`tests/test_capstone_preregistration_9075.py`, which owns the package dependencies that leg needs.
-Neither half is left to a human.
+`tests/test_capstone_preregistration_9075.py`, which owned the package dependencies that leg needed.
+⚠️ STATUS (#15731): that CI step AND `tests/test_capstone_preregistration_9075.py` were DELETED with
+the rest of the `#7949`/`#9075` document-pin suite under the `#14948` ruling, so **both halves are now
+left to a human** — the opposite of what this paragraph recorded when it was written.
 
 **The ordering half has a third outcome.** CI test jobs check out at `fetch-depth: 1`, and git grafts
 a depth-1 clone at its tip, so both sides of an epoch comparison collapse onto one number and
@@ -853,6 +866,15 @@ non-recursive on purpose, so a log written beside the probes (`probes/*.log`) is
 as if it were an entry in this table. Adding a log there is a deliberate act with its own review.
 
 Exit 0 only when **all** of these hold:
+
+> ⚠️ **STATUS (#15731, 2026-12): the numbered rules below are the list the DELETED checker was held to,
+> so read every present-tense "fails" / "refuses" / "reds" in them as HISTORICAL.**
+> `tools/capstone_preregistration_check.py` (the tool these rules describe) AND
+> `tests/test_capstone_preregistration_9075.py` (the suite that asserted them) were DELETED with the
+> rest of the `#7949`/`#9075` document-pin suite under the `#14948` ruling; the CI step that ran the
+> checker is gone too. Nothing refuses a violated rule at this head — the rules are kept because they
+> are the argument for the numbers, not because a machine still holds anyone to them. §10.54 records
+> the deletion and what was re-cut with it.
 
 1. **The six rows carry all three parts.** Every criteria row (E1–E6) names a metric, a denominator
    and a **numeric** threshold. A row with a placeholder — *"to be decided"*, *"TBD"*, an em dash — or
@@ -1008,14 +1030,18 @@ Exit 0 only when **all** of these hold:
    registered class carried nodes is scored exactly as
    before, and whether the honest document class is `Document` or `Source`-as-document — and whether
    that anchor belongs in the denominator at all — remains `#9736`'s owner-gated ruling.
-   ⛔ **This item is NOT one the gate can exit 0 on.** `tools/capstone_preregistration_check.py`
-   never reads `probes/capstone_measure.py` (it lints registrations, not runs), so a gate exit 0
-   says nothing about it. The rule lives in the probe and is pinned where it runs:
+   ⛔ **This item was NOT one the gate could exit 0 on.** `tools/capstone_preregistration_check.py`
+   never read `probes/capstone_measure.py` (it lints registrations, not runs), so a gate exit 0
+   said nothing about it. The rule LIVES in the probe, and it was pinned where it runs — by
    `tests/test_7949_capstone_measure.py`'s empty-leg arms (the pure rule, the census-derived log
-   line and row note, and an AST pin that `main` feeds the legs in).
+   line and row note, and an AST pin that `main` feeds the legs in). ⚠️ **STATUS (#15731, 2026-12):
+   that suite was DELETED with the rest of the `#7949`/`#9075` document-pin suite under the `#14948`
+   ruling, so NOTHING asserts this rule at this head** — an edit to the probe's empty-leg derivation
+   merges green. The rule is kept here as the record of why the legs are disclosed, not as a claim
+   that anything still enforces them.
 
-The pins block below is the machine-readable copy; the prose in §1–§3 is the argument. Both are
-checked, so neither can rot alone.
+The pins block below is the machine-readable copy; the prose in §1–§3 is the argument. Both WERE
+checked, so neither could rot alone while the checker and its suites existed; neither is checked now.
 
 ```yaml prereregistration-pins
 corpus:
@@ -1149,9 +1175,19 @@ pre_existing_unscored_logs:
 
 ## 8. Change control
 
+> ⚠️ **STATUS (#15731, 2026-12): the enforcement described in this section NO LONGER EXISTS.**
+> `tools/capstone_preregistration_check.py` was DELETED with the rest of the `#7949`/`#9075`
+> document-pin suite under the `#14948` ruling, so **no gate reads `document_sha256` and nothing reds
+> on a stale one** — contrary to the present tense below, and consistent with §10.54. The rule still
+> binds AUTHORS (nothing else), and it is still the only way the pin is worth anything: re-cut it in
+> the SAME commit as any edit to this file. The sibling bundle's pin IS still machine-checked
+> (`tests/test_s3_prior_ablation.py` holds `docs/evidence/5087-hypothesis/`'s); this one's is not.
+> The banner is here rather than inside §7 or §10 because this is the section that states the digest
+> rule, and it is the belief that let a stale pin through once already.
+
 **Every edit carries a re-cut.** `preregistration.json` pins this file's `document_sha256`, and the
-gate checks it in BOTH halves (§7 item 3) — so a commit that touches this file **anywhere**, including
-a typo or a disclosure clarification in §0, must re-cut the digest or the check reds. That is the
+gate checked it in BOTH halves (§7 item 3) — so a commit that touches this file **anywhere**, including
+a typo or a disclosure clarification in §0, had to re-cut the digest or the check went red. That is the
 point (a pre-registration is the artefact that must not be silently editable), but it is easy to trip
 over, so the command is here:
 
@@ -1191,10 +1227,15 @@ stops being true is visible as a log that does not carry `UNPREREGISTERED`.
 ## 9. Provenance of every number in this file
 
 **Two provenances are not the same thing, and this table distinguishes them.** A row that names a
-file in this tree is **re-derivable**: run the gate and it re-checks the figure. A row that names an
+file in this tree was **re-derivable**: the gate re-checked the figure. A row that names an
 issue comment is a **RECORDED READING** — the basis a threshold was set against, deliberately not
 presented as re-derivable here (§0, §10.3). The A-row bases added by `#10982` are the second kind
 except where noted; the alternative was to omit the provenance and let a reader assume the first.
+
+⚠️ STATUS (#15731): the gate that re-checked these rows was DELETED with the rest of the
+`#7949`/`#9075` document-pin suite under the `#14948` ruling. "Re-derivable" below now names the
+SOURCE a figure came from and the command a reader may run themselves — nothing re-checks it in CI
+any more (§7 and §1.6 carry the same note where their commands are written).
 
 | number | re-derived at `3f2f4893` from |
 |---|---|
@@ -1217,7 +1258,7 @@ except where noted; the alternative was to omit the provenance and let a reader 
 | **26 Subjects** against **19,300 points** (A5 basis) | ⚠️ **RECORDED READING** — the same comment. The PINNED corpus measures a different population: `"Subject": 19` at `capstone-measured-9152448d.log:275`, which §10.11 reports beside it rather than substituting |
 | **6,533 / 2,614 / 402** on **7,870** Objects and **27,324** reference edges (A2 basis) | `tortoise/definite_description_backfill.py:15-23` — re-derivable |
 | **64** Objects / **19** Subjects / **21** `aboutSubject` (the A-row figures §10.11 discloses) | `capstone-measured-9152448d.log:271` (`"Object": 64`), `:275`, `:299-309` — re-derivable |
-| the **nine** A-row floors (§3.7) | `pins.denominator_floors` in this file, cross-checked against `preregistration.json` **both ways** by `tools/capstone_preregistration_check.py` |
+| the **nine** A-row floors (§3.7) | `pins.denominator_floors` in this file, cross-checked against `preregistration.json` **both ways** by `tools/capstone_preregistration_check.py` — ⚠️ STATUS (#15731): that checker was DELETED, so nothing cross-checks the two ways now; the two copies agree at this head and are kept by eye |
 | **42** declared rows · **41** `writable` · **1** `declaration-only` · **0** `predicate-not-in-allowlist` · **41 of 42** carrying an `effective_direction` (E6's population and its state at this head) | `docs/evidence/11083/pack-relation-census.json` — re-derivable with `uv run python tools/pack_relation_census.py --write-probe --json`; the `written` family is a GRAPH fact and needs the probe, the declaration half is hermetic. ⚠️ The issued baseline for this row was **32 of 36 writable, 4 unbound** (`#7949` comment `6664402530`, 2026-11-05); **`#11083`'s own landing** (`f5c69f7478`, PR `#11543`) bound those four by editing `packs/project-management/manifest.yaml` — `relation_write_verdict` is declarative — so the figures here are re-measured at the census commit itself, not inherited and not attributable to `#11237` (that PR owns the runtime WRITER, `written`) (§10.21) |
 | §1.6.4's censuses — v2 `Object 1 / Point 27 / Event 2 / Session 1 / Operator 0`, m2 `0 / 149 / 1 / 1 / 0` — and the `5.5×` ratio | `tests/test_7949_c2_door.py` (`test_the_negative_control_is_measured_and_the_two_lanes_DISAGREE`), measured on `wp01_quarry_debug` under `TORTOISE_SESSION_LLM_MOCK=1`, one embedded graph per arm |
 | 5 of 15 operator edges (§1.6.3, E4) | `tests/eval/write_path/receipts/w2b-operator-2026-10-24-8503-b.json` — the receipt `select_e4_receipt()` selects at the frozen `fixtures_hash` `dd7e8520…` (`operator_audit.edge_correct = 5`, extractor `tortoise.extractor_v2::extract_session_v2`) |
@@ -1225,6 +1266,17 @@ except where noted; the alternative was to omit the provenance and let a reader 
 ---
 
 ## 10. Deviations — the amendments recorded after this registration was written
+
+> ⚠️ **STATUS (#15731, 2026-12): every entry below that names a DELETED tool or suite is a HISTORICAL
+> record of what the checker did, not a description of what happens now.**
+> `tools/capstone_preregistration_check.py` and the suites that asserted it
+> (`tests/test_capstone_preregistration_9075.py`, `tests/test_7949_capstone_measure.py`,
+> `tests/test_7949_c2_door.py`, `tests/test_e1_e2_measurement.py`) were DELETED under the `#14948`
+> ruling, so a present-tense "**What enforces it.**" inside an entry
+> reads as "what enforced it when this entry was written". `tools/capstone_verdict_check.py` SURVIVES
+> and is named as live where an entry names it. The entries are not rewritten: this section's own
+> convention (below) is that a dated record of what was true is not edited into what became true.
+> §10.54 records the deletion itself.
 
 **What this section is.** §8's own convention: a change to this registration is recorded **here**,
 with the date, the original value, the new value and the reason, and **the original text is preserved**
@@ -2196,9 +2248,12 @@ gating (`#1695` — deliberate, and out of scope here).
 | `S2.3` | **conditional** | its trigger is `_collect_classify_items(...) != []`, i.e. a candidate the map could not type. Zero candidates ⇒ the pass has nothing to do, and §4.1's own framing (*"assign each SURVIVING candidate its pack kind"*) is satisfied vacuously. |
 
 The machine-readable form is the `steps:` block in the pins fence above, restated byte-identically in
-`preregistration.json`, and `tools/capstone_preregistration_check.py` fails if the two disagree, if the
-split is not a strict partition of the eight, or if the conditional entry loses its condition, its idle
-evidence or its evidence issue.
+`preregistration.json`, and `tools/capstone_preregistration_check.py` **failed** if the two disagreed, if
+the split was not a strict partition of the eight, or if the conditional entry lost its condition, its
+idle evidence or its evidence issue. ⚠️ STATUS (#15731): that checker was DELETED under the `#14948`
+ruling, so **nothing checks the partition now** — the byte-identity of the two copies, the
+strict-partition test, and the conditional entry's condition / idle-evidence / evidence-issue fields are
+all kept by eye at this head.
 
 ### 11.3 The restated requirement — and why it is not a relaxation
 
@@ -4025,3 +4080,24 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   item 1 changes only WHICH failure messages the report carries — the traversal adds rows and still
   decides nothing, so no registered bar moves with it.
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.
+
+### 10.54 — `#15731` deletes the pre-registration checker, so its cites become HISTORICAL and the digest is re-cut (2026-12-10, `#15731`)
+
+- **What moved: nothing this record freezes.** No metric, denominator, threshold, class set, corpus
+  pin, split or `steps` block is touched — the numbers this file exists to freeze are byte-identical.
+- **What changed:** annotations at §1.1, §1.6.1, §1.6.2, §3.6, §7 and §9 record that
+  `tools/capstone_preregistration_check.py` and `tests/test_7949_c2_door.py` (and, at §7, the CI step
+  that ran the checker and `tests/test_capstone_preregistration_9075.py`) were DELETED with the rest
+  of the `#7949`/`#9075` document-pin suite under the `#14948` ruling. What those deletions cost, stated
+  once per subject: nothing re-derives `fixtures_hash` or the token denominator in CI, nothing reds a
+  door-census name, no gate refuses a stale `document_sha256`, and neither half of §7's ordering check
+  runs anywhere.
+
+  Two subjects this entry originally left out, now covered by their own notes rather than by a rewrite
+  of anything: **§7's numbered rule list** is still written in the present tense and carries a STATUS
+  banner above the list saying so, and **§10's own entries** are historical records by this section's
+  own convention and carry a banner in §10's header. A reader who takes only this entry at face value
+  would otherwise stop before reaching either. §1.1's note also points at §7, which carries the same
+  note where its command is written.
+- **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file. The
+  re-cut is the rule's own remedy, not a re-registration: the registration's numbers do not move.

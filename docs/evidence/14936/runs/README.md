@@ -1,11 +1,18 @@
 # Run artifacts — #14936
 
-**19 committed JSON files**, copied out of the gitignored `.worktree-report/` so the measured numbers have durable
-per-run backing.
+**21 committed JSON files, from 19 distinct runs.** Copied out of the gitignored `.worktree-report/` so the
+measured numbers have durable per-run backing.
 
-⛔ **What that covers, and what it does not (#15666 review P2-1).** The table below is the complete list. It backs every
-figure in `learnings.md` that names a run file. It does **not** back these three claims, listed here so the gap is
-visible instead of implied by a sentence that overstated it:
+⛔ **FILES ≠ RUNS, and a file count is not a run count.** TWO runs are committed as a wrapper PLUS its payload:
+`probe.json` is `{"narrative": <run>}` and `narrative.json` IS that same `<run>` object, and `om-probe/probe.json`
+is the same wrapper around `om-probe/narrative.json` (verified: the payload compares equal). So the files number
+**21** and the distinct runs number **19** — the two pairs are not byte-identical FILES, they are the same RUN.
+
+⛔ **What that covers, and what it does not (#15666 review P2-1).** The table below is the complete list. It backs
+every figure in `learnings.md` that names a run file — including the operating-model probe, BOTH of whose runs are
+here as `narrative.json` (run A) and `om-probe/narrative.json` (run B), so `learnings.md` §8's 4/33 goal-metric
+figure and `ONTOLOGY.md` §8's citation of it ARE backed and can be re-derived from this repository. It does **not**
+back these two claims, listed here so the gap is visible instead of implied by a sentence that overstated it:
 
 - §2's baseline repeats — **five runs** of one unchanged prompt, **0.08 / 0.16 / 0.16 / 0.20 / 0.24** — only **0.08**
   has a committed artifact (`baseline.json`). `baseline@cap3000.json` is a different CAP ARM (0.16), and `keep_bias` /
@@ -14,12 +21,6 @@ visible instead of implied by a sentence that overstated it:
   provenance is issue comment **7515904551** (the experiment sweep).
 - §2's rewrite arm (**0.52**, and its *"3,272 vs 8,413 chars"*) — **no committed artifact**. Provenance: issue comment
   **7515253218**, which is also where the 0.24 BEFORE-row it is compared against comes from.
-- The operating-model probe (**33 points / 23 entities / 4 operators**) — **no committed artifact**. The committed
-  `probe.json` / `narrative.json` are the `narrative` arm and record **31 / 36 / 7**. The figures are quoted in
-  `learnings.md`'s *"Applied: relation vocabulary + outcome"* section and in `ONTOLOGY.md` §8, and their provenance is
-  issue comment **7517828282**; the `om-probe` run was never copied out of the lane's scratch directory, so it cannot be
-  re-derived from this repository — which is why that figure is a claim about a run that is no longer reproducible here,
-  not a number with backing.
 
 **Why they were gitignored, and why that was wrong:** `.worktree-report/` is ignored by the repo's own rule (line 161 of
 `.gitignore`), which is right for a lane's scratch state — but these files are not scratch. They are the evidence for
@@ -31,7 +32,29 @@ claims in a merged document. A number whose raw artifact is ignored is a number 
 | `kind-menu.json` | the **six-arm menu experiment** — same points, six menus, per-row gold/assigned/overlap | `learnings.md` §4 |
 | `kind-oracle.json`, `kind-oracle-nodup.json` | the **oracle** (gold sentence, no extraction) with and without the duplicated kind removed | `learnings.md` §1 |
 | `kind-arm.json`, `kind-arm-forced.json`, `kind-arm-nosim.json`, `kind-arm-fixed.json` | the **two-stage classifier** through its four configurations (baseline tail, forced adjudication, no similarity, with descriptions+widening) | `learnings.md` §6 |
-| `probe.json`, `narrative.json` | the **operating-model probe**, `narrative` arm — 31 points / 36 entities / 7 operators at threshold 0.45, per-row kind match. ⚠️ The separate `om-probe` run (33 / 23 / 4) that §8 and `ONTOLOGY.md` §8 quote is **NOT** among these files | `learnings.md` §8 |
+| `narrative.json` (+ its wrapper `probe.json`) | **operating-model probe run A** — arm `narrative`, threshold 0.45: **31 points / 36 entities / 7 operators**; gated 8/25 matched, all 15/45, kind-match 0 | `learnings.md` §8 (the comparison run) |
+| `om-probe/narrative.json` (+ its wrapper `om-probe/probe.json`) | **operating-model probe run B** — the same arm and threshold: **33 points / 23 entities / 4 operators**; gated 11/25 matched, all 16/45, kind-match 0 | `learnings.md` §8 and `ONTOLOGY.md` §8 — **the 4/33 goal-metric figure is THIS run** |
+
+## The two operating-model probes, and the difference between them
+
+Both are the `narrative` arm at `threshold: 0.45`, scored against the SAME 45-item gold set, on the same code.
+What differed is the EXTRACTION, and the artifacts record only its output (the probe stores emitted
+points/entities/operators and per-row match; it does not store the document or the prompt), so the cause of the
+difference is **not established** here — only its shape:
+
+| | run A (`narrative.json`) | run B (`om-probe/narrative.json`) |
+|---|---|---|
+| emitted points | 31 | 33 |
+| emitted entities | 36 | 23 |
+| emitted operators | **7** → 7/31 ≈ 23 % | **4** → 4/33 ≈ 12 % |
+| gated (25) matched | 8 | 11 |
+| all (45) matched | 15 | 16 |
+| kind-match | 0 | 0 |
+
+**Both are quoted, and neither is the "real" one.** The ruling in `ONTOLOGY.md` §8 cites run B because that is
+the observation that motivated it (4 operators over 33 points). Run A prices the same structure at 7/31, so the
+finding is not a one-off artifact of a single run — and it is stated this way rather than by replacing 4/33 with
+7/31, because that would silently drop the observation the decision was actually taken on.
 
 ## How to re-derive a figure
 
@@ -42,6 +65,15 @@ import json, collections
 d = json.load(open("docs/evidence/14936/runs/kind-menu.json"))
 for arm, r in d.items():
     print(f"{arm:26s} menu={r['menu_size']:>3}  match={r['kind_match_all']}/{r['matched_rows']}")
+EOF
+
+# the goal metric, from BOTH probe runs, no model calls
+python3 - <<'EOF'
+import json
+for p in ("docs/evidence/14936/runs/narrative.json",
+          "docs/evidence/14936/runs/om-probe/narrative.json"):
+    r = json.load(open(p))
+    print(f"{p}: {r['emitted_operators']} operators / {r['emitted_points']} points")
 EOF
 ```
 

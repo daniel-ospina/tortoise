@@ -2765,9 +2765,21 @@ def _capture(capture_sdk, monkeypatch,
     sdk, journal_path = capture_sdk()
     before = dict(monitoring.record_write_failure_counts())
     with use_record_tenant(*tenant):
+        # ⛔ The turns must NAME what the seam's canned payload claims. The
+        # deterministic `_V2SessionMock` (`tortoise/sdk.py`) always emits the
+        # entity `the strategy` and the point `the new strategy is durable`;
+        # #15710's raw-source grounding arm demotes an entity that traces to
+        # no mention in the transcript, so a transcript that talks only about
+        # FalkorDB drops the `ObjectRegistered` record this leg's semantic-layer
+        # claim is counted against — silently, since a demotion writes nothing
+        # to the journal (#15758).
         receipt = sdk._capture_session([
-            {"role": "user", "content": "We chose FalkorDB for the hot cache."},
-            {"role": "assistant", "content": "Noted: FalkorDB holds the hot cache."},
+            {"role": "user",
+             "content": "We chose FalkorDB for the hot cache; the strategy is "
+                        "to keep reads local."},
+            {"role": "assistant",
+             "content": "Noted: FalkorDB holds the hot cache, and the new "
+                        "strategy is durable."},
         ])
     lost = (monitoring.record_write_failure_counts().get("write_failed", 0)
             - before.get("write_failed", 0))

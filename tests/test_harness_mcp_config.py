@@ -577,6 +577,32 @@ class TestPrintHarnessInstructions:
                     break
             json.loads("\n".join(lines[start : end + 1]))
 
+    def test_hosted_pi_prints_bridge_not_localhost_docker(self):
+        """#10887: on a hosted account, Pi setup must emit the hosted HTTP
+        bridge config (with lazy=false + timeoutMs), never docker://127.0.0.1:16379."""
+        out = self._capture_call(
+            lambda h: _print_harness_instructions(h, hosted_url="https://api.premiselabs.co"),
+            "pi",
+        )
+        assert "127.0.0.1:16379" not in out, (
+            f"hosted Pi setup must not emit dead local Docker URI: {out}"
+        )
+        assert "tortoise.mcp_bridge" in out, out
+        assert "https://api.premiselabs.co/mcp/" in out, out
+        assert '"lazy": false' in out, out
+        assert '"timeoutMs": 60000' in out, out
+        lines = out.splitlines()
+        start = next(i for i, l in enumerate(lines) if l.strip().startswith("{"))  # noqa: E741
+        depth, end = 0, None
+        for i, l in enumerate(lines[start:], start):  # noqa: E741
+            depth += l.count("{") - l.count("}")
+            if depth == 0:
+                end = i
+                break
+        parsed = json.loads("\n".join(lines[start : end + 1]))
+        assert parsed["mcpServers"]["tortoise"]["env"]["TORTOISE_MCP_URL"] == "https://api.premiselabs.co/mcp/"
+        assert parsed["mcpServers"]["tortoise"]["lazy"] is False
+
     # ── #3502 — the phantom-extension drift guard ──────────────────────
     #
     # These surfaces used to advertise a `tortoise-context` extension that has

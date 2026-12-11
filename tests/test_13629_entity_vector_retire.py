@@ -4479,6 +4479,25 @@ def test_the_preview_renders_every_label_and_the_digest(stores):
     assert plan["digest"] in text
     assert "PREVIEW — nothing was removed" in text
 
+    # ⛔ THE `:Point` DURABILITY CAVEAT IS OPERATOR-FACING, SO IT IS ASSERTED (`#13971`).
+    # `:Point`'s journal fold keeps writing the graph copy by decision
+    # (`MIRROR_RETIRED_LABELS` must not contain `point`), so a `rebuild_all` re-materialises
+    # what this plan removes. Without the caveat an operator reads the next rebuild as "the
+    # strip silently failed" — the misdiagnosis the caveat exists to prevent. Deleting the
+    # block reds here.
+    assert "⚠️ `:Point` durability:" in text, (
+        "a plan containing `:Point` did not disclose that a `rebuild_all` re-adds the "
+        "vector — the operator has no way to know the strip is not durable")
+    assert "rebuild_all" in text, (
+        "the durability caveat does not name the operation that undoes the strip")
+
+    # …and a plan NARROWED out of `:Point` says nothing about it: the caveat describes a
+    # label the plan does not cover, so printing it would be a claim about another plan.
+    narrowed = strip.render_plan(_plan(graph, labels=[
+        lbl for lbl in DECLARED_LABELS if lbl != "Point"]))
+    assert "⚠️ `:Point` durability:" not in narrowed, (
+        "a plan that does not cover `:Point` printed the `:Point` durability caveat")
+
 
 # ── the pins actually run in CI ─────────────────────────────────────────────
 

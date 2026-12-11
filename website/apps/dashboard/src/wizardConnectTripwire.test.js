@@ -570,9 +570,9 @@ test('#2936: every shipped WizardPromptCard reports its copy through the one bea
   // by a count: a per-harness card silently losing its beacon cannot hide among
   // them, and the list is an allow-list of the harness-AGNOSTIC prompts.
   const unattributed = cards.filter((card) => !card.includes('onCopied='))
-  const AGNOSTIC = ['DECIDE_PROMPT', 'HARNESS_DIAGNOSTIC_PROMPT']
+  const AGNOSTIC = ['activeDecide.text', 'HARNESS_DIAGNOSTIC_PROMPT']
   for (const card of unattributed) {
-    const ident = (card.match(/text=\{(\w+)\}/) || [])[1]
+    const ident = (card.match(/text=\{([\w.]+)\}/) || [])[1]
     assert.ok(AGNOSTIC.includes(ident),
       `an unattributed prompt card may only be a harness-agnostic one (${AGNOSTIC.join('/')}), got ${ident}: ${card}`)
   }
@@ -1177,9 +1177,14 @@ test('#14907 w3: the done screen is a SUCCESS SCREEN — it reports no connectio
   const done = src.slice(i, end)
   assert.match(done, /\{isBuildFork \? \(/,
     'the done step still branches on the fork — the BUILD arm keeps its report (it has no harness step)')
-  // The SELF arm: the prompt, and nothing that reports state.
-  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{DECIDE_PROMPT\}/,
-    "the self fork's whole body is the owner's prompt")
+  // The SELF arm (#15763 amending #14907 wave 3): the 3-chip starter prompt
+  // switcher, the active prompt block, and the 1-line payoff note (no state reports).
+  assert.match(done, /DECIDE_PROMPT_OPTIONS/,
+    'the self fork renders the starter decision prompt switcher')
+  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{activeDecide\.text\}/,
+    'the self fork renders the selected starter prompt')
+  assert.match(done, /\{DECIDE_PAYOFF_NOTE\}/,
+    'the self fork renders the persistent-memory payoff note')
   // The ONE surviving `serverHarnessConnected ? (` is the BUILD arm's own report.
   assert.equal((done.match(/serverHarnessConnected \? \(/g) || []).length, 1,
     'the connection report survives on the BUILD arm only (it has no harness step to move it to)')
@@ -1744,9 +1749,13 @@ test('#3428/#2937 (cycle 8 item 9): the not-connected bodies pin their substanti
     'the page must not presuppose nothing has been filed (a captured session can have written points)')
   assert.doesNotMatch(done, /hasn't filed anything/,
     'nor assert any graph fact the projection cannot establish')
-  // what the self arm says instead, from the one constant:
-  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{DECIDE_PROMPT\}/,
-    'the self arm renders the owner\'s prompt and nothing else')
+  // what the self arm says instead (#15763 amending #14907 wave 3):
+  assert.match(done, /DECIDE_PROMPT_OPTIONS/,
+    'the self arm renders the starter decision options')
+  assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{activeDecide\.text\}/,
+    'the self arm renders the selected starter prompt')
+  assert.match(done, /\{DECIDE_PAYOFF_NOTE\}/,
+    'the self arm renders the persistent-memory payoff note')
 })
 
 test('#3428/#2937 (cycle 8 item 5): the stall flag is cleared when the done step is LEFT, not only on re-entry', () => {
@@ -2011,7 +2020,8 @@ test('#3218/#3232: every config-writing step-1 prompt installs the skills before
 // Codex emitted ONE prompt carrying both calls with no restart cue anywhere in
 // the flow (Pi/Cursor already had the two-block handshake).
 test('#3232: every config-writing prompt crosses the MCP session boundary before it calls the server', () => {
-  const SERVER_CALLS = ['tortoise_health', 'tortoise_create_point']
+  const SERVER_CALLS = ['tortoise_graph_overview', 'tortoise_create_entity']
+  const RETIRED_CALLS = ['tortoise_health', 'tortoise_create_point']
   // R4 (branch neutrality): the copy may state what a RESTARTED session
   // guarantees, never what a client can or cannot do — C2 is documented-flow
   // supported, not reproduced, so a capability claim could outlive the fact.
@@ -2024,15 +2034,19 @@ test('#3232: every config-writing prompt crosses the MCP session boundary before
     const step2 = wizardPromptText(h, 2, 'tk_test', 'included')
     // (a) the cue block (step 1) carries NEITHER server-dependent call — the
     // old Claude/Codex body asked for both before any restart could load them
-    for (const call of SERVER_CALLS) {
+    for (const call of [...SERVER_CALLS, ...RETIRED_CALLS]) {
       assert.equal(step1.indexOf(call), -1,
         `${h}: the pre-restart block must not ask for ${call}`)
     }
-    // (b) the LATER block is the shared verify/file block and carries BOTH
+    // (b) the LATER block is the shared verify/file block and carries BOTH advertised calls
     assert.equal(step2, WIZARD_STEP2_TEXT,
       `${h}: the post-restart block must be the shared verify/file block`)
     for (const call of SERVER_CALLS) {
       assert.ok(step2.includes(call), `${h}: the post-restart block carries ${call}`)
+    }
+    for (const call of RETIRED_CALLS) {
+      assert.equal(step2.indexOf(call), -1,
+        `${h}: the post-restart block must not ask for retired ${call}`)
     }
     // (c) branch neutrality on both blocks
     for (const re of FORBIDDEN) {
@@ -2040,6 +2054,18 @@ test('#3232: every config-writing prompt crosses the MCP session boundary before
         `${h}: the copy must not claim what a client can or cannot do (${re})`)
     }
   }
+})
+
+test('#15764: multi-select keyed harnesses render wizardKeyAffordance (#wizard-paste-row) in at most one group', () => {
+  assert.match(mainJsx, /const keyBlockLeaf = wizardHarnesses\.find\(\(lh\) => !HARNESS_OAUTH\.includes\(lh\)\) \|\| null/,
+    'keyBlockLeaf must select the single first ticked keyed harness')
+  const owner = ownerBranch()
+  const keyAffordanceReads = owner.match(/\bwizardKeyAffordance\b/g) || []
+  assert.equal(keyAffordanceReads.length, 2,
+    'renderHarnessGroup has two keyed arms (codexDesktop + shared) that render wizardKeyAffordance')
+  const guardedReads = owner.match(/leaf === keyBlockLeaf \?[\s\S]{0,600}?wizardKeyAffordance/g) || []
+  assert.equal(guardedReads.length, 2,
+    'every renderHarnessGroup arm rendering wizardKeyAffordance must be gated on leaf === keyBlockLeaf so #wizard-paste-row never duplicates')
 })
 
 // ── #2865: key-less OAuth on the LIVE Claude Desktop / Claude Web leaves ───

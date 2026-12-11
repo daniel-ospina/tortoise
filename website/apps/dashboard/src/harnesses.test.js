@@ -318,64 +318,38 @@ test('DE2E-5: EVERY harness verifies through an ADVERTISED tool — the clause i
     ['antigravity', 'chatgpt', 'claude', 'claude-desktop', 'claude-web',
       'codex', 'cursor', 'hermes', 'pi'],
     'the verify contract covers every harness with a rendered surface')
-  // The legacy list is ASSERTED, not inferred: a leaf that is not named here must
-  // get the advertised call, so a future grant-based harness cannot silently
-  // inherit the retired name (the fail-open the reviewer found in the first cut
-  // of this guard, where `else` REQUIRED `tortoise_health` of any non-chatgpt
-  // harness — the guard itself pushed the next author at the wrong name).
-  assert.deepEqual([...LEGACY_VERIFY_HARNESSES].sort(),
-    ['antigravity', 'claude', 'claude-desktop', 'claude-web', 'codex', 'cursor',
-      'hermes', 'pi'],
-    'the leaves that keep the legacy `tortoise_health` body, listed by name')
+  // #5439 / #15764: EVERY harness now uses the advertised verify/file prompt
+  // (`tortoise_graph_overview(section="health")` + `tortoise_create_entity(type="point", ...)`).
+  // No leaf keeps retired `tortoise_health` / `tortoise_create_point`.
+  assert.deepEqual([...LEGACY_VERIFY_HARNESSES], [],
+    'no harness should rely on retired verify/file names once migrated (#5439 / #15764)')
   for (const h of rendered) {
     const step2 = wizardPromptText(h, 2, KEY, 'included') || ''
-    assert.match(step2, /tortoise_(health|graph_overview)/, `${h}: rendered step 2 names the verify tool`)
-    if (LEGACY_VERIFY_HARNESSES.includes(h)) {
-      // The legacy body still words it `tortoise_create_point`. That is a name a
-      // `get_tool` client can call (the #3883 shim answers it), which is the whole
-      // reason this list exists — see the file half below for the other polarity.
-      assert.match(step2, /tortoise_create_point/, `${h}: rendered step 2 files the first memory`)
-      assert.match(step2, /tortoise_health/, `${h}: the shared body keeps the legacy name`)
-    } else {
-      // ⛔ THE FILE HALF IS A GRANT-BASED CALL TOO (#11609 lane P1). This guard
-      // previously checked only the VERIFY half per branch and left the file half
-      // universal — which was fine while `tortoise_create_point` was advertised and
-      // became a live defect the moment it retired forward into
-      // `create_entity`'s `type="point"` arm: a grant-based leaf would have kept
-      // asking for a call absent from its `tools/list`. Same rule, second half.
-      assert.match(step2, /tortoise_create_entity\(type="point"/,
-        `${h}: rendered step 2 must file the first memory through the ADVERTISED `
-        + 'door, not the retired `tortoise_create_point`')
-      assert.ok(!step2.includes('tortoise_create_point'),
-        `${h}: never the retired point door — it is absent from tools/list (#11609 lane P1)`)
-      assert.match(step2, /tortoise_graph_overview\(section="health"\)/,
-        `${h}: the verify call is the ADVERTISED tool (tools/list), not the retired alias`)
-      assert.ok(!step2.includes('tortoise_health'),
-        `${h}: never the retired tortoise_health — it is absent from tools/list (#3883)`)
-      // the same body must be what its step-1 first job ends with, or the
-      // copyable prompt and the pinned step disagree.
+    assert.match(step2, /tortoise_create_entity\(type="point"/,
+      `${h}: rendered step 2 must file the first memory through the ADVERTISED `
+      + 'door, not the retired `tortoise_create_point`')
+    assert.ok(!step2.includes('tortoise_create_point'),
+      `${h}: never the retired point door — it is absent from tools/list (#11609 / #5439)`)
+    assert.match(step2, /tortoise_graph_overview\(section="health"\)/,
+      `${h}: the verify call is the ADVERTISED tool (tools/list), not the retired alias`)
+    assert.ok(!step2.includes('tortoise_health'),
+      `${h}: never the retired tortoise_health — it is absent from tools/list (#3883 / #5439)`)
+    if (h === 'chatgpt') {
       assert.ok(wizardPromptText(h, 1, KEY, 'included').endsWith(step2),
         `${h}: the first-job prompt must end with that same verify/file body`)
     }
   }
-  // POLARITY: an unregistered leaf gets the call EVERY client can make. This is
-  // the mutation the old `else` could not catch — a new harness whose branch
-  // calls verifyFileStepText() and is never classified here.
+  // POLARITY: an unregistered leaf gets the call EVERY client can make.
   for (const unclassified of ['a-future-harness', 'codexDesktop']) {
     assert.equal(verifyFileStepText(unclassified), ADVERTISED_VERIFY_FILE_STEP_TEXT,
       `${unclassified}: an unregistered leaf must get the ADVERTISED verify call, `
       + 'not the retired one — the default is the safe side')
   }
-  for (const legacy of LEGACY_VERIFY_HARNESSES) {
-    assert.equal(verifyFileStepText(legacy), WIZARD_STEP2_TEXT,
-      `${legacy}: a config-writing leaf keeps the shared legacy body`)
-  }
-  // …and the connector leaves' other delivery surface: the workflows prompt. This is
-  // belt-and-braces on the SAME fact, not independent coverage — WORKFLOWS_PROMPT
-  // alone carries no `tortoise_health`; the match comes from the embedded
-  // `wizardPromptText('claude-web', 2, …)` already asserted above.
-  assert.match(wizardWorkflowsText(KEY, 'included'), /tortoise_health/,
-    'the workflows prompt (the connector leaves\' delivery surface) names the verify tool')
+  // …and the connector leaves' other delivery surface: the workflows prompt.
+  assert.match(wizardWorkflowsText(KEY, 'included'), /tortoise_graph_overview\(section="health"\)/,
+    'the workflows prompt (the connector leaves\' delivery surface) names the advertised verify tool')
+  assert.ok(!wizardWorkflowsText(KEY, 'included').includes('tortoise_health'),
+    'the workflows prompt must not name retired tortoise_health')
 })
 
 test('DE2E-5: teach-human harnesses are key-less OAuth on BOTH connector surfaces', () => {

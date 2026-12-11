@@ -1159,7 +1159,7 @@ def test_a_rotated_password_is_the_same_target_and_the_digest_is_not_an_oracle(s
 # tests/test_7949_capstone_measure.py` -> empty), so the pin had no subject left: keeping
 # it would have meant asserting a mechanism main deliberately retired, and re-anchoring
 # it to main's current way-back would duplicate an invariant `#7949`'s own suite owns
-# into `#13685`'s. Main's re-arm route is still named by main's own skips.
+# into `#13685`'s. Main's re-arm route is named by nothing in the tree now — that skip existed only in this branch's own copy of the file, went with the merge, and `#15731` later deleted it.
 
 
 def test_a_non_finite_element_is_counted_and_never_wedges_the_batch(stores):

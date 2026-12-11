@@ -619,7 +619,11 @@ _GATE_REFERENCES = frozenset({"mirror_required", "_derived_mirror_required"})
 EMBEDDING_PROPERTY = "embedding"
 
 #: The repo's own completeness witness for "who stores a vector on a label". Its ``stores``
-#: field is re-derived at HEAD by `tests/test_embed_writer_register.py`, and it is the ONLY
+#: field IS re-derived at HEAD — both directions — by
+#: `tests/test_embed_writer_register_contract.py::test_every_declared_label_names_a_store_and_
+#: no_stored_label_is_undeclared`, with its blind spots enumerated there (`#14948` wave 2
+#: deleted the original census suite that did this; the arm was restored at one grain by the
+#: `#15805` review, because this gate's population is the destructive one). It is the ONLY
 #: population that is not a hand-maintained list — which is why the write gate reads it.
 #: ⛔ `FOLD_WRITERS` alone was not enough: it covered `entities.py` and missed
 #: `tortoise.sdk::_update_entity` (a caller-supplied `embedding` rides `SET n += $props`
@@ -6315,7 +6319,10 @@ def _register_writers(label: str) -> tuple[str, ...]:
     """Every declared writer whose own body stores a vector on ``label``, sorted.
 
     Read from `tortoise.embed_writer_register` — the repo's completeness witness, whose
-    ``stores`` field is re-derived at HEAD by `tests/test_embed_writer_register.py`. An
+    ``stores`` field is re-derived at HEAD by
+    `tests/test_embed_writer_register_contract.py::test_every_declared_label_names_a_store_
+    and_no_stored_label_is_undeclared` (`#14948` wave 2 deleted the census suite that did it;
+    the `#15805` review restored it at one grain, blind spots named in that test). An
     unreadable register is NOT an empty population: it raises, and the caller refuses.
     """
     from tortoise import embed_writer_register as register
@@ -6860,12 +6867,12 @@ def render_plan(plan: dict) -> str:
             "— re-run this tool afterwards. That is a DECISION (`point` is not in "
             "`MIRROR_RETIRED_LABELS`, so the dense leg keeps a named fallback), and the "
             "four writers that do ask the gate stop only where the graph copy is the "
-            "MIRROR: the SDK update door and the DR restore on the label verdict; the "
-            "capture on that same LABEL verdict asked per row, on the lane where the "
-            "record is expected to hold the turns, re-attaching the vector per turn for "
-            "any turn the record then REFUSES; and the pass-1b snapshot restore on a "
-            "per-ID record ask (does the record SERVE a vector for THIS id). Sole-copy "
-            "branches stated and tested (`#14552`).",
+            "MIRROR: the SDK update door and the DR restore on a PER-ID record ask (does "
+            "the record SERVE a vector for THIS id) plus BOTH of `:Point`'s label "
+            "verdicts; the capture on that same LABEL verdict asked per row, on the lane "
+            "where the record is expected to hold the turns, re-attaching the vector per "
+            "turn for any turn the record then REFUSES; and the pass-1b snapshot restore "
+            "on a per-ID record ask. Sole-copy branches stated and tested (`#14552`).",
         ]
     measured = plan.get("population") or [r["label"] for r in plan["labels"]]
     declared = plan.get("declared_population") or measured

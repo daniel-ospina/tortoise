@@ -781,6 +781,16 @@ _VALID_EDGE_PREDICATES = frozenset({
     # relation RECORD (extractor_v2 / relation_write) and on pack declarations,
     # never stored on the graph edge. Said here so the absence is not read as an
     # oversight — carrying it needs an SDK surface change (#15642 residual).
+    #
+    # ⛔ AND THAT IS WHY `access` IS IN THIS SET BUT NOT IN ANY GENERIC DOOR'S
+    # REACH (#14936 review P1-C): the mint must accept it, because the qualified
+    # writer (`relation_write`, where the qualifier IS validated) reaches this
+    # mint through `TortoiseSDK._create_edge`; but a door with no qualifier
+    # parameter — `link_entities` / `tortoise_create_edge` — REFUSES it rather
+    # than write an unqualified `access`, which says no more than `dependsOn`
+    # (ONTOLOGY §8). The requirement itself is declared once, in
+    # `pack_registry.RELATION_QUALIFIER_REQUIRED`, and
+    # `pack_registry.bare_edge_refusal` is the refusal every generic door calls.
     'realises', 'serves', 'access',
 })
 
