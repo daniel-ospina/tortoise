@@ -216,7 +216,17 @@ class _Graph:
             else:
                 nxt = self.meta_last_seq + 1
             mn = (params or {}).get("mn")
-            floor = nxt if mn is None else int(mn)
+            # `coalesce(gmn, $mn, nxt)` — the graph's own surviving minimum wins
+            # when the arm asks for it (the record-read shape). The discriminator
+            # is the STRUCTURAL token (does this arm match the graph's rows at
+            # all), never the alias: keying on `gmn` made a rename red this test
+            # with the behaviour intact — the shape pin the comment above forbids.
+            gmn = None
+            if "OPTIONAL MATCH (e:GraphEvent)" in sql:
+                seqs = [e["seq"] for e in self.events]
+                gmn = min(seqs) if seqs else None
+            floor = gmn if gmn is not None else (
+                int(mn) if mn is not None else nxt)
             floor = 0 if floor < 0 else floor
             # RAISE-ONLY, as `_refresh_first_seq`'s record arm writes it.
             self.meta_first_seq = max(int(self.meta_first_seq or 0), floor)
@@ -584,6 +594,28 @@ def test_retention_purges_cannot_410_a_subscriber_on_the_record_home(store):
         "the record rung must derive the floor from the record span's minimum")
     assert store.rows[("org-13094", "graph-13094")], "the feed is intact"
     assert [r["event_id"] for r in event_store.read_after(proj, 0)] == ["ev-1", "ev-2"]
+
+
+# ── 3a2. an EMPTY record must not raise the floor off the graph ─────────────
+def test_the_record_floor_never_rises_off_an_EMPTY_record(store, monkeypatch):
+    """The floor's FIRST source is the graph's surviving rows (review P1).
+
+    `record_read` still PURGES the graph, so both of this arm's inputs matter. With
+    an EMPTY record (`span["min_seq"] is None`) the coalesce used to fall straight
+    to `last_seq + 1` — a floor above every row the graph holds, which the ladder's
+    documented rollback to `mirror` would then enforce as a permanent 410 storm.
+    """
+    monkeypatch.setenv(er.MODE_ENV, er.MODE_GRAPH)
+    proj = _proj(_Graph(meta_last_seq=2, meta_first_seq=1))
+    _emit(proj, 1, "PointAdded", {"id": "p-1"}, "ev-1")
+    _emit(proj, 2, "PointAdded", {"id": "p-2"}, "ev-2")
+    store.rows.clear()                      # nothing mirrored yet
+
+    monkeypatch.setenv(er.MODE_ENV, er.MODE_RECORD_READ)
+    event_store._refresh_first_seq(proj)
+    assert proj.g.meta_first_seq == 1, (
+        "an empty record raised the floor to `last_seq + 1` — the graph still "
+        "holds seqs 1..2 and a rollback would 410 every cursor below it")
 
 
 # ── 3b. the 410 check follows the READ home ────────────────────────────────

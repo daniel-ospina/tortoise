@@ -510,9 +510,29 @@ def _write_event(seq: int, type_: str, event_id: str, payload: Any,
     except Exception as exc:
         return _refused(graph, "malformed_dsn", type_, event_id, str(exc))
     if not dsn:
-        return _refused(graph, "unarmed", type_, event_id,
-                        f"{MIRROR_ENV} is set but TORTOISE_RECORD_DSN is not — "
-                        "the mirror needs the record's own DSN")
+        # ⛔ THE MESSAGE NAMES THE SWITCH THE OPERATOR ACTUALLY SET (review P2). This
+        # helper is shared by `mirror_event` (armed by the legacy flag) and
+        # `write_event`, the ARMING-FREE `record_only` door — and `mirror` /
+        # `record_read` are reachable from `MODE` alone. Naming the flag on a rung
+        # selected by `MODE` accuses a variable that is unset, in the 503 body and
+        # in `/health` alike.
+        #
+        # ⛔ THE STAGE STAYS `unarmed` (review P3). It is the closed name
+        # `.env.example` documents to operators — "a rung was ASKED for and the
+        # DSN is missing", never "the flag is off" — and a second spelling for
+        # the same fault would make two runbook entries for one fix.
+        raw_mode = _raw_mode(None)
+        if raw_mode is not None and str(raw_mode).strip():
+            mode = event_store_mode()
+            detail = (
+                f"{MODE_ENV} selects {mode} but TORTOISE_RECORD_DSN is not set"
+                + (" — this rung has no graph feed to fall back to"
+                   if mode == MODE_RECORD_ONLY else
+                   " — the record write has nowhere to land"))
+        else:
+            detail = (f"{MIRROR_ENV} is set but TORTOISE_RECORD_DSN is not — "
+                      "the mirror needs the record's own DSN")
+        return _refused(graph, "unarmed", type_, event_id, detail)
     opener = connect or _default_connect
     conn = None
     # ⛔ A CONNECT FAILURE IS NOT AN INSERT FAILURE (review round 9, P3-4). The two

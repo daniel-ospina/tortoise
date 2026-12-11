@@ -5206,9 +5206,19 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                     # carries its own id; the synthesized default row carries the
                     # sentinel, which is an explicit "the org's default" and is
                     # resolved rather than dropped (see `_default_row_tenant`).
+                    # ⛔ A CUSTOM ROW'S ID IS NOT ALWAYS A RECORD TENANT (review
+                    # P2). On the REGISTRY lane `_sweep_graph_list` fills
+                    # `graph_id` with the Falkor `:Graph` node id, which
+                    # `record_tenant_for` refuses by name (registry graphs are
+                    # never inserted into `public.graphs`) — and a pair the record
+                    # cannot have rows under makes the head answer 0, which
+                    # STARVES every subscription instead of raising. So the custom
+                    # arm asks the ONE declaration the dispatch uses, exactly as
+                    # `_bind_dispatch_record_tenant` does.
                     gid = row.get("graph_id") or None
                     if gid and gid != "default":
-                        tenant = (org_id, gid)
+                        tenant = _resolve_record_tenant(
+                            {"org_id": org_id, "graph_id": gid})
                     elif gid == "default":
                         tenant = _default_row_tenant(org_id)
                     else:

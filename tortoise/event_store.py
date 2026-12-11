@@ -1034,6 +1034,25 @@ def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
     return False
 
 
+def _reads_record() -> bool:
+    """Whether this deployment serves the feed from the RECORD (#13094).
+
+    A one-line seam so the mirror's two failure arms ask the same question their
+    latches do — and so neither has to import `event_record` a second time.
+    """
+    from . import event_record
+
+    try:
+        return event_record.reads_from_record()
+    except Exception:  # noqa: BLE001, RUF100 - an unreadable rung is not "record"
+        # Fail-SOFT and FALSE, deliberately, and it is the direction the LOG wants:
+        # a rung nobody can read means no reader moves onto the record, so the
+        # graph's row is still the one a graph-rung reader consults. It is NOT the
+        # direction that silences a diagnosis — this arm has already recorded the
+        # deficit, and `_refused`'s own log is the loud half.
+        return False
+
+
 def _mirror_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
                    event_id: str,
                    tenant: tuple[str, str] | None) -> None:
@@ -1110,20 +1129,44 @@ def _mirror_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
         # is then wholly empty `compare()` answered `no_verdict` ("a tenant/arming
         # question") rather than `short`. Both halves are recorded now.
         detail = f"{type(exc).__name__}: {exc}"
+        # ⛔ THE SIBLING ARM'S RULE APPLIES HERE TOO (review P3). This catches the
+        # failures that arrive BEFORE `mirror_event`'s own try (the lazy import,
+        # the arming gate, the tenant resolution), and on a record-reading rung the
+        # consequence is the one the returned-refusal arm now latches: every reader
+        # asks `public.graph_event`, so the event is missing from the served stream.
+        # "Nothing is lost" was true of storage and false of delivery, and
+        # `deficits()` has no production caller — so this arm latches too.
+        # ⛔ THE DEFICIT IS RECORDED FIRST, AND EACH ARM HAS ITS OWN GUARD
+        # (review P3). They shared ONE `try` with the latch ahead of the deficit,
+        # so a raise in `reads_from_record()` — a typo'd rung IS a `ValueError` by
+        # design — skipped the deficit this handler exists to record. Two
+        # independent sides of one diagnosis must not be able to cancel each
+        # other. And the latch asks the SAME fail-soft question the log below
+        # asks (`_reads_record()`), because two answers to one question is how
+        # the log and the latch drifted apart in the first place.
         try:
             from . import event_record as _er
 
-            _er.record_refusal(
-                str(getattr(proj, "graph_name", None) or ""), "mirror-unavailable",
-                type_, event_id, detail)
+            with contextlib.suppress(Exception):
+                _er.record_refusal(
+                    str(getattr(proj, "graph_name", None) or ""),
+                    "mirror-unavailable", type_, event_id, detail)
+            with contextlib.suppress(Exception):
+                if _reads_record():
+                    record_degraded(proj, "record-write", type_, event_id,
+                                    RuntimeError(detail))
         except Exception:  # noqa: BLE001, RUF100 - a diagnostic must not raise here
             pass
         logger.warning(
             "event_store: the change feed's record mirror could not run for "
-            "event_id %r (%s); the graph holds the row, so nothing is lost — but "
-            "the record for this graph is now INCOMPLETE and a coverage census "
-            "will report it short (#13094)",
-            event_id, detail)
+            "event_id %r (%s); %s (#13094)",
+            event_id, detail,
+            ("this box reads the RECORD, so the event is MISSING from the served "
+             "stream until it is re-emitted and the feed is now DEGRADED"
+             if _reads_record() else
+             "the graph holds the row and is also the read home, so nothing is "
+             "lost — but the record for this graph is now INCOMPLETE and a "
+             "coverage census will report it short"))
 
 
 def _event_row_exists(proj, event_id: str) -> bool | None:
@@ -1570,12 +1613,25 @@ def _refresh_first_seq(proj) -> None:
         try:
             with _graph_metadata_write_scope("event-store-purge"):
                 proj.g.query(
+                    # ⛔ THE GRAPH'S OWN SURVIVING MINIMUM IS THE FIRST CHOICE
+                    # (review P1). This arm is reached on `record_read` too, where
+                    # the graph is STILL PURGED — so `$mn` alone is wrong in both
+                    # directions: with a populated record it would LOWER the floor
+                    # under the graph's surviving rows (a silent gap on the
+                    # documented rollback), and with an EMPTY record (`min_seq`
+                    # None) the coalesce fell through to `last_seq + 1`, raising
+                    # the floor above every row the graph holds — a permanent 410
+                    # storm after that same rollback. `gmn` (the graph arm's own
+                    # population) answers the rollback truthfully, `$mn` covers a
+                    # populated record whose minimum predates the surviving graph
+                    # rows, and `nxt` stays the both-empty rule.
                     "MATCH (m:GraphEventMeta) "
-                    "WITH m, "
+                    "OPTIONAL MATCH (e:GraphEvent) "
+                    "WITH m, min(e.seq) AS gmn, "
                     "CASE WHEN m.last_seq < 0 THEN $max_int64 "
                     "WHEN m.last_seq + 1 < 0 THEN $max_int64 "
                     "ELSE m.last_seq + 1 END AS nxt "
-                    "WITH m, coalesce($mn, nxt) AS floor "
+                    "WITH m, coalesce(gmn, $mn, nxt) AS floor "
                     # ⛔ RAISE-ONLY (review P2). The record arm derives from a
                     # home the GRAPH rung will enforce after a documented
                     # rollback, and `record_read` keeps purging the graph — so an
