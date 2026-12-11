@@ -253,7 +253,7 @@ watchdog + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier 
 suite's first line — the 10:24:32 → 10:28:58 window of 266 s MINUS the embedder's own measured 12 s,
 whose 6 m cap is already a term above; run 42000057137, job `test (d)`, `actions/jobs/127165076497`)
 plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed save = **57.6 m against
-90, x 1.5 = 86.5** — **3.5 m** of headroom (the x 1.5 is taken on the 2-dp total, 57.64 m = the 58.64 m this section records less the 1 m the watchdog gave back → 86.46, headroom 90 − 86.46 = 3.54; ⛔ the 1-dp `57.6 × 1.5 = 86.4 / 3.6` overstates the headroom by 0.06 m, the same ROUNDED-SUM path the `59.6` re-cut below forbids), where the refreshed map at 9 shards stood at
+90, x 1.5 = 86.5** — **3.5 m** of headroom (the x 1.5 is taken on the 2-dp total, 57.64 m = the 58.64 m this section records less the 1 m net the 10 m → 5 m pre-phase cut gives back (−5 m) after the watchdog's 27 m → 31 m rise (+4 m) → 86.46, headroom 90 − 86.46 = 3.54; ⛔ the 1-dp `57.6 × 1.5 = 86.4 / 3.6` overstates the headroom by 0.06 m, the same ROUNDED-SUM path the `59.6` re-cut below forbids), where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
 `test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** at
 the merge tree, worst shard **905.3 s** against the 930.0 s boundary. ⛔ **THE MERGE DID NOT MOVE
@@ -391,8 +391,8 @@ S 11 → 12 for that reason (the third raise of this kind, after `#11602` and `#
 same map emits **27 m** at a worst `est_seconds` of **788.8** (`ceil(788.8/60 x 2)` = 27), and the
 trio is **58.6 m / 88.0 m / 2.0 m** (2-dp total 58.64 m → 87.96 m, headroom 90 − 87.96 = 2.04 →
 **2.0 m**). ⛔ **`27` and `58.64` DO describe the same map — under THAT map's pre-phase term, not this
-one's.** `58.64 = wd + base + 8`, and the base is the sum of the four fixed terms EXCLUDING the
-watchdog: **23.64 m** on every head that carried the 10 m pre-phase (`10 + 6 + 3.03 + 4.23 + 0.38`),
+one's.** `58.64 = wd + base + 8`, and the base is the sum of the five fixed terms EXCLUDING the
+watchdog: **23.64 m** on every head that carried the 10 m pre-phase (`10 + 6 + 3.03 + 4.23 + 0.38` — pre-phase, embedder, the measured startup term, the uncapped pre-suite setup and the last-failed save),
 **18.64 m** on this one, where the pre-phase was cut 10 m → 5 m (the sentence above records the cut).
 So `27 + 23.64 + 8 = 58.64` exactly, and that same 23.64 base reproduces the recorded ladder —
 `29 m → 60.64`, `28 m → 59.64`, `32 m → 63.64` — which `18.64` cannot (`18.64 + 29 + 8 = 55.64`, not
@@ -435,10 +435,14 @@ emission was **32 m** (`60 − 50.64`), and `8.36 m` before that, on the **28 m*
 (`60 − 51.64`); this file records the 23 → 25 → 28 → 27 → 32 → 31 m moves above in this section, i.e.
 the figure has followed the emission every time while the rest of the paragraph was re-cut. Re-derive
 it with the emission rather than restating it, exactly like the trio above.
-(⛔ `10.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 49.64`. The `58.64 m / 2.04 m`
-a sibling copy in `config/ci-surfaces.yml` states is that file's own DATED SNAPSHOT of the 32 m head —
-a different map from the shipped one, not a second reading of it, so the two numbers do not have to
-agree and neither is evidence about the other.)
+(⛔ `10.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 49.64`. It is NOT
+comparable with the `58.64 m / 2.04 m` pair, and neither are the two copies that carry that pair
+comparable with each other: each is a DATED SNAPSHOT of its OWN head — the `config/ci-surfaces.yml`
+S=12 header block's is the **2026-11-30** sweep at **27 m**, the
+`test_demo_session_read_exclusion_8290.py` row's is the **2026-12-07** sweep head at **32 m** — and
+`10.36 m` is a different quantity again: the room under the `SUM <= 60` bound on the shipped 31 m
+map, where `2.04 m` is arm 2's headroom above 90 m on those snapshots. A number from one is not
+evidence about any other; re-derive each on the head it names.)
 `tests/test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step` pins
 that shape — no implicit `actions/cache@` post step anywhere in the job, `~/.cache/uv` written by exactly one `actions/cache/save@` that is time-bounded, `cache-hit`-gated and preceded by a bounded `uv cache prune`, and `~/.cache/pip` restore-only (two other jobs own that key) — and it also holds this section's emitted-watchdog figure to the emission. The watchdog itself comes from
 `uv run python tools/ci_selection.py --emit-push-matrix`, never from `WATCHDOG_FLOOR_MIN`: 19 is the
