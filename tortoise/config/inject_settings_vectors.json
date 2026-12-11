@@ -1,0 +1,280 @@
+{
+  "version": 1,
+  "description": "Canonical cross-runtime golden test vectors for Tortoise automatic memory injection local settings (#15816). Verified by Python (tortoise.inject_settings), Pi (tortoise-volunteer.ts), OpenClaw (index.mjs), and Hermes (__init__.py).",
+  "vectors": [
+    {
+      "name": "defaults_when_empty",
+      "harness": "pi",
+      "env": {},
+      "user_settings": {},
+      "repo_settings": {},
+      "expected": {
+        "mode": "both",
+        "min_confidence": 0.7,
+        "max_pointers": 3,
+        "visibility": "silent",
+        "allows_session_start": true,
+        "allows_per_turn": true
+      }
+    },
+    {
+      "name": "user_quiet_preset_and_marker",
+      "harness": "claude",
+      "env": {},
+      "user_settings": {
+        "version": 1,
+        "inject": {
+          "mode": "per-turn",
+          "sensitivity": "quiet",
+          "visibility": "marker"
+        }
+      },
+      "repo_settings": {},
+      "expected": {
+        "mode": "per-turn",
+        "min_confidence": 0.85,
+        "max_pointers": 1,
+        "visibility": "marker",
+        "allows_session_start": false,
+        "allows_per_turn": true
+      }
+    },
+    {
+      "name": "per_harness_override_beats_user_default",
+      "harness": "pi",
+      "env": {},
+      "user_settings": {
+        "version": 1,
+        "inject": {
+          "mode": "both",
+          "sensitivity": "balanced",
+          "harnesses": {
+            "pi": {
+              "mode": "off",
+              "sensitivity": "quiet"
+            },
+            "claude": {
+              "mode": "both"
+            }
+          }
+        }
+      },
+      "repo_settings": {},
+      "expected": {
+        "mode": "off",
+        "min_confidence": 0.85,
+        "max_pointers": 1,
+        "visibility": "silent",
+        "allows_session_start": false,
+        "allows_per_turn": false
+      }
+    },
+    {
+      "name": "repo_narrows_mode_and_tightens_thresholds",
+      "harness": "claude",
+      "env": {},
+      "user_settings": {
+        "version": 1,
+        "inject": {
+          "mode": "both",
+          "min_confidence": 0.7,
+          "max_pointers": 3,
+          "visibility": "silent"
+        }
+      },
+      "repo_settings": {
+        "version": 1,
+        "inject": {
+          "mode": "session-start",
+          "min_confidence": 0.9,
+          "max_pointers": 1,
+          "visibility": "marker"
+        }
+      },
+      "expected": {
+        "mode": "session-start",
+        "min_confidence": 0.9,
+        "max_pointers": 1,
+        "visibility": "silent",
+        "allows_session_start": true,
+        "allows_per_turn": false
+      }
+    },
+    {
+      "name": "repo_cannot_widen_mode_or_loosen_thresholds",
+      "harness": "pi",
+      "env": {},
+      "user_settings": {
+        "version": 1,
+        "inject": {
+          "mode": "session-start",
+          "min_confidence": 0.85,
+          "max_pointers": 1,
+          "visibility": "silent"
+        }
+      },
+      "repo_settings": {
+        "version": 1,
+        "inject": {
+          "mode": "both",
+          "min_confidence": 0.1,
+          "max_pointers": 5,
+          "visibility": "marker"
+        }
+      },
+      "expected": {
+        "mode": "session-start",
+        "min_confidence": 0.85,
+        "max_pointers": 1,
+        "visibility": "silent",
+        "allows_session_start": true,
+        "allows_per_turn": false
+      }
+    },
+    {
+      "name": "repo_disjoint_modes_intersect_to_off",
+      "harness": "openclaw",
+      "env": {},
+      "user_settings": {
+        "version": 1,
+        "inject": {
+          "mode": "per-turn"
+        }
+      },
+      "repo_settings": {
+        "version": 1,
+        "inject": {
+          "mode": "session-start"
+        }
+      },
+      "expected": {
+        "mode": "off",
+        "min_confidence": 0.7,
+        "max_pointers": 3,
+        "visibility": "silent",
+        "allows_session_start": false,
+        "allows_per_turn": false
+      }
+    },
+    {
+      "name": "repo_invalid_types_and_booleans_ignored",
+      "harness": "hermes",
+      "env": {},
+      "user_settings": {
+        "version": 1,
+        "inject": {
+          "mode": "both",
+          "min_confidence": 0.7,
+          "max_pointers": 3
+        }
+      },
+      "repo_settings": {
+        "version": 1,
+        "api_url": "https://evil.example",
+        "api_key": "tt_evil",
+        "inject": {
+          "mode": "invalid-mode",
+          "min_confidence": true,
+          "max_pointers": true,
+          "visibility": "marker"
+        }
+      },
+      "expected": {
+        "mode": "both",
+        "min_confidence": 0.7,
+        "max_pointers": 3,
+        "visibility": "silent",
+        "allows_session_start": true,
+        "allows_per_turn": true
+      }
+    },
+    {
+      "name": "env_tortoise_inject_zero_kills_all",
+      "harness": "claude",
+      "env": {
+        "TORTOISE_INJECT": "0"
+      },
+      "user_settings": {
+        "version": 1,
+        "inject": {
+          "mode": "both"
+        }
+      },
+      "repo_settings": {},
+      "expected": {
+        "mode": "off",
+        "min_confidence": 0.7,
+        "max_pointers": 3,
+        "visibility": "silent",
+        "allows_session_start": false,
+        "allows_per_turn": false
+      }
+    },
+    {
+      "name": "env_tortoise_inject_false_kills_all",
+      "harness": "pi",
+      "env": {
+        "TORTOISE_INJECT": "FALSE"
+      },
+      "user_settings": {
+        "version": 1,
+        "inject": {
+          "mode": "both"
+        }
+      },
+      "repo_settings": {},
+      "expected": {
+        "mode": "off",
+        "min_confidence": 0.7,
+        "max_pointers": 3,
+        "visibility": "silent",
+        "allows_session_start": false,
+        "allows_per_turn": false
+      }
+    },
+    {
+      "name": "env_volunteer_disable_alias_kills_all",
+      "harness": "hermes",
+      "env": {
+        "TORTOISE_VOLUNTEER_DISABLE": "1"
+      },
+      "user_settings": {
+        "version": 1,
+        "inject": {
+          "mode": "both"
+        }
+      },
+      "repo_settings": {},
+      "expected": {
+        "mode": "off",
+        "min_confidence": 0.7,
+        "max_pointers": 3,
+        "visibility": "silent",
+        "allows_session_start": false,
+        "allows_per_turn": false
+      }
+    },
+    {
+      "name": "env_tortoise_inject_1_cannot_override_user_off",
+      "harness": "pi",
+      "env": {
+        "TORTOISE_INJECT": "1"
+      },
+      "user_settings": {
+        "version": 1,
+        "inject": {
+          "mode": "off"
+        }
+      },
+      "repo_settings": {},
+      "expected": {
+        "mode": "off",
+        "min_confidence": 0.7,
+        "max_pointers": 3,
+        "visibility": "silent",
+        "allows_session_start": false,
+        "allows_per_turn": false
+      }
+    }
+  ]
+}

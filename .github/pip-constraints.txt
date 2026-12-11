@@ -77,7 +77,7 @@
 #       entirely. That is the case the ORIGINAL sentence was describing, and it is real.
 #   Pinning BOTH is what makes the two independent: neither side can move the other.
 #   ⛔ AND THE SECOND PIN HAS A COST THIS FILE ACCEPTS RATHER THAN HIDES: it holds a
-#   package that is a FLOOR of others. `fastmcp-slim 4.2.6` (an extra of this tree's
+#   package that is a FLOOR of others. `fastmcp-slim 4.2.7` (an extra of this tree's
 #   `mcp` dependency) requires `opentelemetry-api>=1.45.2`, so the next `fastmcp-slim`
 #   that raises that floor makes `pip install -e '.[test]'` unsatisfiable in every leg
 #   at once — the exact "pip cannot resolve" failure, arriving from the direction this

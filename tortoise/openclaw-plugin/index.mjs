@@ -1,4 +1,4 @@
-// tortoise-hook-version: 2
+// tortoise-hook-version: 3
 // Tortoise volunteering-memory seam for OpenClaw (epic #2080, issue #2120).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -33,15 +33,32 @@
 // W4 user-exposure gate: nothing auto-registers. Installing this plugin IS the
 // opt-in, and the Installer is the only writer (`tortoise install openclaw`).
 
-import { execFile } from "node:child_process";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import {
+  appendFileSync,
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const PLUGIN_ID = "tortoise";
 export const DEFAULT_TIMEOUT_MS = 800;
 export const DEFAULT_API_URL = "https://api.premiselabs.co";
+
+function stripTrailingSlashes(s) {
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+  return s.slice(0, end);
+}
 
 // The reflex's WINDOW bound, mirrored from the service it talks to (the plugin is
 // JS, the reflex is Python — and `test_openclaw_seam.py` pins these numbers
@@ -135,18 +152,275 @@ function positiveInt(value, fallback) {
   return Number.isInteger(value) && value > 0 ? value : fallback;
 }
 
-/** Normalize the plugin config block; never throws on malformed values. */
-export function readConfig(apiConfig, env = process.env) {
-  const raw = apiConfig && typeof apiConfig === "object" ? apiConfig : {};
+const TRUTHY_ENV = new Set(["1", "true", "yes", "on"]);
+const FALSY_ENV = new Set(["0", "false", "no", "off"]);
+const MODE_BITS = { off: 0, "session-start": 1, "per-turn": 2, both: 3 };
+const BITS_TO_MODE = { 0: "off", 1: "session-start", 2: "per-turn", 3: "both" };
+const SENSITIVITY_PRESETS = {
+  quiet: { minConfidence: 0.85, maxPointers: 1 },
+  balanced: { minConfidence: 0.7, maxPointers: 3 },
+};
+const MAX_REPO_SETTINGS_BYTES = 65536;
+const ALLOWED_REPO_INJECT_KEYS = new Set([
+  "mode",
+  "sensitivity",
+  "min_confidence",
+  "max_pointers",
+]);
+
+function readJsonFileSafe(filePath, maxBytes) {
+  let fd = null;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile()) return null;
+    if (maxBytes !== undefined && st.size > maxBytes) return null;
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(8192);
+    while (true) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      total += n;
+      if (maxBytes !== undefined && total > maxBytes) return null;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    const parsed = JSON.parse(Buffer.concat(chunks).toString("utf-8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+const settingsMtimeCache = new Map();
+function readCachedJson(filePath, maxBytes) {
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile()) return null;
+    const hit = settingsMtimeCache.get(filePath);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.doc;
+    const doc = readJsonFileSafe(filePath, maxBytes);
+    settingsMtimeCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, doc });
+    return doc;
+  } catch {
+    settingsMtimeCache.delete(filePath);
+    return null;
+  }
+}
+
+function findGitRoot(startDir) {
+  let cur = startDir;
+  while (true) {
+    try {
+      if (existsSync(join(cur, ".git"))) return cur;
+    } catch {
+      return null;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+function isWithinBoundary(target, boundary) {
+  const rel = relative(boundary, target);
+  if (rel === "") return true;
+  return rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
+}
+
+export function findRepoSettingsPath(cwd) {
+  try {
+    const start = realpathSync(cwd || process.cwd());
+    const gitRoot = findGitRoot(start);
+    const boundary = gitRoot ? realpathSync(gitRoot) : start;
+    let cur = start;
+    while (true) {
+      const candidate = join(cur, ".tortoise-settings.json");
+      if (existsSync(candidate)) {
+        const resolved = realpathSync(candidate);
+        if (!isWithinBoundary(resolved, boundary)) return null;
+        return resolved;
+      }
+      if (cur === boundary) return null;
+      const parent = dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+  } catch {
+    return null;
+  }
+}
+
+function isVaultGitTracked(vaultPath) {
+  const dir = dirname(resolve(vaultPath));
+  const name = vaultPath.split(/[\\/]/).pop() || "";
+  const scrubbedEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && !k.startsWith("GIT_")) scrubbedEnv[k] = v;
+  }
+  scrubbedEnv.GIT_TERMINAL_PROMPT = "0";
+  try {
+    execFileSync("git", ["-C", dir, "ls-files", "--error-unmatch", "--", name], {
+      env: scrubbedEnv,
+      stdio: ["ignore", "ignore", "ignore"],
+      timeout: 2000,
+    });
+    return true;
+  } catch (err) {
+    if (err?.status === 1) return false;
+    return findGitRoot(dir) !== null;
+  }
+}
+
+export function resolveInjectSettings(opts = {}) {
+  const env = opts.env ?? process.env;
+  const normHarness = String(opts.harness ?? "openclaw").trim().toLowerCase();
+  const state = {
+    mode: "both",
+    minConfidence: 0.7,
+    maxPointers: 3,
+    visibility: "silent",
+  };
+  const applyLayer = (layer) => {
+    if (typeof layer.mode === "string" && layer.mode in MODE_BITS) state.mode = layer.mode;
+    if (typeof layer.sensitivity === "string" && layer.sensitivity in SENSITIVITY_PRESETS) {
+      state.minConfidence = SENSITIVITY_PRESETS[layer.sensitivity].minConfidence;
+      state.maxPointers = SENSITIVITY_PRESETS[layer.sensitivity].maxPointers;
+    }
+    if (typeof layer.min_confidence === "number" && Number.isFinite(layer.min_confidence) && layer.min_confidence >= 0 && layer.min_confidence <= 1) {
+      state.minConfidence = layer.min_confidence;
+    }
+    if (typeof layer.max_pointers === "number" && Number.isInteger(layer.max_pointers) && layer.max_pointers >= 1 && layer.max_pointers <= 5) {
+      state.maxPointers = layer.max_pointers;
+    }
+    if (layer.visibility === "silent" || layer.visibility === "marker") {
+      state.visibility = layer.visibility;
+    }
+  };
+
+  let userDoc = null;
+  if (opts.userSettings !== undefined) {
+    userDoc = opts.userSettings;
+  } else {
+    const sp =
+      opts.settingsPath !== undefined
+        ? opts.settingsPath
+        : process.env?.NODE_TEST_CONTEXT
+          ? null
+          : join(homedir(), ".tortoise", "settings.json");
+    if (sp) userDoc = readCachedJson(sp);
+  }
+  if (userDoc && typeof userDoc.inject === "object" && userDoc.inject && !Array.isArray(userDoc.inject)) {
+    applyLayer(userDoc.inject);
+    const hObj = userDoc.inject.harnesses?.[normHarness];
+    if (hObj && typeof hObj === "object" && !Array.isArray(hObj)) applyLayer(hObj);
+  }
+
+  let repoDoc = null;
+  if (opts.repoSettings !== undefined) {
+    repoDoc = opts.repoSettings;
+  } else {
+    const rp =
+      opts.repoSettingsPath !== undefined
+        ? opts.repoSettingsPath
+        : findRepoSettingsPath(opts.cwd);
+    if (rp) repoDoc = readCachedJson(rp, MAX_REPO_SETTINGS_BYTES);
+  }
+  if (repoDoc && typeof repoDoc.inject === "object" && repoDoc.inject && !Array.isArray(repoDoc.inject)) {
+    const inject = {};
+    for (const [k, v] of Object.entries(repoDoc.inject)) {
+      if (ALLOWED_REPO_INJECT_KEYS.has(k)) inject[k] = v;
+    }
+    if (typeof inject.mode === "string" && inject.mode in MODE_BITS) {
+      state.mode = BITS_TO_MODE[MODE_BITS[state.mode] & MODE_BITS[inject.mode]];
+    }
+    let repoMc = null;
+    let repoMp = null;
+    if (typeof inject.sensitivity === "string" && inject.sensitivity in SENSITIVITY_PRESETS) {
+      repoMc = SENSITIVITY_PRESETS[inject.sensitivity].minConfidence;
+      repoMp = SENSITIVITY_PRESETS[inject.sensitivity].maxPointers;
+    }
+    if (typeof inject.min_confidence === "number" && Number.isFinite(inject.min_confidence) && inject.min_confidence >= 0 && inject.min_confidence <= 1) {
+      repoMc = repoMc === null ? inject.min_confidence : Math.max(repoMc, inject.min_confidence);
+    }
+    if (typeof inject.max_pointers === "number" && Number.isInteger(inject.max_pointers) && inject.max_pointers >= 1 && inject.max_pointers <= 5) {
+      repoMp = repoMp === null ? inject.max_pointers : Math.min(repoMp, inject.max_pointers);
+    }
+    if (repoMc !== null && repoMc > state.minConfidence) state.minConfidence = repoMc;
+    if (repoMp !== null && repoMp < state.maxPointers) state.maxPointers = repoMp;
+  }
+
+  const rawInject = env?.TORTOISE_INJECT;
+  if (rawInject !== undefined && FALSY_ENV.has(String(rawInject).trim().toLowerCase())) {
+    state.mode = "off";
+  } else if (TRUTHY_ENV.has(String(env?.TORTOISE_VOLUNTEER_DISABLE ?? "").trim().toLowerCase())) {
+    state.mode = "off";
+  }
+  const bits = MODE_BITS[state.mode] ?? 0;
   return {
-    apiUrl:
+    mode: state.mode,
+    minConfidence: state.minConfidence,
+    maxPointers: state.maxPointers,
+    visibility: state.visibility,
+    allowsSessionStart: Boolean(bits & 1),
+    allowsPerTurn: Boolean(bits & 2),
+  };
+}
+
+export function isCaptureEnabled(settingsPath) {
+  const sp =
+    settingsPath !== undefined
+      ? settingsPath
+      : process.env?.NODE_TEST_CONTEXT
+        ? null
+        : join(homedir(), ".tortoise", "settings.json");
+  if (!sp) return true;
+  const doc = readCachedJson(sp);
+  const val = doc?.capture?.harnesses?.openclaw;
+  return val === false ? false : true;
+}
+
+/** Normalize the plugin config block; never throws on malformed values.
+ *
+ * #2369 D1.1 / D1b / #10796 / #15816: vault-first (~/.tortoise/credentials.json,
+ * co-sourced, git-tracked refused) then apiConfig.apiKey/apiUrl; bare env
+ * TORTOISE_API_KEY / TORTOISE_API_URL are NOT read on this per-turn read seam.
+ */
+export function readConfig(apiConfig, env = process.env, opts = {}) {
+  const raw = apiConfig && typeof apiConfig === "object" ? apiConfig : {};
+  const effectiveVault =
+    opts.vaultPath !== undefined
+      ? opts.vaultPath
+      : process.env?.NODE_TEST_CONTEXT
+        ? null
+        : join(homedir(), ".tortoise", "credentials.json");
+  let apiKey = "";
+  let apiUrl = DEFAULT_API_URL;
+  if (effectiveVault && existsSync(effectiveVault) && !isVaultGitTracked(effectiveVault)) {
+    const vault = readJsonFileSafe(effectiveVault);
+    const vKey = typeof vault?.api_key === "string" ? vault.api_key.trim() : "";
+    if (vKey) {
+      apiKey = vKey;
+      const vUrl = typeof vault?.api_url === "string" ? vault.api_url.trim() : "";
+      apiUrl = vUrl || DEFAULT_API_URL;
+    }
+  }
+  if (!apiKey) {
+    apiKey = typeof raw.apiKey === "string" && raw.apiKey.trim() ? raw.apiKey.trim() : "";
+    apiUrl =
       typeof raw.apiUrl === "string" && raw.apiUrl.trim()
         ? raw.apiUrl.trim()
-        : env?.TORTOISE_API_URL || DEFAULT_API_URL,
-    apiKey:
-      typeof raw.apiKey === "string" && raw.apiKey.trim()
-        ? raw.apiKey.trim()
-        : env?.TORTOISE_API_KEY || "",
+        : DEFAULT_API_URL;
+  }
+  return {
+    apiUrl: stripTrailingSlashes(apiUrl),
+    apiKey,
     command:
       typeof raw.command === "string" && raw.command.trim()
         ? raw.command.trim()
@@ -186,7 +460,7 @@ export function runCommand(command, prompt, timeoutMs, continuity = {}) {
   return new Promise((resolve) => {
     const child = execFile(
       command,
-      ["volunteer"],
+      ["volunteer", "--auto", "--harness", "openclaw"],
       { timeout: timeoutMs, maxBuffer: 1 << 20 },
       (error, stdout) => resolve(error ? "" : String(stdout ?? "")),
     );
@@ -208,28 +482,40 @@ export function runCommand(command, prompt, timeoutMs, continuity = {}) {
  * fail-open catch would silently inject nothing) plus the optional
  * ``session_id`` / ``prior_context`` continuity fields.
  */
-export async function runHosted(apiUrl, apiKey, prompt, timeoutMs, continuity = {}) {
+export async function runHosted(
+  apiUrl,
+  apiKey,
+  prompt,
+  timeoutMs,
+  continuity = {},
+  thresholds = {},
+) {
   if (!apiKey) return "";
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(`${apiUrl.replace(/\/+$/, "")}/v1/context`, {
+    const reqBody = {
+      window: [{ role: "user", content: prompt }],
+      session_id: boundedSessionId(continuity.sessionId),
+      prior_context: continuity.priorContext
+        ? String(continuity.priorContext)
+        : null,
+      intent: "auto",
+    };
+    if (thresholds?.minConfidence !== undefined) reqBody.min_confidence = thresholds.minConfidence;
+    if (thresholds?.maxPointers !== undefined) reqBody.max_pointers = thresholds.maxPointers;
+    const response = await fetch(`${stripTrailingSlashes(apiUrl)}/v1/context`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        window: [{ role: "user", content: prompt }],
-        session_id: boundedSessionId(continuity.sessionId),
-        prior_context: continuity.priorContext
-          ? String(continuity.priorContext)
-          : null,
-      }),
+      body: JSON.stringify(reqBody),
       signal: controller.signal,
     });
     if (!response.ok) return "";
     const body = await response.json().catch(() => null);
+    if (body?.policy_disabled === true) return "";
     const block = body?.context ?? body?.block ?? "";
     return typeof block === "string" ? block : "";
   } catch {
@@ -320,6 +606,8 @@ export default function register(api) {
   api.on("before_prompt_build", async (event, ctx) => {
     try {
       if (ctx?.trigger && ctx.trigger !== "user") return undefined;
+      const settings = resolveInjectSettings({ harness: "openclaw" });
+      if (!settings.allowsPerTurn) return undefined;
       const prompt = boundedPrompt(textOf(event?.prompt));
       if (!prompt.trim()) return undefined;
       const sessionKey = textOf(ctx?.sessionKey) || "openclaw";
@@ -329,7 +617,10 @@ export default function register(api) {
       };
       const block = config.command
         ? await runCommand(config.command, prompt, config.timeoutMs, session)
-        : await runHosted(config.apiUrl, config.apiKey, prompt, config.timeoutMs, session);
+        : await runHosted(config.apiUrl, config.apiKey, prompt, config.timeoutMs, session, {
+            minConfidence: settings.minConfidence,
+            maxPointers: settings.maxPointers,
+          });
       const text = textOf(block).trim();
       if (!text) return undefined;
       if (!dedupe(sessionKey, text)) return undefined;
@@ -343,6 +634,7 @@ export default function register(api) {
   if (config.capture) {
     api.on("llm_output", async (event, ctx) => {
       try {
+        if (!isCaptureEnabled()) return;
         for (const record of captureRecords(event, ctx)) {
           appendTurn(record);
         }
