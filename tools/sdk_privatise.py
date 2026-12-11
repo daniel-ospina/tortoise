@@ -2488,8 +2488,25 @@ def _mention_kind(node: ast.AST) -> str:
     rather than a binding of `__all__`, and a bare string literal is not a binding either.
     MEASURED before this helper existed: `exec("__all__ = [...]")` and `print(exec)` each
     reported "line 2 holds a binding", which is not what those lines do (#15860 review).
+
+    ⛔ AND THE NOUN MUST COME FROM THE ARM THAT MATCHED, NOT FROM THE NODE TYPE alone: the
+    dynamic family is refused through `ast.Attribute` / `ast.Constant` / `ast.Name` nodes too, so
+    a type-only answer named the wrong token on the wrong line — `_f = builtins.exec` reported "an
+    attribute read of `__all__`" and `_e = builtins.__dict__["exec"]` reported "the bare string
+    literal `__all__`", neither line containing the name. Those arms are answered first, by the
+    member that matched, and only a node whose spelling IS `__all__` gets the `__all__` noun.
     """
+    if isinstance(node, ast.Name) and node.id in _DYNAMIC_NAMES:
+        return f"a call to or read of the dynamic builtin `{node.id}`"
+    if isinstance(node, ast.Attribute) and node.attr in _DYNAMIC_NAMES:
+        return f"a reference to the dynamic builtin `{node.attr}`"
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) and (
+        node.value in _DYNAMIC_NAMES
+    ):
+        return f"the string literal `{node.value}` naming a dynamic builtin"
     if isinstance(node, ast.alias):
+        if node.name in _DYNAMIC_NAMES or node.asname in _DYNAMIC_NAMES:
+            return "an import alias of a dynamic builtin"
         return "a star import" if node.name == "*" else "an import alias"
     if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar, ast.MatchMapping)):
         return "an except/match capture"
@@ -2506,7 +2523,7 @@ def _mention_kind(node: ast.AST) -> str:
     if isinstance(node, ast.Constant):
         return "the bare string literal `__all__`"
     if isinstance(node, ast.Name):
-        return "a call to or read of a dynamic builtin"
+        return "a reference to `__all__`"
     return "a construct"
 
 

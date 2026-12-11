@@ -271,7 +271,16 @@ def test_the_refusal_names_what_the_offending_line_actually_holds():
     for src, expected in (
         ('__all__ = ["a"]\nfrom _surface import *', "a star import"),
         ('__all__ = ["a"]\nfrom _surface import __all__', "an import alias"),
-        ('__all__ = ["a"]\nprint(exec)', "a call to or read of a dynamic builtin"),
+        ('__all__ = ["a"]\nprint(exec)', "a call to or read of the dynamic builtin `exec`"),
+        # ⛔ THE TWO ARM-KIND ROWS: the walk refuses these through an `ast.Attribute` and an
+        # `ast.Constant`, so a noun derived from the NODE TYPE alone named `__all__` on a line that
+        # contains only `exec` — the wrong token in the wrong place, which is the whole defect
+        # this arm exists to prevent (#15860 review).
+        ('__all__ = ["a"]\n_f = builtins.exec', "a reference to the dynamic builtin `exec`"),
+        (
+            '__all__ = ["a"]\n_e = builtins.__dict__["exec"]',
+            "the string literal `exec` naming a dynamic builtin",
+        ),
         ('__all__ = ["a"]\n_y = m.__all__', "an attribute read of `__all__`"),
         ('__all__ = ["a"]\nf(__all__=1)', "a keyword argument named `__all__`"),
     ):
