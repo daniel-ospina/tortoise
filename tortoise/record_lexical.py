@@ -183,7 +183,7 @@ LABEL_SERVED: dict[str, tuple[str, str, str,
         # silently does not have. The column is `props->>'_aliasText'` (a
         # property, not a real column), so the forward migration's GIN index
         # spells the SAME expression — see
-        # `20261210000001_record_text_aliases.sql`.
+        # `20261211000001_record_text_aliases.sql`.
         "|| ' ' || coalesce(t.props->>'_aliasText', '')",
         ("t.created_at", "t.updated_at"),
         None,

@@ -462,7 +462,7 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # surface — reads `_aliasText`, so a container that skipped it would answer
     # without the alias the row still holds.
     (REPO_ROOT / "supabase" / "migrations"
-     / "20261210000001_record_text_aliases.sql", None),
+     / "20261211000001_record_text_aliases.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

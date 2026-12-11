@@ -383,7 +383,7 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # header states: `pyproject.toml`'s `*_record_*.sql` glob ships it, so an
     # unlisted file is read by nobody and the reverse direction of
     # `tests/test_9231_record_migrations_trigger.py` reds on it.
-    "20261210000001_record_text_aliases.sql",
+    "20261211000001_record_text_aliases.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
