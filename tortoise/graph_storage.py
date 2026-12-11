@@ -457,6 +457,25 @@ def _failed_reading(graph_name: str, samples: int, repeats: int,
     )
 
 
+def _parse_stamp(value: str) -> datetime | None:
+    """A stamp as an INSTANT, or ``None`` when it cannot be read as one.
+
+    Only for ordering: the combined reading's age is the OLDEST input's, and the
+    comparison must be chronological rather than lexicographic (see the fold).
+    ``Z`` is tolerated because some producers spell UTC that way.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = f"{text[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
 def combine_graph_storage_readings(
         readings: Any, *, graph_name: str = "") -> GraphStorageReading | None:
     """Fold per-graph readings into ONE reading at the ledger's grain (#5331).
@@ -522,12 +541,22 @@ def combine_graph_storage_readings(
     # sum includes bytes measured hours ago, and a consumer that ages the
     # READING (the capacity notice's `stale_after_seconds`) would accept an
     # out-of-date total as current. The oldest stamp is the honest age of the
-    # sum. Unparseable/absent stamps sort as the OLDEST, so a missing stamp can
-    # never make a reading look newer than it is.
-    measured_at = min(
-        (str(getattr(r, "measured_at", "") or "") for r in ok),
-        default="",
-    )
+    # sum.
+    # ⛔ AND "OLDEST" IS COMPARED AS TIME, NOT AS TEXT (review cycle 12, P3).
+    # `min()` over the ISO strings is LEXICOGRAPHIC: an ABSENT stamp (`""`) sorts
+    # oldest, which is the fail-closed direction, but a sibling whose stamp cannot
+    # be PARSED (`"garbage"` against `"2026-11-20T…"`) sorts NEWER than a real
+    # instant and would be DROPPED from the fold — carrying a fresh-looking age
+    # over a figure that includes an un-ageable input, the exact fail-open the
+    # cycle-5 P1 closed. So any unparseable stamp collapses the whole combined
+    # age to `""` (absent, i.e. as old as it gets) rather than being ignored.
+    stamps = [str(getattr(r, "measured_at", "") or "") for r in ok]
+    parsed_stamps = [_parse_stamp(stamp) for stamp in stamps if stamp]
+    if not stamps or "" in stamps or any(p is None for p in parsed_stamps):
+        measured_at = ""
+    else:
+        oldest = min(parsed_stamps)
+        measured_at = stamps[parsed_stamps.index(oldest)]
     return GraphStorageReading(
         graph_name=graph_name or str(getattr(first, "graph_name", "")),
         total_mb=total,

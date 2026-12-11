@@ -13,7 +13,9 @@ gate seam; `#15822` completes the two halves that made them INERT in production:
 2. **nothing passed `make_room` to the gate** — `quota.enforce_org_limit`
    called `enforce_allowances` without the hook. It now passes
    `projection_eviction.build_production_make_room(...)`, and ONLY when
-   `TORTOISE_PROJECTION_EVICTION_ARMED` is truthy.
+   `TORTOISE_PROJECTION_EVICTION_ARMED` is truthy AND the gate's figure is the
+   live one (`TORTOISE_LIVE_GRAPH_METER` on, the default — a pass cannot move a
+   ledger figure, so arming there would be a destructive no-op).
 
 WHAT IS PINNED HERE, at the coarsest grain that proves the behaviour:
 
@@ -1491,3 +1493,29 @@ def test_a_read_only_report_is_not_counted_as_a_SERVED_write(monkeypatch):
         "a health poll moved the under-enforcement counter: "
         f"{before} -> {after} — that instrument is how #9559 tells a broken "
         "meter from free-tier traffic")
+
+
+# ── 11. the health report survives the ABSENT ledger sentinel ──────────────
+
+
+def test_the_health_report_survives_an_ABSENT_ledger_row(monkeypatch):
+    """⛔ A sentinel is not a reading, and a report must never raise (P2).
+
+    With the live meter OFF the report's meter is the ledger, and the ledger
+    returns the `ABSENT` sentinel for an org with no row — every NEW tenant, and
+    every tenant at each billing boundary. `_stale` dereferences `measured_at`,
+    which the sentinel does not have, so the report raised `AttributeError` out
+    of a surface whose contract is "never raises: an unreadable shape is
+    `unknown`". The gate treats that row as `unmeasured_is_unarmed` (SERVED), so
+    the report must describe it as unmeasured, not crash.
+    """
+    from tortoise.allowance_gate import ABSENT
+
+    monkeypatch.setenv("TORTOISE_LIVE_GRAPH_METER", "0")
+    monkeypatch.setattr("tortoise.allowance_gate._graph_storage_mb",
+                        lambda org: ABSENT)
+
+    report = org_quota_state(_limits(max_graph_storage_mb=102), "points")
+
+    assert report["state"] == "open", report
+    assert report.get("dimension_unmeasured") == "graph_storage", report
