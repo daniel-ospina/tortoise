@@ -11,15 +11,23 @@ a contradiction at all.
 
 ## The decision model these labels encode
 
+At this head (`#14198`) exactly four legs decide, in this order, and nothing else:
+
 | leg | decides |
 |---|---|
-| arithmetic over typed quantities + a declared rule | a conflict, alone — 60 % + 70 % of one budget, 20 seats against 25 people |
-| the mechanical band's restatement / localised-refutation test | a stated denial, and (correctly) a restatement as NO relation |
-| a change word ("now", "moved", "no longer", "switched") with one standing source | a **replacement** instead of a contradiction |
-| the closed-choice rung (`decider`, e.g. Jev over the three NLI labels) | everything the band cannot settle |
-| the ATTRIBUTION leg (`#15646`, decided with NO model and BEFORE any rung) | what each claim is ABOUT: a hedge asserts nothing, a report of a source's content cannot be contradicted by the world, two records disagreeing about one slot IS a conflict |
-| the escalation rung (`escalate`, the caller's own chat model) | **two armable shapes**: with the decider armed too (`jev+llm`), only what the closed-choice rung declines; `TORTOISE_S3_DISPATCH_ESCALATE=1` ALONE (`llm-escalate`), every pair the band cannot settle — no decider exists, so nothing is declined first |
+| **exact ordered normalized identity** (`_ordered_identity`) — Guard 1 | a restatement: the same statement, in the same order, is an entailment and costs no call |
+| arithmetic over typed quantities + a declared rule — Guard 2 | a conflict, alone — 60 % + 70 % of one budget, 20 seats against 25 people |
+| **the unified FOUR-way question** (`contradiction` / `replacement` / `entailment` / `neutral`) — to whichever rung answers (`jev` decider, or `escalate`) | everything the two guards above cannot settle; `replacement` maps back to `NLI_SUPERSEDE` |
+| **the provenance invariant, in code** (not a prompt) | a `replacement` across two DIFFERENT sources is downgraded to `contradiction` (`#14924` owner ruling) |
 | nothing answers | `held` — reported, never guessed, writes nothing |
+
+⛔ **Three legs that used to be rows here are GONE, and reading them as present is how a
+missed contradiction gets "fixed" by re-adding them:** the mechanical band's
+restatement / localised-refutation test, the change-word → `replacement` rule, and the
+`#15646` attribution leg (what each claim is ABOUT, decided with NO model). The `#14911`
+audit measured the attribution leg alone losing **27 of 30 legitimate real-captured
+contradictions**, because it answered before the model was asked. The paragraphs further
+down that describe those legs are HISTORY and are bannered as such.
 
 Hard guards, in code and never in a prompt:
 
@@ -29,10 +37,12 @@ Hard guards, in code and never in a prompt:
   the dates fall and however good the sources are.
 - **A *taste* is not a hedge.** A *taste* is different — see the owner ruling below: an
   opinion of quality is an encoded requirement, so "elegant" and "cluttered" about the
-  same design IS a disagreement the product records. The other half of that guard —
-  **hedges and reports of what a source said → `nothing`** — is now IN the shipped path
-  as the attribution leg (`#15646`); see "The ATTRIBUTION leg" below for what it decides
-  and the two false alarms it leaves.
+  same design IS a disagreement the product records. ⛔ The other half of that guard —
+  **hedges and reports of what a source said → `nothing`** — is the **MODEL's** judgement
+  now, not a rule: the `#15646` attribution leg that used to decide it in code is gone
+  (and it is precisely the leg that swallowed "was believed to be capped"). Rules 1-2 of
+  the confirm prompt (compatible-both-true; witness versus official record) are where the
+  judgement is steered; the eval's `report-0NN` cases are where it is measured.
 
 ## Bands
 
@@ -49,9 +59,15 @@ The runner drives the **production decision path**: every case builds the captur
 own batch shape, the candidate pairs are built by the capture's own generator set
 (`connection_dispatch.nand_candidates` — `shared_constraint` → `shared_question` →
 the rest, NOT `question_scope` alone, which is only generator 2), and the pairs go
-through `connection_dispatch.triage_pairs` (mechanical band → `decider` →
-`escalate` → `held`). The mechanism is a PARAMETER, so an alternative path is a
-flag, never an edit to the eval:
+
+⛔ **ONE FIELD APART FROM THE CAPTURE — read the shape block under the table before
+quoting any number below.** Every case here is built with a `source_ref` carrying the
+case's `author`; the capture batch carries no source identity at all, so the two ask the
+model different questions (`--shape labelled` vs `--shape production`, measured: `15-16/17`
+vs `11/17` conflicts). `--shape production` is the shipped measurement (#15892).
+through `connection_dispatch.triage_pairs` (Guard 1 exact ordered identity → Guard 2 the
+arithmetic leg → `decider` → `escalate` → `held`). The mechanism is a PARAMETER, so an
+alternative path is a flag, never an edit to the eval:
 
 ⛔ **A case the generators form NO pair for asserts nothing, and the run reports that
 as *no verdict* — neither `held` nor `neutral`.** `nothing-001` is that case on this
@@ -71,8 +87,8 @@ itself.
 python3 evals/claim-relations/run.py                       # --mechanism none: no model, no key
 python3 evals/claim-relations/run.py --mechanism jev       # Jev as the closed-choice rung
 python3 evals/claim-relations/run.py --mechanism llm       # the chat model, SAME slot (3 rounds)
-python3 evals/claim-relations/run.py --mechanism llm-escalate  # the chat model, escalate slot (1 call)
-python3 evals/claim-relations/run.py --mechanism jev+llm   # Jev, then the chat model as escalate
+python3 evals/claim-relations/run.py --mechanism llm-escalate --shape production  # chat model, escalate slot (1 triage + 1 confirm/write) — THE SHIPPED MEASUREMENT
+python3 evals/claim-relations/run.py --mechanism jev+llm --shape production   # Jev, then the chat model as escalate
 python3 evals/claim-relations/run.py --all                 # the five-row table
 ```
 
@@ -84,9 +100,12 @@ refusal a keyless run would reprint the no-model baseline under a model's name.
 ⛔ **`llm` and `llm-escalate` are different sights of the same model, and the
 difference is the one an operator arming the capture needs.** `llm` puts it in the
 DECIDER slot, where the ladder asks 3 times and requires 2-of-3 agreement;
-`llm-escalate` puts it in the ESCALATE slot, which asks ONCE — the shape
-`TORTOISE_S3_DISPATCH_ESCALATE=1` alone actually arms on a capture. Measuring only
-the first would describe a mechanism nobody can arm.
+`llm-escalate` puts it in the ESCALATE slot, which asks ONCE per PAIR on the triage — the
+shape `TORTOISE_S3_DISPATCH_ESCALATE=1` alone actually arms on a capture. Measuring only
+the first would describe a mechanism nobody can arm. ⛔ "Asks once" is the TRIAGE call:
+a proposed `contradiction`/`replacement` then pays ONE MORE call, the reasoned confirm
+(`#14198`), which is why the armed row's call count is 116-120 for 83 cases (it was
+~124 before the cross-source provenance fix; quote the row, not this sentence).
 
 ⛔ **WHICH ROW TO QUOTE, because the two flags give two profiles.**
 `TORTOISE_S3_DISPATCH_ESCALATE=1` alone → the `llm-escalate` row. **Both**
@@ -94,9 +113,12 @@ flags → the `jev+llm` row, and Jev answers every pair, so the escalation rung 
 consulted: what runs is Jev, i.e. the `jev` row. ⚠️ Before `#15646` those two
 profiles had DIFFERENT false alarms (`report-001` only on the decider rung), which is
 why the report half of the guard was once attributed to Jev rather than to the escalate
-rung. That distinction is now MOOT for the corpus this PR measures: every armed row
-records the same two false alarms, both aesthetic, and no row records a report. Read the
-row for the configuration you are arming; do not inherit the pre-`#15646` reading of it.
+rung. ⚠️ That distinction is MOOT for the corpus `#15646` measured — every armed row
+THERE recorded the same two false alarms, both aesthetic. ⛔ It is NOT moot at this
+head: under `#14198`'s seam the `llm-escalate` row records report-class alarms and the
+SET moves between runs — the by-class table below carries what was observed at this head,
+and the run's own `false_alarm` list is the artifact to diff. Read the row for the
+configuration you are arming; do not inherit the pre-`#14198` reading of it.
 
 ⚠️ **A credential that is PRESENT but cannot succeed is refused too, not scored.**
 The variable check is necessary and not sufficient: an expired or scope-limited key, a
@@ -110,24 +132,196 @@ printing the no-model baseline under the model's name.
 
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
-none          12/17     10/10       0/56      31      0          -      free  0.4-4 s
-jev           16/17     10/10       2/56       7     72          -  unpriced   17-32 s
-llm           15-16/17  10/10       2/56       7     72    0.00148    priced   48-53 s
-llm-escalate  15-16/17  10/10       2/56     7-19  12-24   0.00025-0.0005 priced   12-19 s
-jev+llm       16/17     10/10       2/56       7     72          -  unpriced   18-31 s
+none           4/17      0/11       0/55      78      0          -      free  0.4-4 s
+llm-escalate  15-16/17   11/11      3-5/55      0   116-120  0.0083-0.0087  priced  85-116 s
 ```
 
-⛔ **`llm-escalate` IS NOW THE SHIPPED DEFAULT** (`#15629`, owner decision on
-`#14924` option B): `TORTOISE_S3_DISPATCH_ESCALATE` resolves ON when unset and the
-explicit `=0` is the escape hatch. **That row is the one to quote for a capture**;
-`jev+llm` is what both flags arm, and `llm` is a slot no production flag wires. The
+⛔ **ALL THREE CELLS ARE EVERY RUN'S RANGE, AND THIS TABLE MUST AGREE WITH THE PROSE BELOW
+IT.** The paragraph under this table enumerates the runs the range is built from (`4-5`
+authoring, `3` later, `5` at `b0145ec`), so the aggregate min is **3** and the max is **5**;
+an earlier cut of this table stated `4-5/55`, `117-119`, `$0.0084-0.0085`, `85-86 s` — the
+AUTHORING runs only — which silently dropped the widest run from the very row a reader is
+told to quote. The same understatement reached the approval delta below: at `3/55` it is
+**1-2 worse** than the approval's `1-2/55`, not `2-4`. ⛔ Diff the run's own `false_alarm`
+LIST, which names which rows fired; the count alone cannot tell you which. ⛔ **NO LINE
+NUMBERS ARE CITED HERE ON PURPOSE** — this block is edited often, and a `Line NN` reference
+is wrong on arrival, which is the one class of claim `AGENTS.md` forbids outright.
+
+⛔ **RE-MEASURED AT `#14198`'s HYBRID SEAM, AND THE OLD ROWS ARE SUPERSEDED.** The
+`scope` band, the `#15646` attribution leg and the `#15645` continuity reader are GONE:
+the verdict is the exact-ordered-identity guard, the arithmetic leg, then ONE four-way
+question to the model with a reasoned confirm-on-write pass. So `none` is no longer a
+recall mechanism at all — it catches the 4 pairs ARITHMETIC proves and holds everything
+else, which is the fail-closed direction the product wants from a box with no credential
+(`llm_choice.is_available()` false). The armed row is the shipped configuration.
+
+Measured on this box with `deepseek-flash` (the provider accepted `deepseek-v4-flash`
+and served `deepseek-flash`), **runs of the SHIPPED provenance wording, on the `labelled`
+shape**: **15-16/17 caught, 11/11 replaced, 3-5/55 false alarms, 0 held, 116-120 calls,
+`$0.0083-0.0087` priced, 85-116 s**. ⛔ **EACH CELL IS EVERY RUN'S RANGE.** `11/11` has
+agreed in every run so far, so THAT cell is a point; ⛔ **`caught` is NOT** — a cycle-2
+re-run measured `15/17` twice out of four (`report-002` → `neutral`), so the conflict cell
+is a RANGE and an earlier cut of this paragraph wrongly called it a point. An earlier cut
+also said "four consecutive runs" and quoted an aggregate `74-76/83 = 89-92 %`
+that no single run produced; the row above is the artefact, and it is what a re-run should
+be compared against. ⛔ **THE CONFLICT, FALSE-ALARM AND COST CELLS ALL MOVE RUN TO RUN**
+(the authoring lane measured 4-5 and `$0.0084-0.0085`; a later re-run 3, this PR's own run at
+`b0145ec` **5** at `$0.00861` over 120 calls and 115.8 s), so a re-run outside them is
+expected sampling, not a regression — what must NOT move is `replaced`, and the case
+to diff is the `false_alarm` list, which names which rows fired.
+
+⛔ **THE ROW ABOVE IS THE `labelled` SHAPE ONLY — AND THE CAPTURE DOES NOT RUN THAT SHAPE.**
+This is the single most misleadable number in this document, so it is stated before the numbers
+are used for anything. MEASURED, not argued (`--shape labelled` vs `--shape production`, one
+command, same box, same session, `llm-escalate`):
+
+```text
+shape        caught  replaced  false alarm  fired
+labelled      15-16/17   11/11      5/55       subjective-003, subjective-004, report-015,
+                                            report-021, polarity-001
+production    11/17     11/11      5/55       subjective-003, subjective-004, report-005,
+                                            report-015, report-021
+```
+
+**Why they differ.** `batch_for` stamps each point with a `source_ref` carrying the case's
+`author` field, so the labelled shape asks the model with "SAME standing source/conversation."
+(58 `author: same` cases) or `_CROSS_SOURCE_PROVENANCE` (25 `author: different` cases). The ONE
+production caller — `extractor_v2`'s `dispatch_connections(complete_list)` — hands over the
+OUTPUT_CONTRACT shape, whose points carry **no** `doc_id` / `source_id` / `source_ref`
+(`connection_dispatch.py:1813-1822`: "The `source_ref: \"session.md\"` stamps live on the WRITE
+payload entries those points become — built later and separately — and never reach this
+batch"). So every production pair takes `_provenance_line`'s THIRD arm — *"No source identity
+distinguishes the two sides (treat them as one conversation; …)"* — a sentence this eval's
+labelled shape never emits.
+
+**Two consequences, both load-bearing:**
+
+1. **Recall on the capture path is `11/17`, not `16/17`** — `conflict-004`, `report-002`,
+   `report-007`, `report-009`, `report-010`, `report-020` are decided `neutral` there (one
+   gained, `serendipity-002`). The `16/17` figure is the seam's recall **given source
+   identity**, which the capture never supplies. Quote `11/17` for shipped recall.
+2. **Guard 5 does not fire on the capture path.** The provenance invariant needs
+   `_same_source(...) is False`; the both-unstated arm cannot return it. The invariant holds
+   for any caller that SUPPLIES a source, and is exercisable here because the eval supplies
+   one — but on the capture path it is inert, so the `#14924` "different sources never replace"
+   ruling is a PROMPT sentence there, not a code gate.
+
+**`report-005` therefore also reappears on the production shape**, which is why the paragraph
+below was corrected: its absence was measured under the labelled sentence.
+
+⛔ **The fix is to thread an episode/document identity onto the capture batch's items** —
+`_same_source`'s own docstring names it as deferred ("it is not done here"), and this eval now
+measures what NOT doing it costs. It changes what the write path records, so it is an owner
+decision, not a measurement nit: filed as **#15892**. Until it lands, the honest reading of this
+table is: *the seam is sound and is measured; the capture does not yet hand it the identity its
+cross-source arm needs.*
+
+⛔ **THE ROW ABOVE REPLACES `13-15/17` AND `4-6/55`, AND THE REASON IS A FIX, NOT A
+RE-CUT.** Those figures were measured with the cross-source provenance hint that ended
+*"if incompatible, choose contradiction"* — which ordered a contradiction for EVERY
+`author: different` pair, including the report-vs-world class the `#14924` ruling's own
+boundary excludes. `_CROSS_SOURCE_PROVENANCE` now names the ruling's two classes (two
+impersonal standing records → `contradiction`; a person's report or a record against an
+unattributed world fact → `neutral`), and under the LABELLED shape `report-005` — the
+measured false assertion that sentence produced — leaves the `false_alarm` list, while
+conflict recall moves from `13-15/17` into `15-16/17`. ⛔ **On the `production` shape it comes
+back** (see above): the fix is real, and its reach is the labelled shape.
+
+⛔ **THE SHIPPED ROW NOW REPRODUCES THE OWNER-APPROVED CONFLICT AND REPLACEMENT NUMBERS,
+AND STILL CARRIES A FALSE-ALARM DELTA — STATED HERE, NOT ABSORBED.** The approval
+(`#14198` comment `7597462470`) records the validated mechanism as `15-16/17` conflicts,
+`10/10` replacements and `2-3/56` false alarms (`1-2/55` excluding `report-028`) over 238
+pairs and 3 independent repeats. At this head, on the **`labelled`** shape: conflicts `15-16/17`
+— **inside the approved band**; replacements `11/11` — the approval's `10/10` denominator plus
+`report-028`'s approved fixture update, which moved from `nothing` to `replace`; false alarms
+`3-5/55` — **1-4 worse** than the approval's `1-2/55`, on the two classes named below
+(`report-015` and the reversed-order update) plus one OVER-write class the approval does
+not contain (`polarity-001`, past-belief cue over a COMPATIBLE pair — the direction the
+eval's `failure_means` calls expensive). ⛔ **On the `production` shape the conflict cell is
+`11/17`, OUTSIDE the approved `15-16/17` band, and `report-005` is back in the list** — that
+gap is the identity-threading issue above (#15892), not a prompt regression, and quoting the
+labelled cell as the shipped one is the false PASS this paragraph exists to prevent. ⛔ **The false-alarm cause is NOT isolated, and
+this paragraph does not pretend to know it** — a provider snapshot, a re-cut prompt, or
+the approval's with/without protocol would each move it — so it is NAMED rather than
+explained away, and it has no issue of its own: `#15834` is the jev rung's missing Stage-2
+confirm and `#15835` is the supersession direction, neither of which is this delta. Filing
+one would be the right follow-up; pointing at the wrong one makes the reader chase a rung
+that produced none of these alarms (every false alarm here is `rung=escalated`, which IS
+confirmed).
+
+The false alarms, BY CLASS — the UNION over the runs on this box, because naming them
+"report-vs-world and its neighbours" hid the one that matters. ⛔ **The SET moves between
+runs as well as the count: 4 and 5 were each observed for the SHIPPED wording, and 6 for
+the pre-fix wording that still ordered `contradiction` across sources** (the `false_alarm`
+list is printed per run, and it is the artifact to diff — not this table):
+
+| case | shape | what it is |
+|---|---|---|
+| `subjective-003/004` | *"the service is fast" / "slow"* | aesthetic; the `#14924` ruling says these ARE correctly recorded as disagreements |
+| `report-005` | record vs world — **NO LONGER FIRES under the `labelled` shape; STILL FIRES on `production`** | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — a report contradicting an unattributed world claim, which the `#14924` ruling's boundary keeps `nothing`. ⛔ It is kept as a row because it is the one measurement that SUPPORTS the provenance fix (not "proves": two post-fix runs of an admittedly intermittent statistic is evidence, and no per-run `false_alarm` list is committed): it was recorded under the old `if incompatible, choose contradiction` hint and is absent from both labelled-shape runs — and ⛔ **present in the `production`-shape run measured at this head**, because that shape never emits the sentence the fix corrected. A row whose absence depends on which batch shape is built is not yet a shipped improvement |
+| `report-015` | **multi-valued target** (rule 1) | *"the lease says the landlord pays Alice"* / *"…pays Bob"* — `author: same`, ONE record: a landlord can pay two people, so a swapped name is not one slot with two values (it is NOT a witness-vs-record pair, which rule 2 keeps as `contradiction`) |
+| `report-021` | **reversed-order update** | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, but the label is positional ("B updates A"), so a `replacement` here marks the FRESH value superseded |
+| `polarity-001` *(intermittent)* | **past-belief cue over a COMPATIBLE pair** | *"the nightly job performs hot-region compaction"* / *"the nightly job was believed to be routine maintenance"* — two DIFFERENT predicates, both true; the confirm prompt's `was believed to be X` keep-rule is meant for a belief the current reality RULES OUT, and here nothing is ruled out |
+
+⛔ `report-021` and `polarity-001` are the two residuals to watch, and both are named
+rather than tidied — `report-021` fired in both shipped-wording runs, `polarity-001` in
+one of the two, which is what "intermittent" means here.
+
+- `report-021`: the mechanism can express direction only as *"B replaces A"*, and nothing
+  downstream can see a REVERSED answer (both points share one session window). A direction
+  check in the confirm leg is an open product question, filed as `#15835`.
+- `polarity-001`: the `was believed to be X` cue is a KEEP rule in the confirm prompt
+  (`llm_choice._SYSTEM_NLI_CONFIRM_REASONED` rule 5) written for *"an outdated assumption
+  ruled out by concrete current reality"*. Both sides here are true under different
+  predicates, so nothing is ruled out and the write is a false alarm. It is the same
+  belief-cue surface `#14198` opened up on purpose — the mechanism now SEES reported belief
+  where the retired parser saw `neutral` before asking — so its over-write direction is the
+  cost of the recall this PR bought, measured on the arm that matters.
+
+Neither is settled by this corpus; both are the kind of residual the eval exists to keep
+visible instead of burying.
+
+⛔ The corpus arithmetic moved with `report-028` (its `want` is now `replace`: one
+source explicitly UPDATING its own claim over time is a supersession, and the old
+`nothing` label encoded the retired `#15652` regex negation bar rather than product
+semantics), so the columns are 17 conflicts + 11 replacements + 55 `nothing` = 83.
+
+⛔ **Stage 2 was measured ON and OFF, and ON won.** Withholding the proposed label from
+the confirmation message ("confirm or correct it" → just "answer") measured 6 and 8
+false alarms against 5 and 5 with it, on the same pack and model: the second call's task
+is to confirm a specific write, and a model handed only the pair re-derives the first
+answer from the same one-sided evidence. The `LABEL:` line is still parsed from scratch
+against the offered set, so the proposal cannot become the answer by default.
+
+⚠️ **HISTORICAL, kept because they are the record of how this seam got here** — the rows
+below were measured on the RETIRED matcher and are not reproducible from this tree
+(neither its `none` nor its armed behaviour exists any more). The mechanism NAMES `jev`,
+`llm` and `jev+llm` still run and now pose the four-way question, but no row below
+measures that: they are the old matcher's output under those three names.
+`jev           16/17     10/10       2/56       7     72          -  unpriced   17-32 s`
+`llm           15-16/17  10/10       2/56       7     72    0.00148    priced   48-53 s`
+`jev+llm       16/17     10/10       2/56       7     72          -  unpriced   18-31 s`
+
+⛔ **`llm-escalate` IS THE SHIPPED DEFAULT** (`#15629`, owner decision on
+`#14924` option B), and the paragraph below is the RETIRED matcher's measurement of it —
+read the table above for the current seam: `TORTOISE_S3_DISPATCH_ESCALATE` resolves ON when unset and the
+explicit `=0` is the escape hatch. ⛔ **The row to quote for a capture is the
+`llm-escalate` row in the CURRENT table (`15-16/17`, `11/11`, `3-5/55`, `116-120` calls,
+`$0.0083-0.0087`) — and it is a `labelled`-shape row, so read it with the shape block above
+before you use it for shipped recall: the unlabelled batch a capture really hands over
+measures `11/17`**, NOT the 24-call figure in this historical paragraph** — an earlier cut of
+this sentence pointed at the retired row and so understated the shipped default's cost
+~18x. `jev+llm` is what both flags arm, and `llm` is a slot no production flag wires. The
 re-measured row at the head this became the default: **15–16/17 caught, 10/10
 replaced, 2 false alarms (both `subjective-003/004`, the aesthetic pairs the `#14924`
 ruling says ARE correctly recorded), 24 calls, `$0.00049`, ~19 s** — the two catch
 figures are two runs of the same command (`15/17` at this head, `16/17` on the
-authoring lane), not a range invented to cover a miss: the slot asks ONCE per pair, so
-a non-answer falls closed to `held`, which is the wobble the paragraph under the table
-already explains. Its false-alarm count did NOT move between those runs.
+authoring lane), not a range invented to cover a miss: the retired slot asked ONCE per
+pair with no confirm pass, so a non-answer fell closed to `held`, which is the wobble
+the paragraph under the table already explains. Its false-alarm count did NOT move
+between those runs. ⛔ Do NOT read a confirm call into those 24 calls: this paragraph
+describes an artifact that had none, which is why its cost is ~18x below the current
+row's.
 
 ⛔ **THE CORPUS GREW TWICE, AND THE COLUMNS ARE NOT COMPARABLE ACROSS THOSE STEPS** —
 41 cases at `#15645`'s parent, **54** after `#15645` (the thirteen `continuity-0NN`
@@ -138,7 +332,19 @@ classes: the seven measured classes of the `#15630` guard plus a control), **83*
 |---|---|---|---|---|
 | 41 cases (parent) | 5/11 | 3/3 | 0/27 | 29 |
 | 54 cases (`#15645`) | 5/11 | 8/8 | 0/35 | 37 |
-| 83 cases (this tree, both packs) | **12/17** | **10/10** | **0/56** | **31** |
+| 83 cases (`#15646` head, RETIRED matcher) | **12/17** | **10/10** | **0/56** | **31** |
+| 83 cases (`#14198` hybrid seam) | **4/17** | **0/11** | **0/55** | **78** |
+
+⛔ **THE PARAGRAPHS BELOW DESCRIBE THE RETIRED MATCHER** (`#15646` head). They are kept
+as the record of what that mechanism measured; none of it is reproducible from this tree,
+because neither the band nor the legs exist any more. The `#14198` row above is the
+current reading of the same corpus.
+⚠️ **ONE EXCEPTION, and it is marked: a paragraph below that carries a "⛔ AT THIS HEAD"
+sentence is CURRENT there and history elsewhere.** Those sentences repair, in place, the
+claims that would otherwise send a reader to re-add a leg this change deleted (the
+`conflict-003` bullet and the no-model-path bullet are the two CLAIM-AREAS, in three
+paragraphs). Reading the banner as
+covering them whole is how a deleted guard gets re-implemented.
 
 The 83-case row is RE-MEASURED here, and it is the two legs adding, not trading: the
 attribution leg answers six of the seventeen conflict pairs the band could not
@@ -207,8 +413,11 @@ range), yet only some reproduce `4/56` — others give `7/56`, `6/56` or `10/56`
 So read the figures as that pre-merge head's, identified by its position, not by the arm's
 absence and not by the branch name.
 
-Same cases, same scopes, same scoring; only the dispatch module differs. The MERGED row reproduces
-`run.py --mechanism none` exactly (12/17, 10/10, 0/56, 31 held, 78 correct).
+Same cases, same scopes, same scoring; only the dispatch module differs. The MERGED row
+reproduced `run.py --mechanism none` on the `#15646` tree exactly (12/17, 10/10, 0/56, 31
+held, 78 correct). ⛔ At this head the same command prints the `#14198` row instead
+(4/17, 0/11, 0/55, 78 held, 59/83) — do not read the figures above as a reproduction you
+can check with today's command.
 
 Each guard alone has a hole the other closes, and neither hole is hypothetical. Without
 the attribution leg only 6 of 17 conflicts are caught, because nothing types a REPORT
@@ -257,7 +466,7 @@ The columns, so they cannot be read as more than they are:
   recorded as a supersession; **false alarm** — a `want: nothing` case that wrote
   anything (contradiction, constraint or supersession). The two failures are
   counted apart and never averaged.
-- **held** — the mechanical band could not decide AND no rung answered. Holding
+- **held** — NEITHER deterministic guard decided AND no rung answered. Holding
   writes nothing, which is correct-but-uninformative on a `want: nothing` case and
   a MISS on the others.
 - **cost** — `reported` is the vendor's own charge; `priced` is this repo's
@@ -296,13 +505,15 @@ rung DECLINES (3 rounds without 2-of-3 agreement), which the corpus does not
 provoke. That is the honest reading of the row — do not read it as "escalation
 adds nothing".
 
-⚠️ **The one contradiction NO mechanism can catch here is `conflict-003`** ("vendor
-A is cheaper than B" / "vendor B is cheaper than A"): the mechanical band's
-restatement test compares the two answers as SETS, so the reversal is invisible and
-the pair is decided `neutral` before any rung is asked. This is the mechanical
-band's own documented limit ("answers that merely differ are not decided here") and
-the eval now shows what it costs. Changing it is a separate decision, not this
-eval's to make.
+⚠️ **`conflict-003` was the one contradiction the RETIRED matcher could never catch**
+("vendor A is cheaper than B" / "vendor B is cheaper than A"): its restatement test
+compared the two answers as SETS, so the reversal was invisible and the pair was typed
+`neutral` before any rung was asked. ⛔ THAT IS NO LONGER TRUE AT THIS HEAD, and reading
+it as true is how the deleted band gets re-added: Guard 1 is ORDERED now, so a model-less
+run HOLDs the pair (writes nothing, and is scored a MISS), and an armed run puts the
+four-way question to it —
+`tests/test_14198_hybrid_seam.py::TestTheIdentityGuardIsOrdered::test_an_opposite_comparative_REACHES_the_model` is the
+pin.
 
 ⛔ **The corpus GAINED a case (#14978 review round 4, finding 4), so figures are
 stated rather than carried.** `conflict-041` is the
@@ -316,16 +527,23 @@ question (`singleOwner`), which the mechanical legs do not answer. The rung answ
 
 What the figures say about the DECISION STEP, as against the legs around it:
 
-- **The no-model path is not empty.** It catches 12 of 17 conflicts and all 10
-replacements, and it never writes a false alarm. That is
-the band `#14924`'s audit said was absent from real captures — the absence was the
-FLAG, not a missing capability.
+- **The no-model path is not empty — and no longer wide.** RETIRED MATCHER: 12 of 17
+conflicts, all 10 replacements, no false alarm. AT THIS HEAD: **4 of 17 conflicts, 0 of
+11 replacements, 0 false alarms** (the 4 are the arithmetic leg's provable pairs; a
+supersession is a model's judgement now). The `#14924` finding stands as history — the
+band `#14924`'s audit said was absent from real captures was a missing FLAG, not a
+missing capability — but the CURRENT no-model row in the table above is the one to read.
 - **One mechanism-agnostic reference point is still the eval's to record, not to fix.**
-  `conflict-003` ("vendor A is cheaper than B" / "vendor B is cheaper than A") is
-  pre-empted by the mechanical band's set-equality restatement test, so NO rung is ever
-  asked, under every mechanism.
-- ✅ **The ATTRIBUTION leg decides the hedge/report class, with no model and before any
-  rung (`#15646`).** It types each claim — a hedge asserts nothing; a statement whose
+  `conflict-003` ("vendor A is cheaper than B" / "vendor B is cheaper than A") WAS
+  pre-empted by the retired matcher's set-equality restatement test, so no rung was ever
+  asked under any mechanism. ⛔ AT THIS HEAD it is not: Guard 1 is ORDERED, so a
+  model-less run HOLDs the pair (`--mechanism none` measures `got=held`, a MISS) and an
+  armed run asks the four-way question
+  (`TestTheIdentityGuardIsOrdered::test_an_opposite_comparative_REACHES_the_model` is the
+  pin).
+- ⛔ **RETIRED — describes `#15646`'s matcher; decides NOTHING at this head.** The
+  attribution leg USED TO decide the hedge/report class, with no model and before any
+  rung. It types each claim — a hedge asserts nothing; a statement whose
   subject is a source and whose predicate is REPORTED CONTENT is a claim about THAT
   source's content, carrying the source's identity — and then decides:
 
@@ -629,9 +847,12 @@ design is cluttered" are recorded as conflicts. The owner ruling — relayed ont
 [boundary correction 7364569946](https://github.com/daniel-ospina/tortoise/issues/14924#issuecomment-7364569946),
 not left in a chat — is that aesthetic judgements are *encoded requirements*: subjective,
 and still critical for a founder handing autonomy to agents. Under that reading these two
-are **correct**, so an armed row's two recorded false alarms ARE these
-pairs, not errors — rather than carrying them as wrong. They are now the ONLY false alarms
-any mechanism records on this corpus.
+are **correct**, so an armed row's recorded false alarms on these two ARE these
+pairs, not errors — rather than carrying them as wrong. ⛔ They are NOT the only false
+alarms any mechanism records at this head: the `llm-escalate` row records more and the
+count moves between runs, and the report-class alarms include the reversed-order update
+`report-021` (`#15835`) and the past-belief over-write `polarity-001` — see the by-class
+UNION table above, which is the record; this sentence is a pointer, not a figure.
 
 ⛔ **The ruling's boundary, carried here so a lane applying the guard cannot over-extend
 it:** it does **not** reach hedges, reports of what someone said, or vague-vs-precise
@@ -643,18 +864,20 @@ and remains `nothing`. The labels have been left as written rather than quietly
 edited to match the mechanism; changing them is a decision, and it is recorded here.
 
 ⛔ **A guard bug, not a model bug, hid the quantifier case in the OLD harness — and
-⛔ measuring the real path shows the shipped one does NOT close it either.** For
-*"all vendors on the list are cheap"* / *"vendor A is not cheap"* (`conflict-004`) the
-decider answers `act: "denies"` — correctly — and the controller then returned `nothing`
-because a same-topic signal was read as a different-thing signal. A DENIAL is a denial
-whatever the granularity. ⛔ **The production path does not solve this pair, and the run
-is the evidence:** under `--mechanism none` it is `held` (`verdict: "held"`,
-`rung: "held"`) — one of the five misses, NOT one of the 12 catches — and under
-`--mechanism llm` the closed-choice slot answers `neutral`, which is also a miss. So the
-granularity bug was real and the shipped band has the same blind spot on this pair,
-which is exactly what measuring the real path was for. An earlier cut of this paragraph
-claimed the band decided it with no model at all; that reading was wrong, and it is
-corrected here rather than deleted because a reader re-deriving this file will assume it.
+⛔ measuring the real path shows the model-only band closes it, while the closed-choice slot
+does not.** For *"all vendors on the list are cheap"* / *"vendor A is not cheap"*
+(`conflict-004`) the decider answers `act: "denies"` — correctly — and the controller then
+returned `nothing` because a same-topic signal was read as a different-thing signal. A DENIAL
+is a denial whatever the granularity. ⛔ **What the shipped path does with it, measured:**
+under `--mechanism none` it is `held` (`verdict: "held"`, `rung: "held"`) — one of the `none`
+row's **78 held**, NOT one of its **4 catches**; under `--mechanism llm` the closed-choice slot
+answers `neutral`, which is also a miss. The ARMED shipped configuration
+(`llm-escalate`) does answer it — `contradiction` on the `escalated` rung, and this pair is
+not among the shipped row's failures in any run recorded above — so the blind spot this
+paragraph used to attribute to "the shipped band" is the CLOSED-CHOICE band's, and the
+escalate rung is what closes it. An earlier cut claimed the band decided it with no model at
+all; that reading was wrong, and it is corrected here rather than deleted because a reader
+re-deriving this file will assume it.
 
 ## `source_of_truth`
 

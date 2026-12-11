@@ -209,6 +209,14 @@ def main() -> int:
                 "overview_before": sdk.graph_overview(),
             }
             try:
+
+                # ⛔ `agent_name` IS NOT WHAT SEPARATES THE PASSES: on the `conversation=`
+                # path the SDK hands `_capture_session` only
+                # (conversation, session_id, max_turns, harness), so this label never reaches
+                # the capture — the retired `mine_knowledge_from_session` ignored it the same
+                # way. `session_id` (with the pass suffix above) is the idempotency key that
+                # actually separates them, and it is what the rows report. The label stays
+                # because the caller's intent is worth reading.
                 res = sdk.ingest_knowledge(
                     conversation=doc["turns"],
                     session_id=session_id,

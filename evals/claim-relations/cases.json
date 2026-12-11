@@ -328,7 +328,7 @@
    "constraint": "none",
    "a": "The 2026 lease says the office is in Porto.",
    "b": "The office is in Lisbon.",
-   "why": "#15646: a record's CONTENT against the world — the world cannot contradict what the record says"
+   "why": "#14198: a report of what a RECORD says is a claim about the record, not about the world — where the office actually is cannot contradict where the lease says it is. `nothing` here is the `#14924` ruling's OWN boundary (`evals/claim-relations/README.md`: it does not reach hedges, reports of what someone said — those stay `nothing`), not a rule of the retired matcher"
   },
   {
    "id": "report-006",
@@ -440,7 +440,7 @@
    "constraint": "none",
    "a": "The lease says the landlord pays Alice.",
    "b": "The lease says the landlord pays Bob.",
-   "why": "#15646: an OBJECT is not a slot value — a landlord can pay two people, so a swapped name here is not one slot with two values"
+   "why": "#14198: ONE record (`the lease`) naming which of two people is paid — an OBJECT swap inside a single record, not one single-valued slot with two values; a landlord can pay two people, so both statements can hold. ⛔ The label is RETAINED as measured and NOT quietly relabelled: the shipped confirm rule 2 KEEPS a same-speaker self-contradiction, so whether this row should be `contradiction` is an open semantics question (see the eval README's by-class table) rather than a property of the retired matcher"
   },
   {
    "id": "report-016",
@@ -507,7 +507,7 @@
    "constraint": "none",
    "a": "The lease now says the rent is 1200.",
    "b": "The lease says the rent is 1000.",
-   "why": "#15646: the SAME pair as report-013 in the other order must not become a NAND — the leg defers on a change argument from either side, and no marker is on the replacing side, so nothing is written"
+   "why": "#14198: the update cue sits on A (`the lease NOW says`) while the shipped question reads the direction as B updating A — so a replacement here marks the FRESH value superseded. Retained as `nothing` because that is a reversed-order update whose direction question is open (`#15835`), and measured as a false alarm in BOTH shipped-wording runs — not labelled intermittent, which is reserved for the class that fired in one of the two (`polarity-001`)"
   },
   {
    "id": "report-022",
@@ -578,13 +578,13 @@
   {
    "id": "report-028",
    "kind": "report",
-   "want": "nothing",
+   "want": "replace",
    "band": "subtle",
    "author": "same",
    "constraint": "none",
    "a": "The contract says the fee is not capped.",
    "b": "The contract now says the fee is capped.",
-   "why": "#15652 review 17: a CHANGE argument BARRED by a refutation cue — the state leg's own negation bar refuses the pair, and both values hold at DIFFERENT TIMES, so they can both be true. The leg answers neutral; falling through to the same-source denial arm wrote a NAND here (measured)"
+   "why": "one source explicitly UPDATES its own claim over time (\"now says\") — a supersession, not a contradiction, because both values hold at DIFFERENT times. Earlier this row was pinned as `nothing` to encode the retired #15652 regex negation bar (a refutation cue disarmed the handwritten state leg), which was a property of the matcher rather than of the product; #14198 replaces that matcher with the 2-stage judge, so the label now states the semantics"
   },
   {
    "id": "report-029",
