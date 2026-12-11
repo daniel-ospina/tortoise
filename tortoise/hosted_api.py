@@ -46659,7 +46659,17 @@ def _org_auto_inject_read(org_id: str) -> bool:
         pass
     finally:
         if sdk is not None:
-            sdk.close()
+            # #15816: releasing the handle is CLEANUP, never part of the
+            # answer. This helper's contract is fail-open (`True`) and its
+            # caller `_get_onboarding_projection` invokes it BEFORE any
+            # try/except on the read path, so a raise here would not be
+            # degraded to `flow_unavailable()` — it would escape the whole
+            # projection and turn GET /v1/onboarding/state (and the MCP
+            # onboarding gate) into a 500. The `except Exception` above cannot
+            # cover it: an exception raised in `finally` REPLACES the one it
+            # was catching.
+            with contextlib.suppress(Exception):
+                sdk.close()
     return True
 
 
