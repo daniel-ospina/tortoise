@@ -19622,6 +19622,10 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         #
         # An unbalanced or unparseable term fails closed too: this guard's unsafe
         # direction is GREEN.
+        # The comparison / relational operator set, used both to CLASSIFY a refusal
+        # (`!(cancelled() == false)` wraps a comparison, not a conjunction) and to
+        # detect one binding to the term on either side.
+        _CMP = r"(?:===|!==|==|!=|<=|>=|<|>)"
         for call in calls:
             open_idx = gate.find("(", call.start())
             close_idx = None
@@ -19639,6 +19643,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
             negations = 0
             closes = close_idx + 1
             leftmost = call.start()
+            neg_end = None
             i = call.start() - 1
             while i >= 0:
                 ch = gate[i]
@@ -19646,15 +19651,46 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
                     i -= 1
                 elif ch == "!":
                     negations += 1
+                    if neg_end is None:
+                        # Where the NEGATED OPERAND ends — the point any comparison
+                        # would bind at, after the call's own scope.
+                        neg_end = closes
                     i -= 1
                 elif ch == "(":
-                    while closes < len(gate) and gate[closes] in " \t\r\n":
+                    # ⛔ `!(` IS THE NEGATION'S OWN PARENTHESIS; A BARE `(` IS AN
+                    # ENCLOSING GROUP (#15865 cycle 8, P3, measured). Conflating them
+                    # refused `${{ (!cancelled() && X) }}` as a fail-open when it is
+                    # SAFE — on a cancelled run `!true` is false, so `false && X` is
+                    # false and the step does not start — and told its author a hazard
+                    # that was not there (the #12069 class). Only `!(` puts the rest of
+                    # the group INSIDE the negation.
+                    j = i - 1
+                    while j >= 0 and gate[j] in " \t\r\n":
+                        j -= 1
+                    if j >= 0 and gate[j] == "!":
+                        while closes < len(gate) and gate[closes] in " \t\r\n":
+                            closes += 1
+                        if closes >= len(gate) or gate[closes] != ")":
+                            # The `!` wraps MORE than `cancelled(...)`. Name WHICH, so
+                            # the message never describes a conjunction that is not
+                            # there — `!(cancelled() == false)` wraps a COMPARISON.
+                            suffix = gate[close_idx + 1:]
+                            return ("scope-comparison"
+                                    if re.match(_CMP, suffix.lstrip())
+                                    else "scope-conjunction")
                         closes += 1
-                    if closes >= len(gate) or gate[closes] != ")":
-                        # The `!` wraps more than `cancelled(...)` — the count
-                        # below would be a lie about the truth value.
-                        return "scope"
-                    closes += 1
+                    else:
+                        # Enclosing group: skip past ITS own matching `)`, so the walk
+                        # can keep looking for an outer `!`.
+                        depth2 = 1
+                        while closes < len(gate) and depth2:
+                            if gate[closes] == "(":
+                                depth2 += 1
+                            elif gate[closes] == ")":
+                                depth2 -= 1
+                            closes += 1
+                        if depth2:
+                            return "unbalanced"
                     i -= 1
                 else:
                     break
@@ -19668,13 +19704,15 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
             # Checking only the right side was still a fail-open (#15865 cycle 7, P1,
             # measured GREEN): `false == !cancelled()` is `false == false` — TRUE
             # exactly when the run IS cancelled — and `!cancelled() < true` likewise.
-            # So both the consumed head and the char after the scope's `)` are tested,
-            # over the full operator set. A `&&`/`||` boundary ends the search, which
-            # is why the shipped gates (`… == 'pull_request'`, `… != 'true'`) stay
-            # certified.
-            _CMP = r"(?:===|!==|==|!=|<=|>=|<|>)"
+            # The LEFT test uses the consumed head; the RIGHT test uses `neg_end` (the
+            # end of the negated operand), NOT the post-enclosing-group cursor —
+            # `(!cancelled() == false)` is a fail-open and must stay RED. A `&&`/`||`
+            # boundary ends each search, which is why the shipped gates
+            # (`… == 'pull_request'`, `… != 'true'`) stay certified.
             if (re.search(_CMP + r"\s*$", gate[:leftmost].rstrip())
-                    or re.match(_CMP, gate[closes:].lstrip())):
+                    or re.match(_CMP, gate[
+                        neg_end if neg_end is not None else close_idx + 1
+                    :].lstrip())):
                 return "comparison"
         return None
 
@@ -19687,11 +19725,16 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "unbalanced": (
             "its `cancelled()` call has unbalanced parentheses, so this census cannot "
             "evaluate it. Write `!cancelled() && …`."),
-        "scope": (
-            "its `!` scopes over MORE than `cancelled()` — the negation wraps a "
-            "conjunction, so the gate is TRUE on a cancelled run whenever the other "
-            "term is false (`!(cancelled() && X)` is `!cancelled() || !X`). This is a "
-            "FAIL-OPEN, not a style choice. Negate the term alone: `!cancelled() && …`."),
+        "scope-conjunction": (
+            "its `!` wraps a CONJUNCTION, so the gate is TRUE on a cancelled run "
+            "whenever the other term is false (`!(cancelled() && X)` is "
+            "`!cancelled() || !X`). This is a FAIL-OPEN, not a style choice. Negate "
+            "the term alone: `!cancelled() && …`."),
+        "scope-comparison": (
+            "its `!` wraps a COMPARISON on the call, so the gate can be TRUE exactly "
+            "when the run IS cancelled — `!(cancelled() == false)` is "
+            "`!(true == false)`. This is a FAIL-OPEN. Negate the term alone: "
+            "`!cancelled() && …`."),
         "comparison": (
             "a COMPARISON or RELATIONAL operator is applied to the `cancelled()` call, "
             "on one side or the other, which can make the gate TRUE exactly when the "
