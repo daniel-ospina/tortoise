@@ -1883,6 +1883,36 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # is selected. Pinned by
              # tests/test_scratch_tenant.py::test_a_tool_only_diff_selects_this_pin.
              "tools/scratch_tenant.py",
+             # #15894: the kind oracle. Same silent-drop class as the rows above, and
+             # MEASURED before this entry: `--changed-files tools/kind_oracle.py`
+             # -> `surfaces: []`, `full: false` — `tools/` is in NON_PYTHON_PREFIXES,
+             # so the path is dropped by `_keep_changed` and `select()` takes its
+             # early (docs-only) return. Its suite
+             # (`tests/test_15894_kind_oracle_menu.py`) was therefore selected by NO
+             # leg on the ONE diff that can break it: the menu build and the
+             # in-vocabulary/out-of-vocabulary split, whose whole point is that a
+             # missing kind is a guaranteed miss. With the entry: `surfaces=['core']`
+             # and the suite is selected. `core` (not `eval`) because the menu's
+             # source is `tortoise/extractor_v2.py::build_master_list()`, a `core`
+             # SOURCE_PATTERN, which is where the pin is registered in
+             # `config/ci-surfaces.yml`. Pinned by
+             # tests/test_15894_kind_oracle_menu.py::test_a_tool_only_diff_selects_its_own_pins.
+             "tools/kind_oracle.py",
+             # #15894's documented CONSUMER — same class, same argument, and the same
+             # measurement: `--changed-files tools/kind_miss_decisions.py` ->
+             # `surfaces: []`, so the pin written for that file
+             # (`test_the_decision_list_consumer_reads_every_scope_and_refuses_a_mismatch`)
+             # could not fire on the one diff it protects. Adding the producer without
+             # its consumer left the guard half-applied.
+             "tools/kind_miss_decisions.py",
+             # The oracle's OWN PARSER. `tools/s1_survival.py` supplies `parse_ladder`
+             # and `GATED_LANES`, which the menu/score pins exercise directly, and
+             # MEASURED `--changed-files tools/s1_survival.py` -> `surfaces: []`: no
+             # other test in the repo imports it (`rg -l s1_survival tests/` is empty),
+             # so a diff to the parser that produces every row of the ladder, the gated
+             # lanes and the `S1`/`S2`/`S3` scoping ran no test at all. Same class as
+             # the two entries above, found by the same argument applied once more.
+             "tools/s1_survival.py",
              # #15007 / #14948: the SELECTION MANIFEST is itself the subject of the
              # `ci_tooling` surface — `tests/test_ci_manifest.py` validates it and
              # `tests/test_ci_selection.py` re-derives every rule in it. Two rows
