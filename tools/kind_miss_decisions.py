@@ -120,6 +120,13 @@ def main(argv=None) -> int:
         for old_kind in old_kinds:
             retired.setdefault(clean(old_kind), new_kind)
 
+    def successor_key(spelling: str, key: str | None) -> str | None:
+        """The DECLARED key a retired spelling was replaced by, if it was retired."""
+        succ = retired.get(clean(spelling)) or (retired.get(clean(key)) if key else None)
+        if not succ:
+            return None
+        return kind_oracle.resolve_kind(succ, kinds, index)[0]
+
     def definition(spelling: str, key: str | None, how: str | None) -> str:
         """The declared definition for a resolution, or WHY there is none."""
         if key and key in kinds:
@@ -127,12 +134,18 @@ def main(argv=None) -> int:
         if kind_oracle.resolve_kind(spelling, doc_kinds, doc_index)[0]:
             return ("*(a DOCUMENT kind — labels a whole `:Source`, so #14936's ruling keeps it "
                     "out of the claim menu. Not a vocabulary gap.)*")
-        successor = retired.get(clean(spelling)) or (retired.get(clean(key)) if key else None)
-        if successor:
-            return (f"*(RETIRED since this run — its declared successor is `{successor}`"
-                    + (f": {kinds[successor]}" if successor in kinds else "")
-                    + ". The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a "
-                      "roster change, not an invented kind.)*")
+        # the table's successor is a BARE-ish spelling (`component`), and this document's
+        # promise is that every kind name it prints is a declared key — so resolve it, or
+        # the reader is sent to `component`, which is nowhere in the vocabulary, while
+        # `product-strategy:component` is.
+        succ_key = successor_key(spelling, key)
+        if succ_key:
+            # name the RESOLVED key and nothing more: the note is read by a human ruling on
+            # the pair, and embedding the successor's whole definition here both bloats the
+            # block and (because the note is a similarity input) perturbs the confusion set.
+            return (f"*(RETIRED since this run — its declared successor is `{succ_key}`. "
+                    "The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a "
+                    "roster change, not an invented kind.)*")
         return _unresolved(how)
 
     # The run's OWN miss list is also the SCOPE evidence: its ids are the rows the
@@ -156,19 +169,40 @@ def main(argv=None) -> int:
     # pure (no model, no I/O). So a run that predates the stored counts is re-split
     # here rather than disclaimed — a re-run is not required, and on a cell with no
     # provider key it is not even possible.
-    by_id = {it.get("id"): it.get("assigned", "") for it in (data.get("items") or [])}
+    # ⚠️ `items[].assigned` is the BARE spelling (`score_rows` stores `said`), so feeding
+    # it back strips the namespace a second time: `workflow` and `issue` are each declared
+    # on two kinds, so a row the run RESOLVED correctly comes back "ambiguous" and
+    # surfaces as a phantom miss — a correct classification rendered as a misfile. The
+    # resolved key is recorded beside it; prefer it, and fall back for the older format
+    # that predates it.
+    by_id = {it.get("id"): (it.get("assigned_resolved_to") or it.get("assigned", ""))
+             for it in (data.get("items") or [])}
     census = None
     if by_id and all(r["id"] in by_id for r in scoped):
         census = kind_oracle.score_rows(
             scoped, [by_id[r["id"]] for r in scoped], kinds)
+    elif by_id:
+        # ⚠️ The scope guard above walks the RUN's miss list, so it catches an `ALL`
+        # oracle read with `--only-doc S1` but NOT the reverse: an S1 run read as ALL
+        # has every one of its misses inside the wider scope, so nothing is unreadable
+        # — the file's per-row assignments simply do not cover it. That used to fall
+        # through to the legacy header, which then told the reader the JSON carries no
+        # per-row assignments at all (measured: 45 are present).
+        raise SystemExit(
+            f"kind_miss_decisions: this oracle JSON's per-row assignments do not cover "
+            f"--only-doc {args.only_doc!r} ({len(by_id)} row(s) recorded; "
+            f"{sum(1 for r in scoped if r['id'] not in by_id)} of the scope's "
+            f"{len(scoped)} unassigned). Score and read the SAME scope: re-run the oracle "
+            f"with --only-doc {args.only_doc!r}, or pass the flag it actually scored.")
 
     # ⛔ ONE POPULATION: the header's census and the blocks below must be the SAME
     # rows. `data["misses"]` is the run's scoring against the menu it RECORDED; the
     # census re-scores those same assignments against the CURRENT vocabulary, so as
     # soon as the roster moves the two disagree and the header counts rows it never
-    # renders — which is a ruling document that withholds misses it just counted.
-    # MEASURED on the committed baseline re-scored in the current format: the header
-    # read "14 in-vocabulary misses … 11 unrated" over 9 blocks (5 counted, withheld).
+    # renders — a ruling document that withholds misses it just counted.
+    # MEASURED on this baseline re-scored against the 48-kind menu it records: the file
+    # then holds 9 misses, while the census of the SAME assignments against the current
+    # vocabulary finds 14 — so the header counts 14 rows and renders 9 (5 withheld).
     # Unrated rows are rendered too: they are recall questions the owner rules on, not
     # exclusions. Ordered by the ladder, so a roster that has not moved renders the
     # same blocks in the same order as before.
@@ -252,6 +286,14 @@ def main(argv=None) -> int:
         got_full = got_key or m["assigned"]
         gold_def = definition(row["kind"], gold_key, gold_how)
         got_def = definition(m["assigned"], got_key, got_how)
+        # Similarity is measured on the DEFINITION when the kind resolves, and on the
+        # rendered note only when it does not — the note is what a reader sees, but a note
+        # naming a SUCCESSOR must not make that successor a "competing kind": it is the
+        # replacement, so it is excluded from the set below.
+        gold_succ = successor_key(row["kind"], gold_key)
+        got_succ = successor_key(m["assigned"], got_key)
+        gold_desc = kinds.get(gold_key or "") or gold_def
+        got_desc = kinds.get(got_key or "") or got_def
         gold_alias = (("  - *ladder spelling:* `" + clean(row["kind"])
                        + "` — not a declared kind key; resolved to the key above")
                       if gold_how == "alias" else None)
@@ -273,9 +315,9 @@ def main(argv=None) -> int:
 
         sims = sorted(
             (
-                (max(jac(gold_def, d), jac(got_def, d)), k, d)
+                (max(jac(gold_desc, d), jac(got_desc, d)), k, d)
                 for k, d in kinds.items()
-                if k not in (gold_full, got_full)
+                if k not in (gold_full, got_full, gold_succ, got_succ)
             ),
             reverse=True,
         )[: args.similar]

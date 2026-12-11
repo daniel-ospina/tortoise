@@ -289,8 +289,9 @@ def test_the_ruling_list_counts_the_blocks_it_renders(monkeypatch, tmp_path):
     vocabulary, while the blocks used to come from the run's own stored `misses`
     (scored against the menu it recorded). Once the roster moves the two disagree:
     MISSES ARE COUNTED AND WITHHELD, so the owner rules on a set smaller than the
-    one the header described. MEASURED on the committed baseline in the current
-    format: "14 in-vocabulary misses … 11 unrated" over 9 blocks.
+    one the header described. MEASURED on this baseline re-scored against the
+    48-kind menu it records: the file then holds 9 misses, while the census of the
+    same assignments against the current vocabulary finds 14.
     """
     from tools import kind_miss_decisions as consumer
 
@@ -318,6 +319,66 @@ def test_the_ruling_list_counts_the_blocks_it_renders(monkeypatch, tmp_path):
     assert header == blocks - unrated_blocks, (
         "the header's in-vocabulary count must equal the blocks that document it",
         text)
+
+
+def test_a_resolved_assignment_is_not_re_scored_from_its_bare_spelling(tmp_path):
+    """The census must re-score the RESOLVED assignment, not the bare one (#15907).
+
+    `score_rows()` records `assigned` as the bare spelling, so feeding it back into
+    `score_rows()` strips the namespace twice: `workflow`/`issue` are each declared on
+    two kinds, and a row the run RESOLVED correctly comes back "ambiguous" — a
+    correct classification rendered as a misfile the owner then has to rule on.
+    """
+    from tools import kind_miss_decisions as consumer
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(
+        "| # | source § | item text | lane | family | kind |\n"
+        "|---|---|---|---|---|---|\n"
+        "| 1 | S1 §1 | alpha | A | f | `core:workflow` |\n")
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": 48,
+        "misses": [],
+        "items": [{"id": 1, "assigned": "workflow",
+                   "assigned_resolved_to": "core:workflow"}],
+    }))
+
+    out = tmp_path / "misfiles.md"
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "S1", "--out", str(out)])
+    text = out.read_text()
+
+    assert "## missed" not in text, text
+    assert "0 in-vocabulary misses" in text, text
+
+
+def test_reading_one_document_as_ALL_refuses_instead_of_misdescribing(tmp_path):
+    """An S1 run read as `--only-doc ALL` must refuse, not fall through (#15907).
+
+    The guard walks the run's own miss list, which catches an `ALL` oracle read as S1
+    but not the reverse: an S1 run's misses all sit inside the wider scope, so they are
+    all readable and the file's per-row assignments simply do not cover it. That used to
+    reach the legacy header and tell the reader the JSON carries NO per-row assignments
+    — a claim the file itself contradicts.
+    """
+    from tools import kind_miss_decisions as consumer
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(SYNTHETIC_LADDER)
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": 48,
+        "misses": [],
+        "items": [{"id": 1, "assigned": "core:other"},
+                  {"id": 2, "assigned": "core:other"}],
+    }))
+
+    with pytest.raises(SystemExit) as exc:
+        consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                       "--only-doc", "ALL", "--out", str(tmp_path / "x.md")])
+    assert "--only-doc" in str(exc.value)
+    assert "do not cover" in str(exc.value)
 
 
 def test_a_document_kind_is_not_reported_as_out_of_vocabulary(tmp_path):

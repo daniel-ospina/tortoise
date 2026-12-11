@@ -19,7 +19,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — The bridge is split three ways: SlackRouter (@mention routing and channel posting), HealthMonitor (process health, sole writer of session state) and Coordinator (reads GitHub and `/status`, escalates, never spawns).
 - **classified as** — `architecture`
-  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
+  - *definition:* *(RETIRED since this run — its declared successor is `product-strategy:component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
@@ -34,7 +34,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — The Coordinator never spawns an agent; it posts a Slack message and each agent's own trigger spawns it on the @mention, which is what keeps every non-coordinator agent trigger-based.
 - **classified as** — `architecture`
-  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
+  - *definition:* *(RETIRED since this run — its declared successor is `product-strategy:component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
@@ -49,7 +49,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Coordinator state lives in one JSON file written atomically (temp file → rename) by the coordinator alone, and agents never write to it.
 - **classified as** — `architecture`
-  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
+  - *definition:* *(RETIRED since this run — its declared successor is `product-strategy:component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
@@ -64,7 +64,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Failures are isolated per service: with GitHub down the Slack checks still run; with `/status` down stuck detection and reassignment are skipped entirely while agents keep working.
 - **classified as** — `architecture`
-  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
+  - *definition:* *(RETIRED since this run — its declared successor is `product-strategy:component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
@@ -79,7 +79,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Routing is rule-based rather than LLM-based, chosen for determinism and to avoid the coordination-failure category.
 - **classified as** — `architecture`
-  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
+  - *definition:* *(RETIRED since this run — its declared successor is `product-strategy:component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `core:decision`
   - *definition:* A commitment event — a choice made with reasons that resolves confidence
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
@@ -109,7 +109,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Roles are templates rather than named agents: one CMO template is instantiated per team and only team config (channel, project, humans) differs.
 - **classified as** — `architecture`
-  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
+  - *definition:* *(RETIRED since this run — its declared successor is `product-strategy:component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
@@ -139,7 +139,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Health checks poll the agent PID with `kill(pid, 0)` every 5 s, and three consecutive failures mark the agent crashed.
 - **classified as** — `architecture`
-  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
+  - *definition:* *(RETIRED since this run — its declared successor is `product-strategy:component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
@@ -154,7 +154,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Localhost-only auth is a Phase-1 decision justified by same-host deployment adding no new attack surface.
 - **classified as** — `architecture`
-  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
+  - *definition:* *(RETIRED since this run — its declared successor is `product-strategy:component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `core:decision`
   - *definition:* A commitment event — a choice made with reasons that resolves confidence
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
@@ -364,7 +364,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — The component topology drawn as an ASCII box diagram.
 - **classified as** — `architecture`
-  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
+  - *definition:* *(RETIRED since this run — its declared successor is `product-strategy:component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
