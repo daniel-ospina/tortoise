@@ -1947,29 +1947,39 @@ def test_the_dash_m_invocation_the_refusal_names_actually_resolves(path: Path):
     )
 
 
-#: The tools whose refusal this change wrote, and whose message names a `--help` form.
-#: A RATCHET, not an exclusion list: `test_the_help_form_a_refusal_names_actually_resolves`
-#: asserts every member DOES name `--help` and that the form resolves, so a new guard that
-#: adopts `--help` is added here with its row. The corpus-wide version of this leg is NOT
-#: here on purpose — see that test's docstring and #11533.
-PRINT_HELP_ADVICE = (
-    "tools/dump_s2_prompt.py",
-    "tools/kind_arm.py",
-    "tools/kind_menu_experiment.py",
-    "tools/kind_miss_decisions.py",
-    "tools/kind_ontology_audit.py",
-    "tools/kind_oracle.py",
-    "tools/operating_model_probe.py",
-    "tools/s1_survival.py",
-    "tools/s1_sweep.py",
-)
+def _help_advice_corpus() -> list[str]:
+    """Rels whose #5128 refusal names a `<path> --help` form — DERIVED, never enumerated.
+
+    A refusal may legitimately name its own flags (`--check`, `--apply`, `--offline`,
+    `[--check|--json]`), so a corpus-wide "no flag but `--help`" rule reds correct rows. But
+    for the rows that DO name `--help` the claim is uniform and cheap to prove: that form
+    must resolve. Deriving the list keeps it honest in both directions — a guard that adopts
+    `--help` joins without an edit here, and one that stops naming it leaves.
+    """
+    out: list[str] = []
+    for path in _corpus():
+        rel = _rel(path)
+        try:
+            guard = _guard_or_fail(path)
+        except AssertionError:
+            # A malformed guard reds on the census's own row; this list is not the place
+            # to report it, and collection must not abort on it.
+            continue
+        texts = [
+            node.value
+            for node in ast.walk(guard)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        ]
+        if any(f"uv run python {rel}" in t and "--help" in t for t in texts):
+            out.append(rel)
+    return sorted(out)
 
 
-@pytest.mark.parametrize("rel", PRINT_HELP_ADVICE)
+@pytest.mark.parametrize("rel", _help_advice_corpus())
 def test_the_help_form_a_refusal_names_actually_resolves(
     rel: str, monkeypatch, capsys,
 ):
-    """★ #15753 review (round 5-6): the `--help` SUFFIX was a claim no leg read.
+    """★ #15753 review (rounds 5-7): the `--help` SUFFIX was a claim no leg read.
 
     `test_guard_refuses_an_old_interpreter_and_passes_the_floor` pins that a refusal NAMES
     an invocation, and it asserts the `uv run python <path>` PREFIX is present — a prefix
@@ -1980,19 +1990,18 @@ def test_the_help_form_a_refusal_names_actually_resolves(
 
     Pinned by PROVING the claim, the way
     `test_the_dash_m_invocation_the_refusal_names_actually_resolves` (#5136) proves the
-    `-m` form: run what the message names. Every occurrence of the invocation is graded,
-    because a second copy is how a leftmost `search` becomes a false PASS (the defect this
-    file already records at finding 3 of the #11754 review).
+    `-m` form: run what the message names. Every occurrence of the invocation is graded —
+    a second copy is how a leftmost `search` becomes a false PASS (the defect this file
+    already records at finding 3 of the #11754 review), and a placeholder (`…`,
+    `[--check|--json]`) beside a bad flag must not excuse the flag, so the FLAG tokens are
+    checked before any placeholder exemption applies.
 
-    ⛔ Only this change's rows are held to it, and the reason is measured, not assumed. A
-    corpus-wide leg was written first and withdrawn: a refusal may legitimately name its own
-    FLAGS (`--check`, `--apply`, `--offline`, `[--check|--json]`), so a corpus-wide flag rule
-    reds correct rows, and a corpus-wide `--help` execution has nothing to prove on the
-    messages that name no `--help`. What IS wrong in the corpus is a different, pre-existing
-    root: 3 bare-form rows name an invocation that exits 2 on argparse's own usage error
-    (`tools/capstone_ledger.py`, `tools/ci_runner_labels.py`,
-    `tools/substrate_map_check.py`) — the #5128 harm, already tracked as #11533, not
-    something a dependency bump should turn into a red wall.
+    ⛔ Not every refusal is held to it. A refusal may name its own flags, and 3 bare-form
+    rows name an invocation that exits 2 for reasons that are NOT a message defect —
+    hand-rolled usage parsers and state verdicts, measured rather than assumed
+    (`tools/substrate_map_check.py`, `tools/ci_runner_labels.py`,
+    `tools/capstone_ledger.py`). Pre-existing, tracked as #11533, and not something a
+    dependency bump should turn into a red wall.
     """
     path = ROOT / rel
     guard = _guard_or_fail(path)
@@ -2008,19 +2017,22 @@ def test_the_help_form_a_refusal_names_actually_resolves(
         re.finditer(rf"uv run python {re.escape(rel)}(?P<suffix>(?: [^\s`]+)*)", message)
     )
     assert named, f"{rel}: the refusal names no `{rel}` invocation at all"
-    graded = 0
+    proved = 0
     for match in named:
         tokens = match.group("suffix").split()
-        if not tokens or any(t == "…" or "<" in t for t in tokens):
+        # ⛔ THE FLAGS ARE CHECKED FIRST. A placeholder or a subcommand in the same suffix
+        # must not exempt a bad flag: `--bogus …` and `… --bogus` are the same defect.
+        flags = [t for t in tokens if t.startswith("-")]
+        if not flags:
             # The BARE form (the tool's normal run) or a placeholder for required
-            # arguments: neither is a claim about a flag, and neither is executed.
+            # arguments: no flag claim here, and nothing this leg may execute.
             continue
-        assert tokens == ["--help"], (
-            f"{rel}: the refusal names `…{rel} {' '.join(tokens)}` — a form this leg cannot "
-            "certify without performing the tool's real work. A refusal names either "
-            "`--help` or the bare path."
+        assert flags == ["--help"], (
+            f"{rel}: the refusal names `…{rel} {' '.join(tokens)}`, and the only FLAG form "
+            "a refusal may name is `--help`. Any other flag is an invocation whose success "
+            "nobody has measured, and this leg will not run a tool's real work to find out."
         )
-        graded += 1
+        proved += 1
         probe = subprocess.run(
             [sys.executable, str(path), "--help"],
             cwd=ROOT,
@@ -2033,7 +2045,40 @@ def test_the_help_form_a_refusal_names_actually_resolves(
             f"{probe.returncode} — the advice is a second unattributed error:\n"
             f"{probe.stderr[-800:]}"
         )
-    assert graded, f"{rel}: not a `--help` row — drop it from PRINT_HELP_ADVICE"
+    assert proved, f"{rel}: derived as a `--help` row but names none — the derivation is wrong"
+
+
+#: The nine refusals THIS CHANGE wrote, every one of which names a `--help` form. Coverage
+#: stays DERIVED (`_help_advice_corpus`), so this is not an allowlist — it exists only so that
+#: a guard silently reverting to the bare path reds, instead of quietly leaving the derived set
+#: and taking its row with it (round 6 measured exactly that hole in an enumerated tuple).
+_HELP_ADVICE_THIS_CHANGE_WROTE = (
+    "tools/dump_s2_prompt.py",
+    "tools/kind_arm.py",
+    "tools/kind_menu_experiment.py",
+    "tools/kind_miss_decisions.py",
+    "tools/kind_ontology_audit.py",
+    "tools/kind_oracle.py",
+    "tools/operating_model_probe.py",
+    "tools/s1_survival.py",
+    "tools/s1_sweep.py",
+)
+
+
+def test_the_new_guards_still_name_the_help_form():
+    """The derivation is the coverage; this is the half a derivation cannot see.
+
+    A parametrized set built FROM the refusal messages cannot red when a message stops
+    naming the form — the row simply disappears. These nine guards are the ones this change
+    wrote, so they are held to the claim they were written with.
+    """
+    derived = set(_help_advice_corpus())
+    missing = [rel for rel in _HELP_ADVICE_THIS_CHANGE_WROTE if rel not in derived]
+    assert not missing, (
+        f"{missing}: the refusal no longer names a `--help` form. The bare path is the shape "
+        "#15753 was filed for when the tool has required arguments — name `--help`, or add "
+        "the tool's real invocation to the census's proven set."
+    )
 
 
 def test_expected_invocation_matches_the_working_form():
