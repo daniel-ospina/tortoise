@@ -604,10 +604,23 @@ def main(argv: list[str] | None = None) -> int:
         # ⛔ ONE SOURCE FOR THE OUTCOME WORDING (review P3, #15887). The workflow step used to print
         # `— reopened` for every rc 3, including a STAND_DOWN, which reverses nothing: a run log
         # asserting a mutation that did not happen. The tool knows the outcome; the caller does not.
-        if decision.outcome == REOPENED:
+        # ⛔ AND `--dry-run` IS A THIRD STATE (review P3, #15887 round 4): branching on the outcome
+        # alone announced a REOPEN on a run that wrote nothing. `--annotate` is documented as the
+        # workflow's surface, and a surface that can lie under a documented flag is the one place this
+        # file may not. Four sentences, spelled out rather than assembled, and NO bare `else` — an
+        # earlier cut ended with one and announced a stand-down on `already-handled` runs.
+        if decision.outcome == REOPENED and args.dry_run:
+            print(f"::notice title=partial-close-guard::issue #{decision.issue} WOULD be reopened — "
+                  f"a merge closed it claiming only some of its rows, and the unclaimed rows would "
+                  f"be named in the comment. Dry run: nothing was written.")
+        elif decision.outcome == REOPENED:
             print(f"::notice title=partial-close-guard::issue #{decision.issue} was closed by a "
                   f"merge claiming only some of its rows — REOPENED, and the unclaimed rows are "
                   f"named in the comment")
+        elif decision.outcome == STAND_DOWN and args.dry_run:
+            print(f"::notice title=partial-close-guard::issue #{decision.issue} was closed again by "
+                  f"a merge claiming only some of its rows — the guard WOULD stand down (an earlier "
+                  f"reopen already covered a partial close here). Dry run: nothing was written.")
         elif decision.outcome == STAND_DOWN:
             print(f"::notice title=partial-close-guard::issue #{decision.issue} was closed again by "
                   f"a merge claiming only some of its rows — an earlier reopen already covered a "

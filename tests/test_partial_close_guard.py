@@ -432,6 +432,15 @@ def test_the_actions_notice_never_claims_a_reopen_that_did_not_happen(seam, caps
     assert _run(argv=("--annotate",)) == G.RC_PARTIAL
     assert "REOPENED" in capsys.readouterr().out
 
+    # ⛔ AND A DRY RUN IS A THIRD STATE (review P3, round 4): the notice branched on the outcome
+    # alone, so `--dry-run --annotate` announced a REOPEN on a run that wrote nothing — the same
+    # falsehood one branch over, on the surface documented as the workflow's.
+    fake = seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)})
+    assert _run(argv=("--annotate", "--dry-run")) == G.RC_PARTIAL
+    out = capsys.readouterr().out
+    assert fake.writes == []
+    assert "REOPENED" not in out and "WOULD be reopened" in out
+
 
 def test_the_reopen_precedes_the_comment(seam):
     """ORDER IS THE SAFETY PROPERTY, not a preference.
