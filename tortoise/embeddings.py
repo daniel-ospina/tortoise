@@ -2385,10 +2385,14 @@ def _in_replay_scope() -> bool:
     on, and its vector is repairable from the graph); replay may not.
 
     ⛔ READ THE WINDOW, NOT THE INNERMOST LANE. `projection.replay_window_open()`
-    is depth-based (`_RAW_QUERY_CLOSED_DEPTH`, set by `_handle_only_write_scope`,
-    which is what `_replay_write_scope()` returns) because the lane reasons live
-    in ONE ContextVar and an INNER scope SHADOWS the outer one — the same trap
-    that function's own docstring documents for `#9553`. MEASURED on the previous
+    is depth-based (`_REPLAY_WINDOW_DEPTH`, raised by
+    `_handle_only_write_scope(..., replay=True)`, which is what
+    `_replay_write_scope()` returns) because the lane reasons live in ONE
+    ContextVar and an INNER scope SHADOWS the outer one — the same trap
+    that function's own docstring documents for `#9553`. ⛔ It is NOT the other
+    depth: `_RAW_QUERY_CLOSED_DEPTH` answers "is the public raw-query lane
+    closed?", which is true for every HANDLE-ONLY lane including an eviction.
+    MEASURED on the previous
     shape of this function, which compared `_CACHE_WRITE_AUTHORIZED` against
     `_REPLAY_WRITE_LANE` directly: inside an open replay window, nesting
     `_graph_metadata_write_scope("schema-ddl")`,

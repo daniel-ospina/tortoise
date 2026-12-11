@@ -64672,24 +64672,58 @@ class TortoiseSDK:
         The cap counts BYTES (a text-mode read(n) caps CHARACTERS — a
         TOCTOU-grown multibyte file could allocate ~4× the cap); the bounded
         buffer is incrementally UTF-8-decoded with universal-newline
-        translation and hashed as TEXT. Returns (text, error_reason|None):
-        over-limit → (None, 'size'); truncation mid-multibyte-sequence →
-        decode failure → (None, 'decode') — never a truncated-buffer hash
-        reaching hash_text. This is the SINGLE read (pin c): the returned
-        buffer is BOTH hashed and parsed.
+        translation and hashed as TEXT. Returns ``(text, error_reason, raw)``:
+        over-limit → ``(None, 'size', None)``; not UTF-8 → ``(None, 'decode',
+        raw)`` — never a truncated-buffer hash reaching hash_text. This is the
+        SINGLE read (pin c): the returned buffer is BOTH hashed and parsed.
+
+        ⛔ ``raw`` IS RETURNED EVEN ON A DECODE FAILURE (#14718), and that is the
+        whole point of the third element: a PDF or a DOCX does not decode as
+        UTF-8, and the bytes are the only thing a document parser can read. A
+        second ``open()`` on the failure path would break pin (c) — the buffer
+        that gets PARSED and the buffer that gets HASHED must be the same one,
+        or a file that changed between the two reads files a hash of content it
+        never filed.
         """
         with open(path, "rb") as f:
             buf = f.read(max_bytes + 1)
         if len(buf) > max_bytes:
-            return None, "size"
+            return None, "size", None
         try:
             text = buf.decode("utf-8")
         except UnicodeDecodeError:
-            return None, "decode"
+            return None, "decode", buf
         # universal-newline translation (matches compute_file_hash's text-mode
         # read — the canonical hash is CRLF-immune, §4.5).
         text = text.replace("\r\n", "\n").replace("\r", "\n")
-        return text, None
+        return text, None, buf
+
+    def _index_parse_document(self, raw: bytes, filename: str):
+        """Parse a binary document's bytes into text — the #14718 seam.
+
+        Returns ``(parsed, refusal)``: exactly one of the two is not ``None``.
+        The refusal is the ``(reason, message, retryable)`` triple the per-file
+        unit reports, so a scanned PDF settles the item with
+        ``scanned_pdf_no_text`` instead of the old, useless "non-UTF-8 content"
+        — a NAMED refusal a customer can act on, which is the issue's headline
+        acceptance criterion (and never a silently empty document: an empty
+        body looks like a successful ingest from every surface the customer can
+        see).
+
+        ⛔ A document that is not PDF/DOCX/HTML keeps the historical
+        ``decode`` refusal rather than becoming ``unsupported_format`` — the two
+        are different promises. ``decode`` is this pipeline's own contract ("we
+        index UTF-8 text") and existing corpora hold files that fail it;
+        ```unsupported_format`` would claim we looked for a document format and
+        did not find one, which is only true for the formats we parse.
+        """
+        from . import doc_parser
+
+        try:
+            parsed = doc_parser.parse_document_bytes(raw, filename=filename)
+        except doc_parser.DocumentParseError as exc:
+            return None, (exc.reason, str(exc), exc.retryable)
+        return parsed, None
 
     def _index_gate_read(self, url: str, event_id: str | None,
                          doc_id: str | None) -> dict:
@@ -64859,7 +64893,7 @@ class TortoiseSDK:
 
         # ── single read (pin c): bounded binary read → decode → hash+parse ──
         try:
-            text, read_err = self._index_read_file(abs_path, max_bytes)
+            text, read_err, raw = self._index_read_file(abs_path, max_bytes)
         except IsADirectoryError:
             return _fail("IsADirectoryError: entry named *.md is a directory",
                          retryable=False, cause="structural")
@@ -64874,9 +64908,52 @@ class TortoiseSDK:
                 f"file grew past the size guard between stat and read "
                 f"(layer-2 bounded read, {max_bytes} bytes) — failed closed",
                 retryable=False, cause="size")
+        # ── #14718: a DOCUMENT is parsed; text is indexed as it always was ──
+        # Two doors lead here, and both are content-driven rather than
+        # extension-driven (``doc_parser.detect_document_format`` decides):
+        #
+        #   1. the bytes did not decode as UTF-8 — the old blanket refusal. A
+        #      PDF and a DOCX land here, and they used to be REFUSED with
+        #      "non-UTF-8 content (decode failure)" no matter what they were.
+        #   2. the bytes DID decode, and the file's NAME declares a document
+        #      format. Markup that decodes as text is not text: filing it raw
+        #      puts every ``<script>``, every ``class="…"`` and the site's
+        #      navigation into the graph as though a customer had written it. A
+        #      ``.md`` carrying an inline ``<table>`` is not declared, so it
+        #      keeps its raw form (the extractor reads the markdown).
+        #
+        # The name test is ``doc_parser.declares_document_format`` — the format
+        # module's own answer (case-insensitive so uppercase ``.HTML`` refs
+        # entering through the bulk route are parsed rather than filed raw,
+        # while the directory walker still enforces ``index_walk``'s own filter).
+        from . import doc_parser
         if read_err == "decode":
-            return _fail("non-UTF-8 content (decode failure) — never hashed",
-                         retryable=False, cause="decode")
+            parsed, refusal = self._index_parse_document(raw, abs_path)
+            if refusal is not None:
+                reason, message, retryable = refusal
+                if reason == doc_parser.REASON_UNSUPPORTED:
+                    # Not a document format we parse — the historical refusal,
+                    # byte-for-byte, so an existing corpus's failures do not
+                    # change meaning under this change.
+                    return _fail(
+                        "non-UTF-8 content (decode failure) — never hashed",
+                        retryable=False, cause="decode")
+                return _fail(message, retryable=retryable, cause="parse")
+            text = parsed.text
+            out["format"] = parsed.format
+            if parsed.page_count is not None:
+                out["pageCount"] = parsed.page_count
+            if parsed.warnings:
+                out["parseWarnings"] = list(parsed.warnings)
+        elif read_err is None and doc_parser.declares_document_format(abs_path):
+            parsed, refusal = self._index_parse_document(raw, abs_path)
+            if refusal is not None:
+                _reason, message, retryable = refusal
+                return _fail(message, retryable=retryable, cause="parse")
+            text = parsed.text
+            out["format"] = parsed.format
+            if parsed.warnings:
+                out["parseWarnings"] = list(parsed.warnings)
         content_hash = hash_text(text)
         frontmatter = parse_frontmatter(text)
 

@@ -119,6 +119,27 @@ dependencies = [
     # silently. The [crypto] extra is required for ES256/RS256 JWKS verify
     # (cryptography is already pinned via joserfc/backups).
     "pyjwt[crypto]>=2.13,<3",
+    # ── document parsing (#14718) — the bulk route files PDF/DOCX/HTML, not
+    # only UTF-8 text (tortoise/doc_parser.py). Both are PURE PYTHON with a
+    # permissive licence, and both choices are licence/architecture decisions
+    # rather than convenience:
+    #
+    # pypdf (BSD-3-Clause) for PDF. MuPDF/PyMuPDF is AGPL-3.0 and is refused on
+    # licence grounds alone against this repo's BUSL-1.1 — not on quality. A
+    # hand-rolled PDF text extractor is not a real option: object streams, xref
+    # chains and font CMaps are the whole problem.
+    #
+    # beautifulsoup4 (MIT) + the stdlib `html.parser` (no `lxml` native build)
+    # for HTML. Real customer HTML is malformed, and a hand-rolled tag walker is
+    # the thing that silently keeps `<script>` boilerplate.
+    #
+    # ⛔ DOCX deliberately adds NO dependency: python-docx pulls `lxml` and
+    # offers no way to bound what it decompresses, and a DOCX is a ZIP — the one
+    # format where a few KB expands to GBs. `tortoise/doc_parser.py` reads the
+    # archive with stdlib `zipfile`, applies the decompression bound BEFORE any
+    # XML is trusted, then walks `word/document.xml`.
+    "pypdf>=5.0",
+    "beautifulsoup4>=4.12",
 ]
 
 [project.scripts]

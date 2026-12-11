@@ -48,18 +48,17 @@ from __future__ import annotations
 
 import sys
 
-# #5128: this repo's floor is 3.12 — an older interpreter must refuse here with
-# an ATTRIBUTED message (D9 shape), not fail obscurely on first use.
 if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/s1_survival.py requires Python >= 3.12 (got "
         f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
-        f"`uv run python tools/s1_survival.py --help`"
+        f"`uv run python tools/s1_survival.py`"
     )
 
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 
 #: content words ignored by the overlap matcher
