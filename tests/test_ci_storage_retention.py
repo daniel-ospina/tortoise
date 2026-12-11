@@ -976,6 +976,70 @@ class TestPackageRetention:
         assert seen["pages"] == 2, "a SHORT page ends the walk; there is no third request"
         assert entry["truncated"] is False and report["truncated"] is False
 
+    def test_hitting_the_page_bound_is_REPORTED_and_does_not_taint_the_next_package(
+        self, monkeypatch
+    ):
+        """The 50-page bound has to be VISIBLE (`truncated`), because the alternative is a
+        report that reads as the whole population when the tail was never read. And it is
+        a PER-PACKAGE fact: a shared flag would mark every later package TRUNCATED and
+        send an operator to re-run for a package that was read whole. Both live in exactly
+        the path that had no coverage.
+        """
+        full_page = [self._version(i, "2026-12-10T00:00:00Z") for i in range(1, 101)]
+        pages_read = {"pkg": ""}
+
+        def paged(method, path, *, token=None, timeout=60.0, retries=2, deadline=None):
+            if "/versions" not in path:
+                return 200, {"owner": {"type": "User"}}
+            # `big` always answers a FULL page, so its walk runs to the bound; `small`
+            # answers one short page and must come back un-truncated despite that.
+            if "big" in path:
+                return 200, full_page
+            pages_read["pkg"] = "small"
+            return 200, [self._version(9, "2026-01-01T00:00:00Z")]
+
+        monkeypatch.setattr(P, "_request", paged)
+        report = P.prune_packages("o/r", token="t", packages=["big", "small"], keep=1, apply=False)
+        big, small = report["packages"]
+        assert big["truncated"] is True, "a full last page at the bound means the tail exists"
+        assert report["truncated"] is True, "the scope summary needs to carry it too"
+        assert big["versions"] == 5000, "the walk stops AT the bound, not before it"
+        assert small["truncated"] is False, (
+            "`small` was read whole — a shared report-level flag would wrongly mark it "
+            "TRUNCATED and send the operator to re-run for nothing"
+        )
+
+    def test_an_exhausted_deadline_stops_the_packages_arm_without_fabricating_failures(
+        self, monkeypatch
+    ):
+        """The packages arm is the only scope with no delete cap, so the clock is its only
+        bound. Past it, no DELETE may be attempted and NONE may be recorded as a refusal:
+        `DeadlineReached` exists precisely so the bound is not misread as "the API refused
+        my delete" (which reds the tick for honouring its own bound).
+        """
+        page = [self._version(i, "2026-12-10T00:00:00Z") for i in range(1, 101)]
+        deletes = {"n": 0}
+
+        def routed(method, path, *, token=None, timeout=60.0, retries=2, deadline=None):
+            if "/versions" not in path:
+                return 200, {"owner": {"type": "User"}}
+            if method == "DELETE":
+                deletes["n"] += 1
+                raise AssertionError(f"a DELETE was attempted past the deadline: {path}")
+            return 200, page
+
+        monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
+        monkeypatch.setattr(P, "_request", routed)
+        report = P.prune_packages(
+            "o/r", token="t", packages=["img"], keep=1, apply=True, deadline=-1.0
+        )
+        assert report["deadline_hit"] is True, "an exhausted deadline must be reported"
+        assert deletes["n"] == 0, "the bound must stop the loop BEFORE any mutation"
+        assert report["failure_count"] == 0, (
+            "a delete that was never attempted is not an API refusal — counting it reds "
+            "the tick for honouring its own bound"
+        )
+
 
 # ── 6. the exit-code contract (a caller acts on this, not on prose) ──────────
 
@@ -1058,15 +1122,21 @@ class TestExitCodes:
         ],
     )
     def test_a_degenerate_bound_is_a_usage_error_not_a_silent_no_op(self, flag, value, monkeypatch):
-        """All three bounds are free-text `workflow_dispatch` inputs, and each failed
-        SILENTLY. `--max-deletes 0` makes `while deleted < max_deletes` false on entry:
-        exit 0, `truncated: False`, and the summary reports `complete` having drained
-        nothing — an operator reading "plan only" as `max_deletes: 0` instead of
-        `apply: false` gets a permanent no-op indistinguishable from convergence. A
-        non-positive `--run-keep-days` puts the cutoff in the FUTURE, so the drain targets
-        same-day completed runs (main's post-merge runs). A non-positive `--max-seconds` is
-        the same no-op one level up: every scope returns immediately. Exit 2 reds in the
-        shipped workflow, so the typo is loud."""
+        """Two of these bounds are free-text `workflow_dispatch` inputs (`--max-deletes`,
+        `--run-keep-days`), and each failed SILENTLY. `--max-deletes 0` makes
+        `while deleted < max_deletes` false on entry: exit 0, `truncated: False`, and the
+        summary reports `complete` having drained nothing — an operator reading "plan
+        only" as `max_deletes: 0` instead of `apply: false` gets a permanent no-op
+        indistinguishable from convergence. A non-positive `--run-keep-days` puts the
+        cutoff in the FUTURE, so the drain targets same-day completed runs (main's
+        post-merge runs).
+
+        `--max-seconds` is NOT a dispatch input — no workflow passes it
+        (`grep -rn max-seconds .github/workflows/` finds prose only), so it is reachable
+        only from an operator's shell. It is validated for the same reason: the value the
+        shipped jobs run under is the DEFAULT (1200 s), and a human typing `0` there gets
+        the same permanent no-op. Exit 2 reds in the shipped workflow, so the typo is
+        loud."""
         monkeypatch.setenv("GH_TOKEN", "t")
         with pytest.raises(SystemExit) as exc:
             P.main(["--repo", "o/r", "--scope", "runs", flag, value])
