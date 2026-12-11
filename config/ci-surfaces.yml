@@ -180,6 +180,18 @@ version: 1
 # `[]` here, so this delta ADDS no member and no row, and at this head it RETIRES none either — it
 # changes no surviving value, which is why no weight of it is quoted here. Every
 # "this delta's" below is read as the delta of the BASE it was measured on, never as this head's.
+# ⛔ SECTION-SCOPE CORRECTION (#15840) — THIS BANNER GOVERNS EVERY LINE BELOW IT IN THIS BLOCK.
+# EVERY sentence below that reports a REVERSE set difference — "the reverse holds the two suite
+# files `#14948`/ #15732 retires", "the pool SHRINKS by the two suite files", "`tier1` moves",
+# "keys-only-main is the two retired suites" — is the reading of the BASE this branch was cut
+# against, and is VOID at this head, INCLUDING the sentences that spell "at THIS head" or "on this
+# tree": those retirements reached `main` before this branch was cut (PR #15745), so at THIS head
+# BOTH `fast_pool` differences are `[]`, both pools are 1403, `durations` and `tier1` parse EQUAL to
+# `main`'s, and the emission (`12` shards / `907.3 s` / every row `31 m`) is identical to `main`'s.
+# Read a pool difference off `ci_selection.fast_pool` on the two trees you care about, never off
+# these sentences. ⛔ DO NOT "fix" one of them sentence by sentence: a per-sentence repair of this
+# block is the same treadmill the owner ruling of 2026-12-03 deletes in the test suite — a reading
+# stated once, at its measurement, is the whole remedy.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
