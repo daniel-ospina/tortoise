@@ -117,13 +117,21 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: from `mine_knowledge_from_session` to `ingest_knowledge` in `tortoise/__all__.py`: the method
 #: still exists as a public `def` at `28ca66878d7c`, so it now derives as off-surface — 67.
 #: This is NOT a weakened check: the extra row is a real public spelling the declaration no
-#: longer approves, and the typed-reference arm catches every CALL SITE still reaching it — the
-#: five evidence scripts were re-pointed to `ingest_knowledge` in the same commit. (One other
-#: reference, `tests/test_15761_ingest_knowledge.py`'s retirement assertion, was rewritten to
-#: `operator.attrgetter`, which is a real attribute lookup but not a shape that arm reads; it is
-#: not counted as evidence that the arm ran.) The alternative —
-#: deriving the declaration at `SWEEP_BASE` too — would make the map purely historical and would
-#: silently stop catching exactly this class of post-base retirement.
+#: longer approves, and the typed-reference arm catches every call site written as an ATTRIBUTE
+#: ACCESS or a `getattr`-family literal (it does not see `operator.attrgetter`, a non-literal
+#: `getattr`, or a direct `__getattribute__`/dunder call — the untyped-receiver ratchet is what
+#: covers the receivers it cannot type). The five evidence scripts that reached the name were
+#: re-pointed to `ingest_knowledge` in the same commit.
+#: ⛔ THE COMPETING FIX, NAMED: #15862 (`fix/15860-sdk-privatise-rev`) makes
+#: `approved_methods()` read `tortoise/__all__.py` at the rev too, so its map stays at 66 and its
+#: test asserts this name must NOT be in the map; #15840 carries a second copy of that same fix.
+#: Only one may land. THIS one wins, because it also repairs the five call sites #15871 records as
+#: reaching a door that now raises `AttributeError` at runtime — the historical map leaves them
+#: broken and silent. Whichever lands second DROPS its copy rather than hand-resolving: keeping 67
+#: on top of a rev-reading `approved_methods()` re-reds the vacuity guard at 66, and keeping 66 on
+#: top of this map re-reds it at 67.
+#: The alternative — deriving the declaration at `SWEEP_BASE` too — would make the map purely
+#: historical and would silently stop catching exactly this class of post-base retirement.
 SWEEP_NAMES = 67
 
 #: The residue the sweep REFUSED to guess at, pinned as `(rows, digest)` over the sorted rows so
