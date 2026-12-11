@@ -192,7 +192,7 @@ def _token() -> str:
         "ci_storage_prune: no credential. Set GH_TOKEN (or GITHUB_TOKEN) to a token "
         "with 'repo' (or 'public_repo') for --scope runs/caches — reading and deleting "
         "workflow RUNS needs Actions write, NOT the 'workflow' scope, which GitHub "
-        "documents as \"the ability to add and update GitHub Actions workflow files\" — "
+        'documents as "the ability to add and update GitHub Actions workflow files" — '
         "and 'read:packages' ('packages: write' to delete) for --scope packages."
     )
 
@@ -349,9 +349,7 @@ def _iso_days_ago(days: float) -> str:
 # ── scope: workflow runs (the artifact + log drain) ──────────────────────────
 
 
-def _open_pull_request_heads(
-    repo: str, *, token: str, deadline: float | None = None
-) -> set[str]:
+def _open_pull_request_heads(repo: str, *, token: str, deadline: float | None = None) -> set[str]:
     """The head SHAs of every OPEN pull request (bounded, and a refusal is reported).
 
     A refused read raises ``Unmeasured`` rather than returning an empty set: an empty set
@@ -376,7 +374,9 @@ def _open_pull_request_heads(
                 "be told from history. Raise the cap before draining."
             )
         status, payload = _request(
-            "GET", f"/repos/{repo}/pulls?state=open&per_page=100&page={page}", token=token,
+            "GET",
+            f"/repos/{repo}/pulls?state=open&per_page=100&page={page}",
+            token=token,
             deadline=deadline,
         )
         if status != 200 or not isinstance(payload, list):
@@ -430,7 +430,9 @@ def prune_runs(
             truncated = True
             break
         status, payload = _request(
-            "GET", f"/repos/{repo}/actions/runs?{query}&page={page}", token=token,
+            "GET",
+            f"/repos/{repo}/actions/runs?{query}&page={page}",
+            token=token,
             deadline=deadline,
         )
         if status != 200 or not isinstance(payload, dict):
@@ -522,7 +524,7 @@ def prune_runs(
                 truncated = True
                 break
         if truncated:
-            break        # Deleting shifts the page window, so re-read page 1 when THIS page produced a
+            break  # Deleting shifts the page window, so re-read page 1 when THIS page produced a
         # deletion, and advance when it did not. ⛔ The counter is per-PAGE, not
         # cumulative: a page whose rows are all undeletable (queued runs, or newer than
         # the cutoff) must ADVANCE, and testing the running total instead re-reads page 1
@@ -597,7 +599,18 @@ def _cache_usage(repo: str, *, token: str, deadline: float | None = None) -> int
             f"cache usage answered 200 without `active_caches_size_in_bytes` "
             f"(keys: {sorted(payload)[:6]}) — cannot measure the bound"
         )
-    return int(payload["active_caches_size_in_bytes"] or 0)
+    value = payload["active_caches_size_in_bytes"]
+    # ⛔ The KEY's presence is not a MEASUREMENT. A JSON `null` (or a proxy that serialises
+    # it as "") folds to 0 through `int(x or 0)`, which reports `under_target` and exits 0
+    # on an unbounded cache — the same fail-open the guard above names, reached one step
+    # later. Refuse an unmeasurable VALUE exactly as an absent one, so a schema change
+    # cannot turn 10 GB into a green pass.
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise Unmeasured(
+            f"cache usage answered 200 with a non-integer `active_caches_size_in_bytes` "
+            f"({value!r}) — a null/string is UNMEASURED, not zero bytes"
+        )
+    return value
 
 
 def prune_caches(
@@ -768,7 +781,15 @@ def _cache_count(repo: str, *, token: str, deadline: float | None = None) -> int
             f"cache usage answered 200 without `active_caches_count` "
             f"(keys: {sorted(payload)[:6]}) — the eviction floor cannot be applied"
         )
-    return int(payload["active_caches_count"] or 0)
+    count = payload["active_caches_count"]
+    # Same rule one guard up: a `null` count folds to 0 and the eviction floor (`keep_min`)
+    # is then applied against a population of zero.
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise Unmeasured(
+            f"cache usage answered 200 with a non-integer `active_caches_count` "
+            f"({count!r}) — a null/string cannot apply the eviction floor"
+        )
+    return count
 
 
 # ── scope: GHCR package versions ─────────────────────────────────────────────
@@ -789,6 +810,7 @@ def prune_packages(
         "scope": "packages",
         "keep": keep,
         "deadline_hit": False,
+        "truncated": False,
         "packages": [],
         "deleted": 0,
         "dry_run": not apply,
@@ -803,28 +825,56 @@ def prune_packages(
         if deadline is not None and _now() >= deadline:
             report["deadline_hit"] = True
             break
-        status, payload = _request(
-            "GET",
-            f"/{namespace}/{owner}/packages/container/{name}/versions?per_page=100",
-            token=token,
-            deadline=deadline,
-        )
-        if status != 200 or not isinstance(payload, list):
-            # ⛔ 404 IS NOT PROOF OF ABSENCE. GitHub answers 404 — not 403 — for a
-            # package the credential cannot SEE, so folding it to "absent" would report a
-            # clean GHCR pass while pruning nothing (the fail-open this tool refuses). A
-            # readable package with no versions answers 200 [].
-            raise Unmeasured(
-                f"package {name} versions refused (HTTP {status}: {_message(payload)}) — "
-                "404 here means the credential cannot SEE it as readily as it means it "
-                "does not exist; this scope needs read:packages, which a repo "
-                "GITHUB_TOKEN normally has only for repo-linked packages",
-                dict(report),
+        # ⛔ PAGINATED, like the two sibling scopes (caches `range(1, 11)`, runs
+        # `page += 1`). A single `per_page=100` page reports ITS OWN LENGTH as the
+        # package's population, so a package past 100 versions would be pruned from page 1
+        # only while the report published `versions=100` — a capped count that reads as
+        # the whole set, with nothing in the report, summary or exit code saying the tail
+        # was never read. That is the accumulation this scope exists to drain (a year of a
+        # daily-moving `latest` is exactly the shape that reaches it). The enumeration
+        # stays bounded, and hitting the bound is REPORTED (`truncated`), not silently
+        # applied. Each page is checked against the pass deadline for the same reason the
+        # scope-level check above exists.
+        versions: list = []
+        page = 0
+        for page in range(1, 51):  # 5,000 versions is ~4x a year of daily mirror runs
+            if deadline is not None and _now() >= deadline:
+                report["deadline_hit"] = True
+                break
+            status, payload = _request(
+                "GET",
+                f"/{namespace}/{owner}/packages/container/{name}/versions?per_page=100&page={page}",
+                token=token,
+                deadline=deadline,
             )
-        ordered = sorted(payload, key=lambda v: str(v.get("created_at") or ""), reverse=True)
+            if status != 200 or not isinstance(payload, list):
+                # ⛔ 404 IS NOT PROOF OF ABSENCE. GitHub answers 404 — not 403 — for a
+                # package the credential cannot SEE, so folding it to "absent" would
+                # report a clean GHCR pass while pruning nothing (the fail-open this tool
+                # refuses). A readable package with no versions answers 200 [].
+                # A refusal on a LATER page is the same refusal: a partial enumeration
+                # would delete against a set this run cannot certify it has read whole.
+                raise Unmeasured(
+                    f"package {name} versions refused (HTTP {status}: "
+                    f"{_message(payload)}) at page {page} — 404 here means the credential "
+                    "cannot SEE it as readily as it means it does not exist; this scope "
+                    "needs read:packages, which a repo GITHUB_TOKEN normally has only "
+                    "for repo-linked packages",
+                    dict(report),
+                )
+            versions.extend(payload)
+            if len(payload) < 100:
+                break
+        else:
+            # A FULL last page at the bound means the population continues past it.
+            report["truncated"] = True
+        if report.get("deadline_hit"):
+            break
+        ordered = sorted(versions, key=lambda v: str(v.get("created_at") or ""), reverse=True)
         entry = {
             "package": name,
             "versions": len(ordered),
+            "truncated": bool(report.get("truncated")),
             "deleted": 0,
             "kept": [],
             "would_delete": [],
@@ -866,9 +916,7 @@ def prune_packages(
     return report
 
 
-def _package_namespace(
-    repo: str, *, token: str, deadline: float | None = None
-) -> tuple[str, str]:
+def _package_namespace(repo: str, *, token: str, deadline: float | None = None) -> tuple[str, str]:
     """``(owner, "users"|"orgs")`` — the two package namespaces are different endpoints.
 
     A user-owned repository (this one) publishes under ``/users/<owner>/…``; an
@@ -922,10 +970,20 @@ def _emit(report: dict) -> None:
     if packages:
         for entry in packages["packages"]:
             print(
-                f"package: {entry['package']} versions={entry.get('versions', 0)} "
+                f"package: {entry['package']} versions={entry.get('versions', 0)}"
+                f"{' TRUNCATED (re-run)' if entry.get('truncated') else ''} "
                 f"{'would delete' if packages['dry_run'] else 'deleted'}"
                 f"={entry.get('deleted', 0)} status={entry.get('status', 'ok')}"
             )
+        # The scope-level marker too: `truncated` is set by the ENUMERATION bound, which is
+        # per-run and can land before any per-package row exists — the operator's only
+        # signal that the tail was never read must survive that shape.
+        if packages.get("truncated") and not any(
+            entry.get("truncated") for entry in packages["packages"]
+        ):
+            print("package: enumeration TRUNCATED at the page bound (re-run)")
+        if packages.get("deadline_hit"):
+            print("package: DEADLINE hit — pass returned early with its report")
     for scope, body in report.get("unmeasured", {}).items():
         print(f"UNMEASURED {scope}: {body}", file=sys.stderr)
 
@@ -1002,6 +1060,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "--run-keep-days must be > 0 (a non-positive value puts the cutoff in the "
             "future and would delete same-day completed runs)"
+        )
+    # ⛔ The THIRD bound, validated like the two above rather than trusted. `--max-seconds
+    # 0` makes `deadline == now`, so every scope returns on its first check with
+    # `deadline_hit` set and NOTHING examined — and the pass still exits 0, which the
+    # workflow maps to `storage retention: complete`. A dispatch input or a copy-pasted 0
+    # is then a permanent no-op indistinguishable from convergence.
+    if args.max_seconds <= 0:
+        parser.error(
+            "--max-seconds must be > 0 (0 makes every scope return immediately with "
+            "deadline_hit set and still exit 0 — a permanent no-op that reads as "
+            "convergence)"
         )
     if "packages" in scopes and not args.package:
         # A package list is never guessed: this repo publishes two images from two

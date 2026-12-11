@@ -222,8 +222,6 @@ class TestTheDrainIsScheduledAndCannotMintWhatItDeletes:
         to look REDDED the tick while a usage error (a renamed flag) GREWENED it. Each
         file pins its own side; only this pins that they AGREE."""
         body = RETENTION_WORKFLOW.read_text(encoding="utf-8")
-        tool = (ROOT / "tools" / "ci_storage_prune.py").read_text(encoding="utf-8")
-        assert "exit_code = 3" in tool, "the tool's UNMEASURED code moved"
         assert re.search(r'^\s*3\)\s*echo "::warning::', body, re.MULTILINE), (
             "the workflow must map exit 3 (UNMEASURED) to a ::warning:: — an inverted "
             "arm reds every tick on a credential the job cannot mint"
@@ -246,11 +244,20 @@ class TestTheDrainIsScheduledAndCannotMintWhatItDeletes:
         )
         assert "--apply" in prune["run"]
 
-    def test_the_run_is_armed_with_apply_and_reports_a_verdict(self):
+    def test_the_report_path_is_the_one_the_verdict_step_PARSES(self):
+        """The workflow WRITES `prune-report.json` and the verdict step READS it. This is
+        the one cross-step PATH contract left as a text assertion, because a workflow is
+        not executable: if one side is renamed and not the other, the verdict step parses
+        a missing file and the run is red AFTER the deletions. (The ARMED flag is asserted
+        structurally by `test_a_SCHEDULED_tick_arms_the_sweep` above, and the tool's exit
+        codes behaviourally by `TestExitCodes` — those are deliberately NOT re-pinned as
+        source text here, because a legitimate rename would red them with no behaviour
+        change.)
+        """
         body = RETENTION_WORKFLOW.read_text(encoding="utf-8")
-        assert "--apply" in body
-        assert "prune-report.json" in body, (
-            "exit 0 with an EMPTY report is the fail-open this workflow has to close"
+        assert body.count("prune-report.json") >= 2, (
+            "the sweep must write prune-report.json AND the verdict step must parse that "
+            "same path — exit 0 with an EMPTY report is the fail-open this closes"
         )
 
 
@@ -471,8 +478,9 @@ class TestRunsDrain:
         def slow_delete(method, path, *, token=None, timeout=60.0, retries=2, deadline=None):
             if method == "DELETE":
                 clock["t"] += 100.0  # one throttled, retried DELETE
-            return gw(method, path, token=token, timeout=timeout, retries=retries,
-                      deadline=deadline)
+            return gw(
+                method, path, token=token, timeout=timeout, retries=retries, deadline=deadline
+            )
 
         monkeypatch.setattr(P, "_request", slow_delete)
         report = P.prune_runs(
@@ -592,7 +600,9 @@ class TestRunsDrain:
         BEFORE the report was written and the verdict step never ran."""
         pages = {"n": 0}
 
-        def every_delete_refused(method, path, *, token=None, timeout=60.0, retries=2, deadline=None):
+        def every_delete_refused(
+            method, path, *, token=None, timeout=60.0, retries=2, deadline=None
+        ):
             if method == "DELETE":
                 return 500, {"message": "server error"}
             if "/actions/runs" in path:
@@ -787,6 +797,22 @@ class TestCacheBound:
         with pytest.raises(P.Unmeasured):
             P.prune_caches("o/r", token="t", apply=True)
 
+    @pytest.mark.parametrize("null_value", [None, "", "12345"])
+    def test_a_NULL_usage_field_is_unmeasured_not_zero(self, gateway, null_value):
+        """The KEY being present is not a MEASUREMENT. `int(x or 0)` folds a JSON `null`
+        (or a proxy's "") to 0, which reports `under_target` and exits 0 on a 10 GB cache —
+        the same fail-open as a missing key, reached one step later."""
+        gateway(
+            {
+                ("GET", "/actions/cache/usage"): (
+                    200,
+                    {"active_caches_size_in_bytes": null_value, "active_caches_count": 247},
+                )
+            }
+        )
+        with pytest.raises(P.Unmeasured):
+            P.prune_caches("o/r", token="t", apply=True)
+
     def test_a_200_without_the_caches_key_is_unmeasured_not_zero(self, gateway):
         """Folded to `[]`, a 200 without `actions_caches` reports an under-target cache
         and exits 0 on an unreadable one."""
@@ -867,6 +893,34 @@ class TestPackageRetention:
         with pytest.raises(P.Unmeasured):
             P.prune_packages("o/r", token="t", packages=["img"], apply=True)
 
+    def test_versions_are_PAGINATED_so_the_count_is_the_population(self, monkeypatch):
+        """A single `per_page=100` page reports ITS OWN LENGTH as the package's population.
+        A package past 100 versions would then be pruned from page 1 only while the report
+        published `versions=100`, with nothing in the report, summary or exit code saying
+        the tail was never read — the accumulation this scope exists to drain, and the
+        daily-moving `latest` tag in `mirror-images.yml` is exactly the shape that reaches
+        it. Hitting the enumeration bound is REPORTED (`truncated`), not silently applied.
+        """
+        page_one = [self._version(i, "2026-12-10T00:00:00Z") for i in range(1, 101)]
+        tail = [self._version(1000 + i, "2025-01-01T00:00:00Z") for i in range(5)]
+        seen = {"versions": 0, "pages": 0}
+
+        def paged(method, path, *, token=None, timeout=60.0, retries=2, deadline=None):
+            if "/versions" not in path:
+                return 200, {"owner": {"type": "User"}}
+            seen["pages"] += 1
+            return (200, page_one) if seen["pages"] == 1 else (200, tail)
+
+        monkeypatch.setattr(P, "_request", paged)
+        report = P.prune_packages("o/r", token="t", packages=["img"], keep=1, apply=False)
+        entry = report["packages"][0]
+        assert entry["versions"] == 105, (
+            "every version across pages must be enumerated — the count the report publishes "
+            "is the population, not one page's length"
+        )
+        assert seen["pages"] == 2, "a SHORT page ends the walk; there is no third request"
+        assert entry["truncated"] is False and report["truncated"] is False
+
 
 # ── 6. the exit-code contract (a caller acts on this, not on prose) ──────────
 
@@ -941,17 +995,23 @@ class TestExitCodes:
             ("--max-deletes", "-5"),
             ("--run-keep-days", "0"),
             ("--run-keep-days", "-1"),
+            # The THIRD bound, same defect: `deadline == now` returns every scope on its
+            # first check with `deadline_hit` set, examines nothing, and still exits 0 —
+            # which the workflow maps to `storage retention: complete`.
+            ("--max-seconds", "0"),
+            ("--max-seconds", "-1"),
         ],
     )
     def test_a_degenerate_bound_is_a_usage_error_not_a_silent_no_op(self, flag, value, monkeypatch):
-        """Both flags are free-text `workflow_dispatch` inputs, and both failed SILENTLY.
-        `--max-deletes 0` makes `while deleted < max_deletes` false on entry: exit 0,
-        `truncated: False`, and the summary reports `complete` having drained nothing —
-        an operator reading "plan only" as `max_deletes: 0` instead of `apply: false`
-        gets a permanent no-op indistinguishable from convergence. A non-positive
-        `--run-keep-days` puts the cutoff in the FUTURE, so the drain targets same-day
-        completed runs (main's post-merge runs). Exit 2 reds in the shipped workflow, so
-        the typo is loud."""
+        """All three bounds are free-text `workflow_dispatch` inputs, and each failed
+        SILENTLY. `--max-deletes 0` makes `while deleted < max_deletes` false on entry:
+        exit 0, `truncated: False`, and the summary reports `complete` having drained
+        nothing — an operator reading "plan only" as `max_deletes: 0` instead of
+        `apply: false` gets a permanent no-op indistinguishable from convergence. A
+        non-positive `--run-keep-days` puts the cutoff in the FUTURE, so the drain targets
+        same-day completed runs (main's post-merge runs). A non-positive `--max-seconds` is
+        the same no-op one level up: every scope returns immediately. Exit 2 reds in the
+        shipped workflow, so the typo is loud."""
         monkeypatch.setenv("GH_TOKEN", "t")
         with pytest.raises(SystemExit) as exc:
             P.main(["--repo", "o/r", "--scope", "runs", flag, value])
