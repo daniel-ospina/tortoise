@@ -1430,12 +1430,21 @@ def _graph_storage_write_seams(
     if sdk is None or not org_id:
         return meters, None
     try:
+        from .allowance_gate import meter_is_live
         from .projection_eviction import (
             build_production_make_room,
             eviction_armed,
         )
 
-        if not eviction_armed():
+        # ⛔ A PASS THAT CANNOT MOVE THE FIGURE THE GATE READS IS A DESTRUCTIVE
+        # NO-OP (review cycle 11, P2). With `TORTOISE_LIVE_GRAPH_METER=0` the gate
+        # refuses on the durable ledger, which eviction provably cannot move: the
+        # hook would delete real nodes (measured: 7 of 10, a full live org
+        # measurement, one destructive pass per cooldown) and the re-read would
+        # still be over the stop. The hook exists to move THE FIGURE THE GATE
+        # READS, so it is armed only when that figure is the live one — and the
+        # ledger flag alone keeps the pre-#15822 behaviour the pair documents.
+        if not eviction_armed() or not meter_is_live():
             return meters, None
         # ⛔ TWO FLAGS, ONE PRECONDITION: the pass's ORDER comes from the
         # sanctioned usage signal, which is recorded only while

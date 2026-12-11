@@ -955,6 +955,35 @@ def test_an_unopenable_projection_warns_ONCE_and_then_only_debugs(caplog):
         "the repeated failures must stay observable at DEBUG")
 
 
+def test_the_hook_is_NOT_armed_when_the_gate_reads_the_ledger(monkeypatch):
+    """⛔ A destructive pass that cannot move the gate's figure must not be armed.
+
+    With `TORTOISE_LIVE_GRAPH_METER=0` the gate refuses on the DURABLE LEDGER,
+    which eviction provably cannot move. An armed hook would pay a full live org
+    measurement and delete real nodes (measured: 7 of 10, and the re-read still
+    over the stop) for zero benefit — a destructive no-op, and not the
+    "byte-identical to pre-#15822" the flag pair documents. The hook is armed only
+    when the figure the gate reads is the live one.
+    """
+    from tortoise import quota
+
+    monkeypatch.setenv("TORTOISE_PROJECTION_EVICTION_ARMED", "1")
+    monkeypatch.setenv("TORTOISE_LIVE_GRAPH_METER", "0")
+
+    class _ColdSDK:
+        _proj = None
+
+        def _get_proj(self):  # pragma: no cover — it must never be reached
+            raise AssertionError("the ledger path opened a projection")
+
+    meters, hook = quota._graph_storage_write_seams(_ColdSDK(), ORG)
+
+    assert hook is None, (
+        "the eviction hook is armed while the gate reads the ledger — every "
+        "pass would delete nodes and leave the refusal unchanged")
+    assert meters, "the gate still needs its ledger meter"
+
+
 def test_the_kill_switch_restores_the_ledger_meter_and_opens_nothing(monkeypatch):
     """`TORTOISE_LIVE_GRAPH_METER=0` is the pre-#15822 path, byte for byte.
 
@@ -1298,6 +1327,11 @@ def test_an_over_budget_pin_declaration_refuses_the_sweep(wiring, monkeypatch):
     from tortoise import resident_pin
 
     monkeypatch.setenv("TORTOISE_CACHE_MAX_NODES", "100")
+    # ⛔ AN UNRELATED KNOB MUST NOT DISARM THE BUDGET (review cycle 11, P3): the
+    # window is resolved with a known-good batch, so a malformed
+    # `TORTOISE_CACHE_EVICT_BATCH` cannot report the window as unusable and skip
+    # the invariant.
+    monkeypatch.setenv("TORTOISE_CACHE_EVICT_BATCH", "not-a-number")
 
     def _read(graph, *, budget=None):
         # ⛔ THE FAKE IS THE REAL READING'S SHAPE (review cycle 10, P3): a

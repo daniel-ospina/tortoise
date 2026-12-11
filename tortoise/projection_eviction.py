@@ -1668,9 +1668,15 @@ def _run_production_pass(
         window = None
         unusable_bound = None
         try:
-            from .cache_evictor import EvictionPolicy
+            from .cache_evictor import DEFAULT_BATCH, EvictionPolicy
 
-            window = EvictionPolicy.resolve().max_nodes
+            # ⛔ THE WINDOW IS RESOLVED WITH A KNOWN-GOOD BATCH (review cycle 11,
+            # P3): `EvictionPolicy.resolve()` raises for a malformed BATCH too
+            # (`TORTOISE_CACHE_EVICT_BATCH`), and reading the whole policy let an
+            # unrelated variable report the WINDOW as unusable and skip the pin
+            # budget even though `max_nodes` was resolvable — the "inert enforcer"
+            # shape again, reachable from the wrong knob.
+            window = EvictionPolicy.resolve(batch_size=DEFAULT_BATCH).max_nodes
         except Exception as exc:  # classified below, never swallowed
             # ⛔ UNSET AND UNUSABLE ARE DIFFERENT DIAGNOSES, AND THE EXCEPTION TYPE
             # DOES NOT TELL THEM APART (review cycle 10, P3): `EvictionConfigError`

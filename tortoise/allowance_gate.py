@@ -2124,10 +2124,13 @@ def _finite_used(reading: MeterReading, dim: AllowanceDimension,
 #: ⛔ THE GATE'S READING IS DELIBERATELY NOT HANDED OVER (`used` is only logged).
 #: The hook is a MUTATION, and the gate re-reads the meter itself so a hook's word
 #: can never authorise a write. A hook that needs the figure must therefore read it
-#: the way the gate does — ``make_live_graph_storage_meter(org_id)`` on the live
-#: path, ``_graph_storage_mb(org_id)`` only under ``TORTOISE_LIVE_GRAPH_METER=0``
-#: (review cycle 10, P3: naming the ledger alone sends a hook author to the
-#: instrument that produced the #13989 defect); treating the two numbers
+#: the way the gate does — BUILD the door's own meter with the door's own handle
+#: (``make_live_graph_storage_meter(sdk)``) and CALL it with ``org_id``, as
+#: ``quota._graph_storage_write_seams`` does; ``_graph_storage_mb(org_id)`` only
+#: under ``TORTOISE_LIVE_GRAPH_METER=0`` (review cycles 10-11, P3: naming the
+#: ledger alone sends a hook author to the instrument that produced the #13989
+#: defect, and ``make_live_graph_storage_meter(org_id)`` passes the ORG where the
+#: SDK belongs, silently reading the ledger); treating the two numbers
 #: it IS given as (used, target) computes a negative excess and turns an empty pass
 #: into a claimed success (measured — the `#13989` review's P1).
 MakeRoom = Callable[[AllowanceDimension, str, float, float], bool]
