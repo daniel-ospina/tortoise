@@ -11384,11 +11384,14 @@ surfaces:
   # config/ci-surfaces.yml` reads 1. ⛔ The duplicate that a textual auto-merge
   # produced at `e74c5ffa14be0` (count 2) was removed on `main` by `9f51c91e718fb`
   # (#15837) BEFORE this branch merged it, so THIS PR removes nothing here and
-  # must not claim to. ⛔ And the detector is NOT `ci_selection.py --integrity`
-  # (that one reports UNCLASSIFIED test files only, `tools/ci_selection.py`
-  # `integrity()`): a duplicate list entry is reported by
-  # `tools/registry_integrity.py` (`duplicate entry ... at <path>[]`), which is
-  # what the `manifest-integrity` job runs.
+  # must not claim to. ⛔ BOTH drift gates catch a duplicate list entry, and
+  # `manifest-integrity` runs BOTH: `tools/ci_selection.py --integrity` composes
+  # `duplicate_mapping_key_issues()` (which imports `registry_integrity.check`) and
+  # `duplicate_entries()` for the same-surface `merge=union` class, and
+  # `tools/registry_integrity.py` is the walk they share — measured by duplicating
+  # this row in a scratch copy: `--integrity` reds with `manifest drift:
+  # ["... duplicate entry 'test_15691_props_door_marks_dirty.py' at
+  # .surfaces.core[] (lines 4190, 4191)", ...]`, exit 1.
   # #15691 (landed on `main` in 74755375e2, PR #15768, registered NOWHERE): the
   # props door `sdk._update_entity` marks the belief network for recalculation.
   # ⛔ The omission was not cosmetic — a file in NO surface is in no leg, so every

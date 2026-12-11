@@ -1638,3 +1638,40 @@ def test_a_spent_budget_refuses_before_opening_the_record_probe(
         "the spent-budget refusal opened a record connection before returning "
         "— that leaks one connection per attempt on the write door")
     assert wiring["graph"].deleted == [], "a spent budget must not delete"
+
+
+def test_the_record_probe_is_CLOSED_on_every_path_that_opens_it(wiring, monkeypatch):
+    """⛔ The probe that OPENS must be closed — the sibling half of the row above.
+
+    `_open_record_probe` hands back a real pooled record connection, and
+    `_PooledConnection.close()` is the ONLY path that parks a borrow (the
+    wrapper defines no `__del__`). An arm that opens and returns without that
+    call therefore does not leak a socket — it silently discards the borrow, so
+    every attempt on the write door pays a fresh connect instead of reusing the
+    pool.
+
+    The row above pins the arm that must NOT open; this one pins the disposal of
+    the arm that does, which nothing else observes (measured: deleting
+    `close_probe()` from `make_room`'s `finally` left the whole file green).
+    Mutation-verified: that deletion reds this row and only this row.
+    """
+    from types import SimpleNamespace
+
+    import tortoise.projection_eviction as pe
+
+    events: list[str] = []
+
+    def _open(org_id, graph_id):
+        events.append("open")
+        return (lambda candidate: True), (lambda: events.append("close"))
+
+    monkeypatch.setattr(pe, "_open_record_probe", _open)
+
+    # An OVER-STOP org with room to move: the pass runs and reaches the probe.
+    wiring["hook"](SimpleNamespace(dimension="graph_storage"), ORG, 70.0, 105.0)
+
+    assert events.count("open") == 1, (
+        f"the pass did not open the probe it is meant to use: {events}")
+    assert events.count("close") == 1, (
+        "a record connection was opened and never closed — the borrow is never "
+        f"parked, so every attempt pays a fresh connect: {events}")
