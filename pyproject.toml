@@ -119,6 +119,8 @@ dependencies = [
     # silently. The [crypto] extra is required for ES256/RS256 JWKS verify
     # (cryptography is already pinned via joserfc/backups).
     "pyjwt[crypto]>=2.13,<3",
+    # ── spreadsheet ingestion (#15853 / #15761 Slice 3) ──────────────────────
+    "openpyxl>=3.1",
     # ── document parsing (#14718) — the bulk route files PDF/DOCX/HTML, not
     # only UTF-8 text (tortoise/doc_parser.py). Both are PURE PYTHON with a
     # permissive licence, and both choices are licence/architecture decisions
