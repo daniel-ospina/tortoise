@@ -18378,8 +18378,6 @@ def test_carve_out_shard_bounds_clear_the_committed_work_without_dwarfing_it():
         f"this work is exactly the defect #3239 reports")
 
 
-#: §2 of `docs/ops/ci-wall-clock.md` states the emitted per-shard watchdog as
-#: "the emitted **<N> m** per-shard watchdog" — two spellings, both read.
 def _cache_refs_of(step: dict) -> str:
     """EVERY cache key a step names: its primary `key:` AND its `restore-keys:`.
 
