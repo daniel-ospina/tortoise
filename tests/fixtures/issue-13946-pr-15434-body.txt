@@ -1,0 +1,131 @@
+## Summary
+
+`tests/test_13036_capstone_v2.py` (2,954 lines) proves payloads for **14 of 27** tools and *records*
+the other 13 with a stated mechanism. A recorded reason is not a demonstration — and the owner's
+instruction on the #13036 amendment was to verify all 27 work as intended **without adding
+bureaucracy**. So this is a contract table, not another 3,000-line suite.
+
+- `evals/mcp-surface/cases.py` — **one line per tool, 27 of them**: a valid request, the answer
+  field(s) that prove it worked, and a one-line `why`. `@name@` placeholders are seeded ids, so an
+  expectation pins *the thing the seed wrote* rather than "something came back".
+- `tests/test_mcp_surface_eval.py` — 27 parametrised cases, each failure naming its tool, plus **one**
+  accounting assertion binding the table to `TOOL_REGISTRY` — so tool #28 fails here until it gets a line.
+- `evals/mcp-surface/README.md` — what it measures, the command, what a failure means; one row added
+  to `evals/README.md`.
+- `config/ci-surfaces.yml` — the registration the repo's own drift gate **required**
+  (`manifest drift: ['test_mcp_surface_eval.py']`): without it the 27 lines would sit in the tree with
+  every assertion asleep on every PR. No new CI job — it joins the existing `api` + `core` selection
+  and gets a `durations:` row.
+
+The seeded fixture is **imported** from the capstone file, not rebuilt: one seed, one transport, so
+the two rows cannot drift into different worlds.
+
+Three tools' correct answer **is** a refusal (`-32004`, excluded from the tenant HTTP door by design).
+The runner asserts whatever the tool answers, so a refusal is asserted by code and never read as a
+failure.
+
+**Size: 5 files, 336 insertions, 0 deletions, 0 product files** (amendment ceiling ~400; the runner is
+106 lines against the amendment's ~120).
+
+### Review Scope Contract
+
+```
+Class: code
+R1  every live tool (27) has exactly one line, and the table covers TOOL_REGISTRY   cases.py + test_every_live_tool_has_a_line
+R2  each line asserts the tool's ANSWER (a seeded value / count), not a status     cases.py `expect`
+R3  the instrument can fail, per tool and in aggregate                              mutation record below
+R4  no second fixture, no new CI job, no scoring machinery                         fixture import; existing lane
+R5  a line's `why` never claims more than its `expect` proves                      cycle-2 fix, see below
+```
+
+## Measurement — before and after
+
+| | before | after |
+|---|---|---|
+| live MCP tools whose answer is ASSERTED | 14 of 27 (V2) | **27 of 27** |
+| tools whose answer is only *described* | 13 | **0** |
+| lines needed to cover tool #28 | a case in a 2,954-line file | **1** |
+
+```
+$ uv run python tools/test_lane.py run -- tests/test_mcp_surface_eval.py -q
+28 passed in 25.2s          # 27 tools + 1 accounting
+```
+
+## Proven able to fail — both directions, measured on this head
+
+**Per tool** (`list_knowledge`: expected `sourceKind='paper'`):
+
+```
+E  AssertionError: tortoise_list_knowledge: expected 0.sourceKind='paper', got 'web'
+1 failed, 27 passed in 32.66s
+```
+
+**In aggregate** (deleted a live tool's line, from a clean tree):
+
+```
+E  AssertionError: table and registry disagree — missing: ['tortoise_check_connection'], stale: [], lines: 26
+FAILED ...::test_every_live_tool_has_a_line
+1 failed, 26 passed in 41.59s
+```
+
+Exactly one failure each time, naming exactly what was broken. Both mutations reverted; the tree was
+re-run green afterwards (`28 passed`, `git status` clean).
+
+## Two review cycles — what they changed
+
+**Cycle 1** (fresh context) returned 18 findings, all of one class: *the expectation was derivable
+from the request*, so an echo would pass. Verified against the source rather than applied verbatim:
+**nine were real and fixed within the one-line constraint** — `get_entity` now asserts the seeded
+*content*, `get_historical_knowledge` the valid point's content, `delete_knowledge`
+`edges_removed: 2`, `create_entity` `identity.outcome`, `update_knowledge` the untouched `content`
+column beside the rewritten `statement`, `supersede_knowledge` `edges_transferred: 1`,
+`review_link_candidates` `add.# == 1` (a saturating scorer proposes many), `search_knowledge` now
+queries a **paraphrase** (a verbatim query is satisfied by a tool that echoes it), and
+`record_decision` reads the fan-out at **N=2**.
+
+**Cycle 2** (fresh context, final head) returned **`VERDICT: CLEAN`** — zero P0/P1 — with three P2s
+and three LIMITs, all applied:
+- `record_decision` asserted a *seed* property (`confidence_delta == None`); it now asserts
+  `confidence_delta.# == 2` — the same fan-out as a **count**, with no value pinned.
+- `search_knowledge` regained `0.point_kind` as a second discriminator.
+- The runner refuses an empty `expect` (which would pass vacuously).
+- ⛔ Three `why` lines promised more than their assertion proves — `delete_knowledge` claimed it
+  "destroys nothing" (nothing re-reads the node), `supersede_knowledge` implied the successor was
+  verified, `link_entities` implied both endpoints were verified. Each now states its **LIMIT** and
+  names where the real read-back lives, instead of claiming a guarantee the table cannot make.
+
+**A product fact this lane found and did not pin:** `record_decision` returns **one** operator id
+even when two claims are covered (the per-claim IMPL edges are created, only the last operator's id is
+returned). The table deliberately does not assert that list — pinning it would freeze a quirk and red
+the day someone fixes the return.
+
+### Recorded limits (deliberately not fixed)
+
+One line = one request, so no write can be chained to a read-back without becoming the thing this
+replaced. Six lines assert the answer and say so in their `why`: `graph_set_recording`,
+`register_source`, `manage_source_trust`, `adjust_relationship`, `write_question`,
+`mine_knowledge_from_session` — plus the three LIMITs above (`delete_knowledge`,
+`supersede_knowledge`, `link_entities`). The deep write→read identity checks for those live in V2 —
+**with one correction to an earlier commit message**: that is true for all of them *except*
+`register_source`, which has no read-back in V2 either (V2's case is the same echo). This table's line
+is the stronger of the two there (`id == url`, the real identity contract).
+
+## What this deliberately does NOT do
+
+- **No product change**: no tool added, removed or renamed; `TOOL_REGISTRY` is read, never written.
+  `tools/surface-target-check.py` still reports 27/40 — no surface file is touched.
+- **No new CI job**: it rides the existing suite (the `ci-surfaces.yml` change is selection, which the
+  drift gate requires or the row never runs).
+- **No bands, weights or `arguable` cases** — pass/fail per tool. The deviation from `evals/README.md`'s
+  label conventions is stated in both READMEs.
+- **No deletion of V2's per-tool cases yet** — the amendment says they should move into this table
+  "rather than sit beside them"; that is a follow-up (net source goes DOWN there), kept out so this
+  change stays at the size the owner asked for.
+
+Closes #13036
+
+review recorded: reviews/15434.json verdict=clean @ 918fae5a396631403acfdd30999c4e69a9233f8c diff=cf8e31db62391b1d8affc32bb380d23309680ce9661a6679c287aa7f8edb59ac (daniel-ospina/tortoise) sig=77a464ed400e9dd9511d9247aa26a622c1e26647966b059cd4630346376ad267
+
+review recorded: reviews/15434.json verdict=clean @ d73ba63c6dd9e9b07ed8afb0e7e71ab6a1354943 diff=2f06eb9befc65132c73c21ee97197a64518611f8fc314788d13fb13bacbb6bbc (daniel-ospina/tortoise) sig=2270bafa9610aefdf83eb44359815f980fdc4dea0ece5129976017d2af6fde25
+
+review recorded: reviews/15434.json verdict=clean @ fcf9c104c44c10524cb1bb6d60f3959e90e7f1ab diff=4375a569230b49c669db1619659694c88f18608c578293931379e972faf7d688 (daniel-ospina/tortoise) sig=fcc91bebaec75eeaf79d43c2775eae43aefa6c364db6239781a7452d4f142bc2

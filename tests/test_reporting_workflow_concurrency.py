@@ -263,6 +263,21 @@ PER_UNIT_GROUP_OK = {
         "replaced run's commits are then scanned by nothing. Fanning out is the "
         "CORRECT outcome here; a constant group was the silent-drop bug."
     ),
+    # #13946 proposal 3 — the partial-close WRITER. Same argument as `security.yml`'s, and the same
+    # measured failure mode decides it: the unit IS the closed issue, and a CONSTANT group makes a
+    # burst of closes replace one another's PENDING runs — so the closes that lose the race are never
+    # guarded and nothing says so. One close is one run and each one is work that must run (a
+    # partial close that is not reversed is the defect this workflow exists for). The fan-out across
+    # issues is the MERGE RATE, on a run that is two reads and at most two writes.
+    "partial-close-guard.yml": (
+        "the unit IS the issue (`issues: closed`), and the bound that keeps the fan-out "
+        "proportionate is the TRIGGER: GitHub emits one close per merge, so the run count is the "
+        "merge count split across issues, not a stream that repeats on one unit. A constant group "
+        "was the silent-drop bug here — a second close would replace the first one's pending run "
+        "and that issue would never be guarded, with nothing saying so. `cancel-in-progress: "
+        "false` is the other half: a cancel between the reopen and its explanatory comment leaves "
+        "an issue reopened with no reason on it, which no re-run repairs."
+    ),
 }
 
 # Per-event workflows keyed PER ISSUE whose across-issue fan-out is deliberately
