@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 11400,
+  "exit_code": null,
+  "heartbeat_at": 1797027231,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-15814-r2-1797027231-p2380840-9c650de7",
+  "lease_until": 1797038631,
+  "pid": 2380840,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797027231,
+  "state": "RUNNING",
+  "tag": "fix-15814-r2",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-15814"
+}
