@@ -953,6 +953,29 @@ def make_cached_graph_storage_meter() -> Callable[[str], MeterReading | None]:
     return _meter
 
 
+def cached_graph_storage_usable(reading: MeterReading | None) -> bool:
+    """Would the GATE act on this CACHED reading? The one place that answers it.
+
+    A consumer that reports the graph_storage dimension without gating it (the
+    quota health report) must describe the dimension the way the gate sees it,
+    and the gate's test is NOT "is there an object": it is
+    `_enforce_each_dimension`'s armed check plus `_stale`. So an ABSENT reading
+    and a reading older than the dimension's own `stale_after_seconds` are the
+    SAME fact to the gate — unmeasured, hence `unmeasured_is_unarmed` — and a
+    reporter that keyed on "no object" alone would call a 25 h-old snapshot a
+    measured figure (the false green this helper exists to prevent), while
+    calling a COLD cache unmeasured for a tier whose cap is `0` and therefore
+    can never bind.
+    """
+    if reading is None:
+        return False
+    dimension = next(
+        (d for d in DIMENSIONS if d.dimension == "graph_storage"), None)
+    if dimension is None:  # pragma: no cover — the registry is a module constant
+        return False
+    return not _stale(reading, dimension)
+
+
 def _postgres_stored_bytes(org_id: str) -> MeterReading | None:
     """The org's RESIDENCY gauge: stored Postgres bytes, from the snapshot (#9559).
 

@@ -5004,6 +5004,15 @@ _HANDLE_ONLY_WRITE_LANES: frozenset[str] = frozenset(
 _RAW_QUERY_CLOSED_DEPTH: ContextVar[int] = ContextVar(
     "tortoise_cache_raw_query_closed", default=0)
 
+#: Depth of the REPLAY windows on the scope stack — a DIFFERENT question from
+#: `_RAW_QUERY_CLOSED_DEPTH` (`review` of #15822). "Is the public raw-query lane
+#: closed?" is true for EVERY handle-only lane; "did this write come FROM the
+#: journal?" is true only inside a replay. One depth answered both for a while,
+#: so an eviction window read as a replay to the three doors that suppress a
+#: recording decision on that answer.
+_REPLAY_WINDOW_DEPTH: ContextVar[int] = ContextVar(
+    "tortoise_cache_replay_window", default=0)
+
 
 def _lane_of(reason: str) -> str:
     """The LANE a declaration reason belongs to: the prefix before the detail.
@@ -5058,11 +5067,16 @@ def replay_window_open() -> bool:
     `_replay_write_scope()`, and an inner lane (`_prewipe_restore_write_scope`,
     `_prewipe_synthetic_write_scope`, `_graph_metadata_write_scope`, or the edge
     lane's own `_structural_edge_write_scope`) SHADOWS the reason while the
-    replay is still running. `_RAW_QUERY_CLOSED_DEPTH` is the depth #9391 built
-    for exactly that property — it is set by `_handle_only_write_scope`, which is
-    what `_replay_write_scope()` returns (and the only other caller is
-    `event_store`'s replay leg) — so `> 0` means "inside a handle-only replay
-    window", inherited by every nested scope.
+    replay is still running. `_REPLAY_WINDOW_DEPTH` is that stack (raised by
+    `_handle_only_write_scope(..., replay=True)`, which is what
+    `_replay_write_scope()` and `event_store`'s replay leg open), so `> 0` means
+    "inside a replay window", inherited by every nested scope.
+
+    ⛔ IT IS NOT THE RAW-LANE DEPTH. `_RAW_QUERY_CLOSED_DEPTH` answers a
+    different question ("is the public raw-query lane closed?", true for every
+    handle-only lane) — reading that one here made an EVICTION window claim to
+    be a replay, which suppresses journaling decisions that assume nothing was
+    appended.
 
     ⛔ WHY A WRITE DOOR ASKS THIS AT ALL. The journal is APPEND-ONLY: a rebuild
     that appended to it makes the log a function of itself — one new
@@ -5070,11 +5084,11 @@ def replay_window_open() -> bool:
     back endpoints resolved AT REPLAY TIME, so drift becomes new durable truth.
     Recovery must read it, never extend it (`docs/durability-posture.md`).
     """
-    return _RAW_QUERY_CLOSED_DEPTH.get() > 0
+    return _REPLAY_WINDOW_DEPTH.get() > 0
 
 
 @contextlib.contextmanager
-def _handle_only_write_scope(reason: str):
+def _handle_only_write_scope(reason: str, *, replay: bool = False):
     """A permit for the write HANDLE only — held for the WHOLE nested window.
 
     The lane reason is the ordinary `_cache_write_authorized` one (so every
@@ -5083,13 +5097,30 @@ def _handle_only_write_scope(reason: str):
     BESIDE it in `_RAW_QUERY_CLOSED_DEPTH`, which nested scopes inherit and
     cannot clear. Entry/reset are paired in a `finally`, like every other scope
     here, so a raising engine cannot leave the closure armed.
+
+    ⛔ TWO QUESTIONS, TWO DEPTHS (`review` of #15822). "Is the raw-query lane
+    closed?" is asked by `_raw_query_lane_permit` and is true for EVERY
+    handle-only lane. "Is this write coming FROM the journal?" is asked by
+    `replay_window_open` and is true ONLY inside a REPLAY (`replay=True`).
+    Folding the second onto the first made an eviction window answer "yes, this
+    is a replay" to `note_live_write_target`, `edges.py`'s structural-edge
+    recorder and `embeddings.py`'s fold budget — every one of which suppresses a
+    journaling or recording decision on that answer, and an eviction appends
+    nothing, so a `DirectEdgeCreated` written there would be LOST. Nothing
+    inside today's pass folds or appends (latent, not live), and the two
+    questions are now carried apart so it cannot become live.
     """
+    replay_token = (
+        _REPLAY_WINDOW_DEPTH.set(_REPLAY_WINDOW_DEPTH.get() + 1)
+        if replay else None)
     token = _RAW_QUERY_CLOSED_DEPTH.set(_RAW_QUERY_CLOSED_DEPTH.get() + 1)
     try:
         with _cache_write_authorized(reason):
             yield
     finally:
         _RAW_QUERY_CLOSED_DEPTH.reset(token)
+        if replay_token is not None:
+            _REPLAY_WINDOW_DEPTH.reset(replay_token)
 
 
 def note_live_write_target(proj) -> None:
@@ -5184,7 +5215,7 @@ def _replay_write_scope():
     derived state through the projection, and the lane exists precisely to bypass
     it.
     """
-    return _handle_only_write_scope(_REPLAY_WRITE_LANE)
+    return _handle_only_write_scope(_REPLAY_WRITE_LANE, replay=True)
 
 
 # ── §17.1'S CLIENT-LEVEL DOOR (#9079, escapes 2 and 3) ────────────────────
