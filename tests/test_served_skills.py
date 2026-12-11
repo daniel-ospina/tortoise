@@ -53,8 +53,11 @@ SHIPPED_CORE = ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding
 # Pre-existing served-skill names that are NOT advertised tools, pinned EXACTLY
 # so the set can only shrink. A fix REDs this test (shrink the map — that is the
 # ratchet working); a new stale name REDs it too. `tortoise_health` is tracked
-# by #5439; the other four are the #1652 follow-up filing (agent-infra is the
-# canonical source for these three skills, so the fix lands there first).
+# by #5439; the other SIX are the #1652 follow-up filing, and the canonical
+# source for the three MIRRORS is `daniel-ospina/tortoise-skills-and-
+# integrations` (the MIT author repo `config/served-skills-upstream.yml` pins and
+# `tools/served_skills_parity.py` syncs) — the two #1652 skills are authored
+# HERE, so their rows can only shrink by an edit in this repo.
 KNOWN_STALE_TOOL_NAMES = {
     "analyse-for-contradictions": {
         # #4282 — THREE of the six served skills are MIRRORS of
@@ -74,10 +77,13 @@ KNOWN_STALE_TOOL_NAMES = {
         # mostly still RESOLVE through the #3883 warning shim and each warning names the
         # container, so an agent following a MIRROR is redirected rather than broken —
         # EXCEPT the archived doors (`tortoise_query`, `tortoise_ingest`) and
-        # `tortoise_fts_query`, which resolve nowhere and are BROKEN (their rows below say
-        # so, and each names the destination it needs).
+        # `tortoise_fts_query`, which resolve nowhere and were BROKEN.
         # Re-cutting those three mirrors from upstream SHRINKS this map; the ratchet must
-        # never grow for any other reason.
+        # never grow for any other reason. ⛔ THE ROWS THAT SAID SO ARE GONE: the `#15762`
+        # re-cut shrank the `how-to-use-tortoise` entry (which carried the archived-door
+        # rows for `tortoise_query`, `tortoise_ingest` and `tortoise_fts_query`) out of
+        # this map entirely, so NO served skill names those doors any more — the note
+        # above is the history of why they were once here, not a pointer to rows below.
         "tortoise_audit",           # #4282 → tortoise_graph_overview(section="audit")
         # #11609 Phase 2 retired these three into containers; the mirror still
         # names them and they still RESOLVE through the #3883 warning shim, which
@@ -87,198 +93,18 @@ KNOWN_STALE_TOOL_NAMES = {
         "tortoise_get_confidence",       # → tortoise_check_confidence(claim_id=...)
         "tortoise_review_connections",   # → tortoise_review_link_candidates(kind="connections")
     },
-    "how-to-use-tortoise": {
-        # #11609's CREATE-ARMS wave retired `tortoise_create_point` into
-        # `tortoise_create_entity(type="point", ...)`. These three mirrors are the
-        # upstream-pinned ones (`config/served-skills-upstream.yml`), so the name is
-        # RATCHETED here rather than re-pointed: editing them here is exactly what
-        # `served_skills_parity.py --check-upstream` exists to catch and what the next
-        # `--sync` would revert. `research-domain` and `tortoise-onboarding` ARE authored
-        # here and were re-pointed in the same change.
-        "tortoise_create_point",    # → tortoise_create_entity(type="point", ...)
-        "tortoise_fts_query",      # an SDK method name, never a tool
-        # #4282 → tortoise_graph_overview(section="structure") — see the note above.
-        "tortoise_summarize_structure",
-        "tortoise_list_pointkinds",  # retired #3883 → tortoise_graph_overview
-        "tortoise_list_sources",     # retired #3883 → tortoise_graph_overview
-        "tortoise_status",           # retired #3883 → tortoise_graph_overview
-        # #4282 Phase 2 (#11609): the write/mutate doors below were ABSORBED into
-        # containers, so this mirror's references became stale in one step. The
-        # entry grows for exactly the reason the note above allows — the text is
-        # NOT owned here: `how-to-use-tortoise` is one of the three sha-pinned
-        # mirrors in `config/served-skills-upstream.yml`, so re-pointing it here
-        # would break `tools/served_skills_parity.py --check-upstream` and the
-        # next `--sync` would overwrite the fix. Every name still resolves
-        # through the #3883 warning shim and each warning names the container;
-        # re-cutting the mirror upstream SHRINKS this entry back out.
-        "tortoise_annotate_operator",   # → tortoise_adjust_relationship(id, bias=…, precision=…, consistency=…, directness=…)
-        "tortoise_invalidate",          # → tortoise_supersede_knowledge(id, corrected_by_id, transfer_edges=False)
-        "tortoise_mitigate_operator",   # → tortoise_adjust_relationship(id, reason=…, strength=…, credibility=…)
-        "tortoise_set_point_baseline",  # → tortoise_refresh_confidence(scope="baseline", point_id=…)
-        "tortoise_supersede",           # → tortoise_supersede_knowledge(old_id, new_id, …)
-        "tortoise_update_point",        # → tortoise_update_knowledge(id, props=…)
-        # #11609 P2 strengthened the confidence container: `compute_confidence` is its
-        # `recompute=True` arm now. Upstream-authored mirror, still resolves via the
-        # #3883 shim (see the note at the top of the map).
-        "tortoise_compute_confidence",  # → tortoise_check_confidence(recompute=True, ...)
-        # #11609 lane P7 retired the operator door FORWARD into `tortoise_link_entities`
-        # (row 19) by REGISTERING it — the mirror's invocation map still shows
-        # `tortoise_create_operator(...)`. RATCHETED for the reason stated at the top of
-        # this map: `how-to-use-tortoise` is sha-pinned in `config/served-skills-upstream.yml`,
-        # so an edit here drifts the mirror (`--check-local` -> DRIFT) and the next `--sync`
-        # reverts it. The name still resolves through the #3883 shim, whose warning names
-        # `tortoise_link_entities(target_ids=...)`; re-cutting the mirror upstream shrinks
-        # this row out. `research-domain` and `tortoise-onboarding` ARE authored here and
-        # were re-pointed in this same change.
-        "tortoise_create_operator",     # → tortoise_link_entities(relation, from_id, target_ids=...)
-        # `#11609`'s delete arm: the mirror's invocation map still prints a bare
-        # `tortoise_delete_point` row, which retired FORWARD into `tortoise_delete`
-        # (`docs/product/canonical-mcp-tools.md:423` — a preview, then the confirmation
-        # token). RATCHETED, not re-pointed, for the reason stated at the top of this
-        # map: `how-to-use-tortoise` is sha-pinned in
-        # `config/served-skills-upstream.yml`, so an edit here DRIFTS the mirror
-        # (`tools/served_skills_parity.py --check-local` -> DRIFT) and the next
-        # `--sync` reverts it, and it also stales the shipped `.skill` archive. The
-        # name still resolves through the #3883 warning shim, whose warning names
-        # `tortoise_delete`; re-cutting the mirror upstream SHRINKS this row out —
-        # tracked in #13764 (which carries the three steps and names this row as
-        # the expiry), rather than fixed in a red-clearing change.
-        "tortoise_delete_point",  # → tortoise_delete(dry_run=True) then tortoise_delete(confirmation=...)
-        # #11609 lane P11 (the nine envelope doors) retired these THREE forward. The
-        # mirror's invocation map and prose still name them, and the map is sha-pinned,
-        # so they are RATCHETED for the reason stated above: an edit here DRIFTS the
-        # mirror and the next `--sync` reverts it. Each name still resolves through the
-        # #3883 warning shim, whose warning names the container; re-cutting the mirror
-        # upstream SHRINKS these rows out (`analyse-for-contradictions`, `research-domain`
-        # and `tortoise-onboarding` ARE authored here and were re-pointed in this change).
-        "tortoise_search",              # → tortoise_search_knowledge(query=...)
-        "tortoise_check_structure",     # → tortoise_graph_overview(section="structure_check")
-        # #15578: upstream removed `tortoise_suggest_entry_points` from the mirror's
-        # tool table (it is `tortoise_search_knowledge(mode="entry_points")` now), so
-        # the entry-points row is GONE from this map — the ratchet shrinks, as its own
-        # header requires. Do not re-add it without a re-cut that puts the name back.
-        # ⛔ #11609 lane P12 ARCHIVED `tortoise_query` — and an archive is NOT a forward
-        # retirement: the name resolves NOWHERE (no `RETIRED_USE_INSTEAD` pointer, no #3883
-        # shim), so the mirror's FOUR uses of it (SKILL.md:338, 348, 379, 690) are BROKEN
-        # rather than redirected — unlike the redirect rows in this map (the `tortoise_ingest`
-        # row below is the SECOND archive of this shape — also shim-less, so also BROKEN).
-        # RATCHETED anyway, and
-        # for the reason the map exists: `how-to-use-tortoise` is sha-pinned in
-        # `config/served-skills-upstream.yml`, so re-pointing it HERE drifts the mirror
-        # (`tools/served_skills_parity.py --check-local` -> DRIFT) and the next `--sync`
-        # reverts the fix. The destinations its broken lines need are the archived door's
-        # own retired pointers' (`tortoise_search_knowledge(mode="full_text"|"tag")`);
-        # re-cutting the mirror upstream shrinks this row out. ⚠️ THE PROSE IS THE LIVE HALF
-        # (a reader is told to call a name `tools/list` does not carry); the FRONTMATTER half
-        # is its sibling's — this skill's own `allowed-tools:` grants no MCP name at all,
-        # while `tortoise-file-finding`'s grants `mcp__tortoise__tortoise_query` — tracked
-        # upstream in `daniel-ospina/tortoise-skills-and-integrations#10` (this skill) and
-        # `#9` (the sibling), measured 2026-12-02.
-        "tortoise_query",              # → tortoise_search_knowledge(mode="full_text", kind=...)
-        # #15164 (issue #14919) ARCHIVED `tortoise_ingest` — the last off-target MCP door,
-        # replaced by the REST ingest route — and the mirror's "Ingest Workflow" block
-        # still opens with "`tortoise_ingest` / `sdk.ingest` takes ONE heterogeneous
-        # bundle…", at line 581 of BOTH copies: the in-repo mirror
-        # `website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md` and its
-        # upstream source `skills/how-to-use-tortoise/SKILL.md` in the authoring repo
-        # (`upstream_path` in `config/served-skills-upstream.yml`, repo-relative to
-        # `daniel-ospina/tortoise-skills-and-integrations`; the repo-root `skills` entry is
-        # a TRACKED symlink — mode 120000 — to a machine path under `agent-infra/`, so
-        # resolving the upstream spelling there names a DIFFERENT repo's copy of the same
-        # skill name, never this pin's file, whether or not it happens to resolve).
-        # BOTH names are dead, aged 14 days apart: `sdk.ingest` went on 2026-11-20 with
-        # `127294cc` (#12901, the 105 → 39 SDK retirement) and `tortoise_ingest` on
-        # 2026-12-04 with `6524b41a` (#15164, issue #14919, the archive of the last
-        # off-target MCP door). One section carries both because upstream authored it
-        # before either retirement and has not re-cut it since — NOT because of where the
-        # pin lands: `36a06bc` (2026-12-04T01:22Z) is upstream's `main` HEAD as measured
-        # 2026-12-04, so a pin taken now would take the identical bytes and still name both.
-        # Measured at this head: `tortoise_ingest` is in NEITHER
-        # `TOOL_REGISTRY` (27 live) NOR `RETIRED_TOOL_REGISTRY`, so — like the
-        # `tortoise_query` rows above — the reference is BROKEN rather than redirected
-        # (no `RETIRED_USE_INSTEAD` pointer, no #3883 shim), and `sdk.ingest` is not a
-        # public `TortoiseSDK` member (`grep -nE '^\s*def ingest' tortoise/sdk.py` → none).
-        # RATCHETED rather than re-pointed for the reason
-        # stated at the top of this map: the file is a sha-pinned MIRROR
-        # (`config/served-skills-upstream.yml`), so an edit here DRIFTS it
-        # (`tools/served_skills_parity.py --check-local` → DRIFT) and the next `--sync`
-        # reverts the fix. The destinations its two dead names need are
-        # `POST /v1/graphs/{graph_id}/ingest` (`tortoise/hosted_api.py:35453`, the door's
-        # named destination) and `sdk.write_knowledge_batch(bundle, granularity=...)`
-        # (`tortoise/sdk.py:36210`); re-cutting the mirror upstream SHRINKS this row out.
-        # Tracked upstream in `daniel-ospina/tortoise-skills-and-integrations#12`,
-        # measured 2026-12-04 — the sibling of the `#10` block, a different section.
-        # The tortoise-side root is #15268 (the post-merge review of #15164), which
-        # already carries this class for `mcp_server.py` and the vacuous
-        # `test_wait_bound_write_ack` cases; the served mirror is the third site.
-        "tortoise_ingest",             # → POST /v1/graphs/{graph_id}/ingest · sdk.write_knowledge_batch
-    },
+    # #15762: all three upstream MIT skills (`how-to-use-tortoise`, `tortoise-decide`,
+    # `tortoise-file-finding`) were re-cut in `daniel-ospina/tortoise-skills-and-integrations#17`
+    # and synced via `tools/served_skills_parity.py --sync` to use only live advertised
+    # MCP tools — all three entries shrink out of this stale-tool ratchet completely.
     "research-domain": {
         # #4282 → tortoise_graph_overview(section=...) — see the note above.
         "tortoise_audit",
-        # ⛔ `tortoise_overview` LEFT this map with #11609 lane P11: the G4 sentence that
-        # named it (`tortoise_overview(section="structure_check")`) was re-pointed to
-        # `tortoise_graph_overview(section="structure_check")`, so the name is gone from
-        # the file and the ratchet shrinks by one. `tortoise_audit` stays — no section
-        # spelling for it is part of this change.
-        # #11609 Phase 2 → tortoise_review_link_candidates(kind="connections"); the
-        # mirror is upstream-authored (see the note above), and the retired name
-        # still resolves through the #3883 warning shim.
         "tortoise_review_connections",
-        # #11609 P2 → tortoise_check_confidence(recall=True, mode="gaps", query=...).
-        # ⛔ NOT ratcheted: `research-domain` is authored IN THIS REPO (see the ownership
-        # note above — the MIT repo has no such skill), so its four `tortoise_recall`
-        # references were re-pointed in this batch, exactly as `tortoise-onboarding`'s
-        # were. A ratchet row here could never shrink.
     },
-    # `tortoise-decide` is one of the three sha-pinned mirrors
-    # (`config/served-skills-upstream.yml`), so its references are NOT re-pointed here:
-    # those retirements are upstream's to fix. Both remaining #11609 P2 names still
-    # resolve through the #3883 shim, whose warning names the arm.
-    #
-    # ⛔ #15147 S5 SHRANK this row by one, and the ratchet is behaving as designed
-    # ("the map shrinks by default"): the skill was re-cut from upstream
-    # (`tortoise-skills-and-integrations@f81bd97`) to stop teaching
-    # `option`/`criterion`/`evidence` as Point kinds — options are entities and
-    # criteria/findings are `statement` Points — and the rewritten text no longer
-    # names an operator verb at all, so `tortoise_create_operator` left the file,
-    # and `tortoise_create_point` went with it when the create steps were
-    # re-pointed at the advertised container. That is a CONSEQUENCE of the
-    # rewrite, not a #8080 fix — and naming a retired verb in NEW text would be
-    # ADDING a stale row, which this ratchet forbids. The surviving retired
-    # names below (`compute_confidence`, `recall`, `check_structure`) were
-    # deliberately LEFT STALE: re-pointing them is #8080's scope, and this lane
-    # must not fork the mirror. (`calibrate_summary` is gone from this row for a
-    # different reason — see its note inside.)
-    "tortoise-decide": {
-        "tortoise_compute_confidence",  # → tortoise_check_confidence(recompute=True, ...)
-        "tortoise_recall",              # → tortoise_check_confidence(recall=True, ...)
-        # #15147 S5 SHRANK this set by one more: the credibility paragraph no
-        # longer says the starting belief is "visible in `tortoise_calibrate_summary`"
-        # (that sentence was describing a provision a `statement` does not get —
-        # the fail-closed correction is upstream, commit 36a06bc), so the name
-        # left the TEXT and the row leaves the map with it. Removing a name from
-        # the text is not a #8080 fix and claims nothing about the alias.
-        "tortoise_check_structure",     # → tortoise_graph_overview(section="structure_check")
-    },
-    "tortoise-file-finding": {
-        # → tortoise_create_entity(type="point", ...); see the note above.
-        "tortoise_create_point",
-        "tortoise_list_sources",
-        # #11609 lane P12 ARCHIVED `tortoise_query`, so the reference here is BROKEN, not
-        # redirected (an archive resolves nowhere). Sha-pinned mirror, so RATCHETED for the
-        # reason stated at the top of this map; the destination is
-        # `tortoise_search_knowledge(mode="full_text", kind="statement")`. This one is in
-        # the skill's `allowed-tools:` frontmatter as well as its prose, which is the
-        # worse half of the row — see the note on the mirror above.
-        "tortoise_query",
-    },
-    # #4282: `tortoise/onboarding/SKILL.md` is the ONE served skill authored in THIS repo
-    # (not the external mirror), so its `check_structure`/`overview` references were
-    # re-pointed at the container in the same change. This entry is unchanged by that
-    # re-pointing — `tortoise_health` predates this batch and still resolves via the shim.
-    # #11609 P2 re-pointed its `tortoise_compute_confidence` references the same way (to
-    # `tortoise_check_confidence(recompute=True)`), so that name does NOT appear here.
+    # #4282: `tortoise/onboarding/SKILL.md` is authored in THIS repo. `tortoise_health`
+    # remains solely in its ChatGPT retirement disclosure (explaining why ChatGPT cannot
+    # call the retired name).
     "tortoise-onboarding": {"tortoise_health"},
 }
 
@@ -286,6 +112,30 @@ KNOWN_STALE_TOOL_NAMES = {
 # `tortoise_*` wildcard used in prose does not match (the `*` is not a name
 # character), which is what keeps the sweep from flagging the wildcard itself.
 _TOOL_TOKEN = re.compile(r"\btortoise_[a-z_]+")
+
+# ⛔ THE `allowed-tools:` FRONTMATTER GRANT IS A SECOND SPELLING, AND THE TOKEN
+# PATTERN ABOVE CANNOT SEE IT. Formally the grant is a namespaced name
+# (`mcp__<server>__<tool>`), and `\btortoise_` does not match at either boundary:
+# every `tortoise` in `mcp__tortoise__tortoise_query` is preceded by `_`, which is
+# a WORD character, so `\b` never fires. Measured: `_TOOL_TOKEN.findall(
+# "mcp__tortoise__tortoise_query")` returns `[]` while the bare name returns
+# `['tortoise_query']` — so before this second pattern existed, restoring a
+# retired grant to a served skill's frontmatter left the whole suite green (the
+# removed `tortoise-file-finding` ratchet row said the frontmatter was "the worse
+# half of the row", and it was the half nothing graded).
+# ⛔ THE SERVER SEGMENT IS BOUND TO `tortoise`, NOT TO ANY `mcp__…__…` NAME. A
+# served skill may legitimately grant another server's tool (say
+# `mcp__github__create_issue`), and a pattern that captured any namespaced tail
+# would feed `create_issue` to a ratchet whose `live` set holds only tortoise tool
+# names — a FALSE RED with no legal repair, since the map must never grow for
+# this repo's own text. So only grants addressed to the tortoise MCP server feed
+# the ratchet, in every namespace form the harnesses actually emit:
+# `mcp__tortoise__<tool>`, `mcp__tortoise-<suffix>__<tool>` and
+# `mcp__plugin_<plugin>_tortoise__<tool>` (the plugin and server segments may be
+# KEBAB-case — this repo publishes `tortoise-graph` and `premise-labs` — so `-` is
+# in both char classes; a rename to a kebab plugin id must not put a retired name
+# out of the graded position).
+_GRANT_TOKEN = re.compile(r"mcp__(?:plugin_[a-z0-9_-]+_)?tortoise(?:[-_][a-z0-9_]+)?__([a-z0-9_]+)")
 
 
 def _served_skill_dirs() -> list[str]:
@@ -369,6 +219,11 @@ def test_1652_served_skills_name_only_advertised_tools():
     for name in _served_skill_dirs():
         text = _read(os.path.join(SERVED, name, "SKILL.md"))
         found = {t for t in _TOOL_TOKEN.findall(text) if t not in live}
+        # The `allowed-tools:` grants are a DIFFERENT spelling of the same claim
+        # (`mcp__<server>__<tool>`) and the bare pattern above cannot see them —
+        # see `_GRANT_TOKEN`. Both halves feed the same exact ratchet, so a
+        # retired name re-appearing in either form reds this test.
+        found |= {t for t in _GRANT_TOKEN.findall(text) if t not in live}
         if found:
             stale[name] = found
     assert stale == KNOWN_STALE_TOOL_NAMES, (
@@ -380,7 +235,8 @@ def test_1652_served_skills_name_only_advertised_tools():
         "the map shrinks by default, so a row is never added for this repo's own "
         "text; the ONE declared exception is a sha-pinned external mirror, whose "
         "row must name the file, the destination and the upstream issue carrying "
-        "the fix (see the `tortoise_query` rows for #9/#10).")
+        "the fix (see `config/served-skills-upstream.yml` for the mirror set — the rows "
+        "this map once carried for them were the `#15762` re-cut's to shrink out).")
 
 
 def test_1652_tortoise_decide_names_the_research_domain_loop():

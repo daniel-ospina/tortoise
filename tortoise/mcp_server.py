@@ -8115,7 +8115,17 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
     and the payload's `declaredBetweenTheseKinds` names what those are.
     (Param order kept from the legacy surface:
     source_id, target_id, predicate → SDK create_edge(relation, from_id, to_id).)
+
+    ⛔ A QUALIFIED PREDICATE IS REFUSED here as on every generic door (#14936
+    review P1-C): `access` carries `read`/`write`/`read-write`, and this door has
+    no qualifier parameter, so writing it would assert `uses` under another name.
+    It is written from the RELATION RECORD (extraction/narrative), where the
+    qualifier is validated (`pack_registry.validate_relation_qualifier`).
     """
+    from tortoise.pack_registry import bare_edge_refusal
+    _bare_refusal = bare_edge_refusal(predicate)
+    if _bare_refusal is not None:
+        return _SafeError({"error": _bare_refusal, "code": ERR_INVALID})
     return _safe(_quota_gated(_get_org_sdk()._create_edge, "points"),
                  predicate, source_id, target_id)
 
