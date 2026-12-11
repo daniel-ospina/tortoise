@@ -245,6 +245,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
+import os
 import time
 from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
@@ -282,6 +283,8 @@ __all__ = [
     "carry_resolved_allowances",
     "clear_cache_fold_denial",
     "enforce_allowances",
+    "make_live_graph_storage_meter",
+    "meter_is_live",
     "read_dimension",
     "reset_signal_state_for_tests",
     "unarmed_served_counts",
@@ -440,6 +443,13 @@ class MeterReading:
     spread: float | None = None
     repeats: int | None = None
     low: float | None = None
+    #: #15822 — the per-GRAPH attribution of ``used`` (graph name -> MB), when
+    #: the meter measured the live graphs individually. ⛔ It is ATTRIBUTION, not
+    #: a second allowance: #11758 keeps the ``graph_storage`` cap PER-ACCOUNT, so
+    #: nothing may enforce a per-graph row of this map. ``None`` means the meter
+    #: could not attribute (the durable ledger meter cannot — it stores one
+    #: org-wide gauge).
+    per_graph_mb: Mapping[str, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -771,6 +781,278 @@ def _measured_spread(reading: Mapping[str, Any], used: float) -> float | None:
     ``None`` (absence), not ``0.0`` (precision).
     """
     return _dispersion(reading, used)[0]
+
+
+#: #15822 — the flag that puts the LIVE per-graph meter in front of the durable
+#: ledger meter. Default ON (the live figure is the only one that moves when the
+#: live graph is evicted); ``"0"`` restores the pre-#15822 behaviour exactly.
+#:
+#: **OVERRIDES:** the "do not measure at the door" ruling below (``#3981``'s
+#: reasoning as recorded on this dimension: a synchronous ``GRAPH.MEMORY USAGE``
+#: per write over every graph of the org) — ``#15822``'s approved plan supersedes
+#: it FOR THIS FIGURE ONLY, with two bounds that ruling did not have: the reading
+#: is cached process-locally for 60 s (:data:`graph_storage.LIVE_STORAGE_CACHE_TTL_S`),
+#: and the graph LIST is cached under the same TTL, so a write pays each graph's
+#: measurement at most once a minute — each graph's reading is at most a minute
+#: old, rather than re-measured per write (⚠️ it is NOT one measurement per org:
+#: a cold org pays one round trip per active graph, and there is no in-flight
+#: marker, so concurrent writes arriving at a TTL boundary can EACH pay one —
+#: the cost the next sentence states). The old figure (the metering ledger)
+#: cannot move when the live graph is evicted,
+#: which is the #13989 defect this exists to fix; ``"0"`` restores it.
+#: ⚠️ The cost is real and stated: on an org with many active graphs the first
+#: write in each 60 s window pays one enumeration plus one engine round trip per
+#: graph, on the hot points/sessions door. That is the trade the plan chose.
+LIVE_GRAPH_METER_ENV = "TORTOISE_LIVE_GRAPH_METER"
+
+#: One WARNING per process for the DEPLOYMENT-WIDE "the projection cannot be
+#: opened" condition. `enforce_org_limit` runs on every gated write of every org
+#: and nothing caches the failure, so an unlatched line is a WARNING *with a
+#: traceback* per write fleet-wide — the same reasoning `quota.py`'s
+#: `_USAGE_SIGNAL_WARNING_EMITTED` states for its own signal (review cycle 6, P3).
+_PROJECTION_ATTACH_WARNING_EMITTED = False
+
+
+def meter_is_live() -> bool:
+    """Is the LIVE graph-storage meter in force? (``TORTOISE_LIVE_GRAPH_METER``)"""
+    from .env_truthy import is_truthy
+
+    return is_truthy(os.environ.get(LIVE_GRAPH_METER_ENV, "1"))
+
+
+def make_live_graph_storage_meter(
+        sdk: Any = None) -> Callable[[str], MeterReading | None]:
+    """The ``graph_storage`` meter over the LIVE per-graph measurements (#15822).
+
+    The returned callable is a drop-in ``meters["graph_storage"]`` for
+    ``enforce_allowances``. It measures the org's ACTIVE graphs through
+    ``graph_storage.measure_org_live_storage`` (one ``GRAPH.MEMORY USAGE`` per
+    active graph, 60 s process-local TTL) and folds them with
+    ``combine_graph_storage_readings`` — ⛔ the ORG-WIDE total, because #11758
+    keeps this allowance per-account.
+
+    FALLS BACK to :func:`_graph_storage_mb` (the durable ledger gauge) whenever
+    the live read is unavailable, so a deployment with no engine still behaves
+    exactly as it did before #15822.
+
+    ⛔ THE FALLBACK IS ENFORCED AS FAR AS THE LEDGER CAN BE, AND THAT IS NOT ONE
+    THING. `_graph_storage_mb` has FOUR outcomes and only the first refuses:
+
+    * a FRESH row (within the dimension's 24 h bound) → a readable, stamped
+      reading, so ``unmeasured_is_unarmed`` does not apply and the gate ENFORCES
+      it. The `#13989` over-refusal returns on the ledger gauge (which still
+      counts retired graphs): ~796 MB against a 102 MB cap measured
+      (`hard_stop=153`);
+    * ``ABSENT`` (no row) and a STALE row → the declared
+      ``unmeasured_is_unarmed``: the write is SERVED;
+    * ``MeterUnavailable`` (a read fault) → also unarmed, for the same reason.
+
+    So a broken live read reproduces the pre-#15822 behaviour *exactly* — including
+    its refusal when the gauge is fresh — and that is the intended trade: the live
+    meter removes the failure mode by making the reading true, not by making the
+    fallback lenient. `TORTOISE_LIVE_GRAPH_METER=0` chooses it deliberately.
+    ⚠️ An earlier spelling of this paragraph claimed a write door "must not be
+    refused because OUR instrument could not run" — which the code has NEVER done
+    — and its first correction then over-corrected in the other direction by
+    naming ``_stale`` as the ONLY unarmed path. Both directions are wrong, which
+    is why the four outcomes are enumerated here and two of them are pinned
+    (`tests/test_13989_live_eviction_wiring.py::
+    test_a_broken_live_read_enforces_a_FRESH_ledger_row_and_is_unarmed_without_one`).
+
+    ⛔ ``sdk=None`` (a door that cannot hand over its handle) is an UNAVAILABLE
+    live read, not a zero: it falls back, byte-identically to the old path.
+    """
+    def _meter(org_id: str) -> MeterReading | None:
+        if not meter_is_live():
+            return _graph_storage_mb(org_id)
+        if sdk is None or not org_id:
+            return _graph_storage_mb(org_id)
+        # ⛔ THE ATTACH IS LAZY AND LIVES HERE, NOT IN THE DOOR (review cycle 5,
+        # P2). `measure_org_live_storage` may only read a projection this
+        # process ALREADY opened (opening one there would run DDL and mint a
+        # graph), while the write doors hand the gate a COLD SDK — so SOMETHING
+        # must open it. Doing that eagerly in `quota._graph_storage_write_seams`
+        # opened a projection on the REFUSAL path too, where the points count (the
+        # thing that would open it anyway) never runs: measured and forbidden at
+        # `hosted_api` ("a gate that RETURNS before counting must not build a
+        # graph handle to prove it"). Here it runs only when a reading is
+        # actually taken, so a gate that refuses without consulting this
+        # dimension opens nothing.
+        if getattr(sdk, "_proj", None) is None:
+            attach = getattr(sdk, "_get_proj", None)
+            if callable(attach):
+                try:
+                    attach()
+                except Exception:
+                    # ⛔ ONE WARNING PER PROCESS, per-attempt detail at DEBUG
+                    # (review cycle 6, P3). Nothing caches the failure —
+                    # `_get_proj` leaves `_proj` `None` — so a wedged or
+                    # unreachable engine would otherwise emit a WARNING WITH A
+                    # TRACEBACK on EVERY gated write of EVERY tenant, on the hot
+                    # path, and drown the signal it exists to give. That is the
+                    # measured reasoning the sibling latch in `quota.py`
+                    # (`_USAGE_SIGNAL_WARNING_EMITTED`) states.
+                    global _PROJECTION_ATTACH_WARNING_EMITTED
+                    if not _PROJECTION_ATTACH_WARNING_EMITTED:
+                        _PROJECTION_ATTACH_WARNING_EMITTED = True
+                        _logger.warning(
+                            "live graph-storage meter: could not open the "
+                            "projection, so this gate reads the durable ledger "
+                            "— team=%s (reported once per process)",
+                            org_id, exc_info=True)
+                    else:
+                        _logger.debug(
+                            "live graph-storage meter: the projection still "
+                            "cannot be opened for %s — ledger fallback",
+                            org_id, exc_info=True)
+        try:
+            from .graph_storage import (
+                LIVE_STORAGE_CACHE_TTL_S,
+                measure_org_live_storage,
+            )
+
+            combined, per_graph = measure_org_live_storage(
+                org_id, sdk=sdk, ttl_seconds=LIVE_STORAGE_CACHE_TTL_S)
+        except Exception:
+            _logger.debug(
+                "live graph-storage meter unavailable for %s — falling back to "
+                "the durable ledger gauge", org_id, exc_info=True)
+            return _graph_storage_mb(org_id)
+        if combined is None or not getattr(combined, "ok", False):
+            return _graph_storage_mb(org_id)
+        return _live_meter_reading(combined, per_graph)
+
+    return _meter
+
+
+def _live_meter_reading(combined: Any, per_graph: Mapping[str, float] | None,
+                        ) -> MeterReading | None:
+    """The ONE conversion from a combined live reading to a `MeterReading`.
+
+    Shared by the write-door meter and the cache-only notice meter so the two
+    cannot disagree about the figure, its note or its provenance (#15822 review
+    cycle 4, P2). ``None`` means the combined reading carried no finite total —
+    ⛔ OR THAT IT FAILED: `_failed_reading` carries `total_mb=0.0` AND a real
+    instant, so converting it without this guard yields a healthy-looking
+    ``used=0.0`` that `cached_graph_storage_usable` then calls MEASURED — a broken
+    instrument read as zero and ENFORCED, the cardinal fail-open this module
+    forbids, and it suppresses ``dimension_unmeasured`` too (review cycle 13,
+    P3). Both current producers check ``ok`` first, which is why this was latent;
+    it is the ONE conversion seam, so the guard belongs here.
+    """
+    if combined is None or not getattr(combined, "ok", False):
+        return None
+    try:
+        used = float(combined.total_mb)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(used):
+        return None
+    return MeterReading(
+        used=used,
+        measured_at=getattr(combined, "measured_at", None) or None,
+        estimated=True,
+        note=("measured LIVE with GRAPH.MEMORY USAGE over the account's "
+              "ACTIVE graphs (retired/trashed graphs excluded), a "
+              "SAMPLES-based ESTIMATE that EXCLUDES per-graph/Redis "
+              "overhead AND the HNSW vector index (~2x low on the total, "
+              "8.5x-21.7x low on the index share); the real figure is AT "
+              "LEAST this one UP TO this estimate's sampling error "
+              "(UNMEASURED on a single sample), it is not invoice-grade, "
+              "and the SUM is still across every ACTIVE graph of the "
+              "account (#11758 — per-graph attribution is carried beside "
+              "it, never enforced separately)"),
+        # A LIVE reading has no recorded repeats, so it publishes no
+        # dispersion — exactly like a one-repeat ledger write (#13102 P1-2).
+        spread=None,
+        repeats=None,
+        low=None,
+        per_graph_mb=dict(per_graph or {}) or None,
+    )
+
+
+def make_cached_graph_storage_meter() -> Callable[[str], MeterReading | None]:
+    """A CACHE-ONLY live ``graph_storage`` meter — no SDK, no projection.
+
+    For a consumer that must report the figure the WRITE GATE refuses on but has
+    no tenant handle and must not open one: the capacity-notice sweep (#13998).
+    It reads the cache the write door already populated, so the notice and the
+    gate cannot disagree.
+
+    ⛔ ``None`` when the cache holds no COMPLETE fresh snapshot for the org. A
+    partial sum understates the account, and this reader's contract is
+    "no figure" rather than a guess — on a LIVE-but-COLD cache it does not fall
+    back to the durable ledger at all, because that is a figure the gate is not
+    acting on in that state (the very disagreement the notice exists to make
+    impossible). ⛔ THE TWO STATES ARE NOT THE SAME HERE, and an earlier cut of
+    this paragraph conflated them (review cycle 9, P3): this reader MIRRORS the
+    gate only when the live meter is switched OFF (`TORTOISE_LIVE_GRAPH_METER=0`,
+    the rollback contract) — there the gate itself refuses on the durable ledger,
+    so the notice reads it too. ⛔ On a FAILED live read it does NOT follow the
+    gate into `_graph_storage_mb`: it cannot observe the gate's private fallback,
+    and a stale ledger number in a customer's inbox is exactly the guess this
+    reader exists to refuse, so it answers NO READING (fail-closed: no email,
+    never a guess). "After #15822 the gate no longer acts on the ledger" was true
+    only of the healthy-live path.
+    """
+    def _meter(org_id: str) -> MeterReading | None:
+        if not org_id:
+            return None
+        if not meter_is_live():
+            # ⛔ MIRROR THE GATE (review cycle 5, P1): with the live meter OFF the
+            # gate refuses on the durable ledger, so the notice must read the
+            # SAME instrument — the flag's own contract is "restore the
+            # pre-#15822 behaviour exactly", and pre-#15822 the notice read the
+            # ledger and sent. ``None`` here is reserved for LIVE-but-COLD.
+            return _graph_storage_mb(org_id)
+        try:
+            from .graph_storage import peek_org_live_storage
+
+            combined, per_graph = peek_org_live_storage(org_id)
+        except Exception:
+            _logger.debug(
+                "cached live graph-storage meter unavailable for %s",
+                org_id, exc_info=True)
+            return None
+        if combined is None or not getattr(combined, "ok", False):
+            return None
+        return _live_meter_reading(combined, per_graph)
+
+    return _meter
+
+
+def cached_graph_storage_usable(reading: MeterReading | None) -> bool:
+    """Would the GATE act on this CACHED reading? The one place that answers it.
+
+    A consumer that reports the graph_storage dimension without gating it (the
+    quota health report) must describe the dimension the way the gate sees it,
+    and the gate's test is NOT "is there an object": it is
+    `_enforce_each_dimension`'s armed check plus `_stale`. So an ABSENT reading
+    and a reading older than the dimension's own `stale_after_seconds` are the
+    SAME fact to the gate — unmeasured, hence `unmeasured_is_unarmed` — and a
+    reporter that keyed on "no object" alone would call a 25 h-old snapshot a
+    measured figure (the false green this helper exists to prevent), while
+    calling a COLD cache unmeasured for a tier whose cap is `0` and therefore
+    can never bind.
+    """
+    # ⛔ ``ABSENT`` IS A SENTINEL, NOT A READING (review cycle 12, P2). The
+    # ledger meter returns it verbatim when the live meter is switched off, and
+    # `_stale` dereferences ``measured_at`` — so an org with no ledger row (every
+    # new tenant, and every tenant at each billing boundary) raised AttributeError
+    # out of a health report whose contract is "never raises; an unreadable shape
+    # is `unknown`". It is the SAME fact as ``None`` here: the gate treats an
+    # absent row on a dimension that declares ``absent_is_zero`` as
+    # ``unmeasured_is_unarmed`` (SERVED), so the report must say unmeasured too.
+    # `read_dimension` guards it identically, for the same reason.
+    if reading is None or reading is ABSENT:
+        return False
+    dimension = next(
+        (d for d in DIMENSIONS if d.dimension == "graph_storage"), None)
+    if dimension is None:  # pragma: no cover — the registry is a module constant
+        return False
+    return not _stale(reading, dimension)
+
+
 def _postgres_stored_bytes(org_id: str) -> MeterReading | None:
     """The org's RESIDENCY gauge: stored Postgres bytes, from the snapshot (#9559).
 
@@ -1626,8 +1908,14 @@ def unarmed_served_counts() -> dict[tuple[str, str], int]:
 
 def reset_signal_state_for_tests() -> None:
     """Clear the throttle and the counters (test seam)."""
+    global _PROJECTION_ATTACH_WARNING_EMITTED
     _SERVED_UNMEASURED.clear()
     _LAST_SIGNAL.clear()
+    # ⛔ THE ATTACH-FAILURE LATCH IS PROCESS-WIDE STATE TOO (review cycle 7, P3):
+    # leaving it set makes "one warning per process" untestable — the assertion
+    # would depend on whether an earlier test in the same process happened to
+    # provoke the failure first.
+    _PROJECTION_ATTACH_WARNING_EMITTED = False
 
 
 def _signal_allowed(org_id: str, dim: AllowanceDimension, signal: str) -> bool:
@@ -1652,7 +1940,8 @@ def _signal_allowed(org_id: str, dim: AllowanceDimension, signal: str) -> bool:
     return True
 
 
-def _served_unmeasured(dim: AllowanceDimension, org_id: str, reason: str) -> None:
+def _served_unmeasured(dim: AllowanceDimension, org_id: str, reason: str,
+                       *, record: bool = True) -> None:
     """Record + signal that a write was SERVED with this dimension UNARMED.
 
     Called only from a dimension that declares ``unmeasured_is_unarmed``, so it
@@ -1660,6 +1949,16 @@ def _served_unmeasured(dim: AllowanceDimension, org_id: str, reason: str) -> Non
     Never raises: a broken alert subsystem must not convert an unenforced cap into
     a refused write (the whole point of the declaration).
     """
+    if not record:
+        # ⛔ A READ-ONLY REPORT IS NOT A SERVED WRITE (review P2). ``org_quota_state``
+        # asks the gate what it WOULD decide, with a cache-only meter; counting that
+        # as an under-enforcement event made every health poll inflate
+        # ``unarmed_served_counts`` — the instrument #9559 uses to tell a broken
+        # meter from free-tier traffic — and log "the write is SERVED" for a write
+        # that never happened. The DECISION is untouched; only the recording is
+        # silenced, and the report publishes the same fact as
+        # ``dimension_unmeasured``.
+        return
     _SERVED_UNMEASURED[(dim.dimension, reason)] = (
         _SERVED_UNMEASURED.get((dim.dimension, reason), 0) + 1)
     if not _signal_allowed(org_id, dim, "unmeasured"):
@@ -1847,7 +2146,13 @@ def _finite_used(reading: MeterReading, dim: AllowanceDimension,
 #: ⛔ THE GATE'S READING IS DELIBERATELY NOT HANDED OVER (`used` is only logged).
 #: The hook is a MUTATION, and the gate re-reads the meter itself so a hook's word
 #: can never authorise a write. A hook that needs the figure must therefore read it
-#: the way the gate does (``_graph_storage_mb(org_id)``); treating the two numbers
+#: the way the gate does — BUILD the door's own meter with the door's own handle
+#: (``make_live_graph_storage_meter(sdk)``) and CALL it with ``org_id``, as
+#: ``quota._graph_storage_write_seams`` does; ``_graph_storage_mb(org_id)`` only
+#: under ``TORTOISE_LIVE_GRAPH_METER=0`` (review cycles 10-11, P3: naming the
+#: ledger alone sends a hook author to the instrument that produced the #13989
+#: defect, and ``make_live_graph_storage_meter(org_id)`` passes the ORG where the
+#: SDK belongs, silently reading the ledger); treating the two numbers
 #: it IS given as (used, target) computes a negative excess and turns an empty pass
 #: into a claimed success (measured — the `#13989` review's P1).
 MakeRoom = Callable[[AllowanceDimension, str, float, float], bool]
@@ -1974,7 +2279,8 @@ def _plan_phrase(limits: Mapping[str, Any]) -> str:
 
 def _reading(dim: AllowanceDimension, org_id: str,
              meters: Mapping[str, Callable[[str], MeterReading | None]] | None,
-             *, observed_only: bool) -> MeterReading | None:
+             *, observed_only: bool,
+             silence_served: frozenset[str] = frozenset()) -> MeterReading | None:
     """Call one dimension's meter. ``observed_only`` swallows every fault.
 
     ``observed_only`` is the UNLIMITED path (a key present with ``None``): the
@@ -2061,7 +2367,8 @@ def _reading(dim: AllowanceDimension, org_id: str,
                 type(reading).__name__, org_id, dim.dimension)
             reading = None
         elif dim.unmeasured_is_unarmed:
-            _served_unmeasured(dim, org_id, "non_reading")
+            _served_unmeasured(dim, org_id, "non_reading",
+                               record=dim.dimension not in silence_served)
             return None
         else:
             _logger.error(
@@ -2104,7 +2411,8 @@ def _reading(dim: AllowanceDimension, org_id: str,
             # the one that did not. The ARMED-tenant regression this signal
             # exists for is untouched: a configured allowance takes
             # ``observed_only=False`` and still counts + logs.
-            _served_unmeasured(dim, org_id, "absent")
+            _served_unmeasured(dim, org_id, "absent",
+                               record=dim.dimension not in silence_served)
         return MeterReading(used=0.0, measured_at=None, estimated=False,
                             note="no usage metered in this window")
     if reading is ABSENT:
@@ -2114,7 +2422,8 @@ def _reading(dim: AllowanceDimension, org_id: str,
         if observed_only:
             return None
         if dim.unmeasured_is_unarmed:
-            _served_unmeasured(dim, org_id, "no_reading")
+            _served_unmeasured(dim, org_id, "no_reading",
+                               record=dim.dimension not in silence_served)
             return None
         _logger.error(
             "allowance unmeasurable (fail-closed): team=%s dimension=%s "
@@ -2131,7 +2440,8 @@ def _reading(dim: AllowanceDimension, org_id: str,
             # would decide from a number we cannot defend, and refusing it turns
             # "the sweep stopped" into "the tenant cannot write" — neither is
             # acceptable, so the cap is UNARMED and the operator is told.
-            _served_unmeasured(dim, org_id, "stale")
+            _served_unmeasured(dim, org_id, "stale",
+                               record=dim.dimension not in silence_served)
             return None
         _logger.error(
             "allowance reading stale (fail-closed): team=%s dimension=%s "
@@ -2149,6 +2459,7 @@ def enforce_allowances(
         meters: Mapping[str, Callable[[str], MeterReading | None]] | None = None,
         truth_carried: bool = False,
         make_room: MakeRoom | None = None,
+        silence_served: frozenset[str] = frozenset(),
 ) -> CacheFoldDenial | None:
     """Apply every CONFIGURED dimension allowance. Unconfigured ones are inert.
 
@@ -2160,8 +2471,13 @@ def enforce_allowances(
             :data:`ALLOWANCE_GATED_RESOURCES` are checked (a key mint cannot move
             a storage meter).
         meters: optional per-dimension meter overrides, keyed by DECLARED
-            dimension name. The production path passes nothing and uses the
-            instruments; D11/D12's "a reading supplied" is this seam.
+            dimension name. ⛔ THE PRODUCTION WRITE DOOR SUPPLIES ONE (review
+            cycle 12, P3 — this said the opposite): `quota.enforce_org_limit`
+            passes `make_live_graph_storage_meter(sdk)` for `graph_storage`, and
+            `org_quota_state` passes a pre-computed reading, so `meters=` is BOTH
+            the production path for that dimension and the seam a non-gating
+            reader uses (D11/D12's "a reading supplied"). A dimension not named
+            here still resolves its own instrument.
         truth_carried: the CALLER's statement that this write reaches the record
             (the journal is its commit point, ``#7951``) BEFORE any derived store
             is touched, so an over-cap reading on a ``derived_layer`` dimension
@@ -2231,14 +2547,16 @@ def enforce_allowances(
         return _enforce_each_dimension(
             limits, org_id=org_id, resource=resource, meters=meters,
             truth_carried=truth_carried, published=_published,
-            make_room=make_room)
+            make_room=make_room, silence_served=silence_served)
     except BaseException:
         if _published:
             _CACHE_FOLD_DENIED.set(None)
         raise
 
 
-def read_dimension(dimension: str, org_id: str) -> MeterReading | None:
+def read_dimension(dimension: str, org_id: str,
+                   meter: Callable[[str], MeterReading | None] | None = None,
+                   ) -> MeterReading | None:
     """ONE declared dimension's metered reading for ``org_id`` — READ-ONLY.
 
     The gate's own instrument, exposed for a consumer that must agree with the
@@ -2270,10 +2588,15 @@ def read_dimension(dimension: str, org_id: str) -> MeterReading | None:
 
     Raises ``KeyError`` for an undeclared dimension name — the same loud failure
     ``_dimension`` gives at import, so a typo cannot silently read nothing.
+
+    ``meter`` overrides the dimension's declared meter for THIS read — the seam
+    the capacity notice uses to ask for the CACHE-ONLY live figure (#15822
+    review cycle 4, P2): after the write gate moved to the live meter, the
+    declared ledger meter would answer a number the gate no longer refuses on.
     """
     declared = {dim.dimension: dim for dim in DIMENSIONS}
     dim = declared[dimension]
-    meter = dim.meter
+    meter = meter if meter is not None else dim.meter
     if meter is None:
         return None
     try:
@@ -2318,6 +2641,7 @@ def _enforce_each_dimension(
         meters: Mapping[str, Callable[[str], MeterReading | None]] | None,
         truth_carried: bool, published: list[bool],
         make_room: MakeRoom | None = None,
+        silence_served: frozenset[str] = frozenset(),
 ) -> CacheFoldDenial | None:
     """The dimension loop of :func:`enforce_allowances`.
 
@@ -2347,7 +2671,8 @@ def _enforce_each_dimension(
             # that declares ``zero_means_unarmed`` is the artifact's UNSET
             # sentinel (see ``graph_storage``) and is equally unarmed.
             # Both still METER: unset is not a reason to stop measuring.
-            _reading(dim, org_id, meters, observed_only=True)
+            _reading(dim, org_id, meters, observed_only=True,
+                     silence_served=silence_served)
             continue
         if allowance < 0:
             # ⛔ NEGATIVE IS NOT A SENTINEL (#13102 review, P3). The artifact
@@ -2363,7 +2688,8 @@ def _enforce_each_dimension(
                 f"team limits {dim.limit_key} is negative for dimension "
                 f"{dim.dimension!r} ({allowance!r}) — an unset amount is 0, "
                 f"never a negative figure")
-        reading = _reading(dim, org_id, meters, observed_only=False)
+        reading = _reading(dim, org_id, meters, observed_only=False,
+                     silence_served=silence_served)
         if reading is None:
             # ⛔ REACHED ONLY FOR A DIMENSION THAT DECLARES
             # ``unmeasured_is_unarmed`` (#13102 P0-1). Every other dimension
@@ -2398,7 +2724,8 @@ def _enforce_each_dimension(
                 # fault the ORIGINAL reading stands and enforcement proceeds
                 # exactly as it does today.
                 try:
-                    refreshed = _reading(dim, org_id, meters, observed_only=False)
+                    refreshed = _reading(dim, org_id, meters, observed_only=False,
+                     silence_served=silence_served)
                     if refreshed is not None:
                         new_used = _finite_used(refreshed, dim, org_id)
                         new_stop = _hard_stop(dim, allowance, refreshed)
