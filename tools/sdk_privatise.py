@@ -2695,18 +2695,8 @@ def approved_methods(rev: str | None = None) -> set[str]:
     declaration (which breaks whenever a later PR renames an approved method).
     """
     if rev is not None:
-        out = subprocess.run(
-            ["git", "show", f"{rev}:tortoise/__all__.py"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-        )
-        if out.returncode != 0:
-            raise SystemExit(
-                f"cannot read tortoise/__all__.py at {rev!r}: {out.stderr.strip()}"
-            )
         return _declaration_names_from_source(
-            out.stdout, origin=f"{rev}:tortoise/__all__.py"
+            _declaration_source(rev), origin=f"{rev}:tortoise/__all__.py"
         )
 
     import importlib.util
@@ -2719,14 +2709,22 @@ def approved_methods(rev: str | None = None) -> set[str]:
 
 
 def _declaration_source(rev: str) -> str:
-    """`tortoise/__all__.py` at `rev`. Refuses rather than silently answering about HEAD."""
+    """`tortoise/__all__.py` at `rev`. Refuses rather than silently answering about HEAD.
+
+    A named seam rather than an inline `git show`: the same-tree pairing in `approved_methods`
+    is the invariant #15886 establishes, and `test_a_forward_rename_is_not_a_privatisation`
+    drives BOTH derivations through this function without a git object to read.
+    """
     out = subprocess.run(
-        ["git", "show", f"{rev}:tortoise/__all__.py"], cwd=ROOT,
-        capture_output=True, text=True,
+        ["git", "show", f"{rev}:tortoise/__all__.py"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
     )
     if out.returncode != 0:
         raise SystemExit(
-            f"cannot read tortoise/__all__.py at {rev!r}: {out.stderr.strip()}")
+            f"cannot read tortoise/__all__.py at {rev!r}: {out.stderr.strip()}"
+        )
     return out.stdout
 
 

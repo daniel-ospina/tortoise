@@ -90,11 +90,14 @@ def test_the_pinned_base_still_derives_the_whole_batch():
 
     A grep-able count, not a vibe: 66 off-surface methods was the batch at the rev the sweep was
     applied, and it is what `tortoise/__all__.py` records ("off-surface 66 -> 0", "Those 66
-    off-surface methods") and what the PR body quotes. It reads 66 again because #15860's
-    reconciliation kept the FIRST-landed mechanism (both halves of the map read at `SWEEP_BASE`,
-    #15886 / `35e7eddebf30`) and dropped the SECOND-landed half (a 67 re-pin written for a
-    working-tree declaration read, #15869 / `aa31e7de365b`) — keeping both re-reds the vacuity
-    guard `--check` enforces. See the pin's own comment.
+    off-surface methods") and what `docs/product/canonical-sdk-methods.md` and
+    `docs/product/vision-mcp-sdk-surface.md` quote. (It is NOT in `tortoise/sdk_retired.py`, and
+    the `66` in `config/surface-manifest.yml` is MCP tool-slot slack — a citation that named
+    either would send a fixer to a file that never makes the claim.) It reads 66 again because
+    #15860's reconciliation kept the FIRST-landed mechanism (both halves of the map read at
+    `SWEEP_BASE`, #15886 / `35e7eddebf30`) and dropped the SECOND-landed half (a 67 re-pin
+    written for a working-tree declaration read, #15869 / `aa31e7de365b`) — keeping both re-reds
+    the vacuity guard `--check` enforces. See the pin's own comment.
     """
     if not _base_is_readable(privatise.SWEEP_BASE):
         pytest.skip(
@@ -117,6 +120,48 @@ def test_the_pinned_base_still_derives_the_whole_batch():
     # sweep map.
     assert "mine_knowledge_from_session" in privatise.approved_methods(rev=privatise.SWEEP_BASE)
     assert "mine_knowledge_from_session" not in {e.name for e in entries}
+
+
+def test_a_forward_rename_is_not_a_privatisation(tmp_path, monkeypatch):
+    """⛔ The approved side must be read from the SAME TREE as the class (#15886).
+
+    The map is `public methods at SWEEP_BASE` minus `approved names`, and the second side used
+    to come from the WORKING TREE. A surface RENAME then reads as a new off-surface method: PR
+    #15842 renamed the approved row `mine_knowledge_from_session` -> `ingest_knowledge`, so the
+    OLD spelling — still public at the pinned base, gone from today's approval list — entered
+    the map as a 67th name, and `--check`'s non-vacuity guard failed EVERY invocation (on
+    `main` as much as on a PR) with exit 2. The sweep would then have rewritten surviving
+    references to a private spelling that no tree ever defined.
+
+    ⛔ THIS ARM IS GIT-FREE ON PURPOSE. It monkeypatches both source readers, so it runs on the
+    `fetch-depth: 1` `test` job, where the pinned base is absent and the count assertion above
+    SKIPS. Without it, a revert of the same-tree pairing reds nothing that runs on every PR —
+    the only remaining detector would be `surface-guard`.
+    """
+    base_sdk = (
+        "class TortoiseSDK:\n"
+        "    def keep(self):\n        pass\n"
+        "    def old_name(self):\n        pass\n"
+    )
+    monkeypatch.setattr(privatise, "_sdk_source", lambda rev=None: base_sdk)
+    monkeypatch.setattr(
+        privatise, "_declaration_source",
+        lambda rev: '__all__ = ("Tortoise", "keep", "old_name")\n')
+
+    assert [e.name for e in privatise.rename_map(rev="BASE")] == [], (
+        "the base's own approval list names `old_name`, so nothing was privatised there — a "
+        "map entry here is the phantom name that reds every `--check`")
+
+    # The MIXED-TREE shape the same seam produces without the pairing: today's declaration
+    # (which renamed `old_name` -> `new_name`) against the base's class. `rev=None` is the
+    # working-tree path, and `DECLARATION` now points it at the renamed declaration.
+    wrong_decl = tmp_path / "__all__.py"
+    wrong_decl.write_text('__all__ = ("Tortoise", "keep", "new_name")\n', encoding="utf-8")
+    monkeypatch.setattr(privatise, "DECLARATION", wrong_decl)
+    assert "old_name" in privatise.off_surface_names(rev=None), (
+        "this is the pre-fix shape: the base CLASS against today's approval list invents "
+        "`old_name` as off-surface. If this stops holding, this arm can no longer tell the "
+        "two derivations apart")
 
 
 def test_reading_the_approved_set_does_not_shadow_the_package_star_import():
