@@ -838,7 +838,18 @@ _STATE_KEY_TABLE: dict[str, tuple[str, object]] = {
     "session_capture_last_error_openclaw": ("session_capture_last_error_openclaw", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_hermes": ("session_capture_last_error_hermes", "2026-08-25T00:00:00Z"),
     "install_probe_claude": ("install_probe_claude", "2026-08-25T00:00:00Z"),
+    "install_probe_codex": ("install_probe_codex", "2026-08-25T00:00:00Z"),
+    "install_probe_cursor": ("install_probe_cursor", "2026-08-25T00:00:00Z"),
     "install_probe_pi": ("install_probe_pi", "2026-08-25T00:00:00Z"),
+    "install_probe_openclaw": ("install_probe_openclaw", "2026-08-25T00:00:00Z"),
+    "install_probe_hermes": ("install_probe_hermes", "2026-08-25T00:00:00Z"),
+    "record_off_claude": ("record_off_claude", "2026-08-25T00:00:00Z"),
+    "record_off_codex": ("record_off_codex", "2026-08-25T00:00:00Z"),
+    "record_off_cursor": ("record_off_cursor", "2026-08-25T00:00:00Z"),
+    "record_off_pi": ("record_off_pi", "2026-08-25T00:00:00Z"),
+    "record_off_openclaw": ("record_off_openclaw", "2026-08-25T00:00:00Z"),
+    "record_off_hermes": ("record_off_hermes", "2026-08-25T00:00:00Z"),
+    "record_off_antigravity": ("record_off_antigravity", "2026-08-25T00:00:00Z"),
     # #1893: persisted source-scope keys (short repo names / {repo, branch}).
     "github_issues_scope": ("github_issues_scope", ["repo-a", "repo-b"]),
     "github_docs_scope": ("github_docs_scope", [{"repo": "repo-a", "branch": "main"}]),
@@ -1276,21 +1287,38 @@ def test_install_probe_round_trip(client):
     assert r2.status_code == 200, r2.text
     state2 = _get_onboarding_state("test-team-1")
     assert state2.get("install_probe_pi") == r2.json()["probe_at"]
+    # #14958 / #15764: all capture-capable harnesses (e.g. codex) can probe, and
+    # active=False records record_off_<h> while a subsequent active=True clears it.
+    r_codex = client.post("/v1/sessions/install-probe",
+                          json={"harness": "codex"})
+    assert r_codex.status_code == 200, r_codex.text
+    assert _get_onboarding_state("test-team-1").get("install_probe_codex") == r_codex.json()["probe_at"]
+    r_off = client.post("/v1/sessions/install-probe",
+                        json={"harness": "claude", "active": False})
+    assert r_off.status_code == 200, r_off.text
+    assert r_off.json()["active"] is False
+    st_off = _get_onboarding_state("test-team-1")
+    assert st_off.get("record_off_claude") == r_off.json()["probe_at"]
+    r_on = client.post("/v1/sessions/install-probe",
+                       json={"harness": "claude", "active": True})
+    assert r_on.status_code == 200, r_on.text
+    st_on = _get_onboarding_state("test-team-1")
+    assert st_on.get("record_off_claude") is None
+    assert st_on.get("install_probe_claude") == r_on.json()["probe_at"]
 
 
 def test_install_probe_unregistered_harness_422(client):
-    """Task 14: a harness with no REGISTERED install_probe_ key (codex /
-    claude-desktop / claude-web / cursor — harnesses with no install-probe
-    beacon; cursor has a capture seam (#3819) but fires no probe) → 422 at the
-    model boundary, never a silent drop (an unregistered key would be
-    discarded by the allowlist filter and look like a recorded probe)."""
+    """Task 14: a harness with no REGISTERED install_probe_ key (claude-desktop /
+    claude-web — non-recorder teach-human harnesses) → 422 at the model
+    boundary, never a silent drop (an unregistered key would be discarded by
+    the allowlist filter and look like a recorded probe)."""
     from tortoise.hosted_api import _make_sdk
     _make_sdk(namespace="registry")._get_registry().query(
         "CREATE (t:Team {id:$id, onboarding_state:$st})",
         params={"id": "test-team-1", "st": "{}"},
     )
     r = client.post("/v1/sessions/install-probe",
-                    json={"harness": "codex"})
+                    json={"harness": "claude-desktop"})
     assert r.status_code == 422, r.text
 
 

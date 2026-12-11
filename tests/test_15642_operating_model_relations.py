@@ -52,7 +52,7 @@ from tortoise.pack_registry import (
     SEMANTICS_VALUES,
     validate_relation_qualifier,
 )
-from tortoise.relation_write import plan_relation_edges
+from tortoise.relation_write import apply_relation_edges, plan_relation_edges
 from tortoise.sdk import TortoiseSDK
 
 #: The three relations #15642 adds. Every case asserts what the RULING says each
@@ -134,7 +134,8 @@ def _edges_of(sdk, rel: str, name: str) -> list[tuple[str, str, str]]:
     return [(r[0], r[1], r[2]) for r in rows]
 
 
-@pytest.mark.parametrize("relation", NEW_RELATIONS)
+@pytest.mark.parametrize("relation", [
+    r for r in NEW_RELATIONS if r not in RELATION_QUALIFIER_REQUIRED])
 def test_each_new_relation_round_trips_into_the_graph(sdk, relation):
     """write → read, on the type the ruling added.
 
@@ -142,12 +143,105 @@ def test_each_new_relation_round_trips_into_the_graph(sdk, relation):
     answers with whatever the chosen writer returns, and a writer can report
     success on an edge whose type was normalised, dropped or re-spelled. Only
     the graph can say the relation landed as itself.
+
+    ⛔ `access` is NOT in this parametrization (#14936 review P1-C): it carries a
+    qualifier that no generic door can supply, so the generic door REFUSES it —
+    see `test_a_qualified_relation_is_REFUSED_by_the_generic_door` and
+    `test_access_round_trips_into_the_graph_through_the_relation_record`. This
+    test used to call `link_entities("access", …)` with no qualifier and assert
+    the bare edge LANDED — the exact write its own module docstring says must
+    not happen.
     """
     src, dst = _pair(sdk, relation)
     result = sdk.link_entities(relation, src["id"], dst["id"])
     assert not (isinstance(result, dict) and result.get("created") is False), result
     assert _edges_of(sdk, relation, relation) == [
         (src["name"], dst["name"], relation)]
+
+
+@pytest.mark.parametrize("relation", sorted(RELATION_QUALIFIER_REQUIRED))
+def test_a_qualified_relation_is_REFUSED_by_the_generic_door(sdk, relation):
+    """A qualifier-carrying relation is not writable BARE — and is not written.
+
+    ONTOLOGY §8: an unqualified `access` is REFUSED, not written with a default,
+    because it would assert no more than `dependsOn`/`uses` under another name.
+    The generic doors (`link_entities` / `tortoise_create_edge`) take no
+    qualifier parameter and §9.6 gives the structural mint no property slot, so
+    the only honest answer there is a refusal that names the qualified channel.
+    The write itself is covered by the record test below.
+    """
+    src, dst = _pair(sdk, f"bare-{relation}")
+    with pytest.raises(ValueError, match=r"QUALIFIER|qualifier"):
+        sdk.link_entities(relation, src["id"], dst["id"])
+    assert _edges_of(sdk, relation, f"bare-{relation}") == [], (
+        "the refused write still left an edge — an unqualified access is the "
+        "`uses` collapse ONTOLOGY §8 forbids")
+
+
+def test_access_round_trips_into_the_graph_through_the_relation_record(sdk):
+    """write → read for `access`, on the door that HAS the qualifier.
+
+    The extractor/narrative channel validates the qualifier and then plans the
+    edge; the writer for a qualified predicate must reach the mint the public
+    verb would have reached, or the one channel able to carry the fact would be
+    unable to write it.
+    """
+    src, dst = _pair(sdk, "access-record")
+    index = {src["name"]: [(src["id"], "workflow")],
+             dst["name"]: [(dst["id"], "workflow")]}
+    receipt = apply_relation_edges(
+        sdk,
+        [{"src": src["name"], "dst": dst["name"], "predicate": "access",
+          "qualifier": "read"}],
+        index)
+    assert receipt["written"] == 1, receipt
+    assert receipt["edges"][0]["qualifier"] == "read", receipt["edges"]
+    assert _edges_of(sdk, "access", "access-record") == [
+        (src["name"], dst["name"], "access")]
+
+
+def test_a_REPREDICATED_qualifier_is_REFUSED_not_written_without_it():
+    """The writer's "no rule declares this qualifier" arm is REACHABLE (#15737 P2-5).
+
+    The review at head `668c0e55c8` called that `raise` dead code, on the grounds
+    that `plan_relation_edges` refuses a qualifier on a meaning that takes none.
+    It does — but the DECLARED-PAIR leg runs AFTER that check and re-predicates
+    the statement to the pack's declared structural verb while CARRYING the
+    qualifier. Measured here: `epic access(read) issue`, both kinds declared by
+    the pack, plans ONE edge whose predicate is `hasPart`, so the writer arm is
+    reached with a predicate that takes no qualifier at all.
+
+    The refusal is the point: writing `hasPart` and discarding the qualifier would
+    assert a structural containment fact the statement never made, silently.
+    """
+    index = {"epic": [("id-e", "dev:epic")], "issue": [("id-i", "dev:issue")]}
+    stated = [{"src": "epic", "dst": "issue", "predicate": "access",
+               "qualifier": "read"}]
+    plan, plan_drops = plan_relation_edges(stated, index)
+    assert not plan_drops, [d.reason for d in plan_drops]
+    assert [(e.predicate, e.stated_predicate, e.qualifier) for e in plan] == [
+        ("hasPart", "access", "read")], (
+        "the fixture no longer re-predicates, so it no longer reaches the arm "
+        "this test exists for — re-derive the kinds, do not delete the test")
+
+    calls: list[tuple] = []
+
+    class _Sdk:
+        def link_entities(self, *args, **kwargs):
+            calls.append(("link", args))
+            return {"created": True}
+
+        def _create_edge(self, *args, **kwargs):
+            calls.append(("mint", args))
+            return {"created": True}
+
+    receipt = apply_relation_edges(_Sdk(), stated, index)
+    assert calls == [], (
+        f"the re-predicated qualifier reached a writer instead of being "
+        f"refused: {calls}")
+    assert receipt["written"] == 0, receipt
+    assert receipt["dropped"] == 1, receipt
+    assert "hasPart" in receipt["drops"][0]["reason"], receipt["drops"]
 
 
 @pytest.mark.parametrize("relation", NEW_RELATIONS)
@@ -179,7 +273,298 @@ def test_each_new_relation_round_trips_through_the_relation_record(relation):
         [(relation, "id-a", "id-b")]
 
 
+def test_the_record_channel_asks_the_MEANING_for_the_qualifier():
+    """A qualifier the MEANING requires is CARRIED, not stripped (#15737 P2).
+
+    `_assemble_relations` and `plan_relation_edges` are two legs of ONE rule, and
+    the rule is declared over Layer-2 MEANINGS. Keying the record arm on the VERB
+    stripped a qualifier the meaning requires — `predicate: hasPart` (which takes
+    none) with `semantics: access` (which requires one) and `qualifier: read`
+    LOST the `read` here, and the plan then refused the stripped record for
+    having no qualifier: the relation vanished between two arms that both claim to
+    agree, and neither warning named the real cause.
+    """
+    a, b = "Reader", "Store"
+    entities = [{"name": a, "kind": "core:workflow"},
+                {"name": b, "kind": "core:workflow"}]
+    warnings: list[str] = []
+    kept, dropped = v2._assemble_relations(
+        {"relations": [{"src": a, "dst": b, "predicate": "hasPart",
+                        "semantics": "access", "qualifier": "read"}]},
+        entities, warnings)
+    assert dropped == 0, warnings
+    assert kept == [{"src": a, "dst": b, "predicate": "hasPart",
+                     "qualifier": "read", "semantics": "access"}], kept
+
+    # And the require arm reads the SAME subject: the meaning requires a
+    # qualifier, so a record that omits it is dropped HERE with that reason —
+    # not stripped and then refused downstream for the missing qualifier.
+    warnings = []
+    kept, dropped = v2._assemble_relations(
+        {"relations": [{"src": a, "dst": b, "predicate": "hasPart",
+                        "semantics": "access"}]},
+        entities, warnings)
+    assert (kept, dropped) == ([], 1), (kept, dropped, warnings)
+    assert any("requires a qualifier" in w for w in warnings), warnings
+
+    # ⛔ FOLDED IN THE RULE'S ONE HOME (#15737 review P1). The MODEL authors
+    # `semantics:`, so `Access`/`ACCESS` reach this arm as written; an
+    # exact-spelling lookup fell back to the verb, stripped the qualifier, and
+    # the plan then refused the record for lacking it — F1 behind a case
+    # variant, with two warnings naming contradictory causes.
+    for spelling in ("Access", "ACCESS", " access "):
+        warnings = []
+        kept, dropped = v2._assemble_relations(
+            {"relations": [{"src": a, "dst": b, "predicate": "hasPart",
+                            "semantics": spelling, "qualifier": "read"}]},
+            entities, warnings)
+        assert (dropped, [r.get("qualifier") for r in kept]) == (0, ["read"]), (
+            spelling, kept, warnings)
+
+    # And the CONSERVATIVE direction is pinned on this arm too, not only in the
+    # plan: a VERB that requires a qualifier is not excused by a meaning that
+    # takes none, so the record is dropped with the reason that names it.
+    warnings = []
+    kept, dropped = v2._assemble_relations(
+        {"relations": [{"src": a, "dst": b, "predicate": "access",
+                        "semantics": "hasPart"}]},
+        entities, warnings)
+    assert (kept, dropped) == ([], 1), (kept, dropped, warnings)
+    assert any("requires a qualifier" in w for w in warnings), warnings
+
+
 # ── 2. `access` and its qualifier ──────────────────────────────────────────
+
+def test_bare_edge_refusal_is_the_ONE_rule_every_generic_door_calls():
+    """A qualifier-carrying meaning is refused BARE; nothing else is.
+
+    The four doors with NO qualifier parameter read this one function —
+    `link_entities`, `tortoise_create_edge`, and the two onboarding seed surfaces
+    (`hosted_api._OrgSeedSurface.create_edge`,
+    `onboarding.selfhost._SdkSeedSurface.create_edge`, #15737 review P2-2) — so
+    they cannot come to disagree about which predicates need a qualifier
+    (#14936 review P1-C).
+
+    ⚠️ The relation-RECORD channel is deliberately NOT one of them, and this
+    docstring said it was: that leg performs no bare-edge refusal at all, because
+    it HAS the qualifier — it validates one with `validate_relation_qualifier`,
+    the same rule read from the other side (a validated qualifier is written, a
+    missing one is refused).
+
+    ⛔ THIS TEST ONLY EXERCISES THE HELPER, and that is not the same claim: it
+    cannot redden if a door stops CALLING the helper. Three doors have their own
+    door-level row (`test_a_qualified_relation_is_REFUSED_by_the_generic_door`,
+    `test_onboarding_seed.py`'s surface loop, and
+    `test_the_MCP_edge_door_REFUSES_a_qualifier_carrying_predicate` below); the
+    fourth had none until #15737 review P2 measured that deleting its four
+    refusal lines left the suite green.
+    """
+    from tortoise.pack_registry import bare_edge_refusal
+
+    for meaning in sorted(RELATION_QUALIFIER_REQUIRED):
+        reason = bare_edge_refusal(meaning)
+        assert reason and "qualifier" in reason.lower(), (meaning, reason)
+    for meaning in ("dependsOn", "serves", "realises", "produces", "", None):
+        assert bare_edge_refusal(meaning) is None, meaning
+
+
+def test_the_MCP_edge_door_REFUSES_a_qualifier_carrying_predicate(sdk,
+                                                                 monkeypatch):
+    """The FOURTH door, pinned AT THE DOOR — the row `mcp_server` had none of.
+
+    `tortoise_create_edge` does NOT route through `link_entities`: it calls
+    `_get_org_sdk()._create_edge` directly, which is exactly why it needed its
+    own copy of `bare_edge_refusal`. That copy is four lines of pure refusal in
+    the `_SafeError` shape (a RETURN carrying `code: ERR_INVALID`, not a raise),
+    so no helper test and no other door's test can redden it — measured in the
+    review: deleting those four lines left the whole suite green.
+
+    ⛔ Both halves are asserted, and the second is the load-bearing one: the
+    refusal must precede the private mint, so the check is on the GRAPH (nothing
+    landed), not merely on the answer — a door that wrote and then refused would
+    still return the error. The control is what keeps this row about the
+    PREDICATE rather than about the door: `hasPart` takes no qualifier and must
+    still forward to the mint, so a door that refuses everything reds here.
+    """
+    from tortoise import mcp_server
+    from tortoise.mcp_auth import _current_org_limits, _transport_mode
+
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+    # `_safe` fail-CLOSES on an unset transport mode, and the quota gate runs
+    # INSIDE it — both restored afterwards, because a leaked `stdio` would
+    # silently un-gate every later MCP test in this process.
+    tokens = [(_transport_mode, _transport_mode.set("stdio")),
+              (_current_org_limits, _current_org_limits.set(None))]
+    try:
+        src, dst = _pair(sdk, "mcp-door")
+        refused = mcp_server.tortoise_create_edge(
+            source_id=src["id"], target_id=dst["id"], predicate="access")
+        assert isinstance(refused, mcp_server._SafeError), refused
+        assert refused.get("code") == mcp_server.ERR_INVALID, refused
+        assert "qualifier" in str(refused.get("error", "")).lower(), refused
+        assert _edges_of(sdk, "access", "mcp-door") == [], (
+            "the MCP door reached the private mint with a bare `access` before "
+            "refusing it — ONTOLOGY §8 forbids the WRITE, not just the answer")
+
+        forwarded = mcp_server.tortoise_create_edge(
+            source_id=src["id"], target_id=dst["id"], predicate="hasPart")
+        assert not isinstance(forwarded, mcp_server._SafeError), forwarded
+        assert _edges_of(sdk, "hasPart", "mcp-door") == [
+            (src["name"], dst["name"], "hasPart")], forwarded
+    finally:
+        for var, token in reversed(tokens):
+            var.reset(token)
+
+
+def test_the_pack_declaration_path_validates_the_qualifier():
+    """The THIRD door `validate_relation_qualifier` names — the PACK DECLARATION.
+
+    ⛔ Its docstring claims ONE home for "the extraction channel, the
+    pack-declaration validator and the narrative write leg", and nothing called
+    it on the pack path (#14936 review P1-C): a pack could declare `access` with
+    no qualifier — or a decoration on `serves` — and load CLEAN, describing a
+    relation the runtime must drop. That is the #12067 shape (a declaration that
+    reads exactly like shipped and does nothing).
+    """
+    from tortoise.pack_registry import PackRegistry
+
+    def _errors(extra):
+        return PackRegistry("/tmp/nonexistent")._validate({
+            "namespace": "dev", "name": "Dev",
+            "ontology": {
+                "extends": "core",
+                "objectKinds": ["issue", "code"],
+                "relations": [{
+                    "predicate": "access",
+                    "fromKind": "dev:issue",
+                    "toKind": "dev:code",
+                    "mechanism": "IMPL",
+                    **extra,
+                }],
+            },
+        })
+
+    missing = _errors({})
+    assert any("requires a qualifier" in e for e in missing), missing
+    assert _errors({"qualifier": "read"}) == []
+    bad = _errors({"qualifier": "rw"})
+    assert any("'rw' is not in the closed vocabulary" in e for e in bad), bad
+
+
+def test_the_pack_qualifier_rule_is_keyed_on_the_MEANING_not_the_verb():
+    """The load check asks about the MEANING — the layer the rule is declared over.
+
+    #15737 review P2. `RELATION_QUALIFIER_REQUIRED` is *"the meanings a qualifier
+    is REQUIRED for"*, and a pack relation carries both layers, which DIVERGE in
+    the shipped manifests (`predicate: decomposesInto` / `semantics: hasPart`).
+    Keying the check on `predicate` answered the wrong question in both
+    directions: this declaration (= `reads`, meaning `access`) was refused with
+    "`reads` takes no qualifier" even when it supplied one, and with the
+    qualifier REMOVED it loaded clean — the "declared and inert" shape the
+    load-time check exists to close.
+    """
+    from tortoise.pack_registry import PackRegistry
+
+    def _errors(extra, predicate="reads"):
+        return PackRegistry("/tmp/nonexistent")._validate({
+            "namespace": "dev", "name": "Dev",
+            "ontology": {
+                "extends": "core",
+                "objectKinds": ["issue", "code"],
+                "relations": [{
+                    "predicate": predicate,
+                    "fromKind": "dev:issue",
+                    "toKind": "dev:code",
+                    "mechanism": "IMPL",
+                    **extra,
+                }],
+            },
+        })
+
+    assert _errors({"semantics": "access", "qualifier": "read"}) == [], (
+        "a correct declaration on a distinct VERB was refused because the rule "
+        "was asked about the verb instead of the meaning")
+    missing = _errors({"semantics": "access"})
+    assert any("requires a qualifier" in e for e in missing), missing
+    # The other direction: a recognised meaning that takes NO qualifier still
+    # refuses a decoration, whichever verb the row happens to state.
+    decoration = _errors({"semantics": "hasPart", "qualifier": "read"})
+    assert any("takes no qualifier" in e for e in decoration), decoration
+    # ⛔ DIVERGENCE IS CONSERVATIVE (#15737 review P2). A VERB that requires a
+    # qualifier is not excused by a stated MEANING that takes none: answering
+    # with the meaning alone let ONE `semantics:` line un-arm the load-time gate
+    # ONTOLOGY §8 counts on, and the bare `access` loaded clean.
+    divergent = _errors({"semantics": "hasPart"}, predicate="access")
+    assert any("requires a qualifier" in e for e in divergent), (
+        "a `semantics: hasPart` gloss excused a `predicate: access` that "
+        f"requires a qualifier — the load gate is defeatable: {divergent}")
+    # ⛔ THE RULE FOLDS (#15737 review P1): a case variant of the MEANING is the
+    # same declaration, so it must be neither false-blocked nor an escape. The
+    # model authors `semantics:`, and `Access` used to answer "declares nothing".
+    assert _errors({"semantics": "Access", "qualifier": "read"}) == [], (
+        "a case variant of the meaning was not recognised, so a CORRECT "
+        "declaration was refused as 'takes no qualifier'")
+    case_missing = _errors({"semantics": "ACCESS"})
+    assert any("requires a qualifier" in e for e in case_missing), (
+        f"a case variant of the meaning escaped the require arm: {case_missing}")
+
+
+def test_the_writer_qualifier_rule_is_keyed_on_the_MEANING_not_the_verb():
+    """The PLAN leg reads the same subject as the load check.
+
+    #15737 review P2. `plan_relation_edges` validates the qualifier for the
+    RECORD channel, and it answers about the MEANING when the record states one —
+    otherwise the load check would accept a declaration this leg still refuses,
+    which is exactly the disagreement ONE rule exists to prevent.
+
+    ⛔ PLANNED IS NOT WRITTEN, and this row says both (#15737 review P2). The
+    WRITE arm keeps its own, DELIBERATE subject — the VERB, not the meaning —
+    because minting `hasPart` for a record whose meaning is `access` would write
+    a structural-containment fact the statement never made; that refusal is
+    measured end-to-end at
+    `test_a_REPREDICATED_qualifier_is_REFUSED_not_written_without_it`. Asserting
+    the plan alone would certify a claim the pipeline does not honour, so the
+    write half is asserted HERE too.
+    """
+    index = {"Reader": [("id-r", "workflow")],
+             "Store": [("id-s", "workflow")]}
+    # The verb/meaning divergence the shipped packs already carry — a structural
+    # verb stating the `access` meaning, which is the layer the rule is about.
+    stated = {"src": "Reader", "dst": "Store", "predicate": "hasPart",
+              "semantics": "access"}
+
+    _edges, drops = plan_relation_edges([dict(stated)], index)
+    assert drops, (
+        "an unqualified `access` MEANING on a distinct verb planned anyway")
+    assert "requires a qualifier" in drops[0].reason, drops[0].reason
+
+    edges, qual_drops = plan_relation_edges(
+        [dict(stated, qualifier="read")], index)
+    assert not qual_drops, [d.reason for d in qual_drops]
+    assert [(e.predicate, e.qualifier) for e in edges] == [("hasPart", "read")], (
+        edges)
+
+    # The write half: PLANNED does not mean WRITTEN. The re-predicated verb takes
+    # no qualifier, so the writer refuses rather than mint `hasPart` while the
+    # qualifier silently falls off the edge.
+    calls: list[str] = []
+
+    class _Sdk:
+        def link_entities(self, *args, **kwargs):
+            calls.append("link")
+            return {"created": True}
+
+        def _create_edge(self, *args, **kwargs):
+            calls.append("mint")
+            return {"created": True}
+
+    receipt = apply_relation_edges(
+        _Sdk(), [dict(stated, qualifier="read")], index)
+    assert calls == [], f"the planned edge reached a writer: {calls}"
+    assert receipt["written"] == 0, receipt
+    assert receipt["dropped"] == 1, receipt
+    assert "no rule declares" in receipt["drops"][0]["reason"], receipt["drops"]
+
 
 @pytest.mark.parametrize("qualifier", sorted(RELATION_QUALIFIER_VALUES))
 def test_access_accepts_each_qualifier_and_carries_it(qualifier):
@@ -317,15 +702,58 @@ def test_dependson_is_refused_as_the_inverse_spelling_of_serves():
     assert len(drops2) == 1
 
 
+def test_the_inverse_suppression_states_ONLY_what_the_PLAN_knows(sdk):
+    """The drop row names the PLANNED spelling — it does not claim the write.
+
+    #15737 review P2: the row said "the `serves` edge is written" from inside
+    `plan_relation_edges`, which runs before a single write — so a `serves` the
+    WRITER then refused (the `except` arm, or `created: False`) was reported as a
+    graph fact by the one leg that cannot observe the graph. The suppression is
+    unchanged (one fact, one edge); what changed is the claim: the row names the
+    spelling the plan produced and leaves the writer's verdict to that edge's own
+    row, which is where a refusal is actually recorded.
+
+    The write leg is exercised here on purpose — the plan-level cases above stop
+    at the plan boundary, which is exactly the seam the false claim crossed.
+    """
+    provider, consumer = _pair(sdk, "inverse plan-only")
+    index = {provider["name"]: [(provider["id"], "workflow")],
+             consumer["name"]: [(consumer["id"], "workflow")]}
+    receipt = apply_relation_edges(
+        sdk,
+        [{"src": provider["name"], "dst": consumer["name"],
+          "predicate": "serves"},
+         {"src": consumer["name"], "dst": provider["name"],
+          "predicate": "dependsOn"}],
+        index)
+    assert receipt["written"] == 1, receipt
+    assert receipt["edges"][0]["predicate"] == "serves", receipt["edges"]
+    assert [d["predicate"] for d in receipt["drops"]] == ["dependsOn"], receipt
+    reason = receipt["drops"][0]["reason"]
+    assert "INVERSE SPELLING" in reason, reason
+    assert "PLANNED" in reason, reason
+    # The graph fact the review named, gone: this leg cannot see a write.
+    assert "edge is written" not in reason, reason
+    # ...and the one spelling the fact gets IS in the graph.
+    assert _edges_of(sdk, "serves", "inverse plan-only") == [
+        (provider["name"], consumer["name"], "serves")]
+
+
 def test_a_REFUSED_serves_does_not_take_its_inverse_with_it():
-    """The inverse is dropped only when the `serves` edge it mirrors LANDS.
+    """The inverse is dropped only when the `serves` it mirrors is PLANNED.
 
     #15666 review P2: the suppression set used to be built from the STATED list,
     so a `serves` that its own validation refused (here: a qualifier on a meaning
     that takes none) still took the `dependsOn` down with it — BOTH halves of one
-    fact lost, and the drop row asserting "the `serves` edge is written" about an
+    fact lost, and a drop row asserting the `serves` edge "is written" about an
     edge that does not exist. The dependency is then the only surviving spelling
     of the fact, so it is the one written.
+
+    ⚠️ The boundary is PLANNING, not the graph (#15737 review P2): this leg is
+    pure and runs before a write, so a `serves` the writer later refuses is
+    suppressed-with-inverse here — and its drop row now says only that the
+    `serves` is the PLANNED spelling, leaving the writer's verdict to that
+    edge's own row.
     """
     idx = {"ops": [("id-o", "workflow")], "billing": [("id-b", "workflow")]}
     refused_serves = {"src": "ops", "dst": "billing", "predicate": "serves",
@@ -347,10 +775,10 @@ def test_a_REFUSED_serves_does_not_take_its_inverse_with_it():
 def test_a_RE_PREDICATED_or_FOLDED_serves_still_suppresses_its_inverse():
     """The suppression follows the STATEMENT's verb, not the predicate written.
 
-    "The `serves` edge is written" is TRUE in both of these shapes, and the
-    duplicate fact it would reintroduce is exactly what the arm exists to refuse
-    — so the landed test must find the statement on the edge, wherever the
-    writer put it:
+    The `serves` statement is the spelling PLANNED for the pair in both of these
+    shapes, and the duplicate fact the inverse would reintroduce is exactly what
+    the arm exists to refuse — so the plan test must find the statement on the
+    edge, wherever the writer will put it:
 
     * a pack's declared hierarchy RE-PREDICATES the pair (a `serves` between
       `dev:epic` and `dev:issue` is written as `hasPart`);

@@ -1487,6 +1487,7 @@ def _commit_state(sha: str, repo_root: Path = REPO_ROOT) -> str:
     the sibling capstone's (`tools/capstone_preregistration_check.py`: "a verdict it
     cannot support is never given", #9075 r4 P1): a shallow checkout CANNOT answer,
     so it answers `unprovable` and the record is not blamed.
+    ⛔ STATUS (#15731, 2026-12): `tools/capstone_preregistration_check.py` was DELETED under the `#14948` ruling ("measuring the artifact is not measuring the product"), so the reference above is HISTORICAL — it names the tool that used to own this rule, not a live sibling. Nothing enforces it in CI any more; re-read it from git at a pre-#15731 commit if needed.
 
     ⛔ `unmeasurable` is NOT `unprovable`, and folding the two together was a
     fail-open. `unprovable` is a MEASURED answer about this checkout (it is

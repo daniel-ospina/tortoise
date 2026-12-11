@@ -358,8 +358,12 @@ def test_robots_txt_lists_blog_sitemap() -> None:
     for advertised in named:
         document = SESSION.get(_as_written_or_rebased(advertised), timeout=20)
         if document.status_code != 200:
-            # A dead advertised entry is `test_the_sitemap_index_and_robots_advertise…`'s
-            # subject on the tree side; here it simply contributes no children.
+            # A dead advertised entry is
+            # `tests/test_website_sitemap_contract.py::test_every_served_sitemap_is_
+            # advertised_and_every_advertised_one_exists`'s subject on the tree side (that
+            # arm walks the SAME robots.txt `Sitemap:` lines this function just read and
+            # reds a URL with no file or Function behind it); here it simply contributes
+            # no children.
             continue
         try:
             root = ET.fromstring(document.text)

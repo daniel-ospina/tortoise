@@ -248,7 +248,21 @@ SUBJECTS = {
 }
 
 POINTS = {
-    "statement": "A durable belief, claim, or proposition — the extraction write kind",
+    # #14936 (owner ruling 2026-12-09): the genus is `rationale`, and the
+    # differentia is the ARGUMENTATIVE ROLE. The old description ("a durable
+    # belief, claim, or proposition — the extraction write kind") was true of
+    # EVERY extracted item, which made `statement` an always-defensible answer
+    # beside 47 only-sometimes-defensible ones — offering a superordinate class
+    # as a peer choice IS the ambiguity, not the model. This version is not true
+    # of every item, which is the whole point.
+    # Genus `rationale`, not `reason`: "reason" also means *cause* ("the reason
+    # the build failed"), and that collision is exactly the confusion this kind
+    # is meant to end.
+    "statement": (
+        "A rationale — a justification, or an argument for or against, another "
+        "entity (including Points); or bearing on the relevance between entities "
+        "via the operator (a mitigation or a relevance boost)"
+    ),
 }
 
 EVENTS = {
@@ -512,16 +526,19 @@ VALUE_FIDELITY_RULE = (
 #
 # What is DECIDED, and must not be re-litigated (these are the adopted
 # product semantics, recorded in ``docs/ONTOLOGY.md`` §3.9 / §3.1 and the
-# #2315 product decision of 2026-09-07, AMENDED by the #14936 owner ruling of
-# 2026-12-09): a mitigation attacks the OPERATOR (the connection) as a signed
-# graded modulator — neutral exactly ×1.00, and the legacy numeric ``strength``
-# is GRADED onto the ``decrease`` arm of the closed ladder (0.10 ⇒ ×0.80,
-# 0.30 ⇒ ×0.625, 0.50 ⇒ ×0.50 at full premise confidence), never a
-# refutation. ⛔ The old ``w_eff = w * (1 - strength)`` arithmetic is NOT the
-# engine's any more: it is exact only at 0.20 / 0.375 / 0.50 of the legacy
-# scale, so a stated 0.30 prices ×0.625 and not the 0.70 that formula predicts
-# (#15666 review P2-3). It is a graded dampener; a same-session decision
-# reversal is state/validity semantics;
+# #2315 product decision of 2026-09-07, as AMENDED by the #14936 owner ruling
+# of 2026-12-09): a mitigation attacks the OPERATOR (the connection) as a
+# signed graded MODULATOR (``w_eff = w * m``, ``m`` a ladder cell — neutral
+# exactly 1.0), never a refutation. The extraction contract below still emits
+# the LEGACY numeric ``strength``, which reads as the DECREASE side of that
+# ladder (``weights.legacy_strength_grade``): 0.10-0.29 => x0.80,
+# 0.30-0.44 => x0.625, 0.45-0.50 => x0.50. ⛔ The old
+# ``w_eff = w * (1 - strength)`` arithmetic is NOT the engine's any more: it is
+# exact only at 0.20 / 0.375 / 0.50 of the legacy scale, so a stated 0.30
+# prices ×0.625 and not the 0.70 that formula predicts (#15666 review P2-3).
+# A prompt that teaches it makes every extracted mitigation systematically
+# weaker than the model was told. A same-session decision reversal is
+# state/validity semantics;
 # a CROSS-SESSION point correction is a CORRECTS supersession — point-level
 # "supersedes" refs resolve against the S3 search results, so they are
 # cross-session by construction.
@@ -564,8 +581,9 @@ OPERATOR_SEMANTICS_RULE = (
     "  operator edge whose relevance the action dampens, strength 0.10-0.50\n"
     "  — the engine GRADES that number to the `decrease` ladder's nearest step,\n"
     "  which prices 0.10 = ×0.80, 0.30 = ×0.625, 0.50 = ×0.50 at full premise\n"
-    "  confidence (a graded dampener, NEVER a refutation, and no boost is\n"
-    "  expressible through this number).\n"
+    "  confidence. The engine prices w_eff = w * m with m that ladder cell —\n"
+    "  the superseded #2315 formula is NOT how this prices: a graded dampener,\n"
+    "  NEVER a refutation, and no boost is expressible through this number.\n"
     "  A direct point-to-point refutation is NAND territory (a separate\n"
     "  operator), not a stronger MITIGATES).\n"
     "- ONE MITIGATES PER PAIR (#8503): the graph holds each claim as its OWN\n"
@@ -12083,6 +12101,7 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
             RELATION_QUALIFIER_REQUIRED,
             SEMANTICS_TRANSITION,
             SEMANTICS_VALUES,
+            qualifier_subject,
             validate_relation_qualifier,
         )
     except Exception:
@@ -12093,6 +12112,12 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         # the required-set is empty (so the require arm cannot fire), and the
         # validator returns the value bounded rather than judged.
         RELATION_QUALIFIER_REQUIRED = frozenset()
+
+        def qualifier_subject(declared_meaning, predicate):
+            # Unreadable vocabulary: the subject is the verb this arm asked
+            # before #15737, and nothing is judged either way — the require set
+            # is empty, so neither refusal can fire.
+            return str(predicate or "").strip()
 
         def validate_relation_qualifier(predicate, qualifier):
             if qualifier is None:
@@ -12231,10 +12256,22 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         # from the RECORD and the relation is kept — the same accounting rule the
         # `semantics` arm below uses (that verb is still the story's assertion).
         qualifier = item.get("qualifier")
+        # ⛔ THE SUBJECT IS THE MEANING, not the verb (#15737 review P2). This
+        # arm asked about `predicate` while `plan_relation_edges` asks about the
+        # record's declared MEANING — two legs of ONE rule answering different
+        # questions. A record the model correctly qualified on a DIVERGENT verb
+        # (`predicate: hasPart`, `semantics: access`, `qualifier: read`) had its
+        # qualifier STRIPPED here and was then REFUSED one line later for
+        # lacking the qualifier it had emitted: the relation vanished between
+        # the two arms, and neither warning named the real cause.
+        _declared_meaning = item.get("semantics")
+        if isinstance(_declared_meaning, str):
+            _declared_meaning = _declared_meaning.strip()
+        _qual_subject = qualifier_subject(_declared_meaning, predicate)
         _qual_value, _qual_refusal = validate_relation_qualifier(
-            predicate, qualifier)
+            _qual_subject, qualifier)
         if _qual_refusal is not None:
-            if predicate in RELATION_QUALIFIER_REQUIRED:
+            if _qual_subject in RELATION_QUALIFIER_REQUIRED:
                 warnings.append(
                     f"relations[{i}] {_qual_refusal} — dropped (#15642)")
                 dropped += 1
@@ -21064,10 +21101,10 @@ __all__ = [  # noqa: RUF022
 # ── #5087: the S2.2/S2.3 typed-decision seam's two call sites ───────────────
 #
 # Appended at the END of this module on purpose: the capstone evidence bundle
-# (`docs/evidence/7949-capstone/`) cites ~115 LINE NUMBERS in this file, checked
-# by `tests/test_7949_capstone_measure.py`, and an insertion anywhere above them
-# re-stales all of them. A function defined after its caller is fine (calls
-# resolve at run time), so the seam's wiring costs the bundle nothing.
+# (`docs/evidence/7949-capstone/`) cites LINE NUMBERS in this file, and an insertion
+# above them re-stales them. The sweep that graded those cites went in two cuts:
+# the bundle's own on 2026-12-06/07 (#15471/#15510), the file itself by #15731. A
+# function after its caller is fine (calls resolve at run time), so the seam costs the bundle nothing.
 
 def _s2_seam_armed() -> bool:
     """Whether `TORTOISE_S2_DECISION_SEAM` is truthy — the seam's ONE arming read.
@@ -21138,11 +21175,11 @@ def _s2_seam_tail_decider():
 # ── #9775: the compact render's GUARANTEE tail ──────────────────────────────
 #
 # Appended at the END of this module for the same reason the #5087 block above
-# is: `docs/evidence/7949-capstone/` cites ~115 LINE NUMBERS in this file
-# (checked by `tests/test_7949_capstone_measure.py`), and an insertion anywhere
-# above them re-stales every one. `_render_master_compact` therefore keeps its
-# exact line shape and calls this on its existing final line — a function
-# defined after its caller is fine, calls resolve at run time.
+# is: `docs/evidence/7949-capstone/` cites LINE NUMBERS in this file. That sweep
+# went in two cuts — the bundle's own on 2026-12-06/07 (#15471/#15510), the file by
+# #15731 — so an insertion above them re-stales every one.
+# `_render_master_compact` therefore keeps its exact line shape and calls this on
+# its existing final line — a function after its caller is fine, calls resolve at run time.
 
 
 def _compact_guarantee_tail(master: dict, lines: list[str]) -> str:
@@ -22295,13 +22332,13 @@ def _mitigation_target_warning(t_src, t_dst, target_mech,
         f"declared mechanism ({target_mech!r}) exists to attach to")
 
 # ── #14343: S4's embed-list serialization ─────────────────────────────────────
-# ⛔ APPENDED AT EOF ON PURPOSE. This module carries ~50 pinned `:NNNN` citations
-# in the #7949 capstone bundle (`README.md`, `PRE-REGISTRATION.md`, the change
-# control log) and in its own message strings, and `tests/test_7949_capstone_measure.py`
-# resolves every one of them against this file. An absolute line number is derived
-# data stored as a literal, so an insertion ABOVE the highest cite (17,917 here)
-# re-points all of them. Placing the helper below every cited line costs nothing
-# at call time (the name resolves at CALL, not at definition) and moves no cite.
+# ⛔ APPENDED AT EOF ON PURPOSE. This module carries `:NNNN` citations in
+# the #7949 capstone bundle (`README.md`, `PRE-REGISTRATION.md`, the change
+# control log) and in its own message strings; `tests/test_7949_capstone_measure.py`
+# resolved the SEAM cites until #15731 deleted it (the bundle's own sweep went in
+# #15471/#15510). An absolute line number is derived data stored as a literal, so
+# an insertion ABOVE the highest cite re-points all of them.
+# Placing the helper below every cited line costs nothing at call time (the name resolves at CALL, not at definition) and moves no cite.
 
 
 def _embed_json_kwargs() -> dict:

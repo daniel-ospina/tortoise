@@ -1,5 +1,12 @@
 """Build the E1+E2 measurement corpus (#9076) from two in-repo, provenance-bearing sources.
 
+⛔ **STATUS (#15731, 2026-12).** Every `tests/test_7949_*` and `tests/test_e1_e2_measurement.py`
+reference BELOW this header names a file that change DELETED, with the rest of the `#7949`/`#9075`
+document-pin suite, under the `#14948` ruling ("measuring the artifact is not measuring the product —
+delete it"). Read the present-tense "pinned by …" / "exec'd from …" sentences as a RECORD of what was
+pinned when these numbers were taken, not as a live claim: nothing in the tree asserts them now. This
+file is kept as ARCHIVAL EVIDENCE, along with the outputs it produced.
+
 **Why a derived corpus and not a hand-written one.** #9075 (the pre-registration)
 is what is supposed to freeze the corpus, and it has not landed. This module does
 not pretend to replace it: it derives the candidate population from the two

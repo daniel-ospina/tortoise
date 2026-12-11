@@ -266,9 +266,9 @@ def test_the_contract_change_and_its_departure_are_stated_where_they_are_read():
     caller reads, not only in the message they get after the fact.
     ``tortoise/sdk.py`` is otherwise not in this diff: the sentence is a
     NET-ZERO-LINE edit inside the existing "Types are validated …" line,
-    because ADDING lines there moves ``_extract_session_v2`` and its call site
-    and reddens the FROZEN citation pins in ``tests/test_7949_capstone_*``
-    (that is what ``c437c2c6d`` was for).
+    because ADDING lines there moves ``_extract_session_v2`` and its call site,
+    which reddened the FROZEN citation pins in ``tests/test_7949_capstone_*`` until
+    `#15731` DELETED them; nothing re-grades those cites now (that is what ``c437c2c6d`` was for).
 
     The second half pins the ``OVERRIDES:`` marker. The seam makes TWO
     departures from AIP-158, and both are named there: coerce-down for an

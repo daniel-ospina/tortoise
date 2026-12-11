@@ -82,8 +82,8 @@ stronger than they are:
    ⛔ **This is a publishing precondition, NOT a protocol amendment.** It adds
    no clause to ``decision_rule``, changes no corpus, no scoring and no
    verdict: it refuses to *emit the report* when the report's own
-   reproducibility sentence would be false. The precedent is in-tree —
-   ``tools/capstone_preregistration_check.py`` ("the pre-registration's earliest
+   reproducibility sentence would be false. The precedent was in-tree —
+   ``tools/capstone_preregistration_check.py``, since DELETED by `#15731` ("the pre-registration's earliest
    add-commit reachable from the BASE ref must be older than the evidence log's
    add-commit … an ordering that cannot be shown is not an ordering"; #10463 moved
    the comparison onto the base branch, because a squash merge rewrites the
@@ -895,8 +895,8 @@ def _commit_epoch(repo_root: Path, commit: str) -> int | None:
     beside it only for a human reader. Same datum, same reason, as the recorded
     lesson in ``tools/lane_stash.py`` ("`epoch` (`%ct`) is carried beside the
     ISO date because `%cI` strings from different UTC offsets do not sort
-    chronologically as text") and as
-    ``tools/capstone_preregistration_check.py`` compares its commit ordering.
+    chronologically as text") and as the since-deleted
+    ``tools/capstone_preregistration_check.py`` compared its commit ordering.
     """
     raw = _git_out(repo_root, "show", "-s", "--format=%ct", commit)
     if not raw:

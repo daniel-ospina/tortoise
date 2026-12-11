@@ -1049,13 +1049,13 @@ test('#2361 vocab anchor: LIVE surfaces (main.jsx) do not drift back to "point"'
     'new "point" vocabulary in wizardPrompts.js — the live wizard copy')
   const rendered = ['pi', 'cursor', 'claude', 'codex', 'claude-desktop', 'claude-web', 'chatgpt', 'hermes']
     .flatMap((h) => [1, 2].map((s) => wizardPromptText(h, s, 'tk_test', 'included')))
-  assert.ok(rendered.some((p) => p.includes('tortoise_create_point')),
-    'precondition: a rendered prompt carries the create_point instruction')
+  assert.ok(rendered.some((p) => p.includes('tortoise_create_entity(type="point"')),
+    'precondition: a rendered prompt carries the advertised create_entity(type="point", ...) instruction')
   for (const p of rendered) {
-    if (!p.includes('tortoise_create_point')) continue
+    if (!p.includes('tortoise_create_entity(type="point"')) continue
     assert.match(p, /file my first memory/i,
       'rendered live prompt carries the anchor (not just the caption)')
-    assert.ok(!/\bpoints?\b/i.test(p),
+    assert.ok(!/\bpoints?\b/i.test(p.replace(MACHINE_TYPE_POINT, ' ')),
       `rendered live prompt drifted to "point" jargon: ${JSON.stringify(p)}`)
   }
 
