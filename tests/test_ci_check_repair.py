@@ -1892,7 +1892,7 @@ def test_the_zero_job_floor_is_past_the_measured_queue_wait():
     this floor defers to is `tools/ci_queue_health.py`'s `DEFAULT_MAX_PR_WAIT_SECONDS`
     (`= 90 * 60.0`, "the first round number past" that max),
     and `ci-wall-clock.md` §6 records the same derivation in its own
-    words ("max first-job wait 81.9 min → 90 min, so it fires past the measured-normal
+    words ("max first-job wait 81.9 min → 90 min), so it fires past the measured-normal
     population rather than on it"). Stated BY NAME, never as a line span: the coordinate pin
     that used to hold this copy EQUAL to the one in `tools/ci_check_repair.py` was deleted under
     the owner ruling of 2026-12-03 (AGENTS.md — a test that reads a doc or a line number is the

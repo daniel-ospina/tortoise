@@ -261,9 +261,14 @@ THIS TERM: `origin/main` — the fold's main-side parent — already emitted it.
 each tree's OWN manifest (`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`;
 the control is the same call on this tree, which returns 12 shards / 906.1 s / every row 31 m —
 identical to `--emit-push-matrix`): this head's parsed manifest IS `origin/main`'s document, so the
-delta against it is **0.0 s** — ⛔ and that pair was re-emitted when the merge base advanced, which moved
-BOTH sides `906.0 s → 906.1 s` together (the pre-rebase base `aa31e7de365b0` packed 906.0 s; the
-figures track the emission, never the other way round) — and the `32 m → 31 m` step in the history below is `#15805`'s — the
+delta against it is **0.0 s** — ⛔ and that pair is `main`'s OWN move, not a joint one: packing each
+tree's manifest gives `aa31e7de365b0` **906.0 s on a 1395 pool** and `8173eef975ce` **906.1 s on 1396**
+(the +1 is `tests/test_ci_storage_retention.py`, which `#15859` added), so BOTH sides read `906.1 s`
+here because both are now `main`'s document. ⛔ This head's OWN pre-rebase manifest packed **905.8 s
+on a 1394 pool** — it was missing `test_13722_health_capacity.py` and `test_ci_storage_retention.py`
+relative to the new base, and the rebase replaced its maps with `main`'s rather than merging them
+(`git diff origin/main HEAD -- config/ci-surfaces.yml` is comments only) — so do not read the
+`906.0 s` this paragraph used to carry as a head-side reading: it was the OLD BASE's. And the `32 m → 31 m` step in the history below is `#15805`'s — the
 commit that landed it, `3a26cbbe140a3` (a durable cite: an ancestor of `main`), packed **922.3 s →
 31 m**, where its parent `3a26cbbe140a3^` packed **941.3 s → 32 m**. The wave-2 deletions took main's
 32 m tree to 31 m; the eight pin suites `#15731` deleted, and the gate that went with them, left the

@@ -173,7 +173,7 @@ version: 1
 # BASE IT WAS MEASURED ON was TWO MEMBERS RETIRED and NO added `durations` key, and it is stated
 # ONCE, there. ⛔ THAT BASE NO LONGER HOLDS FOR EITHER SIDE: at THIS head the forward difference
 # returns `[]` AND SO DOES THE REVERSE (measured: `set(fast_pool(head)) - set(fast_pool(main))` ->
-# `[]` and `set(fast_pool(main)) - set(fast_pool(head))` -> `[]`, both pools 1395), because the two
+# `[]` and `set(fast_pool(main)) - set(fast_pool(head))` -> `[]`, both pools 1396), because the two
 # `#14948`/ #15732 retirements reached `main` before this head was cut — so this delta now retires
 # NOTHING and the reverse is empty rather than "the two retired suites".
 # ⛔ THE SAME RULE APPLIES TO THE `durations` MAP: `set(fast_pool(head)) - set(fast_pool(main))` is
@@ -219,8 +219,9 @@ version: 1
 # delta 0.0 s, because the `#15731` deletions were already in `main` via PR #15745 — so a
 # minute carried beside a re-packed pool is the rot this clause's own rule forbids — re-emitted here
 # on THIS tree rather than re-pointed. (The `906.1 s` pair above is a MEASURED between-tree comparison, not a carried weight, and it
-# moved 906.0 -> 906.1 on BOTH sides when the merge base advanced from `aa31e7de365b0` to
-# `8173eef975ce` — the two trees' manifests parse identically, so the delta stayed 0.0 s.) ⛔ NO SHARD WEIGHT IS CARRIED HERE: a weight is a property of the sweep that
+# is `main`'s OWN move: packing each tree's manifest gives `aa31e7de365b0` 906.0 s on a 1395 pool
+# and `8173eef975ce` 906.1 s on 1396, the +1 being `tests/test_ci_storage_retention.py` (#15859) — so
+# both sides moved because BOTH are now `main`'s document.) ⛔ NO SHARD WEIGHT IS CARRIED HERE: a weight is a property of the sweep that
 # collected it (the block's rule at the emission clause below), so the figure an earlier cut of
 # this sentence carried did not reproduce here and is DELETED rather than re-pointed — re-emit
 # with `--emit-push-matrix` on THIS tree instead. The pool is
