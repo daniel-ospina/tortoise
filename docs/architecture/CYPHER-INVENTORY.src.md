@@ -33,7 +33,7 @@ this document classifies **statements**.
 
 | what | count |
 |---|---|
-| product surface (`tortoise/**/*.py`, test modules excluded) | **340** files scanned |
+| product surface (`tortoise/**/*.py`, test modules excluded) | **342** files scanned |
 | files carrying at least one statement site | **109** |
 | **statement sites (this census)** | **1381** |
 | of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **908** (618 read, 290 write) |
@@ -101,13 +101,13 @@ two reasons given below the block, so the block does not pretend it does:
 
 ```text
 population: every tracked `tortoise/**/*.py` except `tortoise/test_*.py`
-            (the 340 files the tool reports as `py_files`), scanned as WHOLE TEXT
+            (the 342 files the tool reports as `py_files`), scanned as WHOLE TEXT
 
 door predicate   : re.compile(r"\.(?:ro_)?(?:query|execute)\s*\(")
 verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 
 1,727 occurrences of the door predicate across 121 files
-2,553 occurrences of the verb predicate across 165 files   (upper-bound shape, see below)
+2,555 occurrences of the verb predicate across 166 files   (upper-bound shape, see below)
 
 1,727  regex door-pattern occurrences
   −61  occurrences on a line carrying NO door call (comments and docstrings)
@@ -117,7 +117,7 @@ verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 = 1,381  classified Cypher statements + 285 non-Cypher door calls
 ```
 
-⚠️ **BOTH halves of this block are re-cut to the head you are reading.** `1,727 / 121`, `−61`, `1,666 / 1,666`, `1,381 + 285` and `2,553 / 165` are `--json`'s own `rg_totals` at this head (`lines_door_calls`, `files_door_calls`, `door_occurrences_without_a_call`, `door_occurrences_on_call_lines`, `lines_match_or_merge`, `files_match_or_merge`), so the closing line agrees with §0's `1,381` sites, its `285` non-Cypher door calls and the `ast_door_calls` anchor (`1,666`), and the verb line agrees with the bullet below it. ⛔ An earlier spelling of these notes called the verb half a DATED reading of `2,522 / 163`, a pair that no longer appears in the block at all — tracked as `#15610`. Both halves are re-cut here rather than half-way, because a block whose rows and narrative quote different trees is the `#14624` false PASS this file exists to refuse.
+⚠️ **BOTH halves of this block are re-cut to the head you are reading.** `1,727 / 121`, `−61`, `1,666 / 1,666`, `1,381 + 285` and `2,555 / 166` are `--json`'s own `rg_totals` at this head (`lines_door_calls`, `files_door_calls`, `door_occurrences_without_a_call`, `door_occurrences_on_call_lines`, `lines_match_or_merge`, `files_match_or_merge`), so the closing line agrees with §0's `1,381` sites, its `285` non-Cypher door calls and the `ast_door_calls` anchor (`1,666`), and the verb line agrees with the bullet below it. ⛔ An earlier spelling of these notes called the verb half a DATED reading of `2,522 / 163`, a pair that no longer appears in the block at all — tracked as `#15610`. Both halves are re-cut here rather than half-way, because a block whose rows and narrative quote different trees is the `#14624` false PASS this file exists to refuse.
 
 ⛔ **The predicates, stated exactly as `rg_totals` runs them — and where a shell `rg` diverges.**
 ⛔ **BOTH THE DOOR ROWS AND THE VERB ROW ARE RE-DERIVED AT THIS HEAD.** `uv run python tools/cypher_inventory.py --json` reads `lines_match_or_merge` **2,547** over **165** files and the `rg -io` half measures **2,533 / 164**
@@ -1234,7 +1234,7 @@ index RESOLVED (`--check` now prints `25 pinned counts match`), never by arithme
 
 <!-- cypher-inventory:sites = 1381 -->
 <!-- cypher-inventory:files = 109 -->
-<!-- cypher-inventory:files_scanned = 340 -->
+<!-- cypher-inventory:files_scanned = 342 -->
 <!-- cypher-inventory:unresolved = 106 -->
 <!-- cypher-inventory:candidates = 618 -->
 <!-- cypher-inventory:shape_adjacency = 312 -->
