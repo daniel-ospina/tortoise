@@ -580,6 +580,26 @@ kill_timeout = 30
   # the code default and the versioned value reds in review. Attesting a real
   # first-party client means adding its minted `ct_…` client_id here.
   TORTOISE_OAUTH_ATTESTED_CLIENTS = "{}"
+  # ── #13989 / #15822 Phase 1 — usage-signal burn-in & residency marker ────
+  # `TORTOISE_LIVE_GRAPH_METER` is already default-ON since #15838, and
+  # `TORTOISE_PROJECTION_EVICTION_ARMED` remains default `"0"` during Phase 1
+  # burn-in so no node is evicted until the per-tenant usage signal has real
+  # serve history and its eviction ranking has been inspected.
+  #
+  # `TORTOISE_USAGE_SIGNAL_PATH` MUST sit on the persistent `/data` volume:
+  # `usage_signal.usage_path()` otherwise falls back to `resolve_db_path().parent`
+  # (`~/.tortoise/`, ephemeral container rootfs) when `TORTOISE_DB_URI` is a
+  # `rediss://` URI, which would wipe serve history on every deploy. Both the
+  # append-only serve stream and its per-tenant `.rollup.json` checkpoints live
+  # beside this path.
+  #
+  # All three are non-secret versioned config declared `fly-toml-env` in
+  # `.github/scripts/fly-managed-secrets.txt` so (a) a Fly secret of any of
+  # these names fails the drift gate as a shadow, and (b) `check-fly-machine-env.py`
+  # asserts the running machine carries these exact values.
+  TORTOISE_USAGE_SIGNAL = "1"
+  TORTOISE_USAGE_SIGNAL_PATH = "/data/usage-signal.jsonl"
+  TORTOISE_RESIDENCY = "1"
 
 [deploy]
   wait_timeout = "5m"
