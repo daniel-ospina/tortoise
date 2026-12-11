@@ -1567,3 +1567,74 @@ def test_a_failed_live_reading_is_never_converted_to_a_zero(monkeypatch):
         "a FAILED live reading was converted into a measurement — a broken "
         "instrument then reads as 0 MB and every write is served")
     assert cached_graph_storage_usable(_live_meter_reading(failed, None)) is False
+
+
+# ── 13. a spent budget must not open (and leak) the record connection ──────
+
+
+def test_a_spent_budget_refuses_before_opening_the_record_probe(
+        wiring, monkeypatch, caplog):
+    """⛔ The budget arm ran AFTER the probe was opened (review cycle 15, P2).
+
+    `_open_record_probe` returns a REAL connection, and returning on the
+    budget-exhausted arm without closing it leaked one connection per attempt
+    (once per cooldown, per org) on the write door — the exact leak the sibling
+    arm's own comment forbids. Measured before the fix: OPENED=1 CLOSED=0. The
+    arm is not exotic: the resident scan between the two budget checks runs to
+    the same deadline.
+
+    The instrument is the production hook over the `wiring` fakes with a small
+    budget and a ranking step that overruns it, so the arm is reached
+    deterministically. Mutation-verified: restoring the pre-fix order (probe
+    opened above the check) reds this on `opened == []`.
+    """
+    import logging
+    from types import SimpleNamespace
+
+    import tortoise.projection_eviction as pe
+
+    # ⛔ THE BUDGET EXPIRES MID-PASS, not before ranking (a zero budget is
+    # refused by an EARLIER arm that opens nothing either, so it would prove
+    # nothing): a small budget plus a ranking step that overruns it is exactly
+    # what a long resident scan does on a large graph, and it lands on the
+    # pre-pass arm deterministically.
+    real_env_seconds = pe._env_seconds
+
+    def _small_budget(name, default):
+        if name == pe.EVICTION_TIME_BUDGET_ENV:
+            return 0.05
+        return real_env_seconds(name, default)
+
+    monkeypatch.setattr(pe, "_env_seconds", _small_budget)
+
+    real_rank = pe.rank_from_usage_signal
+
+    def _slow_rank(graph, usage, **kwargs):
+        # The ranking itself succeeds (no deadline, so the order is complete)
+        # but it OVRRUNS the budget — the phase the pre-pass arm exists for.
+        time.sleep(0.15)
+        return real_rank(graph, usage, tenant=kwargs.get("tenant"),
+                         now=kwargs.get("now"))
+
+    monkeypatch.setattr(pe, "rank_from_usage_signal", _slow_rank)
+
+    opened = []
+
+    def _open(org_id, graph_id):
+        opened.append((org_id, graph_id))
+        return (lambda candidate: True), (lambda: None)
+
+    monkeypatch.setattr(pe, "_open_record_probe", _open)
+
+    with caplog.at_level(logging.WARNING, logger="tortoise.projection_eviction"):
+        moved = wiring["hook"](SimpleNamespace(dimension="graph_storage"),
+                               ORG, 70.0, 105.0)
+
+    assert moved is False
+    assert any("was spent before the pass" in r.getMessage()
+               for r in caplog.records), (
+        "the spent-budget arm was not reached — this test would prove nothing")
+    assert opened == [], (
+        "the spent-budget refusal opened a record connection before returning "
+        "— that leaks one connection per attempt on the write door")
+    assert wiring["graph"].deleted == [], "a spent budget must not delete"

@@ -28,19 +28,21 @@ lane reason (`_handle_only_write_scope` → `_RAW_QUERY_CLOSED_DEPTH`), so it
 travels with the scope stack; `test_a_lane_nested_inside_the_window_cannot_reopen_the_raw_lane`
 is the pin for that, and it is the test the window-only shape failed.
 
-⛔ THE INSTRUMENT IS THE REAL DOOR, not a copy of its predicate. Eight of the nine
+⛔ THE INSTRUMENT IS THE REAL DOOR, not a copy of its predicate. Seven of the nine
 tests issue a real statement through `FalkorProjection.query` (the raw lane) or
-`proj.g.query` (the write handle) on a journal-armed projection and read whether
-it LANDED, and the handle tests flip the REAL switch (`_HANDLE_GUARD_ENFORCES`)
-so "inside the window the handle still works" is measured against a REFUSING door
-rather than a measuring one. The ninth is BEHAVIOURAL over a stub projection:
+`proj.g.query` (the write handle) on a journal-armed projection — six of them
+read whether it LANDED, and the seventh (`test_reads_still_pass_…`) reads that a
+non-mutating statement still works — and the handle tests flip the REAL switch
+(`_HANDLE_GUARD_ENFORCES`) so "inside the window the handle still works" is
+measured against a REFUSING door rather than a measuring one. The eighth is
+BEHAVIOURAL over a stub projection:
 `test_a_second_replay_declaration_site_carries_the_closure` drives
 `reestablish_watermark` and reads both predicates (`replay_window_open()` and
 `_raw_query_lane_permit()`) inside the write it issues — its window is internal
 to the helper, so the observation is taken there rather than by inspecting the
-helper's source text. The last STRUCTURAL one is
+helper's source text. The ninth is STRUCTURAL:
 `test_the_narrowing_is_declared_and_named_by_the_scope` (reads the constants and
-`_lane_of`).
+`_lane_of`). Seven + one + one = NINE, which is the file's `def test_` count.
 
 MUTATION — measured on the landed code, and stated for what it is. There are TWO
 mechanisms and they are pinned SEPARATELY, which is the point of the next

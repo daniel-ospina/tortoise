@@ -1286,7 +1286,9 @@ def _note_attempt(key: tuple[str, str], moment: float, cooldown: float) -> None:
     from :func:`_lock_for` still holds that object, so removing it would let a
     second pass for the SAME ORG mint a fresh lock and run
     concurrently — the one thing the mutex exists to prevent. Lock objects are
-    cheap and kept for the process lifetime; only the timestamp map is bounded.
+    cheap and kept for the process lifetime; only the TIMESTAMP map is pruned, and
+    by AGE: once it passes 4096 entries, entries older than ``max(60, cooldown)``
+    are dropped and live ones are kept, so 4096 is a trigger, not a count cap.
     """
     horizon = max(60.0, cooldown)
     with _EVICTION_LOCKS_GUARD:
@@ -1411,8 +1413,10 @@ def build_production_make_room(
        under the target alone is not swept (the #13989 production shape);
     5. ranks from the SANCTIONED usage signal (``rank_from_usage_signal``) and
        refuses to run when it cannot order (fail-closed);
-    6. opens ONE record connection and builds the per-node ``read_node`` probe;
-       reads ``resident_pin.read(proj.g)`` and refuses when the pin gate refuses;
+    6. reads ``resident_pin.read(proj.g)`` and refuses when the pin gate refuses;
+       then opens ONE record connection and builds the per-node ``read_node``
+       probe (⛔ in THAT order — the pin gate runs first, so a refused sweep opens
+       no connection at all);
     7. runs ``make_room`` on the UNWRAPPED handle, then invalidates the live
        cache for that graph and re-measures it (best-effort).
 
@@ -1758,11 +1762,15 @@ def _run_production_pass(
             org_id, gate_reason)
         return False
 
-    record_graph_id = _resolve_record_graph_id(sdk, graph_id)
-    probe, close_probe = _open_record_probe(org_id, record_graph_id)
-    if probe is None:
-        return False
-
+    # ⛔ THE BUDGET IS CHECKED BEFORE ANY RESOURCE IS OPENED (review cycle 15,
+    # P2). This arm used to sit AFTER `_open_record_probe`, and `_open_record_probe`
+    # returns a REAL connection: returning here leaked one connection per attempt
+    # (once per cooldown, per org) on the write door — the same leak the sibling
+    # arm's own comment forbids ("A connection OPENED and then failed its scope
+    # prologue is still open"). Measured: OPENED=1 CLOSED=0. Nothing below needs
+    # the probe until `make_room`, so the check moves to the top of that stretch
+    # and the connection is never opened on a spent budget (this arm is not
+    # exotic: the resident scan between the two checks runs to the same deadline).
     remaining_s = max(0.0, deadline - time.monotonic())
     if remaining_s <= 0:
         # `make_room` always runs pass 1 (it is the pass whose measurement the
@@ -1772,6 +1780,11 @@ def _run_production_pass(
             "projection eviction: the wall-time budget (%gs) was spent before "
             "the pass for %s/%s — refusing to sweep", budget_s, org_id,
             graph_name)
+        return False
+
+    record_graph_id = _resolve_record_graph_id(sdk, graph_id)
+    probe, close_probe = _open_record_probe(org_id, record_graph_id)
+    if probe is None:
         return False
     try:
         report = make_room(
