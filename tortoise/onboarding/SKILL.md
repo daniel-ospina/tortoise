@@ -1296,8 +1296,11 @@ Tortoise.
      re-send only the sections named in `failed_sections`), and files the
      Points plus their IMPL/NAND operators with `extractedFrom` provenance in
      ONE call.
-     `text=` caps at 100,000 bytes per call and a larger document returns
-     `ERR_QUOTA`, so split it by section and ingest each part.
+     `text=` caps at 100,000 bytes per call. Two refusals share `ERR_QUOTA`
+     here, so read the MESSAGE: the size cap names both byte counts ("exceeds
+     the 100,000-byte synchronous ingest cap") — split it by section and ingest
+     each part; any other `ERR_QUOTA` is the team's limit ("Team points limit
+     reached") — stop and escalate, because splitting will never clear it.
    - **An individual verified fact** from the mini-interview:
      `tortoise_create_entity(type="point", name=<claim>, props={"pointKind":
      "statement", "credibility": "high"|"medium"|"low", "extractedFrom":
