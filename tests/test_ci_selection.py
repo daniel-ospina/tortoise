@@ -19520,7 +19520,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
             "a save aborted at its bound is a MISS, and a missing cache must never "
             "red a shard whose suite passed (#5219)")
 
-    # ── NO CACHE WRITE MAY START ON A CANCELLED RUN (#15856) ────────────────
+    # ── NO EXPLICIT CACHE WRITE MAY START ON A CANCELLED RUN (#15856) ───────
     #
     # A cancelled run is NOT over when it is cancelled on a persistent
     # self-hosted runner: `Runner.Listener` SIGKILLs `Runner.Worker` at its
@@ -19589,21 +19589,58 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         if not calls:
             return not re.search(r"\b(?:success|failure)\s*\(", gate,
                                  re.IGNORECASE)
-        # Polarity is counted ACROSS parentheses, never by adjacency. A juxtaposed
+        # Polarity is counted ACROSS parentheses, NEVER by adjacency. A juxtaposed
         # `!!` collapse reads `!(!cancelled())` as NEGATED when it is the bare
         # `cancelled()` (a FAIL-OPEN), and `!(cancelled())` as unnegated when it is
         # the safe negation (a false red) — both measured on this arm (#15865
         # review, P3). Walk backwards from each `cancelled(` over whitespace and
         # parens and count the `!`s.
+        #
+        # ⛔ BUT A BACKWARD `!` COUNT ALONE IS STILL A FAIL-OPEN, because the `!`
+        # may scope over MORE than the call (#15865 review cycle 5, P1, measured).
+        # `!(cancelled() && X)` is `!cancelled() || !X` — TRUE on a cancelled run
+        # whenever `X` is false — and `!(cancelled() == false)` is the bare
+        # `cancelled()`. Both read as "one negation" to a pure counter, and both
+        # were certified GREEN: a `save-only/index.js` starting inside the
+        # cancellation grace window is the entire defect this census exists to
+        # prevent. So every `(` the walk consumes must be closed by a `)`
+        # IMMEDIATELY after the call's own closing paren. That is what makes the
+        # negation's SCOPE provably just the call — `!(cancelled())` and
+        # `!((cancelled()))` pass, `!(cancelled() && X)` and
+        # `!(cancelled() == false)` fail closed. An unbalanced or unparseable term
+        # also fails closed: this guard's unsafe direction is GREEN.
         for call in calls:
+            open_idx = gate.find("(", call.start())
+            close_idx = None
+            depth = 0
+            for j in range(open_idx, len(gate)):
+                if gate[j] == "(":
+                    depth += 1
+                elif gate[j] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close_idx = j
+                        break
+            if close_idx is None:
+                return False            # unbalanced call — cannot certify
             negations = 0
+            closes = close_idx + 1
             i = call.start() - 1
             while i >= 0:
                 ch = gate[i]
-                if ch in " \t\r\n()":
+                if ch in " \t\r\n":
                     i -= 1
                 elif ch == "!":
                     negations += 1
+                    i -= 1
+                elif ch == "(":
+                    while closes < len(gate) and gate[closes] in " \t\r\n":
+                        closes += 1
+                    if closes >= len(gate) or gate[closes] != ")":
+                        # The `!` wraps more than `cancelled(...)` — the count
+                        # below would be a lie about the truth value.
+                        return False
+                    closes += 1
                     i -= 1
                 else:
                     break
@@ -19621,12 +19658,23 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
             is_prune = any("uv cache prune" in ln for ln in _code_lines(st))
             if is_save or is_prune:
                 cancel_writers.append((job_id, st))
-    # SCOPE, stated rather than implied (#15865 review cycle 3, P3): the population
-    # is every job's OWN `steps`, which is where all cache writes live today. A
-    # write reached through a local composite action (`uses: ./.github/actions/x`)
-    # is NOT expanded here — the `test`-job arms above do expand composites, and
-    # this census does not, so a future cache write hidden inside one is invisible
-    # to both. Extend this loop with the same expansion before adding one.
+    # SCOPE, stated rather than implied (#15865 review cycle 3 P3, corrected in
+    # cycle 5 P3). The POPULATION IS NARROWER THAN "every cache write", and the
+    # count says so: this loop matches an EXPLICIT `actions/cache/save` step, or a
+    # `uv cache prune` line. That is 3 steps today (two `actions/cache/save@v4`
+    # plus the prune), all in the `test` job — NOT the five monolith
+    # `actions/cache@v4` steps (`test-slow` ×2, `test-concurrency-falkor`,
+    # `test-carve-out`, `test-d14-hosted-api`). Those are out of scope by
+    # CONSTRUCTION, not by oversight: their save is an implicit POST step governed
+    # by the action's own `post-if: success()`, which is already narrower than
+    # `!cancelled()` — the hazard this census guards is a save whose ONLY gate is
+    # the step `if:`, which is the `/save` form's shape. Widening this loop to the
+    # monolith family is a different measurement; do it deliberately, and expect
+    # its `if:`-less steps to be certified by the implicit-`success()` arm below.
+    # A write reached through a local composite action (`uses: ./…`) is NOT
+    # expanded HERE — the `test`-job arms above do expand composites, this census
+    # does not — so a future cache write hidden inside one is invisible to THIS
+    # CENSUS only. Extend this loop with the same expansion before adding one.
     # Non-vacuous: a scan that matches nothing certifies nothing, and this
     # workflow ships two `actions/cache/save@v4` steps plus the uv prune.
     assert len(cancel_writers) >= 3, (
