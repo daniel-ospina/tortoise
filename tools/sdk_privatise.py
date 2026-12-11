@@ -2464,9 +2464,18 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
 
     The bindings are REPLAYED in source order so the answer is the one ``exec`` would
     produce — a rebind takes the LAST value and ``__all__ += ...`` extends — rather than
-    whichever binding happens to come first. That replay is the whole point of reading a
-    historical revision statically, so a declaration this reader cannot replay is REFUSED
-    instead of answered differently from the module it stands for (#15860).
+    whichever binding happens to come first.
+
+    ⛔ THE REFUSAL IS AN ALLOW-LIST, NOT A LIST OF FORBIDDEN FORMS. Every ``__all__``
+    reference in the source must be one this replay accounts for; ANY other reference —
+    ``__all__[1] = …``, ``.remove``/``.pop``/``.insert``/``.extend``/``.append``, ``del
+    __all__[0]``, a nested ``if``/``try``/``for`` binding, a helper that mutates it — is
+    REFUSED. Enumerating the mutation forms instead was the bug this replaces: a MISSED
+    form was answered from a stale binding, and because such a divergence can be
+    COUNT-PRESERVING the ``SWEEP_NAMES == 66`` floor cannot see it (``--check`` would
+    demand the sweep of a name that IS approved and stay silent about a public name that
+    is not — a false PASS, not a re-pin red). Fail closed on the shape, not on a list
+    (#15860).
 
     ``ast.literal_eval`` keeps the replay literal-only. It raises ``ValueError`` (among
     others) on a computed value, and that must surface as this tool's own ``SystemExit``
@@ -2490,14 +2499,26 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
             raise SystemExit(f"unexpected __all__ value in {origin}")
         return list(value)
 
+    try:
+        tree = ast.parse(src)
+    except SyntaxError as exc:
+        raise SystemExit(
+            f"cannot read the top-level `__all__` in {origin}: the declaration does not "
+            f"parse ({exc.__class__.__name__}: {exc})"
+        ) from exc
+
     names: list[str] | None = None
-    for node in ast.parse(src).body:
+    # The `__all__` Name nodes THIS replay accounts for, by identity. Anything else that
+    # mentions the name anywhere in the tree is a shape the replay does not model.
+    replayed: list[ast.Name] = []
+
+    for node in tree.body:
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if node.value is not None and any(
-                isinstance(t, ast.Name) and t.id == "__all__" for t in targets
-            ):
+            bound = [t for t in targets if isinstance(t, ast.Name) and t.id == "__all__"]
+            if node.value is not None and bound:
                 names = _literal(node.value, "the assigned value")
+                replayed.extend(bound)
         elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and (
             node.target.id == "__all__"
         ):
@@ -2507,18 +2528,22 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
                     "replay; read it as a sequence of literal assignments — see #15860."
                 )
             names = names + _literal(node.value, "the `+=` operand")
-        elif (
-            isinstance(node, ast.Expr)
-            and isinstance(node.value, ast.Call)
-            and isinstance(node.value.func, ast.Attribute)
-            and node.value.func.attr in {"append", "extend"}
-            and isinstance(node.value.func.value, ast.Name)
-            and node.value.func.value.id == "__all__"
+            replayed.append(node.target)
+
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Name)
+            and node.id == "__all__"
+            and not any(node is seen for seen in replayed)
         ):
             raise SystemExit(
-                f"`__all__.{node.value.func.attr}()` in {origin} mutates the declaration in a "
-                "form this static reader cannot replay; declare it as a literal — see #15860."
+                f"`__all__` is referenced in {origin} at line {node.lineno} in a form this "
+                "static reader cannot replay (a nested binding, a mutation, a read, or a "
+                "loop). Declare it as a sequence of top-level literal assignments — "
+                "answering from a stale binding would report an approved surface the "
+                "declaration does not hold (#15860)."
             )
+
     if names is None:
         raise SystemExit(f"no top-level `__all__` in {origin}")
     return set(names) - {"Tortoise"}
