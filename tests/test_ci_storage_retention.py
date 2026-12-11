@@ -27,6 +27,7 @@ pages the sweep walks. Those are design, not output.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -140,7 +141,7 @@ class TestTheDrainIsScheduledAndCannotMintWhatItDeletes:
                     "the retention sweep uploads an artifact"
                 )
 
-    def test_the_report_is_JSON_because_the_next_step_PARSES_it(self):
+    def test_the_report_is_JSON_because_the_next_step_PARSES_it(self, gateway, monkeypatch):
         """The shipped defect this pins: the sweep wrote its human render into
         `prune-report.json` while the verdict step did `json.loads`, so every run was red
         AFTER deleting (and the summary numbers never rendered). An inter-step format
@@ -154,29 +155,60 @@ class TestTheDrainIsScheduledAndCannotMintWhatItDeletes:
             "the sweep's stdout is piped to prune-report.json and the verdict step parses "
             "it as JSON — without --json it is the human render and the parse throws"
         )
-        # ...and prove the flag produces what the next step expects, from the real tool.
+        # ...and prove the flag produces what the next step PARSES, through the same
+        # `main()` the workflow calls. An earlier arm spawned the tool with NO credential,
+        # so `_token()` exited before any output and the assertion could never run — a
+        # test that cannot fail.
+        import contextlib
+        import io
         import json as _json
-        import subprocess
 
-        real = subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "tools" / "ci_storage_prune.py"),
-                "--repo",
-                "o/r",
-                "--scope",
-                "runs",
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            env={"PATH": "/usr/bin:/bin", "GH_TOKEN": "", "GITHUB_TOKEN": ""},
+        monkeypatch.setattr(
+            P,
+            "_request",
+            gateway(
+                {
+                    ("GET", "/actions/runs"): (
+                        200,
+                        {
+                            "workflow_runs": [
+                                {
+                                    "id": 7,
+                                    "status": "completed",
+                                    "created_at": "2026-01-01T00:00:00Z",
+                                }
+                            ]
+                        },
+                    ),
+                    ("DELETE", "/actions/runs/"): (204, {}),
+                }
+            ),
         )
-        # No credential -> a clean SystemExit, but stdout must still be nothing or JSON;
-        # the point is that ANY output the flag produces is parseable.
-        if real.stdout.strip():
-            _json.loads(real.stdout)
+        monkeypatch.setenv("GH_TOKEN", "t")
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            rc = P.main(["--repo", "o/r", "--scope", "runs", "--json"])
+        assert rc == 0
+        parsed = _json.loads(buffer.getvalue())
+        assert parsed["runs"]["deleted"] == 1 and parsed["runs"]["dry_run"] is True, (
+            "the JSON the verdict step parses must carry the counters it reports on"
+        )
+
+    def test_the_case_arms_match_the_tools_exit_contract(self):
+        """The inter-file join that shipped broken: the tool returns `3` for UNMEASURED
+        while argparse owns `2`, and the workflow's `case` had them swapped — so a refusal
+        to look REDDED the tick while a usage error (a renamed flag) GREWENED it. Each
+        file pins its own side; only this pins that they AGREE."""
+        body = RETENTION_WORKFLOW.read_text(encoding="utf-8")
+        tool = (ROOT / "tools" / "ci_storage_prune.py").read_text(encoding="utf-8")
+        assert "exit_code = 3" in tool, "the tool's UNMEASURED code moved"
+        assert re.search(r'^\s*3\)\s*echo "::warning::', body, re.MULTILINE), (
+            "the workflow must map exit 3 (UNMEASURED) to a ::warning:: — an inverted "
+            "arm reds every tick on a credential the job cannot mint"
+        )
+        assert not re.search(r'^\s*2\)\s*echo "::warning::', body, re.MULTILINE), (
+            "exit 2 is argparse's usage code and must not be greened"
+        )
 
     def test_a_SCHEDULED_tick_arms_the_sweep(self):
         """A scheduled event carries NO `inputs`, so `${{ inputs.apply }}` alone is false
@@ -198,6 +230,30 @@ class TestTheDrainIsScheduledAndCannotMintWhatItDeletes:
         assert "prune-report.json" in body, (
             "exit 0 with an EMPTY report is the fail-open this workflow has to close"
         )
+
+
+class TestTheSafetySuiteActuallyRuns:
+    def test_a_tool_only_diff_selects_this_suite(self):
+        """`tools/` is in NON_PYTHON_PREFIXES, so before #15851 a diff touching only the
+        prune tool selected NO surface at all and none of these safety pins ran — the
+        fail-open direction for the one tool that decides what gets deleted. Same class as
+        `tools/reap_empty_test_graphs.py` (#1349/#3332/#3616)."""
+        from tools import ci_selection
+
+        manifest = ci_selection.load_manifest()
+        selection = ci_selection.select(["tools/ci_storage_prune.py"], "pull_request", manifest)
+        assert "ci_tooling" in (selection.get("surfaces") or []), (
+            "a diff to the prune tool must select the surface that carries its suite, "
+            f"got {selection.get('surfaces')!r}"
+        )
+        files = selection.get("test_files")
+        assert files != "ALL" or selection.get("full") is True, (
+            "test_files == 'ALL' without full=True would make this pin vacuous"
+        )
+        if files != "ALL":
+            assert "test_ci_storage_retention.py" in files, (
+                "the prune tool's own safety suite is no longer selected by a diff to it"
+            )
 
 
 # ── 3. the tool: the runs drain ──────────────────────────────────────────────

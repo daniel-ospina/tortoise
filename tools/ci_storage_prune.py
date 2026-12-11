@@ -59,10 +59,14 @@ can only produce a plan.
 Exit codes (a caller can act on these without parsing prose)
 -----------------------------------------------------------
 ``0``  every requested scope was measured and applied (or had nothing to do).
-``2``  at least one scope was UNMEASURED — the API refused it (403/404/rate-limited) and
+``3``  at least one scope was UNMEASURED — the API refused it (403/404/rate-limited) and
        the report NAMES the reason. ⛔ Not a success: a scope that could not be read is
        not a scope that was clean, and this is the difference between "pruned" and "did
        not look". The scopes that WERE measured have still been applied.
+``2``  ⛔ argparse's own USAGE code (a bad flag, a non-integer ``--run-keep-days``) — the
+       contract records it here so the next caller does not invent it, and NEVER as a
+       verdict: a workflow that greened ``2`` would green a renamed flag that drained
+       nothing (the trap ``tools/gh_write_preflight.py`` documents).
 ``1``  a delete was attempted and FAILED (the surface was reachable, the mutation was
        not accepted). The count and the first few failures are in the report.
 
@@ -113,9 +117,29 @@ DEFAULT_PACKAGE_KEEP = 5
 
 _SLEEP = time.sleep
 
+#: GitHub's best-practice guide: "If you are making a large number of POST, PATCH, PUT, or
+#: DELETE requests, wait at least one second between each request." A drain issues up to
+#: `--max-deletes` of them back-to-back; without this it trips the SECONDARY rate limit,
+#: whose answer is a 403 (not a 429) and which would abort the pass mid-way.
+MUTATION_PACE_S = 1.0
+
+
+def _pace() -> None:
+    """Sleep the documented gap between mutations. Never called on a read."""
+    _SLEEP(MUTATION_PACE_S)
+
 
 class Unmeasured(Exception):
-    """A scope could not be read. Never a clean result — see the module docstring."""
+    """A scope could not be read. Never a clean result — see the module docstring.
+
+    ``report`` carries whatever the scope ACCUMULATED before it was refused: a drain that
+    deleted 800 runs and then hit a rate limit must report those 800, or the summary says
+    nothing happened while the artifacts are gone.
+    """
+
+    def __init__(self, message: str, report: dict | None = None):
+        super().__init__(message)
+        self.report = report
 
 
 class DeleteFailed(Exception):
@@ -413,6 +437,7 @@ def prune_caches(
             break
         size = int(candidate.get("size_in_bytes") or 0)
         if apply:
+            _pace()
             rc, body = _request(
                 "DELETE", f"/repos/{repo}/actions/caches/{candidate.get('id')}", token=token
             )
@@ -670,6 +695,9 @@ def main(argv: list[str] | None = None) -> int:
                 )
         except Unmeasured as exc:
             report["unmeasured"][scope] = str(exc)
+            if exc.report:
+                # Keep what the scope did before it was refused (see Unmeasured).
+                report[scope] = {**exc.report, "unmeasured": str(exc)}
             exit_code = 3
 
     failures = sum(

@@ -63,7 +63,7 @@ partial run is never reported as clean.
 SCHEDULED USE (#14559)
 ----------------------
 This tool is the mechanism; it is driven unattended by
-``.github/workflows/test-graph-reaper.yml`` — every 15 minutes, three passes:
+``.github/workflows/test-graph-reaper.yml`` — every 30 minutes since #15851 (15 before it), three passes:
 plan (dry run, artifact), execute (``--execute``), verify (dry run again, which
 must report 0 ``reapable``). The cadence, the resident band, and the durable log
 are stated there, in one place; nothing in this file is schedule-specific.

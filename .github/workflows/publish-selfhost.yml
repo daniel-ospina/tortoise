@@ -373,14 +373,19 @@ jobs:
           # 0. The step reports and never gates.
       # ── #15851: GHCR retention — the container-storage half of the bill ──────
       #
-      # Every release pushes semver + `latest` tags; the PREVIOUS digest stays in the
-      # package as an untagged version, and container storage bills at $0.25/GB-month
-      # with no expiry of its own. Nothing bounded it before this step.
+      # Every release pushes semver + `latest` tags, and container storage bills at
+      # $0.25/GB-month with no expiry of its own. This step bounds the UNTAGGED tail
+      # (interrupted pushes, re-pushed digests) — it does NOT prune released semver
+      # images, because `_PROTECTED_TAG` keeps every `X.Y.Z`/`X.Y`/`latest` version on
+      # purpose: those are what users pin in a compose file, and deleting one breaks a
+      # pull. ⛔ So per-RELEASE image storage is bounded by nothing here — that is a
+      # stated residual in `docs/ops/ci-storage-retention.md` §7, not an oversight.
       #
       # ⛔ `if: always()` and EXPLICITLY NOT a gate: a build that failed has still
       # published nothing new, and cleanup must never turn a green publish red — but a
       # sweep that could not READ the package list must not read as clean either, which
-      # is why exit 2 is a `::warning::` naming the missing scope rather than silence.
+      # is why exit 3 (UNMEASURED) is a `::warning::` naming the missing scope rather than
+      # silence, while exit 2 is argparse's usage code and is never a verdict.
       # (`read:packages` is not grantable to `GITHUB_TOKEN` for a user-namespaced
       # package; when GitHub refuses the LIST, the warning says so and a human with a
       # scoped PAT prunes by hand. That residual is stated, not hidden.)

@@ -203,7 +203,14 @@ offloaded or slowed with `availability-watchdog` independent.
    converges over several passes rather than in one.
 5. **The repo-level retention setting is not retroactive**, so the existing ~350k artifacts
    drain only through §4 (or their own 90-day expiry).
-6. **Two tools read the run record with a 90-day assumption, and the window is now 7 days.**
+6. **Released container images are RETAINED, not bounded.** `_PROTECTED_TAG` keeps every
+   semver / `latest` / `release-*` version, so `prune-packages` bounds only the UNTAGGED
+   tail (interrupted pushes, re-pushed digests, the moving-`latest` leftovers in
+   `mirror-images`). A release image is what a compose file pins, so deleting one breaks a
+   pull; the decision to keep them is deliberate, and the per-release storage is therefore
+   unbounded by this change. A retention policy for superseded releases (keep the newest N
+   semver minors, say) is a product decision, not a cleanup knob.
+7. **Two tools read the run record with a 90-day assumption, and the window is now 7 days.**
    `tools/ci_catch_history.py` (`DEFAULT_DAYS = 90`, bounded by artifact retention) and
    `tools/ci_import_closure.py`'s `validate --prs` both describe a 90-day reachability that
    the drain removes: after it, a PR older than a week lands on their "artifact listing was

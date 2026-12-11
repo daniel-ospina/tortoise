@@ -85,7 +85,7 @@ name: test-graph-reaper
 #     is the `total == 0` guard's mirror image: a restored/empty project or a key
 #     scoped elsewhere turns every graph into an unresolved orphan, so `reapable`
 #     is 0 and the total is healthy while the sweep deletes nothing forever —
-#     green, every 15 minutes. A CLUSTER of orphans (some, not all) is the tool
+#     green, on every tick. A CLUSTER of orphans (some, not all) is the tool
 #     working as designed. ⛔ ALL of them being unresolved is NOT on its own a
 #     fault: the reserved control-plane graphs (`tortoise`, `registry_*`) are
 #     `refused-unresolved` BY DESIGN — `classify_graph` refuses them before any
@@ -594,7 +594,7 @@ jobs:
           lines += [
               "",
               "The per-run plan / execute / verify JSON reports are attached to the",
-              "workflow run (artifact, 90-day retention).",
+              "workflow run (artifact, 7-day retention since #15851).",
               "",
               "Remediation: `docs/runbook/14559-test-graph-reaper.md`.",
               "",
