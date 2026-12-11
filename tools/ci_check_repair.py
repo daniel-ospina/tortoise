@@ -206,8 +206,8 @@ QUEUED_STATUSES = frozenset({"queued", "waiting", "requested", "pending"})
 #: pushes the derivation down — the first mover here was the two save-arm caps, which live in §2,
 #: NOT §7, which sits below §6 and moves nothing. An unmaintained coordinate in this note does
 #: not merely go stale, it sends a reader to the wrong section: the span this one replaced landed
-#: on §4's tail, four lines above the §5 heading, rather than on the derivation (§5's own kill
-#: table is further down, under "A timeout kill is one fact and no diagnosis"). That is why the
+#: on a SECTION HEADING, not on the derivation (§5's own kill table is further down, under
+#: "A timeout kill is one fact and no diagnosis"). That is why the
 #: numbers live in exactly ONE place — the `§6 (lines A-B)` citation above — and are read back
 #: out of it by
 #: `tests/test_ci_check_repair.py::test_the_floor_citations_RESOLVE_to_what_they_claim_at_this_head`,
