@@ -101,7 +101,13 @@ def test_the_pinned_base_still_derives_the_whole_batch():
     entries = privatise.rename_map(rev=privatise.SWEEP_BASE)
     assert [e.name for e in entries], "the pinned base derived an EMPTY map — `--check` is vacuous"
     assert len(entries) == privatise.SWEEP_NAMES
-    assert privatise.SWEEP_NAMES == 66, (
+    # 66 -> 67 at #15853: `#15761` Slice 1 (PR #15842) renamed the approved
+    # `mine_knowledge_from_session` to `ingest_knowledge` in `tortoise/__all__.py`,
+    # so the retired spelling — still a public method at the frozen `SWEEP_BASE` —
+    # became a 67th off-surface row. The re-pin is recorded in
+    # `tools/sdk_privatise.py`'s `SWEEP_NAMES` comment, with the two rejected
+    # alternatives and why each was worse.
+    assert privatise.SWEEP_NAMES == 67, (
         "SWEEP_NAMES is the non-vacuity floor; changing it is a deliberate re-pin, not drift")
     assert len({e.private for e in entries}) == len(entries), "two names share a private spelling"
 

@@ -380,7 +380,16 @@ def test_skill_markers_contract():
     assert "granularity" in text
     assert "gated" in text
     assert "promotion_policy" in text
-    assert "tortoise_update_point" in text, "interim promotion entry"
+    # ⛔ THE LIVE PROMOTION DOOR, NOT THE RETIRED ONE (#15853). This asserted
+    # `tortoise_update_point` — a name that is in `RETIRED_TOOL_REGISTRY`, not in
+    # `TOOL_REGISTRY` — while the served skill correctly points at the live
+    # `tortoise_update_knowledge`, which `#15821` re-pointed it to. A pin that
+    # demands the mirror advertise a RETIRED tool is not containment, it is the
+    # mirror being asked to regress; the skill was right and the assertion was
+    # stale. What the indicator is actually about — that the gated default's
+    # promoted path is NAMED where the agent reads it — is asserted against the
+    # live door.
+    assert "tortoise_update_knowledge" in text, "interim promotion entry"
     assert "resubmit" in text.lower() or "idempotent" in text.lower()
     assert "retry" in text.lower()
     assert "decision" in text.lower(), "decision-table marker"

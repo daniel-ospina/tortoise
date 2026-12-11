@@ -108,7 +108,24 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: Non-vacuity of the map: `SWEEP_BASE` holds this many off-surface methods, and a check that
 #: derived a different number is answering about a different tree. A count that silently went to
 #: zero is the vacuous pass again, one level up.
-SWEEP_NAMES = 66
+#:
+#: ⛔ RE-PINNED 66 -> 67 (2026-12-11, #15853), deliberately and with the cause named, because this
+#: pin is DERIVED FROM TWO THINGS THAT CAN MOVE INDEPENDENTLY and only one of them is frozen:
+#: `off_surface_names` subtracts the LIVE approved set (`tortoise/__all__.py`, read at check time)
+#: from the PUBLIC methods at the frozen `SWEEP_BASE`. `#15761` Slice 1 (PR #15842) retired
+#: `mine_knowledge_from_session` forward into `ingest_knowledge` in that declaration — so
+#: `mine_knowledge_from_session`, which IS still a public method at `SWEEP_BASE`, stopped being
+#: approved and entered the map as a 67th row. It is a PHANTOM in the only sense that matters
+#: here (the live class no longer carries the name, so there is nothing for the sweep to
+#: privatise), and the map is still exact and still non-vacuous at 67.
+#:
+#: The alternative repairs were both worse. Intersecting the map with the LIVE class would make
+#: the derivation depend on the working tree and reintroduce the vacuous-pass this pin exists to
+#: refuse (after the sweep, the live class holds no off-surface names and the map would be empty).
+#: Re-pinning `SWEEP_BASE` to a post-rename commit would silently drop 66 real rows. Verified at
+#: this head: `--check` derives 67 and the 39 approved names at `SWEEP_BASE` are the same 39 as
+#: the live declaration's (so the delta is one RETIRED name, not a shrunken approval).
+SWEEP_NAMES = 67
 
 #: The residue the sweep REFUSED to guess at, pinned as `(rows, digest)` over the sorted rows so
 #: that a NEW untyped shape — the ordinary-word receivers (`x.query`, `x.update`, `x.delete`) that
