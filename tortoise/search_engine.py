@@ -25,9 +25,12 @@ from .env_truthy import is_truthy
 from .security import entity_label, validate_entity_type
 from .validity import window_read_fields  # #2350: ONE read-projection home
 # #4889's fail-loud marker lives beside the producer it describes — see the note
-# at its re-export below, where two guards that could not both hold in THIS file
-# are explained (docs/architecture/STORAGE-ARCHITECTURE.md §13 pins this module
-# to zero occurrences of the object-side predicate, and the marker must name it).
+# at its re-export below, where the two guards that once could not both hold in
+# THIS file are explained (docs/architecture/STORAGE-ARCHITECTURE.md §13's
+# headline sentence put this module at zero occurrences of the object-side
+# predicate, and the marker must name it — the arm that re-ran that grep was
+# DELETED with `#15474`, and the `#7948` census by `#14948` / `#15732`, so §13's
+# read-site rows are hand-measured prose now and nothing reds a spelling here).
 from .subject_binding import (
     SUBJECT_BINDING_UNAVAILABLE as SUBJECT_BINDING_UNAVAILABLE,
 )
@@ -8187,14 +8190,18 @@ def get_relationships_bounded(
 #: not both hold inside ONE file, and neither is edited to resolve it: the
 #: marker must NAME the object-side predicate so an operator can act on it
 #: (``tests/test_subject_layer_read_surfaces_4889.py`` asserts the tokens),
-#: while ``docs/architecture/STORAGE-ARCHITECTURE.md`` §13 pins THIS module to
-#: ZERO occurrences of that word — it is the whole evidence for the `#7948`
-#: ruling ("the default FTS/vector/RRF retrieval lane does NOT read it"), and
-#: ``tests/test_9399_search_path_claim_scope.py`` re-runs that quoted grep. Any
-#: spelling of the marker here makes one of them red. So the marker sits beside
-#: the producer it describes, whose file that claim does not name; the claim
-#: about this module stays literally true, the message still says what it must,
-#: and the re-export above keeps every importer working unchanged.
+#: while ``docs/architecture/STORAGE-ARCHITECTURE.md`` §13's headline sentence
+#: put THIS module at ZERO occurrences of that word — it was the whole evidence
+#: for the `#7948` ruling ("the default FTS/vector/RRF retrieval lane does NOT
+#: read it"), enforced by ``tests/test_9399_search_path_claim_scope.py``'s
+#: re-run arm, which was DELETED with `#15474` (it graded the documents' prose),
+#: and the `#7948` census that graded §13's rows was DELETED by `#14948` /
+#: `#15732`. ⛔ Nothing reds a spelling here now; the token assertion above is the
+#: only guard left, and it grades the marker's TEXT, not where it lives — it
+#: would pass just as well with the definition back in THIS file. The marker
+#: sits beside the producer it describes because that is where `#13103` put it;
+#: the message still says what it must, and the re-export above keeps every
+#: importer working unchanged.
 
 
 #: The ``aboutSubject`` shapes ``fetch_point_epistemic_state`` actually reads:
