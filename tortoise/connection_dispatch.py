@@ -2298,10 +2298,23 @@ _NUMBER = re.compile(
     # ``$ 5`` and ``5 €`` folding onto the bare value — the spelling European and OCR text
     # emits most — so Guard 1 answered ``entailment`` over a statement carrying a unit
     # marker and the rung was never asked (#15808 gate review).
-    r"[-+]?\s*(?:" + _CURRENCY + r"\s*|" + _PERCENT + r"\s*)?"
-    r"(?:\d+(?:[.,]\d+)?|[.,]\d+)\s?(?:" + _PERCENT + r")?\s?"
+    r"[-+]?\s*(?:" + _CURRENCY + r"\s*[-+]?|" + _PERCENT + r"\s*[-+]?)?"
+    # ⛔ THE SIGN MAY FOLLOW THE UNIT: ``$-5``/``$+5`` are how European and OCR text place
+    # it, and with the sign slot only BEFORE the unit the match backtracked off the unit, the
+    # ``$`` was orphaned into the punctuation fold, and ``$-5`` folded onto ``-5`` — a money
+    # statement equal to a dimensionless number (#15808 gate review, measured).
+    r"(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:-(?!\d))?\s?(?:" + _PERCENT + r")?\s?"
+    # ⛔ A TRAILING ATTACHED MINUS IS THE ACCOUNTING NEGATIVE (``1,200-``), and it folded
+    # away: two statements differing in SIGN were the same statement. It must be ATTACHED —
+    # ``(?!\d)`` keeps ``5-10`` two numbers, and the attached requirement keeps ``5 —`` (a
+    # dangling dash, punctuation) folding onto ``5`` as it does today. ``_DASHES`` has
+    # already normalised every minus glyph to ``-`` by the time this runs.
     r"(?:" + _CURRENCY + r")?"
-    r"(?:" + _QTY_MODIFIER + r"|\+|~)?"
+    r"(?:" + _QTY_MODIFIER + r"|[+\uff0b\ufe62]|~)?"
+    # ⛔ THE POSTFIX "MORE THAN" GLYPH IS A FAMILY TOO: ``＋`` U+FF0B and ``﹢`` U+FE62 are
+    # what CJK/OCR text emits, and the postfix branch was ASCII-only while the SIBLINGS of
+    # ``<``/``>`` were declared two lines up — so ``5＋`` folded onto ``5`` and a bound was
+    # recorded as an equality (#15808 gate review, measured).
 )
 
 #: ⛔ EVERY MINUS GLYPH IS A SIGN, not punctuation (#15808 gate review, measured). PDF/OCR

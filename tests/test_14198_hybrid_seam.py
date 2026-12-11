@@ -116,6 +116,23 @@ class TestTheIdentityGuardIsOrdered:
         assert out["operators"] == [], (
             "the same statement, spelled with a double-spaced sign, minted an operator")
 
+    def test_a_DANGLING_dash_after_the_value_is_punctuation_not_a_sign(self) -> None:
+        """⛔ THE GUARD ON THE NARROW FIX, and the reason the trailing-minus row is written as
+        ATTACHED-only. ``1,200-`` is the accounting negative and its ``-`` is a sign; ``5 —``
+        is a value followed by punctuation, and it must keep folding onto ``5``. A fix that
+        accepted any trailing dash would turn every sentence-final em dash into a different
+        quantity — trading a silent agreement for a silent disagreement on ordinary prose
+        (#15808 gate review). Measured on the head before the fix: this pair was equal, and
+        a spacing-blind fix makes it differ.
+        """
+        out = dispatch_connections(
+            batch("The value is 5 \u2014", "The value is 5"),
+            escalate=stub_label(NLI_CONTRADICTION, calls=[]))
+        verdict = out["nand"][0]
+        assert verdict["rung"] == "identity", verdict
+        assert out["operators"] == [], (
+            "a sentence-final dash made the same value a different quantity")
+
     @pytest.mark.parametrize(
         "a, b",
         [
@@ -218,6 +235,19 @@ class TestTheIdentityGuardIsOrdered:
             # the residue is stated in the source rather than implied away.
             ("growth was 5\u0609", "growth was 5"),
             ("growth was 5\u060a", "growth was 5"),
+            # The POSTFIX "more than" glyph is the same family and was ASCII-only: the
+            # fullwidth/small plus are the CJK/OCR spellings of the sibling `<`/`>` that
+            # WERE declared, so `5＋` recorded a bound as an exact value.
+            ("the quota is 5\uff0b", "the quota is 5"),
+            ("the quota is 5\ufe62", "the quota is 5"),
+            # The sign may FOLLOW the unit: `$-5` is how European and OCR text place it, and
+            # with the sign slot only before the unit the match backtracked off the `$` and
+            # folded a money statement onto a dimensionless number.
+            ("the change is \u0024-5", "the change is -5"),
+            ("the change is \u0024+5", "the change is +5"),
+            # A trailing ATTACHED minus is the accounting negative, and folding it away made
+            # two statements differing in SIGN the same statement.
+            ("the variance was 1,200-", "the variance was 1,200"),
         ],
         ids=["decimal-pct", "decimal", "negative-sign", "hyphen-range",
              "unicode-minus", "em-dash-minus", "spaced-sign", "unicode-minus-attached",
@@ -233,7 +263,9 @@ class TestTheIdentityGuardIsOrdered:
              "currency-rupee", "currency-won", "currency-ruble", "currency-bitcoin",
              "currency-fullwidth-dollar", "currency-small-dollar", "currency-shekel",
              "currency-baht", "currency-cent", "percent-arabic-permille",
-             "percent-arabic-per-ten-thousand"],
+             "percent-arabic-per-ten-thousand", "postfix-fullwidth-plus",
+             "postfix-small-plus", "sign-after-currency-minus",
+             "sign-after-currency-plus", "trailing-attached-minus"],
     )
     def test_two_DIFFERENT_NUMBERS_are_not_the_same_statement(
             self, a: str, b: str) -> None:
