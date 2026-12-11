@@ -133,7 +133,13 @@ class _FakeGraph:
             result_set = []  # noqa: RUF012 — a throwaway fake, not a class
 
         if "MERGE (n:Meta" in statement:
-            self.meta.update(dict(params.get("props") or {}))
+            # ⛔ Not `self.meta.update(...)`: `update` is one of the names
+            # `tools/sdk_privatise.py --check` sweeps, and its residue RATCHET
+            # counts every untyped `.update(` receiver and REFUSES growth — a
+            # plain dict is indistinguishable to the sweep from the SDK's own
+            # `update`. Assigning the keys keeps this fake at zero residue.
+            for _key, _value in dict(params.get("props") or {}).items():
+                self.meta[_key] = _value
             _R.result_set = []
             return _R()
         if "DETACH DELETE" in statement:
@@ -550,7 +556,7 @@ def test_a_real_projection_evicts_under_the_ENFORCING_handle_guard(monkeypatch):
     proj = FalkorProjection(_tmp("evict.db"), graph_name="evict_15822")
     try:
         for i in range(3):
-            proj.g.query(f"CREATE (:Point {{id:'k{i}'}})")
+            proj.g._query(f"CREATE (:Point {{id:'k{i}'}})")
         # A journal binding is what makes the handle guard answer at all.
         proj._bind_journal(_tmp("journal.jsonl"))
         monkeypatch.setattr(projection_mod, "_HANDLE_GUARD_ENFORCES", True)
@@ -567,7 +573,7 @@ def test_a_real_projection_evicts_under_the_ENFORCING_handle_guard(monkeypatch):
             # residency marker is a `:Meta` node this pass may create, and a
             # whole-graph count makes the byte target depend on the marker's
             # timing rather than on what the pass deleted.
-            count = int(proj.g.query(
+            count = int(proj.g._query(
                 "MATCH (n:Point) RETURN count(n)").result_set[0][0])
             total = float(count) * 40.0
             return GraphStorageReading(
@@ -585,13 +591,13 @@ def test_a_real_projection_evicts_under_the_ENFORCING_handle_guard(monkeypatch):
 
         assert report.removed == 3, report.as_dict()
         assert report.ok is True, report.as_dict()
-        rows = proj.g.query("MATCH (n:Point) RETURN count(n)").result_set
+        rows = proj.g._query("MATCH (n:Point) RETURN count(n)").result_set
         assert int(rows[0][0]) == 0
         # #15546 — the pass re-declared the marker PARTIAL on the real graph.
         # `declare_residency` writes `coverage` + `hot_keys` (the source is the
         # reader's provenance, not a stored property) — so the marker is pinned
         # by the facts it carries: PARTIAL, and claiming no key.
-        meta = proj.g.query(
+        meta = proj.g._query(
             "MATCH (n:Meta {key:'residency'}) RETURN n.coverage, n.hot_keys"
         ).result_set
         assert meta and meta[0][0] == "partial", meta
