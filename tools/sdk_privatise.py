@@ -90,6 +90,7 @@ import warnings
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -2459,6 +2460,27 @@ _SDKISH = re.compile(r"(?i)(?:^|_)sdk\d*(?:_|$)")
 DECLARATION = ROOT / "tortoise" / "__all__.py"
 
 
+#: The dynamic-execution and attribute-write builtins. A hand-maintained declaration has no
+#: business calling any of them, and a static reader cannot follow what they do to `__all__`:
+#: `exec("__all__ = [...]")` carries the whole statement inside a string, so no literal-value
+#: check on the argument can see it. Refused WHOLESALE rather than analysed (#15860).
+_DYNAMIC_NAMES = frozenset(
+    {"exec", "eval", "setattr", "delattr", "globals", "locals", "vars", "__import__"}
+)
+
+
+def _refuse_mention(origin: str, lineno: int, kind: str) -> NoReturn:
+    """The one refusal every unreplayable mention of ``__all__`` funnels through."""
+    raise SystemExit(
+        f"`__all__` appears in {origin} at line {lineno} as {kind} this static reader "
+        "cannot replay (item or slice assignment, a method that mutates it, a nested or "
+        "loop binding, an import alias, an except/match capture, a def/class, a "
+        "global/nonlocal, an attribute, or the bare string literal the dynamic forms use). "
+        "Declare it as a sequence of top-level literal assignments — answering from a stale "
+        "binding would report an approved surface the declaration does not hold (#15860)."
+    )
+
+
 def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
     """The top-level ``__all__`` value, read WITHOUT executing the declaration.
 
@@ -2466,16 +2488,28 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
     produce — a rebind takes the LAST value and ``__all__ += ...`` extends — rather than
     whichever binding happens to come first.
 
-    ⛔ THE REFUSAL IS AN ALLOW-LIST, NOT A LIST OF FORBIDDEN FORMS. Every ``__all__``
-    reference in the source must be one this replay accounts for; ANY other reference —
-    ``__all__[1] = …``, ``.remove``/``.pop``/``.insert``/``.extend``/``.append``, ``del
-    __all__[0]``, a nested ``if``/``try``/``for`` binding, a helper that mutates it — is
-    REFUSED. Enumerating the mutation forms instead was the bug this replaces: a MISSED
-    form was answered from a stale binding, and because such a divergence can be
-    COUNT-PRESERVING the ``SWEEP_NAMES == 66`` floor cannot see it (``--check`` would
-    demand the sweep of a name that IS approved and stay silent about a public name that
-    is not — a false PASS, not a re-pin red). Fail closed on the shape, not on a list
-    (#15860).
+    ⛔ THE REFUSAL IS AN ALLOW-LIST OVER EVERY WAY THE NAME CAN APPEAR IN THE AST, NOT just
+    over `ast.Name` references and not a list of forbidden mutation forms. Two earlier rounds
+    of this fix each closed one axis and left the other open:
+
+      * enumerating forbidden METHODS (`.append`/`.extend`) missed `__all__[1] = …`,
+        `.remove`, `.pop`, `.insert`, `del`, and every nested/loop/conditional binding;
+      * matching only `ast.Name` references missed every binding that produces NO `Name`
+        node at all — `from _surface import __all__` (an `ast.alias`), an `except X as
+        __all__` target, a `match` capture, a `def`/`class` named `__all__`, a
+        `global`/`nonlocal` re-declaration, and the exact string literal
+        `globals()["__all__"] = …` / `setattr(m, "__all__", …)` / `exec("__all__ = …")`.
+
+    All of those were SILENTLY answered from a stale binding, and because such a divergence
+    can be COUNT-PRESERVING the `SWEEP_NAMES == 66` floor cannot see it: `--check` would
+    demand the sweep of a name that IS approved and stay silent about a public name that is
+    not — a false PASS, not a re-pin red. Fail closed on the shape, not on a list.
+
+    ⛔ THE ONE THING THIS CANNOT CLOSE, stated rather than claimed away: a mention that never
+    appears in the source text — an `exec` of a string assembled at runtime (`"__al" + "l__"`)
+    — is undecidable by static reading. That is why the exact literal `"__all__"` is refused
+    wholesale: the decidable half of the dynamic family is closed, and what remains requires
+    the declaration to hide the name deliberately (#15860).
 
     ``ast.literal_eval`` keeps the replay literal-only. It raises ``ValueError`` (among
     others) on a computed value, and that must surface as this tool's own ``SystemExit``
@@ -2531,18 +2565,37 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
             replayed.append(node.target)
 
     for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Name)
-            and node.id == "__all__"
-            and not any(node is seen for seen in replayed)
-        ):
-            raise SystemExit(
-                f"`__all__` is referenced in {origin} at line {node.lineno} in a form this "
-                "static reader cannot replay (a nested binding, a mutation, a read, or a "
-                "loop). Declare it as a sequence of top-level literal assignments — "
-                "answering from a stale binding would report an approved surface the "
-                "declaration does not hold (#15860)."
+        if isinstance(node, ast.Name) and node.id == "__all__":
+            if any(node is seen for seen in replayed):
+                continue
+            _refuse_mention(origin, node.lineno, "a reference")
+        elif (
+            (isinstance(node, ast.alias) and (node.asname or node.name) == "__all__")
+            or (isinstance(node, ast.ExceptHandler) and node.name == "__all__")
+            or (isinstance(node, ast.MatchAs) and node.name == "__all__")
+            or (isinstance(node, ast.MatchStar) and node.name == "__all__")
+            or (isinstance(node, ast.MatchMapping) and node.rest == "__all__")
+            or (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and node.name == "__all__"
             )
+            or (isinstance(node, (ast.Global, ast.Nonlocal)) and "__all__" in node.names)
+            or (isinstance(node, ast.arg) and node.arg == "__all__")
+            or (isinstance(node, ast.keyword) and node.arg == "__all__")
+            or (isinstance(node, ast.Attribute) and node.attr == "__all__")
+            or (isinstance(node, ast.Constant) and node.value == "__all__")
+            or (
+                isinstance(node, ast.Call)
+                and (
+                    (isinstance(node.func, ast.Name) and node.func.id in _DYNAMIC_NAMES)
+                    or (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr in _DYNAMIC_NAMES
+                    )
+                )
+            )
+        ):
+            _refuse_mention(origin, getattr(node, "lineno", 0), "a binding")
 
     if names is None:
         raise SystemExit(f"no top-level `__all__` in {origin}")

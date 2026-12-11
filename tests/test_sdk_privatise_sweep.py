@@ -193,6 +193,20 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         '__all__ = ["a"]\ndef _f():\n    __all__.append("b")\n_f()',
         # a read
         '__all__ = ["a"]\n__all__ = __all__ + ["b"]',
+        # bindings that produce NO `ast.Name` node at all — the round-2 allow-list matched
+        # only Name references, so every one of these was silently answered from the stale
+        # binding, count-preservingly
+        '__all__ = ["a", "b"]\nfrom _surface import __all__',
+        '__all__ = ["a", "b"]\nfrom _surface import x as __all__',
+        '__all__ = ["a"]\ntry:\n    pass\nexcept Exception as __all__:\n    pass',
+        '__all__ = ["a"]\ndef __all__():\n    pass',
+        '__all__ = ["a"]\nclass __all__:\n    pass',
+        '__all__ = ["a"]\ndef _f():\n    global __all__\n    __all__ = ["a", "b"]',
+        # the dynamic family: the exact string literal is refused wholesale
+        '__all__ = ["a", "b"]\nglobals()["__all__"] = ["a", "c"]',
+        '__all__ = ["a", "b"]\nsetattr(None, "__all__", ["a", "c"])',
+        '__all__ = ["a", "b"]\nexec("__all__ = [\\"a\\", \\"c\\"]")',
+        '__all__ = ["a", "b"]\neval("__all__")[1] = "c"',
     ]
     for src in unreadable:
         with pytest.raises(SystemExit) as excinfo:
