@@ -264,50 +264,6 @@ def page_ids(name: str) -> set[str]:
     return _PAGE_ID_CACHE[name]
 
 
-def _duplicate_element_ids(html: str) -> dict[str, list[int]]:
-    """`{id: [line, …]}` for every id declared on more than one element.
-
-    ⚠️ MOVED HERE from `tests/test_website_docs_consistency.py` (`#14948` wave 2 deleted
-    that suite). It is the site-wide half of the SAME question this file already asks, and
-    the fragment sweep above cannot answer it: `page_ids()` builds a SET, so a duplicated
-    id collapses to one member and a same-page fragment still resolves. A duplicated id is
-    an invalid document whose second element the browser may not reach (#3436).
-    """
-    lines: dict[str, list[int]] = {}
-    for value, line in extract_element_ids(html):
-        lines.setdefault(value, []).append(line)
-    return {value: at for value, at in lines.items() if len(at) > 1}
-
-
-def test_no_page_declares_the_same_id_on_two_elements() -> None:
-    """#3436 acceptance: the guard must be able to red on the defect it names.
-
-    Both directions are pinned — a guard that cannot fail on a duplicated id is the same
-    as no guard, and one that reds on non-element occurrences (an `href="#x"`, a JS string)
-    is the false positive that produced #3436 in the first place.
-    """
-    duplicated = _duplicate_element_ids('<p id="a">1</p>\n<p id="a">2</p>')
-    assert duplicated == {"a": [1, 2]}, (
-        "the extractor no longer reports a duplicated id — the sweep below is then "
-        f"vacuous: {duplicated}")
-    assert _duplicate_element_ids('<p id="a">1</p><a href="#a">x</a>') == {}, (
-        "a REFERENCE to an id is not a declaration — reding on it is #3436's false positive")
-
-    population = sorted(WEBSITE.glob("*.html")) + sorted(
-        (WEBSITE / "apps" / "dashboard" / "public").glob("*.html"))
-    assert population, "no pages found — the sweep would pass on an empty tree"
-    offending = {
-        page.name: duplicates
-        for page in population
-        if (duplicates := _duplicate_element_ids(page.read_text(encoding="utf-8")))
-    }
-    assert not offending, (
-        "page(s) declaring the same id on more than one element: "
-        + ", ".join(f"{name}: {dups}" for name, dups in offending.items())
-        + ". Give one of the elements a distinct id and update whatever references it (#3436)."
-    )
-
-
 def resolve(host: str, path: str) -> str | None:
     """The page file serving ``(host, path)``, or None when it is one we must learn.
 

@@ -2043,8 +2043,7 @@ def _automate_beat_markup() -> str:
     the attribute leaves `id="beat-automate" class="beat workflow">` outside any
     tag for `_beat_text`'s strip, and the pinned text then carries that fragment
     (caught in plan review as a P0). The nested-section assert below is the same
-    guard the (now-deleted, `#14948` wave 2) `tests/test_website_docs_consistency.py`
-    carried for `#beat-hero`: this
+    guard `tests/test_website_docs_consistency.py` carries for `#beat-hero`: this
     slice stops at the FIRST `</section>`, so a claim inside a nested section
     would be invisible to every assertion in this class.
     """
@@ -16036,9 +16035,8 @@ class TestProductTeamsIdentity:
         measure), so the page must NOT declare noindex and a sitemap must carry
         its URL. The reverse mutation — flipping the page to noindex and
         leaving the `<loc>` — is caught by
-        `test_website_sitemap_contract.py::test_no_sitemap_advertises_a_page_
-        that_does_not_exist` (`#14948` wave 2 moved the sitemap contracts there);
-        this is the half that reads the DECISION
+        `test_website_docs_consistency.py::test_no_sitemap_advertises_a_page_
+        that_is_deleted_or_noindex`; this is the half that reads the DECISION
         itself rather than the sitemap.
         """
         html = _product_teams_html()

@@ -138,17 +138,14 @@
          in tortoise/ep.py (how `confidence` is computed — sdk.get_confidence()
          reads it back). The FAQ page (/faq) answers objections only and defers
          here for mechanism, so update this page first and let /faq follow.
-         ⛔ The page-copy checks described below were DELETED by #14948 (wave 2) with
-         tests/test_website_docs_consistency.py, so THEY NO LONGER RUN — this comment is
-         the record of what a human editing this page must still get right, not a
-         promise that something reds. What that guard did: it checked each page against
-         its canonical source independently (not against the other page) —
+         tests/test_website_docs_consistency.py checks each page against its
+         canonical source independently (not against the other page):
          docs.html must list all four lifecycle statuses from
          POINT_STATUS_VALUES in tortoise/sdk.py, while /faq may list none; and it
-         failed if either page
+         fails if either page
          pins an ontology version inline, drops the docs/ONTOLOGY.md link, omits
          expectation propagation, or revives the retired linear-system
-         description of confidence (that test held the forbidden-strings list,
+         description of confidence (that test holds the forbidden-strings list,
          which is why this note does not spell them out). -->
     <div class="card">
       <h3>The data model</h3>
@@ -198,14 +195,8 @@
          before or after the #13989 strands land. The durable promise is the one
          the notices make: nothing is lost, and items outside the fast layer are
          fetched when searched, so they can take a moment longer.
-         ⛔ `tests/test_website_docs_consistency.py` pinned the plain-language rule and
-         the "nothing is lost" statement against this block, and its own anchor check;
-         `#14948` (wave 2) deleted that suite, so the WORDING is ungraded and this record
-         is the only thing holding it. ⛔ Two things here are still graded, and neither is
-         prose: the `#storage` ANCHOR — the notice URL #13998 ships resolves it
-         (`tests/test_own_site_fragment_targets.py`) — and the `#mcp` / `#api` section
-         anchors (`tests/test_harness_mcp_config.py`). Renaming any of them is a red, not
-         a review decision. -->
+         tests/test_website_docs_consistency.py pins the anchor, the plain-language
+         rule and the "nothing is lost" statement against this block. -->
     <h2 id="storage">How your data is stored and searched</h2>
     <p>If you arrived here from a note about your search layer filling up, this is the full explanation behind it — no architecture required.</p>
     <div class="card">

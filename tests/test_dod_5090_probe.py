@@ -876,7 +876,6 @@ def test_the_census_has_no_DUPLICATE_dict_key_in_its_source() -> None:
 # whole detection this class had. The register's own copy raised
 # `DuplicateWriterDeclaration` at IMPORT, which is loud but is a different shape (a
 # tuple of pairs, checked by `load()` — see
-# the `DuplicateWriterDeclaration` arm in the now-deleted
 # `tests/test_embed_writer_register.py::test_a_duplicate_key_raises`).
 #
 # So this is the DICT half: one scan, run wherever a diff SELECTS this module. ⛔ Not

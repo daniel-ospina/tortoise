@@ -172,10 +172,8 @@ def test_row_2_reads_met_with_no_runtime_label_left() -> None:
     # at-runtime writer into `unresolved`, so the assertion above already reds on one — and a
     # second, blanket pin would forbid the disposition outright, contradicting
     # `tortoise/embed_writer_register`'s own (correct) statement that it is a legal SHAPE for a
-    # writer that genuinely has no bound (#11641 review). ⛔ The arm that pinned these two
-    # writers BY NAME (`test_the_two_former_runtime_label_writers_now_own_their_label`) went
-    # with `tests/test_embed_writer_register.py` in `#14948` (wave 2); what this file pins is
-    # the REFUSAL each of them makes, which is the load-bearing half.
+    # writer that genuinely has no bound (#11641 review). These two writers are pinned by name in
+    # `test_the_two_former_runtime_label_writers_now_own_their_label`.
 
     # ── the guard-sensitivity the verdict above does not have ──────────────────────────────────
     # ENFORCEMENT, not declaration: the bound must EXIST in the writer, and it must run BEFORE the

@@ -27,7 +27,7 @@ So the page is pinned, not trusted:
    it fails.
 
 Unconditional (no network, no browser, no DB): plain text reads on committed
-files, in the harness style of `tests/test_website_static.py`.
+files, in the harness style of `tests/test_website_docs_consistency.py`.
 """
 from __future__ import annotations
 

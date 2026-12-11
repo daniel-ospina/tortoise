@@ -36,9 +36,7 @@ on:
       - "tools/cypher_diff_harness.py"
       - "tools/cypher_inventory.py"
       - "docs/architecture/CYPHER-INVENTORY.src.md"
-      # ⛔ `tests/test_cypher_inventory_write_safety.py` is NOT a trigger: this job runs no
-      # pytest step any more (`#14948` wave 2), and that file is selected by `core` in the
-      # pre-merge matrix, so listing it here would fire a workflow that cannot observe it.
+      - "tests/test_13098_cypher_inventory.py"
       - ".github/workflows/cypher-diff.yml"
   workflow_dispatch:
 
@@ -204,15 +202,30 @@ jobs:
             echo "::error::the mutated run returned $rc; the harness must report a difference (1). A 0 here means the harness cannot fail."
             exit 1
           fi
-      # ⛔ THE SUITE STEP IS GONE (#14948 wave 2). `tests/test_13098_cypher_inventory.py`
-      # (5,045 L, 138 tests) was a census pin over this tool's own bookkeeping — the
-      # classifier's shape precedence, the `--json`/`--markdown` verbs, the harness's diff
-      # semantics and ~1,300 lines of git-probe permutations. It red on refactors and named
-      # no customer-visible defect. The renderer's DESTRUCTIVE-WRITE refusals survived, at
-      # one test, in `tests/test_cypher_inventory_write_safety.py` — and they are selected
-      # by `core` in the pre-merge matrix, so they no longer need this job.
-      # What is graded HERE is the tool's own verdict on the document (`--check` below),
-      # which is not a test and does not need a URI-less carve-out flag to run.
+      - name: census + differential suites (behaviour arms only — #14924)
+        # ⛔ THE DOC-VS-TREE ARMS ARE GONE FROM THE SUITE (#14924). This file used to
+        # carry `@requires_doc_pin` arms that compared the committed counts and prose
+        # tables in `docs/architecture/CYPHER-INVENTORY.src.md` against the live tree,
+        # plus the `TORTOISE_CYPHER_DOC_PIN` producer that gated them. They were
+        # document-shape pins (a number, a row or a line break in a markdown file), so
+        # any product commit could red them for a reason that is not a defect;
+        # #14296 reconciled nine open PRs / 115 files over exactly that. What remains
+        # here pins BEHAVIOUR — the classifier's precedence, the harness's diff
+        # semantics and its `could not run` refusals, the renderer's write guards — and
+        # none of it needs the census to be fresh. The doc is graded by the `--check`
+        # step below, which is the tool's own verb rather than a test, and a drifted
+        # document is fixed in the document (`CONTRIBUTING.md` → "A test asserts
+        # behaviour; a document states the target").
+        env:
+          # ⛔ THE SESSION FIXTURE FAILS WITHOUT THIS. `tests/conftest.py::
+          # _p4_uri_required` REFUSES a URI-less session unless `TORTOISE_DB_URI`
+          # or this flag is set, and this job exports no `TORTOISE_DB_URI` (its
+          # stores reach the HARNESS through `--graph-uri`/`--record-dsn`, not
+          # through the ambient env). `TORTOISE_TEST_CARVE_OUT` is the repo's
+          # URI-less-leg convention — the same one `python-ci.yml` uses in
+          # `TORTOISE_TEST_CARVE_OUT: ${{ env.CARVE_OUT }}`.
+          TORTOISE_TEST_CARVE_OUT: "1"
+        run: uv run python -m pytest tests/test_13098_cypher_inventory.py -q -p no:cacheprovider
       - name: census pins match the SOURCE (LAST of the checks — a base-drift pin must not mask the runs above)
         run: uv run python tools/cypher_inventory.py --check
       # ⛔ BOTH TEARDOWNS ARE UNCONDITIONAL (`if: always()`), and they are the

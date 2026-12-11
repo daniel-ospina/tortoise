@@ -41,7 +41,7 @@ spell the host with no row at all — the `blog/api/notify-publish` POST in
 `.github/workflows/deploy-pages.yml`, the `author_image_url` literals in
 `supabase/migrations/*`, and the served, crawler-facing `website/sitemap-product.xml`,
 `website/sitemap.xml` and `website/robots.txt` — whose `<loc>` and `Sitemap:` entries a
-sweep must re-aim too (`tests/test_website_sitemap_contract.py`'s `SITE_HOSTS` lists the
+sweep must re-aim too (`tests/test_website_docs_consistency.py`'s `SITE_HOSTS` lists the
 retired host as LEGITIMATE, so a retired-host `<loc>` passes there) — because this guard
 counts what the RUNTIME emits in its own surface, not every occurrence in the tree. Every file that reads 0 has
 NO row and stays in `RUNTIME_FILES` — the landed allowlist has never carried a row for ANY of

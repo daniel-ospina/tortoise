@@ -12,8 +12,7 @@
      is a 404 — measured live 2026-11-12 — so naming it here would submit a dead URL, not
      merely a redirect.
      Same-host URLs only (protocol requirement, and asserted for the INDEX by
-     `test_the_sitemap_index_is_a_same_host_index` in
-     `tests/test_website_sitemap_contract.py`); discovered via robots.txt.
+     `test_every_sitemap_index_loc_is_on_the_indexes_own_host`); discovered via robots.txt.
      welcome.html and invite-accept.html are auth-gated (noindex) and intentionally
      omitted. /auth lives on the app origin (app.premiselabs.co) since #4054, so it is
      not a URL of this sitemap either. -->
@@ -37,8 +36,8 @@
          purpose (the page's own `<meta name="robots">` says so): an experiment
          nobody can find has no traffic to measure. If it is ever retired or
          flipped to noindex, this <loc> goes with it —
-         `tests/test_website_sitemap_contract.py::test_no_sitemap_advertises_a_page_
-         that_does_not_exist` reds otherwise. -->
+         `tests/test_website_docs_consistency.py::test_no_sitemap_advertises_a_
+         page_that_is_deleted_or_noindex` reds otherwise. -->
     <loc>https://premiselabs.co/tortoise-for-product-teams</loc>
     <changefreq>monthly</changefreq>
     <priority>0.7</priority>

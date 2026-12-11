@@ -18,9 +18,8 @@
 #   /sitemap.xml  →  sitemap-company.xml, sitemap-product.xml, /blog/sitemap.xml
 #
 # The reachability itself is asserted (`_advertised_sitemaps`, held by
-# `test_every_served_sitemap_is_advertised_and_every_advertised_one_exists` in
-# `tests/test_website_sitemap_contract.py`), so a child that stops being reachable
-# from this file still reds the suite.
+# `test_the_sitemap_index_and_robots_advertise_the_same_set`), so a child that stops
+# being reachable from this file still reds the suite.
 #
 # ⛔ `app.premiselabs.co/sitemap.xml` is deliberately NOT listed. That sitemap belongs
 # to the separate `tortoise-dashboard` Pages project, behind auth, with its own Search

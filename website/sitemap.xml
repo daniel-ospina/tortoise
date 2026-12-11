@@ -20,9 +20,7 @@
      cross-host entry without claiming anything about the app's own property.
 
      The three children must stay REACHABLE from robots.txt — that file advertises this
-     index, and
-     `test_every_served_sitemap_is_advertised_and_every_advertised_one_exists` in
-     `tests/test_website_sitemap_contract.py` walks the
+     index, and `test_the_sitemap_index_and_robots_advertise_the_same_set` walks the
      relation (robots → index → children) so a child cannot become undiscoverable by
      being dropped here. blog/sitemap.xml is dynamic (published posts only); the other
      two are files in this tree. -->

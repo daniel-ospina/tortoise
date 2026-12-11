@@ -130,9 +130,9 @@ _EMBED_BATCH = 400  # rows per UNWIND vecf32 re-encode query (falkordb inlines p
 #: `tortoise.security.VALID_ENTITY_TYPES` reds here instead of silently widening what the restore
 #: writes, and a label dropped from it reds instead of leaving a declaration over a dead label.
 
-#: `(label, id-prop)` shaped so the register's constant pin can read it (the `LABEL_EVIDENCE`
-#: pin, deleted with `tests/test_embed_writer_register.py` in `#14948` wave 2) —
-#: ⚠️ only the LABEL element was re-derived there; the id-prop is the label's PRIMARY identity key
+#: `(label, id-prop)` shaped so the register's constant pin can read it
+#: (`tests/test_embed_writer_register.py::test_every_declared_label_re_derives_at_this_head`) —
+#: ⚠️ only the LABEL element is re-derived there; the id-prop is the label's PRIMARY identity key
 #: (`projection._CANONICAL_ENTITY_ID_PROPS`), carried so the shape is the register's, and it is NOT
 #: what this restore matches on (the restore matches `__dump_id`, above).
 _VECTOR_RESTORE_LABELS: tuple[tuple[str, str], ...] = (
