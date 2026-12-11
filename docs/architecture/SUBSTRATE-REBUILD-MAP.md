@@ -263,11 +263,12 @@ none.
 `aboutDocument` **edge** is retargeted at `:Source` — that asymmetry is the
 whole fold, and it is why L1 and L2 could close. The retirement mechanism is a
 symbol pair this guard does check: the writers' retired-key allowlist
-`_DOC_RETIRED_KEYS` (`projection/entities.py:2383`, at this head — re-derived by
+`_DOC_RETIRED_KEYS` (`projection/entities.py:2419`, at this head — re-derived by
 `grep -nF '_DOC_RETIRED_KEYS: frozenset' tortoise/projection/entities.py`, which
 returns that one line; the sentence has followed the symbol through `2297` → `2313` →
 `2343` as `#13971`'s review round corrected the capture path's own docstring above and then
-added the restore-door residual there → `2363` (`#14596`) → `2379` (`#14567`), each of those
+added the restore-door residual there → `2363` (`#14596`) → `2379` (`#14567`) → `2419` (`#15872`,
+whose served-skills/onboarding cut grew this module again), each of those
 two growing this module above the declaration, and before that
 `2257`, a comment at that head, and `1584` at `4f68a2aa7` — ⛔ and the reading is the
 `grep -nF` above, never the number beside it: this diff touches no line of that module,
