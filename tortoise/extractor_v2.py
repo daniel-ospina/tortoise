@@ -1338,8 +1338,8 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
     ⛔ **THE EVIDENCE IS THE ``llm-escalate`` ROW, and this slot is now the DEFAULT
     rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus at
-    ``#14198``'s hybrid seam, **two consecutive runs of the SHIPPED provenance wording**
-    — the row the README holds, quoted as it holds it: **16/17 disagreements caught,
+    ``#14198``'s hybrid seam, **runs of the SHIPPED provenance wording**
+    — the row the README holds, quoted as it holds it: **15-16/17 disagreements caught,
     11/11 replacements, 3-5 false alarms of 55, 0 held, 116-120 calls,
     $0.0083-0.0087 priced, 85-116 s**. ⛔ **READ THAT ROW WITH ITS SHAPE: it is measured on
     the eval's LABELLED batch, which stamps a ``source_ref`` the capture batch does not
@@ -1394,7 +1394,7 @@ def _s3_dispatch_escalate_enabled() -> bool:
     carried. The `caught` column moves ±1-2 cases between runs because the triage asks ONCE
     per pair and the provider is not deterministic - a missing answer falls closed to
     ``held``, so it can never turn into a wrong write; the false-alarm column moves too, and
-    that direction is a WRITE, not a hold, so it is the one to watch (``4-5`` measured for
+    that direction is a WRITE, not a hold, so it is the one to watch (``3-5`` measured for
     the shipped wording; ``6`` was the pre-fix hint's high end).
 
     Arming it on a box with no chat-model key fails CLOSED at call time

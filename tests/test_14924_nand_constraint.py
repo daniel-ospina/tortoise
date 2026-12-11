@@ -3162,7 +3162,7 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
     # regression: on REAL captured pairs the matcher lost 27 of 30 legitimate
     # contradictions (#14911 audit) because it answered before the model was asked, and
     # `evals/claim-relations` measures the armed path (`llm-escalate`) for recall in BOTH
-    # directions (`caught 16/17`, `replaced 11/11` at the shipped provenance wording — the
+    # directions (`caught 15-16/17`, `replaced 11/11` at the shipped provenance wording — the
     # README row is the artifact, this comment is a pointer). What must never regress here is the
     # WRITE direction — zero false alarms — which the arm below pins case by case.
     FLOOR_CAUGHT = 4

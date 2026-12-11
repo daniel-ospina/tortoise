@@ -16,7 +16,7 @@ because without it the provenance dimension is inert — all 25 ``author: differ
 would take ``_same_source``'s both-unstated arm. The CAPTURE stamps nothing: its batch
 carries no ``doc_id`` / ``source_id`` / ``source_ref`` (see ``nand_candidates`` in
 ``connection_dispatch``). So the two do not ask the model the same question, and the
-divergence is MEASURED rather than asserted: ``--shape labelled`` answers ``16/17``
+divergence is MEASURED rather than asserted: ``--shape labelled`` answers ``15-16/17``
 conflicts, ``--shape production`` answers ``11/17``, and Guard 5 (the cross-source
 downgrade) is unreachable in the second. ⛔ **``--shape production`` is the shipped
 measurement; the default is the seam measured GIVEN source identity.** Threading an
@@ -580,7 +580,7 @@ def predict_ok(row: dict) -> bool:
 
 def _print_table(reports: list[dict]) -> None:
     # ⛔ THE SHAPE IS IN THE CAPTION, not only in `--json`. `labelled` and `production` ask
-    # the model DIFFERENT QUESTIONS (`16/17` vs `11/17` conflicts, measured), so a table that
+    # the model DIFFERENT QUESTIONS (`15-16/17` vs `11/17` conflicts, measured), so a table that
     # prints a row without saying which batch it came from is the same false PASS in a
     # prettier font — the reader has no way to tell what they are looking at (#15892).
     shapes = {report.get("shape") for report in reports}

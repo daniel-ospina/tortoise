@@ -874,7 +874,7 @@ class TestTheCaptureBatchCarriesNoSourceIdentity:
             "ruling exists to allow")
 
         out = dispatch_connections(
-            pair, escalate=stub_label(NLI_ENTAILMENT, calls=calls))
+            pair, escalate=stub_label("replacement", calls=calls))
         asked = " ".join(c["text"] for c in calls)
         assert asked, "the seam decided without asking the model — nothing was measured"
         assert "No source identity distinguishes the two sides" in asked, (
@@ -883,20 +883,31 @@ class TestTheCaptureBatchCarriesNoSourceIdentity:
         assert "DIFFERENT authors/sources" not in asked, (
             "an unlabelled pair must never be told the cross-source ruling — that would "
             "claim an identity the batch does not carry")
-        # …and therefore guard 5's precondition cannot hold, so a replacement is not refused
-        # by CODE on the capture path — the sentence is the whole steer there.
-        assert not any(os.get("provenance_downgraded") for os in out.get("nand", [])), out
+        # …AND THEREFORE GUARD 5 CANNOT FIRE: the SAME proposed `replacement` that arm 2
+        # below gets DOWNGRADED lands here. ⛔ This is the assertion the earlier cut of this
+        # arm only pretended to make — it answered `entailment`, and `provenance_downgraded`
+        # is set only on a supersession, so `not any(...)` could never fail (#15808 review
+        # cycle 3, P2). A replacement is the case that makes the gate visible.
+        verdict = out["nand"][0]
+        assert verdict["verdict"] == NLI_SUPERSEDE, (
+            "an unstated pair is ONE capture, so its replacement lands — got "
+            f"{verdict['verdict']!r}")
+        assert verdict.get("provenance_downgraded") is not True, verdict
+        assert len(out["supersede_pairs"]) == 1, out["supersede_pairs"]
 
     def test_guard_five_is_reachable_ONLY_where_a_source_is_stated(self) -> None:
         calls: list[dict] = []
+        lease = ("The lease says 1000.", "The lease now says 1200.")
         # Two DIFFERENT stated sources: guard 5's precondition holds...
-        stated = batch("The lease says 1000.", "The lease now says 1200.",
-                       source_a="policy.md", source_b="email.md")
+        stated = batch(*lease, source_a="policy.md", source_b="email.md")
         assert _same_source(
             stated["points"][0], stated["points"][1], {"same_author": True}) is False, (
             "two stated, different sources are the ONLY input guard 5 can act on")
-        # …and the pair is told the ruling, so the model and the code gate agree.
-        dispatch_connections(stated, escalate=stub_label(NLI_SUPERSEDE, calls=calls))
+        # ⛔ THE ANSWER MUST BE ONE THE PROMPT ACTUALLY OFFERS. `NLI_SUPERSEDE` is
+        # `"supersedes"`, which is NOT in `TRIAGE_LABELS` — `stub_label` returns None for it,
+        # the pair falls closed to `held`, and an arm written that way stays green with guard 5
+        # DELETED (#15808 review cycle 3, P2, measured). `"replacement"` is the offered label.
+        out = dispatch_connections(stated, escalate=stub_label("replacement", calls=calls))
         asked = " ".join(c["text"] for c in calls)
         assert asked, "the seam decided without asking the model — nothing was measured"
         assert "DIFFERENT authors/sources" in asked, (
@@ -904,3 +915,10 @@ class TestTheCaptureBatchCarriesNoSourceIdentity:
             f"code gate are told the same thing — got: {asked[:200]!r}")
         assert "No source identity distinguishes" not in asked, (
             "a pair with identity must NOT be told the unlabelled sentence")
+        # …and the gate BITES: the same label that lands in the arm above is refused here.
+        verdict = out["nand"][0]
+        assert verdict["verdict"] == NLI_CONTRADICTION, (
+            "guard 5 must downgrade a cross-source replacement in CODE, whatever the model "
+            f"answered — got {verdict['verdict']!r}")
+        assert verdict.get("provenance_downgraded") is True, verdict
+        assert not out["supersede_pairs"], out["supersede_pairs"]
