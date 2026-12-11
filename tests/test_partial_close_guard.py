@@ -208,6 +208,10 @@ def test_a_cross_repo_closing_ref_is_read_from_its_own_repository(seam):
     reads = [c for c in fake.calls if c[:2] == ["pr", "view"]]
     assert reads, fake.calls
     assert "--repo" in reads[0] and reads[0][reads[0].index("--repo") + 1] == "someone/elsewhere", reads
+    # and the ATTRIBUTION a human reads says which repository, or `#77` names a different PR here
+    posted = fake.comments[-1][1]
+    assert "someone/elsewhere#77" in posted, posted
+    assert "<!-- partial-close-guard: reopened pr=77" in posted
 
 
 def test_a_stale_closing_ref_is_not_the_closer(seam):
@@ -352,6 +356,51 @@ def test_an_issue_with_no_linked_pr_is_left_alone_and_names_both_channels(seam, 
     out = capsys.readouterr().out
     assert "no linked pull request" in out, out
     assert "closed by hand" in out and "commit message" in out, out
+
+
+SATISFIES_ISSUE_BODY = """Capstone.
+
+## Satisfies
+- [x] V1 · the targets are met
+- [ ] V2 · every tool answers
+- [ ] V3 · no capability dropped
+"""
+
+
+def test_a_satisfies_checklist_is_flagged_and_labelled_as_the_issues_state(seam):
+    """The `satisfies` SOURCE had no witness: every other case uses row HEADINGS.
+
+    This branch produces the marker's `claim=` payload — the key the one-reopen cap compares — and the
+    comment's row list, so breaking it reddened nothing. It also labelled an `## Satisfies` count
+    "claimed by the PR", when the numbers are the ISSUE's tick state and no PR-side claim exists
+    (review P3, #15887).
+    """
+    fake = seam(refs=[13886], prs={13886: _pr("Closes #13036\n", PARTIAL_MERGE)},
+                issue_body=SATISFIES_ISSUE_BODY)
+    assert _run() == G.RC_PARTIAL
+    assert [c[:2] for c in fake.writes] == [["issue", "reopen"], ["issue", "comment"]]
+    posted = fake.comments[-1][1]
+    assert "V2 · every tool answers" in posted and "V3 · no capability dropped" in posted
+    assert "claimed by the PR" not in posted, posted
+    assert "the issue's own tick state" in posted, posted
+    # the marker's payload is the SANITISED claim key the one-reopen cap compares
+    assert f"<!-- {G.MARKER_REOPEN} pr=13886 claim=V2___every_tool_answers,V3___no_capability_dropped" in posted
+
+
+def test_a_reclose_inside_the_window_stands_down_with_its_note(seam):
+    """A SECOND close by the SAME merge, minutes later, is not the merge's close.
+
+    GitHub closes on merge synchronously (measured gap: one second). A hand or bot `issue close`
+    inside `CLOSE_WINDOW_SECONDS` re-triggers on the same closer and the same claim, so a lookup
+    keyed on `(pr, claim)` alone returned `already-handled` and wrote NOTHING — the opposite of the
+    documented "stands down with one note". It now stands down, with the note.
+    """
+    marker = f"<!-- {G.MARKER_REOPEN} pr=13886 claim=V1,V3,V4,V5,V6 -->"
+    fake = seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)},
+                comments=[marker], closed_at="2026-11-20T06:41:00Z")   # 251 s after the merge
+    assert _run() == G.RC_PARTIAL
+    assert [c[:2] for c in fake.writes] == [["issue", "comment"]], "deferred to, never reopened twice"
+    assert f"<!-- {G.MARKER_STANDDOWN} pr=13886" in fake.comments[-1][1]
 
 
 def test_a_complete_claim_is_never_reopened(seam):

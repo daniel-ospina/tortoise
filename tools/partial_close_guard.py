@@ -167,6 +167,13 @@ STAND_DOWN = "stood-down"
 #: other arm of this module exists to make impossible.
 CLOSE_WINDOW_SECONDS = 600
 
+#: How close to the merge a close must be to be THAT merge's close rather than a later re-close. Used
+#: only by the `already-handled` arm: inside this bound the issue's CLOSED state is the merge's own
+#: doing (measured gap: one second), so re-evaluating it is a no-op. Beyond it, the same closer with
+#: the same claim is a SECOND close and is stood down WITH its note — which is the documented
+#: behaviour, and the difference a lookup keyed on the PR alone could not see.
+SAME_CLOSE_SECONDS = 5
+
 #: Markers live in the comment body, so the state the guard keys on is the issue's OWN artifact —
 #: not a label, not a run record, not memory. `pr=` and `claim=` are BOTH REQUIRED: they are what
 #: make the payload comparable, so a re-delivery is recognised as the SAME decision rather than a new
@@ -207,6 +214,13 @@ class Decision:
     outcome: str
     closing_prs: list[int] = field(default_factory=list)
     flagged_pr: int | None = None
+    #: The closer's OWN repository when a cross-repo `Closes OWNER/REPO#N` closed the issue. `None`
+    #: when it is the target repo, so every existing render stays `#N` — and a foreign ref renders
+    #: `owner/name#N`, because `#N` alone would point at a DIFFERENT PR in this repo (review P3).
+    flagged_repo: str | None = None
+    #: True when `claimed`/`unclaimed` came from the issue's `## Satisfies` ticks rather than a PR's
+    #: named rows, so the comment labels them as the issue's state (review P3, #15887).
+    claimed_from_satisfies: bool = False
     claimed: list[str] = field(default_factory=list)
     unclaimed: list[str] = field(default_factory=list)
     detail: str = ""
@@ -220,6 +234,7 @@ class Decision:
     def as_dict(self) -> dict:
         return {"issue": self.issue, "outcome": self.outcome,
                 "closing_prs": self.closing_prs, "flagged_pr": self.flagged_pr,
+                "flagged_repo": self.flagged_repo,
                 "claimed": self.claimed, "unclaimed": self.unclaimed,
                 "markers": {k: {"pr": v[0], "claim": v[1]} for k, v in self.markers.items()},
                 "detail": self.detail,
@@ -353,6 +368,13 @@ def _unclaimed_of(finding: lint.Finding) -> tuple[list[str], list[str]]:
     return claimed, unclaimed
 
 
+def _pr_link(number: int | None, repo: str | None) -> str:
+    """`#N`, or `owner/name#N` for a cross-repo closer — `#N` alone names a DIFFERENT PR here."""
+    if not number:
+        return "unknown"
+    return f"{repo}#{number}" if repo else f"#{number}"
+
+
 def _claim_key(unclaimed: list[str]) -> str:
     """A stable, marker-safe fingerprint of WHAT was flagged (rows or labels, order-independent)."""
     joined = ",".join(sorted(unclaimed))
@@ -368,7 +390,7 @@ def compose_reopen_comment(decision: Decision) -> str:
     """
     claimed = ", ".join(decision.claimed) or "nothing it stated"
     unclaimed = ", ".join(decision.unclaimed) or "(unnamed)"
-    link = f"#{decision.flagged_pr}"
+    link = _pr_link(decision.flagged_pr, decision.flagged_repo)
     lines = [
         "⛔ **Reopened by `partial-close-guard` — a merge closed this issue claiming only some of "
         "its rows (#13946).**",
@@ -376,7 +398,11 @@ def compose_reopen_comment(decision: Decision) -> str:
         f"PR {link} carried a closing keyword, and **GitHub fires it on merge whatever qualifier "
         f"surrounds it** — so the WHOLE issue closed, including the rows nothing measured.",
         "",
-        f"* claimed by the PR: **{claimed}**",
+        # ⛔ the tick source's numbers are the ISSUE's `## Satisfies` state, not anything the PR
+        # claimed — labelling them "claimed by the PR" asserted a claim the reader never made
+        # (review P3, #15887).
+        (f"* the issue's own tick state: **{claimed}**" if decision.claimed_from_satisfies
+         else f"* claimed by the PR: **{claimed}**"),
         f"* closed UNMEASURED: **{unclaimed}**",
         "",
         "This issue's own exit rule is that a row which cannot be measured is recorded as "
@@ -411,7 +437,7 @@ def compose_standdown_comment(decision: Decision) -> str:
         "treated as a deliberate decision.",
         "",
         f"Rows it flagged as unmeasured: **{unclaimed}** (from PR "
-        f"{'#' + str(decision.flagged_pr) if decision.flagged_pr else 'unknown'}).",
+        f"{_pr_link(decision.flagged_pr, decision.flagged_repo)}).",
         "",
         "It will not reopen again. If those rows are still unproven, they need the issue reopened "
         "by hand — the guard no longer does it.",
@@ -562,10 +588,12 @@ def evaluate(issue: int, repo: str | None) -> Decision:
     # alternative (re-walking the same body to recover the number) is a second pass over the same
     # measurement, and a place for the two to disagree.
     decision.flagged_pr, finding = closer.number, flagged[0]
+    decision.flagged_repo = closer.repo
     claimed, unclaimed = _unclaimed_of(finding)
     decision.outcome = REOPENED
     decision.claimed = claimed
     decision.unclaimed = unclaimed
+    decision.claimed_from_satisfies = (finding.evidence or {}).get("source") == "satisfies"
     decision.detail = finding.detail
 
     marker = decision.markers.get(MARKER_REOPEN)
@@ -580,7 +608,15 @@ def evaluate(issue: int, repo: str | None) -> Decision:
         # `not-closed` exit. Nor can the SAME PR close the issue twice — a merged PR closes once. So
         # `same` means "a marker names this exact close and the issue is CLOSED again", which no
         # production path produces; it is kept so a state we cannot imagine cannot double-write.
-        same = marker[0] == decision.flagged_pr and marker[1] == _claim_key(unclaimed)
+        # ⛔ AND ONLY WHEN THIS CLOSE COULD *BE* THE MERGE CLOSE (review P3, #15887). A hand or bot
+        # `issue close` a few minutes after the merge, inside the window, re-triggers on the SAME
+        # closer — and keying on `(pr, claim)` alone returned `already-handled` with NO note, the
+        # opposite of the documented "stands down with one note". GitHub closes on merge
+        # synchronously (the measured gap is one second), so an `already-handled` claim is only
+        # credible when `closedAt` is that close; a later one is a second close → STAND_DOWN.
+        merge_caused = (closed_at - closer.merged_at) <= datetime.timedelta(seconds=SAME_CLOSE_SECONDS)
+        same = (merge_caused and marker[0] == decision.flagged_pr
+                and marker[1] == _claim_key(unclaimed))
         if same:
             decision.outcome = ALREADY_HANDLED
             decision.detail = (f"issue #{issue}: this exact close (PR #{decision.flagged_pr}, "
