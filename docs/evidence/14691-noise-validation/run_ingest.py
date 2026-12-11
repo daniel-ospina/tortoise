@@ -208,7 +208,7 @@ def main() -> int:
                 "overview_before": sdk.graph_overview(),
             }
             try:
-                res = sdk.mine_knowledge_from_session(
+                res = sdk.ingest_knowledge(
                     conversation=doc["turns"],
                     session_id=session_id,
                     agent_name=f"14691-t12-noise-p{pass_no}",

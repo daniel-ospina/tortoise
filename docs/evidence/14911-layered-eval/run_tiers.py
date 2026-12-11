@@ -266,7 +266,7 @@ def ingest(sdk, tier: dict, receipts: list, taxonomies: list) -> None:
                            len(t.get("content") or "") for t in doc["turns"]),
                        "taxonomy_before": before, "started_at": time.time()}
         try:
-            result = sdk.mine_knowledge_from_session(
+            result = sdk.ingest_knowledge(
                 conversation=doc["turns"], session_id=doc["doc_id"])
             entry["ok"] = True
             entry["result"] = elide_vectors(result)

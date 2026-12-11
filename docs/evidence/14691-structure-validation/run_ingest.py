@@ -240,7 +240,7 @@ def main() -> int:
             "turns": len(doc["turns"]),
         }
         try:
-            res = sdk.mine_knowledge_from_session(
+            res = sdk.ingest_knowledge(
                 conversation=doc["turns"],
                 session_id=doc["doc_id"],
                 agent_name="14691-t6-structure",

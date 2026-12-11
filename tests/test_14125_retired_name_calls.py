@@ -82,6 +82,18 @@ _INTENTIONAL: dict[tuple[str, str], str] = {
         "`assert not hasattr(TortoiseSDK, \"index_sessions\")` — the same shape: "
         "the test exists to prove the public name did not come back."
     ),
+    (
+        "tests/test_15761_ingest_knowledge.py",
+        "sdk.mine_knowledge_from_session",
+    ): (
+        "`with pytest.raises(AttributeError, match=\"ingest_knowledge\"): _ = "
+        "sdk.mine_knowledge_from_session` — #15761's regression guard that the RETIRED "
+        "row-16 door is gone AND that its migration hint names the approved "
+        "replacement. The retired spelling is the SUBJECT of the assertion, not a call "
+        "through it. Recorded in `tools/sdk_privatise.py`'s `DELIBERATE_PROBES` too, "
+        "because that sweep asks a different question about the same line; the two "
+        "cannot answer for each other, so each keeps its own non-vacuity check."
+    ),
 }
 
 #: The attribute names a `getattr`-shaped reference is written through.

@@ -25,6 +25,7 @@ read from the map and from the typing, and the two synthetic modules carry the s
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import os
 import re
@@ -101,9 +102,50 @@ def test_the_pinned_base_still_derives_the_whole_batch():
     entries = privatise.rename_map(rev=privatise.SWEEP_BASE)
     assert [e.name for e in entries], "the pinned base derived an EMPTY map — `--check` is vacuous"
     assert len(entries) == privatise.SWEEP_NAMES
-    assert privatise.SWEEP_NAMES == 66, (
-        "SWEEP_NAMES is the non-vacuity floor; changing it is a deliberate re-pin, not drift")
+    assert privatise.SWEEP_NAMES == 67, (
+        "SWEEP_NAMES is the non-vacuity floor; changing it is a deliberate re-pin, not drift. "
+        "67 since #15842 renamed `mine_knowledge_from_session` -> `ingest_knowledge` in "
+        "`tortoise/__all__.py`: the map is `public methods @ SWEEP_BASE` minus the CURRENT "
+        "declaration, so a name leaving the approved set JOINS it without any code moving.")
     assert len({e.private for e in entries}) == len(entries), "two names share a private spelling"
+
+
+def test_every_declared_probe_still_matches_a_typed_reference():
+    """NON-VACUITY of `DELIBERATE_PROBES`: an allowance that outlives its reference is a blanket
+    exemption waiting to happen.
+
+    The sweep skips a declared reference, so an entry whose reference was repaired or deleted
+    exempts NOTHING today — and would silently exempt the next identical shape written into the
+    same file, which is exactly the suppression the #14125 gate's `_INTENTIONAL` refuses. So each
+    entry must still match a reference the SAME machinery the sweep uses finds: the file's AST,
+    the rendered expression, and `receiver_is_sdk`. Text-matching would be cheaper and wrong — a
+    docstring that spells the expression is not the reference the allowance was granted for.
+
+    Lives in the suite, not in `--check`, because these arms are what a stubbed `main()` fixture
+    cannot reach: `_stub_walk` points `ROOT` at a tmp tree, on which every declared probe would
+    read as stale. The `tier1`/core selection runs this file on every PR, so an orphaned
+    allowance reds the matrix the same way the sibling arm does.
+    """
+    seen: set[tuple[str, str]] = set()
+    for rel, expr in privatise.DELIBERATE_PROBES:
+        path = privatise.ROOT / rel
+        if not path.exists():  # pragma: no cover — a deleted file is a stale allowance too
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        typing_ = privatise.sdk_typing(tree)
+        standins = privatise.sdk_standin_classes(tree, {})
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Attribute)
+                    and f"{ast.unparse(node.value)}.{node.attr}" == expr
+                    and privatise.receiver_is_sdk(
+                        node.value, typing_, standins, False, node.lineno)):
+                seen.add((rel, expr))
+    stale = sorted(key for key in privatise.DELIBERATE_PROBES if key not in seen)
+    assert not stale, (
+        "these `DELIBERATE_PROBES` entries no longer match a typed reference — delete each one "
+        f"in the commit that repaired it (an allowance that outlives its reference lets a "
+        f"future identical shape through unremarked): {stale}"
+    )
 
 
 def test_reading_the_approved_set_does_not_shadow_the_package_star_import():
@@ -2661,8 +2703,8 @@ def test_a_tool_only_diff_selects_this_suite(tmp_path):
     scope-local typing arms and the refspec arms — the WHOLE suite is unselected, so the
     list is illustrative rather than exhaustive. ⛔ `--check` covers only PART of the floor:
     it compares the DERIVED map's size against `SWEEP_NAMES` (`VACUOUS CHECK`, exit 2, on every
-    PR), so a re-pin that moved `SWEEP_BASE` and `SWEEP_NAMES` together (66 -> 60) stays green
-    there. The literal `SWEEP_NAMES == 66` assertion, and the map/private-spelling assertions of
+    PR), so a re-pin that moved `SWEEP_BASE` and `SWEEP_NAMES` together (67 -> 60) stays green
+    there. The literal `SWEEP_NAMES == 67` assertion, and the map/private-spelling assertions of
     `test_the_pinned_base_still_derives_the_whole_batch`, are NOT recovered by this row — that
     arm is `_base_is_readable`-gated on `SWEEP_BASE`, so it SKIPS on the `fetch-depth: 1`
     `test` job the row selects, and those assertions run only at depth 0.

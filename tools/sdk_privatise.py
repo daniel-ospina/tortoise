@@ -108,7 +108,43 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: Non-vacuity of the map: `SWEEP_BASE` holds this many off-surface methods, and a check that
 #: derived a different number is answering about a different tree. A count that silently went to
 #: zero is the vacuous pass again, one level up.
-SWEEP_NAMES = 66
+#:
+#: ⛔ THE NUMBER IS `public methods @ SWEEP_BASE` MINUS `tortoise/__all__.py @ HEAD`, so its SOURCE
+#: side is frozen at the pin while its DECLARATION side moves with every owner-approved surface
+#: rename. That is the coupling to know before re-pinning: a name leaving `__all__` does not
+#: privatise anything, it joins the map, and `--check` then reds every live typed reference to it.
+#: 67 since #15842 (2026-12-10) renamed the approved `mine_knowledge_from_session` to
+#: `ingest_knowledge` in `__all__`: the pinned base still holds a public `def
+#: mine_knowledge_from_session`, so that name is no longer approved and enters the map. Five
+#: `docs/evidence/*` runners still CALLED it (they raise `AttributeError` with a migration hint at
+#: runtime — #14125's own gate was telling the same story) and were repaired to the approved
+#: `ingest_knowledge` in the commit that re-pinned this; the sixth reference is the deliberate
+#: probe recorded in `DELIBERATE_PROBES` below.
+SWEEP_NAMES = 67
+
+#: References that are ABOUT a retirement rather than calls through it, keyed by
+#: `(repo-relative path, the expression the sweep renders)` — the same key shape the #14125 gate's
+#: `_INTENTIONAL` uses, and recorded in BOTH maps deliberately: the two gates ask different
+#: questions about the same line ("is this reference still spelled publicly" vs "does this call a
+#: deleted door"), so neither can answer for the other.
+#:
+#: ⛔ NOT A SUPPRESSION LIST. Each entry must STILL OCCUR in its file, or `--check` reds naming it
+#: (`_stale_probe`): an allowance that outlives its reference lets a future identical shape
+#: through unremarked, which is how a deliberate exception rots into a blanket exemption. A NEW
+#: entry therefore costs an edit that says why, exactly like the residue re-pins above.
+DELIBERATE_PROBES: dict[tuple[str, str], str] = {
+    (
+        "tests/test_15761_ingest_knowledge.py",
+        "sdk.mine_knowledge_from_session",
+    ): (
+        "`with pytest.raises(AttributeError, match=\"ingest_knowledge\"): _ = sdk.<retired>` — "
+        "#15761's regression guard that the retired DOOR is gone and names its replacement. The "
+        "retired spelling is the SUBJECT of the assertion, not a call through it; the probe must "
+        "go through an INSTANCE (`sdk.`), because the migration hint is raised by the class's "
+        "`__getattr__` and `type(sdk)` would bypass it and lose the assertion's real content."
+    ),
+}
+
 
 #: The residue the sweep REFUSED to guess at, pinned as `(rows, digest)` over the sorted rows so
 #: that a NEW untyped shape — the ordinary-word receivers (`x.query`, `x.update`, `x.delete`) that
@@ -3271,6 +3307,14 @@ def edits_for(path: Path, rmap: dict[str, str], src: str | None = None) -> FileE
     except SyntaxError:
         return FileEdits([], [], [], Counter({"<<syntax-error>>": 1}))
     in_sdk = path.resolve() == SDK_SRC.resolve()
+    # Same identity the allowance map is keyed by — repo-relative, POSIX-spelled, so the key does
+    # not move with the caller's cwd or with the platform's separator. A path OUTSIDE `ROOT` (a
+    # unit fixture passing a tmp file, an in-memory `src` override) has no allowance key: nothing
+    # can be declared against it, so it simply matches none.
+    try:
+        rel = path.relative_to(ROOT).as_posix()
+    except ValueError:
+        rel = path.as_posix()
     standins = sdk_standin_classes(tree, rmap)
     typing = sdk_typing(tree)
     ranges = _class_ranges(tree)
@@ -3289,6 +3333,12 @@ def edits_for(path: Path, rmap: dict[str, str], src: str | None = None) -> FileE
     for node in ast.walk(tree):
         # ── attribute accesses ────────────────────────────────────────────────
         if isinstance(node, ast.Attribute) and node.attr in rmap:
+            if (rel, f"{ast.unparse(node.value)}.{node.attr}") in DELIBERATE_PROBES:
+                # A declared probe OF the retirement, not a call through it (`DELIBERATE_PROBES`).
+                # Checked before the receiver is typed: an untyped spelling of the same probe is
+                # the same deliberate reference, and it would otherwise land in the residue as a
+                # row nobody can act on.
+                continue
             in_class = in_sdk and _in_sdk_class(node.lineno, ranges)
             if not receiver_is_sdk(node.value, typing, standins, in_class, node.lineno):
                 _residue(f"{ast.unparse(node.value)[:40]}.{node.attr}", node.lineno)
