@@ -46,7 +46,14 @@ def bare(k: str) -> str:
 
 
 def _unresolved(how: str | None) -> str:
-    """Why a spelling names no single declared kind (see `kind_oracle.resolve_kind`)."""
+    """Why a spelling names no single declared kind (see `kind_oracle.resolve_kind`).
+
+    ``unrated`` is not a resolution — it is a row whose cell carries no kind at all,
+    which `score_rows()` reports as its own population. The consumer must keep the
+    same distinction, or it relabels a recall question as a vocabulary gap.
+    """
+    if how == "unrated":
+        return "*(no gold kind — an unrated row, a recall question)*"
     return ("*(ambiguous — two or more declared kinds share this word)*"
             if how == "ambiguous"
             else "*(no declared kind — out of vocabulary)*")
@@ -67,9 +74,6 @@ def main(argv=None) -> int:
     from tools import kind_oracle
 
     master = v2.build_master_list()
-    # ONE definition of the menu: the oracle's own construction, so a kind this
-    # tool cannot name a definition for is a kind the oracle never offered.
-    kinds = kind_oracle.kind_menu(master)
 
     ladder = S.parse_ladder(args.ladder)
     # `--only-doc ALL` is the oracle's whole-ladder mode; the oracle's `misses`
@@ -80,6 +84,24 @@ def main(argv=None) -> int:
         r for r in ladder if r["doc"] == args.only_doc]
     rows = {r["id"]: r for r in scoped}
     data = json.loads(args.oracle.read_text())
+    # ONE definition of the menu: the oracle's own construction, so a kind this
+    # tool cannot name a definition for is a kind the oracle never offered. But the
+    # FLAG is read off the run being READ, not assumed: `--drop-duplicates` removes
+    # `pm:issue`, and reproducing the un-deduped menu for a deduped run would
+    # re-render an assignment that run resolved to `dev:issue` as "ambiguous". The
+    # oracle records its menu size; the size selects the construction.
+    kinds = kind_oracle.kind_menu(master)
+    deduped = kind_oracle.kind_menu(master, drop_duplicates=True)
+    if len(deduped) != len(kinds) and data.get("menu_size") == len(deduped):
+        kinds = deduped
+    index = kind_oracle.kind_index(kinds)
+    clean = kind_oracle.clean
+
+    def is_unrated(row: dict) -> bool:
+        """A ladder row whose kind cell carries no kind at all (`—`)."""
+        spelling = clean(row["kind"])
+        return not spelling or spelling in kind_oracle.UNRATED_KINDS
+
     misses = [m for m in data["misses"] if m["gold_kind"]]
     # A scope mismatch (an `ALL` oracle read with `--only-doc S1`, or vice versa)
     # used to surface as `KeyError: 47` on a raw id, which names neither the flag
@@ -96,7 +118,8 @@ def main(argv=None) -> int:
     # An oracle JSON written BEFORE the population split carries no counts, so the
     # header must not assert a split it does not have: "N in-vocabulary misses" over
     # an unknown N is the blame-shift this tool exists to remove, and a defaulted 0
-    # for ambiguous rows would be a zero nobody measured.
+    # for ambiguous rows would be a zero nobody measured. What it CAN still count is
+    # the unrated population, from the ladder it already has open.
     split_known = "oov_rows" in data and "unrated_rows" in data
     if split_known:
         exclusion = (
@@ -108,11 +131,15 @@ def main(argv=None) -> int:
             f"and {data['unrated_rows']} unrated rows (no gold kind at all, `—` — a recall question)."
         )
     else:
+        n_unrated = sum(1 for m in misses if is_unrated(rows[m["id"]]))
+        n_gold = len(misses) - n_unrated
         exclusion = (
-            f"{len(misses)} miss{'es' if len(misses) != 1 else ''} with a gold kind. ⛔ This oracle run "
-            "PREDATES the in-vocabulary / out-of-vocabulary split, so how many of these are model misses "
-            "and how many are ladder labels no declared kind shares is NOT recorded here — re-run "
-            "`tools/kind_oracle.py` to get a census (a legacy run cannot be re-split after the fact)."
+            f"{n_gold} miss{'es' if n_gold != 1 else ''} with a gold kind and {n_unrated} with no gold "
+            "kind at all (`—`, a recall question). ⛔ This oracle run PREDATES the "
+            "in-vocabulary / out-of-vocabulary split, so how many of the gold-kind misses are model "
+            "errors and how many are ladder labels no declared kind shares is NOT recorded here — "
+            "re-run `tools/kind_oracle.py` to get a census (a legacy run cannot be re-split after the "
+            "fact)."
         )
 
     out = [
@@ -129,9 +156,6 @@ def main(argv=None) -> int:
         "",
     ]
 
-    index = kind_oracle.kind_index(kinds)
-    clean = kind_oracle.clean
-
     for n, m in enumerate(misses, 1):
         row = rows[m["id"]]
         # The RESOLVED declared key is what carries a definition, and resolving beats
@@ -140,8 +164,11 @@ def main(argv=None) -> int:
         # `product-strategy:workflow` depending on the dict's order).
         # A JSON written before the split carries no resolved key, so resolve from the
         # ladder row/assignment this document already has rather than fall back to it.
+        unrated = is_unrated(row)
         gold_key, gold_how = m.get("gold_resolved_to"), m.get("gold_resolution")
-        if gold_key is None:
+        if unrated:
+            gold_key, gold_how = None, "unrated"
+        elif gold_key is None:
             gold_key, gold_how = kind_oracle.resolve_kind(row["kind"], kinds, index)
         got_key, got_how = m.get("assigned_resolved_to"), None
         if got_key is None:

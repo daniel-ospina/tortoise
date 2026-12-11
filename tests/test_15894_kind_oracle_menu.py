@@ -292,7 +292,8 @@ def test_a_tool_only_diff_selects_its_own_pins():
     from tools import ci_selection
 
     manifest = ci_selection.load_manifest()
-    for changed in ("tools/kind_oracle.py", "tools/kind_miss_decisions.py"):
+    for changed in ("tools/kind_oracle.py", "tools/kind_miss_decisions.py",
+                    "tools/s1_survival.py"):
         result = ci_selection.select([changed], "pull_request", manifest)
         assert "core" in result["surfaces"], (changed, result["surfaces"])
         assert "test_15894_kind_oracle_menu.py" in result["test_files"], changed

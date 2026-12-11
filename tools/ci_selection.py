@@ -1905,6 +1905,14 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # could not fire on the one diff it protects. Adding the producer without
              # its consumer left the guard half-applied.
              "tools/kind_miss_decisions.py",
+             # The oracle's OWN PARSER. `tools/s1_survival.py` supplies `parse_ladder`
+             # and `GATED_LANES`, which the menu/score pins exercise directly, and
+             # MEASURED `--changed-files tools/s1_survival.py` -> `surfaces: []`: no
+             # other test in the repo imports it (`rg -l s1_survival tests/` is empty),
+             # so a diff to the parser that produces every row of the ladder, the gated
+             # lanes and the `S1`/`S2`/`S3` scoping ran no test at all. Same class as
+             # the two entries above, found by the same argument applied once more.
+             "tools/s1_survival.py",
              # #15007 / #14948: the SELECTION MANIFEST is itself the subject of the
              # `ci_tooling` surface — `tests/test_ci_manifest.py` validates it and
              # `tests/test_ci_selection.py` re-derives every rule in it. Two rows
