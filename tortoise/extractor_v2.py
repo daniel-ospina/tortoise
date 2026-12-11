@@ -1361,10 +1361,12 @@ def _s3_dispatch_escalate_enabled() -> bool:
     and **NO LONGER FIRES** at this head — it is carried because it is the measurement that
     SUPPORTS the provenance fix (two post-fix runs of an admittedly intermittent statistic
     is evidence, not proof); ``report-015`` is ONE record naming which of two people is
-    paid (a swapped OBJECT, not two witnesses); ``report-021`` (INTERMITTENT) is a
+    paid (a swapped OBJECT, not two witnesses); ``report-021`` is a
     **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") — the
     update cue is on A, but the label is positional, so a ``replacement`` there names the
-    FRESH value superseded; and ``polarity-001`` (INTERMITTENT) is a **past-belief cue over
+    FRESH value superseded (⛔ NOT tagged intermittent: it fired in BOTH shipped-wording
+    runs, and the README's own definition of "intermittent" is "fired in one of the two");
+    and ``polarity-001`` (INTERMITTENT) is a **past-belief cue over
     a COMPATIBLE pair** ("the nightly job performs hot-region compaction" / "… was believed
     to be routine maintenance") — this prompt's rule 5 keeps ``was believed to be X`` that
     current reality RULES OUT, and here nothing is ruled out. ⛔ An earlier cut of this
