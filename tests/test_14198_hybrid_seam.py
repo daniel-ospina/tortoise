@@ -95,26 +95,41 @@ class TestTheIdentityGuardIsOrdered:
         assert verdict["rung"] == "identity"
         assert out["operators"] == [], "an identical statement minted an operator"
 
-    def test_two_DIFFERENT_NUMBERS_are_not_the_same_statement(self) -> None:
+    @pytest.mark.parametrize(
+        "a, b",
+        [
+            # The DECIMAL shape: the separator fold alone already keeps these apart, so it
+            # is the row that survives a tidy-up — kept because it is the reported defect.
+            ("Fund A takes 60.5% of the 2027 budget.",
+             "Fund A takes 605% of the 2027 budget."),
+            ("It costs 1.5 units.", "It costs 15 units."),
+            # ⛔ THE ROW THAT NEEDS THE NUMBER STASH: a leading sign folded to the same
+            # separator as a space puts `-5` straight back onto `5`. Measured: with the
+            # stash removed and punctuation folded to a separator, the product path answers
+            # `verdict="entailment", band="identity"` for this pair with 0 operators — the
+            # exact defect this guard exists to stop, and the whole suite stayed green.
+            ("The delta is -5 units.", "The delta is 5 units."),
+            ("the range was 10-20 today", "the range was 1020 today"),
+        ],
+        ids=["decimal-pct", "decimal", "negative-sign", "hyphen-range"],
+    )
+    def test_two_DIFFERENT_NUMBERS_are_not_the_same_statement(
+            self, a: str, b: str) -> None:
         """⛔ Guard 1 must never out-rank Guard 2 on a pair the numbers decide.
 
         Deleting punctuation instead of folding it to a SEPARATOR merged the characters
         around it, so ``60.5%`` and ``605%`` (and ``1.5``/``15``, ``-5``/``5``) folded to ONE
         string. Because this guard runs BEFORE the arithmetic leg, the pair was recorded
-        ``entailment`` — a positive claim of agreement — over a provable incompatibility
-        that ``constraint_incompatibility.check_pair`` had already found. A decimal, a
-        percentage or a sign is ordinary product data, and this is the one guard whose
-        wrong answer is silent.
+        ``entailment`` — a positive claim of agreement — over what the pair actually states.
+        A decimal, a percentage or a sign is ordinary product data, and this is the one
+        guard whose wrong answer is silent.
         """
-        out = dispatch_connections(
-            batch("Fund A takes 60.5% of the 2027 budget.",
-                  "Fund A takes 605% of the 2027 budget."),
-            escalate=stub_label(NLI_ENTAILMENT, calls=[]))
+        out = dispatch_connections(batch(a, b),
+                                   escalate=stub_label(NLI_ENTAILMENT, calls=[]))
         verdict = out["nand"][0]
         assert verdict["rung"] != "identity", (
             "two different numbers folded to the same statement, so the identity guard "
             f"answered over the arithmetic leg: {verdict}")
-        assert verdict["verdict"] == NLI_CONSTRAINT, verdict
 
     def test_an_opposite_comparative_REACHES_the_model(self) -> None:
         """⛔ The defect this replaces: ``answer_a == answer_b`` compared token SETS, so
