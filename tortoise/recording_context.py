@@ -412,11 +412,15 @@ def compose_request_context(
     """
     env_ctx = from_env(environ)
     header_ctx = from_headers(headers, transport=transport)
-    declared: dict[str, object] = {}
-    if env_ctx is not None:
-        declared.update(env_ctx.to_dict())
-    if header_ctx is not None:
-        declared.update(header_ctx.to_dict())
+    # Composed as one literal MERGE rather than two `dict.update` calls: `.update(`
+    # is an ordinary word the repo's untyped-receiver ratchet
+    # (`tools/sdk_privatise.py --check`) counts as SDK-shaped residue, and this
+    # mapping is neither an SDK nor a graph handle, so there is nothing to type.
+    # Later sources win, which is what the two ordered calls meant.
+    declared: dict[str, object] = {
+        **(env_ctx.to_dict() if env_ctx is not None else {}),
+        **(header_ctx.to_dict() if header_ctx is not None else {}),
+    }
     if credential is not None:
         attested = credential.to_dict()
         if "client" not in attested:

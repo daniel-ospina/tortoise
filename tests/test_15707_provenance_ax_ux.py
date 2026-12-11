@@ -392,7 +392,7 @@ def test_a_subject_external_identity_map_is_one_scalar_and_survives_rebuild(sdk)
                           externalIds=records)
     sid = r["node"]["id"]
 
-    stored = sdk._get_proj().g.query(
+    stored = sdk._get_proj().g.ro_query(
         "MATCH (n:Subject {id:$i}) RETURN n.externalIds",
         params={"i": sid}).result_set[0][0]
     assert isinstance(stored, str), (
@@ -411,7 +411,7 @@ def test_a_subject_external_identity_map_is_one_scalar_and_survives_rebuild(sdk)
 
     sdk._get_proj().rebuild_all(str(Path(sdk._event_log_path).parent),
                                confirm_destructive=True)
-    after = sdk._get_proj().g.query(
+    after = sdk._get_proj().g.ro_query(
         "MATCH (n:Subject {id:$i}) RETURN n.externalIds",
         params={"i": sid}).result_set[0][0]
     assert after == stored, (
@@ -456,7 +456,7 @@ def test_a_malformed_external_identity_map_is_refused_before_anything_is_written
         assert needle in message, (needle, message)
         assert "externalIds" in message, (
             "a refusal must name the field, or the caller cannot act on it")
-    assert sdk._get_proj().g.query(
+    assert sdk._get_proj().g.ro_query(
         "MATCH (n:Subject {name:'Nobody'}) RETURN count(n)").result_set[0][0] == 0
 
     # `permanence` is OPTIONAL and is never defaulted: an absent value means the
@@ -487,7 +487,7 @@ def test_the_replay_fold_normalises_a_list_form_subject_payload(sdk):
         "externalIds": [{"provider": "okta", "id": "ok-9",
                          "permanence": "permanent"}],
     })
-    stored = proj.g.query(
+    stored = proj.g.ro_query(
         "MATCH (n:Subject {id:'sub-fold-form'}) RETURN n.externalIds"
     ).result_set[0][0]
     assert isinstance(stored, str), (
