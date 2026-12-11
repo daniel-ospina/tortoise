@@ -228,13 +228,20 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         # (`["e" + "xec"]`) is the residual no static reader can close
         '__all__ = ["a"]\nimport builtins\n_e = builtins.__dict__["exec"]',
         '__all__ = ["a"]\n_e = __builtins__["exec"]',
-        # ⛔ THE EXACT-STRING ARM IS LOAD-BEARING and, before this row, was the ONE arm in the
-        # walk with no test at all: delete it and BOTH shapes below are ACCEPTED (answering the
-        # stale `['a']`) while the whole suite stays green — every other row carrying a literal
-        # `"__all__"` is also caught by a dynamic-family Name or the import-alias arm, so nothing
-        # reddened. Found by mutation attribution, not by a failing test.
+        # ⛔ THESE TWO ARMS ARE LOAD-BEARING and had NO row before this one: delete either and the
+        # shape below is ACCEPTED (answering the stale `['a']`) while the whole suite stays green.
+        # Found by mutation attribution, not by a failing test.
+        #
+        # Do NOT read this as "the walk is now fully pinned". It is NOT: measured at the same
+        # head, the `MatchAs` / `MatchStar` / `MatchMapping` / `arg` / `keyword` arms also have
+        # no row (low value — each needs a shape a declaration would never contain), and
+        # `ast.Attribute` had none until the third row below, which is the one that mattered:
+        # `sys.modules[__name__].__all__ = […]` is the direct sibling of the `__setattr__`
+        # spelling and was silently answered from a stale binding. Remaining ungraded arms:
+        # #15881.
         '__all__ = ["a"]\n_d = {}\n_d["__all__"] = ["z"]',
         '__all__ = ["a"]\nimport sys\nsys.modules[__name__].__setattr__("__all__", ["z"])',
+        '__all__ = ["a"]\nimport sys\nsys.modules[__name__].__all__ = ["z"]',
         # a chained assignment leaves a SECOND handle on the same list, which this reader
         # cannot follow: `_alias[0] = "z"` gives exec `{"z"}` where the replay answers `{"a"}`
         '__all__ = _alias = ["a"]',
