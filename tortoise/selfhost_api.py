@@ -17,11 +17,13 @@ import hmac
 import logging
 import os
 import threading
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
 from tortoise.domain_loader import known_kinds
+from tortoise.env_truthy import env_flag
 
 _logger = logging.getLogger(__name__)
 
@@ -475,6 +477,40 @@ class VolunteerContextRequest(BaseModel):
     min_confidence: float = Field(0.7, ge=0.0, le=1.0)
     max_pointers: int = Field(3, ge=1, le=5)
     why: bool = True
+    intent: Literal["auto", "manual"] = "auto"
+
+
+def _selfhost_auto_inject_enabled() -> bool:
+    """Self-host deployment ceiling for automatic memory injection (#15816)."""
+    return env_flag("TORTOISE_AUTO_INJECT", True)
+
+
+@router.get("/context", dependencies=[Depends(_require_key)])
+async def session_context(
+    intent: Literal["auto", "manual"] = Query("auto"),
+):
+    """Memory digest for session-start hooks (self-host parity with hosted GET /v1/context)."""
+    import asyncio as _asyncio
+
+    if intent == "auto" and not _selfhost_auto_inject_enabled():
+        return {
+            "no_prior_sessions": True,
+            "diary_entries": [],
+            "recent_points": [],
+            "recent_events": [],
+            "confidence_changes": [],
+            "degraded_reason": None,
+            "policy_disabled": True,
+            "policy_scope": "selfhost",
+        }
+    sdk = _sdk()
+    try:
+        return await _asyncio.to_thread(sdk._session_context)
+    except Exception:
+        _logger.exception("selfhost session_context failed")
+        raise HTTPException(status_code=500, detail="Context unavailable") from None
+    finally:
+        sdk.close()
 
 
 @router.post("/context", dependencies=[Depends(_require_key)])
@@ -497,6 +533,7 @@ async def volunteer_context(body: VolunteerContextRequest):
         SLO_MS,
         VolunteerValidationError,
         degraded_response,
+        empty_response,
         validate_request,
     )
 
@@ -513,6 +550,12 @@ async def volunteer_context(body: VolunteerContextRequest):
             status_code=422,
             detail={"error_code": e.code, "message": e.message},
         ) from e
+    if body.intent == "auto" and not _selfhost_auto_inject_enabled():
+        return {
+            **empty_response(),
+            "policy_disabled": True,
+            "policy_scope": "selfhost",
+        }
     sdk = _sdk()
     completed = False
     try:

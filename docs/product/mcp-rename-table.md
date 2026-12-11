@@ -26,10 +26,10 @@ not something to reconcile silently.
 | 6 | `tortoise_belief_timeline` | `tool_registry.py:619` | `tortoise_check_confidence(topic=...)` | `check_confidence` | warning shim |
 | 7 | `tortoise_calibrate_summary` | `tool_registry.py:678` | `tortoise_check_confidence(calibrate=True)` | `check_confidence` | warning shim |
 | 8 | `tortoise_check_confidence` | `tool_registry.py:1699` | **no replacement** | `check_confidence` | absent |
-| 9 | `tortoise_check_connection` | `tool_registry.py:2229` | **no replacement** | `check_connection` | absent |
+| 9 | `tortoise_check_connection` | `tool_registry.py:2230` | **no replacement** | `check_connection` | absent |
 | 10 | `tortoise_check_structure` | `tool_registry.py:330` | `tortoise_graph_overview(section="structure_check")` | `graph_overview` | warning shim |
 | 11 | `tortoise_checkpoint` | `tool_registry.py:965` | `tortoise_ingest_knowledge(items=..., agent_name=..., threshold=...)` | `ingest_knowledge` | warning shim |
-| 12 | `tortoise_choices` | `tool_registry.py:2171` | **no replacement** | `choices` | absent |
+| 12 | `tortoise_choices` | `tool_registry.py:2172` | **no replacement** | `choices` | absent |
 | 13 | `tortoise_compute_confidence` | `tool_registry.py:636` | `tortoise_check_confidence(recompute=True, factors=..., evidence=..., anchors=...)` | `check_confidence` | warning shim |
 | 14 | `tortoise_create_document` | `tool_registry.py:1307` | `tortoise_create_entity(type="document", name=<title>, props={"documentKind": ..., ...})` | `create_entity` | warning shim |
 | 15 | `tortoise_create_edge` | `tool_registry.py:1539` | `tortoise_link_entities(relation=<predicate>, from_id=..., to_id=...)` | `link_entities` | warning shim |
@@ -89,8 +89,8 @@ not something to reconcile silently.
 | 69 | `tortoise_manage_source_trust` | `tool_registry.py:2086` | **no replacement** | `manage_source_trust` | absent |
 | 70 | `tortoise_manage_sources` | `tool_registry.py:2008` | **no replacement** | `manage_sources` | absent |
 | 71 | `tortoise_mine_conversations` | `tool_registry.py:560` | `tortoise_mine_knowledge_from_directory(directory=..., extract_entities=...) for a corpus — the single-transcript arm is tortoise_ingest_knowledge(conversation=<transcript>, source_id=...)` | `mine_knowledge_from_directory` | warning shim |
-| 72 | `tortoise_mine_knowledge_from_directory` | `tool_registry.py:2145` | **no replacement** | `mine_knowledge_from_directory` | absent |
-| 73 | `tortoise_mine_knowledge_from_session` | `tool_registry.py:2134` | `tortoise_ingest_knowledge(text=..., conversation=..., items=...)` | `ingest_knowledge` | warning shim |
+| 72 | `tortoise_mine_knowledge_from_directory` | `tool_registry.py:2146` | **no replacement** | `mine_knowledge_from_directory` | absent |
+| 73 | `tortoise_mine_knowledge_from_session` | `tool_registry.py:2135` | `tortoise_ingest_knowledge(text=..., conversation=..., items=...)` | `ingest_knowledge` | warning shim |
 | 74 | `tortoise_mitigate_operator` | `tool_registry.py:773` | `tortoise_adjust_relationship(id, reason=..., magnitude=..., charge=..., credibility=...)` | `adjust_relationship` | warning shim |
 | 75 | `tortoise_onboarding_github_index` | `tool_registry.py:2049` | `tortoise_manage_sources(action="enable", source="github_issues") (no per-repo scope: it indexes every connected repo)` | `manage_sources` | warning shim |
 | 76 | `tortoise_onboarding_session_recording` | `tool_registry.py:2040` | `tortoise_manage_sources(action="enable" or "disable", source="agent_sessions")` | `manage_sources` | warning shim |

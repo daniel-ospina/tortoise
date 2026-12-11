@@ -78,6 +78,7 @@ PLUGIN_HOOKS = {
     "session-start.sh": ("SessionStart", 60),
     "session-end.sh": ("SessionEnd", 60),
     "session-turn.sh": ("UserPromptSubmit", 30),
+    "volunteer-turn.sh": ("UserPromptSubmit", 10),
 }
 
 
@@ -168,7 +169,7 @@ def test_hooks_file_is_the_shape_claude_code_loads():
             assert inner["type"] == "command"
             assert isinstance(inner["timeout"], int) and inner["timeout"] > 0
             match = re.fullmatch(
-                r'"\$\{CLAUDE_PLUGIN_ROOT\}/scripts/([a-z-]+\.sh)"', inner["command"])
+                r'"\$\{CLAUDE_PLUGIN_ROOT\}/scripts/([a-z-]+\.sh)"(?: claude)?', inner["command"])
             assert match, (
                 f"{event}: the command must be the quoted ${{CLAUDE_PLUGIN_ROOT}} "
                 f"path to a bundled script, got {inner['command']!r} — an absolute "
@@ -221,8 +222,8 @@ def test_bundled_hook_scripts_are_byte_identical_to_their_sources():
 #: not an amnesty). Pinned by hand and compared line-by-line below, so the
 #: divergence can never be anything but these six lines.
 SKILL_FENCE_TAG_SITES = {
-    "how-to-use-tortoise": (127, 156, 211, 545, 551),
-    "tortoise-decide": (149,),
+    "how-to-use-tortoise": (119, 151, 206, 473, 479),
+    "tortoise-decide": (201,),
     "tortoise-file-finding": (),
 }
 

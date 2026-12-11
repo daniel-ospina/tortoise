@@ -283,6 +283,7 @@
 manifest_version: 1
 issue: 3863
 cut_at_commit: de5de0f83f39d6b55dac7ef8eefe89b372ae8139
+cut_at_commit: 32e88853cb9acf9b032207693438a9b84673f427
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -2283,8 +2284,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_ingest_knowledge
-  served_from: tortoise/mcp_server.py:ebca07ac211da677
-  served_attributes: bb865833dc1d45d7
+  served_from: tortoise/mcp_server.py:dfccfdfdec836458
+  served_attributes: 66392017cf9e19d9
   family: sessions
   family_rank: 4
   served: http
@@ -2294,9 +2295,9 @@ rows:
   keyword_rank: 2
   cluster: null
   canonical: null
-  job: 'Ingest & extract knowledge (#15761, row 16). Pass ONE of: `text=` (raw text/markdown, <=100KB), `conversation=`
-    (session turns), or `items=` (distilled batch). CONSENT (#3662): calling with `conversation=` is the agreement
-    to record — tell the user before you call.'
+  job: 'Ingest & extract knowledge (#15761 row 16). Pass ONE of: `text=` (text/md/CSV), `content_base64=`+`filename=`
+    (CSV/TSV/XLSX), `conversation=` (turns), or `items=` (distilled batch). CONSENT (#3662): calling with `conversation=`
+    is the agreement to record — tell the user before you call.'
   dependency: declares TortoiseSDK.ingest_knowledge (resolves)
   lifecycle: active
   used_by: never called, tooling, docs

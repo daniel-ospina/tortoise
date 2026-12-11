@@ -2122,11 +2122,12 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_ingest_knowledge",
         id="surface.ingest_knowledge",
-        description="Ingest & extract knowledge (#15761, row 16). Pass ONE of: "
-                    "`text=` (raw text/markdown, <=100KB), `conversation=` "
-                    "(session turns), or `items=` (distilled batch). CONSENT "
-                    "(#3662): calling with `conversation=` is the agreement to "
-                    "record — tell the user before you call.",
+        description="Ingest & extract knowledge (#15761 row 16). Pass ONE of: "
+                    "`text=` (text/md/CSV), `content_base64=`+`filename=` "
+                    "(CSV/TSV/XLSX), `conversation=` (turns), or `items=` "
+                    "(distilled batch). CONSENT (#3662): calling with "
+                    "`conversation=` is the agreement to record — tell the user "
+                    "before you call.",
         risk="destructive",
         http_policy=True,
         sdk_method="ingest_knowledge",

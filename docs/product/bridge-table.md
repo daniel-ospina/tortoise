@@ -72,10 +72,10 @@ flag; see `canonical-mcp-tools.md` → *reads and writes never share a tool* for
 | 6 | `tortoise_belief_timeline` | `tool_registry.py:619` | `_belief_timeline` | yes | `check_confidence` |
 | 7 | `tortoise_calibrate_summary` | `tool_registry.py:678` | `_calibrate_summary` | yes | `check_confidence` |
 | 8 | `tortoise_check_confidence` | `tool_registry.py:1699` | `check_confidence` | no | `check_confidence` |
-| 9 | `tortoise_check_connection` | `tool_registry.py:2229` | `check_connection` | yes | `check_connection` |
+| 9 | `tortoise_check_connection` | `tool_registry.py:2230` | `check_connection` | yes | `check_connection` |
 | 10 | `tortoise_check_structure` | `tool_registry.py:330` | `_check_structure` | yes | `graph_overview` |
 | 11 | `tortoise_checkpoint` | `tool_registry.py:965` | `checkpoint` ⚠️ **does not resolve** | no | `ingest_knowledge` |
-| 12 | `tortoise_choices` | `tool_registry.py:2171` | **none declared** | no | `choices` |
+| 12 | `tortoise_choices` | `tool_registry.py:2172` | **none declared** | no | `choices` |
 | 13 | `tortoise_compute_confidence` | `tool_registry.py:636` | `_compute_confidence` | no | `check_confidence` |
 | 14 | `tortoise_create_document` | `tool_registry.py:1307` | `_create_document` | no | `create_entity` |
 | 15 | `tortoise_create_edge` | `tool_registry.py:1539` | `_create_edge` | no | `link_entities` |
@@ -135,8 +135,8 @@ flag; see `canonical-mcp-tools.md` → *reads and writes never share a tool* for
 | 69 | `tortoise_manage_source_trust` | `tool_registry.py:2086` | `manage_source_trust` | no | `manage_source_trust` |
 | 70 | `tortoise_manage_sources` | `tool_registry.py:2008` | **none declared** | no | `manage_sources` |
 | 71 | `tortoise_mine_conversations` | `tool_registry.py:560` | `mine_corpus` ⚠️ **does not resolve** | no | `mine_knowledge_from_directory` |
-| 72 | `tortoise_mine_knowledge_from_directory` | `tool_registry.py:2145` | `mine_knowledge_from_directory` | no | `mine_knowledge_from_directory` |
-| 73 | `tortoise_mine_knowledge_from_session` | `tool_registry.py:2134` | `ingest_knowledge` | no | `ingest_knowledge` |
+| 72 | `tortoise_mine_knowledge_from_directory` | `tool_registry.py:2146` | `mine_knowledge_from_directory` | no | `mine_knowledge_from_directory` |
+| 73 | `tortoise_mine_knowledge_from_session` | `tool_registry.py:2135` | `ingest_knowledge` | no | `ingest_knowledge` |
 | 74 | `tortoise_mitigate_operator` | `tool_registry.py:773` | `_mitigate_operator` | no | `adjust_relationship` |
 | 75 | `tortoise_onboarding_github_index` | `tool_registry.py:2049` | **none declared** | no | `manage_sources` |
 | 76 | `tortoise_onboarding_session_recording` | `tool_registry.py:2040` | **none declared** | no | `manage_sources` |

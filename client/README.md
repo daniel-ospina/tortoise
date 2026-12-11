@@ -183,8 +183,9 @@ version number**, and a client of minor version `X.Y` targets a server of
 the same minor `X.Y` (the MCP tool surface is additive within a minor — the
 server never removes or renames tools mid-minor). The two dists' PROTOCOL
 dependency pins are NOT required to match: the engine moved to fastmcp 4 / `mcp`
-2 (the `mcp-server-stack` bump, #15311) and this dist followed it in #15310, so
-today both carry the same one — that is this batch, not a rule. They interoperate
+2 (the `mcp-server-stack` bump, #15311) and this dist followed it in #15310. That
+the two happened to agree there is this batch, not a rule — each dist owns its pin
+in its own `pyproject.toml`. They interoperate
 either way, at the protocol level: `mcp-types` 2.3's
 `mcp_types.version.HANDSHAKE_PROTOCOL_VERSIONS` still carries the version `mcp`
 1.30 speaks, so a 3.x client negotiates with a 4.x server. The pins themselves

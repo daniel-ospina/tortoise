@@ -1071,28 +1071,30 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
 | stop on THIS machine — the recorder is removed locally, the Organization's setting is untouched | `tortoise record off --harness <harness>` | in a shell on that machine |
 
 - **`tortoise record off --harness <harness>`** is the local act (#14907 stage
-  5). It removes the recorder this repo installed for that harness — the hook
-  scripts and their registration entries for `claude`, the HOME-scoped
-  `hooks.json` entries for `codex` / `cursor`, or the `tortoise-capture.ts`
-  extension for `pi` — and it is the MERGE-INVERSE of `tortoise install
-  <harness>`: a foreign hook in the same event, a file that does not look like
-  ours, and the MCP config are all left untouched. It is idempotent (a
-  second run reports there was nothing to stop) and it never removes the
-  per-turn READ hook (`volunteer-turn.sh` / `tortoise-volunteer.ts`), which is a
-  separate capability installed by its own verb.
-  ⛔ ON `claude` AND `cursor` THE SEAM ALSO CARRIES A SESSION-START MEMORY
-  INJECTION HOOK, and `record off` removes it, because those two ship as ONE
-  install contract (#2122 grades the pair as one generation) and the claude
-  `SessionStart` hook also DRAINS the capture spool — leaving it behind would
-  keep filing sessions. The CLI says so in its last line, and `tortoise install
-  <harness>` puts both halves back. Tell the user that, rather than claiming only
-  recording changed.
-- **`tortoise record on --harness <harness>`** is its inverse: the same
-  CAPTURE-SEAM call `tortoise install` makes (idempotent; a re-run is the upgrade
-  path) — it does **not** install the per-turn read hook, which is a separate
-  capability (`tortoise install pi` installs both). On
-  `claude`, `codex` and `cursor` it prints one more line, because the recorder
-  is not the whole gate there: the machine must also export `TORTOISE_CAPTURE=1`
+  5, decoupled from memory injection in #15816). It stops session capture for
+  that harness — removing capture-only hook scripts and registrations for
+  `claude` / `codex` / `cursor` / `antigravity`, removing `tortoise-capture.ts`
+  for `pi`, and setting `capture.harnesses.<harness> = false` in
+  `~/.tortoise/settings.json` for `claude`, `hermes`, and `openclaw` — and it is
+  the MERGE-INVERSE of capture installation: foreign hooks, unrelated files, the
+  MCP config, AND automatic memory injection hooks (`session-start.sh`,
+  `volunteer-turn.sh`, `tortoise-session-start.sh`, `tortoise-volunteer.ts`, and
+  the Hermes/OpenClaw plugins) are all left untouched. It is idempotent (a
+  second run reports there was nothing to stop).
+- **Automatic memory injection is wired and ON by default (#15816)** across
+  `tortoise install <harness>`, `tortoise onboard --harness <harness>`, and the
+  Claude Code plugin (`plugins/tortoise/`). Manage it independently of session
+  recording via `tortoise inject status|on|off|set --harness <harness>`, a
+  restrict-only `<repo>/.tortoise-settings.json`, or `export TORTOISE_INJECT=0`
+  for a single session. Organization owners/admins can also enforce a server-side
+  Organization → Graph ceiling in Settings → Memory sources and the Graphs tab
+  (Org-OFF overrides Graph-ON; manual CLI/API reads and MCP tools stay
+  available).
+- **`tortoise record on --harness <harness>`** is its inverse: installs the
+  capture seam (idempotent; a re-run is the upgrade path) and re-arms
+  `capture.harnesses.<harness>` when previously disabled. On `claude`, `codex`,
+  `cursor`, and `antigravity` it prints one more line, because the recorder is
+  not the whole gate there: the machine must also export `TORTOISE_CAPTURE=1`
   (see §2's consent block). `pi`'s extension install IS its opt-in, so nothing
   further gates it. `codex` also prints the TRUST requirement (Codex will not
   RUN an untrusted hook) and `cursor` the IDE-only limitation — so do not shorten
@@ -1241,14 +1243,17 @@ the two seed anchors with `POST /v1/onboarding/seed` — section 1.)
   HAS a tool: the surface approval and the manifest re-cut are recorded in
   `docs/product/canonical-mcp-tools.md` (#3540, under the #4282 rule). Pinned by
   `tests/test_tool_registry.py` (`TestAgentAddressableIntegrations`).
-  **Extracting claims FROM those documents is a self-hosted CLI verb, not a
-  tool** (#1724): `tortoise mine-docs --dir <corpus> --db <graph>` walks the
-  staged corpus and writes **draft** `statement` Points with
+  **Extracting claims FROM a whole staged corpus is a self-hosted CLI verb,
+  not a tool** (#1724): `tortoise mine-docs --dir <corpus> --db <graph>` walks
+  the staged corpus and writes **draft** `statement` Points with
   `extractedFrom` → the document Source. It is deterministic (no LLM, no
   tokens) and re-mining an unchanged corpus adds 0 Points. It is CLI-only on
   **every** transport — hosted included — so do **not** invent an MCP tool
   name for it either; promote the drafts with the existing
   `TortoiseSDK.promote_point`.
+  `mine-docs` is the BATCH arm, and it is the only thing that is CLI-only:
+  **one document or note goes through `tortoise_ingest_knowledge(text=...)`**,
+  which is a tool on both transports (step 5 below).
 
 Design rule for the NEXT integration: ship the tool-surface enable + state
 read **first**, and let the grid render what the backend already exposes. An
@@ -1267,7 +1272,9 @@ Tortoise.
    stored in Tortoise.
 2. **Discover existing local context before asking.** Inspect what you already
    have access to: repo README, docs, roadmaps, open issues, connected tools
-   (GitHub, Linear, Notion, Slack), and product/company docs.
+   (GitHub, Linear, Notion, Slack), and product/company docs. A document that
+   answers a category below belongs in Tortoise, not only in your context
+   window: ingest it with `tortoise_ingest_knowledge(text=...)` (step 5).
 3. **Establish minimum viable context for this decision.** Adapt these six
    default categories to the decision (skip what is irrelevant for a purely
    technical build-vs-buy choice):
@@ -1280,11 +1287,31 @@ Tortoise.
 4. **Run an adaptive mini-interview (at most 3 questions).** Present what you
    learned first so the user can correct misunderstandings, then ask only for
    material gaps that could change the decision.
-5. **Persist context as discovered, separating facts from assumptions.** File
-   verified facts with sources (`props={"source": {"url": ...}}` or
-   `tortoise_register_source` + `tortoise_link_entities(relation="extractedFrom", ...)`)
-   and mark inferred assumptions clearly so missing information never becomes
-   fabricated certainty.
+5. **Persist context as discovered, separating facts from assumptions.** Two
+   doors, picked by size. Never transcribe a document by hand:
+   - **A whole document** (README, roadmap, strategy memo, Notion export): hand
+     the raw Markdown to `tortoise_ingest_knowledge(text=..., title=...,
+     source_url=..., source_kind=...)`. The server scrubs secrets (#4911),
+     registers the `:Source` under a content hash (so re-ingesting a document
+     that COMPLETED is skipped, `status: "skipped_already_processed"`; a
+     `partial` ingest is NOT a duplicate-free retry, so read `status` and
+     re-send only the sections named in `failed_sections`), and files the
+     Points plus their IMPL/NAND operators with `extractedFrom` provenance in
+     ONE call.
+     `text=` caps at 100,000 bytes per call. Two refusals share `ERR_QUOTA`
+     here, so read the MESSAGE: the size cap names both byte counts ("exceeds
+     the 100,000-byte synchronous ingest cap") — split it by section and ingest
+     each part; any other `ERR_QUOTA` is the team's limit ("Team points limit
+     reached") — stop and escalate, because splitting will never clear it.
+   - **An individual verified fact** from the mini-interview:
+     `tortoise_create_entity(type="point", name=<claim>, props={"pointKind":
+     "statement", "credibility": "high"|"medium"|"low", "extractedFrom":
+     <source_url>})`. `extractedFrom` is a **props field, not a link relation**:
+     it creates the `:Source` and the `extractedFrom` edge in the same write;
+     ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED
+     (`Unknown predicate: extractedFrom`).
+   Mark inferred assumptions clearly (state them as assumptions, at a low
+   `credibility`) so missing information never becomes fabricated certainty.
 6. **Hand off to `tortoise-decide`**, then close by noting that the business
    context, evidence, and decision are now saved in Tortoise so future sessions
    and new evidence can build on them and reassess confidence automatically.
