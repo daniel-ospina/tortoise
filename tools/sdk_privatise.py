@@ -2519,13 +2519,22 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
     `from _surface import *` binds every name in that module's `__all__`, `"__all__"`
     included, and produces no `__all__` node at all — so it is refused too (#15860 review).
 
-    ⛔ THE PART THIS CANNOT CLOSE, stated rather than claimed away: a mention that never appears
-    in the source text as an AST shape — an attribute NAME assembled at runtime — is undecidable
-    by static reading. `getattr(m, "__al" + "l__")` IS refused (every member of the dynamic
-    family is), but `builtins.__dict__["get" "attr"]` is not, and no reader can close that. It is
-    also the reason this is not a live exposure: `tortoise/__all__.py` is the TRUSTED input by
-    design (#4282 — hand-maintained on purpose), so anyone who can obfuscate a name in it can
-    equally edit the list, which no reader grades (#15860).
+    ⛔ THE PART THIS CANNOT CLOSE, stated ACCURATELY rather than claimed away. What IS refused:
+    every member of the dynamic family reached by name or through one hop of aliasing
+    (`_e = exec`, `from builtins import exec as _e`, `_f = builtins.exec`), and
+    `getattr(m, "__al" + "l__")`, whose name argument need not be a literal.
+
+    What is NOT refused, and no static reader can close, is the callee reached through a
+    SUBSCRIPT — `__builtins__["exec"](...)`, `builtins.__dict__["get" "attr"](...)` — because the
+    lookup itself is an arbitrary runtime expression. Note the exact boundary, because an
+    earlier spelling of this paragraph put it in the wrong place: the implicit concatenation in
+    `["get" "attr"]` folds at COMPILE time, so a `"__all__"` argument to it is still caught by
+    the exact-string arm; the shape that escapes is a subscript CALL whose name argument is
+    ALSO assembled (`["get" "attr"](m, "__al" + "l__")`).
+
+    This is not a live exposure, and the reason is #4282 rather than the reader: `tortoise/__all__.py`
+    is the TRUSTED input by design — hand-maintained on purpose — so anyone who can obfuscate a
+    name in it can equally edit the list, which no reader grades (#15860).
 
     ``ast.literal_eval`` keeps the replay literal-only. It raises ``ValueError`` (among
     others) on a computed value, and that must surface as this tool's own ``SystemExit``
