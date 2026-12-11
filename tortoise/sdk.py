@@ -22908,13 +22908,24 @@ class TortoiseSDK:
                 # round trip mid-write).
                 _stored = self._get_entity(_rid) or {}
                 _stored_name = str(_stored.get("name") or "")
-                self.update_knowledge(
-                    _rid,
-                    aliases=_union_aliases(
-                        _stored.get("aliases"), _reuse_aliases,
+                _union = _union_aliases(
+                    _stored.get("aliases"), _reuse_aliases,
+                    canonical_name=_stored_name or str(_row.get("name") or ""),
+                    filter_generic=False)
+                # A union that equals what the node already stores is NOT a
+                # write: `_carried_aliases` already skips the spellings this
+                # capture wrote, and this covers the other repeat — a spelling a
+                # PREVIOUS capture persisted. Writing it anyway would append an
+                # `EntityMutated` line per re-mention for no change in state
+                # (the same journal-growth shape `_create_entity` measures and
+                # accepts for duplicate registrations; here it is avoidable).
+                if _union == _union_aliases(
+                        _stored.get("aliases"), [],
                         canonical_name=_stored_name or
                         str(_row.get("name") or ""),
-                        filter_generic=False))
+                        filter_generic=False):
+                    continue
+                self.update_knowledge(_rid, aliases=_union)
             except Exception as exc:  # noqa: BLE001, RUF100 — warning-grade
                 # An alias is a courtesy lookup key; losing one must never fail a
                 # capture whose entities and claims are already written. NAMED,
