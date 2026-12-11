@@ -78,7 +78,7 @@ dependencies = [
     # the KEY VALUE, so single-character keys only escape by CPython string interning. Watch
     # THAT issue, not a version number, for the release that restores the override.
     "pyyaml>=6.0,!=6.0.4",
-    "fastmcp==4.2.6",
+    "fastmcp==4.2.7",
     "prometheus-client>=0.16",
     "posthog>=3.0",
     # Optional-but-declared Sentry integration for the hosted API (#2444): the
