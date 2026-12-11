@@ -745,7 +745,11 @@ def prune_caches(
             "under_target": None,
             "failures": [],
             "failure_count": 0,
-            "total_caches": 0,
+            # ⛔ `None`, not 0: `total_caches` is the repo's POPULATION, not a count of
+            # anything attempted, so 0 here is a measurement claim that nothing measured —
+            # and an internally contradictory one (`usage_bytes: null` cannot come from 0
+            # caches). The workflow's own budget arithmetic reads `total - keep_min`.
+            "total_caches": None,
             "candidates": 0,
             "projected_bytes": None,
             "deadline_hit": True,
@@ -1010,6 +1014,7 @@ def prune_packages(
             # doing it, and fabricated one refused-delete per remaining version.
             if deadline is not None and _now() >= deadline:
                 report["deadline_hit"] = True
+                pkg_deadline = True
                 break
             vid = version.get("id")
             # The container metadata returns tags as PLAIN STRINGS; treat any other
@@ -1149,7 +1154,7 @@ def _emit(report: dict) -> None:
                 f"package: {entry['package']} versions={entry.get('versions', 0)}"
                 f"{' TRUNCATED (re-run)' if entry.get('truncated') else ''} "
                 f"{'would delete' if packages.get('dry_run') else 'deleted'}"
-                f"={entry.get('deleted', 0)} status={entry.get('status', 'ok')}"
+                f"={entry.get('deleted', 0)} status={entry.get('status') or 'UNKNOWN'}"
             )
         # Scope-level summary. The `not any(...)` guard this used to carry made it
         # UNREACHABLE: a package can only reach the enumeration bound by completing page
@@ -1241,8 +1246,6 @@ def main(argv: list[str] | None = None) -> int:
             "--run-keep-days must be > 0 (a non-positive value puts the cutoff in the "
             "future and would delete same-day completed runs)"
         )
-    # ⛔ The THIRD bound, validated like the two above rather than trusted. `--max-seconds
-    # 0` makes `deadline == now`, so every scope returns on its first check with
     # `deadline_hit` set and NOTHING examined — and the pass still exits 0, which the
     # workflow maps to `storage retention: complete`. A value typed at an operator's shell
     # — ⛔ NOT a dispatch input: `ci-storage-retention.yml` declares only `apply`,
@@ -1253,6 +1256,30 @@ def main(argv: list[str] | None = None) -> int:
             "--max-seconds must be > 0 (0 makes every scope return immediately with "
             "deadline_hit set and still exit 0 — a permanent no-op that reads as "
             "convergence)"
+        )
+    # ⛔ The SAME class as the two above, on the two retention floors beside them — and here
+    # a non-positive value does not merely disable the sweep, it INVERTS it.
+    # `--package-keep 0` makes `index < keep` false for every version, so only the protected
+    # TAGS survive: every untagged digest, the newest included, becomes a delete candidate.
+    # `--cache-keep-min -1` turns `max(0, total - keep_min)` into `total + 1`, so the floor the
+    # module docstring promises ("the sweep can never empty the repo") is gone and
+    # `floor_blocked` can never be true. Both are irreversible deletes behind a one-character
+    # typo, which is the argument `--run-keep-days` already gets.
+    if args.package_keep < 1:
+        parser.error(
+            "--package-keep must be >= 1 (0 or less removes the newest-N floor, so every "
+            "UNTAGGED version — the newest digest included — becomes a delete candidate)"
+        )
+    if args.cache_keep_min < 0:
+        parser.error(
+            "--cache-keep-min must be >= 0 (a negative floor makes `total - keep_min` "
+            "larger than the population, so the sweep can evict past the working set it "
+            "exists to protect)"
+        )
+    if args.cache_keep_minutes < 0:
+        parser.error(
+            "--cache-keep-minutes must be >= 0 (a negative freshness window marks every "
+            "cache stale, including one a live job is restoring right now)"
         )
     if "packages" in scopes and not args.package:
         # A package list is never guessed: this repo publishes two images from two

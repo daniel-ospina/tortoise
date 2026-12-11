@@ -1176,6 +1176,14 @@ class TestPackageRetention:
             "a delete that was never attempted is not an API refusal — counting it reds "
             "the tick for honouring its own bound"
         )
+        # ⛔ The package's own line must not read `ok` when the clock cut it short. The loop
+        # has TWO clock exits (top-of-iteration and `DeadlineReached`); this test drives the
+        # top-of-iteration one, which is the route a throttled DELETE actually takes, and it
+        # was the one that left `pkg_deadline` unset — so the summary said `status=ok` for a
+        # package whose tail was never examined.
+        assert report["packages"][0]["status"] == "deadline", (
+            f"status={report['packages'][0]['status']!r} for a package the CLOCK cut short "
+        )
 
 
 # ── 6. the exit-code contract (a caller acts on this, not on prose) ──────────
@@ -1256,6 +1264,16 @@ class TestExitCodes:
             # which the workflow maps to `storage retention: complete`.
             ("--max-seconds", "0"),
             ("--max-seconds", "-1"),
+            # The two RETENTION FLOORS beside them, where a non-positive value does not
+            # merely disable the sweep — it inverts it: `--package-keep 0` drops the
+            # newest-N floor so every untagged version (the newest digest included) becomes
+            # a delete candidate, and `--cache-keep-min -1` makes `total - keep_min` exceed
+            # the population so the sweep can evict past the working set it protects.
+            # Irreversible, behind a one-character typo.
+            ("--package-keep", "0"),
+            ("--package-keep", "-1"),
+            ("--cache-keep-min", "-1"),
+            ("--cache-keep-minutes", "-1"),
         ],
     )
     def test_a_degenerate_bound_is_a_usage_error_not_a_silent_no_op(self, flag, value, monkeypatch):
