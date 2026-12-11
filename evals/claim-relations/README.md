@@ -108,9 +108,10 @@ profiles had DIFFERENT false alarms (`report-001` only on the decider rung), whi
 why the report half of the guard was once attributed to Jev rather than to the escalate
 rung. ⚠️ That distinction is MOOT for the corpus `#15646` measured — every armed row
 THERE recorded the same two false alarms, both aesthetic. ⛔ It is NOT moot at this
-head: under `#14198`'s seam the `llm-escalate` row records **five**, three of them
-report-class (`report-005`, `report-015`, `report-021` — see the table below). Read the
-row for the configuration you are arming; do not inherit the pre-`#14198` reading of it.
+head: under `#14198`'s seam the `llm-escalate` row records MORE, including report-class
+alarms, and the SET moves between runs — the by-class table below carries the observed
+union, and the run's own `false_alarm` list is the artifact to diff. Read the row for the
+configuration you are arming; do not inherit the pre-`#14198` reading of it.
 
 ⚠️ **A credential that is PRESENT but cannot succeed is refused too, not scored.**
 The variable check is necessary and not sufficient: an expired or scope-limited key, a
@@ -138,9 +139,9 @@ else, which is the fail-closed direction the product wants from a box with no cr
 
 Measured on this box with `deepseek-flash` (the provider accepted `deepseek-v4-flash`
 and served `deepseek-flash`), two consecutive runs of the same command:
-**13-15/17 caught, 11/11 replaced, 5/55 false alarms, 0 held, 124-125 calls,
+**13-15/17 caught, 11/11 replaced, 4-6/55 false alarms, 0 held, 124-125 calls,
 `$0.0087` priced, 61-66 s**. ⛔ **EVERY COUNT IN THAT ROW IS A PER-RUN RANGE AND THE
-RUN COUNT IS TWO** — an earlier cut of this paragraph said "four consecutive runs" and
+RUN COUNT IS TWO, EXCEPT WHERE THE CELL IS ITSELF A RANGE** — an earlier cut of this paragraph said "four consecutive runs" and
 quoted an aggregate `74-76/83 = 89-92 %` that no single run produced; the row above is
 the artefact, and it is what a re-run should be compared against.
 
@@ -154,7 +155,7 @@ table):
 |---|---|---|
 | `subjective-003/004` | *"the service is fast" / "slow"* | aesthetic; the `#14924` ruling says these ARE correctly recorded as disagreements |
 | `report-005` | record vs world | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — a witness contradicting an unattributed world claim |
-| `report-015` | **record vs record** | *"the lease says the landlord pays Alice"* / *"…pays Bob"* — two witnesses, neither privileged |
+| `report-015` | **multi-valued target** (rule 1) | *"the lease says the landlord pays Alice"* / *"…pays Bob"* — `author: same`, ONE record: a landlord can pay two people, so a swapped name is not one slot with two values (it is NOT a witness-vs-record pair, which rule 2 keeps as `contradiction`) |
 | `report-021` *(intermittent)* | **reversed-order update** | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, but the label is positional ("B updates A"), so a `replacement` here marks the FRESH value superseded |
 | `polarity-001` *(intermittent)* | **past-belief cue over a COMPATIBLE pair** | *"the nightly job performs hot-region compaction"* / *"the nightly job was believed to be routine maintenance"* — two DIFFERENT predicates, both true; the confirm prompt's `was believed to be X` keep-rule is meant for a belief the current reality RULES OUT, and here nothing is ruled out |
 
@@ -200,7 +201,7 @@ measures that: they are the old matcher's output under those three names.
 `#14924` option B), and the paragraph below is the RETIRED matcher's measurement of it —
 read the table above for the current seam: `TORTOISE_S3_DISPATCH_ESCALATE` resolves ON when unset and the
 explicit `=0` is the escape hatch. ⛔ **The row to quote for a capture is the
-`llm-escalate` row in the CURRENT table (`13-15/17`, `11/11`, `5/55`, `124-125` calls,
+`llm-escalate` row in the CURRENT table (`13-15/17`, `11/11`, `4-6/55`, `124-125` calls,
 `$0.0087`), NOT the 24-call figure in this historical paragraph** — an earlier cut of
 this sentence pointed at the retired row and so understated the shipped default's cost
 ~18x. `jev+llm` is what both flags arm, and `llm` is a slot no production flag wires. The
@@ -740,9 +741,10 @@ not left in a chat — is that aesthetic judgements are *encoded requirements*: 
 and still critical for a founder handing autonomy to agents. Under that reading these two
 are **correct**, so an armed row's recorded false alarms on these two ARE these
 pairs, not errors — rather than carrying them as wrong. ⛔ They are NOT the only false
-alarms any mechanism records at this head: the `llm-escalate` row records five, and the
-other three (`report-005`, `report-015`, `report-021`) are report-class — see the by-class
-table above, where `report-021` is a reversed-order update (`#15835`).
+alarms any mechanism records at this head: the `llm-escalate` row records more, the count
+moves between runs (4-6 observed), and the report-class alarms include the reversed-order
+update `report-021` (`#15835`) and the past-belief over-write `polarity-001` — see the
+by-class UNION table above, which is the record; this sentence is a pointer, not a figure.
 
 ⛔ **The ruling's boundary, carried here so a lane applying the guard cannot over-extend
 it:** it does **not** reach hedges, reports of what someone said, or vague-vs-precise

@@ -2619,6 +2619,13 @@ def dispatch_connections(
           "operators":  [ {src, dst, op_type, target_edge?, strength?}, … ],
           "decisions":  [ per-connection record: family, band, rung, evidence ],
           "nand":       [ per-pair NLI verdict + cosine baseline ],
+          "supersede_pairs": [ {superseded_content, supersedes_by_content,
+                        reason?}, … ],   # the STATE-CHANGE channel: a
+                        # `replacement` on one standing source. ⛔ The pair
+                        # is POSITIONAL — A is superseded, B is its
+                        # replacement — and `extractor_v2` resolves both
+                        # contents to ids in THIS capture (an unresolvable
+                        # side drops the pair with a warning).
           "stats":      { per-family band counts, cost, truncations, … },
           "warnings":   [ … ],
         }
