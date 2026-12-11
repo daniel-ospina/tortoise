@@ -22,11 +22,11 @@ Every pool-eligible job in this repo asks for a **label**, never an architecture
 
 | `runs-on:` | count | who claims it |
 | --- | --- | --- |
-| `ubuntu-latest` | 82 | GitHub-hosted **and** (while the fallback is engaged) the self-hosted pool — was 76 until `release-artifact-canary` added its `canary` + `report` jobs (#12422, which did not re-derive this row: 78), then the `consent-key-drift` scheduled job (#12464), then `cypher-diff.yml`'s `differential` job (#13098), and now `closes-coherence.yml`'s `closes-coherence` and `redis-guard.yml`'s `redis-guard` have LEFT this row for the fleet's x64 pool (#13596, departures 3 and 4 below), `test-graph-reaper.yml`'s `reap` job ADDED one (#14559: the empty-test-graph reaper's schedule), `fly-secret-declaration-drift.yml`'s `report` job ADDED one more (#14585: the hourly read-only drift report, which did not re-derive this row either — it left the page at 79 against a measured 80 — and `sweep` is the resolve body INSIDE that job, not a job id; measured at this head: the file's only job key is `report`, `:187`), `publish-selfhost.yml`'s `build-and-publish` + `smoke` have LEFT it too (#14733, departure 5 below: the image they build and run is single-platform, so an `ubuntu-latest` landing on the ARM64 side published — or tried to run — an image of the wrong architecture), and `python-ci.yml`'s `ruff` job ADDED one (#15475, the lint leg that became a required shard: one `runs-on: ubuntu-latest` line, no label-quoting comment, so the `N / M` figure below moved by one with it). That workflow contributes TWO pre-strip lines against ONE job — its job's `runs-on:` plus the single whole-line comment below it that quotes the label — which is why the `N / M` figure below moves by two while this row moved by one. (`fly-secret-declaration-drift.yml` is that case; `publish-selfhost.yml`'s departure below contributes two pre-strip lines against TWO jobs — one `runs-on:` each, no label-quoting comment — so both figures fell by two with it), and `security.yml`'s `secrets`, `dependencies` and `dependency-audit` ADDED THREE (#15287, the machine-enforced security baseline: three checkout-only jobs, one `runs-on: ubuntu-latest` line each with no label-quoting comment, so the `N / M` figure below moved by three with this row rather than against it) |
-| `ubuntu-24.04` | 10 | **GitHub-hosted, plus — as a temporary mitigation since 2026-10-29 — the self-hosted pool.** Pinned to hosted on purpose (#6897/#7867); the pin deadlocks while hosted is unavailable, so the pool now claims it too (see the label contract). |
+| `ubuntu-latest` | 83 | GitHub-hosted **and** (while the fallback is engaged) the self-hosted pool — was 76 until `release-artifact-canary` added its `canary` + `report` jobs (#12422, which did not re-derive this row: 78), then the `consent-key-drift` scheduled job (#12464), then `cypher-diff.yml`'s `differential` job (#13098), and now `closes-coherence.yml`'s `closes-coherence` and `redis-guard.yml`'s `redis-guard` have LEFT this row for the fleet's x64 pool (#13596, departures 3 and 4 below), `test-graph-reaper.yml`'s `reap` job ADDED one (#14559: the empty-test-graph reaper's schedule), `fly-secret-declaration-drift.yml`'s `report` job ADDED one more (#14585: the hourly read-only drift report, which did not re-derive this row either — it left the page at 79 against a measured 80 — and `sweep` is the resolve body INSIDE that job, not a job id; measured at this head: the file's only job key is `report`, `:187`), `publish-selfhost.yml`'s `build-and-publish` + `smoke` have LEFT it too (#14733, departure 5 below: the image they build and run is single-platform, so an `ubuntu-latest` landing on the ARM64 side published — or tried to run — an image of the wrong architecture), and `python-ci.yml`'s `ruff` job ADDED one (#15475, the lint leg that became a required shard: one `runs-on: ubuntu-latest` line, no label-quoting comment, so the `N / M` figure below moved by one with it). That workflow contributes TWO pre-strip lines against ONE job — its job's `runs-on:` plus the single whole-line comment below it that quotes the label — which is why the `N / M` figure below moves by two while this row moved by one. (`fly-secret-declaration-drift.yml` is that case; `publish-selfhost.yml`'s departure below contributes two pre-strip lines against TWO jobs — one `runs-on:` each, no label-quoting comment — so both figures fell by two with it), and `security.yml`'s `secrets`, `dependencies` and `dependency-audit` ADDED THREE (#15287, the machine-enforced security baseline: three checkout-only jobs, one `runs-on: ubuntu-latest` line each with no label-quoting comment, so the `N / M` figure below moved by three with this row rather than against it), and `ci-storage-retention.yml`'s `prune` job ADDED one (#15851, the storage-retention sweep: one `runs-on:` line, and this row was not re-derived in that change — the row and the census paragraph below were corrected together on 2026-12-11) |
+| `ubuntu-24.04` | 11 | **GitHub-hosted, plus — as a temporary mitigation since 2026-10-29 — the self-hosted pool.** Pinned to hosted on purpose (#6897/#7867); the pin deadlocks while hosted is unavailable, so the pool now claims it too (see the label contract). |
 
 Counts are JOBS (not files), re-measured 2026-12-07 at this head (`yaml.safe_load` each workflow,
-count each job's `runs-on`): **82 / 10** — the label classes `--status`'s `label-coverage` block
+count each job's `runs-on`): **83 / 11** — re-derived the same way on 2026-12-11 after #15851 added one job to each class (`ci-storage-retention.yml`'s `prune` at `ubuntu-latest`, `mirror-images.yml`'s `prune` at `ubuntu-24.04`), which is why this figure now agrees with the `all **eleven**` sentence below — the label classes `--status`'s `label-coverage` block
 measures, though that block reports RUNNER counts per label, not job counts: measured on the live
 pool on 2026-10-29 it printed `ubuntu-24.04 = 7 of 7
 online runner(s)` (a bare version pin is measured against the x64 sub-pool, its own denominator,
@@ -62,7 +62,7 @@ and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`
   select this box. What the repo refuses **as a default** is not a spelling but a CLASS — any
   POOL-ONLY label: `self-hosted`, and equally the bare custom `self-hosted-x64` above, since no
   GitHub-hosted runner carries either. The `test-slow` pin's
-  header in `.github/workflows/python-ci.yml:2169` is "Do NOT change it back to `ubuntu-latest`, and
+  header in `.github/workflows/python-ci.yml:2180` is "Do NOT change it back to `ubuntu-latest`, and
   never to `self-hosted`", and the reason is recorded at `:2124-2154` — a `self-hosted` pin removes
   the GitHub-hosted half of the race, so during a hosted outage the required leg WAITS and "the
   aggregate stays pending — not answered yet" instead of being answered by the pool.
@@ -236,9 +236,9 @@ side.** Three consequences a reader must not miss:
 If the owner takes the recorded recommendation instead, the pool revert is
 `CI_RUNNER_OS_LABEL=off` plus `--repair-labels` — still one command.
 
-⛔ **The mitigation is label-WIDE, and NINE of the ten legs it now makes servable are pinned for
+⛔ **The mitigation is label-WIDE, and TEN of the eleven legs it now makes servable are pinned for
 reasons that are NOT speed.** A label cannot be scoped to "the legs it starves": the moment the pool
-carries `ubuntu-24.04`, all **ten** `runs-on: ubuntu-24.04` jobs become eligible for it. Eight of
+carries `ubuntu-24.04`, all **eleven** `runs-on: ubuntu-24.04` jobs become eligible for it. Nine of
 those pins exist to keep the job OFF the fleet, and none is about the watchdog — `test-slow` is the
 only leg whose pin is about speed, and the mitigation buys it nothing (above):
 
@@ -308,7 +308,7 @@ only leg whose pin is about speed, and the mitigation buys it nothing (above):
   ORIGIN check, and nothing self-heals — the box stays red until repaired. The trap exists because the job is
   POOL-ELIGIBLE: a leftover sources file changes apt resolution for every later job on the box.
 
-These are **accepted costs of the temporary mitigation, stated as costs**, and all nine revert with
+These are **accepted costs of the temporary mitigation, stated as costs**, and all ten revert with
 it. If the mitigation becomes permanent, the scoping fix is to put the starved required legs on a
 label the pool answers and leave `mirror-images` / `workflow-lint` / the four observers /
 `finding-provenance` / `test-record-postgres` on one only hosted answers.
@@ -1105,7 +1105,7 @@ Why it was taken: `ubuntu-latest` is answered by **0 of the pool's 12 runners** 
 and job queue waits in run `41320964047` were 15.3, 17.8, 19.0, 25.5, 33.7, 34.5, 37.6 and 39.0
 **minutes** while 10 of 12 pool runners sat idle. The required legs cannot absorb that fix: a
 `self-hosted` pin on them removes the GitHub-hosted half of the race, which the refusal recorded at
-`python-ci.yml:2169` and above forbids.
+`python-ci.yml:2180` and above forbids.
 
 The residual recorded there is a WAIT, which is only one of its two modes — both measured on this
 job itself:

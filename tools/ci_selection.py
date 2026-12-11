@@ -416,7 +416,14 @@ SOURCE_PATTERNS = {
     # every `tools/longmem_eval/`-style `eval` diff. It would NOT close the
     # #1349/#3332 silent-drop class for other tools either — their own suites are
     # registered on `core`, not here.
-    "ci_tooling": ("config/ci-surfaces.yml", ".ci-checks/"),
+    # #15851: `tools/ci_storage_prune.py` DECIDES what gets deleted (up to 400 workflow
+    # runs per pass — `DEFAULT_MAX_DELETES`; the figure here is the shipped cap, not an
+    # aspiration, plus caches and GHCR versions). `tools/` is in NON_PYTHON_PREFIXES, so
+    # a tool-only diff selected NO surface at all — measured:
+    # `--changed-files tools/ci_storage_prune.py` → `surfaces []`, and its safety suite
+    # (live-run protection, dry-run default, exit codes, cache floor) never ran. Same
+    # silent-drop class as `tools/reap_empty_test_graphs.py` (#1349/#3332/#3616).
+    "ci_tooling": ("config/ci-surfaces.yml", ".ci-checks/", "tools/ci_storage_prune.py"),
     "battery": ("battery/",),
     "onboarding": ("tortoise/onboarding/",
                    # #4054: the auth surface moved to the app project — the BFF's
@@ -1953,7 +1960,7 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # of the floor: it compares the DERIVED map's size against `SWEEP_NAMES` (a map of
              # the wrong size is `VACUOUS CHECK`, exit 2, on every PR), so a re-pin that moved
              # `SWEEP_BASE` and `SWEEP_NAMES` together (66 -> 60) stays GREEN there. The literal
-             # `SWEEP_NAMES == 67` floor is pinned ONLY by the depth-0 `assert` inside
+             # `SWEEP_NAMES == 66` floor is pinned ONLY by the depth-0 `assert` inside
              # `test_the_pinned_base_still_derives_the_whole_batch`, which this row still does
              # NOT recover on a PR: that arm is `_base_is_readable`-gated on `SWEEP_BASE`, so it
              # SKIPS on the `fetch-depth: 1` `test` job the row selects. The arm's
