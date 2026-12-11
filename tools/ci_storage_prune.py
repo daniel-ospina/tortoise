@@ -895,7 +895,7 @@ def prune_packages(
         # applied. Each page is checked against the pass deadline for the same reason the
         # scope-level check above exists.
         versions: list = []
-        page = 0
+        pkg_truncated = False
         for page in range(1, 51):  # 5,000 versions is ~4x a year of daily mirror runs
             if deadline is not None and _now() >= deadline:
                 report["deadline_hit"] = True
@@ -926,6 +926,7 @@ def prune_packages(
                 break
         else:
             # A FULL last page at the bound means the population continues past it.
+            pkg_truncated = True
             report["truncated"] = True
         if report.get("deadline_hit"):
             break
@@ -933,7 +934,9 @@ def prune_packages(
         entry = {
             "package": name,
             "versions": len(ordered),
-            "truncated": bool(report.get("truncated")),
+            # PER PACKAGE: a shared report-level flag would mark every later package as
+            # truncated because an earlier one reached the bound.
+            "truncated": pkg_truncated,
             "deleted": 0,
             "kept": [],
             "would_delete": [],
