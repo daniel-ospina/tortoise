@@ -502,7 +502,7 @@ class TestRunsDrain:
         `Unmeasured("... refused (HTTP 0 ...)")`, telling an operator to re-mint a
         credential for a request that was never made. `DeadlineReached` gives the bound its
         own outcome: truncated, `deadline_hit`, exit 0."""
-        gw = gateway(
+        gateway(
             {
                 ("GET", "/actions/runs"): (
                     200,
@@ -517,13 +517,14 @@ class TestRunsDrain:
         real = P._request
         state = {"deletes": 0}
 
-        def bound_fires_mid_page(method, path, *, token=None, timeout=60.0, retries=2, deadline=None):
+        def bound_fires_mid_page(
+            method, path, *, token=None, timeout=60.0, retries=2, deadline=None
+        ):
             if method == "DELETE":
                 state["deletes"] += 1
                 if state["deletes"] > 5:
                     raise P.DeadlineReached("bound")
-            return real(method, path, token=token, timeout=timeout, retries=retries,
-                        deadline=None)
+            return real(method, path, token=token, timeout=timeout, retries=retries, deadline=None)
 
         monkeypatch.setattr(P, "_request", bound_fires_mid_page)
         monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
