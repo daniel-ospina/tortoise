@@ -471,6 +471,34 @@ def make_zip_bomb_docx() -> bytes:
     })
 
 
+def make_deeply_nested_docx(depth: int = 1500) -> bytes:
+    """A DOCX whose body nests ``w:sdt`` wrappers ``depth`` deep.
+
+    Wrapper elements (``w:sdt``, and anything unrecognised) are RECURSED into,
+    because that is where a template-authored document keeps its real
+    paragraphs — so an unbounded walk reaches CPython's frame limit. A
+    ``RecursionError`` is not a ``DocumentParseError``: it escapes the closed
+    refusal set and aborts a whole directory run at file N.
+
+    Each level carries a unique ``w:id`` so the archive compresses at a few KB
+    and the DOCX stays inside every byte and ZIP bound — the file is small and
+    well-formed; only its SHAPE is hostile.
+    """
+    wrapper = "".join(f'<w:sdt w:id="{i}"><w:sdtContent>' for i in range(depth))
+    closer = "</w:sdtContent></w:sdt>" * depth
+    payload = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body>{wrapper}{_docx_paragraph('Nested body text.')}{closer}"
+        "</w:body></w:document>"
+    )
+    return _zip({
+        "[Content_Types].xml": _DOCX_CONTENT_TYPES,
+        "_rels/.rels": _DOCX_RELS,
+        "word/document.xml": payload.encode("utf-8"),
+    })
+
+
 # ── HTML ──────────────────────────────────────────────────────────────────
 
 def make_html() -> bytes:

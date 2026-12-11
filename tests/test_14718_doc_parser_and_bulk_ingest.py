@@ -187,6 +187,39 @@ def test_html_is_filed_as_text_not_as_markup(org_root):
         sdk.close()
 
 
+def test_prose_parented_by_a_plain_div_is_not_dropped(org_root):
+    """A CMS/SPA page keeps the text that sits directly inside a ``div``.
+
+    Only the ``p``/``li``/``h*``/``td`` family was emitted, so prose parented by
+    ``div``/``span``/``section`` — most CMS and SPA output — vanished with no
+    warning and a ``contentHash`` over the truncated text. That is silent
+    content loss, the one failure mode this module exists to prevent, so the
+    assertion is on what the customer ends up with: the lede is IN the filed
+    text and the Source is hashed from that full text.
+    """
+    payload = (
+        b"<!DOCTYPE html><html><body>"
+        b'<div class="lede">The warehouse lease was approved.</div>'
+        b"<p>Second paragraph.</p>"
+        b"</body></html>"
+    )
+    (org_root / "page.html").write_bytes(payload)
+    parsed = doc_parser.parse_document_bytes(payload, filename="page.html")
+    assert "warehouse lease was approved" in parsed.text
+    assert "Second paragraph." in parsed.text
+
+    sdk = _sdk()
+    try:
+        assert str(_run_batch_item(sdk, "page.html").state) == "indexed"
+        rows = sdk._get_proj().g.query(
+            "MATCH (s:Source) WHERE s.url STARTS WITH $p RETURN s.contentHash",
+            params={"p": SOURCE_PREFIX},
+        ).result_set
+        assert [r[0] for r in rows] == [hash_text(parsed.text)]
+    finally:
+        sdk.close()
+
+
 # ── the negative path: named refusals, never a silent empty body ──────────
 
 def test_a_scanned_pdf_is_refused_by_name_and_files_nothing(org_root):
@@ -238,6 +271,33 @@ def test_every_unparseable_document_is_refused_with_its_own_name():
     # The closed set is what a caller may switch on — a new reason is a
     # deliberate addition, never an ad-hoc string.
     assert set(cases) <= doc_parser.REASONS
+
+
+def test_a_deeply_nested_docx_is_refused_by_name_not_crashed_on(org_root):
+    """A hostile wrapper nesting is a NAMED refusal, never an unbounded walk.
+
+    ``w:sdt`` wrappers are recursed into because that is where a template puts
+    its body text, so a crafted ``word/document.xml`` walks deeper than CPython's
+    frame limit. A ``RecursionError`` is not a ``DocumentParseError``: it escapes
+    the closed refusal set, aborts a directory run at file N, and leaves a bulk
+    item non-terminal for the re-drive loop. The file is small and well-formed —
+    only its shape is hostile — so no byte or ZIP bound catches it.
+    """
+    payload = mdc.make_deeply_nested_docx()
+    with pytest.raises(doc_parser.DocumentParseError) as caught:
+        doc_parser.parse_document_bytes(payload, filename="deep.docx")
+    assert caught.value.reason == doc_parser.REASON_CORRUPT, caught.value
+
+    # …and through the bulk route the item still reaches a TERMINAL state, which
+    # is what keeps one crafted document from stalling a batch.
+    (org_root / "deep.docx").write_bytes(payload)
+    sdk = _sdk()
+    try:
+        outcome = _run_batch_item(sdk, "deep.docx")
+        assert str(outcome.state) == "failed", outcome.state
+        assert doc_parser.REASON_CORRUPT in outcome.reason, outcome.reason
+    finally:
+        sdk.close()
 
 
 # ── the measurement: a reproducible range per format ──────────────────────

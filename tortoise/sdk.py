@@ -64915,14 +64915,18 @@ class TortoiseSDK:
         #   1. the bytes did not decode as UTF-8 — the old blanket refusal. A
         #      PDF and a DOCX land here, and they used to be REFUSED with
         #      "non-UTF-8 content (decode failure)" no matter what they were.
-        #   2. the bytes DID decode, and the file is HTML. Markup that decodes
-        #      as text is not text: filing it raw puts every ``<script>``, every
-        #      ``class="…"`` and the site's navigation into the graph as though
-        #      a customer had written it. Only files whose NAME claims HTML are
-        #      parsed on this arm, so a ``.md`` carrying an inline ``<table>``
+        #   2. the bytes DID decode, and the file's NAME declares a document
+        #      format. Markup that decodes as text is not text: filing it raw
+        #      puts every ``<script>``, every ``class="…"`` and the site's
+        #      navigation into the graph as though a customer had written it. A
+        #      ``.md`` carrying an inline ``<table>`` is not declared, so it
         #      keeps its raw form (the extractor reads the markdown).
+        #
+        # The name test is ``doc_parser.declares_document_format`` — the format
+        # module's own answer, with the same case rule as ``index_walk``'s
+        # walker — rather than a second tuple here that could drift from it.
+        from . import doc_parser
         if read_err == "decode":
-            from . import doc_parser
             parsed, refusal = self._index_parse_document(raw, abs_path)
             if refusal is not None:
                 reason, message, retryable = refusal
@@ -64940,8 +64944,7 @@ class TortoiseSDK:
                 out["pageCount"] = parsed.page_count
             if parsed.warnings:
                 out["parseWarnings"] = list(parsed.warnings)
-        elif read_err is None and _os.path.splitext(abs_path)[1].lower() in (
-                ".html", ".htm", ".xhtml"):
+        elif read_err is None and doc_parser.declares_document_format(abs_path):
             parsed, refusal = self._index_parse_document(raw, abs_path)
             if refusal is not None:
                 _reason, message, retryable = refusal

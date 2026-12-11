@@ -519,6 +519,12 @@ A quote built on "we accept your bytes" must never silently price OCR it cannot 
 reason, never filed as an empty document — an empty document looks like a successful ingest from every surface the
 customer can see, so it would corrupt both the bill and the graph without anyone noticing.
 
+⚠️ **A byte total is a BATCH total, not a per-file licence.** No single file may exceed **25 MB**
+(`doc_parser.MAX_PARSE_BYTES`) — deliberately BELOW the ingest door's own 50 MB guard, because the parser is also
+called directly from the tool surface, which has no such guard in front of it. A 30 MB PDF passes the door, is read
+in full, and is then refused `payload_too_large`; nothing is silently dropped, but the ceiling belongs in the quote
+rather than in a support ticket.
+
 ⛔ **What the calculator never asks:** how much of their traffic is "conversation", what percentage they want
 remembered, what their provider charges, or how many sessions they run. Those are either ours to state or
 irrelevant to the answer.

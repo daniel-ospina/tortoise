@@ -50,7 +50,7 @@ bytes — ``recall_neighborhood.estimate_tokens``), not a real BPE tokenizer: a
 BPE table is a network download and a count that sometimes cannot be produced is
 worse than a stated estimate that always can. The byte→token FIGURE a customer is
 quoted comes from measuring a pinned corpus of real files per format
-(``tests/fixtures/doc_corpus.py`` + the published ranges in
+(``tools/measure_doc_corpus.py`` + the published ranges in
 ``docs/architecture/USAGE-AND-OVERAGE.md`` §6.3), because a PDF's bytes are
 mostly layout, fonts and images while its text is not.
 
@@ -96,6 +96,18 @@ MAX_COMPRESSION_RATIO = 100
 #: floor is stated rather than "exactly zero". Below this, with an embedded
 #: image present, the file is a scan and is refused BY NAME.
 MIN_PDF_TEXT_CHARS = 20
+
+#: ⛔ THE XML DEPTH BOUND (DOCX). ``w:sdt`` (content controls) and unknown
+#: wrapper elements are RECURSED into — they wrap body content instead of being
+#: it — so a crafted ``word/document.xml`` can nest deeper than CPython's frame
+#: limit. A ``RecursionError`` is **not** a :class:`DocumentParseError`, so it
+#: would escape the CLOSED refusal set (:data:`REASONS`) and abort a whole
+#: directory run at file N (the directory loop catches nothing) or leave a bulk
+#: item non-terminal for the re-drive loop. The bound is STATED rather than
+#: inherited from whatever the interpreter's limit happens to be: a real
+#: document nests its wrappers single digits deep, so 64 is generous by an
+#: order of magnitude (the uncontrolled-recursion DoS class — CVE-2026-9769).
+MAX_XML_DEPTH = 64
 
 #: Named refusals. This is the CLOSED set — a caller may switch on it, so a new
 #: reason is a deliberate addition, never an ad-hoc string.
@@ -192,12 +204,18 @@ _DOCX_EXTENSIONS = frozenset({".docx"})
 _DOCX_MAIN_PART = "word/document.xml"
 
 
-def _suffix(filename: str | None) -> str:
+def _raw_suffix(filename: str | None) -> str:
+    """The name's suffix AS WRITTEN — case preserved."""
     if not filename:
         return ""
     base = str(filename).replace("\\", "/").rsplit("/", 1)[-1]
     idx = base.rfind(".")
-    return base[idx:].lower() if idx > 0 else ""
+    return base[idx:] if idx > 0 else ""
+
+
+def _suffix(filename: str | None) -> str:
+    """The name's suffix, lowercased — for REFUSAL MESSAGES only."""
+    return _raw_suffix(filename).lower()
 
 
 def _zip_names(data: bytes) -> set[str] | None:
@@ -532,14 +550,24 @@ def _docx_table_markdown(table) -> str:
     return "\n".join(rows)
 
 
-def _docx_body_blocks(container) -> list[str]:
+def _docx_body_blocks(container, depth: int = 0) -> list[str]:
     """Blocks in DOCUMENT ORDER, headings and tables included.
 
     ``document.xml`` interleaves ``w:p`` and ``w:tbl`` at the body level, so the
     walk is over children and recurses into tables — sorting the blocks by type
     instead would move every table to the end of the document and break the
     narrative the extractor reads.
+
+    ``depth`` is the wrapper-nesting budget (:data:`MAX_XML_DEPTH`). Exhausting
+    it is a NAMED refusal rather than a ``RecursionError``, so the refusal set a
+    caller switches on stays closed.
     """
+    if depth > MAX_XML_DEPTH:
+        raise DocumentParseError(
+            REASON_CORRUPT,
+            f"this DOCX nests wrapper elements more than {MAX_XML_DEPTH} deep, "
+            "past the depth bound — it is refused rather than walked",
+        )
     blocks: list[str] = []
     for child in list(container):
         if child.tag == f"{_W_NS}p":
@@ -558,7 +586,7 @@ def _docx_body_blocks(container) -> list[str]:
             # w:sdt (content controls) and w:sectPr wrap body content rather
             # than being it — recurse so a document authored in a template is
             # not silently half-empty.
-            blocks.extend(_docx_body_blocks(child))
+            blocks.extend(_docx_body_blocks(child, depth + 1))
     return blocks
 
 
@@ -608,8 +636,12 @@ _HTML_DROP_TAGS = (
     "svg", "iframe", "form",
 )
 
-#: Block-level elements that carry prose. A LEAF block becomes a line; a block
-#: containing another block is skipped so text is never emitted twice.
+#: Block-level elements that carry prose. A block BOUNDS a text run: the run
+#: before it is flushed and the block's own text starts a new line, so two
+#: sibling blocks never fuse. A container that holds no block tag at all
+#: (``div``, ``span``, ``section``, ``article``, ``address``, ``a``, ``body``)
+#: is CONTENT, and its text is emitted like any other run — see
+#: :func:`_html_collect`.
 _HTML_BLOCK_TAGS = (
     "h1", "h2", "h3", "h4", "h5", "h6",
     "p", "li", "pre", "blockquote", "td", "th", "dd", "dt", "figcaption", "caption",
@@ -619,9 +651,81 @@ _HTML_BLOCK_TAG_SET = frozenset(_HTML_BLOCK_TAGS)
 _HTML_HEADING_LEVELS = {f"h{i}": i for i in range(1, 7)}
 
 
+def _html_containers_with_blocks(root) -> set[int]:
+    """``id()`` of every element that contains a block-tag descendant.
+
+    Computed BOTTOM-UP in ONE pass: ``find_all`` yields document order, so
+    reversing it visits every child before its parent, and one glance at an
+    element's direct children answers the question for its whole subtree.
+
+    ⛔ It is a precomputed SET and not a per-element ``element.find_all(True)``
+    because that test is quadratic in nesting depth: a 1 MB page of nested
+    ``<blockquote>``s (13 bytes a level, and ``blockquote`` is a block tag) is
+    ~3·10⁹ bs4 visits with no timeout anywhere on the parse path. The byte and
+    ZIP bounds in this module bound the INPUT SIZE, never the traversal SHAPE,
+    so this single pass is what bounds the shape (the unbounded-DOM-search DoS
+    class — CVE-2026-9769 / PYSEC-2026-3854).
+    """
+    marked: set[int] = set()
+    for element in reversed(root.find_all(True)):
+        for child in element.children:
+            name = getattr(child, "name", None)
+            if name is not None and (name in _HTML_BLOCK_TAG_SET or id(child) in marked):
+                marked.add(id(element))
+                break
+    return marked
+
+
+def _html_collect(node, blocks: list[str], level: int, has_block: set[int],
+                  text_type: type) -> None:
+    """Emit ``node``'s prose as lines, in DOCUMENT ORDER.
+
+    A text run is the text between block boundaries: it is flushed whenever a
+    block element starts, so an ``h2`` and the ``div`` beside it never fuse into
+    one line, while text nested inside INLINE markup (``<p>a <em>b</em></p>``)
+    stays in ONE line instead of being split at the ``<em>``.
+
+    ⛔ A container that holds no block tag is CONTENT, not structure. Emitting
+    only the ``p``/``li``/``h*`` family dropped every word a CMS or an SPA put
+    directly in a ``div``/``span``/``section`` — silent content loss, with no
+    warning and a ``contentHash`` over the truncated text, which is the failure
+    mode this whole module exists to prevent.
+    """
+    buffer: list[str] = []
+
+    def flush() -> None:
+        text = _normalize(" ".join(buffer))
+        buffer.clear()
+        if not text:
+            return
+        blocks.append(f"{'#' * level} {text}" if level else text)
+
+    for child in node.children:
+        name = getattr(child, "name", None)
+        if name is None:
+            # Text, not markup commentary: ``Comment``/``Doctype``/``PI`` are
+            # NavigableString SUBCLASSES, so an ``isinstance`` test here would
+            # file ``<!-- TODO -->`` and ``<!DOCTYPE html>`` as customer prose.
+            if type(child) is text_type:  # exact type is the point, not isinstance
+                buffer.append(str(child))
+        elif name in _HTML_BLOCK_TAG_SET:
+            flush()
+            _html_collect(child, blocks, _HTML_HEADING_LEVELS.get(name, 0),
+                          has_block, text_type)
+        elif id(child) in has_block:
+            # A wrapper (``div``, ``section``, a ``li``'s nested list, …) that
+            # holds blocks of its own: its direct text ends this run, and its
+            # blocks are emitted where they sit in the document.
+            flush()
+            _html_collect(child, blocks, level, has_block, text_type)
+        else:
+            buffer.append(child.get_text(" ", strip=True))
+    flush()
+
+
 def _parse_html(data: bytes) -> ParsedDocument:
     try:
-        from bs4 import BeautifulSoup
+        from bs4 import BeautifulSoup, NavigableString
     except ImportError as exc:  # pragma: no cover - bs4 is a declared dep
         raise DocumentParseError(
             REASON_UNSUPPORTED,
@@ -640,25 +744,25 @@ def _parse_html(data: bytes) -> ParsedDocument:
     for tag in soup(list(_HTML_DROP_TAGS)):
         tag.decompose()
 
+    # ⛔ No whole-document fallback any more: the walk emits EVERY text node, so
+    # a fragment (only ``<p>…``) and a bare-text page are covered by the same
+    # pass — the old fallback only ever fired when there was no block markup,
+    # which is exactly the case that used to rescue text the block-only loop
+    # dropped.
+    #
+    # The walk starts at ``<body>``: ``<title>`` is head METADATA, and on
+    # essentially every real page it repeats the ``h1`` verbatim — emitting both
+    # bills the customer twice for one piece of content. It is still the
+    # fallback below, so a page whose ONLY prose is its title is filed rather
+    # than refused as empty.
+    root = soup.body or soup
     blocks: list[str] = []
-    for element in soup.find_all(_HTML_BLOCK_TAGS):
-        if any(descendant.name in _HTML_BLOCK_TAG_SET for descendant in element.find_all(True)):
-            continue
-        text = _normalize(element.get_text(" ", strip=True))
-        if not text:
-            continue
-        level = _HTML_HEADING_LEVELS.get(element.name)
-        if level:
-            text = f"{'#' * level} {text}"
-        blocks.append(text)
-
-    if not blocks:
-        # No block markup at all: a fragment or a bare-text page. Fall back to
-        # the whole document's text rather than declaring it empty — the tags
-        # are gone and the words are still the content.
-        fallback = _normalize(soup.get_text("\n", strip=True))
-        if fallback:
-            blocks = [fallback]
+    _html_collect(root, blocks, 0, _html_containers_with_blocks(root),
+                  NavigableString)
+    if not blocks and soup.title is not None:
+        title = _normalize(soup.title.get_text(" ", strip=True))
+        if title:
+            blocks = [title]
 
     text = _normalize("\n\n".join(blocks))
     if not text:
@@ -740,5 +844,11 @@ def declares_document_format(filename: str | None) -> bool:
     ONE definition: an HTML file decodes fine — it is valid text — and filing it
     raw would put every ``<script>`` and every ``class="…"`` into the graph as
     if a customer had written it.
+
+    ⛔ Matching is CASE-SENSITIVE, the rule :func:`index_walk.is_indexable_name`
+    applies — ``REPORT.PDF`` is not indexed (§6.4). The two must agree: the
+    walker decides which files reach this door, so a case-insensitive test here
+    would parse a name the walker refused, and a reader would be told there is
+    one list while there are two that disagree.
     """
-    return _suffix(filename) in (_HTML_EXTENSIONS | _PDF_EXTENSIONS | _DOCX_EXTENSIONS)
+    return _raw_suffix(filename) in (_HTML_EXTENSIONS | _PDF_EXTENSIONS | _DOCX_EXTENSIONS)

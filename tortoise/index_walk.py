@@ -55,11 +55,19 @@ DISP_STRUCTURAL = "structural"  # non-regular, non-symlink entry (FIFO/socket/�
 
 #: The suffixes the ingest pipeline can turn into TEXT (#14718).
 #:
-#: ONE definition, consulted by the walker (:func:`is_indexable_name`) and by the
-#: per-file unit's HTML arm, so the walker can never offer a file the parser below
-#: it cannot read, nor refuse one it can. ``.md`` is what every door accepted
-#: before #14718; ``.pdf``/``.docx``/``.html`` are what a customer actually hands
-#: us. Matching is CASE-SENSITIVE (§6.4): ``.PDF`` is not indexed.
+#: ``.md`` is what every door accepted before #14718; ``.pdf``/``.docx``/
+#: ``.html`` are what a customer actually hands us. Matching is CASE-SENSITIVE
+#: (§6.4): ``REPORT.PDF`` is not indexed.
+#:
+#: TWO consumers, ONE RULE — this is not a single shared frozenset, and saying it
+#: was was wrong. The walker asks :func:`is_indexable_name`; the per-file unit's
+#: parse arm asks ``doc_parser.declares_document_format``, which names the three
+#: PARSED formats only (``.md`` is filed raw, never parsed) under the SAME
+#: case-sensitive rule — so the walker still cannot offer a file the parser below
+#: it cannot read, nor refuse one it could. The lists stay separate because this
+#: module is deliberately import-free (it is unit-testable without the SDK, and a
+#: walker test must not pull the parser's dependencies in); the RULE is what has
+#: to agree, and it does.
 INDEXABLE_SUFFIXES: frozenset[str] = frozenset({
     ".md", ".pdf", ".docx", ".html", ".htm", ".xhtml",
 })
