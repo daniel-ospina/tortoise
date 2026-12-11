@@ -2257,18 +2257,32 @@ _QTY_MODIFIER = (
     r"\u2a7d\u2a7e<>\uff1c\uff1e])"
 )
 
+#: The PERCENT / PER-MILLE family, declared once like :data:`_QTY_MODIFIER`. The ASCII
+#: ``%`` was the only spelling that rode with the value, so ``5％`` (U+FF05), ``5﹪``
+#: (U+FE6A), ``5٪`` (U+066A), ``5‰`` (U+2030) and ``5‱`` (U+2031) fell to the punctuation
+#: fold and became ``5`` — Guard 1 then answered ``entailment``, a positive claim of
+#: EQUALITY, over a 100×/1000× difference, before Guard 2 and before the rung was ever
+#: asked (#15808 gate review, measured). The fullwidth and Arabic copies are what
+#: PDF/OCR extraction and CJK model output emit; the per-mille signs are ordinary
+#: business data. ⛔ A family, not the spellings someone happened to test.
+_PERCENT = r"[%\uff05\ufe6a\u066a\u2030\u2031]"
+
+#: The CURRENCY family, declared once for the same reason: the prefix covered four ASCII
+#: glyphs, so ``₹5`` / ``₩5`` / ``₽5`` / ``₿5`` / ``₺5`` folded onto the bare value too.
+_CURRENCY = r"[$\u00a3\u00a5\u20ac\u20b9\u20a9\u20bd\u20bf\u20ba]"
+
 #: The value, with an optional modifier on EITHER side (``~5``/``>=60%`` prefix, ``5+``/``60%+``
 #: postfix), a currency glyph and a unit marker riding inside it.
 _NUMBER = re.compile(
     r"(?:" + _QTY_MODIFIER + r"\s*)?"
-    # ⛔ A CURRENCY GLYPH RIDES WITH THE VALUE IN EVERY POSITION, like ``%`` does:
+    # ⛔ A UNIT GLYPH RIDES WITH THE VALUE IN EVERY POSITION, like ``%`` does:
     # ``$5``/``$ 5`` prefix and ``5$``/``5 €`` postfix. The attached prefix alone left
     # ``$ 5`` and ``5 €`` folding onto the bare value — the spelling European and OCR text
     # emits most — so Guard 1 answered ``entailment`` over a statement carrying a unit
     # marker and the rung was never asked (#15808 gate review).
-    r"[-+]?\s*(?:[$\u00a3\u00a5\u20ac]\s*|%\s*)?"
-    r"(?:\d+(?:[.,]\d+)?|[.,]\d+)\s?%?\s?"
-    r"[$£¥€]?"
+    r"[-+]?\s*(?:" + _CURRENCY + r"\s*|" + _PERCENT + r"\s*)?"
+    r"(?:\d+(?:[.,]\d+)?|[.,]\d+)\s?(?:" + _PERCENT + r")?\s?"
+    r"(?:" + _CURRENCY + r")?"
     r"(?:" + _QTY_MODIFIER + r"|\+|~)?"
 )
 

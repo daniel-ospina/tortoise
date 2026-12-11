@@ -183,6 +183,24 @@ class TestTheIdentityGuardIsOrdered:
             ("the budget is \u223c60%", "the budget is 60%"),
             ("the budget is \u2a7d60%", "the budget is 60%"),
             ("the budget is \uff1c60%", "the budget is 60%"),
+            # ⛔ THE UNIT GLYPHS ARE A FAMILY TOO, and only ``%`` / ``$£¥€`` were declared:
+            # every other percent and currency spelling fell to the punctuation fold and
+            # became the bare value, so Guard 1 answered `entailment` over a 100×/1000×
+            # difference with the rung never asked (#15808 gate review, measured on the
+            # pre-fix head: all nine pairs below returned `band="identity"`, 0 operators).
+            # The fullwidth/Arabic copies are what PDF/OCR and CJK model output emit; the
+            # per-mille signs are ordinary business data; the currencies are the ones a
+            # non-USD corpus carries. A glyph we do NOT list errs the other way — the two
+            # claims stay distinct and the rung is asked, which is the safe direction.
+            ("growth was 5\uff05", "growth was 5"),
+            ("growth was 5\ufe6a", "growth was 5"),
+            ("growth was 5\u066a", "growth was 5"),
+            ("growth was 5\u2030", "growth was 5"),
+            ("growth was 5\u2031", "growth was 5"),
+            ("cost was \u20b95", "cost was 5"),
+            ("cost was \u20a95", "cost was 5"),
+            ("cost was \u20bd5", "cost was 5"),
+            ("cost was \u20bf5", "cost was 5"),
         ],
         ids=["decimal-pct", "decimal", "negative-sign", "hyphen-range",
              "unicode-minus", "em-dash-minus", "spaced-sign", "unicode-minus-attached",
@@ -193,7 +211,9 @@ class TestTheIdentityGuardIsOrdered:
              "tilde-modifier", "plus-minus-modifier", "less-than-modifier",
              "postfix-plus", "postfix-pct-plus", "digraph-le", "digraph-ge",
              "digraph-ne", "unicode-tilde-sibling", "unicode-le-sibling",
-             "fullwidth-lt"],
+             "fullwidth-lt", "percent-fullwidth", "percent-smallexclam",
+             "percent-arabic", "permille", "per-ten-thousand",
+             "currency-rupee", "currency-won", "currency-ruble", "currency-bitcoin"],
     )
     def test_two_DIFFERENT_NUMBERS_are_not_the_same_statement(
             self, a: str, b: str) -> None:
