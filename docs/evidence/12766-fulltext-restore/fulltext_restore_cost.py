@@ -12,10 +12,23 @@ So this harness measures exactly that, in the #7846 record's shape
 (``docs/evidence/7846-indexed-graph-restore/README.md``) so the numbers are comparable:
 
     noindex            the FLOOR — same graph, same payload, no index at all
-    fulltext-kept      the index present across DUMP -> DEL -> RESTORE   (the §7 question)
+    fulltext-kept      the index present across DUMP -> DEL -> RESTORE   (the SEARCH-ARCHITECTURE.md §7 question)
     fulltext-dropped   dropped BEFORE the dump, re-created after         (the mitigation)
-    range-kept         the same question for a RANGE index (§7 names both)
+    range-kept         the same question for a RANGE index (SEARCH-ARCHITECTURE.md §7 names both)
     range-dropped      its mitigation
+
+``VECTOR`` is supported as an index KIND by ``create_index``/``drop_index`` so a
+like-for-like same-engine comparison can be built on top of this module
+(``docs/evidence/13103-m4-index-block-matrix/``); this harness's own arms stay
+text-only, because ``build()`` writes no embedding unless ``with_embeddings`` is asked
+for — the committed logs in ``docs/evidence/12766-fulltext-restore/README.md`` §9 are
+unchanged by that keyword. (⚠️ **Three documents' sections are in play in this file**, so
+each reference names its own: ``SEARCH-ARCHITECTURE.md`` §7 for the architecture leg,
+``docs/evidence/7846-indexed-graph-restore/README.md`` §1 for the populated-index gate, and
+*this record's* README for §4 (the bystander) and §9 (the committed logs). ⛔ Do not add a bare
+`§N` here — this docstring cites BOTH records' READMEs, and this paragraph has just named the
+13103 directory, whose own §3 IS a Results section and whose committed logs are the EMBEDDING
+runs, i.e. the opposite of keyword-neutral.)
 
 Every arm reports: DUMP / DEL / RESTORE step timings, the WHOLE cycle wall time, the worst
 bystander ``PING`` sampled on a second socket throughout, the post-restore index status and
@@ -36,15 +49,17 @@ because an ``assert`` is stripped under ``python -O``.
 ⚠️ Three harness details are copied from the #7846 record because each was a MEASURED
 correction there, not a style choice:
 
-1. **A populated-index gate before any timer starts** (above; README §1).
+1. **A populated-index gate before any timer starts** (above;
+   ``docs/evidence/7846-indexed-graph-restore/README.md`` §1).
 2. **The bystander's socket timeout is set ABOVE the longest block this harness can
    measure**, so ONE probe spans the block and its latency IS the outage. With a shorter
    timeout, ``redis-py``'s default ``Retry`` lists ``TimeoutError`` in ``supported_errors``,
    so a timed-out PING is silently retried and the call RETURNS with the retry-SUMMED wall
-   time — a true number that cannot tell one 3 s stall from four 0.8 s ones (README §4).
+   time — a true number that cannot tell one 3 s stall from four 0.8 s ones (this
+   record's README §4).
 3. **The bystander is read AFTER its thread is joined** — the one PING that spans the block
    is still in flight when the restore returns, so reading inside the block reports the
-   last COMPLETED probe and understates the outage by everything (README §4).
+   last COMPLETED probe and understates the outage by everything (this record's README §4).
 """
 
 from __future__ import annotations
@@ -63,7 +78,8 @@ import redis
 #: a client timeout anything near that would convert a measurement into a socket error.
 CLIENT_TIMEOUT_S = 1800.0
 
-#: Above any block this harness is likely to see, per README §4: one probe, one number.
+#: Above any block this harness is likely to see, per this record's README §4: one probe, one
+#: number.
 BYSTANDER_TIMEOUT_S = 1800.0
 
 #: The index build is a full pass over the restored graph. The #7846 record's re-create
@@ -87,6 +103,10 @@ _WORDS = [
 ]
 SEARCH_KEY_TOKENS = 4
 BATCH = 500
+
+#: The production embedding width (``tortoise/embeddings.py::EMBEDDING_DIM``, the pinned
+#: ``BAAI/bge-small-en-v1.5`` encoder). Only used when ``build(with_embeddings=True)``.
+EMBEDDING_DIM = 384
 
 
 # ── engine plumbing ──────────────────────────────────────────────────────────
@@ -183,7 +203,7 @@ def doc_text(i):
     return f"{phrase} docmark{i}"
 
 
-def build(client, graph, nodes):
+def build(client, graph, nodes, with_embeddings=False):
     """``nodes`` ``:Doc:Num`` rows carrying prose, flat search keys and a numeric score.
 
     Written through the ``falkordb`` writer rather than the raw client: parameterised
@@ -192,6 +212,13 @@ def build(client, graph, nodes):
     literal-interpolated ``UNWIND`` of 90 000 rows would be a different measurement
     entirely. The DUMP/RESTORE path below still uses the RAW client, because it must be
     binary-safe (``decode_responses=False``) — the #7846 record's first trap.
+
+    ``with_embeddings`` adds a ``vecf32``-cast ``embedding`` of ``EMBEDDING_DIM`` width.
+    ⛔ The cast is load-bearing and is not a style choice: #7846 §1 measured that a node
+    whose ``embedding`` is a PLAIN float list is **not indexed at all** —
+    ``db.idx.vector.queryNodes`` returns 0 rows with the index ``OPERATIONAL``. A vector
+    arm built without ``vecf32`` measures nothing, so it is written here once rather than
+    re-derived per caller.
     """
     from falkordb import FalkorDB
 
@@ -203,21 +230,67 @@ def build(client, graph, nodes):
              "score": i}
             for i in range(start, min(start + BATCH, nodes))
         ]
+        # ⛔ ONE ``writer.query`` for both arms, with the SET clause chosen above it: two
+        # call sites here is a `writer.query` row ADDED to the surface-guard ratchet
+        # (tools/sdk_privatise.py `--check` reds on the count, and the embedded arm is not
+        # worth a residue row). The cypher differs only by the clause, so neither arm's
+        # measurement changes.
+        embedding_clause = ""
+        if with_embeddings:
+            for row in rows:
+                row["emb"] = [
+                    float((row["i"] * 7919 + d * 104729) % 1000) / 1000.0
+                    for d in range(EMBEDDING_DIM)
+                ]
+            embedding_clause = " SET p.embedding = vecf32(r.emb)"
         writer.query(
             "UNWIND $rows AS r CREATE (p:Doc:Num {id: r.i, content: r.content, "
-            "search_keys: r.keys, score: r.score})",
+            "search_keys: r.keys, score: r.score})" + embedding_clause,
             {"rows": rows},
         )
 
 
 FULLTEXT_DDL = "CREATE FULLTEXT INDEX FOR (n:Doc) ON (n.content, n.search_keys)"
 RANGE_DDL = "CREATE INDEX FOR (n:Num) ON (n.score)"
+#: ⛔ NOT the form ``tortoise/projection/__init__.py`` emits, and an earlier comment here said it
+#: was (#13103 review, cycles 7-9). The projection RESOLVES its API through
+#: ``_ensure_vector_index_api``, which CREATES nothing — on a store whose replacement is armed
+#: it DROPS a ``VECTOR`` index it finds (``vector_index_drop_statements``) — and CREATES
+#: through ``_create_vector_index_api``, which tries the PROCEDURE form
+#: (``CALL db.idx.vector.createNodeIndex(...)``) first and the cypher
+#: ``OPTIONS {dimension: ..., similarityFunction: 'cosine'}`` form only as a fallback. NEITHER
+#: pins ``M`` or ``efConstruction``, so the engine defaults (16/200/10 — see
+#: ``tests/test_7846_index_safe_restore_guard.py``) apply there. This pins ``M: 4``, which is
+#: #7846's own measured harness form (``docs/evidence/7846-indexed-graph-restore/``), not the
+#: production index.
+#: ⚠️ M is LOAD-BEARING for HNSW BUILD cost, and M=4 builds CHEAPER — so the vector arm's
+#: restore is if anything understated against production, which makes "fulltext is the cheaper
+#: index" conservative, not inflated.
+#: ⛔ BUT DO NOT CITE A RESTORE TIME FROM THE BUILD TABLE, and do not read the next sentence as
+#: one this module measures — NO arm in this file carries a VECTOR index (its arms are noindex /
+#: fulltext-kept / fulltext-dropped / range-kept / range-dropped). ``tortoise/graph_storage.py``'s
+#: 2026-10-08 numbers (191.8 s at M=4 vs 436.5 s at M=16/efC=200, 20k x 384-d) are a STANDALONE
+#: BUILD on graph module 60001 — not this engine, and not a restore. The M=4 vector RESTORE is
+#: measured in the sibling record: **1.887 s**, ``docs/evidence/13103-m4-index-block-matrix/``
+#: ``matrix-42006-20000.log`` arm ``vector-kept``. Against that ONE denominator the two build
+#: figures are **102x** (191.8/1.887) and **231x** (436.5/1.887).
+#: ⛔ Do not quote a wider spread from this comment: 65x/148x need a SECOND restore
+#: (``#7846``'s 20 000-node vector restore, **2.955 s**,
+#: ``docs/evidence/7846-indexed-graph-restore/README.md``) — named here as a POINTER, not as
+#: something this module measured: no arm in this file carries a VECTOR index. The sibling
+#: README quotes all four pairings against both denominators; this comment deliberately quotes
+#: only the two its own figures support. Carry the M-effect, never the seconds.
+VECTOR_DDL = (
+    "CREATE VECTOR INDEX FOR (n:Doc) ON (n.embedding) "
+    f"OPTIONS {{dimension: {EMBEDDING_DIM}, similarityFunction: 'cosine', "
+    "M: 4, efConstruction: 200}"
+)
 
 
 def create_index(client, graph, kind):
     """Create the index under test. The DDL form first, the procedure as the fallback.
 
-    ``projection/__init__.py`` records why: the historical multi-field PROCEDURE
+    ``tortoise/projection/__init__.py`` records why: the historical multi-field PROCEDURE
     (``db.idx.fulltext.createNodeIndex``) is REJECTED by graph module 6.0.0 —
     "Received 3 arguments ... expected at most 1" — while the Cypher-native DDL is
     accepted on 4.16.7 through 6.0.0. A harness that only knew the procedure would leave
@@ -227,6 +300,7 @@ def create_index(client, graph, kind):
         "FULLTEXT": (FULLTEXT_DDL,
                      'CALL db.idx.fulltext.createNodeIndex("Doc", "content", "search_keys")'),
         "RANGE": (RANGE_DDL, None),
+        "VECTOR": (VECTOR_DDL, None),
     }[kind]
     errors = []
     for form in forms:
@@ -244,6 +318,10 @@ def drop_index(client, graph, kind):
     """Drop the index under test, by the form that engine actually registers."""
     if kind == "FULLTEXT":
         _rows(client, graph, 'CALL db.idx.fulltext.drop("Doc")')
+    elif kind == "VECTOR":
+        # The statement ``graph_key_restore`` re-emits and removes (#13320):
+        # ``DROP VECTOR INDEX FOR (p:Point) ON (p.embedding)``.
+        _rows(client, graph, "DROP VECTOR INDEX FOR (n:Doc) ON (n.embedding)")
     else:
         _rows(client, graph, "DROP INDEX ON :Num(score)")
 
@@ -269,6 +347,23 @@ def range_hits(client, graph, nodes):
     return rows[0][0] if rows else 0
 
 
+def knn_rows(client, graph, probe_vector, k=3):
+    """Rows a KNN probe returns — the H3 detector for a VECTOR index.
+
+    ⛔ Presence is not population, and for a vector index this is the ONLY probe that
+    distinguishes them: #7846 §1 measured an ``OPERATIONAL`` index answering 0 rows over a
+    graph whose embeddings were plain float lists. The query vector is a REAL document's
+    embedding, so under cosine similarity the nearest neighbour is that document and a
+    populated index cannot answer with nothing.
+    """
+    literal = ",".join(f"{v:.6f}" for v in probe_vector)
+    rows = _rows(
+        client, graph,
+        f"CALL db.idx.vector.queryNodes('Doc','embedding',{k},vecf32([{literal}]))",
+    )
+    return len(rows or [])
+
+
 def node_count(client, graph):
     rows = _rows(client, graph, "MATCH (n) RETURN count(n)")
     return rows[0][0] if rows else None
@@ -278,7 +373,8 @@ class Bystander:
     """A ``PING`` poller on its OWN connection — the instance's serving-ness, measured.
 
     ``socket_timeout`` is deliberately far ABOVE the longest block this harness can
-    measure, so ONE probe spans the block and its latency IS the outage (README §4).
+    measure, so ONE probe spans the block and its latency IS the outage (this record's
+    README §4).
     ``socket_connect_timeout`` stays short: a REFUSED port is a different diagnosis
     (the process died, #8270) and must not be confused with a block.
     """
@@ -338,7 +434,7 @@ def _timed(fn, *args):
 def cycle(client, graph, arm, kind, nodes, ready_docs):
     """DUMP -> DEL -> RESTORE (-> re-create when dropped), timed step by step.
 
-    The bystander spans the WHOLE cycle, in both arms — the §7 sentence is about a window
+    The bystander spans the WHOLE cycle, in both arms — the SEARCH-ARCHITECTURE.md §7 sentence is about a window
     of silence around the restore, not about the ``RESTORE`` command in isolation, and a
     cost that merely MOVED (e.g. into the re-create) would be invisible if it were only
     sampled around the restore.
@@ -378,7 +474,7 @@ def cycle(client, graph, arm, kind, nodes, ready_docs):
         # The WHOLE cycle, wall clock: DUMP through the last step this arm needs. Timed
         # here, not summed from the steps, so inter-step overhead cannot go missing.
         result["cycle_s"] = round(time.perf_counter() - cycle_started, 3)
-    # ⚠️ read the bystander AFTER its thread is joined (§4).
+    # ⚠️ read the bystander AFTER its thread is joined (this record's README §4).
     result.update(bystander.summary())
     if not bystander.latencies:
         # ⛔ A VACUOUS PASS, refused. `worst_ms` returns 0.0 for an empty sample set, so an
@@ -506,10 +602,10 @@ def engine_header(client):
     }
 
 
-def prepare(client, nodes, tag):
+def prepare(client, nodes, tag, with_embeddings=False):
     """A unique graph built and gated on a POPULATED index (or none, for the floor arm)."""
     graph = f"t_12766_{tag}_{uuid.uuid4().hex[:10]}"
-    build(client, graph, nodes)
+    build(client, graph, nodes, with_embeddings=with_embeddings)
     return graph
 
 
