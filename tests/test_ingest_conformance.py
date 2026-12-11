@@ -391,7 +391,8 @@ def test_skill_markers_contract():
     # defend: that a served-skill sync cannot silently drop the draft→live promotion route.
     # The marker is re-pointed at the route the mirror actually publishes; `test_served_skills.py`
     # still grades canonical↔mirror byte parity, so the drop-a-marker arm survives.
-    assert "tortoise_refresh_confidence" in text, "the sanctioned draft→live promotion route"
+    assert 'tortoise_refresh_confidence(scope="promote"' in text, \
+        "the sanctioned draft→live promotion route"
     assert "resubmit" in text.lower() or "idempotent" in text.lower()
     assert "retry" in text.lower()
     assert "decision" in text.lower(), "decision-table marker"

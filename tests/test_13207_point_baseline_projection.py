@@ -341,9 +341,9 @@ def test_an_inherited_recompute_does_not_red_the_consistency_gate(armed):
     property map diverge from the live one by two keys. The unjournaled CLEAR is
     therefore answered where the codebase answers `ep_dirty`'s identical shape —
     excluded from the COMPARISON for THAT POINT only
-    (`consistency._CONDITIONAL_EXCLUSION_REASONS`, gated on the live token by
-    `_baseline_pair_skip`), not from the passthrough. This test is the
-    DISCRIMINATING half of that pairing: a per-point skip that fails to fire
+    (`consistency._CONDITIONAL_EXCLUSION_REASONS`, gated on the journal's own
+    last word by `_baseline_pair_skip`), not from the passthrough. This test is
+    the DISCRIMINATING half of that pairing: a per-point skip that fails to fire
     reddens it, and `test_an_out_of_band_author_prior_write_is_reported` is the
     other half — a STATIC exclusion of the same names reddens that one.
     """
@@ -391,3 +391,27 @@ def test_an_out_of_band_author_prior_write_is_reported(armed):
     assert not result["ok"], result
     named = {d["id"]: d["fields"] for d in result["divergent_points"]}
     assert "baseline_alpha" in named.get(point["id"], []), result["divergent_points"]
+
+
+def test_an_explicit_post_create_baseline_write_does_not_red_the_gate(armed):
+    """A post-create explicit prior write is FAITHFUL and must not red (#13207).
+
+    `_set_point_baseline` (the public `tortoise_set_point_baseline` tool, and
+    `mitigate_operator`'s re-assert on an existing mitigation) binds the pair
+    LIVE on a point whose `PointAdded` snapshot carried none, and journals no
+    event. The journal is therefore SILENT about the pair — not wrong about it —
+    so the comparison must not fire. A live-token-only gate did fire here and
+    reported `divergence="content"`, whose offered remedy ("replay the journal")
+    discards the author's prior; that is the measured shape this leg pins.
+    """
+    sdk, log = armed
+    point = sdk._create_point("statement", "a claim whose prior is set later")
+    sdk._set_point_baseline(point["id"], alpha=0.6, beta=0.4,
+                            source="set-by-author")
+
+    node = sdk._get_point(point["id"])
+    assert node["baseline_source"] == "set-by-author"
+    assert node["baseline_alpha"] == pytest.approx(0.6)
+
+    result = check_consistency(str(log.path), sdk._get_proj())
+    assert result["ok"], result.get("divergent_points")

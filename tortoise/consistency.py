@@ -312,11 +312,20 @@ _NOT_COMPARED: frozenset[str] = frozenset(_EXCLUSION_REASONS)
 #: review: with the static entry a graph-only `SET n.baseline_alpha = 99.0` came
 #: back `ok: True`; without it the same write is `unrecorded-mutation`.
 #:
-#: The exclusion is therefore PER POINT, gated on the LIVE node's own token
-#: (`_baseline_pair_skip`) — the comparison stays active exactly where the
-#: journal speaks and is dropped only for a point that has MOVED off the
-#: author-set prior. These reasons are reported only when the per-point skip
-#: actually fires, so a green run does not claim a live comparison is excluded.
+#: The exclusion is therefore PER POINT and JOURNAL-GATED (`_baseline_pair_skip`):
+#: the pair is compared exactly where the journal's own last word carries it AND
+#: the live node is still on the author-set prior. ⛔ BOTH halves are needed, and
+#: each answers a measured false red: a post-create explicit write
+#: (`tortoise_set_point_baseline`, `mitigate_operator`'s re-assert, a dedup hit)
+#: binds the pair LIVE with no event, so a live-token-only gate reddened a
+#: faithful graph; the inherited CLEAR has no event either, so a
+#: journal-only gate would redden the other direction. These reasons are reported
+#: only when the per-point skip actually fires, so a green run does not claim a
+#: live comparison is excluded. The GRAPH FINGERPRINT excludes the pair
+#: statically instead (`_graph_fingerprint`): it reads the graph alone, so it can
+#: never see whether the journal speaks, and a digest that moved on the
+#: unjournaled write would report `unrecorded-mutation` for a fresh, faithful
+#: write — the comparison is where the journal is available to check it.
 #: ⛔ The record-sourced rebuild does NOT read these off the journal — it hydrates
 #: from `public.point`'s PRIMARY triple (`projection
 #: ._hydrate_rebuilt_point_baselines`, gated on `baseline_source`), whose own
@@ -326,31 +335,45 @@ _NOT_COMPARED: frozenset[str] = frozenset(_EXCLUSION_REASONS)
 #: prior anything reads.
 _CONDITIONAL_EXCLUSION_REASONS: dict[str, str] = {
     "baseline_alpha": (
-        "#13207 — the inherited-recompute CLEAR has no journal event, so for a "
-        "point that has MOVED off the author-set prior the journal's last word "
-        "is a superseded prior (the `ep_dirty` class, #5166)"),
+        "#13207 — the pair is compared only where the JOURNAL's own last word "
+        "carries it and the live token is still `set-by-author`; the inherited "
+        "CLEAR and the post-create explicit writers both bind live with no "
+        "event (the `ep_dirty` class, #5166)"),
     "baseline_beta": (
-        "#13207 — the inherited-recompute CLEAR has no journal event, so for a "
-        "point that has MOVED off the author-set prior the journal's last word "
-        "is a superseded prior (the `ep_dirty` class, #5166)"),
+        "#13207 — the pair is compared only where the JOURNAL's own last word "
+        "carries it and the live token is still `set-by-author`; the inherited "
+        "CLEAR and the post-create explicit writers both bind live with no "
+        "event (the `ep_dirty` class, #5166)"),
 }
 _BASELINE_PAIR: frozenset[str] = frozenset(_CONDITIONAL_EXCLUSION_REASONS)
 _BASELINE_AUTHOR_SOURCE = "set-by-author"
 
 
-def _baseline_pair_skip(props: dict) -> frozenset[str]:
-    """The #13207 pair's per-point skip set, read off the LIVE node's token.
+def _baseline_pair_skip(jprops: dict, gprops: dict) -> frozenset[str]:
+    """The #13207 pair's per-point skip set — compare only where the JOURNAL states it.
 
-    EMPTY — the pair is COMPARED — for the two shapes where the journal's last
-    word is the live value: a `set-by-author` point (the `PointAdded` snapshot
-    carries the pair) and a point with no token at all (nothing to supersede).
-    NON-EMPTY only once the point has moved to a recomputable token
-    (`inherited-from-source` / `system-default`), whose explicit clear is the
-    unjournaled half.
+    EMPTY (the pair is COMPARED) only when BOTH hold:
+
+      * the journal's last word carries the pair — a `PointAdded` snapshot does
+        (`_baseline_create_fields`), while the POST-CREATE explicit writers do
+        NOT and journal no event at all: `_set_point_baseline` (the public
+        `tortoise_set_point_baseline` tool), `mitigate_operator`'s re-assert on
+        an existing mitigation, and `create_point(credibility=…)`'s dedup hit
+        all bind the pair LIVE with nothing recorded; and
+      * the live node is STILL on the author-set prior
+        (`baseline_source == 'set-by-author'`), so the journal's value is not a
+        superseded one — the inherited-recompute CLEAR has no journal event.
+
+    Every other shape is SKIPPED, and both halves are load-bearing: without the
+    journal half an explicit post-create write reddens a FAITHFUL graph (the
+    journal's silence is not the live value); without the token half the
+    unjournaled CLEAR reddens one. Measured in review for both directions.
     """
-    if props.get("baseline_source") in (None, _BASELINE_AUTHOR_SOURCE):
-        return frozenset()
-    return _BASELINE_PAIR
+    if gprops.get("baseline_source") != _BASELINE_AUTHOR_SOURCE:
+        return _BASELINE_PAIR
+    if any(jprops.get(k) is None for k in _BASELINE_PAIR):
+        return _BASELINE_PAIR
+    return frozenset()
 
 # #5256: `sourceVersionTransit` (the `extractedFrom` read-version carrier —
 # the EDGE scalar `sourceVersion` is the model; this node prop is the replay
@@ -951,9 +974,10 @@ def _compare_views(journal_by_id: dict, graph_by_id: dict,
             if k in _EXCLUSION_REASONS:
                 excluded_seen.setdefault(k, _EXCLUSION_REASONS[k])
         skip = set(uncarried.get(pid, {}))
-        # #13207 (review cycle 5, P2-1): the baseline pair is excluded PER POINT,
-        # not statically — see `_CONDITIONAL_EXCLUSION_REASONS`.
-        baseline_skip = _baseline_pair_skip(gprops)
+        # #13207 (review cycle 5, P2-1 + cycle 6, P1): the baseline pair is
+        # excluded PER POINT, and only where the JOURNAL states it — see
+        # `_CONDITIONAL_EXCLUSION_REASONS`.
+        baseline_skip = _baseline_pair_skip(jprops, gprops)
         if baseline_skip:
             skip |= baseline_skip
             for k in baseline_skip:
@@ -1183,11 +1207,13 @@ def _graph_fingerprint(graph_view: dict,
             continue
         skip = set(_ONE_SIDED_REASONS) | set(_GRAPH_DEFAULTED_PROPS)
         skip |= set(uncarried.get(nid, {}))
-        # #13207: the pair is excluded only where it has MOVED off the author-set
-        # prior, mirroring `_compare_views` — a DECLARED per-point asymmetry must
-        # not move the baseline, and a still-author-set prior MUST move it (that
-        # is the value #13207 protects).
-        skip |= _baseline_pair_skip(props)
+        # #13207: the pair is excluded from the DIGEST statically, because this
+        # view reads the graph only — it cannot see whether the journal carries
+        # the pair, and the post-create explicit writers bind it live with no
+        # event. A digest that moved on that write would report a FAITHFUL graph
+        # as `unrecorded-mutation`; the per-point COMPARISON above is where the
+        # pair is checked, and there the journal is available.
+        skip |= _BASELINE_PAIR
         view = _canonical_point_fields(props, frozenset(skip),
                                        retracted.get(nid))
         if props.get("is_operator"):
