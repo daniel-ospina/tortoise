@@ -42,8 +42,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tools import kind_oracle as oracle
 
-ROOT = Path(__file__).resolve().parent.parent
-
 #: A small ladder of our own. The REAL ladder is the artifact under measurement:
 #: its rows and its kinds are expected to move, so keying a stub to its sentences
 #: would red this suite on an unrelated re-cut and make the fixture, not the code,
@@ -66,23 +64,26 @@ def _master() -> dict:
     return extractor_v2.build_master_list()
 
 
-def _fake_adjudicate(text_to_kind: dict[str, str]):
+def _fake_adjudicate(text_to_kind: dict[str, str], seen: list[int] | None = None):
     """A stand-in model that assigns each gold sentence its own gold kind."""
 
     def adjudicate(model, texts, menu, batch: int = 25, max_chars: int = 600):
+        if seen is not None:
+            seen.append(max_chars)
         return [text_to_kind[t] for t in texts]
 
     return adjudicate
 
 
-def _run_main(monkeypatch, tmp_path: Path, *extra: str) -> dict:
+def _run_main(monkeypatch, tmp_path: Path, *extra: str,
+              seen: list[int] | None = None) -> dict:
     """Run the CLI over the synthetic ladder with the model stubbed out."""
     ladder = tmp_path / "ladder.md"
     ladder.write_text(SYNTHETIC_LADDER)
     gold = {r["text"]: oracle.bare(r["kind"])
             for r in oracle.S.parse_ladder(ladder)}
     monkeypatch.setattr(oracle.S, "_provider_model", lambda: "stub-model")
-    monkeypatch.setattr(oracle, "adjudicate", _fake_adjudicate(gold))
+    monkeypatch.setattr(oracle, "adjudicate", _fake_adjudicate(gold, seen))
     out = tmp_path / "kind-oracle.json"
     assert oracle.main(["--ladder", str(ladder), "--out", str(out), *extra]) == 0
     return json.loads(out.read_text())
@@ -155,10 +156,14 @@ def test_undeclared_gold_labels_are_reported_apart_from_model_misses():
 
 
 def test_only_doc_all_scores_every_document(monkeypatch, tmp_path):
+    seen: list[int] = []
     everything = _run_main(monkeypatch, tmp_path, "--only-doc", "ALL",
-                           "--drop-duplicates")
+                           "--drop-duplicates", "--max-chars", "300", seen=seen)
     one_doc = _run_main(monkeypatch, tmp_path, "--only-doc", "S1",
                         "--drop-duplicates")
+
+    # `--max-chars` must reach the prompt build, not be a flag the tool ignores.
+    assert seen and all(v == 300 for v in seen), seen
 
     assert everything["rows"] > one_doc["rows"], "ALL must cover more than one document"
     assert {i["id"] for i in one_doc["items"]} <= {i["id"] for i in everything["items"]}
@@ -173,6 +178,54 @@ def test_only_doc_all_scores_every_document(monkeypatch, tmp_path):
         assert res["kind_match_gated_choosable"] == res["gated_choosable"]
         assert all(not m["unrated"] and m["choosable"] for m in res["misses"])
         assert set(res["oov_gold_kinds"]) == {i["gold_kind"] for i in res["oov_items"]}
+
+
+def test_the_decision_list_consumer_reads_every_scope_and_refuses_a_mismatch(
+        monkeypatch, tmp_path):
+    """The oracle's documented consumer must read what the oracle writes (#15894).
+
+    `tools/kind_miss_decisions.py` indexes the ladder by id; with an
+    `--only-doc ALL` run it used to die on the first id outside one document, and
+    a mismatched scope still has to name the flag rather than a raw id.
+    """
+    from tools import kind_miss_decisions as consumer
+
+    def bare_run(scope: str):
+        """Score the synthetic ladder, then hand back the pieces to render it.
+
+        The stub answers nothing, so every choosable row is a miss — the
+        mismatch case needs misses on ids outside a single document.
+        """
+        ladder = tmp_path / "ladder.md"
+        ladder.write_text(SYNTHETIC_LADDER)
+        monkeypatch.setattr(oracle.S, "_provider_model", lambda: "stub-model")
+        monkeypatch.setattr(oracle, "adjudicate", lambda *a, **k: [""] * len(a[1]))
+        oracle_json = tmp_path / "kind-oracle.json"
+        assert oracle.main(["--ladder", str(ladder), "--out", str(oracle_json),
+                            "--only-doc", scope]) == 0
+        return oracle_json, ladder
+
+    # ALL/ALL: the whole-ladder pairing, and the header takes its size from the
+    # oracle JSON instead of a carried literal.
+    oracle_json, ladder = bare_run("ALL")
+    everything = tmp_path / "misfiles-all.md"
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "ALL", "--out", str(everything)])
+    scored = json.loads(oracle_json.read_text())
+    assert f"{scored['menu_size']}-kind menu" in everything.read_text()
+
+    # S1/S1: the original one-document flow still works.
+    oracle_json, ladder = bare_run("S1")
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "S1", "--out", str(tmp_path / "misfiles-s1.md")])
+
+    # ALL/S1: refuse with the reason, never a bare KeyError on an id.
+    oracle_json, ladder = bare_run("ALL")
+    with pytest.raises(SystemExit) as exc:
+        consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                       "--only-doc", "S1", "--out", str(tmp_path / "x.md")])
+    assert "--only-doc" in str(exc.value)
+    assert "outside" in str(exc.value)
 
 
 def test_a_tool_only_diff_selects_its_own_pins():

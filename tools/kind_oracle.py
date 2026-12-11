@@ -62,12 +62,17 @@ def bare(k: str) -> str:
 #: `docs/evidence/14936/learnings.md` (§"Applied: document kinds out of the claim
 #: chooser") and pinned by `tests/test_14936_document_kinds_not_in_claim_menu.py`
 #: — keeps document kinds out of the claim chooser because a document kind labels
-#: a whole `:Source`, not a remembered item, and the measurement behind it is that
-#: offering one mislabels claims (`dev:architectureDoc` took 5 claims; removing
-#: the competing kind moved the arm from 20/45 to 24/45). This tool's prompt is
-#: that chooser's question verbatim, so offering them here would re-introduce the
-#: distractor and let the oracle attribute the resulting loss to the classifier.
-#: The ladder has no document-kind gold row, so excluding them costs no coverage.
+#: a whole `:Source`, not a remembered item. This tool's prompt is that chooser's
+#: question verbatim, so offering one here re-introduces the distractor and lets
+#: the oracle attribute the resulting loss to the classifier. What was measured,
+#: in the committed baseline run (`docs/evidence/14936/runs/kind-oracle.json`):
+#: `dev:architectureDoc` absorbed 5 of 45 assignments and NONE of them was its own
+#: gold kind — while the ladder carries no document-kind gold row at all — so its
+#: presence here could only ever cost matches. (⛔ The documented 20/45 → 24/45
+#: arm belongs to a DIFFERENT variable, `product-strategy:architecture`, and its
+#: comparison is control-arm-to-after-arm; `docs/evidence/14936/
+#: oracle-component-interface.md` states that the two-variable baseline-to-after
+#: pairing is not a comparison. Do not cite that figure for this one.)
 KIND_SECTIONS = ("objects", "events", "subjects", "pack_kinds", "points")
 
 #: A ladder row may carry no kind at all (the parser yields the cell verbatim,
@@ -78,7 +83,8 @@ UNRATED_KINDS = frozenset({"", "—", "–", "-"})
 
 
 def kind_menu(master: dict, *, drop_duplicates: bool = False) -> dict[str, str]:
-    """The classifier candidate menu: every kind bucket of the master list.
+    """The classifier candidate menu: the CLAIM-kind buckets of the master list
+    (``KIND_SECTIONS`` — deliberately not ``document_kinds``; see the note above).
 
     Non-string section values are skipped (the sections are ``{kind: description}``
     and a future non-string payload must not become a menu entry).
