@@ -468,6 +468,17 @@ def test_the_kill_switch_does_nothing_and_an_unusable_signal_never_ranks(
         UsageReading(**{**base.__dict__, "pooled": True}),
         UsageReading(**{**base.__dict__, "stale": True}),
         UsageReading(**{**base.__dict__, "lines_skipped": 2}),
+        # ⛔ THE FIFTH UNTRUSTWORTHY CLASS, AND THE ONLY ONE `orderable` DOES
+        # NOT SEE (review cycle 12, P3). An entry the window dropped for having
+        # no parseable time is a key the counter can no longer place, and
+        # `UsageReading.orderable` does not mention it (`usage_signal.py:1018-
+        # 1034`: capped/pooled/stale/served_total/entries/lines_skipped), so
+        # this reading IS orderable and the refusal lives only in
+        # `rank_from_usage_signal`'s own `hard_block`. Without this row that arm
+        # could be deleted with the whole suite green — and the class it guards
+        # is served-but-undatable, scored `heat=0.0` and deleted FIRST, i.e. the
+        # creation-recency fallback `usage_signal` exists to remove.
+        UsageReading(**{**base.__dict__, "pruned_undated": 1}),
     ):
         assert rank_from_usage_signal(graph, broken, tenant=ORG) == []
     # Unobserved: ranked ONLY behind the explicit escape.
@@ -984,6 +995,55 @@ def test_the_hook_is_NOT_armed_when_the_gate_reads_the_ledger(monkeypatch):
     assert meters, "the gate still needs its ledger meter"
 
 
+def test_the_write_door_hands_the_gate_BOTH_its_live_seams(monkeypatch):
+    """⛔ DEFECT #2, AT THE LINE THAT FIXES IT (review cycle 12, P2).
+
+    `quota.enforce_org_limit` is where #15822's second half lives: it resolves
+    `_graph_storage_write_seams(sdk, org_id)` and hands the result to the gate as
+    `meters=` and `make_room=`. Every OTHER assertion in this file drives those
+    two seams DIRECTLY (`quota._graph_storage_write_seams(...)` /
+    `enforce_allowances(...)`), so dropping EITHER keyword from the door's call
+    left the whole file green and the defect returned silently — measured:
+    `drop both` and `drop only meters=` both reddened nothing before this row
+    existed (`agent-infra#3442`: the assertions were aimed one layer below the
+    changed line).
+
+    A spy stands in for the gate, so no engine and no reading is involved: what
+    is measured is only *did the DOOR pass it, and only when armed*. The two
+    arms are separate because they are separate decisions — the meter is always
+    the live one, the hook only exists for an ARMED deployment.
+    """
+    from tortoise import allowance_gate, quota
+
+    graph = _FakeGraph({"Point": ["a"]})
+    sdk = _FakeSDK(_FakeProj(graph, _FakeDB({GRAPH: graph})))
+    seen: list[dict] = []
+
+    def _spy(limits, **kwargs):
+        seen.append(kwargs)
+        return None  # the legacy `points` arm below is unlimited (`max_points=None`)
+
+    monkeypatch.setattr(allowance_gate, "enforce_allowances", _spy)
+    monkeypatch.delenv("TORTOISE_LIVE_GRAPH_METER", raising=False)
+    monkeypatch.delenv(EVICTION_ARMED_ENV, raising=False)
+
+    quota.enforce_org_limit(_limits(max_graph_storage_mb=70), "points", sdk=sdk)
+    assert seen, "the door never reached the allowance gate"
+    assert set(seen[-1].get("meters") or {}) == {"graph_storage"}, (
+        "the door handed the gate no LIVE graph-storage meter, so the cap is "
+        "back on the durable ledger — defect #1 returns silently")
+    assert seen[-1].get("make_room") is None, (
+        "an UNARMED deployment must be handed no hook (pre-#15822, byte for "
+        "byte): a sweep here deletes real nodes for a flag nobody set")
+
+    monkeypatch.setenv(EVICTION_ARMED_ENV, "1")
+    quota.enforce_org_limit(_limits(max_graph_storage_mb=70), "points", sdk=sdk)
+    assert set(seen[-1].get("meters") or {}) == {"graph_storage"}
+    assert seen[-1].get("make_room") is not None, (
+        "the door resolved NO hook while ARMED — defect #2 (nothing passed "
+        "`make_room` to the gate) is back, and no other row reads this call")
+
+
 def test_the_kill_switch_restores_the_ledger_meter_and_opens_nothing(monkeypatch):
     """`TORTOISE_LIVE_GRAPH_METER=0` is the pre-#15822 path, byte for byte.
 
@@ -1111,47 +1171,75 @@ def test_an_org_already_UNDER_its_target_is_never_swept(wiring, monkeypatch):
 
 def test_an_org_the_gate_SEES_over_stop_is_admitted_once_the_hook_re_measures(
         monkeypatch):
-    """⛔ The stale-cache divergence, end to end through the REAL gate (P2).
+    """⛔ The stale-cache divergence, end to end through the REAL write door (P2).
 
-    The gate's read is the live meter WITHOUT a forced refresh, so it can serve a
-    per-graph cache entry up to `LIVE_STORAGE_CACHE_TTL_S` old; the hook forces a
-    refresh of the target graph. This test is that divergence: the gate's first
-    figure is over the stop, the hook's own reset figure is under the target. The
-    write must be ADMITTED — nothing was deleted, and the gate's re-read is the
-    authority.
+    ⛔ DRIVEN BY THE COMPONENTS THIS DIFF CHANGES (review cycle 12, P3). The
+    previous cut built ITS OWN counter meter and ITS OWN stub hook and handed
+    both to `enforce_allowances`, so no mutation of this diff could redden it —
+    it pinned `allowance_gate._make_room`, which this PR does not touch, while
+    reading as coverage of the divergence fix. Every part here is the production
+    one: `quota.enforce_org_limit` (the door wiring defect #2 lives in), the real
+    `make_live_graph_storage_meter` over the real live cache, and
+    `build_production_make_room`.
 
-    The instrument is `enforce_allowances` with a counter-shaped meter standing in
-    for the live one, so what is measured is the GATE's behaviour (does it re-read
-    and admit?) rather than the hook's internals.
+    The divergence is MEASURED, not simulated:
+
+    1. the live meter is warmed while the org holds 110 MB — over the 105 MB stop;
+    2. the org then really shrinks to 50 MB OUT-OF-BAND (a peer lane's pass, a
+       deleted graph) and this process's cache is not told;
+    3. a write arrives: the gate's own read serves the STALE 110 (over the stop,
+       so the hook IS consulted), and the hook force-refreshes the target graph,
+       measures 50 against its 70 MB target, and answers `True`;
+    4. the gate's re-read sees 50 and the write is SERVED — nothing deleted.
+
+    Mutants of THIS diff that redden it: dropping `meters=` or `make_room=` from
+    the door's `enforce_allowances(...)` call, dropping
+    `force_refresh_graph=graph_name` from the pass's own measure, and turning the
+    under-target `return True` into `False`.
     """
-    from tortoise.allowance_gate import MeterReading, enforce_allowances
+    from tortoise import quota
 
-    reads = {"n": 0}
+    graph = _FakeGraph({"Point": [f"p{i}" for i in range(10)]})  # 100 MB
+    other = _FakeGraph({"Point": ["sibling"]}, name=ORG + "_other")  # 10 MB
+    db = _FakeDB({graph.name: graph, other.name: other})
+    # A non-None registry: `_live_storage_source` resolves the control-plane
+    # handle through it, and `None` makes every live read fall back to the ledger
+    # (`measure_org_live_storage` -> `(None, {})`) — which would make this test
+    # pass for the wrong reason.
+    sdk = _FakeSDK(_FakeProj(graph, db), registry=object())
+    rows = [
+        {"graph_id": "default", "kind": "default",
+         "namespace": graph.name, "graph_name": graph.name},
+        {"graph_id": "g1", "kind": "custom",
+         "namespace": other.name, "graph_name": other.name},
+    ]
+    monkeypatch.setattr(
+        "tortoise.backup_sweep._sweep_graph_list", lambda source, org: rows)
+    monkeypatch.setattr(
+        "tortoise.graph_storage.measure_graph_storage",
+        lambda _db, name, **_kw: db.graphs[name].reading())
+    monkeypatch.delenv("TORTOISE_LIVE_GRAPH_METER", raising=False)
+    monkeypatch.setenv(EVICTION_ARMED_ENV, "1")
 
-    def _meter(_org):
-        reads["n"] += 1
-        # First read: the stale, over-stop figure. Every later read: the
-        # re-measured, under-target one.
-        used = 500.0 if reads["n"] == 1 else 5.0
-        return MeterReading(used=used, measured_at=_fresh_stamp())
+    meter = make_live_graph_storage_meter(sdk)
+    # (1) warm the cache at 110 MB against a cap of 70 (stop = 105 MB).
+    assert meter(ORG).used == pytest.approx(110.0, abs=0.01)
+    # (2) the org really shrinks (40 MB + the 10 MB sibling); the cache is NOT
+    #     invalidated — this is the divergence, and it must still be served.
+    graph.nodes["Point"] = graph.nodes["Point"][:4]
+    assert meter(ORG).used == pytest.approx(110.0, abs=0.01), (
+        "premise: the live cache still serves the over-stop figure")
 
-    hook_calls = []
+    # (3)+(4) through the REAL door: an over-stop refusal would raise.
+    quota.enforce_org_limit(_limits(max_graph_storage_mb=70), "points", sdk=sdk)
 
-    def _make_room(_dim, _org, _allowance, _refuse_at):
-        hook_calls.append(_org)
-        return True
-
-    # A refusal would raise; a served write returns normally.
-    enforce_allowances(
-        _limits(max_graph_storage_mb=100),
-        resource="points",
-        meters={"graph_storage": _meter},
-        make_room=_make_room)
-
-    assert hook_calls == [ORG], "the gate never consulted the make-room hook"
-    assert reads["n"] >= 2, (
-        "the gate called the hook and then did NOT re-read the meter — the "
-        "refusal would fire on the stale figure the hook exists to replace")
+    assert graph.deleted == [], (
+        "the org was already under its target — a pass swept for a budget "
+        "nobody exceeded")
+    # The gate's RE-READ instrument now answers the fresh figure: that is what
+    # makes the re-read an authority rather than a second look at the stale one.
+    assert meter(ORG).used == pytest.approx(50.0, abs=0.01), (
+        "the gate's re-read instrument still serves the stale figure")
 
 
 def test_the_PARTIAL_marker_lands_BEFORE_the_between_pass_measurement():
