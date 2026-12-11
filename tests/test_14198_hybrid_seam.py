@@ -110,8 +110,16 @@ class TestTheIdentityGuardIsOrdered:
             # exact defect this guard exists to stop, and the whole suite stayed green.
             ("The delta is -5 units.", "The delta is 5 units."),
             ("the range was 10-20 today", "the range was 1020 today"),
+            # ⛔ THE SPELLING REAL TEXT USES: `\u2212` is what PDF/OCR extraction and many
+            # model outputs emit for a negation, and an en/em dash is a sign in copy too. Left
+            # to the punctuation fold these became the same separator as a space, so the pair
+            # again folded to one statement and Guard 1 answered `entailment` over it.
+            ("The delta is \u22125 units.", "The delta is 5 units."),
+            ("The delta is \u20145 units.", "The delta is 5 units."),
+            ("The delta is - 5 units.", "The delta is 5 units."),
         ],
-        ids=["decimal-pct", "decimal", "negative-sign", "hyphen-range"],
+        ids=["decimal-pct", "decimal", "negative-sign", "hyphen-range",
+             "unicode-minus", "em-dash-minus", "spaced-sign"],
     )
     def test_two_DIFFERENT_NUMBERS_are_not_the_same_statement(
             self, a: str, b: str) -> None:

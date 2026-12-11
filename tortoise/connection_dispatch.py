@@ -2237,7 +2237,14 @@ _CROSS_SOURCE_PROVENANCE = (
 
 #: A number, with its sign and decimal point: stashed WHOLE before punctuation folding so
 #: that ``-5``/``5`` and ``1.5``/``15`` cannot collide (see :func:`_ordered_identity`).
-_NUMBER = re.compile(r"[-+]?\d+(?:\.\d+)?")
+_NUMBER = re.compile(r"[-+]?\s?\d+(?:[.,]\d+)?")
+
+#: ⛔ EVERY MINUS GLYPH IS A SIGN, not punctuation (#15808 gate review, measured). PDF/OCR
+#: extraction and model output emit ``\u2212`` for a negation, and an en/em dash is a sign
+#: in copy too. Left to the ``[^\w\s]`` fold they became the same separator as a space, so
+#: ``−5``/``–5``/``—5``/``- 5`` all folded onto ``5`` — the silent-agreement defect the number
+#: stash exists to close, on the spelling a lot of real text actually uses.
+_DASHES = re.compile(r"[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]")
 
 #: The placeholder :func:`_ordered_identity` restores — alphanumeric only, so it survives
 #: the ``[^\w\s]`` fold it is placed inside, and space-padded so two stashed numbers never
@@ -2278,7 +2285,7 @@ def _ordered_identity(text: object) -> str:
         kept.append(m.group(0))
         return f" zk{len(kept) - 1}z "
 
-    marked = _NUMBER.sub(_stash, str(text or "").lower())
+    marked = _NUMBER.sub(_stash, _DASHES.sub("-", str(text or "").lower()))
     folded = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", marked)).strip()
     return _STASHED.sub(lambda m: kept[int(m.group(1))], folded)
 
