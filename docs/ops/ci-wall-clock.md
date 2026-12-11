@@ -396,7 +396,7 @@ paragraph above records: the pre-phase watchdog went `10 m → 5 m` in the `27 m
 SNAPSHOTS OF DIFFERENT MAPS, so each is named here with its OWN — attributing both to one of them is how
 a reader who checks the other finds a different minute and stops trusting either: the
 `config/ci-surfaces.yml` HEADER BLOCK carries the trio as a DATED SNAPSHOT of the 2026-11-30 map (its
-own words: `S=12 packs the same map to 27 m`), and the `test_demo_session_read_exclusion_8290.py`
+own words, wrapped across two comment lines: `S=12 packs the` … `same map to 27 m`), and the `test_demo_session_read_exclusion_8290.py`
 ROW carries it as a snapshot of the 2026-12-07 sweep head — its own words,
 `AT THE 2026-12-07 SWEEP HEAD`, a **32 m** emission. NEITHER is a second reading of the shipped tree: that tree emits
 **31 m** on a `5 m` pre-phase, so the row above (**57.6 m / 86.5 m / 3.5 m**,
