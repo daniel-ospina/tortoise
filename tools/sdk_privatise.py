@@ -2519,29 +2519,21 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
     `from _surface import *` binds every name in that module's `__all__`, `"__all__"`
     included, and produces no `__all__` node at all — so it is refused too (#15860 review).
 
-    ⛔ THE PART THIS CANNOT CLOSE, stated ACCURATELY rather than claimed away. What IS refused:
-    every member of the dynamic family reached by name or through one hop of aliasing
-    (`_e = exec`, `from builtins import exec as _e`, `_f = builtins.exec`), and
-    `getattr(m, "__al" + "l__")`, whose name argument need not be a literal.
+    ⛔ WHAT THIS REFUSES IS A CLOSED SET; WHAT IT CANNOT CLOSE IS NOT ENUMERATED HERE.
+    Refused (each pinned by a row in `tests/test_sdk_privatise_sweep.py`): every non-`ast.Name`
+    binding of the name; every mutation of it; any chained assignment or annotation-only handling
+    it cannot replay; the exact string literal `"__all__"`; and every member of `_DYNAMIC_NAMES`
+    reached by name or through one hop of aliasing, whatever computed name is handed to it.
 
-    What is NOT refused, and no static reader can close, is any shape that reaches the name through
-    an identifier COMPUTED at runtime rather than a literal one. Each row below was measured
-    ANSWERING a stale set while `exec` gave another (all count-preserving, so the `SWEEP_NAMES`
-    floor is blind to them):
+    ⛔ Deliberately NOT a list of the escape shapes. Three successive spellings of this paragraph
+    were each falsified by a shape the previous one had not imagined — `__builtins__["exec"](…)`,
+    then `object.__setattr__(m, k, …)`, then `setattr(m, k, …)` which is REFUSED because `setattr`
+    is a recognised name while `object.__setattr__` is not — because an adversary's option set is
+    unbounded and prose that enumerates it is always one shape behind. The rule, in one line: a
+    computed identifier escapes only where the statement spells NO recognised name. Do not grow
+    this paragraph; add a refusal arm, and a row to the test, instead.
 
-        __builtins__[NAME](...)                              # a computed SUBSCRIPT key
-        object.__setattr__(m, k, [...])                      # k computed; NO subscript at all
-        type(m).__setattr__(m, k, [...])                     # same, via the metaclass
-        sys.modules[m].__dict__[k] = [...]                   # a computed dict KEY
-
-    ⛔ The boundary is NOT "a subscript", which two earlier spellings of this paragraph claimed.
-    Two of the four rows above contain no subscript at all, and the plainly-spelled ones ARE
-    refused: `__builtins__["exec"](...)` and `builtins.__dict__["get" "attr"](...)` (the
-    concatenation folds at COMPILE time, and its `"__all__"` argument then hits the exact-string
-    arm), as are `getattr(m, "__al" + "l__")` and `object.__setattr__(m, "__all__", …)`. The
-    escape is the COMPUTED identifier, and it does not matter which door it is carried through.
-
-    This is not a live exposure, and the reason is #4282 rather than the reader: `tortoise/__all__.py`
+    That is not a live exposure, and the reason is #4282 rather than the reader: `tortoise/__all__.py`
     is the TRUSTED input by design — hand-maintained on purpose — so anyone who can obfuscate a
     name in it can equally edit the list, which no reader grades (#15860).
 
