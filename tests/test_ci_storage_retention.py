@@ -523,6 +523,41 @@ class TestRunsDrain:
         assert gw.deletes("/actions/caches/")
         assert gw.deletes("/versions/")
 
+    def test_a_refusal_storm_is_bounded_by_the_cap_not_by_successes(self, monkeypatch):
+        """The cap must count ATTEMPTS. Counting successes let a refusal storm run
+        unbounded: every DELETE fails, `page_deletes` stays 0, the window advances, and the
+        pass walks all 30 pages. Measured before the fix: 3,000 DELETE attempts against a
+        `--max-deletes 400` (7.5x the cap) and a documented 1,000 requests/hour budget — at
+        the shipped 1 s pacing ~50 min, past `timeout-minutes: 30`, so the tick was killed
+        BEFORE the report was written and the verdict step never ran."""
+        pages = {"n": 0}
+
+        def every_delete_refused(method, path, *, token=None, timeout=60.0, retries=2):
+            if method == "DELETE":
+                return 500, {"message": "server error"}
+            if "/actions/runs" in path:
+                pages["n"] += 1
+                # Enough pages that a successes-only cap would walk every one of them.
+                return 200, {
+                    "workflow_runs": [
+                        _run(pages["n"] * 100 + i, "completed", "2026-11-01T00:00:00Z")
+                        for i in range(100)
+                    ]
+                }
+            return 200, []
+
+        monkeypatch.setattr(P, "_request", every_delete_refused)
+        monkeypatch.setattr(P, "_token", lambda: "t")
+        monkeypatch.setattr(P, "_pace", lambda: None)
+        report = P.prune_runs("o/r", token="t", keep_days=7, apply=True, max_deletes=400)
+        assert report["deleted"] == 0
+        attempts = report["failure_count"]
+        assert attempts <= 400, (
+            f"{attempts} DELETE attempts against a 400 cap — a refusal storm is unbounded "
+            "by successes, and the budget it burns is the repo token's"
+        )
+        assert report["truncated"] is True
+
     def test_an_open_pull_requests_runs_are_never_drained(self, gateway):
         """Deleting a run takes its CHECK-RUNS with it, so draining a live PR's history
         mutates the PR's check state — and a check-run the merge rail cannot resolve is
@@ -694,6 +729,29 @@ class TestCacheBound:
         )
         with pytest.raises(P.Unmeasured):
             P.prune_caches("o/r", token="t", apply=True)
+
+    def test_a_cache_refusal_storm_is_bounded_by_the_cap_not_by_successes(self, gateway):
+        """Same shape as the runs cap: `projected` never decreases and `evicted` never
+        rises when the DELETE is refused, so a successes-only bound walks every candidate.
+        60 caches with `--cache-keep-min 40` allows 20 evictions; the refusals must not
+        become 60 attempts against the repo token's 1,000 requests/hour."""
+        entries = [_cache(i, f"c{i}", 10**9, OLD) for i in range(1, 61)]
+        gw = gateway(
+            {
+                ("GET", "/actions/cache/usage"): (
+                    200,
+                    {"active_caches_size_in_bytes": 11 * 1024**3, "active_caches_count": 60},
+                ),
+                ("GET", "/actions/caches"): (200, {"total_count": 60, "actions_caches": entries}),
+                ("DELETE", "/actions/caches"): (500, {"message": "server error"}),
+            }
+        )
+        report = P.prune_caches("o/r", token="t", apply=True, target_bytes=1, keep_min=40)
+        assert report["evicted"] == 0
+        assert report["failure_count"] <= 20, (
+            f"{report['failure_count']} DELETE attempts against a 20-eviction cap"
+        )
+        assert len(gw.deletes()) <= 20
 
     def test_the_keep_min_floor_caps_the_sweep(self, gateway):
         entries = [_cache(i, f"c{i}", 10**9, OLD) for i in range(1, 6)]
