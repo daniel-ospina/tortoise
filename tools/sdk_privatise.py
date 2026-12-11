@@ -2485,9 +2485,11 @@ def approved_methods(rev: str | None = None) -> set[str]:
                     return set(ast.literal_eval(node.value)) - {"Tortoise"}
                 except (ValueError, TypeError):
                     # A COMPUTED `__all__` (a call, a name, a comprehension) is not a literal.
-                    # Fall through to the refusal below instead of letting ValueError escape: in
-                    # this tool exit 1 means "typed references survive", so an uncaught exception
-                    # would report a malformed historical declaration as a SWEEP FAILURE.
+                    # Fall through to the refusal below instead of letting ValueError escape: exit 1
+                    # here is the check's FAILURE VERDICT (of which "typed references survive" is
+                    # only one arm, beside the two CANNOT-ANSWER returns), so an uncaught exception
+                    # would report a malformed historical declaration as a sweep verdict rather
+                    # than as an unreadable tree.
                     break
         raise SystemExit(
             f"no top-level `__all__` literal in tortoise/__all__.py at {rev!r} — the approved "
