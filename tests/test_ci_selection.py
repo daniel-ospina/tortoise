@@ -19567,12 +19567,21 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         `false == !cancelled()` is the same value — both TRUE exactly when the run IS
         cancelled). Every one of those is a measured fail-open, not a precaution.
 
+        CERTIFICATION IS POSITIVE: a `cancelled()` term is accepted only as the exact
+        `!`-negated conjunct, after redundant grouping is stripped. A gate is refused
+        because it is NOT that shape — not because a heuristic failed to notice a
+        hazard. See the block below each branch for the spellings that made that
+        necessary.
+
         `always() && !cancelled()` is cancellation-SAFE and is refused anyway: the
         census keeps ONE spelling so the `grep 'always()'` audit stays clean and a
         later edit that drops the `!cancelled()` term cannot re-introduce the
         defect silently (#15856). The refusal says so, and never claims such a
         gate can start on a cancelled run.
         """
+        # The comparison / relational operator set. `!` binds tighter than all of
+        # them, so any of these binding to the `cancelled()` term can invert it.
+        _CMP = r"(?:===|!==|==|!=|<=|>=|<|>)"
         if re.search(r"\balways\s*\(", gate, re.IGNORECASE):
             return "always()"
         # ⛔ `||` IS REFUSED AS AN EXPRESSION, not term by term (#15865 review
@@ -19602,130 +19611,115 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
             # that were not in their expression (the #12069 class). `!success()` is
             # true on a cancelled run, and bare `failure()` is true on the
             # failed-then-cancelled shape, so both stay refused.
-            if (re.search(r"\bfailure\s*\(", gate, re.IGNORECASE)
-                    or re.search(r"!\s*\(*\s*success\s*\(", gate, re.IGNORECASE)):
+            if re.search(r"\bfailure\s*\(", gate, re.IGNORECASE):
+                return "no-cancelled-term"
+            # `success()` is safe only as a PLAIN conjunct: it is false on a cancelled
+            # run, so negating it, or comparing it, can invert that. Refusing only
+            # `!success()` was not closed under equivalence — `success() == false`,
+            # `success() != true` and `!((success()))` are the same value and were
+            # certified (#15865 cycle 10, P2, each measured GREEN).
+            if re.search(r"\bsuccess\s*\(", gate, re.IGNORECASE) and (
+                    re.search(r"!\s*(?:\(\s*)*success\s*\(", gate, re.IGNORECASE)
+                    or re.search(_CMP + r"\s*(?:\(\s*)*success\s*\(",
+                                 gate, re.IGNORECASE)
+                    or re.search(r"\bsuccess\s*\(\s*\)\s*" + _CMP,
+                                 gate, re.IGNORECASE)):
                 return "no-cancelled-term"
             return None
-        # Polarity is counted ACROSS parentheses, NEVER by adjacency. A juxtaposed
-        # `!!` collapse reads `!(!cancelled())` as NEGATED when it is the bare
-        # `cancelled()` (a FAIL-OPEN), and `!(cancelled())` as unnegated when it is
-        # the safe negation (a false red) — both measured on this arm (#15865
-        # review, P3). Walk backwards from each `cancelled(` over whitespace and
-        # parens and count the `!`s.
-        #
-        # ⛔ BUT A BACKWARD `!` COUNT ALONE IS STILL A FAIL-OPEN, because the `!`
-        # may scope over MORE than the call (#15865 review cycle 5, P1, measured).
-        # `!(cancelled() && X)` is `!cancelled() || !X` — TRUE on a cancelled run
-        # whenever `X` is false. So every `(` the walk consumes must be closed by a
-        # `)` IMMEDIATELY after the call's own closing paren. That is what makes the
-        # negation's SCOPE provably just the call — `!(cancelled())` and
-        # `!((cancelled()))` pass, `!(cancelled() && X)` fails closed.
-        #
-        # ⛔ AND THE RIGHT-HAND SIDE MUST BE INSPECTED TOO (#15865 cycle 6, P2,
-        # measured GREEN). A comparison applied to the negated call never enters the
-        # backward walk: `!cancelled() == false` is `(!cancelled()) == false`, which
-        # is TRUE on a cancelled run, and `!cancelled() != true` likewise. So the
-        # forward cursor must not continue into `==`/`!=` either. This is the house
-        # rule the old comment claimed existed but never implemented.
-        #
-        # An unbalanced or unparseable term fails closed too: this guard's unsafe
-        # direction is GREEN.
-        # The comparison / relational operator set, used both to CLASSIFY a refusal
-        # (`!(cancelled() == false)` wraps a comparison, not a conjunction) and to
-        # detect one binding to the term on either side.
-        _CMP = r"(?:===|!==|==|!=|<=|>=|<|>)"
-        for call in calls:
-            open_idx = gate.find("(", call.start())
-            close_idx = None
-            depth = 0
-            for j in range(open_idx, len(gate)):
-                if gate[j] == "(":
-                    depth += 1
-                elif gate[j] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        close_idx = j
-                        break
-            if close_idx is None:
-                return "unbalanced"
-            negations = 0
-            closes = close_idx + 1
-            leftmost = call.start()
-            neg_end = None
-            i = call.start() - 1
-            while i >= 0:
-                ch = gate[i]
-                if ch in " \t\r\n":
-                    i -= 1
-                elif ch == "!":
-                    negations += 1
-                    if neg_end is None:
-                        # Where the NEGATED OPERAND ends — the point any comparison
-                        # would bind at, after the call's own scope.
-                        neg_end = closes
-                    i -= 1
-                elif ch == "(":
-                    # ⛔ `!(` IS THE NEGATION'S OWN PARENTHESIS; A BARE `(` IS AN
-                    # ENCLOSING GROUP (#15865 cycle 8, P3, measured). Conflating them
-                    # refused `${{ (!cancelled() && X) }}` as a fail-open when it is
-                    # SAFE — on a cancelled run `!true` is false, so `false && X` is
-                    # false and the step does not start — and told its author a hazard
-                    # that was not there (the #12069 class). Only `!(` puts the rest of
-                    # the group INSIDE the negation.
-                    j = i - 1
-                    while j >= 0 and gate[j] in " \t\r\n":
-                        j -= 1
-                    if j >= 0 and gate[j] == "!":
-                        while closes < len(gate) and gate[closes] in " \t\r\n":
-                            closes += 1
-                        if closes >= len(gate) or gate[closes] != ")":
-                            # The `!` wraps MORE than `cancelled(...)`. Name WHICH, so
-                            # the message never describes a conjunction that is not
-                            # there — `!(cancelled() == false)` wraps a COMPARISON.
-                            suffix = gate[close_idx + 1:]
-                            return ("scope-comparison"
-                                    if re.match(_CMP, suffix.lstrip())
-                                    else "scope-conjunction")
-                        closes += 1
-                    else:
-                        # Enclosing group: skip past ITS own matching `)`, so the walk
-                        # can keep looking for an outer `!`.
-                        depth2 = 1
-                        while closes < len(gate) and depth2:
-                            if gate[closes] == "(":
-                                depth2 += 1
-                            elif gate[closes] == ")":
-                                depth2 -= 1
-                            closes += 1
-                        if depth2:
-                            return "unbalanced"
-                    i -= 1
-                else:
+        # ⛔ CERTIFY BY POSITIVE GRAMMAR, NOT BY ABSENCE OF A DETECTED HAZARD
+        # (#15865 cycle 10, P2). Four earlier cycles each closed one bad spelling with
+        # a cursor and opened another: a backward `!` count, then a scope check, then a
+        # comparison test on one side, then on both, then on all three cursors — and
+        # cycle 10 MEASURED `!((cancelled() && x))` and `((!cancelled()) == false)`
+        # certifying GREEN through the gaps between them, because every one of those
+        # arms asks "did I SEE a hazard", and a paren it did not model answers no.
+        # The question is therefore inverted: a `cancelled()` term may appear ONLY as a
+        # `!`-negated conjunct whose operand is exactly the call. Everything else fails
+        # closed, including shapes nobody has thought of yet.
+        _NEG_TERM = re.compile(
+            r"^!\s*(?:\(\s*)*cancelled\s*\(\s*\)\s*(?:\)\s*)*$", re.IGNORECASE)
+
+        def _strip_grouping(expr: str) -> str:
+            """Drop parentheses that wrap the WHOLE expression, repeatedly."""
+            expr = expr.strip()
+            while len(expr) >= 2 and expr.startswith("(") and expr.endswith(")"):
+                depth, wraps = 0, True
+                for k, ch in enumerate(expr):
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                        if depth == 0 and k != len(expr) - 1:
+                            wraps = False
+                            break
+                if not wraps:
                     break
-                leftmost = i + 1
-            if negations % 2 == 0:
-                # Bare `cancelled()` — `failure() || cancelled()` included — or an
-                # even negation count, which is the same truth value.
+                expr = expr[1:-1].strip()
+            return expr
+
+        def _conjuncts(expr: str) -> list[str]:
+            """Split on TOP-LEVEL `&&` only, so a `&&` inside a group stays inside it."""
+            out, cur, depth, k = [], "", 0, 0
+            while k < len(expr):
+                ch = expr[k]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                if depth == 0 and expr[k:k + 2] == "&&":
+                    out.append(cur)
+                    cur = ""
+                    k += 2
+                    continue
+                cur += ch
+                k += 1
+            out.append(cur)
+            return out
+
+        def _refusal(expr: str) -> str | None:
+            """None iff every `cancelled()` in `expr` is a `!`-negated conjunct term."""
+            # ⛔ UNWRAP GITHUB'S `${{ \u2026 }}` FIRST. Every gate in the workflow carries it,
+            # and without this the expression starts with `$` rather than the term, so
+            # the anchoring below refuses the gate this PR itself installs (measured:
+            # `${{ !cancelled() && github.event_name == 'pull_request' }}` came back as
+            # `scope-conjunction`). Applied at every depth, because the recursion below
+            # hands back wrapped pieces too.
+            expr = expr.strip()
+            _wrapped = re.match(r"^\$\{\{(.*)\}\}$", expr, re.DOTALL)
+            if _wrapped:
+                expr = _wrapped.group(1).strip()
+            expr = _strip_grouping(expr)
+            pieces = _conjuncts(expr)
+            if len(pieces) > 1:
+                for piece in pieces:
+                    if "cancelled" not in piece.lower():
+                        continue
+                    why = _refusal(piece)
+                    if why is not None:
+                        return why
+                return None
+            if "cancelled" not in expr.lower():
+                return None
+            term = expr.strip()
+            if _NEG_TERM.match(term):
+                return None
+            # Not the certified term — name the ACTUAL fault, so the message never
+            # describes a shape the gate does not have (#15865 cycle 6/8, P3).
+            low = term.lower()
+            neg_at = low.find("!")
+            if neg_at < 0:
                 return "not-negated"
-            # ⛔ `!` BINDS TIGHTER THAN EVERY COMPARISON AND RELATIONAL OPERATOR, so a
-            # comparison binding to the negated term can invert it. THREE cursors must
-            # all be tested, and this is the arm that keeps getting traded off
-            # (#15865 cycles 7-9, each measured):
-            #   * LEFTMOST — the consumed head, for `false == !cancelled()`;
-            #   * `neg_end` — the end of the NEGATED OPERAND, for `!cancelled() == false`
-            #     and `(!cancelled() == false)`;
-            #   * `closes` — the end of any ENCLOSING GROUP, for `(!cancelled()) == false`.
-            # Cycle 8 moved the right-hand test from `closes` to `neg_end` to fix the
-            # `(!cancelled() && X)` false red and SILENTLY LOST the grouped case; cycle
-            # 9 testing both loses neither. A `&&`/`||` boundary ends each search, which
-            # is why the shipped gates (`… == 'pull_request'`, `… != 'true'`) stay
-            # certified.
-            if (re.search(_CMP + r"\s*$", gate[:leftmost].rstrip())
-                    or any(re.match(_CMP, s.lstrip())
-                           for s in (gate[(neg_end if neg_end is not None
-                                           else close_idx + 1):], gate[closes:]))):
-                return "comparison"
-        return None
+            if re.search(_CMP + r"\s*$", term[:neg_at].rstrip()):
+                return "comparison"            # comparison BEFORE the term
+            after = re.sub(r"^cancelled\s*\(\s*\)", "",
+                           term[low.index("cancelled"):], flags=re.IGNORECASE)
+            core = re.sub(r"^[)\s]+", "", after)
+            if re.match(_CMP, core):
+                return "comparison"            # comparison AFTER the term
+            return ("scope-comparison" if re.match(_CMP, core.lstrip("("))
+                    else "scope-conjunction")
+
+        return _refusal(gate)
 
     # ⛔ THE ARMS THIS GUARD KEEPS TRADING OFF, PINNED (#15865 cycles 7-9). Each of the
     # last three cycles fixed one spelling by breaking another, and NOTHING in the file
@@ -19756,6 +19750,17 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         ("!success()", False),
         ("always() && !cancelled()", False),   # house rule, safe, one spelling only
         ("!cancelled() || failure()", False),  # house rule: a disjunction cannot be certified
+        # cycle-10 additions: the redundant-grouping and success-equivalence fail-opens.
+        ("!((cancelled()))", True),             # redundant grouping is the SAME term
+        ("((!cancelled()))", True),
+        ("success() && github.event_name == 'push'", True),
+        ("(!cancelled()) == false", False),     # comparison on a GROUPED negation
+        ("!((cancelled() && x))", False),        # redundant parens around a conjunction
+        ("!((cancelled() == false))", False),    # redundant parens around a comparison
+        ("success() == false", False),           # same value as the refused !success()
+        ("!( ( success()) )", False),            # spaced nested parens, same value
+        ("(false == success())", False),
+        ("!success()", False),
         ("!cancelled() == false", False),      # comparison AFTER the term
         ("false == !cancelled()", False),      # comparison BEFORE the term
         ("(!cancelled()) == false", False),    # comparison on an ENCLOSING GROUP
