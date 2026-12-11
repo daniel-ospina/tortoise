@@ -1138,8 +1138,18 @@ def measure_org_live_storage(
     # measured with the same read as its siblings (a `GRAPH.MEMORY USAGE` on an
     # already-open handle — no DDL, no graph mint), which CANNOT understate, and
     # the divergence is reported once per pair instead of inferred from a log that
-    # says nothing. ⛔ The injected ``active_graphs=`` seam is exempt: it is a
-    # fixture, not a control plane, and its names are the whole story it tells.
+    # says nothing. ⛔ THE SNAPSHOT POPULATION MOVES WITH IT, or `peek` keeps
+    # serving a COMPLETE-LOOKING sum that omits the live graph (review cycle 7,
+    # P2): `peek_org_live_storage` walks `_live_names_cache`, so leaving that tuple
+    # at the enumeration's value let the capacity notice and the health report
+    # publish a total up to that graph's size short of the figure the gate refuses
+    # on — the same divergence one layer in, dressed as a measured green.
+    # ⛔ The injected ``active_graphs=`` seam is exempt: it is a fixture, not a
+    # control plane, and its names are the whole story it tells. ⛔ This block runs
+    # AFTER the `not names` early return, so an org whose control plane enumerates
+    # NOTHING still falls back to the ledger: the claim above is about a
+    # POPULATION THAT EXISTS and leaves out the live graph, not about an
+    # enumeration that failed to answer.
     if active_graphs is None:
         live_graph = str(getattr(proj, "graph_name", "") or "")
         if live_graph and live_graph not in names:
@@ -1154,6 +1164,12 @@ def measure_org_live_storage(
                     "is unexpected, the control plane and the door disagree "
                     "about the target", org, live_graph)
             names.append(live_graph)
+            # The snapshot population follows the measured one, keeping the
+            # enumeration's own stamp so this does not re-freshen the TTL.
+            with _live_cache_lock:
+                entry = _live_names_cache.get(org)
+                stamp = entry[0] if entry is not None else time.monotonic()
+                _live_names_cache[org] = (stamp, tuple(names))
 
     # ⛔ NEVER CONSTRUCT A PROJECTION HERE (see the guard at the top of this
     # function, which is what makes that a guarantee rather than a hope):

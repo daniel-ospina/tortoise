@@ -861,6 +861,47 @@ def test_the_write_door_opens_the_projection_the_live_meter_needs(monkeypatch):
     assert reading.per_graph_mb == {GRAPH: 123.0}
 
 
+def test_an_unopenable_projection_warns_ONCE_and_then_only_debugs(caplog):
+    """⛔ One WARNING per process, per-attempt detail at DEBUG (review cycle 6, P3).
+
+    Nothing caches the attach failure — `_get_proj` leaves `_proj` `None` — so a
+    wedged engine would otherwise emit a WARNING WITH A TRACEBACK on every gated
+    write of every tenant, on the hot path, drowning the signal it exists to
+    give. This is the same latch `quota.py` uses for its sibling signal, and the
+    test seam (`reset_signal_state_for_tests`) clears it so the assertion does not
+    depend on test order.
+    """
+    import logging
+
+    from tortoise.allowance_gate import make_live_graph_storage_meter
+
+    class _DeadSDK:
+        _proj = None
+
+        def _get_proj(self):
+            raise RuntimeError("engine unreachable")
+
+    meter = make_live_graph_storage_meter(_DeadSDK())
+    with caplog.at_level(logging.DEBUG, logger="tortoise.allowance_gate"):
+        meter(ORG)
+        meter(ORG)
+        meter(ORG)
+
+    warnings = [
+        record for record in caplog.records
+        if record.levelno >= logging.WARNING
+        and "could not open the projection" in record.getMessage()
+    ]
+    assert len(warnings) == 1, (
+        f"the attach failure warned {len(warnings)}x — a wedged engine would "
+        "flood the hot path with one traceback per gated write")
+    assert any(
+        record.levelno == logging.DEBUG
+        and "still cannot be opened" in record.getMessage()
+        for record in caplog.records), (
+        "the repeated failures must stay observable at DEBUG")
+
+
 def test_the_kill_switch_restores_the_ledger_meter_and_opens_nothing(monkeypatch):
     """`TORTOISE_LIVE_GRAPH_METER=0` is the pre-#15822 path, byte for byte.
 
@@ -1113,7 +1154,21 @@ def test_the_org_total_never_omits_the_graph_the_door_writes(monkeypatch):
     assert combined.total_mb >= live.reading().total_mb + listed.reading().total_mb, (
         "the combined org total must be the sum INCLUDING the live graph")
 
+    # ⛔ THE SNAPSHOT THE CAPACITY NOTICE AND THE HEALTH REPORT READ MUST AGREE
+    # (review cycle 7, P2). `peek_org_live_storage` walks the SNAPSHOT population
+    # (`_live_names_cache`), not the measured list, so a names tuple left at the
+    # enumeration's value serves a complete-LOOKING sum that omits the live graph
+    # — the notice and the gate would then disagree about the same org, and the
+    # health report would call a refused store "open".
+    from tortoise.graph_storage import peek_org_live_storage
 
+    peeked, peeked_per_graph = peek_org_live_storage(ORG)
+    assert peeked is not None and peeked.ok, peeked
+    assert peeked.total_mb == combined.total_mb, (
+        "the notice's cached snapshot understates the figure the gate refuses "
+        f"on ({peeked.total_mb} vs {combined.total_mb})")
+    assert live.name in peeked_per_graph, (
+        "the snapshot omitted the graph the door writes")
 
 
 def test_a_broken_live_read_enforces_the_ledger_it_falls_back_to(monkeypatch):
