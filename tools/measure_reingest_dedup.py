@@ -107,9 +107,8 @@ from __future__ import annotations
 
 import sys
 
-# #5128: refuse a <3.12 interpreter before the imports below — this file has a
-# module-level `from datetime import UTC`, which an older interpreter cannot
-# import (D9 shape).
+# #5128: refuse a <3.12 interpreter before the imports below — a module-level
+# 3.11+-only import (`from datetime import UTC`) would fail first (D9 shape).
 #
 # `print` + `SystemExit(2)`, NOT `SystemExit(<message>)`: a bare message exits 1,
 # which this file documents as "the run itself broke" — an environment refusal
