@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -537,20 +538,73 @@ def test_a_real_projection_evicts_under_the_ENFORCING_handle_guard(monkeypatch):
 
 def test_org_quota_state_is_strictly_read_only_even_when_armed(wiring,
                                                               monkeypatch):
-    """⛔ A health poll must never delete: `make_room=None`, explicitly.
+    """⛔ A health poll must never delete, and must never OPEN a projection.
 
     The report re-states the gate's decision (so an over-cap org reads `closed`,
-    not `open`), but it is not a write door and must not pay for — or perform —
-    an eviction on every poll.
+    not `open`), but it is not a write door: it must not perform an eviction, and
+    — review P2 — it must not measure either. Constructing the projection runs
+    `_auto_health_recover()` (which CREATES a missing graph) and
+    `_ensure_indexes()` (schema DDL), so a poll holding the LIVE meter would mint
+    graphs and run DDL for every org it reports on. The report reads the cache the
+    write door populated instead. This test's old shape could not see that: its
+    fake SDK already had `_proj` set, so no attach was ever possible.
     """
     monkeypatch.setenv(EVICTION_ARMED_ENV, "1")
     graph = wiring["graph"]
     before = graph.node_count
 
-    report = org_quota_state(_limits(max_graph_storage_mb=70), "points",
-                             sdk=wiring["sdk"])
+    class _ColdSDK:
+        """The production shape for a poll: nothing has opened the projection."""
 
-    assert report["state"] == "closed", report
+        def __init__(self) -> None:
+            self._proj = None
+            self.opened = 0
+
+        def _get_proj(self):  # pragma: no cover — it must never be reached
+            self.opened += 1
+            raise AssertionError(
+                "the read-only quota report opened a projection (DDL + a "
+                "possible graph mint on a health poll)")
+
+    cold = _ColdSDK()
+    # No limit at all: the gate would never consult the storage dimension here,
+    # which is the population the defect was measured on.
+    unreported = org_quota_state(_limits(), "points", sdk=cold)
+    assert cold.opened == 0, "the report opened a projection with no cap to check"
+    assert unreported["state"] in {"open", "not_applicable"}, unreported
+
+    # A COLD cache with a cap configured: the report cannot measure, so it must
+    # SAY the dimension is unmeasured rather than present a measured `open`.
+    cold_cache = org_quota_state(_limits(max_graph_storage_mb=70), "points",
+                                 sdk=cold)
+    assert cold.opened == 0, "the report opened a projection to check a cap"
+    assert cold_cache["state"] == "open", cold_cache
+    assert cold_cache.get("dimension_unmeasured") == "graph_storage", cold_cache
+
+    # A WARM cache (what the write doors populate) is the arm the report is for:
+    # it reads the same figure the gate refuses on, with no projection at all.
+    from tortoise import graph_storage as gs
+
+    # BOTH active graphs, or the org total is understated and the report would
+    # read `open` for a different reason than the one under test.
+    live_graphs = list(wiring["db"].graphs.values())
+    for active in live_graphs:
+        gs._live_cache[(ORG, active.name)] = (time.monotonic(), active.reading())
+    gs._live_names_cache[ORG] = (
+        time.monotonic(), [active.name for active in live_graphs])
+    try:
+        report = org_quota_state(_limits(max_graph_storage_mb=70), "points",
+                                 sdk=cold)
+        assert cold.opened == 0, "the report opened a projection on a warm cache"
+        assert report["state"] == "closed", report
+        assert report.get("dimension_unmeasured") is None, report
+        # The refused FIGURE is the cached one (110 MB: both active graphs), which
+        # is what proves the report read the cache rather than guessing.
+        assert report.get("dimension_used") == 110.0, report
+    finally:
+        gs._live_cache.clear()
+        gs._live_names_cache.clear()
+
     assert graph.node_count == before, "the read-only report evicted nodes"
     assert graph.deleted == []
     assert wiring["state"]["invalidated"] == []

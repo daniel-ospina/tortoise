@@ -310,6 +310,18 @@ def test_the_narrowing_is_declared_and_named_by_the_scope():
         assert _raw_query_lane_permit() is None, (
             "the eviction window opened the PUBLIC raw-query lane — the "
             "hidden-door class #9391 closes")
+        # ⛔ AND IT HOLDS WHEN A NESTED LANE SHADOWS THE REASON. The set-based
+        # test alone reads only the INNERMOST reason, so a lane opened inside the
+        # pass (`schema-ddl`, a restore leg) would re-open the door. This is the
+        # same shadowing hole the replay window closed, and it is why the scope
+        # carries `_RAW_QUERY_CLOSED_DEPTH` as well.
+        with _graph_metadata_write_scope("schema-ddl"):
+            assert _CACHE_WRITE_AUTHORIZED.get() == "schema-ddl", (
+                "the nested lane did not shadow the reason, so this arm is "
+                "vacuous")
+            assert _raw_query_lane_permit() is None, (
+                "a lane nested inside the eviction window re-opened the "
+                "PUBLIC raw-query lane")
 
 
 def test_the_lane_name_branch_narrows_without_a_window(armed_sdk, monkeypatch):

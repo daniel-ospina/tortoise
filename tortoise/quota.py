@@ -2123,24 +2123,54 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
     # `open` for a tenant whose every write was refused — the exact false PASS
     # this report exists to remove, and it was caught in fresh review of #12426.
     try:
-        # #15822: the LIVE meter (active-graph measurement, 60 s cache) — and
-        # ⛔ NO make-room hook: this report is strictly READ-ONLY, so it passes
-        # ``make_room=None`` explicitly rather than relying on the default.
-        from .allowance_gate import enforce_allowances, make_live_graph_storage_meter
+        # #15822: the LIVE figure — but READ-ONLY, and that is a decided trade-off.
+        # ⛔ NO PROJECTION, NO DDL ON THIS PATH. The live meter attaches a
+        # `FalkorProjection` when it needs a reading, and constructing one runs
+        # `_auto_health_recover()` (which CREATES a missing graph) and
+        # `_ensure_indexes()` (schema DDL) — so a health POLL holding the live
+        # meter would mint graphs and run DDL for every org it reports on, on the
+        # `QUOTA_STATE_TIMEOUT` path (#10749, review P2). The cache-only seam is
+        # the same instrument the write door populated and the capacity notice
+        # reads, so the report still cannot disagree with the gate; what it does
+        # NOT do is measure. A COLD cache therefore reports this dimension as
+        # UNMEASURED, which is `#13102`'s `unmeasured_is_unarmed` — the gate's own
+        # declared answer when it holds no reading — rather than a borrowed
+        # figure from an instrument the gate no longer acts on.
+        from .allowance_gate import (
+            enforce_allowances,
+            make_cached_graph_storage_meter,
+        )
     except Exception as exc:  # noqa: BLE001, RUF100 — the gate refuses in this state
         return _refused(
             f"the allowance gate is unavailable ({type(exc).__name__}: "
             f"{bounded_reason(str(exc))}) and the write gate treats that as a refusal")
-    # ⛔ MEASURED ONCE AND REUSED. The meter is 60 s-cached, but a cold call is
-    # N engine round trips, and this report would otherwise ask for the same
-    # reading twice (once for the gate, once for the breakdown). The SAME
-    # reading object is handed to both.
-    storage_meter = make_live_graph_storage_meter(sdk)
+    # ⛔ MEASURED AT MOST ONCE AND REUSED. The SAME reading object is handed to
+    # both the gate and the breakdown, so the report cannot answer two questions
+    # with two figures.
+    storage_meter = make_cached_graph_storage_meter()
     try:
         storage_reading = storage_meter(org_id)
     except Exception:
         storage_reading = None
     breakdown = getattr(storage_reading, "per_graph_mb", None)
+    # ⛔ WHEN A CAP IS CONFIGURED AND THE CACHE IS COLD, THE REPORT SAYS SO.
+    # This path cannot measure (that would open a projection — the recorded
+    # read-only decision above), so the storage dimension is UNMEASURED here and
+    # the gate's own semantic for that is `unmeasured_is_unarmed` → the write is
+    # SERVED. Reporting `open` alone would read as a measured green, which is the
+    # false PASS this report exists to remove (#12426), so the dimension is named
+    # in the payload instead of being silently absent.
+    dimension_unmeasured = None
+    if (storage_reading is None
+            and limits.get("max_graph_storage_mb") is not None):
+        dimension_unmeasured = _GRAPH_STORAGE_DIMENSION
+
+    def _finish(payload: dict) -> dict:
+        payload = _with_dimension_breakdown(payload, breakdown)
+        if dimension_unmeasured:
+            payload = dict(payload)
+            payload["dimension_unmeasured"] = dimension_unmeasured
+        return payload
     try:
         enforce_allowances(
             limits, org_id=org_id, resource=resource,
@@ -2232,10 +2262,10 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
         # enforces is cost with no answer behind it (fresh review of #12426).
         # `points_limit: None` is what says "unlimited", so `points_used: None`
         # is not ambiguous with a failed read.
-        return _with_dimension_breakdown(
+        return _finish(
             {"resource": resource, "state": "open", "points_used": None,
              "points_limit": None, "points_remaining": None, "error": None,
-             **_NO_DIMENSION_FACTS}, breakdown)
+             **_NO_DIMENSION_FACTS})
     try:
         runner = count_runner or _bounded_resource_count
         used = runner(org_id, resource, sdk=sdk, timeout=timeout)
@@ -2261,17 +2291,17 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
             f"the {resource!r} count returned {type(used).__name__}, which is "
             f"not a count")
     if used >= limit:
-        return _with_dimension_breakdown(
+        return _finish(
             {"resource": resource, "state": "closed", "points_used": used,
              "points_limit": limit,
              # A live over-cap tenant is the case this exists for, so clamp: a
              # negative "remaining" is not a headroom, it is a subtraction.
              "points_remaining": 0, "error": None,
-             **_NO_DIMENSION_FACTS}, breakdown)
-    return _with_dimension_breakdown(
+             **_NO_DIMENSION_FACTS})
+    return _finish(
         {"resource": resource, "state": "open", "points_used": used,
          "points_limit": limit, "points_remaining": limit - used,
-         "error": None, **_NO_DIMENSION_FACTS}, breakdown)
+         "error": None, **_NO_DIMENSION_FACTS})
 
 
 def reset_quota_state_worker() -> None:
