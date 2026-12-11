@@ -8287,7 +8287,8 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
 # FastMCP derives the `x-fastmcp-wrap-result` envelope from THIS annotation.
 # MEASURED: on fastmcp 3.4.6 a BARE `-> list` still got the envelope
 # (`{"result": {"type": "array", "items": {}}}`), and on fastmcp 4.2.6 — the pin this
-# tree carries since #15311 — it derives NO output schema at all, so the door shipped
+# tree carried from #15311 until the 4.2.7 bump, and still measured so on 4.2.7 — it
+# derives NO output schema at all, so the door shipped
 # a bare text block instead of `{"result": [...]}`: the #10085 shape, where a caller
 # has to parse JSON twice and the failure arms lose the envelope the seam repairs.
 # `tests/test_mcp_wrap_envelope_error_8482.py`'s class sweep is what caught it (typed
