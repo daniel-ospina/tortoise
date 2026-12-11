@@ -4283,6 +4283,16 @@ surfaces:
   - test_14910_admission.py
   - test_14910_batch_normalisation.py
   - test_14910_connection_dispatch.py
+  # `#14198`: the lean 2-stage hybrid contradiction & supersession seam that
+  # REPLACED `#15646`'s handwritten attribution parser. Subject is the dispatch
+  # seam itself (`tortoise/connection_dispatch.py` and `tortoise/llm_choice.py`),
+  # which selects `core` — without this row a diff that can break the seam emits
+  # no test for it (`manifest drift: ['test_14198_hybrid_seam.py']`, the REQUIRED
+  # `manifest-integrity` leg, and `select()` never emits the file). Hermetic: the
+  # rung is a SCRIPTED model (a stub returning canned replies) and the no-model
+  # arm asserts the refusal, so there is no DB, no network and no provider key;
+  # `TORTOISE_TEST_CARVE_OUT=1` verified green and NOT carve_out-registered.
+  - test_14198_hybrid_seam.py
   - test_14910_pipeline_stages34.py
   - test_14911_layered_eval.py
   - test_14924_nand_constraint.py
@@ -11421,6 +11431,19 @@ surfaces:
   # re-spelled or reversed (`#14304` measured that shape on `ownedBy`). The embedded
   # engine is `TortoiseSDK(<tmp>/relations15642.db)`: no docker, no network, no model.
   - test_15642_operating_model_relations.py
+  # ⛔ NO ROW HERE — `test_15691_props_door_marks_dirty.py` is registered ONCE, in the
+  # `#15691` block ABOVE, beside its `#9649` sibling. It took TWO `main`-side commits to
+  # get there and the second made `--integrity` red on `main`: `67518b2a4e94f` (`#15817`)
+  # added the curated row ABOVE, then `e74c5ffa14be0` (`#15795`, the `#15007` path-filter)
+  # folded a SECOND identical row in at this site — measured on `main` as `duplicate
+  # entry 'test_15691_props_door_marks_dirty.py' at .surfaces.core[]`, which reds the
+  # REQUIRED `manifest-integrity` aggregate on every PR. The row ABOVE is the one kept:
+  # it carries the explanation for the FILE, and `#15007` folded the row in at all
+  # because a file in NO surface is in no leg (its arms ran nowhere while `--integrity`
+  # redded `main` at `701c209bd7` with `manifest drift: [...]`) — the same remedy the
+  # `test_10015_organisation_account.py` row records for the identical shape. Peer fix
+  # for the same duplicate row is `#15840`; whichever lands first, this site stays
+  # row-free.
   # #15691's props-door suite is registered ONCE, under `core:` above — measured
   # at this head, not asserted: `grep -c '^  - test_15691_props_door_marks_dirty.py'
   # config/ci-surfaces.yml` reads 1. ⛔ The duplicate that a textual auto-merge
