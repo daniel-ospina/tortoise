@@ -156,7 +156,13 @@ def _by_node_count(proj, per_node_mb: float):
     """
 
     def measure() -> GraphStorageReading:
-        rows = proj.g.query("MATCH (n) RETURN count(n)").result_set
+        # ⛔ COUNT THE DATA POPULATION, not every node. The residency marker
+        # (#15546) is a `:Meta` node the pass itself may create, and a
+        # whole-graph count made the byte target depend on whether the marker had
+        # been written yet — the marker was declared mid-pass to close a real
+        # read-side window, and this meter must not turn that fix into a failed
+        # target. The pass under test moves `:Point` nodes.
+        rows = proj.g.query("MATCH (n:Point) RETURN count(n)").result_set
         count = int(rows[0][0]) if rows else 0
         total = count * per_node_mb
         return GraphStorageReading(
@@ -177,29 +183,26 @@ def _fold(keys: list[str]) -> LedgerFold:
 
 
 @pytest.mark.skipif(not _has_falkor(), reason="redislite falkordb unavailable")
-def test_the_projection_handle_resolves_NOTHING_so_the_pass_is_a_no_op():
-    """⛔ The shape a caller would naturally pass, on a REAL projection.
+def test_a_PROJECTION_is_UNWRAPPED_so_the_natural_handle_evicts():
+    """#15822: the handle contract is now FIXED at the seam, not pushed to callers.
 
-    `make_room`'s docstring suggests `measure=lambda:
-    measure_projection_storage(proj)` — ⛔ that sentence documents the MEASURE
-    argument, not what to pass as the graph. The executor's statements are
-    written against a graph handle (`query(statement, params)`), and
-    `FalkorProjection.query` is `(cypher, **params)` — so a caller that hands
-    `make_room` the projection itself gets every candidate back UNRESOLVABLE, the
-    pass deletes nothing, and the report blames the pass bound instead. Measured:
-    2,000 nodes at 40 MB each, 0 removed.
+    Before `#15822` the shape a caller would naturally pass — the projection
+    itself — resolved NOTHING, because the executor's statements are written
+    against a graph handle (`query(statement, params)`) while
+    `FalkorProjection.query` is `(cypher, **params)`. `make_room` now unwraps
+    `getattr(graph, 'g', graph)` itself, so passing a `FalkorProjection` is the
+    SUPPORTED form and the pass really evicts. ⛔ The non-vacuity companion below
+    (a client handle with no graph `query`) keeps the `unresolvable` diagnosis
+    reachable, so this is a fixed seam rather than a disabled check.
     """
     proj = _proj_with(3)
     try:
         report = make_room(
             proj, target_mb=40.0, measure=_by_node_count(proj, 40.0),
             record_probe=lambda c: True, folded=_fold(["k0", "k1", "k2"]),
-            batch=10, max_passes=2, dry_run=False)
-        assert report.removed == 0, report.as_dict()
-        assert report.ok is False
-        # The diagnosis is the executor's, and it names the cause:
-        joined = " ".join(report.errors)
-        assert "unresolvable" in joined, report.errors
+            batch=10, max_passes=3, dry_run=False)
+        assert report.removed == 3, report.as_dict()
+        assert report.ok is True, report.as_dict()
     finally:
         proj.close()
 
@@ -341,11 +344,14 @@ def test_the_non_vacuity_arm_AFTER_a_REAL_sweep_blames_the_RECORD_gate():
 
 
 @pytest.mark.skipif(not _has_falkor(), reason="redislite falkordb unavailable")
-def test_the_non_vacuity_arm_on_the_PROJECTION_handle_is_UNRESOLVABLE():
+def test_a_CLIENT_handle_with_no_graph_query_is_UNRESOLVABLE():
     """The other side of the same distinction, so `cause` cannot be a constant.
 
-    A `0 removed` from the handle is NOT evidence about the record gate. Pinning
-    both answers is what makes `cause` a measurement rather than a label.
+    A `0 removed` from a handle that cannot answer `query(statement, params)` is
+    NOT evidence about the record gate. Pinning both answers is what makes
+    `cause` a measurement rather than a label. Since `#15822` unwraps a
+    `FalkorProjection`, the unresolvable shape is now the CLIENT handle — the
+    object below `select_graph`, which has no graph `query` at all.
     """
     tool = _tool()
     proj = _proj_with(3)
@@ -355,7 +361,7 @@ def test_the_non_vacuity_arm_on_the_PROJECTION_handle_is_UNRESOLVABLE():
             record.put("Point", key)
         held = tool._non_vacuity(
             proj, record, _fold(["k0", "k1", "k2"]), org_id="o", graph_id="g",
-            handle=proj, measure=_by_node_count(proj, 40.0))
+            handle=proj.db, measure=_by_node_count(proj, 40.0))
         assert held["removed"] == 0, held
         assert held["cause"] == "unresolvable", held
         assert "unresolvable" in " ".join(held["errors"]), held
