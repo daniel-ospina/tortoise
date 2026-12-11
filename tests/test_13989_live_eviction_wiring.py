@@ -74,9 +74,11 @@ NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 #: `heat()` against the wall clock: frozen `last_served_at` stamps age out of
 #: `PRODUCTION_HOT_FLOOR` (measured at +43 d: the served key becomes selectable
 #: and `assert "hot" not in graph.deleted` reds on `main` with no code change).
-#: `_usage()` therefore stamps with the clock too. `NOW` remains ONLY as a literal
-#: instant where a consumer reads it as data and nothing ages it (`as_of`, and the
-#: deliberately-old `last_served_at` a staleness test needs).
+#: `_usage()` therefore stamps with the clock too — there is NO frozen
+#: `last_served_at` anywhere in this file. `NOW` remains ONLY as a literal instant
+#: where a consumer reads it as data and nothing ages it: `as_of` (whose only
+#: would-be ager, `UsageReading.staleness_seconds`, has no caller) and the
+#: deliberately-stale `measured_at` the staleness arm builds from it.
 def _fresh_stamp() -> str:
     """A `measured_at` the REAL gate can age — the clock, never the frozen NOW."""
     return datetime.now(UTC).isoformat()
@@ -1292,19 +1294,25 @@ def test_an_over_budget_pin_declaration_refuses_the_sweep(wiring, monkeypatch):
     """
     from types import SimpleNamespace
 
+    from tortoise import resident_pin
+
     monkeypatch.setenv("TORTOISE_CACHE_MAX_NODES", "100")
 
-    class _OverBudgetPins:
-        keys = frozenset({"pinned"})
-
-        def gate_reason(self) -> str:
-            return "pinned closure 120 exceeds the window budget 100"
-
-    reads = []
-
-    def _read(graph, **kwargs):
-        reads.append(kwargs)
-        return _OverBudgetPins()
+    def _read(graph, *, budget=None):
+        # ⛔ THE FAKE IS THE REAL READING'S SHAPE (review cycle 10, P3): a
+        # `PinReading` whose closure exceeds its budget refuses, and one read
+        # WITHOUT a budget answers `over_budget() is None` — which is precisely
+        # the unreachability the arming fixed. A fake with a hard-coded refusal
+        # string would pass with `budget=` removed and pin nothing.
+        if budget is None:
+            return resident_pin.PinReading(
+                label="Point", key_prop="id", keys=frozenset({"pinned"}),
+                closure=frozenset({"pinned"}))
+        return resident_pin.PinReading(
+            label="Point", key_prop="id", keys=frozenset({"pinned"}),
+            closure=frozenset(
+                f"pinned-neighbour-{i}" for i in range(budget.max_nodes + 2)),
+            budget=budget)
 
     monkeypatch.setattr("tortoise.resident_pin.read", _read)
 
@@ -1313,11 +1321,10 @@ def test_an_over_budget_pin_declaration_refuses_the_sweep(wiring, monkeypatch):
 
     moved = hook(SimpleNamespace(dimension="graph_storage"), ORG, 70.0, 105.0)
 
-    assert moved is False, "an over-budget pin declaration must stop the sweep"
+    assert moved is False, (
+        "an over-budget pin declaration must stop the sweep — a real "
+        "`PinReading` whose closure exceeds its resolved budget refuses")
     assert graph.deleted == [], (
         "the pass deleted nodes while a pin declaration was over budget — "
         "honouring it lets pins take over the fast layer")
     assert graph.node_count == before
-    assert any("budget" in kwargs for kwargs in reads), (
-        "the declaration was read WITHOUT a budget, so `over_budget()` cannot "
-        "see the invariant it exists to enforce")

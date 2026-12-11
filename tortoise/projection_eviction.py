@@ -1672,16 +1672,20 @@ def _run_production_pass(
 
             window = EvictionPolicy.resolve().max_nodes
         except Exception as exc:  # classified below, never swallowed
-            # ⛔ UNSET AND UNUSABLE ARE DIFFERENT DIAGNOSES (review cycle 9, P3):
-            # `EvictionConfigError` is raised both for "no bound declared" and for
-            # an unparseable or `< 1` value, so reporting the second as "no cache
-            # window is configured" sends an operator to look for a setting that
-            # is present and broken. The BEHAVIOUR is the same either way — the
-            # sweep proceeds, because an inert sweep is the defect class this
-            # change removes — but the message must not misdiagnose.
-            from .cache_evictor import EvictionConfigError
+            # ⛔ UNSET AND UNUSABLE ARE DIFFERENT DIAGNOSES, AND THE EXCEPTION TYPE
+            # DOES NOT TELL THEM APART (review cycle 10, P3): `EvictionConfigError`
+            # is raised for "no bound declared" AND for an unparseable or `< 1`
+            # value, so classifying on it reported the DEFAULT deployment state
+            # (variable unset) as "CONFIGURED BUT UNUSABLE … fix the bound" — the
+            # opposite diagnosis, at WARNING. Classify on the VALUE: an absent or
+            # blank variable is the unset state; anything else that failed to
+            # resolve is present-and-broken. The BEHAVIOUR is identical either way
+            # — the sweep proceeds, because an inert sweep is the defect class
+            # this change removes — but the message must not misdiagnose.
+            from .cache_evictor import EVICTION_MAX_NODES_ENV, EvictionConfigError
 
-            if isinstance(exc, EvictionConfigError):
+            raw_bound = os.environ.get(EVICTION_MAX_NODES_ENV)
+            if isinstance(exc, EvictionConfigError) and (raw_bound or "").strip():
                 unusable_bound = exc
                 _logger.warning(
                     "projection eviction: %s declares resident pins and its "
