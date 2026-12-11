@@ -90,12 +90,11 @@ def test_the_pinned_base_still_derives_the_whole_batch():
 
     A grep-able count, not a vibe: 66 off-surface methods was the batch at the rev the sweep was
     applied, and it is what `tortoise/__all__.py` records ("off-surface 66 -> 0", "Those 66
-    off-surface methods") and what the PR body quotes. The pin stays 66 because BOTH halves are
-    derived at that same rev: `#15842` retired `mine_knowledge_from_session` from the declaration
-    AFTER the base was cut, and reading the declaration at the base too keeps that still-public
-    `def` approved there, so the map is still the 66 the sweep was applied with (#15860). The
-    competing resolution re-pinned to 67 by keeping the working-tree declaration — see the pin's
-    own comment; that pairing is what reds `--check` on `main` today.
+    off-surface methods") and what the PR body quotes. It reads 66 again because #15860's
+    reconciliation kept the FIRST-landed mechanism (both halves of the map read at `SWEEP_BASE`,
+    #15886 / `35e7eddebf30`) and dropped the SECOND-landed half (a 67 re-pin written for a
+    working-tree declaration read, #15869 / `aa31e7de365b`) — keeping both re-reds the vacuity
+    guard `--check` enforces. See the pin's own comment.
     """
     if not _base_is_readable(privatise.SWEEP_BASE):
         pytest.skip(
@@ -109,8 +108,7 @@ def test_the_pinned_base_still_derives_the_whole_batch():
     assert len(entries) == privatise.SWEEP_NAMES
     assert privatise.SWEEP_NAMES == 66, (
         "SWEEP_NAMES is the non-vacuity floor; changing it is a deliberate re-pin, not drift — "
-        "66 is the batch this base holds when the DECLARATION is read at the base too (#15860); "
-        "a 66 → 67 move here means the working-tree declaration came back, see the pin's comment")
+        "66 is what a map whose two halves are BOTH read at SWEEP_BASE derives (#15860)")
     assert len({e.private for e in entries}) == len(entries), "two names share a private spelling"
 
 
@@ -127,8 +125,8 @@ def test_the_map_derives_the_approved_set_at_the_SAME_revision_as_the_sdk(monkey
     of unrelated merges: `#15842` renamed one approved name
     (`mine_knowledge_from_session` -> `ingest_knowledge`, row 16), the base's 66 became 67, and
     `--check` refused `VACUOUS CHECK` (exit 2) on `main` and on every open PR — while
-    `SWEEP_NAMES == 66` was still the right number. A re-pin to 67 would have doubled the
-    re-pin treadmill; the constant was correct and the derivation was not.
+    `SWEEP_NAMES == 66` was still the right number. A re-pin to 67 doubles the re-pin treadmill;
+    the constant was correct and the derivation was not.
 
     Discrimination: the approved set is stubbed REVISION-SENSITIVELY — `update` is approved at
     the base and not in the working tree — so the map's CONTENT says which revision it was read
