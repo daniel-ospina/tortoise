@@ -575,12 +575,26 @@ def validate_goal_state(value: object) -> object:
 GOAL_KINDS = frozenset({"goal"})
 
 
-def _baseline_create_fields() -> list[tuple[str, str]]:
+def _baseline_create_fields(source: str | None = None) -> list[tuple[str, str]]:
     """Extra CREATE-map (key, expression) pairs for the #2199 baseline (#2952:
     returned as pairs, not a pre-rendered fragment, so create_point can
-    merge them with the caller's props without producing duplicate keys)."""
-    return [("ep_alpha", "$ba"), ("ep_beta", "$bb"),
-            ("baseline_set", "true"), ("baseline_source", "$bsrc")]
+    merge them with the caller's props without producing duplicate keys).
+
+    #13207: `public.point` holds ONE baseline triple — `baseline_source` with
+    the `(baseline_alpha, baseline_beta)` it names — and its
+    `chk_point_baseline_author_set` refuses every other token, while
+    `chk_point_baseline_complete` refuses a source without the pair. The
+    author's prior is a NON-RECONSTRUCTIBLE input (§3.1 of the postgres-record
+    epic, #7955), so it is written under the `baseline_*` names the record
+    reads; the `ep_*` pair stays the EP engine's own scalar. Emitted ONLY for
+    `set-by-author`: `system-default` / `inherited-from-source` are recomputable
+    and must never enter the record.
+    """
+    fields = [("ep_alpha", "$ba"), ("ep_beta", "$bb"),
+              ("baseline_set", "true"), ("baseline_source", "$bsrc")]
+    if source == BASELINE_SOURCE_SET_BY_AUTHOR:
+        fields += [("baseline_alpha", "$ba"), ("baseline_beta", "$bb")]
+    return fields
 
 
 def _baseline_create_params(baseline: tuple[float, float, str]) -> dict:
@@ -9952,7 +9966,17 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # legitimate writers set it AFTER this boundary — `create_point` puts it in
     # its one-write CREATE map, and the internal baseline writer
     # `_stamp_authored_word` writes it directly — so neither re-enters here.
-    if "baseline_system_default" in props:
+    #
+    # ⛔ #13207 review (measured): MATCHED ON `snake(k)`, exactly like the
+    # `baseline_alpha` guard below — the literal spelling let
+    # `baselineSystemDefault` through this door into `public.point.props` while
+    # its snake sibling was refused, so one function carried two guards with two
+    # different answers for one name. The `_baseline_names` set below also
+    # carries the name, so a future reorder of this function cannot reopen the
+    # alias.
+    from tortoise.record_projection import snake as _snake  # local: import weight
+    if any(isinstance(k, str) and _snake(k) == "baseline_system_default"
+           for k in props):
         raise ValueError(
             "'baseline_system_default' is a server-managed baseline-provision "
             "marker and cannot be set via props."
@@ -10113,10 +10137,26 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
                     "answers `absent` for it — #11702, #11841. Pass a float, "
                     "or None to clear it.)"
                 )
-    _baseline_props = [k for k in
-                       ("ep_alpha", "ep_beta", "baseline_set",
-                        "baseline_source")
-                       if k in props]
+    # #13207: the record's own names for the author-set prior are refused too.
+    # They are the PRIMARY half of the triple `public.point` stores (#7955's
+    # narrowed exception), so a caller who forges them through a props bag would
+    # claim a record prior the graph's `ep_*` disagrees with.
+    #
+    # ⛔ MATCHED ON `snake(k)`, not on the literal spelling: the record's
+    # `_split_properties` resolves a prop key through `snake()`, so
+    # `baselineAlpha` reaches the same COLUMN as `baseline_alpha` — a spelling
+    # list would let the camelCase alias through this door and into the record
+    # (measured: `_create_point(..., baselineAlpha=9.0)` was refused and
+    # `baselineAlpha=9.0` was ACCEPTED, and the record then held a forged
+    # `set-by-author` prior the rebuild hydrated into `ep_alpha`).
+    # `baseline_system_default` is in the set for the same reason: its own guard
+    # above fires first (with its own message), and this entry is what stops the
+    # two guards in ONE function from drifting apart again.
+    _baseline_names = {"ep_alpha", "ep_beta", "baseline_set", "baseline_source",
+                       "baseline_alpha", "baseline_beta",
+                       "baseline_system_default"}
+    _baseline_props = [k for k in props
+                       if isinstance(k, str) and _snake(k) in _baseline_names]
     if _baseline_props:
         raise ValueError(
             f"{_baseline_props} are baseline fields the dedicated writers "
@@ -19662,7 +19702,9 @@ class TortoiseSDK:
                     if _apply_word:
                         self._set_point_baseline(
                             pid, _base_a + AUTHOR_ASSERTION_WEAK_PC,
-                            _base_b, source=BASELINE_SOURCE_SET_BY_AUTHOR)
+                            _base_b, source=BASELINE_SOURCE_SET_BY_AUTHOR,
+                            _stamp_credibility=_word_label,
+                            _stamp_system_default=(True if _record_default else None))
                         # #7951: the word LABEL and the #2199 birth marker are
                         # written through the server-owned internal route, NOT
                         # the generic props bag — `_sanitize_props` rejects a
@@ -20119,7 +20161,10 @@ class TortoiseSDK:
             _create_params["sv"] = _source_version_sv
         if _create_baseline is not None:
             _create_params.update(_baseline_create_params(_create_baseline))
-            _create_map.update(_baseline_create_fields())
+            # #13207: the resolved prior is journalled under `baseline_alpha`/
+            # `baseline_beta` (the record's PRIMARY names) when the token is
+            # `set-by-author` — see `_baseline_create_fields`.
+            _create_map.update(_baseline_create_fields(_create_baseline[2]))
         # ``vecf32()`` is accepted inline in the property map on both engines
         # (embedded FalkorDBLite and server 4.x), so the embedding is no
         # longer a trailing SET clause. $embedding is None when the embedder
@@ -32298,9 +32343,12 @@ class TortoiseSDK:
             # documented first-run EP). Heal it with the system default so a
             # legacy mitigation becomes rankable on the next re-mitigation.
             if author_prior is not None:
+                _mit_label = canonical_tier(credibility)
                 self._set_point_baseline(
                     mid, author_prior[0], author_prior[1],
-                    source=BASELINE_SOURCE_SET_BY_AUTHOR)
+                    source=BASELINE_SOURCE_SET_BY_AUTHOR,
+                    _stamp_credibility=_mit_label,
+                    _stamp_system_default=True)
                 # #6151 review P2: persist the word LABEL and the recorded
                 # #2199 birth marker. Without the label the recompute guard
                 # (`_apply_source_inheritance`) skips this point forever, so a
@@ -32309,18 +32357,15 @@ class TortoiseSDK:
                 # mitigation's base ALWAYS includes the #2199 default
                 # (author_prior is the default Beta(3,1) + the weak body), so
                 # the marker is accurate.
-                # (#6151 review P3) This is an EXISTING point, so unlike the
-                # CREATE path below there is no PointAdded snapshot to carry
-                # the two props — see `_stamp_authored_word`'s JOURNAL note:
-                # they are lost on rebuild_all. Recorded, not silently widened.
                 self._stamp_authored_word(
-                    mid, label=canonical_tier(credibility),
+                    mid, label=_mit_label,
                     system_default=True)
             elif not self._get_point(mid).get("baseline_set"):
                 alpha, beta = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
                 self._set_point_baseline(
                     mid, alpha, beta,
-                    source=BASELINE_SOURCE_SYSTEM_DEFAULT)
+                    source=BASELINE_SOURCE_SYSTEM_DEFAULT,
+                    _stamp_system_default=True)
                 # The healed legacy mitigation carries the recorded #2199
                 # default too (same birth fact `create_point` records).
                 self._stamp_authored_word(mid, system_default=True)
@@ -32409,7 +32454,8 @@ class TortoiseSDK:
         else:
             alpha, beta = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
             source = BASELINE_SOURCE_SYSTEM_DEFAULT
-        self._set_point_baseline(mid, alpha, beta, source=source)
+        self._set_point_baseline(
+            mid, alpha, beta, source=source, _emit_journal=False)
         # #6151 review P2/P3: persist BOTH the word LABEL (so a later real
         # source displaces the weak body through the recompute instead of the
         # mitigation freezing) and the recorded #2199 birth marker (so the
@@ -45775,10 +45821,15 @@ class TortoiseSDK:
         measured: a pre-#6151 mitigation that acquires the marker only on an
         existing-point re-stamp would lose it exactly as ``credibility`` does.
 
-        The ``credibility`` half is the SAME class as the pre-existing
-        ``set_point_baseline`` gap (see its #2884 note: ``ep_alpha`` /
-        ``ep_beta`` / ``baseline_*`` are in ``_POINT_DENY`` and no journaled
-        event carries them). Closing it is NOT a small, safe change: it needs
+        The ``credibility`` half is a NARROWER class than the
+        ``set_point_baseline`` gap it used to share: since #13207 that writer
+        journals its own outcome (a ``PointRevised`` carrying the pair, its
+        token and the ``credibility`` CLEAR), so only a label this stamp SETS on
+        an existing point is still unrecorded. ``ep_alpha`` / ``ep_beta`` /
+        ``baseline_set`` also remain in ``_POINT_DENY`` with no record stating
+        them (``baseline_source`` IS carried by that revision record and folded
+        by both replay arms; what still drops it is the PointAdded PASSTHROUGH,
+        which has no explicit token clause). Closing that remainder is NOT a small, safe change: it needs
         either a second ``PointAdded`` for a point that already exists
         (mis-stating a re-write as a creation, with the pass-1a creation
         boundary reading it as delete→recreate) or an open-set fold in
@@ -45804,7 +45855,10 @@ class TortoiseSDK:
         )
 
     def _set_point_baseline(self, claim_id: str, alpha: float, beta: float, *,
-                           source: str = BASELINE_SOURCE_SET_BY_AUTHOR) -> dict:
+                           source: str = BASELINE_SOURCE_SET_BY_AUTHOR,
+                           _emit_journal: bool = True,
+                           _stamp_credibility: str | None = None,
+                           _stamp_system_default: bool | None = None) -> dict:
         """Set Beta prior evidence for a claim. Persists to graph immediately.
 
         ``source`` records the baseline's provenance (``baseline_source`` graph
@@ -45915,11 +45969,11 @@ class TortoiseSDK:
         # `baseline_source` flipped to `inherited-from-source` — the author's
         # value silently overwritten in both cases.
         #
-        # The clear rides the SAME statement as the baseline, so it shares the
-        # baseline's journal class exactly: no new event, and `credibility`
-        # joins `ep_alpha`/`baseline_*` in the documented live≠rebuild residual
-        # below (this method emits no `PointAdded`/`PointRevised` at all) — the
-        # gap is neither widened nor narrowed.
+        # #13207: the clear used to ride the SAME statement with NO event at
+        # all, so `credibility` joined `ep_alpha`/`baseline_*` in the documented
+        # live≠rebuild residual below. It is now JOURNALED — this method appends
+        # one `PointRevised` per committed row carrying the pair, the token and
+        # this clear — so the residual no longer covers it.
         #
         # `source=BASELINE_SOURCE_INHERITED` is the recompute's OWN write: it is
         # the derivation the label exists to enable, so it does NOT clear the
@@ -45936,9 +45990,23 @@ class TortoiseSDK:
         # explicit baseline SUPERSEDES the provision exactly as it supersedes
         # the word: after this write the point is a frozen author belief, not a
         # born-live decide part that still carries the default.
+        # #13207: the record stores ONE baseline triple — `baseline_source` plus
+        # the `(baseline_alpha, baseline_beta)` it names — and
+        # `chk_point_baseline_author_set` accepts ONLY `set-by-author`
+        # (`system-default` / `inherited-from-source` are recomputable and
+        # forbidden, #7955 / §3.1). So the graph carries the record's spelling in
+        # lockstep with the token: bound for an author-set prior, CLEARED for
+        # every other source. A `null` in `SET` drops the property, so the pair
+        # lives and dies with the token it annotates.
+        # #13207: the record's own spelling, kept in lockstep with the token.
+        _baseline_pair_clause = {
+            True: "n.baseline_alpha = $a, n.baseline_beta = $b, ",
+            False: "n.baseline_alpha = null, n.baseline_beta = null, ",
+        }[source == BASELINE_SOURCE_SET_BY_AUTHOR]
         _set_clause = (
             "n.ep_alpha = $a, n.ep_beta = $b, n.baseline_set = true, "
             "n.baseline_source = $src, "
+            f"{_baseline_pair_clause}"
             # #11702: the `n.confidence` flush-mirror is the SERVED belief mean
             # (#2206) and every read/rank surface prefers it, so nulling the
             # posterior without touching it left the node reporting its OLD
@@ -46079,14 +46147,37 @@ class TortoiseSDK:
         # `baseline_set` and `baseline_source`, and NO journaled event carries
         # those four — they are in `_POINT_DENY`, so the PointAdded passthrough
         # drops them, and `_REPLAY_GAP_PROPS` restores only synthetic
-        # graph-only ids. An author-set baseline is therefore LOST on rebuild
-        # (and `_hydrate_evidence` then finds no prior, refusing the next EP
-        # run). That is a pre-existing gap this fix deliberately does not
+        # graph-only ids. The PRIOR a rebuild sees is therefore incomplete (the
+        # pair survives, its token does not — see the #13207 update below), and
+        # `_hydrate_evidence` finds no `baseline_set` row. That is a pre-existing
+        # gap this fix deliberately does not
         # widen into: journaling an EP prior is a design decision (the E3
         # pre-write writes `ep_alpha`/`ep_beta` CONDITIONALLY on the
         # pre-existing `baseline_set`, so the correct payload is the
         # statement's OUTCOME, not its input params) and is filed as a
         # residual for the controller.
+        #
+        # ⛔ #13207 UPDATE TO THIS SCOPE NOTE: the AUTHOR-SET pair itself
+        # (`baseline_alpha`/`baseline_beta`) is no longer in `_POINT_DENY`. It
+        # is JOURNALED at CREATE (`_baseline_create_fields`) so the replayed
+        # property map matches the live one — `test_7951_create_point_outbox
+        # .py` measured the deny-list version 2 keys short — AND this statement
+        # now journals its own OUTCOME too (the `PointRevised` below), so a
+        # post-create explicit write and the inherited CLEAR are both recorded.
+        # That second half is what lets `consistency` compare the pair
+        # UNCONDITIONALLY: before it, the journal's last word here could be a
+        # superseded prior (or silent where a live-only write bound one), so the
+        # checker had to exclude the pair per point — which made an out-of-band
+        # `SET n.baseline_alpha` on a faithful graph read as clean.
+        # The SCOPE residual that REMAINS: `ep_alpha`, `ep_beta` and
+        # `baseline_set` are still `_POINT_DENY` and no record states them, and
+        # `baseline_source` — although this record now carries it and both
+        # replay arms fold it (`projection._apply_one` / `_revise_point`) — is
+        # still dropped by the PointAdded PASSTHROUGH, so a point whose only
+        # source of the token is its create snapshot rebuilds without it (the
+        # pair is then inert; stated at `projection._hydrate_rebuilt_point_
+        # baselines`). A RECORD-sourced rebuild does not read any of it off the
+        # journal at all — it hydrates from the record's PRIMARY triple.
         #
         # ⛔ #11702: the mirror IS journaled, because this statement now MOVES
         # it (`n.confidence = $c` above). Leaving it out made live and rebuilt
@@ -46098,17 +46189,79 @@ class TortoiseSDK:
         # this family — carries the SAME live≠rebuild gap on the
         # existing-point paths; its docstring records the mechanism, the
         # measured symptom, and why closing it is not a small change.
-        if self._event_log_path:
+        if self._event_log_path and _emit_journal:
             # #11702: the SAME value the statement committed — `None` for a
             # degenerate pair, so replay leaves the row absent exactly as the
             # live graph does (see the `c` param above). Computed by
             # `belief_value` for the same reason the `c` param is.
             _mirror = belief_value(posterior_alpha=alpha, posterior_beta=beta,
                                    round_to=4)
+            # ── #13207: the WRITE ITSELF is journalled (§17.1) ──
+            # The pair and the `credibility` clear this statement performs used
+            # to have NO record. That is what made the consistency gate unable
+            # to compare them: the journal's last word could be a superseded
+            # prior (the inherited CLEAR), or silent where a LIVE-ONLY write had
+            # bound one (the public `tortoise_set_point_baseline` tool, the
+            # idempotent re-mitigation, a dedup hit) — and a PROMOTION snapshot
+            # then laundered that live-only value into the journal, so a
+            # FAITHFUL graph reported `divergence=content` and its offered
+            # remedy ("replay the journal") reinstated the superseded prior
+            # (review cycle 4, reproduced). One record per committed row fixes
+            # the class instead of the symptom: the journal's last word IS the
+            # live value again.
+            #
+            # Payload = the statement's OUTCOME, never its inputs: a NON-
+            # author-set source CLEARS the pair (`n.baseline_alpha = null`
+            # drops the property), so the record states the clear as `None`,
+            # which both folds already treat as the documented clear. The
+            # `credibility` clear rides only its own source classes (`source !=
+            # inherited` is exactly the clause above), so the recompute's own
+            # write does NOT journal a label clear it does not perform.
+            #
+            # ORDER: emitted AFTER the `written` check, unlike the capture
+            # provenance stamp (which journals first). The difference is
+            # deliberate: every refusal path above pops the in-memory prior and
+            # RAISES, so a record appended before the statement would assert a
+            # baseline the graph does not hold — the journal must never LEAD the
+            # graph. A crash between the write and this append leaves the
+            # pre-#13207 shape (live holds it, the journal does not), which the
+            # checker reports rather than a value no graph ever held.
+            _author_set = source == BASELINE_SOURCE_SET_BY_AUTHOR
+            # The COMPLETE triple, not just its numeric half: `public.point`
+            # pairs the columns (`chk_point_baseline_complete`), so a record
+            # PATCH carrying an orphaned pair is OMITTED by
+            # `record_projection._normalize_point_baseline` — the record would
+            # stay stale, which is the cycle-4 P2 shape (`rp.replay_plan` giving
+            # the record `1.1/1.0` while the graph held `0.6/0.4`). The token
+            # names the class, so it is the piece that makes the pair legible to
+            # the record at all.
+            #
+            # ⛔ This does NOT un-deny `baseline_source` in `_POINT_DENY`: the
+            # PointAdded PASSTHROUGH still drops it (a caller-supplied token in
+            # a create payload is a forgery surface — `EventAPI.add_point`
+            # journals caller fields verbatim), while the REVISION arms fold it
+            # explicitly, exactly as `posterior_alpha`/`lastDreamedAt` are
+            # deny-listed yet restored from `ConfidenceChanged`.
+            _revision: dict[str, Any] = {
+                "baseline_source": source,
+                "baseline_alpha": alpha if _author_set else None,
+                "baseline_beta": beta if _author_set else None,
+            }
+            if source != BASELINE_SOURCE_INHERITED:
+                # The two SERVER-OWNED markers this same statement clears,
+                # unless an internal caller immediately re-stamps them via
+                # `_stamp_authored_word` (dedup-hit / re-mitigation paths).
+                # Both are COMPARED by `consistency`, so recording the final
+                # outcome keeps live, rebuild_all, and public.point aligned.
+                _revision["credibility"] = _stamp_credibility
+                _revision["baseline_system_default"] = (
+                    True if _stamp_system_default else None
+                )
             for row in written:
                 self._emit_event(
                     "ConfidenceChanged", id=row[0], confidence=_mirror,
                     posterior_alpha=None, posterior_beta=None)
+                self._emit_event("PointRevised", id=row[0], **_revision)
         # Dreaming (#85, P1): a baseline change alters the prior — neighbors
         # whose confidence derived from this claim are now stale.
         self._mark_dirty([claim_id])
@@ -46553,6 +46706,12 @@ class TortoiseSDK:
             reverted = proj.g.query(
                 "MATCH (n:Point {id:$id}) REMOVE n.ep_alpha, n.ep_beta, "
                 "n.baseline_set, n.baseline_source, n.inherited_at, "
+                # #13207: the record's own names for an author-set prior go with
+                # the token they annotate. Leaving them behind would make the
+                # reverted node carry a pair whose source is gone — the exact
+                # half-triple `chk_point_baseline_complete` exists to refuse —
+                # and a later snapshot would journal it as one.
+                "n.baseline_alpha, n.baseline_beta, "
                 "n.posterior_alpha, n.posterior_beta, n.confidence "
                 "RETURN count(n)",
                 params={"id": pid},
@@ -56072,6 +56231,7 @@ class TortoiseSDK:
                 # inherit org default.
                 "status": props.get("status") or "active",
                 "recording": props.get("recording"),
+                "auto_inject": props.get("auto_inject"),
             })
         return out
 
@@ -56293,6 +56453,38 @@ class TortoiseSDK:
                 "MATCH (g:Graph {id:$gid, org_id:$tid}) SET g.recording = $v",
                 params={"gid": node, "tid": org_id, "v": recording},
             )
+        return True
+
+    def _set_graph_auto_inject(self, org_id: str, graph_id: str,
+                               value: bool | None) -> bool:
+        """Internal registry-mode writer for per-graph ``auto_inject`` (#15816).
+
+        Underscore-prefixed so ``update_memory_graph`` keeps its approved public
+        SDK signature byte-identical (``config/surface-manifest.yml``).
+        """
+        if value is not None and not isinstance(value, bool):
+            raise TypeError(
+                f"_set_graph_auto_inject requires bool or None, got {type(value).__name__}"
+            )
+        reg = self._get_registry()
+        rows = reg.query(
+            "MATCH (g:Graph {org_id:$tid}) RETURN g.id, g.kind, "
+            "coalesce(g.status, 'active')",
+            params={"tid": org_id},
+        ).result_set
+        if graph_id == "default":
+            node = next((r[0] for r in rows
+                         if r[1] == "default" and r[2] != "deleted"), None)
+        elif any(r[0] == graph_id and r[2] != "deleted" for r in rows):
+            node = graph_id
+        else:
+            node = None
+        if node is None:
+            return False
+        reg.query(
+            "MATCH (g:Graph {id:$gid, org_id:$tid}) SET g.auto_inject = $v",
+            params={"gid": node, "tid": org_id, "v": value},
+        )
         return True
 
     def _graph_key_ids(self, org_id: str, graph_id: str) -> list[str]:
@@ -64707,24 +64899,58 @@ class TortoiseSDK:
         The cap counts BYTES (a text-mode read(n) caps CHARACTERS — a
         TOCTOU-grown multibyte file could allocate ~4× the cap); the bounded
         buffer is incrementally UTF-8-decoded with universal-newline
-        translation and hashed as TEXT. Returns (text, error_reason|None):
-        over-limit → (None, 'size'); truncation mid-multibyte-sequence →
-        decode failure → (None, 'decode') — never a truncated-buffer hash
-        reaching hash_text. This is the SINGLE read (pin c): the returned
-        buffer is BOTH hashed and parsed.
+        translation and hashed as TEXT. Returns ``(text, error_reason, raw)``:
+        over-limit → ``(None, 'size', None)``; not UTF-8 → ``(None, 'decode',
+        raw)`` — never a truncated-buffer hash reaching hash_text. This is the
+        SINGLE read (pin c): the returned buffer is BOTH hashed and parsed.
+
+        ⛔ ``raw`` IS RETURNED EVEN ON A DECODE FAILURE (#14718), and that is the
+        whole point of the third element: a PDF or a DOCX does not decode as
+        UTF-8, and the bytes are the only thing a document parser can read. A
+        second ``open()`` on the failure path would break pin (c) — the buffer
+        that gets PARSED and the buffer that gets HASHED must be the same one,
+        or a file that changed between the two reads files a hash of content it
+        never filed.
         """
         with open(path, "rb") as f:
             buf = f.read(max_bytes + 1)
         if len(buf) > max_bytes:
-            return None, "size"
+            return None, "size", None
         try:
             text = buf.decode("utf-8")
         except UnicodeDecodeError:
-            return None, "decode"
+            return None, "decode", buf
         # universal-newline translation (matches compute_file_hash's text-mode
         # read — the canonical hash is CRLF-immune, §4.5).
         text = text.replace("\r\n", "\n").replace("\r", "\n")
-        return text, None
+        return text, None, buf
+
+    def _index_parse_document(self, raw: bytes, filename: str):
+        """Parse a binary document's bytes into text — the #14718 seam.
+
+        Returns ``(parsed, refusal)``: exactly one of the two is not ``None``.
+        The refusal is the ``(reason, message, retryable)`` triple the per-file
+        unit reports, so a scanned PDF settles the item with
+        ``scanned_pdf_no_text`` instead of the old, useless "non-UTF-8 content"
+        — a NAMED refusal a customer can act on, which is the issue's headline
+        acceptance criterion (and never a silently empty document: an empty
+        body looks like a successful ingest from every surface the customer can
+        see).
+
+        ⛔ A document that is not PDF/DOCX/HTML keeps the historical
+        ``decode`` refusal rather than becoming ``unsupported_format`` — the two
+        are different promises. ``decode`` is this pipeline's own contract ("we
+        index UTF-8 text") and existing corpora hold files that fail it;
+        ```unsupported_format`` would claim we looked for a document format and
+        did not find one, which is only true for the formats we parse.
+        """
+        from . import doc_parser
+
+        try:
+            parsed = doc_parser.parse_document_bytes(raw, filename=filename)
+        except doc_parser.DocumentParseError as exc:
+            return None, (exc.reason, str(exc), exc.retryable)
+        return parsed, None
 
     def _index_gate_read(self, url: str, event_id: str | None,
                          doc_id: str | None) -> dict:
@@ -64894,7 +65120,7 @@ class TortoiseSDK:
 
         # ── single read (pin c): bounded binary read → decode → hash+parse ──
         try:
-            text, read_err = self._index_read_file(abs_path, max_bytes)
+            text, read_err, raw = self._index_read_file(abs_path, max_bytes)
         except IsADirectoryError:
             return _fail("IsADirectoryError: entry named *.md is a directory",
                          retryable=False, cause="structural")
@@ -64909,9 +65135,52 @@ class TortoiseSDK:
                 f"file grew past the size guard between stat and read "
                 f"(layer-2 bounded read, {max_bytes} bytes) — failed closed",
                 retryable=False, cause="size")
+        # ── #14718: a DOCUMENT is parsed; text is indexed as it always was ──
+        # Two doors lead here, and both are content-driven rather than
+        # extension-driven (``doc_parser.detect_document_format`` decides):
+        #
+        #   1. the bytes did not decode as UTF-8 — the old blanket refusal. A
+        #      PDF and a DOCX land here, and they used to be REFUSED with
+        #      "non-UTF-8 content (decode failure)" no matter what they were.
+        #   2. the bytes DID decode, and the file's NAME declares a document
+        #      format. Markup that decodes as text is not text: filing it raw
+        #      puts every ``<script>``, every ``class="…"`` and the site's
+        #      navigation into the graph as though a customer had written it. A
+        #      ``.md`` carrying an inline ``<table>`` is not declared, so it
+        #      keeps its raw form (the extractor reads the markdown).
+        #
+        # The name test is ``doc_parser.declares_document_format`` — the format
+        # module's own answer (case-insensitive so uppercase ``.HTML`` refs
+        # entering through the bulk route are parsed rather than filed raw,
+        # while the directory walker still enforces ``index_walk``'s own filter).
+        from . import doc_parser
         if read_err == "decode":
-            return _fail("non-UTF-8 content (decode failure) — never hashed",
-                         retryable=False, cause="decode")
+            parsed, refusal = self._index_parse_document(raw, abs_path)
+            if refusal is not None:
+                reason, message, retryable = refusal
+                if reason == doc_parser.REASON_UNSUPPORTED:
+                    # Not a document format we parse — the historical refusal,
+                    # byte-for-byte, so an existing corpus's failures do not
+                    # change meaning under this change.
+                    return _fail(
+                        "non-UTF-8 content (decode failure) — never hashed",
+                        retryable=False, cause="decode")
+                return _fail(message, retryable=retryable, cause="parse")
+            text = parsed.text
+            out["format"] = parsed.format
+            if parsed.page_count is not None:
+                out["pageCount"] = parsed.page_count
+            if parsed.warnings:
+                out["parseWarnings"] = list(parsed.warnings)
+        elif read_err is None and doc_parser.declares_document_format(abs_path):
+            parsed, refusal = self._index_parse_document(raw, abs_path)
+            if refusal is not None:
+                _reason, message, retryable = refusal
+                return _fail(message, retryable=retryable, cause="parse")
+            text = parsed.text
+            out["format"] = parsed.format
+            if parsed.warnings:
+                out["parseWarnings"] = list(parsed.warnings)
         content_hash = hash_text(text)
         frontmatter = parse_frontmatter(text)
 
@@ -68517,6 +68786,7 @@ class TortoiseSDK:
         source_kind: str = "document",
         date: str | None = None,
         domain: str | None = None,
+        summary: str | None = None,
         point_model: object = None,
         relation_model: object = None,
     ) -> dict:
@@ -68529,6 +68799,11 @@ class TortoiseSDK:
         ``extract_from_document(..., allow_plain_text=True)``. When no LLM
         provider key is configured (#3892), keeps the ``:Source`` registered and
         returns ``status="stored_no_extractor"`` honestly.
+
+        ``summary`` is Layer 1 of the tabular path (#15761 Slice 3): the
+        structural description of a spreadsheet, written through the journaled
+        ``DocumentCreated`` event (``add_document(summary=…)``) so it survives
+        replay and feeds the ``:Source`` FTS text. Text callers omit it.
         """
         from tortoise.api import EventAPI
         from tortoise.extractor import LLMExtractor
@@ -68561,6 +68836,16 @@ class TortoiseSDK:
             raw_title = "Untitled document"
         scrubbed_title, title_redactions = redact_secrets(raw_title)
         redaction_count += sum(title_redactions.values())
+
+        # Layer 1 of the tabular path (#15761 Slice 3). Scrubbed on the same
+        # #4911 seam as the text, because a spreadsheet's schema line quotes
+        # sheet names, headers and the filename — the three places a pasted
+        # credential actually lands in a workbook.
+        raw_summary = (summary or "").strip()
+        scrubbed_summary: str | None = None
+        if raw_summary:
+            scrubbed_summary, summary_redactions = redact_secrets(raw_summary)
+            redaction_count += sum(summary_redactions.values())
 
         doc_hash = content_hash(scrubbed_text)
         raw_url = (source_url or "").strip()
@@ -68646,6 +68931,7 @@ class TortoiseSDK:
             event_id=doc_event_id,
             needs_extraction=True,
             source_url=effective_url,
+            summary=scrubbed_summary,
             suppress_embedding=True,
         )
 
@@ -68697,6 +68983,7 @@ class TortoiseSDK:
                 event_id=doc_event_id,
                 needs_extraction=False,
                 source_url=effective_url,
+                summary=scrubbed_summary,
                 suppress_embedding=True,
             )
             status = "extracted"
@@ -68724,9 +69011,11 @@ class TortoiseSDK:
 
     def ingest_knowledge(self, *,
                          text: str | None = None,
+                         content_base64: str | None = None,
+                         filename: str | None = None,
                          title: str | None = None,
                          source_url: str | None = None,
-                         source_kind: str = "document",
+                         source_kind: str | None = None,
                          date: str | None = None,
                          domain: str | None = None,
                          conversation: list[dict[str, str]] | None = None,
@@ -68736,16 +69025,27 @@ class TortoiseSDK:
                          threshold: float = 0.95,
                          max_turns: int = MAX_SESSION_TURNS,
                          harness: str | None = None) -> dict:
-        """Ingest and extract knowledge from a document, session, or distilled batch (row 16, #15761).
+        """Ingest and extract knowledge from a document, spreadsheet, session, or distilled batch (row 16, #15761).
 
         Widens row 16 (`mine_knowledge_from_session` retired forward) into the
         unified extraction/ingestion door. Dispatch is BY ARGUMENT (mutually
-        exclusive — supply exactly one of `text=`, `conversation=`, or `items=`):
+        exclusive — supply exactly one of `text=`, `content_base64=`,
+        `conversation=`, or `items=`):
 
-          * `text=` — raw plain text or Markdown document (<= 100 KB sync cap in
-            Slice 1). Scrubbed for secrets (#4911), materialized as a `:Source`
-            with `contentHash` idempotency, and extracted into Points + IMPL/NAND
+          * `text=` — raw plain text, Markdown, or an inline CSV/TSV table
+            (<= 100 KB sync cap). With a tabular `filename=` the text is parsed
+            as a table (Slice 3); otherwise it is a document (Slice 1).
+            Scrubbed for secrets (#4911), materialized as a `:Source` with
+            `contentHash` idempotency, and extracted into Points + IMPL/NAND
             operators with `extractedFrom` provenance.
+          * `content_base64=` + `filename=` — a base64-encoded `.csv`/`.tsv`/
+            `.xlsx` payload (Slice 3). Two-layer tabular ingestion: the
+            spreadsheet is registered as a `:Source` carrying its structure
+            (sheets, dimensions, headers, formula count) and only a bounded
+            brief — explicit assumptions, drivers, constraints, labelled total
+            rows and qualitative tables — reaches the extractor, so a 1,000-row
+            model becomes a handful of Points rather than one per row.
+            `filename=` is REQUIRED and decides the parser.
           * `conversation=` — a session transcript. The M2 extractor turns the
             turns into epistemic Points (+ IMPL/NAND operators) and links the
             Session to its subject/project entities. `session_id` is the
@@ -68755,22 +69055,73 @@ class TortoiseSDK:
             Two-tier dedup (content hash + embedding similarity) files the new
             ones (`agent_name`, `threshold`).
         """
+        from tortoise.tabular_ingest import is_tabular_filename  # Slice 3
+
         provided = [
             name for name, val in (
-                ("text", text), ("conversation", conversation), ("items", items)
+                ("text", text), ("content_base64", content_base64),
+                ("conversation", conversation), ("items", items),
             )
             if val is not None
         ]
         if len(provided) > 1:
             raise ValueError(
-                f"ingest_knowledge: pass only ONE of `text=`, `conversation=`, or "
-                f"`items=` (got {', '.join(provided)}) — they are different pipelines"
+                f"ingest_knowledge: pass only ONE of `text=`, `content_base64=`, "
+                f"`conversation=`, or `items=` (got {', '.join(provided)}) — "
+                "they are different pipelines"
+            )
+        if content_base64 is not None:
+            if not filename:
+                raise ValueError(
+                    "ingest_knowledge: `content_base64=` needs `filename=` — the "
+                    "filename is what selects the parser (.csv, .tsv, .xlsx)")
+            return self._ingest_tabular_payload(
+                content_base64, filename=filename, title=title,
+                source_url=source_url, source_kind=source_kind, date=date,
+                domain=domain,
             )
         if text is not None:
+            if is_tabular_filename(filename):
+                # Inline CSV/TSV: the table arrives as text but is ingested as
+                # a TABLE, because the two-layer pipeline is what keeps it from
+                # becoming one Point per row.
+                return self._ingest_tabular_payload(
+                    text, filename=filename, title=title, source_url=source_url,
+                    source_kind=source_kind, date=date, domain=domain,
+                    is_inline_text=True,
+                )
+            if filename:
+                # `filename=` is the PARSER SELECTOR. Accepting a name this door
+                # does not parse and then ingesting the text as a document is the
+                # silent-degradation shape: a caller who sent `report.pdf` would
+                # be told "extracted" while their document was read as plain
+                # text. Name the supported set and where the rest lands instead.
+                from tortoise.tabular_ingest import (
+                    TABULAR_EXTENSIONS,
+                    TabularIngestError,
+                    unsupported_tabular_reason,
+                )
+                reason = unsupported_tabular_reason(filename)
+                raise TabularIngestError(
+                    f"ingest_knowledge: cannot parse {filename!r} — this door "
+                    f"reads {', '.join(TABULAR_EXTENSIONS)}"
+                    + (f" ({reason})" if reason else
+                       " (PDF/DOCX/HTML binary parsing arrives with #14718)")
+                    + ". Pass `text=` WITHOUT `filename=` to ingest it as plain "
+                      "text, or use `title=` to name the document"
+                )
             return self._ingest_document_text(
                 text, title=title, source_url=source_url,
-                source_kind=source_kind, date=date, domain=domain,
+                source_kind=(source_kind or "document"), date=date,
+                domain=domain,
             )
+        if filename is not None:
+            # A `filename=` with nothing for it to name would be accepted and
+            # silently ignored — the dropped-argument shape this door refuses.
+            raise ValueError(
+                "ingest_knowledge: `filename=` needs the payload it describes — "
+                "pass `content_base64=` (binary/base64, .csv/.tsv/.xlsx) or "
+                "`text=` (inline CSV table)")
         if items is not None:
             out = self._checkpoint(items, agent_name=agent_name, threshold=threshold)
             return out if isinstance(out, dict) else {"result": out}
@@ -68780,9 +69131,123 @@ class TortoiseSDK:
             return out if isinstance(out, dict) else {"result": out}
         raise ValueError(
             "ingest_knowledge: nothing to ingest — pass `text=` for a document/"
-            "note, `conversation=` for a session transcript, or `items=` for a "
+            "note, `content_base64=`+`filename=` for a spreadsheet, "
+            "`conversation=` for a session transcript, or `items=` for a "
             "distilled batch"
         )
+
+    def _ingest_tabular_payload(
+        self,
+        payload: str,
+        *,
+        filename: str,
+        title: str | None = None,
+        source_url: str | None = None,
+        source_kind: str = "spreadsheet",
+        date: str | None = None,
+        domain: str | None = None,
+        is_inline_text: bool = False,
+    ) -> dict:
+        """Two-layer tabular ingestion — the SDK half of #15761 Slice 3.
+
+        ``payload`` is base64 (``is_inline_text=False``) or the raw CSV/TSV body
+        (``is_inline_text=True``). Either way:
+
+        1. decode under :data:`tortoise.tabular_ingest.MAX_TABULAR_BYTES`,
+        2. parse into Layer 1 (``schema_summary`` / ``summary_text``) and Layer 2
+           (``brief_markdown``) — see :mod:`tortoise.tabular_ingest`,
+        3. scrub the FILENAME before it becomes a title or a ``urn:`` source url
+           (#4911: a filename is caller-supplied text and lands in the graph),
+        4. hand only the brief to :meth:`_ingest_document_text`, which inherits
+           the redaction, idempotency, no-provider degradation and §17.1 journal
+           durability seams rather than re-implementing them,
+        5. merge the tabular facts into the receipt.
+
+        ``source_kind`` defaults to ``"spreadsheet"`` here (not
+        ``"document"``): the ``:Source`` a workbook materializes is a
+        spreadsheet, and the kind is set-on-create only, so defaulting it wrong
+        would mislabel the node for good.
+        """
+        import base64 as _base64
+        import binascii
+
+        from tortoise.security import redact_secrets
+        from tortoise.tabular_ingest import (
+            MAX_TABULAR_BYTES,
+            TabularIngestError,
+            parse_tabular_payload,
+        )
+
+        if not isinstance(payload, str) or not payload.strip():
+            raise TabularIngestError(
+                "ingest_knowledge: the tabular payload is empty — nothing to parse")
+
+        if is_inline_text:
+            raw = payload.encode("utf-8")
+            if len(raw) > MAX_TABULAR_BYTES:
+                raise TabularIngestError(
+                    f"ingest_knowledge: the inline table is {len(raw):,} bytes, "
+                    f"over the {MAX_TABULAR_BYTES:,}-byte tabular cap; split the "
+                    "table and ingest each part", code="ERR_QUOTA")
+        else:
+            # Bound the ENCODED form first: decoding a 100 MB base64 string to
+            # then reject it spends the memory the cap exists to protect.
+            if len(payload) > MAX_TABULAR_BYTES * 4 // 3 + 16:
+                raise TabularIngestError(
+                    f"ingest_knowledge: the base64 payload is {len(payload):,} "
+                    f"characters, over the "
+                    f"{MAX_TABULAR_BYTES * 4 // 3:,}-character bound implied by "
+                    f"the {MAX_TABULAR_BYTES:,}-byte tabular cap",
+                    code="ERR_QUOTA")
+            try:
+                raw = _base64.b64decode(payload, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise TabularIngestError(
+                    f"ingest_knowledge: `content_base64=` is not valid base64 "
+                    f"({exc})") from exc
+
+        scrubbed_name, name_redactions = redact_secrets(filename)
+        name_redaction_count = sum(name_redactions.values())
+
+        # `TabularIngestError` is a `ValueError`, so a caller that already
+        # catches ValueError from this door keeps working; the MCP boundary
+        # reads `.code` to answer ERR_INVALID / ERR_QUOTA instead of an
+        # uncoded failure.
+        parsed = parse_tabular_payload(raw, scrubbed_name)
+
+        resolved_title = (title or "").strip() or scrubbed_name
+        result = self._ingest_document_text(
+            parsed.brief_markdown,
+            title=resolved_title,
+            source_url=source_url,
+            # `"document"` is `ingest_knowledge`'s historical, TEXT-shaped
+            # default — a caller that reached the tabular arm without naming a
+            # kind did not ask for it, and `sourceKind` is set-on-create only,
+            # so inheriting the text default would mislabel the node for good.
+            source_kind=(
+                "spreadsheet"
+                if source_kind in (None, "", "document")
+                else source_kind
+            ),
+            date=date,
+            domain=domain,
+            summary=parsed.summary_text(),
+        )
+        # The receipt is ECHOED TO THE CALLER, and its Layer 1 block quotes the
+        # exact surfaces a spreadsheet puts a pasted credential into — sheet
+        # names, column headers, cell values, the filename. #4911 covers what is
+        # STORED; scrubbing the echo too is what makes the claim "0 raw secrets
+        # leave this door" checkable on ONE surface instead of two, and the
+        # `capture_redactions` count stays a true record of what was removed.
+        scrubbed_metadata, metadata_redactions = redact_secrets(
+            _json.dumps(parsed.as_metadata(), sort_keys=True))
+        result["tabular_metadata"] = _json.loads(scrubbed_metadata)
+        result["capture_redactions"] = (
+            int(result.get("capture_redactions") or 0)
+            + name_redaction_count
+            + sum(metadata_redactions.values())
+        )
+        return result
 
     def mine_knowledge_from_directory(self, directory: str, *,
                                       extract_entities: bool = True,

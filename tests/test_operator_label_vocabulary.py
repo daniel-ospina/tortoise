@@ -229,10 +229,12 @@ class TestWritePathDeclaredness:
         """#15108 review (P2): the EXEMPTION'S CALL SITE is pinned here, not only its
         predicate.
 
-        `tests/test_14924_nand_constraint.py` drives `is_constraint_provenance_label`
-        directly, and a pure-function assertion cannot fail when the write path stops
-        CONSULTING it (agent-infra#3442: an assertion that encodes a fix gets its own
-        row at the site the fix wires). Both of these mutants leave that suite green
+        The PREDICATE half is pinned next door
+        (`test_the_exemption_is_a_narrow_predicate`), and a pure-function assertion
+        cannot fail when the write path stops CONSULTING it (agent-infra#3442: an
+        assertion that encodes a fix gets its own row at the site the fix wires). So the
+        two halves are separate rows on purpose: neither reads as covering the other.
+        Both of these mutants leave the predicate row green
         while the `IMPL`-wearing-`constraint:<invented>` forgery returns:
 
         * `sdk.py` → `if label not in declared:` (the pre-#14978 rule), or
@@ -259,6 +261,33 @@ class TestWritePathDeclaredness:
             out = sdk._create_operator(op_type, src, [dst], label=op_label)
             assert self._codes(out) == expected, (op_type, op_label, out.get("warnings"))
             assert out.get("id"), (op_type, op_label, "the write must still land")
+
+    def test_the_exemption_is_a_narrow_predicate(self) -> None:
+        """⛔ BEHAVIOURAL, and narrow — the PREDICATE half only, moved here from
+        `tests/test_14924_nand_constraint.py` when `#14198` cut that suite back.
+
+        The exemption silences an `undeclared_relation` warning, so it must apply ONLY to
+        a NAND carrying a non-empty id: otherwise any caller can dodge the warning — and
+        mint forged class-(d) provenance — by labelling an ordinary operator. ⛔ It stayed
+        deleted for a round while the predicate kept shipping (`tortoise/sdk.py`,
+        consulted at the `_create_operator` door), which is a sub-class of the rule the
+        call-site row above spells out: an assertion that encodes a fix gets its own row
+        at the site the fix wires, and this is that row's predicate half.
+        """
+        from tortoise.sdk import is_constraint_provenance_label as exempt
+
+        assert exempt("NAND", "constraint:implicit:share_of_one_whole") is True
+        # a constraint can only ever prove an INCOMPATIBILITY
+        assert exempt("IMPL", "constraint:implicit:share_of_one_whole") is False
+        # an empty id names nothing
+        assert exempt("NAND", "constraint:") is False
+        # an ordinary undeclared verb is still graded
+        assert exempt("NAND", "totallyUndeclaredVerb") is False
+        assert exempt("NAND", None) is False
+        # ⛔ EXACT, like the door: `_create_operator` validates `op_type` case-SENSITIVELY,
+        # so a lower-case `"nand"` never reaches a real write. This row reds if
+        # `.upper()` comes back, because then `"nand"` would be exempted.
+        assert exempt("nand", "constraint:implicit:share_of_one_whole") is False
 
 
 if __name__ == "__main__":  # pragma: no cover

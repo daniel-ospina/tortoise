@@ -72,7 +72,8 @@ MARKER = "RUNNER-TOOL-CONTRACT-UNSATISFIED"
 #: `auto-file-issue.sh` (`e2e-live-reconcile`, `prod-csp-monitor`,
 #: `tenant-provision-monitor`), `welcome-e2e-monitor.sh` (`welcome-e2e-monitor`),
 #: `mergify_config_guard.py` (`mergify-guard-recut`), `inbound_relay_sweep.py`
-#: (`inbound-relay-sweep`). The set is 19 jobs across 17 workflows; count it from
+#: (`inbound-relay-sweep`), `partial_close_guard.py` (`partial-close-guard`, #13946's WRITER).
+#: The set is 20 jobs across 18 workflows; count it from
 #: the literal, not from this sentence.
 GH_JOBS = {
     "python-ci.yml": ["canary-streak"],
@@ -111,6 +112,16 @@ GH_JOBS = {
     # below; `drift-guard.yml` therefore has no entry here any more — the step,
     # its `Ensure gh` and the `pull-requests: read` grant it needed all moved.
     "closes-coherence.yml": ["closes-coherence"],
+    # #13946 proposal 3: the WRITER half of the partial-close pair. `tools/partial_close_guard.py`
+    # re-runs the reader's arm (`issue_process_lint.classify_partial_close`) and then MUTATES: it
+    # reopens the issue and posts one comment, so every run reaches `gh` for both reads and writes.
+    # The job has a checkout and carries the `Ensure gh` contract step, so this is coverage, not a
+    # declared gap — and the guard MUST fail closed there: a guard that cannot reach `gh` has not
+    # verified the close, and must not read as one that found nothing. Read-only PR workflows are
+    # what `closes-coherence.yml` grants. The `issues: write` grant is NOT unique to this workflow
+    # (21 workflow files declare it at this head); what is unique is that it REOPENS a closed issue.
+    # The narrow claim, because "lives here and nowhere else" was measurably false.
+    "partial-close-guard.yml": ["guard"],
     "release-artifact-canary.yml": ["report"],
     # The alert legs (`published-artifact-alert.sh` → `auto-file-issue.sh`) are the only
     # `gh` users here, and they sit behind a script the scanner does not follow — so this

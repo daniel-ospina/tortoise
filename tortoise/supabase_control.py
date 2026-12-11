@@ -137,6 +137,8 @@ _ORG_ADDITIVE_SELECT = [
     "onboarding_email_sent_at",
     # #13998: the capacity-notice high-water mark (20261120000001).
     "storage_notice_pct",
+    # #15816: org-level automatic memory injection ceiling (20261210000001).
+    "auto_inject",
 ]
 # Retry tiers for the fail-soft ladder (#1096): the NEWEST migration is
 # dropped FIRST, so a schema missing only the newest additive (e.g.
@@ -185,6 +187,16 @@ _ORG_ADDITIVE_ONBOARDING_TIER = ["onboarding_email_sent_at"]
 # pass" that no code implements (#14038 review, P2).
 _ORG_ADDITIVE_STORAGE_NOTICE_TIER = ["storage_notice_pct"]
 
+# #15816: organization-level automatic memory injection ceiling (20261210000001
+# — the NEWEST additive migration). Dropped FIRST on schema drift (PostgREST
+# HTTP 400 / PGRST204 / 42703) so a rolling deploy degrades to default True
+# while older additive enforcement columns stay readable. On a NON-DRIFT error
+# (5xx/timeout/connection), `_orgs_row_fail_soft` stamps `AUTO_INJECT_UNREADABLE`
+# instead of `None` so `/v1/context?intent=auto` fails closed rather than
+# bypassing Org-OFF.
+_ORG_ADDITIVE_AUTO_INJECT_TIER = ["auto_inject"]
+AUTO_INJECT_UNREADABLE = "unreadable"
+
 #: THE ORDERED LADDER, one owner (#14038 review, P1). Every `_orgs_row_fail_soft`
 #: caller over `_QUOTA_SELECT` must pass the tiers in NEWEST-migration-first
 #: order, because `_orgs_row_fail_soft` drops `tier[0]`, then `tier[0..1]`, … and a
@@ -201,6 +213,7 @@ _ORG_ADDITIVE_STORAGE_NOTICE_TIER = ["storage_notice_pct"]
 #: additive column cannot be added to the select without landing in this tuple,
 #: and a call site cannot spell a subset by accident.
 _ORG_ADDITIVE_TIERS: tuple[list[str], ...] = (
+    _ORG_ADDITIVE_AUTO_INJECT_TIER,      # 20261210000001
     _ORG_ADDITIVE_STORAGE_NOTICE_TIER,   # 20261120000001
     _ORG_ADDITIVE_ONBOARDING_TIER,       # 20260907000001
     _ORG_ADDITIVE_2040_TIER,             # 20260830000001
@@ -635,10 +648,20 @@ class SupabaseControlPlane:
                 f"Supabase control-plane query failed ({table}): {e}"
             ) from e
         if resp.status_code >= 300:
-            raise RuntimeError(
+            pg_code = None
+            try:
+                err_body = resp.json() if resp.content else None
+                if isinstance(err_body, dict) and err_body.get("code"):
+                    pg_code = str(err_body["code"])
+            except Exception:
+                pass
+            err = RuntimeError(
                 f"Supabase control-plane query failed ({table}): "
                 f"HTTP {resp.status_code}"
             )
+            err.status_code = resp.status_code  # type: ignore[attr-defined]
+            err.pg_code = pg_code  # type: ignore[attr-defined]
+            raise err
         # ``getattr`` because a response double (and any non-httpx transport) may
         # not carry ``headers`` — an AttributeError here would be swallowed by
         # the callers' best-effort ``except`` and silently degrade a COMPLETE
@@ -905,6 +928,20 @@ def _parse_ts(value) -> datetime | None:
     return parsed
 
 
+def _is_schema_drift_error(exc: Exception) -> bool:
+    """True when ``exc`` reflects a missing-column PostgREST/PG schema drift
+    (HTTP 400 / PGRST204 / 42703), as opposed to a transient 5xx/timeout/network
+    error. Used by #15816 ceiling reads so rolling-deploy schema lag degrades to
+    default True while transient DB failures fail closed."""
+    if getattr(exc, "pg_code", None) in ("42703", "PGRST204"):
+        return True
+    if getattr(exc, "status_code", None) == 400:
+        return True
+    msg = str(exc)
+    return ("HTTP 400" in msg or "PGRST204" in msg or "42703" in msg
+            or "does not exist" in msg)
+
+
 def _orgs_row_fail_soft(cp, org_id: str, *, select: list[str],
                          additive_tiers: list[list[str]]) -> dict | None:
     """Orgs row with fail-soft additive columns (#1096).
@@ -912,29 +949,18 @@ def _orgs_row_fail_soft(cp, org_id: str, *, select: list[str],
     Primary query selects base+additive (one round-trip). When it raises —
     a missing additive column → PostgREST HTTP 400, whose body carries EITHER
     ``PGRST204`` (a column missing from its schema cache) OR PostgreSQL's own
-    ``42703``; the reference documents both shapes and the error-blind seam
-    discards the body, so which one a given read sees is deliberately NOT
-    claimed — retry
-    progressively dropping the additive TIERS (newest migration first:
-    tier[0] dropped first), padding the dropped tier's fields to safe
-    defaults. Tiered so a schema missing only the NEWEST additive
-    (e.g. 20260813000005 dashboard_key_login) still reads the OLDER
-    additive state (0015 suspended_at/flagged_at carry REAL suspension
-    data — discarding it would bypass enforcement with real data present).
-    If even the base-only select fails, the error PROPAGATES (fail-closed:
-    a broken orgs table, or a missing base/deletion column — e.g.
-    org_by_id's #302 deleted_at/grace_hours stay in THAT call site's base
-    set — must never authenticate or open a kill-switch guard). Logged at
-    WARNING per failed attempt so drift stays diagnosable (#1001
-    post-mortem). Accepted-by-scope: a non-drift failure of the combined
-    read degrades enforcement for the degrade duration (one auth; up to
-    +60s on MCP) — the closure (error discrimination + revoked_at
-    stamping) is deferred to the #1096 escalation decomposition.
+    ``42703`` — retry progressively dropping the additive TIERS (newest
+    migration first: tier[0] dropped first), padding the dropped tier's fields
+    to safe defaults. For ``auto_inject`` (#15816), a NON-DRIFT failure
+    (5xx/timeout/connection) stamps ``AUTO_INJECT_UNREADABLE`` instead of
+    ``None`` so ``/v1/context?intent=auto`` fails closed rather than bypassing
+    Org-OFF.
     """
     additive = [c for tier in additive_tiers for c in tier]
-    additive_defaults = {c: None for c in additive}
+    additive_defaults: dict[str, object] = {c: None for c in additive}
     # Retry ladder: full select → drop tier[0] → drop tier[0..1] → … → base.
     last_exc: Exception | None = None
+    auto_inject_non_drift = False
     for k in range(len(additive_tiers) + 1):
         dropped = {c for tier in additive_tiers[:k] for c in tier}
         attempt_select = [c for c in select if c not in dropped]
@@ -944,6 +970,10 @@ def _orgs_row_fail_soft(cp, org_id: str, *, select: list[str],
             break
         except Exception as e:
             last_exc = e
+            if (k < len(additive_tiers)
+                    and "auto_inject" in additive_tiers[k]
+                    and not _is_schema_drift_error(e)):
+                auto_inject_non_drift = True
             if not dropped:
                 _logger.warning(
                     "teams read failed for %s (select=%s) — retrying with "
@@ -970,6 +1000,8 @@ def _orgs_row_fail_soft(cp, org_id: str, *, select: list[str],
         raise last_exc
     if not rows:
         return None
+    if auto_inject_non_drift and "auto_inject" in additive_defaults:
+        additive_defaults["auto_inject"] = AUTO_INJECT_UNREADABLE
     return {**additive_defaults, **rows[0]}
 
 
@@ -1156,33 +1188,20 @@ def resolve_api_key(cp, token: str) -> dict | None:
     # key-auth management for orgs that never disabled it). A stored False
     # is carried as-is (the gate stays closed).
     _dkl = org_row.get("dashboard_key_login")
-    # C1 (#2110): resolve the key's graph namespace. A graph-bound key binds its
-    # OWN graph, so that remains its own read (one row, one instant). An
-    # ORG-WIDE key (graph_id NULL) names the org's DEFAULT graph, and the two
-    # facts a request needs about it — the namespace it OPENS and the id its
-    # record FILES UNDER — are answers about ONE ``public.graphs`` row, so they
-    # are taken from ONE read (#10452 review F2).
-    #
-    # ⛔ WHY ONE READ. Two statements are two instants (READ COMMITTED gives each
-    # statement its own snapshot), so the pre-fix shape — namespace off the org
-    # row, id from a later ``graphs`` read — handed a credential whose promotion
-    # committed in between the DEMOTED namespace with the PROMOTED id: the data
-    # plane opened one graph while every record row named the other. That is the
-    # ``derived != measured`` split #10025 exists to remove, on the credential
-    # class with the most production instances.
-    #
-    # ⚠️ The read is not free and is not hidden: it is paid on the COMMON path
-    # (every org-wide key — all 128 in production at the time of writing) and
-    # skipped only on the graph-bound one. It is a point read on
-    # ``idx_graphs_org_id``, not a scan, and it buys BOTH fields; ``None`` (no
-    # row) keeps the record write REFUSED rather than filed under a guess.
+    _org_ai = org_row.get("auto_inject")
     if graph_id:
-        graph_namespace = _graph_namespace_for(cp, org_id, graph_id, None)
+        graph_namespace, graph_auto_inject = _graph_binding_for(cp, org_id, graph_id)
         default_graph_id = None
     else:
-        graph_namespace, default_graph_id = default_graph_for_credential(
+        _dg_res = default_graph_for_credential(
             cp, org_id, org_row.get("graph_name"),
-            context="api-key auth self-heal")
+            context="api-key auth self-heal",
+            include_auto_inject=True)
+        if len(_dg_res) == 3:
+            graph_namespace, default_graph_id, graph_auto_inject = _dg_res
+        else:
+            graph_namespace, default_graph_id = _dg_res
+            graph_auto_inject = None
     return {
         "org_id": org_id,
         "key_id": key_id,
@@ -1215,6 +1234,10 @@ def resolve_api_key(cp, token: str) -> dict | None:
         # #1148: per-key enabled state (dashboard toggle)
         "enabled": row.get("enabled", True) if rows else True,
         "dashboard_key_login": True if _dkl is None else _dkl,
+        # #15816: automatic memory injection ceiling (Org-OFF > Graph-ON).
+        # True if None (drift/default); False or AUTO_INJECT_UNREADABLE preserved.
+        "auto_inject": True if _org_ai is None else _org_ai,
+        "graph_auto_inject": graph_auto_inject,
         # #308: enforcement (403 SUSPENDED) + owner notification
         "suspended_at": org_row.get("suspended_at"),
         "flagged_at": org_row.get("flagged_at"),
@@ -1241,68 +1264,96 @@ def resolve_api_key(cp, token: str) -> dict | None:
     }
 
 
-def _graph_namespace_for(cp, org_id: str, graph_id: str | None,
-                         default_namespace: str | None) -> str | None:
-    """Resolve a GRAPH-BOUND key's namespace (C1 #2110).
+def _graph_binding_for(cp, org_id: str, graph_id: str | None) -> tuple[str | None, object]:
+    """Resolve ``(namespace, auto_inject)`` for a graph-bound key in ONE read.
 
-    graph_id set → the graphs row's namespace; a MISSING row (drift race,
-    soft-deleted graph) resolves **None — fail-closed** (the security
-    review P1: a graph-bound key must never silently widen onto the org
-    default graph).
-
-    ⛔ The ORG-WIDE arm (``graph_id`` NULL) no longer routes through here
-    (#10452 review F2). A graph-bound key's namespace is the only fact this
-    credential needs from ``public.graphs``, so one row answers it; an org-wide
-    key needs the namespace AND the record tenant, which are answers about the
-    SAME default row, and taking them from two reads let a promotion commit
-    between them. That pair is :func:`default_graph_for_credential`. The
-    ``default_namespace`` pass-through is kept for the ONE caller that still
-    passes ``None`` and for the documented shape, not as a fallback an
-    org-wide lane may use.
+    On a missing-column schema drift (``20261210000001`` not yet applied),
+    retries once with ``["namespace"]`` only and returns ``(ns, None)``. On
+    any non-drift failure (5xx/timeout/connection), returns
+    ``(None, AUTO_INJECT_UNREADABLE)`` so both graph binding and ceiling
+    enforcement fail closed.
     """
     if not graph_id:
-        return default_namespace
+        return (None, None)
     try:
         rows = cp.query(
-            "graphs", select=["namespace"],
+            "graphs", select=["namespace", "auto_inject"],
             filters=[("id", "eq", graph_id), ("org_id", "eq", org_id)],
         )
     except Exception as e:
+        if _is_schema_drift_error(e):
+            try:
+                rows = cp.query(
+                    "graphs", select=["namespace"],
+                    filters=[("id", "eq", graph_id), ("org_id", "eq", org_id)],
+                )
+                return (rows[0]["namespace"] if rows else None, None)
+            except Exception as e2:
+                _logger.warning(
+                    "graphs namespace drift-retry failed — fail-closed: %s", e2)
+                return (None, AUTO_INJECT_UNREADABLE)
         _logger.warning(
-            "graphs namespace read failed — graph-bound key resolves None "
-            "(fail-closed; migration 20260901000001 applied?): %s", e)
-        return None
-    return rows[0]["namespace"] if rows else None
+            "graphs binding read failed — graph-bound key resolves None "
+            "(fail-closed): %s", e)
+        return (None, AUTO_INJECT_UNREADABLE)
+    if not rows:
+        return (None, None)
+    return (rows[0]["namespace"], rows[0].get("auto_inject"))
 
 
-def default_graph_row_for(cp, org_id: str) -> dict | None:
-    """The org's CURRENT default ``public.graphs`` row — ``id`` AND ``namespace``.
+def _graph_namespace_for(cp, org_id: str, graph_id: str | None,
+                         default_namespace: str | None) -> str | None:
+    """Resolve a GRAPH-BOUND key's namespace (C1 #2110)."""
+    if not graph_id:
+        return default_namespace
+    ns, _ai = _graph_binding_for(cp, org_id, graph_id)
+    return ns
 
-    THE single read for "which graph is the org's default": the predicate of
-    :func:`default_graph_id_for` (``kind='default' AND status='active'``),
-    selecting both columns a caller can need, because the two questions — "which
-    graph do I OPEN" (the namespace) and "which graph do I FILE UNDER" (the id)
-    — are answers about one row. Two reads would be two instants, and a
-    ``promote_default_graph`` commit landing between them makes a lane open the
-    DEMOTED namespace while filing every record row under the PROMOTED graph:
-    the ``derived != measured`` split #10025 exists to remove, re-created by the
-    verb #10180 adds. Callers that need both take them from ONE row here.
 
-    ``None`` on no row, and ``None`` on a read failure — fail-closed, so a
-    caller that could not read the row names no tenant rather than guessing one.
-    """
+def _default_graph_row_with_status(
+        cp, org_id: str, *, include_auto_inject: bool = False
+) -> tuple[dict | None, bool]:
+    """Internal helper returning ``(row, unreadable)`` for the active default
+    ``public.graphs`` row. ``unreadable`` is True ONLY on a non-drift read
+    failure so ``/v1/context?intent=auto`` fails closed rather than silently
+    bypassing a Graph-OFF override."""
+    select = (["id", "namespace", "auto_inject"]
+              if include_auto_inject else ["id", "namespace"])
     try:
         rows = cp.query(
-            "graphs", select=["id", "namespace"],
+            "graphs", select=select,
             filters=[("org_id", "eq", org_id), ("kind", "eq", "default"),
                      ("status", "eq", "active")],
         )
+        return (dict(rows[0]) if rows else None, False)
     except Exception as e:
+        if include_auto_inject and _is_schema_drift_error(e):
+            try:
+                rows = cp.query(
+                    "graphs", select=["id", "namespace"],
+                    filters=[("org_id", "eq", org_id), ("kind", "eq", "default"),
+                             ("status", "eq", "active")],
+                )
+                if not rows:
+                    return (None, False)
+                row = dict(rows[0])
+                row.setdefault("auto_inject", None)
+                return (row, False)
+            except Exception as e2:
+                _logger.warning(
+                    "graphs default-row drift-retry failed — fail-closed: %s", e2)
+                return (None, True)
         _logger.warning(
             "graphs default-row read failed — the record tenant stays unnamed "
             "(fail-closed; migration 20261028000001 applied?): %s", e)
-        return None
-    return dict(rows[0]) if rows else None
+        return (None, True)
+
+
+def default_graph_row_for(cp, org_id: str) -> dict | None:
+    """The org's CURRENT default ``public.graphs`` row — ``id`` AND ``namespace``."""
+    row, _unreadable = _default_graph_row_with_status(
+        cp, org_id, include_auto_inject=False)
+    return row
 
 
 def default_graph_id_for(cp, org_id: str) -> str | None:
@@ -1342,55 +1393,28 @@ def default_graph_id_for(cp, org_id: str) -> str | None:
     return row["id"] if row else None
 
 
-def default_graph_for_credential(cp, org_id: str,
-                                 graph_name: str | None = None, *,
-                                 context: str) -> tuple[str | None, str | None]:
-    """``(namespace, id)`` of the org's default graph, for a CREDENTIAL — ONE read.
-
-    THE credential-resolution home for that row, shared by every resolver whose
-    dict reaches :func:`tortoise.record_writer.record_tenant_for` — an API key
-    (:func:`resolve_api_key`), a hosted SESSION/JWT
-    (``hosted_api._session_user_org``) and an OAuth ``oat_`` token
-    (``tortoise.oauth.resolve_oauth_access_token``). One home, one answer: three
-    copies of this read is how one credential class gets named while another is
-    refused ``no_tenant`` with the deployment reading armed and green — the
-    measured state #10046 was filed on.
-
-    ⛔ WHY THE PAIR AND NOT JUST THE ID (#10452 review F2). A credential carries
-    BOTH facts a request's write needs — ``graph_namespace`` (the graph the data
-    plane OPENS) and ``default_graph_id`` (the row the record FILES UNDER) — and
-    the pre-fix shape asked two questions of two tables: the namespace came off
-    the ``organizations`` row (:func:`resolve_api_key`'s ``org_row["graph_name"]``
-    / ``_session_user_org``'s ``row.get("graph_name")``) while the id came from a
-    later ``public.graphs`` read. Two statements are two instants (PostgreSQL's
-    READ COMMITTED gives each statement its own snapshot), so a
-    :func:`promote_default_graph` committing between them handed the credential
-    the DEMOTED namespace with the PROMOTED id: ``_data_sdk`` then opens one
-    graph and ``_bind_record_tenant`` files every row under the other — the
-    ``derived != measured`` split #10025 exists to remove, re-created on the
-    credential class with the most production instances.
-    :func:`default_graph_row_for` already selects both columns, so the fix costs
-    NO extra read: it is the same single point read, asked once.
-
-    Returns ``(namespace, id)``:
-
-    * row present ⇒ ``(row["namespace"], row["id"])``. ``namespace`` falls back
-      to ``graph_name`` only for an ADDITIVE-READ degrade (a row read without the
-      column), which keeps the historical open rather than opening nothing.
-    * no row ⇒ ``(graph_name, None)`` and the on-miss mint runs. ``graph_name``
-      is then the right namespace by construction: nothing has promoted, so the
-      historical open stands, and a minted row carries exactly that value
-      (``ensure_default_graph_row`` inserts ``namespace = graph_name``).
-    * unreadable / mint declined ⇒ ``(graph_name, None)``: the namespace is the
-      pre-fix fail-soft value and the tenant stays REFUSED rather than guessed.
-
-    ``context`` names the calling resolver in the mint's log lines.
+def default_graph_for_credential(
+        cp, org_id: str,
+        graph_name: str | None = None, *,
+        context: str,
+        include_auto_inject: bool = False,
+) -> tuple[str | None, str | None] | tuple[str | None, str | None, object]:
+    """``(namespace, id)`` (or ``(namespace, id, auto_inject)`` when
+    ``include_auto_inject=True``) of the org's default graph, for a CREDENTIAL
+    — ONE read.
     """
-    row = default_graph_row_for(cp, org_id)
+    row, unreadable = _default_graph_row_with_status(
+        cp, org_id, include_auto_inject=include_auto_inject)
     if row is not None and row.get("id"):
-        return (row.get("namespace") or graph_name, row["id"])
+        pair = (row.get("namespace") or graph_name, row["id"])
+        if include_auto_inject:
+            return (*pair, row.get("auto_inject"))
+        return pair
     row_id = _mint_default_graph_row_best_effort(
         cp, org_id, graph_name, context=context)
+    if include_auto_inject:
+        ai_val: object = AUTO_INJECT_UNREADABLE if unreadable else None
+        return (graph_name, row_id, ai_val)
     return (graph_name, row_id)
 
 
@@ -2087,6 +2111,38 @@ def set_dashboard_key_login(cp, org_id: str, enabled: bool) -> None:
         filters=[("id", "eq", org_id)],
         json_body={"dashboard_key_login": bool(enabled)},
     )
+
+
+def set_org_auto_inject(cp, org_id: str, enabled: bool) -> None:
+    """#15816: set the Organization-level automatic memory injection ceiling.
+
+    Written directly to ``public.organizations.auto_inject`` (single source of
+    truth — never duplicated into ``onboarding_state`` JSONB).
+    """
+    cp.query(
+        "organizations",
+        method="PATCH",
+        filters=[("id", "eq", org_id)],
+        json_body={"auto_inject": bool(enabled)},
+    )
+
+
+def get_org_auto_inject(cp, org_id: str) -> bool:
+    """#15816: read ``organizations.auto_inject`` (fail-soft True on schema
+    drift; propagates on non-drift errors)."""
+    try:
+        rows = cp.query(
+            "organizations", select=["auto_inject"],
+            filters=[("id", "eq", org_id)],
+        )
+    except Exception as e:
+        if _is_schema_drift_error(e):
+            return True
+        raise
+    if not rows:
+        return True
+    val = rows[0].get("auto_inject")
+    return True if val is None else bool(val)
 
 
 # ── Invitations (plan Task 4: mint / accept / rescind via lookup_hash) ────
@@ -4483,45 +4539,35 @@ def graph_metadata(cp, org_id: str) -> list[dict]:
     # namespace and labels it "default", so the torn pair dumps the demoted
     # graph's data under the default object key AND again as a custom graph.
     default_ns = rows[0]["graph_name"]
+    default_auto_inject = None
     try:
-        # #10025: `status` is filtered for the SAME reason
-        # `default_graph_id_for` filters it — a tombstoned row is not the
-        # default graph. Without this the two readers of "where is the default
-        # row" disagreed, and `stable_id` could name a `status='deleted'` id
-        # that the record FK accepts, so a caller following "file rows under
-        # stable_id" could file them under a deleted graph.
-        drow = cp.query(
-            "graphs", select=["recording", "name", "id", "namespace"],
-            filters=[("org_id", "eq", org_id), ("kind", "eq", "default"),
-                     ("status", "eq", "active")],
-        )
+        try:
+            drow = cp.query(
+                "graphs", select=["recording", "auto_inject", "name", "id", "namespace"],
+                filters=[("org_id", "eq", org_id), ("kind", "eq", "default"),
+                         ("status", "eq", "active")],
+            )
+        except Exception as e_ai:
+            if not _is_schema_drift_error(e_ai):
+                raise
+            drow = cp.query(
+                "graphs", select=["recording", "name", "id", "namespace"],
+                filters=[("org_id", "eq", org_id), ("kind", "eq", "default"),
+                         ("status", "eq", "active")],
+            )
         if drow:
             default_rec = drow[0].get("recording")
+            default_auto_inject = drow[0].get("auto_inject")
             default_id = drow[0].get("id")
             if drow[0].get("name"):
                 default_name = drow[0]["name"]
-            # …and the namespace from THAT row. `20261028000001` §3 pins a
-            # `kind='default'` row's namespace to the org's graph name, so on a
-            # healthy org this is the same value the column carries; only the
-            # torn instant above could tell them apart, and this is what makes
-            # the answer coherent there. The column remains the fallback for
-            # the additive-read degrade (one migration behind, or a row with no
-            # namespace), which is the same direction the id takes (refuse,
-            # don't guess).
             if drow[0].get("namespace"):
                 default_ns = drow[0]["namespace"]
     except Exception:
         default_rec = None  # one migration behind → no default row support
+        default_auto_inject = None
     default = {
-        # `graph_id` KEEPS the historical "default" sentinel. It is compared
-        # literally (`graph_id == "default"`) by the default-graph delete
-        # guard, the backup sweep, the SDK and the dashboard, so changing it
-        # here would silently un-recognise the default graph in all of them.
         "graph_id": "default",
-        # #10025: the default graph's STABLE id, when its row exists
-        # (migration 20261028000001 mints one per org). ADDITIVE, and the only
-        # field a caller may file record rows under; None = "no row yet", so a
-        # consumer must fall back to refusing, never to `graph_id`.
         "stable_id": default_id,
         "org_id": org_id,
         "name": default_name,
@@ -4529,16 +4575,29 @@ def graph_metadata(cp, org_id: str) -> list[dict]:
         "namespace": default_ns,
         "status": "active",
         "recording": default_rec,  # inherit org default when None
+        "auto_inject": default_auto_inject,  # inherit org default when None
     }
     try:
-        custom = cp.query(
-            "graphs",
-            select=["id", "org_id", "name", "kind", "namespace", "status",
-                    "recording"],
-            filters=[("org_id", "eq", org_id), ("kind", "eq", "custom"),
-                     ("status", "eq", "active")],
-            order="created_at",
-        )
+        try:
+            custom = cp.query(
+                "graphs",
+                select=["id", "org_id", "name", "kind", "namespace", "status",
+                        "recording", "auto_inject"],
+                filters=[("org_id", "eq", org_id), ("kind", "eq", "custom"),
+                         ("status", "eq", "active")],
+                order="created_at",
+            )
+        except Exception as e_ai:
+            if not _is_schema_drift_error(e_ai):
+                raise
+            custom = cp.query(
+                "graphs",
+                select=["id", "org_id", "name", "kind", "namespace", "status",
+                        "recording"],
+                filters=[("org_id", "eq", org_id), ("kind", "eq", "custom"),
+                         ("status", "eq", "active")],
+                order="created_at",
+            )
     except Exception as e:
         _logger.warning(
             "graphs table read failed — default-only list (migration "
@@ -4548,9 +4607,6 @@ def graph_metadata(cp, org_id: str) -> list[dict]:
     for r in custom:
         out.append({
             "graph_id": r["id"],
-            # #10025: for a custom graph the stable id IS its row id — the same
-            # value `graph_id` carries. Present so callers can read ONE field
-            # regardless of kind.
             "stable_id": r["id"],
             "org_id": r["org_id"],
             "name": r["name"],
@@ -4558,6 +4614,7 @@ def graph_metadata(cp, org_id: str) -> list[dict]:
             "namespace": r["namespace"],
             "status": r.get("status", "active"),
             "recording": r.get("recording"),
+            "auto_inject": r.get("auto_inject"),
         })
     return out
 
@@ -5280,61 +5337,49 @@ def set_graph_name(cp, org_id: str, graph_id: str, name: str) -> bool:
     return True
 
 
-def set_graph_recording(cp, org_id: str, graph_id: str,
-                        value: bool | None) -> bool:
-    """C6 #2115: set the session_recording override on a graphs row.
+_GRAPH_FLAG_COLUMNS = frozenset({"recording", "auto_inject"})
 
-    Custom rows PATCH directly. The DEFAULT graph is overridden on its
-    `kind='default'` row — `20261028000001` mints one per organization (#10025)
-    — or, when it is still absent, on a row this call upserts (the partial
-    unique index permits name='default' per org; the kind='default' rows are
-    invisible to every custom-only reader: graph_metadata lists custom rows
-    only + derives the default separately, graph_count counts custom active
-    only, soft_delete_graph kind-guards them). ``value`` None = inherit org
-    default — on a MISSING row that is a no-op (NULL IS inherit); on an
-    existing row it PATCHes recording to null. Returns True when the override
-    was written/cleared against a known graph (row PATCHed/upserted OR
-    None-on-missing-row), False when the custom graph is unknown."""
+
+def _set_graph_flag(cp, org_id: str, graph_id: str, column: str,
+                    value: bool | None) -> tuple[bool, str | None]:
+    """Shared setter for tri-state boolean overrides on ``public.graphs``
+    (``recording`` #2115, ``auto_inject`` #15816).
+
+    Returns ``(updated_ok, newly_created_default_gid)`` so callers invoke the
+    record-cursor creation hook directly on their own creation door (#14582).
+    """
+    if column not in _GRAPH_FLAG_COLUMNS:
+        raise ValueError(f"unsupported graph flag column {column!r}")
     if graph_id != "default":
         rows = cp.query(
             "graphs", select=["id"],
             filters=[("id", "eq", graph_id), ("org_id", "eq", org_id)],
         )
         if not rows:
-            return False
+            return False, None
         cp.query(
             "graphs", method="PATCH",
             filters=[("id", "eq", graph_id), ("org_id", "eq", org_id)],
-            json_body={"recording": value},
+            json_body={column: value},
         )
-        return True
-    # Default graph: read an ACTIVE kind='default' row (upsert on set). ACTIVE
-    # for the same reason `set_graph_name` filters it: a tombstoned default row
-    # plus a minted active one is a legal pair, and every reader of the default
-    # graph reads active only — writing the override onto the tombstone would
-    # return True and change nothing anyone can see.
+        return True, None
     rows = cp.query(
         "graphs", select=["id"],
         filters=[("org_id", "eq", org_id), ("kind", "eq", "default"),
                  ("status", "eq", "active")],
     )
     if value is None and not rows:
-        return True  # no override exists — inherit is already the state
+        return True, None
     if rows:
         gid = rows[0]["id"]
         cp.query(
             "graphs", method="PATCH",
             filters=[("id", "eq", gid), ("org_id", "eq", org_id)],
-            json_body={"recording": value},
+            json_body={column: value},
         )
-        return True
-    # Review P1: graphs.namespace is text NOT NULL (20260901000001) — the
-    # default row's namespace is the ORG graph name (what graph_metadata
-    # derives the default from: teams.graph_name). PostgREST would reject a
-    # null-namespace INSERT (500); populate it from the org row.
+        return True, None
     import uuid as _uuid
     gid = f"g_{_uuid.uuid4().hex[:16]}"
-    from datetime import UTC, datetime
     tro = cp.query(
         "organizations", select=["graph_name"], filters=[("id", "eq", org_id)])
     org_graph_name = tro[0].get("graph_name") if tro else None
@@ -5344,17 +5389,11 @@ def set_graph_recording(cp, org_id: str, graph_id: str,
             json_body={
                 "id": gid, "org_id": org_id, "name": "default",
                 "kind": "default", "namespace": org_graph_name,
-                "status": "active", "recording": value,
+                "status": "active", column: value,
                 "created_at": datetime.now(UTC).isoformat(),
             },
         )
     except Exception:
-        # Review P2 (convergent upsert): a concurrent PATCH observed no row
-        # and POSTed first — re-read + PATCH the winner instead of surfacing
-        # a duplicate-key 500 (idempotent convergence). `status = 'active'` for
-        # the same reason as the primary read: adopting a tombstone here would
-        # report success for an override no reader can see (see
-        # `set_graph_name`'s identical note).
         rows = cp.query(
             "graphs", select=["id"],
             filters=[("org_id", "eq", org_id),
@@ -5366,22 +5405,30 @@ def set_graph_recording(cp, org_id: str, graph_id: str,
                 "graphs", method="PATCH",
                 filters=[("id", "eq", rows[0]["id"]),
                          ("org_id", "eq", org_id)],
-                json_body={"recording": value},
+                json_body={column: value},
             )
-            return True
+            return True, None
         raise
-    # ⛔ THE MINT IS A CREATION DOOR, SO IT CALLS THE HOOK (#14624 review — the
-    # finding carried from #14610). Same defect as `set_graph_name`'s mint arm,
-    # same consequence: the `kind='default'` row this POST just created is born
-    # UNCUT, so `write_live_record` (fail-soft) refuses every record for it while
-    # reporting success and `/health` stays green until a rebuild finds nothing.
-    # A `set_graph_recording` on a pristine org is a ONE-CLICK first write, which
-    # is why this path, not just the provisioning RPC, needed the hook.
-    #
-    # ⛔ ONLY THE MINTING ARM — the PATCH arms above write to a pre-existing row,
-    # which is `backfill`/`sweep`'s population (§A8.3.13's scope note).
-    _provision_default_graph_record(org_id, gid)
-    return True
+    return True, gid
+
+
+def set_graph_recording(cp, org_id: str, graph_id: str,
+                        value: bool | None) -> bool:
+    """C6 #2115: set the session_recording override on a graphs row."""
+    ok, created_gid = _set_graph_flag(cp, org_id, graph_id, "recording", value)
+    if created_gid:
+        _provision_default_graph_record(org_id, created_gid)
+    return ok
+
+
+def set_graph_auto_inject(cp, org_id: str, graph_id: str,
+                          value: bool | None) -> bool:
+    """#15816: set the per-graph automatic memory injection override (None =
+    inherit Organization setting)."""
+    ok, created_gid = _set_graph_flag(cp, org_id, graph_id, "auto_inject", value)
+    if created_gid:
+        _provision_default_graph_record(org_id, created_gid)
+    return ok
 
 
 #: #10180 — the atomic default-graph move is a plpgsql FUNCTION, not a table

@@ -263,16 +263,21 @@ none.
 `aboutDocument` **edge** is retargeted at `:Source` — that asymmetry is the
 whole fold, and it is why L1 and L2 could close. The retirement mechanism is a
 symbol pair this guard does check: the writers' retired-key allowlist
-`_DOC_RETIRED_KEYS` (`projection/entities.py:2383`, at this head — re-derived by
+`_DOC_RETIRED_KEYS` in `projection/entities.py`, located by
 `grep -nF '_DOC_RETIRED_KEYS: frozenset' tortoise/projection/entities.py`, which
-returns that one line; the sentence has followed the symbol through `2297` → `2313` →
-`2343` as `#13971`'s review round corrected the capture path's own docstring above and then
-added the restore-door residual there → `2363` (`#14596`) → `2379` (`#14567`), each of those
-two growing this module above the declaration, and before that
-`2257`, a comment at that head, and `1584` at `4f68a2aa7` — ⛔ and the reading is the
-`grep -nF` above, never the number beside it: this diff touches no line of that module,
-which `git diff --name-only origin/main...HEAD -- tortoise/projection/entities.py` prints
-as nothing) and the graph migration
+returns that one line — ⛔ THE GREP IS THE POINTER AND NO NUMBER IS STATED HERE, deliberately:
+that declaration keeps moving because this module grows above it on commits that touch nothing on
+this map, so a number written here is stale by the next merge. (Not hypothetical: this sentence's
+previous form closed with a LIST of the declaration's past positions, and a walk of the file's
+history (`_DOC_RETIRED_KEYS: frozenset`, over every commit that touches it) found the list wrong in
+both directions — it stopped at `2379`/`2383` while the declaration had already run on to `2397` and
+then `2419` (`2419 - 2383` = the 36 lines of drift that reddened the pin the ruling below deleted),
+and it carried a `2313` that was that line in no commit reachable from HEAD.) The assertion that
+used to red on that drift is GONE under the owner's 2026-12-03 test
+ruling (“a test that reads a doc, a citation, a line number … reddens on any unrelated commit,
+so its only repair is extending it: that is the re-pin treadmill — delete it”; tracking
+tortoise#14948), and this sentence now names the durable reading instead of a
+snapshot. The same guard checks the graph migration
 `relabel_legacy_documents` (`migrate_kinds.py:286`).
 
 **How to read a line pointer in this section:** the LINE NUMBERS from §5's
@@ -282,11 +287,13 @@ interface-map table AND the prose under it — are as-of the frontmatter's
 the NUMBERS only: the table's `*leaf*` cells and its interface symbols are still
 re-measured at HEAD by `tools/substrate_map_check.py --check`, so a maintainer
 must not read "as-of" as "leave this alone". The prose BELOW that heading (this
-subsection) is maintained at HEAD, and two pins hold it there:
-`test_every_symbol_citation_in_section5_lands_on_the_symbol_it_names` for
-`` `SYMBOL` (`file:line`) `` pointers, and
+subsection) is maintained at HEAD, and one pin holds it there:
 `test_every_cited_line_in_this_section_still_carries_the_prose_it_describes` for
-`cache_eviction.py:<n>` pointers. Any OTHER bare `file.py:<n>` pointer in this
+`cache_eviction.py:<n>` pointers. The `SYMBOL` (`file:line`) pin that used to sit
+beside it is GONE under the owner's 2026-12-03 line-citation rule (D10 above states
+why); the SYMBOL half is instead held by `tools/substrate_map_check.py`'s
+`INTERFACE_SYMBOLS`, which grades each name against the FILE it is declared in and
+therefore cannot move with the line. Any OTHER bare `file.py:<n>` pointer in this
 subsection is a re-derivation duty, not a measured fact — stating it as held would
 claim coverage no test has. A pointer that legitimately names a past commit marks
 it ("at `4f68a2aa7`"). Without that sentence the conventions look like one, and a
@@ -373,9 +380,11 @@ in a file this population had not reached at all, so it lifts the FILE count too
 All ten are the point
 rather than an accident: this population grows for good reasons, so the figure tracks the tree
 and not a past commit.
-`tests/test_substrate_map.py` re-derives both numbers over the **same**
-population this sentence is stated in — every *tracked* file under `tortoise/`,
-any suffix, not a `.py` walk — so the figure cannot go stale silently. Every one
+The figure is **UNGRADED** as of `#14948`, which retired
+`tests/test_substrate_map.py` — the file that used to re-derive both numbers over the
+**same** population this sentence is stated in (every *tracked* file under `tortoise/`,
+any suffix, not a `.py` walk). Re-derive it by `git grep`/`git ls-files` whenever that
+population moves; nothing reds when it rots. Every one
 of those lines is prose that *names the retired label* —
 a docstring, a comment, a printed message, or an RST literal in
 `migrate_kinds.py` describing the pre-D10 shape. A pattern loose enough to

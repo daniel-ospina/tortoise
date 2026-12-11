@@ -4925,6 +4925,23 @@ def _live_write_scope(reason: str = "live-door"):
 #: itself would silently stop being narrowed.
 _REPLAY_WRITE_LANE = "replay"
 
+#: The reason prefix every EVICTION (make-room) write carries (#15822).
+#:
+#: `projection_eviction.make_room` is a DECLARED writer (`#9124`): it deletes
+#: nodes from the projection's own handle and re-declares the `:Meta`
+#: residency marker, and both are mutating statements at a journal-backed
+#: graph. ⛔ It is not a live door: nothing is appended to the journal first,
+#: because an eviction removes a key the RECORD still holds (that is the whole
+#: licence — `cache_evictor`'s per-node record probe), so a replay restores it.
+#: The lane is therefore its own name rather than `_live_write_scope`'s, so a
+#: reader can tell the two apart and a test can pin the width.
+#:
+#: ⛔ DECLARED HERE, ABOVE `_HANDLE_ONLY_WRITE_LANES`, because that set NAMES it
+#: (a definition further down the module would make the set a `NameError` at
+#: import, and a literal spelled into the set instead would break the
+#: `_lane_of`-level link the pin asserts).
+_EVICTION_WRITE_LANE = "eviction"
+
 #: LANE names whose permit is HANDLE-ONLY (`#9391`): they authorize the write
 #: handle `proj.g` — and every guarded client handle below it — but NOT the
 #: PUBLIC RAW-QUERY lane (`FalkorProjection.query`).
@@ -4954,7 +4971,19 @@ _REPLAY_WRITE_LANE = "replay"
 #: Adding a member is a deliberate act and
 #: `tests/test_9391_replay_window_raw_query_width.py` pins the membership
 #: member-exactly.
-_HANDLE_ONLY_WRITE_LANES: frozenset[str] = frozenset({_REPLAY_WRITE_LANE})
+#:
+#: ⛔ `_EVICTION_WRITE_LANE` IS A MEMBER, and that is a DELIBERATE narrowing
+#: (review P3). `projection_eviction.make_room` declares itself a writer so the
+#: guarded handle accepts its DELETEs; it does NOT write through the raw-query
+#: lane — it removes nodes from the projection's own handle and re-declares
+#: `:Meta`. So a permit this lane never needed was the accidental SECOND door
+#: `#9391` exists to close, and it contradicted the scope's own contract ("it
+#: never widens WHAT may be written"): `FalkorProjection.query` was permitted for
+#: the whole width of a make-room pass on a live write door. The narrowing costs
+#: nothing — the executor holds `proj.g` — and it is why the eviction lane is
+#: named here rather than left on the wide default.
+_HANDLE_ONLY_WRITE_LANES: frozenset[str] = frozenset(
+    {_REPLAY_WRITE_LANE, _EVICTION_WRITE_LANE})
 
 #: How many HANDLE-ONLY permits are open around the current write — a DEPTH, not
 #: a boolean, because `#9391`'s property is about the WHOLE WINDOW and not about
@@ -4974,6 +5003,15 @@ _HANDLE_ONLY_WRITE_LANES: frozenset[str] = frozenset({_REPLAY_WRITE_LANE})
 #: exactly the direction the outer declaration should have.
 _RAW_QUERY_CLOSED_DEPTH: ContextVar[int] = ContextVar(
     "tortoise_cache_raw_query_closed", default=0)
+
+#: Depth of the REPLAY windows on the scope stack — a DIFFERENT question from
+#: `_RAW_QUERY_CLOSED_DEPTH` (`review` of #15822). "Is the public raw-query lane
+#: closed?" is true for EVERY handle-only lane; "did this write come FROM the
+#: journal?" is true only inside a replay. One depth answered both for a while,
+#: so an eviction window read as a replay to the three doors that suppress a
+#: recording decision on that answer.
+_REPLAY_WINDOW_DEPTH: ContextVar[int] = ContextVar(
+    "tortoise_cache_replay_window", default=0)
 
 
 def _lane_of(reason: str) -> str:
@@ -5029,11 +5067,16 @@ def replay_window_open() -> bool:
     `_replay_write_scope()`, and an inner lane (`_prewipe_restore_write_scope`,
     `_prewipe_synthetic_write_scope`, `_graph_metadata_write_scope`, or the edge
     lane's own `_structural_edge_write_scope`) SHADOWS the reason while the
-    replay is still running. `_RAW_QUERY_CLOSED_DEPTH` is the depth #9391 built
-    for exactly that property — it is set by `_handle_only_write_scope`, which is
-    what `_replay_write_scope()` returns (and the only other caller is
-    `event_store`'s replay leg) — so `> 0` means "inside a handle-only replay
-    window", inherited by every nested scope.
+    replay is still running. `_REPLAY_WINDOW_DEPTH` is that stack (raised by
+    `_handle_only_write_scope(..., replay=True)`, which is what
+    `_replay_write_scope()` and `event_store`'s replay leg open), so `> 0` means
+    "inside a replay window", inherited by every nested scope.
+
+    ⛔ IT IS NOT THE RAW-LANE DEPTH. `_RAW_QUERY_CLOSED_DEPTH` answers a
+    different question ("is the public raw-query lane closed?", true for every
+    handle-only lane) — reading that one here made an EVICTION window claim to
+    be a replay, which suppresses journaling decisions that assume nothing was
+    appended.
 
     ⛔ WHY A WRITE DOOR ASKS THIS AT ALL. The journal is APPEND-ONLY: a rebuild
     that appended to it makes the log a function of itself — one new
@@ -5041,11 +5084,11 @@ def replay_window_open() -> bool:
     back endpoints resolved AT REPLAY TIME, so drift becomes new durable truth.
     Recovery must read it, never extend it (`docs/durability-posture.md`).
     """
-    return _RAW_QUERY_CLOSED_DEPTH.get() > 0
+    return _REPLAY_WINDOW_DEPTH.get() > 0
 
 
 @contextlib.contextmanager
-def _handle_only_write_scope(reason: str):
+def _handle_only_write_scope(reason: str, *, replay: bool = False):
     """A permit for the write HANDLE only — held for the WHOLE nested window.
 
     The lane reason is the ordinary `_cache_write_authorized` one (so every
@@ -5054,13 +5097,30 @@ def _handle_only_write_scope(reason: str):
     BESIDE it in `_RAW_QUERY_CLOSED_DEPTH`, which nested scopes inherit and
     cannot clear. Entry/reset are paired in a `finally`, like every other scope
     here, so a raising engine cannot leave the closure armed.
+
+    ⛔ TWO QUESTIONS, TWO DEPTHS (`review` of #15822). "Is the raw-query lane
+    closed?" is asked by `_raw_query_lane_permit` and is true for EVERY
+    handle-only lane. "Is this write coming FROM the journal?" is asked by
+    `replay_window_open` and is true ONLY inside a REPLAY (`replay=True`).
+    Folding the second onto the first made an eviction window answer "yes, this
+    is a replay" to `note_live_write_target`, `edges.py`'s structural-edge
+    recorder and `embeddings.py`'s fold budget — every one of which suppresses a
+    journaling or recording decision on that answer, and an eviction appends
+    nothing, so a `DirectEdgeCreated` written there would be LOST. Nothing
+    inside today's pass folds or appends (latent, not live), and the two
+    questions are now carried apart so it cannot become live.
     """
+    replay_token = (
+        _REPLAY_WINDOW_DEPTH.set(_REPLAY_WINDOW_DEPTH.get() + 1)
+        if replay else None)
     token = _RAW_QUERY_CLOSED_DEPTH.set(_RAW_QUERY_CLOSED_DEPTH.get() + 1)
     try:
         with _cache_write_authorized(reason):
             yield
     finally:
         _RAW_QUERY_CLOSED_DEPTH.reset(token)
+        if replay_token is not None:
+            _REPLAY_WINDOW_DEPTH.reset(replay_token)
 
 
 def note_live_write_target(proj) -> None:
@@ -5155,7 +5215,104 @@ def _replay_write_scope():
     derived state through the projection, and the lane exists precisely to bypass
     it.
     """
-    return _handle_only_write_scope(_REPLAY_WRITE_LANE)
+    return _handle_only_write_scope(_REPLAY_WRITE_LANE, replay=True)
+
+
+def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
+    """Re-derive each rebuilt `:Point`'s EP scalars from the RECORD's prior.
+
+    #13207. The record stores the author-set prior as PRIMARY — `baseline_source`
+    plus `(baseline_alpha, baseline_beta)` (#7955's narrowed exception, §3.1 of
+    the postgres-record epic) — and `baseline_system_default` as the recorded
+    #2199 birth fact. `ep_alpha`/`ep_beta`/`baseline_set` are DERIVED (§2.0 /
+    §17.5): the record refuses them by name, so a record-sourced rebuild
+    materialises a `:Point` with NO belief pair and every EP surface then reads
+    it as uncalibrated (`compute_confidence(require_calibration=True)` raises).
+    That is the same shape `#8699` reports for `rebuild_all`, one lane over.
+
+    So the hydration runs HERE, after `project_records` and inside the rebuild's
+    own `_replay_write_scope()`: the pair is DERIVED from the record's truth at
+    the moment the cache is built, exactly as any other derived scalar.
+
+    ⛔ NOT in `cache_projection.node_from_row`. That projection is the
+    record→cache PLACEMENT map, and putting a recomputed EP scalar in a
+    `RecordNode.props` would make a derived value look like record authority —
+    the distinction §2.4/§17.5 exists to keep. It would also write `ep_*` onto
+    the row's prop map, which `chk_point_props_no_derived` refuses.
+
+    TWO targeted queries, both index-anchored on `:Point`, and the conditions
+    are disjoint by construction:
+
+      * author-set — the pair is restored verbatim;
+      * the #2199 system default — the provision is restored from the SAME
+        `credibility_prior(DECIDE_DEFAULT_CREDIBILITY)` the birth path used
+        (`sdk.create_point`), so a rebuilt decide part is not weaker than a
+        freshly created one. Gated on `baseline_source IS NULL` because the
+        record refuses the recomputable token, so an absent token plus the birth
+        marker IS the system-default shape.
+
+    Returns the per-arm counts so a caller can report what it hydrated.
+
+    ⛔ RESIDUAL THIS ARM CANNOT CLOSE, stated because it is the one shape where
+    the arm is not obviously right: the record can only carry what the journal
+    carried, and the producer that moves an AUTHOR-SET point to
+    `inherited-from-source` DOES journal the transition — `_apply_source_
+    inheritance` calls `_set_point_baseline`, which appends a `PointRevised`
+    carrying the statement's outcome (the pair cleared, `credibility` cleared),
+    so the journal states the new value. `ep_alpha`, `ep_beta` and
+    `baseline_set` remain in `_POINT_DENY` and no record carries them
+    (`baseline_source` IS carried by that record and folded by the replay arms,
+    but the PointAdded passthrough still drops it). A RECORD that never learned
+    of the transition still holds the author triple, so this arm restores the
+    prior the live graph has since superseded. The
+    alternative — leaving the point uncalibrated as pre-#13207 rebuilds did — is
+    the louder failure but not a better record: the record's truth IS the
+    author triple, and the defect was the unjournaled write, not the hydration.
+    ⛔ THE WINDOW IS NOW THE HISTORICAL ONE, and it is stated rather than gated:
+    since #13207 journals the transition, `record_projection._normalize_point_
+    baseline` DOES clear the row when it meets the recomputable token, so a
+    record written after this writer records it cannot hold the superseded
+    triple. What remains is a row materialised BEFORE the writer recorded it
+    (and not yet re-replayed), where no on-record witness exists to gate on.
+    """
+    # Local imports (#13207): `sdk` imports this module, so the constant is read
+    # at CALL time rather than binding an import cycle at module load.
+    from tortoise.sdk import DECIDE_DEFAULT_CREDIBILITY
+    from tortoise.source_credibility import credibility_prior
+
+    author_rows = graph._query(
+        "MATCH (n:Point) WHERE n.baseline_source = 'set-by-author' "
+        "AND n.baseline_alpha IS NOT NULL AND n.baseline_beta IS NOT NULL "
+        "SET n.ep_alpha = n.baseline_alpha, n.ep_beta = n.baseline_beta, "
+        "n.baseline_set = true "
+        "RETURN count(n)",
+        params={},
+    ).result_set
+    default_alpha, default_beta = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
+    # ⛔ GATED ON NO SOURCE EVIDENCE, and the gate is load-bearing rather than
+    # defensive: `_set_point_baseline` KEEPS `baseline_system_default` across an
+    # `inherited-from-source` write (it clears the marker only for the two
+    # EXPLICIT frozen classes), so a decide part that was born live and has since
+    # inherited its prior carries BOTH the marker and no storable token — the
+    # exact shape this arm used to claim. Stamping the flat default there
+    # replaced a real inherited prior with Beta(3,1) AND put the point in the
+    # FROZEN provenance class, so `_apply_source_inheritance` then skipped it and
+    # the inherited belief was lost for ever. A point with source evidence is
+    # left inherit-eligible (`baseline_source IS NULL`, `baseline_set` unset),
+    # which is the pre-hydration state the recompute already restores.
+    default_rows = graph._query(
+        "MATCH (n:Point) WHERE n.baseline_system_default = true "
+        "AND n.baseline_source IS NULL "
+        "AND NOT (n)-[:extractedFrom]->(:Source) "
+        "SET n.ep_alpha = $alpha, n.ep_beta = $beta, n.baseline_set = true, "
+        "n.baseline_source = 'system-default' "
+        "RETURN count(n)",
+        params={"alpha": default_alpha, "beta": default_beta},
+    ).result_set
+    return {
+        "author_set": int(author_rows[0][0]) if author_rows and author_rows[0] else 0,
+        "system_default": int(default_rows[0][0]) if default_rows and default_rows[0] else 0,
+    }
 
 
 # ── §17.1'S CLIENT-LEVEL DOOR (#9079, escapes 2 and 3) ────────────────────
@@ -6104,6 +6261,35 @@ def _graph_metadata_write_scope(reason: str = "graph-metadata"):
     from its pins, and the value is stable so a reader can grep it.
     """
     return _cache_write_authorized(reason)
+
+
+#: The eviction lane's own constant is declared ABOVE, beside
+#: `_REPLAY_WRITE_LANE` (it is a member of `_HANDLE_ONLY_WRITE_LANES`).
+def _eviction_write_scope(reason: str = "make_room"):
+    """Declare the enclosed writes a sanctioned EVICTION pass (#15822).
+
+    Same primitive as `_replay_write_scope`: `_handle_only_write_scope`, which
+    carries the lane reason in the one `_CACHE_WRITE_AUTHORIZED` ContextVar the
+    `#9124` handle guard reads AND the raw-query closure beside it in
+    `_RAW_QUERY_CLOSED_DEPTH`. Two obligations, both the executor's and neither
+    this scope's: every node it removes must be record-served (`cache_evictor`'s
+    mandatory `record_probe`), and the pass is bounded (`make_room`'s
+    batch/pass/wall-time bounds).
+
+    ⛔ THE DEPTH IS THE HALF THAT MATTERS (review P3). The lane is a member of
+    `_HANDLE_ONLY_WRITE_LANES`, so the PUBLIC raw-query lane is closed while
+    eviction is the innermost reason — but a lane NESTED inside the pass
+    (`_graph_metadata_write_scope("schema-ddl")`, any restore leg) SHADOWS the
+    reason in that one ContextVar, and the set-based test alone would then
+    re-open the door. `_RAW_QUERY_CLOSED_DEPTH` is inherited by nested scopes and
+    cannot be cleared by them, which is the same hole `#9391` closed for the
+    replay window. So the scope only says WHO is writing — it never widens WHAT
+    may be written, at ANY depth.
+
+    The reason is stable and greppable so a test can read it back at the write
+    handle, exactly as the other lanes' reasons are (`#9079`).
+    """
+    return _handle_only_write_scope(f"{_EVICTION_WRITE_LANE}: {reason}")
 
 
 #: The non-Cypher commands that DESTROY the graph they address — or every graph
@@ -7934,6 +8120,7 @@ def journal_mint_write_ahead(graph_name: str) -> None:
 
 # ── Mixins ────────────────────────────────────────────────────────────────
 from tortoise.projection.entities import (  # noqa: E402, I001
+    AUTHOR_BASELINE_PROPS,
     BELIEF_BOOL_PROPS,
     BELIEF_PROPS,
     _belief_bool_value_ok,
@@ -10671,6 +10858,52 @@ def _apply_one(points: dict[str, dict], ev: dict,
             for _bk in BELIEF_PROPS:
                 if _bk in ev and _belief_prop_value_ok(_bk, ev[_bk]):
                     p[_bk] = ev[_bk]
+            # #13207: the AUTHOR-SET prior's pair, and the `credibility` CLEAR
+            # that rides the same write. `set_point_baseline` journals its own
+            # outcome (one `PointRevised` per committed row), so this fold is
+            # what makes the journal's last word the live value again — without
+            # it the checker had to EXCLUDE the pair per point, which is exactly
+            # how an out-of-band `SET n.baseline_alpha = 99.0` on an otherwise
+            # faithful graph read as clean (review cycle 5, P2-1, measured).
+            # Presence-conditional and gated by the SAME numeric gate the belief
+            # keys use: `None` is the journaled CLEAR (the writer's
+            # `n.baseline_alpha = null` drops the property, and
+            # `_canonical_point_fields` drops a `None` on BOTH sides), while a
+            # corrupt line's bool/non-finite/string operand DROPS rather than
+            # aborting the recovery pass.
+            for _ab in AUTHOR_BASELINE_PROPS:
+                if _ab in ev and _belief_prop_value_ok(_ab, ev[_ab]):
+                    p[_ab] = ev[_ab]
+            # The TOKEN that gives the pair its meaning. Held in `_POINT_DENY`
+            # for the create PASSTHROUGH (a caller-supplied token in a
+            # `PointAdded` payload is a forgery surface) but explicitly folded
+            # from the revision record the producer writes — the same asymmetry
+            # `posterior_alpha`/`lastDreamedAt` already have. Without it the pair
+            # reaches the record as an ORPHAN, which
+            # `record_projection._normalize_point_baseline` correctly omits, so a
+            # post-create prior would never reach `public.point`.
+            _src = ev.get("baseline_source")
+            if isinstance(_src, str) and "baseline_source" in ev:
+                p["baseline_source"] = _src
+            # The #398 word LABEL's clear. `set_point_baseline` SUPERSEDES an
+            # authored word for its two frozen provenance classes, so it wrote
+            # `n.credibility = null` — with no record — while `credibility` IS
+            # compared, so any explicit write on a word-bearing point reddened a
+            # FAITHFUL graph (review cycle 4, P2, reproduced on the base too).
+            # A label VALUE is still NOT journaled here: `_stamp_authored_word`
+            # has its own documented live≠rebuild gap on the existing-point
+            # paths, which a revision arm cannot close without an open-set fold.
+            if "credibility" in ev:
+                _cred = ev["credibility"]
+                if _cred is None or isinstance(_cred, str):
+                    p["credibility"] = _cred
+            # The #2199 birth marker the SAME write clears — compared by
+            # `consistency`, so without this fold the journal kept a marker the
+            # graph had removed and a faithful graph reddened (review P2 on this
+            # PR). Strict-bool gate, `None` = the documented clear.
+            if "baseline_system_default" in ev \
+                    and _belief_bool_value_ok(ev["baseline_system_default"]):
+                p["baseline_system_default"] = ev["baseline_system_default"]
             # #5048: fold a revised mitigation strength — parity with
             # ``_revise_point`` (the graph fold). ``update_point(mid,
             # mitigation_strength=…)`` is the idempotent re-mitigation write;
@@ -20555,6 +20788,16 @@ class FalkorProjection(
         try:
             self._ensure_indexes()
             statements = project_records(self.g, plan)
+            # #13207: the record's baseline triple is PRIMARY and the EP pair is
+            # DERIVED, so the pair is re-derived here — after the fold, inside
+            # the rebuild's own `_replay_write_scope()`. See the helper's
+            # docstring for why it is not in `cache_projection.node_from_row`.
+            self._hydrated_baselines = _hydrate_rebuilt_point_baselines(self.g)
+            if any(self._hydrated_baselines.values()):
+                logger.info(
+                    "rebuild_from_record: re-derived EP pairs from the record's "
+                    "baseline triple — %s (#13207)",
+                    self._hydrated_baselines)
             # ⛔ `#11747` review, finding 1 — the DROP is REPORTED, never silent,
             # and the report comes from a run that RAN. `node_statement` refuses
             # a vector on a label no query leg serves (it could never be read), so
@@ -20669,6 +20912,13 @@ class FalkorProjection(
             # it is what the drop was applied to.
             "dropped_vectors": dropped_vector_total,
             "dropped_vector_labels": sorted(dropped_vectors),
+            # #13207: the EP pairs this rebuild re-derived from the record's
+            # PRIMARY baseline triple, per arm (`author_set` / `system_default`).
+            # Reported rather than swallowed, for the same reason the vector
+            # drop one field up is: a rebuild that re-baselined N points is a
+            # fact an operator must be able to see, and an unread attribute is
+            # indistinguishable from a run that hydrated nothing.
+            "baselines_hydrated": self._hydrated_baselines,
             "statements": statements,
             "record_nodes": len(view.nodes),
             "record_relations": len(view.relations),
@@ -24340,6 +24590,37 @@ class FalkorProjection(
                 if key in ev and _belief_prop_value_ok(key, ev[key]):
                     set_clauses.append(f"n.{key} = ${key}")
                     params[key] = ev[key]
+            # #13207: `set_point_baseline` journals its own outcome — the
+            # author-set PRIOR PAIR (or its CLEAR) and, for its two frozen
+            # provenance classes, the `credibility` label clear. Without these
+            # clauses a journal-only `rebuild_all` dropped a prior the live
+            # graph holds, which is the #5048 class and, worse here, the prior
+            # the record's PRIMARY triple carries. Presence-conditional with the
+            # SAME numeric gate the belief keys use: `None` is the journaled
+            # clear and `SET n.x = null` REMOVES the property live, so the fold
+            # must remove it too (a truthy-only clause would leave the
+            # superseded prior on the rebuilt node). `credibility` is a label
+            # string; its `None` is the same documented clear.
+            for key in AUTHOR_BASELINE_PROPS:
+                if key in ev and _belief_prop_value_ok(key, ev[key]):
+                    set_clauses.append(f"n.{key} = ${key}")
+                    params[key] = ev[key]
+            _src = ev.get("baseline_source")
+            if isinstance(_src, str) and "baseline_source" in ev:
+                set_clauses.append("n.baseline_source = $baseline_source")
+                params["baseline_source"] = _src
+            if "credibility" in ev:
+                _cred = ev["credibility"]
+                if _cred is None or isinstance(_cred, str):
+                    set_clauses.append("n.credibility = $credibility")
+                    params["credibility"] = _cred
+            # ...and the #2199 birth marker the same write clears (`SET n.x =
+            # null` removes it live, so the fold must remove it too).
+            if "baseline_system_default" in ev \
+                    and _belief_bool_value_ok(ev["baseline_system_default"]):
+                set_clauses.append(
+                    "n.baseline_system_default = $baseline_system_default")
+                params["baseline_system_default"] = ev["baseline_system_default"]
 
         # #4042: every clause can now be suppressed at once (a superseded
         # props-only revision carrying no dims). FalkorDB rejects a `SET` with

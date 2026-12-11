@@ -295,9 +295,10 @@ _pending_telemetry: set = set()
 
 #: Keys under which a tool result carries its item collection, in priority
 #: order. ``result`` is FastMCP's own ``x-fastmcp-wrap-result`` envelope for a
-#: function annotated ``-> list[...]`` — measured on the pinned FastMCP 4.2.6,
-#: where the wrap comes from the OUTPUT SCHEMA's flag, and a tool with NO schema
-#: structures a dict ONLY — an unannotated list has none (`fastmcp/tools/base.py:537-549`).
+#: function annotated ``-> list[...]`` — measured on FastMCP 4.2.6 (the pin then;
+#: 4.2.7 derives the same shape), where the wrap comes from the OUTPUT SCHEMA's
+#: flag, and a tool with NO schema structures a dict ONLY — an unannotated list
+#: has none (`fastmcp/tools/base.py:537-549`).
 #: ``results`` is ``tortoise_recall``'s non-subgraph envelope and ``nodes`` its
 #: subgraph one; both are on the scorecard's retrieval allowlist, so a shape
 #: that stopped being countable would blind the measurement rather than be
@@ -4446,6 +4447,18 @@ def _safe(fn, *args, **kwargs):
         if hint is not None:
             return _SafeError({"error": f"{_scrub_error(str(e))}\n\n{hint}",
                                "stale_server": True})
+        # #15761 Slice 3: the tabular parser raises a TYPED refusal carrying the
+        # surface code it wants (ERR_INVALID for a malformed/unsupported
+        # payload, ERR_QUOTA for one that is well-formed but over a bound). Read
+        # it here rather than re-deriving the class from the message text: a
+        # message-shaped classification is the "reads as success" failure the
+        # #9494 hints above exist to avoid.
+        from tortoise.tabular_ingest import TabularIngestError
+        if isinstance(e, TabularIngestError):
+            return _SafeError({
+                "error": _scrub_error(str(e)),
+                "code": ERR_QUOTA if e.code == "ERR_QUOTA" else ERR_INVALID,
+            })
         msg = _scrub_error(str(e))
         return _SafeError({"error": msg})
 
@@ -4591,6 +4604,12 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # forged the #2199 provision.
     "ep_alpha", "ep_beta", "baseline_set", "baseline_source",
     "baseline_system_default",
+    # #13207: the record's own names for the author-set prior. Same class — the
+    # dedicated writers (`create_point(credibility=…)`, `set_point_baseline`)
+    # own them, and a caller who forges them writes a "record prior" the EP
+    # scalars beside it contradict. Refused BEFORE the write is attempted, with
+    # `sdk._sanitize_props` as the fail-closed backstop on the direct route.
+    "baseline_alpha", "baseline_beta",
     # #7936 (review P2): the event-name-stub DISCRIMINATOR. `_event_plain_merge`
     # marks its three name stubs `_stub=true` ON CREATE and
     # `_upsert_object`/`_upsert_subject` CLEAR it on adoption; the
@@ -4657,7 +4676,16 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
             _log.warning(
                 "ignoring client-supplied %r at MCP boundary", k)
             props.pop(k)
-    bad = _SERVER_MANAGED_PROPS & set(props or {})
+    # ⛔ #13207: matched on the SNAKE FORM, not the literal spelling. The record
+    # resolves a prop key through `record_projection.snake()`, so the camelCase
+    # alias reaches the same `public.point` COLUMN as its snake spelling — a
+    # spelling list let `baselineAlpha` through this boundary (measured: the
+    # snake form was refused and the camel form was ACCEPTED, and the record then
+    # held a forged author prior the rebuild hydrated into `ep_alpha`).
+    from tortoise.record_projection import snake as _snake  # local: import weight
+    bad = {k for k in (props or {})
+           if k in _SERVER_MANAGED_PROPS
+           or (isinstance(k, str) and _snake(k) in _SERVER_MANAGED_PROPS)}
     if not bad:
         return None
     return ("server-managed field(s) cannot be set via props: "
@@ -7654,9 +7682,11 @@ def tortoise_index_sources_from_directory(directory: str,
 
 
 def tortoise_ingest_knowledge(text: str | None = None,
+                              content_base64: str | None = None,
+                              filename: str | None = None,
                               title: str | None = None,
                               source_url: str | None = None,
-                              source_kind: str = "document",
+                              source_kind: str | None = None,
                               date: str | None = None,
                               domain: str | None = None,
                               conversation: Any = None,
@@ -7672,17 +7702,29 @@ def tortoise_ingest_knowledge(text: str | None = None,
                               items: Any = None,
                               agent_name: str = "checkpoint",
                               threshold: float = 0.95) -> dict:
-    """Ingest and extract knowledge from text/markdown, a session, or distilled items (#15761, row 16).
+    """Ingest and extract knowledge from text/markdown, a spreadsheet, a session, or distilled items (#15761, row 16).
 
     Dispatch is BY ARGUMENT (mutually exclusive — supply exactly ONE of `text=`,
-    `conversation=`, or `items=`):
+    `content_base64=`, `conversation=`, or `items=`):
 
-    - `text=` ingests raw plain text or Markdown (<= 100 KB sync cap in Slice 1)
-      on BOTH hosted HTTP and stdio: scrubs secrets (#4911), registers a `:Source`
-      with `contentHash` idempotency, extracts Points + IMPL/NAND operators with
+    - `text=` ingests raw plain text or Markdown (<= 100 KB sync cap) on BOTH
+      hosted HTTP and stdio: scrubs secrets (#4911), registers a `:Source` with
+      `contentHash` idempotency, extracts Points + IMPL/NAND operators with
       `extractedFrom` provenance, and observes onboarding completion when points
       are filed. Optional metadata: `title`, `source_url`, `source_kind`, `date`,
-      `domain`.
+      `domain`. With a tabular `filename=` (`.csv`/`.tsv`) the text is parsed as
+      a TABLE instead — see the tabular arm below.
+    - `content_base64=` + `filename=` ingests a `.csv`, `.tsv` or `.xlsx`
+      payload (Slice 3, base64). TWO-LAYER: the file is registered as a
+      `:Source` carrying its structure (sheets, dimensions, headers, formula
+      count) and only a bounded brief — explicit assumptions, drivers,
+      constraints, labelled totals, and the text cells of qualitative tabs —
+      reaches the extractor, so a 1,000-row model yields a handful of Points
+      rather than one per row. `filename=` is REQUIRED and selects the parser.
+      ⛔ The hosted HTTP carrier caps a request body at
+      `RequestBodySizeMiddleware.MAX_BODY` (1 MB), so a base64 payload is in
+      practice bounded near 730 KB decoded there — larger workbooks go through
+      the SDK or stdio, whose cap is `MAX_TABULAR_BYTES` (5 MB).
     - `conversation=` files an agent session turn list (same gates/attribution as
       `tortoise_session_capture`), or a raw transcript string with `source_id=`
       (stdio/CLI only).
@@ -7695,12 +7737,14 @@ def tortoise_ingest_knowledge(text: str | None = None,
     """
     provided = [
         name for name, val in (
-            ("text", text), ("conversation", conversation), ("items", items)
+            ("text", text), ("content_base64", content_base64),
+            ("conversation", conversation), ("items", items),
         )
         if val is not None
     ]
     if len(provided) > 1:
-        return _SafeError({"error": f"pass only ONE of text=, conversation=, or items= "
+        return _SafeError({"error": f"pass only ONE of text=, content_base64=, "
+                                    f"conversation=, or items= "
                                     f"(got {', '.join(provided)}) — they are different pipelines",
                            "code": ERR_INVALID})
     if source_id is not None and not isinstance(conversation, str):
@@ -7712,6 +7756,83 @@ def tortoise_ingest_knowledge(text: str | None = None,
                                     "source_id= (the text arm uses source_url= and the "
                                     "capture arm keys on session_id=)",
                            "code": ERR_INVALID})
+    if filename is not None and content_base64 is None and text is None:
+        # A `filename=` with nothing to name is accepted-and-ignored by a
+        # permissive signature — the silent-drop shape this container exists to
+        # refuse.
+        return _SafeError({
+            "error": "filename= needs the payload it describes: pass "
+                     "content_base64= (base64 .csv/.tsv/.xlsx) or text= "
+                     "(inline CSV table)",
+            "code": ERR_INVALID})
+    if filename is not None:
+        from tortoise.tabular_ingest import unsupported_tabular_reason
+        unsupported = unsupported_tabular_reason(filename)
+        if unsupported is not None:
+            return _SafeError({"error": f"cannot ingest {filename!r}: {unsupported}",
+                               "code": ERR_INVALID})
+    if content_base64 is not None:
+        if not filename:
+            return _SafeError({
+                "error": "content_base64= needs filename= — the filename is what "
+                         "selects the parser (.csv, .tsv, .xlsx)",
+                "code": ERR_INVALID})
+        if not isinstance(content_base64, str) or not content_base64.strip():
+            return _SafeError({"error": "content_base64= must be a non-empty "
+                                        "base64 string", "code": ERR_INVALID})
+        # Bound the ENCODED form BEFORE decoding, and name the transport's own
+        # cap: on the hosted carrier a body over `MAX_BODY` is rejected by the
+        # ASGI middleware with a bare 413 before this function runs, so a
+        # caller who only ever reads this tool would otherwise conclude the
+        # 5 MB figure is reachable there. It is not.
+        from tortoise import mcp_auth as _auth_limits
+        from tortoise.tabular_ingest import MAX_TABULAR_BYTES
+        wire_cap = getattr(
+            getattr(_auth_limits, "RequestBodySizeMiddleware", None),
+            "MAX_BODY", 0) or 0
+        encoded_bound = MAX_TABULAR_BYTES * 4 // 3 + 16
+        if len(content_base64) > encoded_bound:
+            return _SafeError({
+                "error": (
+                    f"content_base64= is {len(content_base64):,} characters, over "
+                    f"the {encoded_bound:,}-character bound implied by the "
+                    f"{MAX_TABULAR_BYTES:,}-byte tabular cap; split the workbook "
+                    "by tab and ingest each part"
+                ),
+                "code": ERR_QUOTA,
+                "transport_body_cap_bytes": wire_cap or None,
+            })
+        if wire_cap and _transport_mode.get() == "http" and len(content_base64) > wire_cap:
+            return _SafeError({
+                "error": (
+                    f"content_base64= is {len(content_base64):,} characters, over "
+                    f"the hosted HTTP carrier's {wire_cap:,}-byte request-body cap "
+                    "(base64 inflates by 4/3, so ~"
+                    f"{wire_cap * 3 // 4:,} bytes of workbook); use the SDK "
+                    "(`TortoiseSDK.ingest_knowledge(content_base64=...)`) or "
+                    "stdio, whose cap is "
+                    f"{MAX_TABULAR_BYTES:,} bytes"
+                ),
+                "code": ERR_QUOTA,
+                "transport_body_cap_bytes": wire_cap,
+            })
+        tabular = _safe(
+            _quota_gated(
+                _get_org_sdk().ingest_knowledge,
+                "points",
+                abuse_weight=lambda r, a, k: int((r or {}).get("points") or 0),
+            ),
+            content_base64=content_base64,
+            filename=filename,
+            title=title,
+            source_url=source_url,
+            source_kind=source_kind,
+            date=date,
+            domain=domain,
+        )
+        if not isinstance(tabular, _SafeError) and int((tabular or {}).get("points") or 0) > 0:
+            _maybe_onboarding_auto_complete()
+        return tabular
     if text is not None:
         if not isinstance(text, str) or not text.strip():
             return _SafeError({"error": "text= must be a non-empty string",
@@ -7734,6 +7855,7 @@ def tortoise_ingest_knowledge(text: str | None = None,
                 abuse_weight=lambda r, a, k: int((r or {}).get("points") or 0),
             ),
             text=text,
+            filename=filename,
             title=title,
             source_url=source_url,
             source_kind=source_kind,
@@ -7778,9 +7900,10 @@ def tortoise_ingest_knowledge(text: str | None = None,
         return tortoise_session_capture(conversation, harness=harness,
                                         session_id=session_id,
                                         machine_id=machine_id, model=model)
-    return _SafeError({"error": "nothing to ingest — pass text= for a document or note, "
-                                "conversation= for a session transcript, or items= for a "
-                                "distilled batch",
+    return _SafeError({"error": "nothing to ingest — pass text= for a document, note "
+                                "or inline CSV table, content_base64=+filename= for a "
+                                "spreadsheet, conversation= for a session transcript, "
+                                "or items= for a distilled batch",
                        "code": ERR_INVALID})
 
 
@@ -8180,7 +8303,8 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
 # FastMCP derives the `x-fastmcp-wrap-result` envelope from THIS annotation.
 # MEASURED: on fastmcp 3.4.6 a BARE `-> list` still got the envelope
 # (`{"result": {"type": "array", "items": {}}}`), and on fastmcp 4.2.6 — the pin this
-# tree carries since #15311 — it derives NO output schema at all, so the door shipped
+# tree carried from #15311 until the 4.2.7 bump, and still measured so on 4.2.7 — it
+# derives NO output schema at all, so the door shipped
 # a bare text block instead of `{"result": [...]}`: the #10085 shape, where a caller
 # has to parse JSON twice and the failure arms lose the envelope the seam repairs.
 # `tests/test_mcp_wrap_envelope_error_8482.py`'s class sweep is what caught it (typed

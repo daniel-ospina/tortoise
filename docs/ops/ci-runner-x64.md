@@ -22,11 +22,11 @@ Every pool-eligible job in this repo asks for a **label**, never an architecture
 
 | `runs-on:` | count | who claims it |
 | --- | --- | --- |
-| `ubuntu-latest` | 82 | GitHub-hosted **and** (while the fallback is engaged) the self-hosted pool — was 76 until `release-artifact-canary` added its `canary` + `report` jobs (#12422, which did not re-derive this row: 78), then the `consent-key-drift` scheduled job (#12464), then `cypher-diff.yml`'s `differential` job (#13098), and now `closes-coherence.yml`'s `closes-coherence` and `redis-guard.yml`'s `redis-guard` have LEFT this row for the fleet's x64 pool (#13596, departures 3 and 4 below), `test-graph-reaper.yml`'s `reap` job ADDED one (#14559: the empty-test-graph reaper's schedule), `fly-secret-declaration-drift.yml`'s `report` job ADDED one more (#14585: the hourly read-only drift report, which did not re-derive this row either — it left the page at 79 against a measured 80 — and `sweep` is the resolve body INSIDE that job, not a job id; measured at this head: the file's only job key is `report`, `:187`), `publish-selfhost.yml`'s `build-and-publish` + `smoke` have LEFT it too (#14733, departure 5 below: the image they build and run is single-platform, so an `ubuntu-latest` landing on the ARM64 side published — or tried to run — an image of the wrong architecture), and `python-ci.yml`'s `ruff` job ADDED one (#15475, the lint leg that became a required shard: one `runs-on: ubuntu-latest` line, no label-quoting comment, so the `N / M` figure below moved by one with it). That workflow contributes TWO pre-strip lines against ONE job — its job's `runs-on:` plus the single whole-line comment below it that quotes the label — which is why the `N / M` figure below moves by two while this row moved by one. (`fly-secret-declaration-drift.yml` is that case; `publish-selfhost.yml`'s departure below contributes two pre-strip lines against TWO jobs — one `runs-on:` each, no label-quoting comment — so both figures fell by two with it), and `security.yml`'s `secrets`, `dependencies` and `dependency-audit` ADDED THREE (#15287, the machine-enforced security baseline: three checkout-only jobs, one `runs-on: ubuntu-latest` line each with no label-quoting comment, so the `N / M` figure below moved by three with this row rather than against it) |
-| `ubuntu-24.04` | 10 | **GitHub-hosted, plus — as a temporary mitigation since 2026-10-29 — the self-hosted pool.** Pinned to hosted on purpose (#6897/#7867); the pin deadlocks while hosted is unavailable, so the pool now claims it too (see the label contract). |
+| `ubuntu-latest` | 83 | GitHub-hosted **and** (while the fallback is engaged) the self-hosted pool — was 76 until `release-artifact-canary` added its `canary` + `report` jobs (#12422, which did not re-derive this row: 78), then the `consent-key-drift` scheduled job (#12464), then `cypher-diff.yml`'s `differential` job (#13098), and now `closes-coherence.yml`'s `closes-coherence` and `redis-guard.yml`'s `redis-guard` have LEFT this row for the fleet's x64 pool (#13596, departures 3 and 4 below), `test-graph-reaper.yml`'s `reap` job ADDED one (#14559: the empty-test-graph reaper's schedule), `fly-secret-declaration-drift.yml`'s `report` job ADDED one more (#14585: the hourly read-only drift report, which did not re-derive this row either — it left the page at 79 against a measured 80 — and `sweep` is the resolve body INSIDE that job, not a job id; measured at this head: the file's only job key is `report`, `:187`), `publish-selfhost.yml`'s `build-and-publish` + `smoke` have LEFT it too (#14733, departure 5 below: the image they build and run is single-platform, so an `ubuntu-latest` landing on the ARM64 side published — or tried to run — an image of the wrong architecture), and `python-ci.yml`'s `ruff` job ADDED one (#15475, the lint leg that became a required shard: one `runs-on: ubuntu-latest` line, no label-quoting comment, so the `N / M` figure below moved by one with it). That workflow contributes TWO pre-strip lines against ONE job — its job's `runs-on:` plus the single whole-line comment below it that quotes the label — which is why the `N / M` figure below moves by two while this row moved by one. (`fly-secret-declaration-drift.yml` is that case; `publish-selfhost.yml`'s departure below contributes two pre-strip lines against TWO jobs — one `runs-on:` each, no label-quoting comment — so both figures fell by two with it), and `security.yml`'s `secrets`, `dependencies` and `dependency-audit` ADDED THREE (#15287, the machine-enforced security baseline: three checkout-only jobs, one `runs-on: ubuntu-latest` line each with no label-quoting comment, so the `N / M` figure below moved by three with this row rather than against it), and `ci-storage-retention.yml`'s `prune` job ADDED one (#15851, the storage-retention sweep: one `runs-on:` line, and this row was not re-derived in that change — the row and the census paragraph below were corrected together on 2026-12-11) |
+| `ubuntu-24.04` | 11 | **GitHub-hosted, plus — as a temporary mitigation since 2026-10-29 — the self-hosted pool.** Pinned to hosted on purpose (#6897/#7867); the pin deadlocks while hosted is unavailable, so the pool now claims it too (see the label contract). |
 
 Counts are JOBS (not files), re-measured 2026-12-07 at this head (`yaml.safe_load` each workflow,
-count each job's `runs-on`): **82 / 10** — the label classes `--status`'s `label-coverage` block
+count each job's `runs-on`): **83 / 11** — re-derived the same way on 2026-12-11 after #15851 added one job to each class (`ci-storage-retention.yml`'s `prune` at `ubuntu-latest`, `mirror-images.yml`'s `prune` at `ubuntu-24.04`), which is why this figure now agrees with the `all **eleven**` sentence below — the label classes `--status`'s `label-coverage` block
 measures, though that block reports RUNNER counts per label, not job counts: measured on the live
 pool on 2026-10-29 it printed `ubuntu-24.04 = 7 of 7
 online runner(s)` (a bare version pin is measured against the x64 sub-pool, its own denominator,
@@ -34,10 +34,10 @@ and only ONLINE runners are counted — an offline runner cannot be handed a job
 `ubuntu-latest = 0 of 12 online runner(s)` (a report — the gate is simply not routing that label
 here). ⛔ On THIS tree that block refuses instead — `exit 4` and NO row — because one job has no
 static label set at all (see *Verify it*); it counted 93 / 13 before it stripped whole-line
-comments. Both rows count only jobs whose `runs-on` names a single `ubuntu-*` label, so SIX jobs
+comments. Both rows count only jobs whose `runs-on` names a single `ubuntu-*` label, so SEVEN jobs
 here whose `runs-on:` names no `ubuntu-*` label are in neither — `python-ci.yml`'s `test` (`${{ fromJSON(matrix.runner) }}`, the refusal below),
 `ci.yml`'s `repo-harnesses` (the #10237 canary), the two #13596 housekeeping pins
-(`closes-coherence.yml`, `redis-guard.yml`), and the two #14733 selfhost pins (`publish-selfhost.yml`) — none of whose `runs-on` names an `ubuntu-*` label; `--status` reads every documented `runs-on` form (scalar, array, block
+(`closes-coherence.yml`, `redis-guard.yml`), the two #14733 selfhost pins (`publish-selfhost.yml`), and the #13946 partial-close guard's `guard` (departure 6 below) — none of whose `runs-on` names an `ubuntu-*` label; `--status` reads every documented `runs-on` form (scalar, array, block
 sequence, and a `group:`/`labels:` mapping) and refuses with `exit 4` rather than guess on an
 expression it cannot resolve to a static label set — including when the expression is only ONE
 member of a list that otherwise parses, since a parsed sibling must not answer for an unparsed
@@ -54,20 +54,20 @@ The architecture labels are **derived by GitHub from the host at registration** 
 set by hand: the ARM64 VMs register `self-hosted, Linux, ARM64, self-hosted-arm64, ubuntu-latest`,
 and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`. So:
 
-- `ARM64`/`X64` are **ornaments in DEFAULT routing** — exactly five jobs in the default tree name
+- `ARM64`/`X64` are **ornaments in DEFAULT routing** — exactly six jobs in the default tree name
   one (`ci.yml`'s `repo-harnesses`, the #10237 canary below, the two #13596 housekeeping pins
-  `closes-coherence` + `redis-guard`, and the two #14733 selfhost pins `build-and-publish` + `smoke` — departure 5 below), and nothing else in the tree is class-sensitive today.
+  `closes-coherence` + `redis-guard`, the two #14733 selfhost pins `build-and-publish` + `smoke` — departure 5 below — and `partial-close-guard.yml`'s `guard` — departure 6 below), and nothing else in the tree is class-sensitive today.
   They are NOT unroutable: labels match cumulatively and a custom label routes on its own (that is
   how `ubuntu-latest` reaches the pool, next bullet), so a bare `runs-on: self-hosted-x64` DOES
   select this box. What the repo refuses **as a default** is not a spelling but a CLASS — any
   POOL-ONLY label: `self-hosted`, and equally the bare custom `self-hosted-x64` above, since no
   GitHub-hosted runner carries either. The `test-slow` pin's
-  header in `.github/workflows/python-ci.yml:2169` is "Do NOT change it back to `ubuntu-latest`, and
+  header in `.github/workflows/python-ci.yml:2180` is "Do NOT change it back to `ubuntu-latest`, and
   never to `self-hosted`", and the reason is recorded at `:2124-2154` — a `self-hosted` pin removes
   the GitHub-hosted half of the race, so during a hosted outage the required leg WAITS and "the
   aggregate stays pending — not answered yet" instead of being answered by the pool.
-  **Five departures are recorded below** — `CI_SHARD_ROUTING=pool-split` names
-  `[self-hosted, self-hosted-x64]` on the ODD rows (OPT-IN), the #10237 canary pins it by DEFAULT on a non-required job, the two #13596 housekeeping pins do the same on non-required legs, and the #14733 selfhost pair does it because it is arch-coupled end to end (all carry `OVERRIDES:` + outage-wait exposure).
+  **Six departures are recorded below** — `CI_SHARD_ROUTING=pool-split` names
+  `[self-hosted, self-hosted-x64]` on the ODD rows (OPT-IN), the #10237 canary pins it by DEFAULT on a non-required job, the two #13596 housekeeping pins do the same on non-required legs, the #14733 selfhost pair does it because it is arch-coupled end to end, and the #13946 partial-close guard's `guard` job does it because it must run inside the runner pool (all carry `OVERRIDES:` + outage-wait exposure).
 - `ubuntu-latest` is a **custom label** on the pool. `scripts/ci_runner_gate.sh:289`
   (`fallback_on`) attaches it, `:292` (`fallback_off`) detaches it.
 - The ARM64-ness is an accident of the first runner's hardware (OrbStack VMs on an
@@ -236,9 +236,9 @@ side.** Three consequences a reader must not miss:
 If the owner takes the recorded recommendation instead, the pool revert is
 `CI_RUNNER_OS_LABEL=off` plus `--repair-labels` — still one command.
 
-⛔ **The mitigation is label-WIDE, and NINE of the ten legs it now makes servable are pinned for
+⛔ **The mitigation is label-WIDE, and TEN of the eleven legs it now makes servable are pinned for
 reasons that are NOT speed.** A label cannot be scoped to "the legs it starves": the moment the pool
-carries `ubuntu-24.04`, all **ten** `runs-on: ubuntu-24.04` jobs become eligible for it. Eight of
+carries `ubuntu-24.04`, all **eleven** `runs-on: ubuntu-24.04` jobs become eligible for it. Nine of
 those pins exist to keep the job OFF the fleet, and none is about the watchdog — `test-slow` is the
 only leg whose pin is about speed, and the mitigation buys it nothing (above):
 
@@ -308,7 +308,7 @@ only leg whose pin is about speed, and the mitigation buys it nothing (above):
   ORIGIN check, and nothing self-heals — the box stays red until repaired. The trap exists because the job is
   POOL-ELIGIBLE: a leftover sources file changes apt resolution for every later job on the box.
 
-These are **accepted costs of the temporary mitigation, stated as costs**, and all nine revert with
+These are **accepted costs of the temporary mitigation, stated as costs**, and all ten revert with
 it. If the mitigation becomes permanent, the scoping fix is to put the starved required legs on a
 label the pool answers and leave `mirror-images` / `workflow-lint` / the four observers /
 `finding-provenance` / `test-record-postgres` on one only hosted answers.
@@ -1105,7 +1105,7 @@ Why it was taken: `ubuntu-latest` is answered by **0 of the pool's 12 runners** 
 and job queue waits in run `41320964047` were 15.3, 17.8, 19.0, 25.5, 33.7, 34.5, 37.6 and 39.0
 **minutes** while 10 of 12 pool runners sat idle. The required legs cannot absorb that fix: a
 `self-hosted` pin on them removes the GitHub-hosted half of the race, which the refusal recorded at
-`python-ci.yml:2169` and above forbids.
+`python-ci.yml:2180` and above forbids.
 
 The residual recorded there is a WAIT, which is only one of its two modes — both measured on this
 job itself:
@@ -1210,7 +1210,7 @@ Two things this pin keeps TRUE, which is why it is safe on a pool runner:
   `.github/scripts/runner-tools.sh`, no `continue-on-error`), so a pool box without `gh` REDS this
   leg instead of silently reporting the advisory as measured — the property
   `tests/test_runner_tool_contract.py` pins for the `gh`-using jobs that can land on the pool (its
-  `GH_JOBS` literal, **19 jobs across 17 workflows** — count it from the literal), and DECLARES the
+  `GH_JOBS` literal, **20 jobs across 18 workflows** — count it from the literal), and DECLARES the
   rest as gaps in `KNOWN_UNCOVERED` — each with a stated reason, and only the oldest with an owning
   issue (`ai-review-gate`, #9942; the other three name a reason and no owner, so a green run does
   NOT certify an owner for the population) rather than pretending to a gap-free population. A job
@@ -1309,6 +1309,44 @@ every job that publishes or runs such an image does so on ONE host it shares an 
 (`packaging-smoke` builds and runs on the same runner, so the label cannot split it), and FALSE the
 moment the two halves are scheduled by a label two architectures answer. Audit a new arch-sensitive
 job against THAT shape, not against the absence of an `arm64` string in its `runs-on:`.
+
+### Residual: the #13946 partial-close guard is POOL-ONLY — departure 6
+
+**OVERRIDES:** the "any POOL-ONLY label" rule recorded above — `partial-close-guard.yml`'s `guard`
+job reads `runs-on: [self-hosted, self-hosted-x64]` (#13946), under the SAME premise as the two
+housekeeping pins of #13596: it is housekeeping on an `issues: closed` event, not a required context
+(it produces no check on any PR at all), and the owner's 2026-11-18 measurement — **151 runs
+queued, 8 in progress, 21 self-hosted runners online with 3 busy** — is the reason housekeeping does
+not queue behind the hosted pool.
+
+⛔ **What it costs is worse here than for any advisory pin on this page, and it is stated rather than
+inherited.** `tools/partial_close_guard.py` is the only surface that reverses a row-scoped `Closes`
+(#13946) — the reader warns on the PR and is read by nobody once the PR merges — so its verdict is
+worth something only in the minutes after the close. A **WAIT with no hosted half** therefore loses
+the guard's whole effect, not a report: while the x64 pool is down or the label is detached, the
+close is not guarded, no red is produced (an `issues`-event run is not on any PR's tree), and the
+issue stays closed looking finished. The recovery is manual and it exists on purpose:
+
+```bash
+gh workflow run partial-close-guard.yml -f issue=<N>
+```
+
+That is the one non-pool option, and it is a *dispatch*, not a hosted fallback: it re-decides the
+issue from artifacts, so it is idempotent against an already-handled close (the marker in the reopen
+comment is what makes it so) and it cannot double-post.
+
+The other two modes this page records, priced for THIS job: an **`Ensure gh` red** is fail-closed by
+design (a pool box without `gh` reds the run instead of reporting a clean guard — that is the
+reading that would hide the defect), and a **ZERO-step run** on a runner that claims and drops the
+job loses the same verdict as a WAIT. Neither can block a merge: nothing in `.mergify.yml`, the
+branch protection contexts, or the `required_contexts` list in `docs/ci/required-contexts.json` names
+this job, and a workflow that only listens to `issues` cannot put a check on a PR tree.
+⛔ **AND THE SAME FILE'S `emitters` MAP DOES NAME IT — that is not a contradiction, and reading it as
+one would make the re-cut look like a mistake.** That map is the whole entry-gate projection (every
+job of every workflow, by effective check name), and `gate_digest` is a hash over it, so adding ANY
+workflow re-cuts the digest — the shape `91ff165f43` took for its two `prune` jobs. The guard job
+appears in `emitters` and is absent from `required_contexts`; those two facts are the record working
+as designed, which is why the re-cut belongs in the same commit as the pin.
 
 ## A runner can be ONLINE, IDLE and serve NOTHING — the wedged work dir
 

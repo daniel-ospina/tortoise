@@ -241,20 +241,6 @@ def test_docs_scanning_gates_stay_in_tier1():
         "status rows selects no surface and runs tier1 ONLY"
     )
 
-    assert "test_substrate_map.py" in tier1, (
-        "#5086 review (P1-2): the substrate map's drift guard must be in tier1 — "
-        "the map IS a document (`docs/architecture/SUBSTRATE-REBUILD-MAP.md`), "
-        "and `docs/` is in NON_PYTHON_PREFIXES and the map matches no "
-        "SOURCE_PATTERNS entry, so the docs-only edit that let the map go stale "
-        "three times selects no surface and runs tier1 ONLY. Registered in "
-        "`core` alone it ran on `tortoise/` diffs, i.e. on the one half of the "
-        "map that is not the artifact that went stale (#4309 class, same dual "
-        "registration as the sibling doc guards above). ⚠️ This row is the MAP's "
-        "arm only: `docs/00_index.md`, the other file the guard reads, is in "
-        "`CORE_ALSO`, so an index-only edit measures `surfaces=['core']` and "
-        "needs no tier1 row (#5086 review P3, cycle 6)"
-    )
-
 
 def test_v4_membership_gate_runs_on_both_architecture_docs():
     """#9778 review (P2): pin the SELECTION, not just the manifest string.
@@ -393,73 +379,13 @@ def test_v4_membership_gate_runs_on_both_architecture_docs():
     )
 
 
-def test_substrate_map_guard_runs_on_the_diffs_it_guards():
-    """#5086 review (P1-2): pin the SELECTION on all four arms, not the string.
-
-    `tests/test_substrate_map.py` re-measures
-    `docs/architecture/SUBSTRATE-REBUILD-MAP.md` against the tree. Four distinct
-    diffs can break it, and before this fix NONE of them selected it — the row had
-    been appended to the `ep:` list rather than `core:`, and neither `core` nor
-    the early return reaches the file anyway:
-
-    - a **docs-only** edit of the map → measured `surfaces=[]`, tier-1 set WITHOUT
-      the pin; `tier1` is the only surface that runs, so the row above is the
-      whole fix. (This is the arm that went stale three times, and the ONLY one
-      that needs `tier1`.)
-    - a **tool-only** edit of `tools/substrate_map_check.py` → measured
-      `surfaces=[]` (a flat `NON_PYTHON_PREFIXES` entry, no `SOURCE_PATTERNS`
-      match), so the tool's own test never ran on the PR editing the tool. Closed
-      by `CORE_ALSO` in `tools/ci_selection.py` (#1349/#3332/#3616 class).
-    - a **`docs/00_index.md`** edit — the OTHER file the guard reads for the
-      registration claim — is `CORE_ALSO` too, so it measures
-      `surfaces=['core']` and reaches the pin through the `core` row. Pinned here
-      because the fix-pass notes and the `tier1` comment both claimed this arm was
-      a docs-only early return; it is not (#5086 review P3, cycle 6).
-    - a **`tortoise/`** symbol move (what the interface map places) → `core`,
-      through the `tortoise/` prefix fallback.
-
-    Measured after the fix: docs `surfaces=[]` + pin present, tool
-    `surfaces=['core']` + pin present, index `surfaces=['core']` + pin present,
-    `tortoise/projection/edges.py` `surfaces=['core', ...]` + pin present.
-    """
-    docs = _sel(["docs/architecture/SUBSTRATE-REBUILD-MAP.md"])
-    assert docs["full"] is False
-    assert docs["surfaces"] == [], docs["surfaces"]
-    assert "test_substrate_map.py" in docs["test_files"], (
-        "a docs-only edit of the map must run the guard that re-measures it — "
-        "otherwise it goes stale a fourth time with every gate green"
-    )
-
-    tool = _sel(["tools/substrate_map_check.py"])
-    assert tool["full"] is False
-    assert "test_substrate_map.py" in tool["test_files"], (
-        "a tool-only edit must run the tool's own negative controls — `tools/` "
-        "is swallowed by NON_PYTHON_PREFIXES, so CORE_ALSO is the only thing "
-        "that keeps this out of the docs-only early return"
-    )
-
-    index = _sel(["docs/00_index.md"])
-    assert index["surfaces"] == ["core"], index["surfaces"]
-    assert "test_substrate_map.py" in index["test_files"], (
-        "the registration claim reads `docs/00_index.md`, and that path is in "
-        "CORE_ALSO — so an index-only edit is `core`, NOT the docs-only early "
-        "return the `tier1` comment used to describe it (#5086 review P3, "
-        "cycle 6: measured, not reasoned)"
-    )
-
-    symbol_move = _sel(["tortoise/projection/edges.py"])
-    assert "core" in symbol_move["surfaces"], symbol_move["surfaces"]
-    assert "test_substrate_map.py" in symbol_move["test_files"]
-
-
 def test_problem_map_guard_runs_on_the_diffs_it_guards():
     """#2820 review (P3): pin the SELECTION of the problem-map guard on all arms.
 
     `tests/test_problem_map_2820.py` re-measures
     `docs/architecture/MEMORY-SUBSTRATE-PROBLEM-MAP.md` against the tree, and four
-    distinct diffs can make it wrong. This mirrors
-    `test_substrate_map_guard_runs_on_the_diffs_it_guards` — the #5086 lane's own
-    recorded lesson, which this guard's registration inherited but did not pin:
+    distinct diffs can make it wrong. This applies the #5086 lane's recorded
+    lesson — a guard's registration must be pinned, not just its manifest string:
     with no ``assert "test_problem_map_2820.py" in tier1`` a later re-cut could
     drop the row and every registered check would stay green while the map's own
     controls stopped running on the one change class that can falsify it.
@@ -467,9 +393,10 @@ def test_problem_map_guard_runs_on_the_diffs_it_guards():
     Measured at this head: a docs-only edit of the map gives ``surfaces == []``
     with the pin present (the ``tier1`` row is the whole fix for that arm, and it
     is the arm that matters — the map IS a document); a tool-only edit resolves
-    through ``CORE_ALSO`` (the entry beside its `substrate_map_check.py` sibling,
-    added in review round 11 — before it, that arm reached the pin only through
-    ``tier1``, which is thinner than the sentence above implies); and an
+    through ``CORE_ALSO`` (the entry added in review round 11, which used to sit beside
+    its `substrate_map_check.py` sibling that `#14948` retired — before it, that arm
+    reached the pin only through ``tier1``, which is thinner than the sentence above
+    implies); and an
     index-only edit is ``core`` for the same reason.
     """
     docs = _sel(["docs/architecture/MEMORY-SUBSTRATE-PROBLEM-MAP.md"])
@@ -4564,6 +4491,40 @@ def test_issue_process_lint_tool_change_selects_core_not_tier1():
     d = _sel(["docs/ops/ISSUE-WORKING-PROCESS.md"])
     assert "core" in d["surfaces"], d
     assert "test_issue_process_lint.py" in d["test_files"], d
+
+
+def test_partial_close_guard_tool_change_selects_core_not_tier1():
+    """A change to the partial-close WRITER must run the cases pinning it reverse-safe (#13946).
+
+    `tests/test_partial_close_guard.py` is registered on the `core` surface and owns the whole
+    safety envelope of the one surface that reverses a close: the stale-ref window (a HAND close
+    must never be reopened — measured on the filing instance, whose two closing refs are sixteen
+    days apart), the one-reopen cap (a guard that argues with a human), the reopen-before-comment
+    order (the marker is what makes a re-run idempotent, so a comment posted first turns a failed
+    reopen into a silent "already handled"), and UNMEASURED never reading as clean. That
+    registration is INERT for a tool-only diff: `tools/` is a flat NON_PYTHON_PREFIXES entry and no
+    SOURCE_PATTERNS row matches `tools/partial_close_guard.py`, so `select()` returns NO surface,
+    takes the docs-only early return and falls back to the tier-1 smoke set, where the file is not
+    registered — so the PR that widens the close window, drops the marker check, or reorders the
+    writes would be the ONE PR that never ran its own pins. The #1349/#3332/#3616 silent-drop class.
+
+    Mutation check: removing the CORE_ALSO entry fails the FIRST assert (`"core" in r["surfaces"]`)
+    and the second; the docs-only early return also yields `full: False`, so the third passes
+    unexercised. MEASURED both ways in-process (not by editing the tuple): without the entry
+    `surfaces=[]  full=False  test_partial_close_guard.py ABSENT`; with it `surfaces=['core']` and
+    the file PRESENT.
+    """
+    r = _sel(["tools/partial_close_guard.py"])
+    assert "core" in r["surfaces"], r
+    assert "test_partial_close_guard.py" in r["test_files"], r
+    assert r["full"] is False, r
+    # ⛔ NO `.github/` ASSERTION HERE (review P3, #15887). The first cut also asserted
+    # `_sel([".github/workflows/partial-close-guard.yml"])["full"] is True` — and NO mutation of this
+    # diff can redden it, because ANY `.github/` path selects `full: True` by rule, not by anything
+    # this PR adds. A test that cannot vary is dead weight in a row whose other two asserts are
+    # load-bearing; the mount's real pin is the suite that reads the workflow's triggers and grants
+    # (`tests/test_partial_close_guard.py::test_the_guard_is_mounted_on_a_workflow_that_runs_and_grants_the_write`),
+    # and the job's `ensure gh` contract is pinned by `test_runner_tool_contract.py::GH_JOBS`.
 
 
 def test_ci_catch_history_tool_change_selects_core_not_tier1():
@@ -15328,6 +15289,12 @@ ROWED_BY_THIS_FOLD = (
     # iterates this EXPLICIT tuple, so a file nobody listed has no `durations:` row and
     # deleting the row this PR adds reds nothing.
     "test_13722_projection_open_round_trips.py",
+    # #13722 (PR #15886) - the `/health` `capacity` block's pins, a file this fold ADDED.
+    # Same rule as the row above: the ENTRY-RULE pin iterates this EXPLICIT tuple, so a file
+    # nobody lists here has a `durations:` row nothing defends — deleting it reds nothing
+    # (#15886 review, P3; the defect that survived a round at #13110 and again at
+    # #13422/#13854).
+    "test_13722_health_capacity.py",
     # #12186 capstone (PR #13680) - the measurement record pins. A file this fold ADDED,
     # registered on `core` AND on `tier1` because every subject it guards
     # (`tools/capstone_12186_recall.py`, `docs/evidence/12186-capstone/{README.md,
@@ -15467,6 +15434,10 @@ ROWED_BY_THIS_FOLD = (
     # `durations:` row and nothing reds.
     "test_14219_batch_ingest.py",
     "test_14219_batches_api.py",
+    # #14718 review F3 — dual-registered on `api` + `core`; carries a `durations:` row.
+    "test_14718_doc_parser_and_bulk_ingest.py",
+    # #15853 (#15761 Slice 3) — dual-registered on `api` + `core`; carries a `durations:` row.
+    "test_15761_tabular_ingest.py",
     # #14185 (PR #14222) — the record fold's OWN loop: the projection worker and the seven
     # conditions under which a write may be deferred (four correctness arms, the
     # unimportable loop, and the two switches). A file this fold ADDED and registered
@@ -18442,12 +18413,6 @@ def test_carve_out_shard_bounds_clear_the_committed_work_without_dwarfing_it():
         f"this work is exactly the defect #3239 reports")
 
 
-#: §2 of `docs/ops/ci-wall-clock.md` states the emitted per-shard watchdog as
-#: "the emitted **<N> m** per-shard watchdog" — two spellings, both read.
-_EMITTED_WATCHDOG_CLAIM_RE = re.compile(
-    r"the emitted \*\*(\d+) m\*\* per-shard|the emitted (\d+) m per-shard")
-
-
 def _cache_refs_of(step: dict) -> str:
     """EVERY cache key a step names: its primary `key:` AND its `restore-keys:`.
 
@@ -18682,7 +18647,10 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         that no longer exist), not a single-environment cache, and it is not
         claimed as a size bound: the fail-open time bound is what bounds the write.
       * TIME — 1 m for the prune and 7 m for the save, both `continue-on-error`,
-        the save additionally gated on `cache-hit != 'true'` (the output is
+        both gated on `!cancelled()` (#15856: `always()` also runs on a CANCELLED
+        run, where a just-started `save-only/index.js` is SIGKILLed with its worker
+        and orphaned at PPID=1 — the write must not start once cancellation has
+        begun), the save additionally gated on `cache-hit != 'true'` (the output is
         `'true'` only on an exact primary-key match; `'false'` on a
         `restore-keys` match, unset on a full miss). An aborted save is a MISS:
         it can never red the leg and can never withhold a required check.
@@ -19182,10 +19150,14 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "save's `if:` cannot reference its outcome — a leg that died inside "
         "`uv sync` would then write a partial archive into an immutable key")
     expected_gate = (
-        f"always() && steps.{uv_restore.get('id')}.outputs.cache-hit != 'true'"
-        f" && steps.{install_id}.outcome == 'success'")
+        f"${{{{ !cancelled() && steps.{uv_restore.get('id')}.outputs.cache-hit != 'true'"
+        f" && steps.{install_id}.outcome == 'success' }}}}")
     assert gate == expected_gate, (
         f"the uv save's `if:` is {gate!r}; it must be exactly {expected_gate!r}. "
+        "`!cancelled()` — not `always()` — is the only gate that runs on success "
+        "AND failure (so a red suite still warms the cache) while refusing to "
+        "start on a CANCELLED run, where a just-started `save-only/index.js` is "
+        "SIGKILLed with its worker and orphaned at PPID=1 (#15856). "
         "`cache-hit` is `'true'` ONLY on an exact primary-key match (`'false'` on a "
         "`restore-keys` match, unset on a full miss), so any other spelling either "
         "re-saves on every hit or never saves on a miss — a substring match is not "
@@ -19218,17 +19190,21 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "lines are searched, so a commented-out prune does not satisfy this arm.")
     prune = pruners[0]
     prune_code = "\n".join(_code_lines(prune))
-    # ⛔ `always()`, and asserted — the SAVE runs unconditionally, so a prune left
-    # on GitHub's default `success()` gate is SKIPPED on any earlier failure while
-    # the save still writes: a red-suite run would then archive the UNPRUNED
+    # ⛔ `!cancelled()`, and asserted — the SAVE runs on a RED suite too, so a prune
+    # left on GitHub's default `success()` gate is SKIPPED on any earlier failure
+    # while the save still writes: a red-suite run would then archive the UNPRUNED
     # accumulation into an immutable key, which is the case #11063 exists to bound
-    # (#11065 cycle 6, finding 2).
-    assert str(prune.get("if") or "").strip() == "always()", (
+    # (#11065 cycle 6, finding 2). It is NOT `always()`: a CANCELLED run must not
+    # start either writer (#15856 — a doomed `uv`/`save-only` process is orphaned
+    # on the runner when the worker is SIGKILLed at its cancellation timeout).
+    assert str(prune.get("if") or "").strip() == "${{ !cancelled() }}", (
         f"the uv prune's `if:` is {str(prune.get('if') or '').strip()!r}; it must be "
-        "`always()`, the same status function the uv save carries. On the default "
-        "`success()` gate a run whose suite FAILED still saves (the save is "
-        "`always() && …`) but skips the prune, so an unpruned archive lands in a "
-        "key that can never be overwritten.")
+        "`${{ !cancelled() }}`, the same status function the uv save carries. On the "
+        "default `success()` gate a run whose suite FAILED still saves (the save is "
+        "`!cancelled() && …`) but skips the prune, so an unpruned archive lands in a "
+        "key that can never be overwritten. `always()` would also run it on a "
+        "CANCELLED run, which is the #15856 orphan: the save/prune must not start "
+        "once cancellation has begun.")
     # ⛔ The `OVERRIDES:` departure is PLAIN `prune`, and an unguarded substring
     # let the vendor's `--ci` variant read green (#11065 cycle 5, finding 4) —
     # which deletes the pre-built registry wheels `uv sync --frozen` re-resolves
@@ -19469,6 +19445,10 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # repo-relative tree — read GREEN: the exact #11063 shape, one path over. Naming
     # the admitted exception makes the NEXT writer red instead of invisible.
     _ADMITTED_OUTSIDE_CACHE = "Save pytest last-failed state (#6142)"
+    # ⛔ KEEP SEPARATE: `tests/test_ci_last_failed.py` owns #6142's PR-ONLY contract
+    # (this step stays `pull_request`-gated and non-gating); the workflow-wide
+    # cancel-guard census below owns every cache writer's `if:` — one contract per
+    # file, no second copy (#15856).
     _outside = {s.get("name") for s in steps
                 if _is_writer(s) and "~/.cache" not in _path_of(s)}
     # ⛔ `map(str, …)` because unnamed steps are NORMAL in this job: the mixed set raised
@@ -19498,6 +19478,414 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
             f"the cache write {s.get('name')!r} must be `continue-on-error: true`: "
             "a save aborted at its bound is a MISS, and a missing cache must never "
             "red a shard whose suite passed (#5219)")
+
+    # ── NO EXPLICIT CACHE WRITE MAY START ON A CANCELLED RUN (#15856) ───────
+    #
+    # A cancelled run is NOT over when it is cancelled on a persistent
+    # self-hosted runner: `Runner.Listener` SIGKILLs `Runner.Worker` at its
+    # cancellation timeout (exit 137), so the worker's `RUNNER_TRACKING_ID`
+    # orphan sweep never runs, and a `save-only/index.js` it had just started is
+    # reparented to PID 1 and spins CPU forever (measured: 49 such processes over
+    # 16 days on one host, pegging the host). So the cache writers — the explicit
+    # `actions/cache/save@v4` steps and the `uv cache prune` that bounds the uv
+    # upload — are pinned to `!cancelled()` on the POPULATION, every job, not
+    # merely on the `test` job's own steps.
+    #
+    # ⛔ KEEP SEPARATE (one owner per contract, no second copy):
+    # `tests/test_ci_last_failed.py` owns #6142's PR-ONLY contract on the
+    # last-failed step (`pull_request`-gated, `continue-on-error`); THIS arm owns
+    # the workflow-wide cancel-guard CENSUS — every job's own steps, every cache writer, one
+    # question each: can a cancelled run start it? Restating either contract in
+    # the other file is how the two drift apart.
+    #
+    # `!cancelled()` means "success OR failure", so it PRESERVES the #6142/#11063
+    # behaviour (a red suite still saves, and still prunes before saving) while
+    # excluding the one status that must not start a write. An OMITTED `if:` is
+    # accepted (GitHub's default `success()` is strictly narrower); an unnegated
+    # `cancelled()` is not, and neither is any even number of negations on it.
+    # `always()` is refused as a HOUSE RULE, not as a hazard claim: bare `always()`
+    # does run on a cancelled run, while `always() && !cancelled()` is safe but
+    # re-arms the `grep 'always()'` false positive this fix has to survive.
+    def _cancel_guarded(gate: str) -> str | None:
+        """None when this step's `if:` refuses to run on an already-CANCELLED job.
+
+        Otherwise it returns WHY it cannot certify the gate. The reason is part of the
+        contract, not decoration: telling the author of `!(cancelled() && X)` that "the
+        term is not negated" sends them to the wrong repair, and a red that lies about
+        the risk is the #12069 class (#15865 cycle 6, P3).
+
+        CERTIFIED: `!cancelled()`, `!cancelled() && …`, `!(cancelled())`,
+        `!((cancelled()))`, an `if:` naming no status check function at all (implicit
+        `success()`, strictly narrower), and an omitted `if:`.
+
+        REFUSED: bare `cancelled()`; `failure() || cancelled()`; `!success()`; bare
+        `failure()`; an EVEN negation count (`!!cancelled()`, `!(!cancelled())`); ANY
+        `||`; ANY `!` that scopes over more than the call (`!(cancelled() && X)` is
+        `!cancelled() || !X`); and a COMPARISON or RELATIONAL operator binding to the
+        call on EITHER side (`!cancelled() == false` is `false == false`, and
+        `false == !cancelled()` is the same value — both TRUE exactly when the run IS
+        cancelled). Every one of those is a measured fail-open, not a precaution.
+
+        CERTIFICATION IS POSITIVE: a `cancelled()` term is accepted only as the exact
+        `!`-negated conjunct, after redundant grouping is stripped. A gate is refused
+        because it is NOT that shape — not because a heuristic failed to notice a
+        hazard. See the block below each branch for the spellings that made that
+        necessary.
+
+        `always() && !cancelled()` is cancellation-SAFE and is refused anyway: the
+        census keeps ONE spelling so the `grep 'always()'` audit stays clean and a
+        later edit that drops the `!cancelled()` term cannot re-introduce the
+        defect silently (#15856). The refusal says so, and never claims such a
+        gate can start on a cancelled run.
+        """
+        # The comparison / relational operator set. `!` binds tighter than all of
+        # them, so any of these binding to the `cancelled()` term can invert it.
+        _CMP = r"(?:===|!==|==|!=|<=|>=|<|>)"
+        if re.search(r"\balways\s*\(", gate, re.IGNORECASE):
+            return "always()"
+        # ⛔ `||` IS REFUSED AS AN EXPRESSION, not term by term (#15865 review
+        # cycle 2, P2 — measured: `${{ !cancelled() || failure() }}` certified
+        # GREEN while it is TRUE on a failed-then-cancelled run, which is exactly
+        # how a superseded PR push cancels). A disjunction is true on a cancelled
+        # run whenever ANY other term is, so no polarity count can certify it:
+        # `!cancelled()` must be a CONJUNCT. A future `!cancelled() && (a || b)` is
+        # refused too — over-blocking, the safe direction for a cancellation guard,
+        # and no gate carries one.
+        if "||" in gate:
+            return "||"
+        # A gate naming NO `cancelled()` term can only be safe through GitHub's
+        # implicit `success()` default, and that default applies ONLY when the
+        # `if:` names no status check function at all. `!success()` names one and
+        # is TRUE on a cancelled run; so is bare `failure()` on a run whose earlier
+        # step failed before the cancellation arrived — the superseded-PR shape
+        # (#15865 review cycle 3, P2, measured GREEN before this branch). A plain
+        # expression (`startsWith(…)`, `github.event_name == …`) keeps the default
+        # and is certified.
+        calls = list(re.finditer(r"\bcancelled\s*\(", gate, re.IGNORECASE))
+        if not calls:
+            # Only the UNSAFE status spellings, (#15865 cycle 9, P3, measured). Bare
+            # `success()` is STRICTLY NARROWER than GitHub's implicit default on a
+            # cancelled run — refusing it was an over-block on the safest spelling
+            # there is, and it told the author about `!success()`/`failure()` hazards
+            # that were not in their expression (the #12069 class). `!success()` is
+            # true on a cancelled run, and bare `failure()` is true on the
+            # failed-then-cancelled shape, so both stay refused.
+            if re.search(r"\bfailure\s*\(", gate, re.IGNORECASE):
+                return "no-cancelled-term"
+            # `success()` is safe only as a PLAIN conjunct: it is false on a cancelled
+            # run, so negating it, or comparing it, can invert that. Refusing only
+            # `!success()` was not closed under equivalence — `success() == false`,
+            # `success() != true` and `!((success()))` are the same value and were
+            # certified (#15865 cycle 10, P2, each measured GREEN).
+            if re.search(r"\bsuccess\s*\(", gate, re.IGNORECASE) and (
+                    re.search(r"!\s*(?:\(\s*)*success\s*\(", gate, re.IGNORECASE)
+                    or re.search(_CMP + r"\s*(?:\(\s*)*success\s*\(",
+                                 gate, re.IGNORECASE)
+                    or re.search(r"\bsuccess\s*\(\s*\)\s*" + _CMP,
+                                 gate, re.IGNORECASE)):
+                return "no-cancelled-term"
+            return None
+        # ⛔ CERTIFY BY POSITIVE GRAMMAR, NOT BY ABSENCE OF A DETECTED HAZARD
+        # (#15865 cycle 10, P2). Four earlier cycles each closed one bad spelling with
+        # a cursor and opened another: a backward `!` count, then a scope check, then a
+        # comparison test on one side, then on both, then on all three cursors — and
+        # cycle 10 MEASURED `!((cancelled() && x))` and `((!cancelled()) == false)`
+        # certifying GREEN through the gaps between them, because every one of those
+        # arms asks "did I SEE a hazard", and a paren it did not model answers no.
+        # The question is therefore inverted: a `cancelled()` term may appear ONLY as a
+        # `!`-negated conjunct whose operand is exactly the call. Everything else fails
+        # closed, including shapes nobody has thought of yet.
+        _NEG_TERM = re.compile(
+            r"^!\s*(?:\(\s*)*cancelled\s*\(\s*\)\s*(?:\)\s*)*$", re.IGNORECASE)
+
+        def _strip_grouping(expr: str) -> str:
+            """Drop parentheses that wrap the WHOLE expression, repeatedly."""
+            expr = expr.strip()
+            while len(expr) >= 2 and expr.startswith("(") and expr.endswith(")"):
+                depth, wraps = 0, True
+                for k, ch in enumerate(expr):
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                        if depth == 0 and k != len(expr) - 1:
+                            wraps = False
+                            break
+                if not wraps:
+                    break
+                expr = expr[1:-1].strip()
+            return expr
+
+        def _conjuncts(expr: str) -> list[str]:
+            """Split on TOP-LEVEL `&&` only, so a `&&` inside a group stays inside it."""
+            out, cur, depth, k = [], "", 0, 0
+            while k < len(expr):
+                ch = expr[k]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                if depth == 0 and expr[k:k + 2] == "&&":
+                    out.append(cur)
+                    cur = ""
+                    k += 2
+                    continue
+                cur += ch
+                k += 1
+            out.append(cur)
+            return out
+
+        def _refusal(expr: str) -> str | None:
+            """None iff every `cancelled()` in `expr` is a `!`-negated conjunct term."""
+            # ⛔ UNWRAP GITHUB'S `${{ \u2026 }}` FIRST. Every gate in the workflow carries it,
+            # and without this the expression starts with `$` rather than the term, so
+            # the anchoring below refuses the gate this PR itself installs (measured:
+            # `${{ !cancelled() && github.event_name == 'pull_request' }}` came back as
+            # `scope-conjunction`). Applied at every depth, because the recursion below
+            # hands back wrapped pieces too.
+            expr = expr.strip()
+            _wrapped = re.match(r"^\$\{\{(.*)\}\}$", expr, re.DOTALL)
+            if _wrapped:
+                expr = _wrapped.group(1).strip()
+            expr = _strip_grouping(expr)
+            # A gate this guard cannot even PARSE must not be certified. The
+            # `"unbalanced"` message existed but no code could produce it (#15865
+            # cycle 11, P3), while `!cancelled(` was misreported as a conjunction and
+            # `!cancelled())` was CERTIFIED because the trailing `)` was absorbed.
+            _depth = 0
+            for _ch in expr:
+                if _ch == "(":
+                    _depth += 1
+                elif _ch == ")":
+                    _depth -= 1
+                    if _depth < 0:
+                        return "unbalanced"
+            if _depth:
+                return "unbalanced"
+            pieces = _conjuncts(expr)
+            if len(pieces) > 1:
+                for piece in pieces:
+                    # Only a `cancelled()` CALL is a term. A piece whose only mention
+                    # is the STRING `'cancelled'` — `steps.tests.outcome != 'cancelled'`
+                    # — is a legitimate conjunct and was refused before this
+                    # (#15865 cycle 11, P3: a false red on a spellable gate).
+                    if not re.search(r"\bcancelled\s*\(", piece, re.IGNORECASE):
+                        continue
+                    why = _refusal(piece)
+                    if why is not None:
+                        return why
+                return None
+            if not re.search(r"\bcancelled\s*\(", expr, re.IGNORECASE):
+                return None
+            term = expr.strip()
+            if _NEG_TERM.match(term):
+                return None
+            # Not the certified term — name the ACTUAL fault, so the message never
+            # describes a shape the gate does not have (#15865 cycle 6/8, P3).
+            low = term.lower()
+            neg_at = low.find("!")
+            if neg_at < 0:
+                return "not-negated"
+            if re.search(_CMP + r"\s*$", term[:neg_at].rstrip()):
+                return "comparison"            # comparison BEFORE the term
+            after = re.sub(r"^cancelled\s*\(\s*\)", "",
+                           term[low.index("cancelled"):], flags=re.IGNORECASE)
+            core = re.sub(r"^[)\s]+", "", after)
+            if re.match(_CMP, core):
+                return "comparison"            # comparison AFTER the term
+            # `scope-conjunction` only when the operand really HAS a top-level `&&`.
+            # `!!cancelled()` and `!(!cancelled())` have none, and were told about a
+            # conjunction they do not contain (#15865 cycle 11, P3).
+            if len(_conjuncts(re.sub(r"^!\s*(?:\(\s*)*", "", term))) > 1:
+                return "scope-conjunction"
+            if re.match(_CMP, core.lstrip("(")):
+                return "scope-comparison"
+            return "not-negated"
+
+        return _refusal(gate)
+
+    # ⛔ THE ARMS THIS GUARD KEEPS TRADING OFF, PINNED (#15865 cycles 7-9). Each of the
+    # last three cycles fixed one spelling by breaking another, and NOTHING in the file
+    # noticed: the census below only exercises the workflow's own three gates, so a
+    # regression in any OTHER spelling stayed invisible until a fresh reviewer found it
+    # (cycle 8 lost the grouped-comparison arm while fixing a false red; cycle 9 measured
+    # `(!cancelled()) == false` certifying GREEN, which is the #15856 hazard itself).
+    # One table, coarse grain, every arm represented — this pins BEHAVIOUR (which
+    # spellings are certified), not the walk's implementation.
+    for _gate, _certified in (
+        # CERTIFIED — spellings an author may legitimately write.
+        ("!cancelled()", True),
+        # The PER-CONJUNCT recursion, pinned (#15865 cycle 11, P2). Without these two
+        # rows the recursion can be deleted with the whole suite green, and
+        # `!cancelled() && cancelled()` then certifies — measured.
+        ("!cancelled() && cancelled()", False),
+        ("!cancelled() && !(!cancelled())", False),
+        # The `${{ … }}` unwrap, pinned here rather than left to the workflow gates.
+        ("${{ !cancelled() && github.event_name == 'push' }}", True),
+        # Parse refusals: a gate the guard cannot read is certified by nothing.
+        ("!cancelled(", False),
+        ("!cancelled())", False),
+        # A conjunct that merely NAMES the word is not a term.
+        ("!cancelled() && steps.tests.outcome != 'cancelled'", True),
+        ("!cancelled() && github.event_name == 'pull_request'", True),
+        ("!cancelled() && steps.uv-cache.outputs.cache-hit != 'true'", True),  # != on ANOTHER term
+        ("!cancelled() && steps.install-extras.outcome == 'success'", True),
+        ("!(cancelled())", True),
+        ("!((cancelled()))", True),
+        ("(!cancelled() && steps.x.outcome == 'failure')", True),      # enclosing group
+        ("github.event_name == 'push' && !cancelled()", True),
+        ("success()", True),      # strictly narrower than the implicit default
+        ("startsWith(github.ref, 'refs/heads/')", True),
+        # REFUSED — every one of these is TRUE on a cancelled run, except the two the
+        # census refuses as HOUSE RULES (`always()`, `||`), which are marked below.
+        ("cancelled()", False),
+        ("!!cancelled()", False),
+        ("!(!cancelled())", False),
+        ("failure()", False),        # true on the failed-then-cancelled shape
+        ("!success()", False),
+        ("always() && !cancelled()", False),   # house rule, safe, one spelling only
+        ("!cancelled() || failure()", False),  # house rule: a disjunction cannot be certified
+        # ⛔ THE `||` ARM IS LOAD-BEARING AND ONLY THIS ROW PINS IT (#15865 cycle 12,
+        # P3; measured). The row above does NOT: with the arm neutered that spelling is
+        # still refused, as `not-negated`. `&&` binds tighter than `||`, so
+        # `!cancelled() && x || y` is `(!cancelled() && x) || y` — TRUE on a cancelled run
+        # whenever `y` is — and it certifies the moment the arm is deleted.
+        ("!cancelled() && x || y", False),
+        # cycle-10 additions: the redundant-grouping and success-equivalence fail-opens.
+        ("!((cancelled()))", True),             # redundant grouping is the SAME term
+        ("((!cancelled()))", True),
+        ("success() && github.event_name == 'push'", True),
+        ("(!cancelled()) == false", False),     # comparison on a GROUPED negation
+        ("!((cancelled() && x))", False),        # redundant parens around a conjunction
+        ("!((cancelled() == false))", False),    # redundant parens around a comparison
+        ("success() == false", False),           # same value as the refused !success()
+        ("!( ( success()) )", False),            # spaced nested parens, same value
+        ("(false == success())", False),
+        ("!success()", False),
+        ("!cancelled() == false", False),      # comparison AFTER the term
+        ("false == !cancelled()", False),      # comparison BEFORE the term
+        ("(!cancelled()) == false", False),    # comparison on an ENCLOSING GROUP
+        ("(!cancelled() == false)", False),    # comparison INSIDE the group
+        ("!(cancelled() && x)", False),        # `!` wraps a CONJUNCTION
+        ("!(cancelled() == false)", False),    # `!` wraps a COMPARISON
+    ):
+        _verdict = _cancel_guarded(_gate)
+        assert (_verdict is None) is _certified, (
+            f"cancel-guard census regression on `{_gate}`: expected "
+            f"{'CERTIFIED' if _certified else 'REFUSED'}, got {_verdict!r}. Each row of "
+            "this table was a MEASURED fail-open or a MEASURED false-red in review "
+            "cycles 7-9; repairing one arm must not drop another (#15856).")
+
+    # The refusal texts, keyed by the token `_cancel_guarded` returns. Each one names the
+    # ACTUAL cause of that refusal, so the reader is sent to the right repair (#15865
+    # cycle 6, P3). The `always()`/`||`/implicit-default branches keep their own wording
+    # at the call site because they are house-style and implicit-`success()` rules, not
+    # polarity findings.
+    _REFUSAL = {
+        "unbalanced": (
+            "its `cancelled()` call has unbalanced parentheses, so this census cannot "
+            "evaluate it. Write `!cancelled() && …`."),
+        "scope-conjunction": (
+            "its `!` wraps a CONJUNCTION, so the gate is TRUE on a cancelled run "
+            "whenever the other term is false (`!(cancelled() && X)` is "
+            "`!cancelled() || !X`). This is a FAIL-OPEN, not a style choice. Negate "
+            "the term alone: `!cancelled() && …`."),
+        "scope-comparison": (
+            "its `!` wraps a COMPARISON on the call, so the gate can be TRUE exactly "
+            "when the run IS cancelled — `!(cancelled() == false)` is "
+            "`!(true == false)`. This is a FAIL-OPEN. Negate the term alone: "
+            "`!cancelled() && …`."),
+        "comparison": (
+            "a COMPARISON or RELATIONAL operator is applied to the `cancelled()` call, "
+            "on one side or the other, which can make the gate TRUE exactly when the "
+            "run IS cancelled: `!` binds tighter than every comparison, so "
+            "`!cancelled() == false` is `false == false`, `true != !cancelled()` is "
+            "`true != false`, and `!cancelled() < true` is `false < true`. This is a "
+            "FAIL-OPEN. Use `!cancelled() && …` with no operator applied to the term."),
+        "not-negated": (
+            "its `cancelled()` term is not negated with `!` — or is negated an even "
+            "number of times (`!!cancelled()`, `!(!cancelled())`), the same truth "
+            "value — so this arm cannot certify that the gate excludes an "
+            "already-cancelled run. `!cancelled()` is accepted, with or without "
+            "redundant grouping (`!(cancelled())`, `!((cancelled()))`)."),
+        # `always()` and `||` are HOUSE RULES, not polarity findings — neither may claim
+        # the gate can start on a cancelled run. They live here rather than at the call
+        # site so `_REFUSAL[reason]` is TOTAL: a wording edit that made a local `why`
+        # falsy would otherwise turn a real refusal into a KeyError that hides it
+        # (#15865 cycle 7, P3).
+        "||": (
+            "its `if:` contains a DISJUNCTION (`||`), which cannot be certified "
+            "term by term: `!cancelled() || <other>` is TRUE on a cancelled run "
+            "whenever `<other>` is — and a superseded PR push cancels the run "
+            "exactly when an earlier step has already failed, which is the "
+            "state `failure()` is true in. `!cancelled()` must be a CONJUNCT: "
+            "hoist the alternatives into separate steps, or flatten the "
+            "expression into `&&` terms."),
+        "always()": (
+            "it carries `always()`, which this census refuses by HOUSE RULE: "
+            "`!cancelled()` is the one spelling. `always() && !cancelled()` is "
+            "cancellation-SAFE, but it re-arms the `grep 'always()'` false "
+            "positive this audit exists to survive, and a later edit that "
+            "drops the `!cancelled()` term would re-introduce the defect with "
+            "nothing left to catch it."),
+        "no-cancelled-term": (
+            "it names no `cancelled()` term AND names a status check function "
+            "(`success()`/`failure()`), which disables GitHub's implicit "
+            "`success()` default. `!success()` is TRUE on a cancelled run, and "
+            "so is bare `failure()` on a run whose earlier step had already "
+            "failed when the cancellation arrived — the superseded-PR shape. "
+            "Rely on the implicit default (naming a status function is what "
+            "removes it) or write `!cancelled() && …`."),
+    }
+
+    cancel_writers = []
+    for job_id, job_def in wf["jobs"].items():
+        for st in (job_def.get("steps") or []):
+            is_save = (_uses_of(st).split("@")[0].strip().lower()
+                       == "actions/cache/save")
+            is_prune = any("uv cache prune" in ln for ln in _code_lines(st))
+            if is_save or is_prune:
+                cancel_writers.append((job_id, st))
+    # SCOPE, stated rather than implied (#15865 review cycle 3 P3, corrected in
+    # cycle 5 P3). The POPULATION IS NARROWER THAN "every cache write", and the
+    # count says so: this loop matches an EXPLICIT `actions/cache/save` step, or a
+    # `uv cache prune` line. That is 3 steps today (two `actions/cache/save@v4`
+    # plus the prune), all in the `test` job — NOT the five monolith
+    # `actions/cache@v4` steps (`test-slow` ×2, `test-concurrency-falkor`,
+    # `test-carve-out`, `test-d14-hosted-api`). Those are out of scope by
+    # CONSTRUCTION, not by oversight: their save is an implicit POST step governed
+    # by the action's own `post-if: success()`, which is already narrower than
+    # `!cancelled()` — the hazard this census guards is a save whose ONLY gate is
+    # the step `if:`, which is the `/save` form's shape. Widening this loop to the
+    # monolith family is a different measurement; do it deliberately, and expect
+    # its `if:`-less steps to be certified by the implicit-`success()` arm below.
+    # A write reached through a local composite action (`uses: ./…`) is NOT
+    # expanded HERE — the `test`-job arms above do expand composites, this census
+    # does not — so a future cache write hidden inside one is invisible to THIS
+    # CENSUS only. Extend this loop with the same expansion before adding one.
+    # Non-vacuous: a scan that matches nothing certifies nothing, and this
+    # workflow ships two `actions/cache/save@v4` steps plus the uv prune.
+    assert len(cancel_writers) >= 3, (
+        f"the cancel-guard census found {len(cancel_writers)} cache writer(s) in the "
+        "jobs' own steps; `python-ci.yml` carries two `actions/cache/save@v4` steps "
+        "and one `uv cache prune`. A scan that finds fewer is INERT — it would "
+        "certify a workflow it cannot see (#15856, and the `_CACHE_WRITING_ACTIONS` "
+        "lesson: a table that stops matching silently stops enforcing).")
+    for job_id, st in cancel_writers:
+        gate = str(st.get("if") or "").strip()
+        reason = _cancel_guarded(gate)
+        assert reason is None, (
+            f"`{job_id}`'s cache write {st.get('name')!r} is not "
+            f"`!cancelled()`-gated: `if: {gate}` — {_REFUSAL[reason]} "
+            "#15856: a cache save started after cancellation is doomed — "
+            "`Runner.Listener` SIGKILLs `Runner.Worker` at its cancellation timeout "
+            "(exit 137), the orphan sweep never runs, and the just-started "
+            "`save-only/index.js` is reparented to PID 1 and spins CPU forever. Use "
+            "`if: ${{ !cancelled() && … }}`: it still runs on success AND failure "
+            "(a RED suite keeps saving, #6142/#11063) and skips only cancelled. "
+            "⛔ This does NOT cover teardown that holds a HOST resource: `Stop "
+            "FalkorDB services (#6673)` keeps `always()` on purpose — a container "
+            "left holding memory is a host-level fault, not a cache write.")
 
     # The HF key takes the READ-ONLY remedy: three sibling jobs write it.
     hf_here = [s for s in steps if "~/.cache/huggingface" in _path_of(s)]
@@ -19625,27 +20013,6 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "the median, and a save killed at the cap reds a REQUIRED check (#5219). "
         "The pre-suite terms are the ones to shrink: raising the cap instead "
         "re-opens #3239's stale-head exposure.")
-
-    # The §2 row's OWN watchdog figure must be the one the tool emits. `df8adb90a`
-    # restated 27 m while `--emit-push-matrix` emitted 26 m, so the doc and the pin
-    # disagreed by a minute on the same SUM and neither was checkable at a glance
-    # (#11065 cycle 2, finding 3). Parsed from the doc, compared to the emission:
-    # prose restating a computed constant is exactly how a constant goes stale.
-    wall = (Path(__file__).resolve().parents[1]
-            / "docs" / "ops" / "ci-wall-clock.md").read_text()
-    stated = _EMITTED_WATCHDOG_CLAIM_RE.search(wall)
-    assert stated, (
-        "docs/ops/ci-wall-clock.md §2 no longer states the emitted per-shard "
-        "watchdog in a form this pin can read (`the emitted <N> m per-shard`), so "
-        "the doc and the emission cannot be compared — restore the phrase or "
-        "update this arm with it")
-    stated_n = int(stated.group(1) or stated.group(2))
-    assert stated_n == worst_watchdog, (
-        f"docs/ops/ci-wall-clock.md §2 states the emitted per-shard watchdog as "
-        f"{stated_n} m, but `--emit-push-matrix` emits {worst_watchdog} m. The "
-        "row's SUM, and the headroom the workflow comment quotes from it, are "
-        "computed from this term: a doc that restates it wrongly makes the "
-        "arithmetic unfalsifiable (#11065 cycle 2, finding 3).")
 
     # An `id:` on a cache step is a CONTRACT (`steps.<id>.outputs.cache-hit`,
     # `steps.<id>.outcome`) — `actions/cache` exposes nothing else through it. An id

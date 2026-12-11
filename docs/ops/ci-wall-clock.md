@@ -180,7 +180,7 @@ this job. The first response was to raise the cap to 50 over a SUM that included
 that arm is now VOID, because #11063 removed the save from this job.** It runs
 `actions/cache/restore@v4` with no post step, so nothing is charged against its cap but its own
 steps: **12 m in-step watchdog + ~1 m setup/provision ≈ 13 m; × 1.5 = 19.5 → 20**. Its own
-`.[test,postgres]` downloads (`python-ci.yml:4820` — the `Install package + the postgres extra` step
+`.[test,postgres]` downloads (`python-ci.yml:4846` — the `Install package + the postgres extra` step
 in `test-record-postgres`; `[embeddings]`/torch deliberately absent) are a rounding error beside the
 shared archive it now only restores. The cap is
 **20** — what `main` carried before #10962 raised it, re-derived here rather than inherited — keeping the raised
@@ -196,7 +196,7 @@ stated there once, not restated here, which is how this pair drifted apart in th
 `test-d14-hosted-api` incident (#10182). The 15.9 m above was measured on this job *before* #11063
 stood its save down, on a different runner and day, and shows a 3.6 GB save can cost TWICE that.
 The rows derived from `~9 m` (`test-slow`'s 60 m, the `test-d14-hosted-api` headroom statements
-below, and `test-track-b`'s save arm — `python-ci.yml:3224`, `cache: pip`) are optimistic by ~7 m
+below, and `test-track-b`'s save arm — `python-ci.yml:3239`, `cache: pip`) are optimistic by ~7 m
 against the censored 15.9 m and by ~11 m against the completed ~20 m. ⛔ **`test` is NOT one of
 them:** #11063 re-derived its SUM on a MEASURED ~7.3 m startup plus an 8 m cache-write term and
 split its payload, so it no longer writes the 3.6 GB archive at all (its row below is the
@@ -236,7 +236,7 @@ names:
   job at 10 m 15 s against a 10 m cap. **This row was missed by the audit above for a structural
   reason worth keeping: its save surface is created by a third-party action**, not by an
   `actions/cache` step of its own (`actions/setup-python` with `cache: pip`,
-  `python-ci.yml:3224`) — so a scan for `actions/cache` steps cannot see it, and a 1.18 m max looked
+  `python-ci.yml:3239`) — so a scan for `actions/cache` steps cannot see it, and a 1.18 m max looked
   like a comfortable 10 m. It is the only `cache: pip` site left in the workflow. Save arm:
   5 m in-step + ~1 + ~9 = 15 m × 1.5 = 22.5 → **30**.
 
@@ -248,21 +248,40 @@ map took it over, and #11602 bought the room back by raising `fast_shards` 9 →
 raised it 10 → 11 for the same reason one merge later (the history is at the end of this
 parenthetical). At **`fast_shards: 12`** — the shipped shape — the row reads: 5 m
 last-failed pre-phase + the emitted **31 m** per-shard
-watchdog + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
+watchdog (`origin/main` at `69dcc57e1fa` — the base this branch was rebased onto — reading; THIS head emits **30 m** — see below) + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
 (`Set up job` 182 s = 3 m 02 s, 10:21:30 → 10:24:32, plus 4 m 14 s of uncapped setup steps to the
 suite's first line — the 10:24:32 → 10:28:58 window of 266 s MINUS the embedder's own measured 12 s,
 whose 6 m cap is already a term above; run 42000057137, job `test (d)`, `actions/jobs/127165076497`)
 plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed save = **57.6 m against
 90, x 1.5 = 86.5** — **3.5 m** of headroom (the x 1.5 is taken on the 2-dp total, 57.64 m = the 58.64 m this section records less the 1 m the watchdog gave back → 86.46, headroom 90 − 86.46 = 3.54; ⛔ the 1-dp `57.6 × 1.5 = 86.4 / 3.6` overstates the headroom by 0.06 m, the same ROUNDED-SUM path the `59.6` re-cut below forbids), where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
-`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** at
-this merge head, worst shard **905.3 s** against the 930.0 s boundary. BOTH parents moved this term
-and the union lands a minute BELOW either side's own re-cut: `origin/main`'s `#14948` wave 2
-(`#15805`) deleted 256.3 s of census/documentation-pin suites and added ~18 s of survivors, which
-packed the worst shard at **930.4 s → 32 m on that side alone** — one BOUNDARY decision, not a
-trend, and it read 31 m for the intermediate tree before the surviving bypass arms landed — while
-this branch's `#15731` deletes nine more pin suites; the merged manifest re-packs to 905.3 s → **31 m**.
-It read **32 m** at the 2026-12-07 head too (the sweep re-packed the
+`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** on
+`origin/main` at `69dcc57e1fa`, worst shard **907.5 s** against the 930.0 s boundary. ⚠️ **UNGRADED since `#14948`**: the arm that compared this restated figure to `--emit-push-matrix` was retired with the documentation-measuring pin family, so re-read the emission before quoting the number — nothing reds when it rots. ⛔ **THIS PR IS WHAT MOVES THE TERM AT THIS HEAD — `31 m` → `30 m`, worst shard `907.5 s` → `895.3 s`, 12 shards either way** (re-derived with `--emit-push-matrix` on each tree; against that base the pools differ by exactly the two retired suites). ⛔ **EVERY FIGURE IN THIS PARAGRAPH IS PINNED TO THE SHA IT WAS MEASURED ON, NEVER TO THE MOVING REF `origin/main`** — `main` takes pool members most days, so a count stated against the ref is false a merge later; `69dcc57e1fa` is the base this branch was rebased onto and the tree these numbers name. ⛔ **SO THE TRIO, THE x 1.5 AND THE HEADROOM ABOVE ARE THAT BASE'S READING AND ARE DELIBERATELY NOT RE-CUT HERE**: this section's own rule is that they are hand re-added per re-cut, so a reader who wants them at THIS head's term re-derives them with the verb rather than reading a figure restated twice. At `#15840`'s head **THE MERGE DID NOT MOVE
+THIS TERM: `origin/main` — the fold's main-side parent — already emitted it.** Measured by packing
+each tree's OWN manifest (`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`;
+the control is the same call on that tree, which returned 12 shards / 907.3 s / every row 31 m —
+identical to `--emit-push-matrix`): that head's parsed manifest WAS `origin/main`'s document, so the
+delta against it was **0.0 s** — ⛔ and that pair is `main`'s OWN move, not a joint one: packing each
+tree's manifest gives `aa31e7de365b0` **906.0 s on a 1395 pool**, `8173eef975ce` **906.1 s on 1396**
+(the +1 is `tests/test_ci_storage_retention.py`, which `#15859` added), `7703849e6ea` **906.3 s on
+1397** (`#15838`), `7bb48f0b025` **906.6 s on 1399** (`#15873`'s
+`tests/test_14718_doc_parser_and_bulk_ingest.py` and `#15885`'s
+`tests/test_15761_tabular_ingest.py`), `e9628dce047` **907.1 s on 1402** (`#15847`'s three
+auto-inject suites) and `898e69bbc2f` **907.3 s on 1403** (`#15808`'s
+`tests/test_14198_hybrid_seam.py`), so BOTH sides read `907.3 s` on THAT base because both were then
+`main`'s document — ⛔ and neither is THIS head's reading, which is `895.3 s`.
+⛔ READ THAT CHAIN AS MEASUREMENTS OF NAMED TREES, never as live readings — `main` takes new pool
+members most days, so the figure on any later tree is whatever `--emit-push-matrix` prints THERE, and
+the base this was taken on is `898e69bbc2f`. ⛔ The pre-rebase figure is scoped the same way: the tip
+replayed here (`4b8d165d2ef`) packed **907.1 s on a 1402 pool**, and the one member it lacked
+relative to `898e69bbc2f` is `#15808`'s — so do not read the `906.0 s` an earlier cut carried as a
+head-side reading: it was a still older base's. And the `32 m → 31 m` step in the history below is `#15805`'s — the
+commit that landed it, `3a26cbbe140a3` (a durable cite: an ancestor of `main`), packed **922.3 s →
+31 m**, where its parent `3a26cbbe140a3^` packed **941.3 s → 32 m**. The wave-2 deletions took main's
+32 m tree to 31 m; the eight pin suites `#15731` deleted, and the gate that went with them, left the
+emitted minute UNCHANGED. ⛔ The
+`930.4 s` / `32 m` pairing an earlier cut of this paragraph carried matches NO tree in either
+ancestry — do not restore it. It read **32 m** at the 2026-12-07 head too (the sweep re-packed the
 worst shard from 27 m, and the pre-phase watchdog 10 m → 5 m is what keeps the SUM where it was); the last re-cut recorded
 further down read 25 m, and the pack moves with every registration, so the CURRENT figure is the
 emission and the history below is history. The term that moved is
@@ -272,9 +291,11 @@ pool, and **32 m** at 9 shards on that refreshed map — re-packing into 10 shar
 **28 m** (59.6 m, x 1.5 = 89.5), because one more file in `fast_pool()` re-packs the worst
 shard across a whole minute, and this paragraph restates that emission rather than owning it:
 `tools/ci_selection.py --emit-push-matrix` is the authority, and `tests/test_ci_selection.py`
-reds the moment **the emitted term** and the emission disagree again — that pin compares the
+used to red the moment **the emitted term** and the emission disagreed — that pin compared the
 per-shard minute and nothing else (measured at the `58.6 m` revision: reverting that SUM to
-`57.6 m` left the suite fully green, `510 passed`). ⛔ **So the SUM, the x 1.5 and the headroom above are re-added by
+`57.6 m` left the suite fully green, `510 passed`); ⛔ it retired with the documentation-measuring
+pin family under `#14948`, so **nothing compares this minute to the emission now** — see the
+`UNGRADED since #14948` note above. ⛔ **So the SUM, the x 1.5 and the headroom above are re-added by
 hand on every re-cut and are NOT pinned**: the arm-2 assertion recomputes its own total from file
 facts, so a stale SUM here cannot produce a false PASS on the cap — it can only mislead the
 next reader, which is exactly how this one was found. ⛔ **#11576 then re-broke it the same way, one merge
@@ -383,9 +404,20 @@ trio is **60.6 m / 90.96 m** — the arm-2 SUM no longer clears the 90 m cap —
 S 11 → 12 for that reason (the third raise of this kind, after `#11602` and `#11576`). At S=12 the
 same map emits **27 m** at a worst `est_seconds` of **788.8** (`ceil(788.8/60 x 2)` = 27), and the
 trio is **58.6 m / 88.0 m / 2.0 m** (2-dp total 58.64 m → 87.96 m, headroom 90 − 87.96 = 2.04 →
-**2.0 m**). The two copies named in the sentence above (`config/ci-surfaces.yml`'s header block and
-the `test_demo_session_read_exclusion_8290.py` row) were re-cut with THIS trio, so the row above and
-this paragraph agree again. ⛔ THE S=11 FIGURES ARE RECORDED, NOT CARRIED: they are what made the
+**2.0 m**). ⛔ **`27` and `58.64` here DO describe the same map — the pre-phase term was `10 m` then, not
+today's `5 m`**: `10 + 27 + 6 + 3.03 + 4.23 + 0.38 + 8 = 58.64 m` (×1.5 = 87.96). The paragraph's own
+S=11 reading only closes that way too — `10 + 29 + 13.64 + 8 = 60.64 m`, ×1.5 = 90.96 m, over the cap
+— where today's `5 m` pre-phase would give 55.64 m and clear it. That is exactly the mechanism the
+paragraph above records: the pre-phase watchdog went `10 m → 5 m` in the `27 m → 32 m` re-pack, so
+`10 + 27 = 5 + 32 = 37` and the two maps' trios COINCIDE at 58.64 m. ⛔ THE TWO SIBLING COPIES ARE
+SNAPSHOTS OF DIFFERENT MAPS, so each is named here with its OWN — attributing both to one of them is how
+a reader who checks the other finds a different minute and stops trusting either: the
+`config/ci-surfaces.yml` HEADER BLOCK carries the trio as a DATED SNAPSHOT of the 2026-11-30 map (its
+own words, wrapped across two comment lines: `S=12 packs the` … `same map to 27 m`), and the `test_demo_session_read_exclusion_8290.py`
+ROW carries it as a snapshot of the 2026-12-07 sweep head — its own words,
+`AT THE 2026-12-07 SWEEP HEAD`, a **32 m** emission. NEITHER is a second reading of the shipped tree: that tree emits
+**31 m** on a `5 m` pre-phase, so the row above (**57.6 m / 86.5 m / 3.5 m**,
+`5 + 31 + 13.64 + 8 = 57.64 m`) is the live trio and both snapshots are history. ⛔ THE S=11 FIGURES ARE RECORDED, NOT CARRIED: they are what made the
 raise necessary, not what the shipped map emits. At the 56.64 m total that clause read `84.9 / 5.1`
 before the `#14183` re-cut withdrew it: ⛔ **THIS PARAGRAPH WAS RESTATED AT 84.9 m / 5.1 m UNTIL THE `#14183`
 RE-CUT** — exactly the ROUNDED-SUM path the clause just above forbids — and `origin/main` and this
@@ -403,19 +435,22 @@ not fit — but on the measured rates, not on an assumption: this run's degraded
 sustained (3,019,898,880 B in 3,412 s, cancelled at 77.8% of the payload), while the same runner
 class completed a cold 3,616,385,308 B save in 12 m 21 s four hours later (PR 11036, job 127280762096,
 `Sent 3616385308 of 3616385308 (100.0%), 7.1 MBs/sec` ≈ 4.9 MB/s end to end) — i.e. ~13 m healthy and
-~57 m+ degraded against the **~9.36 m** of room the SUM leaves. Splitting the payload is what brings it
+~57 m+ degraded against the **~10.36 m** of room the SUM leaves. Splitting the payload is what brings it
 inside. The room is `60 − SUM_without_cache_write` (arm 2 is `SUM x 1.5 <= 90`, so `SUM <= 60`):
-`60 − (5 + 32 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 50.64` = **9.36 m**. It read `8.36 m` until the
-2026-11-30 sweep, which is `60 − 51.64` — the **28 m** worst-shard era — itself `60 − 46.64` =
-`13.36 m` in the **23 m** era this file records above in this section, i.e. the figure has followed
-the 23 → 25 → 28 → 27 m moves while the rest of the paragraph was re-cut. Re-derive it with the
-emission rather than restating it, exactly like the trio above.
-(⛔ `9.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 50.64` — and it agrees with
-the committed `config/ci-surfaces.yml` S=12 header block's `2.0 m` of headroom; summing the
-UNROUNDED terms instead gives `60 − 50.6467` = 9.35, which moves no verdict and would put this
-sentence 0.01 m away from the instrument it cites.)
+`60 − (5 + 31 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 49.64` = **10.36 m**. It read `9.36 m` while the
+emission was **32 m** (`60 − 50.64`), and `8.36 m` before that, on the **28 m** worst-shard map
+(`60 − 51.64`); this file records the 23 → 25 → 28 → 27 → 32 → 31 m moves above in this section, i.e.
+the figure has followed the emission every time while the rest of the paragraph was re-cut. Re-derive
+it with the emission rather than restating it, exactly like the trio above.
+(⛔ `10.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 49.64`. The `58.64 m / 2.04 m`
+the `config/ci-surfaces.yml` copies state is TWO DATED SNAPSHOTS of two different maps, and the copy
+carrying the **32 m** head is the `test_demo_session_read_exclusion_8290.py` ROW (the 2026-12-07 sweep —
+its own words: `AT THE 2026-12-07 SWEEP HEAD`) — NOT the header block, which states the same
+trio beside a **27 m** emission of the 2026-11-30 map; a reader who checks the block after this sentence
+finds 27 m there and that is the dated copy it is, not a disagreement. Neither is a second reading of
+the shipped tree, so no number above has to agree with either.)
 `tests/test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step` pins
-that shape — no implicit `actions/cache@` post step anywhere in the job, `~/.cache/uv` written by exactly one `actions/cache/save@` that is time-bounded, `cache-hit`-gated and preceded by a bounded `uv cache prune`, and `~/.cache/pip` restore-only (two other jobs own that key) — and it also holds this section's emitted-watchdog figure to the emission. The watchdog itself comes from
+that shape — no implicit `actions/cache@` post step anywhere in the job, `~/.cache/uv` written by exactly one `actions/cache/save@` that is time-bounded, `cache-hit`-gated and preceded by a bounded `uv cache prune`, and `~/.cache/pip` restore-only (two other jobs own that key) — ⛔ it NO LONGER holds this section's emitted-watchdog figure to the emission: that arm retired under `#14948` with the documentation-measuring pin family, which is why the figure above is marked UNGRADED. The watchdog itself comes from
 `uv run python tools/ci_selection.py --emit-push-matrix`, never from `WATCHDOG_FLOOR_MIN`: 19 is the
 clamp the carve-out shards land on, not the fast shards' budget, and restating a clamp as a budget
 is how a constant goes stale. At the first pass FOUR rows did NOT clear it, and all four were
@@ -427,13 +462,13 @@ false-killed on 2026-11-05 — which is why the job is restore-only, NOT why its
 save out of its SUM (13 m × 1.5 → 20), so it clears 20 and leaves the three. `test-slow` sits exactly AT its cap
 (10 m embedder + 40 m run + ~1 m + ~9 m = 60 m against 60 — no headroom at all; its own ungated `~/.cache/huggingface` POST is unmeasured) and
 `test-carve-out` sits at ~31.6 m against 30: 10 m embedder + 19 m shard watchdog + ~1 m, plus the 1 m 38 s
-`~/.cache/huggingface` POST (`python-ci.yml:3545-3547`) — its `~/.cache/pip` save is NOT in that SUM (restore-only since #10182). The last has the least headroom of all:
+`~/.cache/huggingface` POST (`python-ci.yml:3562-3564`) — its `~/.cache/pip` save is NOT in that SUM (restore-only since #10182). The last has the least headroom of all:
 **`test-concurrency-falkor` keeps 15 m against an in-step `timeout … 10m` for the run plus a
 `timeout-minutes: 10` embedder provision** — ≈ 21 m of IN-STEP caps (10 + 10 + ~1 m), and it installs
-`install-cpu-torch` + `.[test,embeddings]` (`python-ci.yml:2939-2946`). The ~30 m this row used to
-carry also counted a `~/.cache/pip` save #11063 stood down (`python-ci.yml:2932-2936` is
+`install-cpu-torch` + `.[test,embeddings]` (`python-ci.yml:2952-2959`). The ~30 m this row used to
+carry also counted a `~/.cache/pip` save #11063 stood down (`python-ci.yml:2945-2949` is
 `actions/cache/restore@`), and it still carries an ungated `actions/cache@v4` POST on `~/.cache/huggingface`
-(`python-ci.yml:2977-2979`) that uploads on a MISS, so its SUM needs a measurement: `15 → 50` is VOID.
+(`python-ci.yml:2990-2992`) that uploads on a MISS, so its SUM needs a measurement: `15 → 50` is VOID.
 ⛔ The command this § invites names a **durable** commit, and that is deliberate: the follow-up, and
 the pre-merge merge tree this paragraph's split was emitted at, are commits on this PR's own branch,
 and this repo squash-merges with `delete_branch_on_merge`, so a cite naming their shas stops resolving
@@ -485,7 +520,7 @@ produces no runs — and because a warn-only step added to that workflow never e
   context (`docs` 20.5 → 20; `legal-e2e` 18.5 → 20; the rest floor at 15). ⚠ That predicate is
   deliberately narrower than "no cache step": a job that mounts `~/.cache/pip` on a WRITABLE
   shared key is not an arm-1 row, because on a key change its save IS the archive.
-  `test-record-postgres` mounts that path (`python-ci.yml:4810-4812` — its `Restore pip dependency
+  `test-record-postgres` mounts that path (`python-ci.yml:4836-4838` — its `Restore pip dependency
   caches (#7612, RESTORE-ONLY — #11063)` step's `with:` block) but is **restore-only since #11063**,
   so it pays no save: 20 is the ARM-2 SUM minus that term (13 m × 1.5 → 20), not an arm-1 reading,
   and its retained `max` 15.43 m is save-era (§1 predates #11063), so arm 1 would say 30 — re-measure.

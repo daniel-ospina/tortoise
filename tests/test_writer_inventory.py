@@ -1178,7 +1178,13 @@ class TestGraphSurface:
 
     def test_list_graphs_derives_default_and_key_count(self, user_client):
         """E7/C2: list derives the default graph from organizations.graph_name;
-        rows carry status + key_count; point_count dropped."""
+        rows carry status + key_count; point_count dropped.
+
+        The row SHAPE is what this pins (a default graph row carrying status,
+        recording, key_count), not a frozen key count: #15816's per-graph
+        `auto_inject` override is additive, and `None` on a DERIVED default row
+        because no `kind='default'` graphs row exists here to hold a value
+        (`None` = inherit the org ceiling)."""
         tc, fake, _ = user_client
         self._seed_default_graph(fake)
         fake.seed("org_memberships", [_owner_membership()])
@@ -1188,6 +1194,7 @@ class TestGraphSurface:
         assert graphs == [{"graph_id": "default", "name": "default",
                            "kind": "default", "status": "active",
                            "recording": None,  # C6 #2115 read-back
+                           "auto_inject": None,  # #15816 read-back (None = inherit)
                            "key_count": 0}]
         # #2306 (supabase lane pin of the lane-consistency fix): the default
         # row's key_count stays 0 even with keys present — the team-wide rows

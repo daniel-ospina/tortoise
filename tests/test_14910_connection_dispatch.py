@@ -22,6 +22,7 @@ planner over an ``embed_list``, and the deciders used below are stubs.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -33,7 +34,7 @@ from tortoise.connection_dispatch import (
     DECISION_TYPES,
     FAMILY_NAND,
     NLI_CONTRADICTION,
-    NLI_NEUTRAL,
+    NLI_ENTAILMENT,
     NONE,
     _localised_refutation,
     _refutation_cues_in,
@@ -169,6 +170,24 @@ class StubDecider:
             else:
                 out[item_id] = NONE
         return out, {"calls": 1, "cost_usd": 0.0}
+
+
+def stub_escalate(label: str):
+    """The seam's MODEL slot, answering ONE label — ``(item_id, text, offered)``.
+
+    ⛔ The triage verdict is a model's decision (#14198): the deterministic arms are
+    the exact-identity guard and the arithmetic leg, and NEITHER of them reads English.
+    A test that wants a verdict therefore has to supply the rung that produces one —
+    which is also what makes it a test of the PRODUCT path rather than of a matcher
+    that only this file exercised.
+    """
+
+    def escalate(item_id: str, text: str, offered: Sequence[str]) -> str | None:
+        assert str(item_id).startswith("nli:"), item_id
+        assert "Provenance:" in text, text
+        return label if label in offered else None
+
+    return escalate
 
 
 # ── the declared vocabulary ───────────────────────────────────────────────
@@ -438,19 +457,24 @@ class TestNand:
         assert stats["contradiction"] == 0 and stats["held"] == 1
         assert dispatch_connections(NAND_BATCH)["operators"] == []
 
-    def test_a_localised_reversal_is_a_contradiction(self) -> None:
-        """The one contradiction a token set CAN decide: ONE answer, one side
-        negated. The cosine baseline flags this pair too (``0.8165 >= τ``) — the
-        arm's advantage is not that it sees the pair, it is that it separates this
-        from the RESTATEMENT at the same overlap (``0.80``, ``neutral``)."""
+    def test_a_localised_reversal_reaches_the_seam_and_writes(self) -> None:
+        """ONE answer, one side negated — the canonical contradiction.
+
+        ⛔ The DECISION is the model's (#14198): the pair reaches the four-way seam,
+        the rung answers `contradiction`, and the verdict writes. What the test pins
+        is the product behaviour — a denial is a NAND and a restatement is not — not
+        which of several matchers decided it.
+        """
         scopes = question_scope(MINIMAL_NAND_BATCH, [])
-        verdicts, stats = triage_pairs(scopes)
+        verdicts, stats = triage_pairs(scopes, escalate=stub_escalate("contradiction"))
         assert [v["verdict"] for v in verdicts] == [NLI_CONTRADICTION]
+        assert verdicts[0]["rung"] == "escalated"
         assert verdicts[0]["cosine"] >= BASELINE_COSINE_TAU
         assert stats["contradiction"] == 1
 
     def test_the_nand_lands_as_an_operator_on_the_two_assertions(self) -> None:
-        out = dispatch_connections(MINIMAL_NAND_BATCH)
+        out = dispatch_connections(MINIMAL_NAND_BATCH,
+                                   escalate=stub_escalate("contradiction"))
         nanDs = [o for o in out["operators"] if o["op_type"] == "NAND"]
         assert len(nanDs) == 1, out["operators"]
         assert nanDs[0]["src"].startswith("The battery is replaceable.")
@@ -458,8 +482,8 @@ class TestNand:
 
     def test_a_restatement_is_not_a_contradiction(self) -> None:
         """The high-overlap hard negative: two wordings of ONE answer. A cosine
-        threshold flags this pair first; the scope test does not, because the
-        ANSWER is the same."""
+        threshold flags this pair first, and the seam does not — the rung answers
+        `entailment`, and no operator is written."""
         batch = {
             "entities": [{"name": "churn cause", "kind": "core:decision"}],
             "points": [
@@ -472,9 +496,10 @@ class TestNand:
             "events": [], "operators": [], "relations": [],
         }
         scopes = question_scope(batch, [])
-        verdicts, _stats = triage_pairs(scopes)
-        assert [v["verdict"] for v in verdicts] == [NLI_NEUTRAL]
-        assert dispatch_connections(batch)["operators"] == []
+        verdicts, _stats = triage_pairs(scopes, escalate=stub_escalate("entailment"))
+        assert [v["verdict"] for v in verdicts] == [NLI_ENTAILMENT]
+        assert dispatch_connections(
+            batch, escalate=stub_escalate("entailment"))["operators"] == []
 
     # ⛔ The over-fire the eval recorded: `stats.nand_contradictions` summed to
     # 50 across `#14911`'s corpus, which declares TWO contradictions, in 10 of 13
@@ -535,16 +560,11 @@ class TestNand:
 
     def test_the_gate_does_not_suppress_a_genuine_reversal(self) -> None:
         """The other half, so the fix cannot be a broad narrowing: `no longer`
-        is `no` + `longer` and it is a real reversal (`#14691`'s restatement
-        shape), so it must still fire — on a pair that localises.
+        is a real reversal, and a pair that states it must still be able to write
+        when the seam says so.
 
-        FAILS IF a non-refuting collocation is declared for `no`, the partner is
-        not consumed as part of the cue, or the gate is widened into a broad
-        narrowing. ⛔ The fixture is a MINIMAL pair on purpose: the earlier one
-        (*"no longer retries 5xx"* vs *"retries 5xx up to three times"*) is two
-        different statements and is correctly `held` now — asserting a
-        contradiction there would be re-asserting the "the answers differ" rule
-        this change removes.
+        ⛔ The pair reaches the MODEL — that is the #14198 property this pins: no
+        legacy collocation table stands between a reversal and the rung.
         """
         batch = {
             "entities": [{"name": "retry policy", "kind": "core:decision"}],
@@ -556,7 +576,8 @@ class TestNand:
             ],
             "events": [], "operators": [], "relations": [],
         }
-        verdicts, stats = triage_pairs(question_scope(batch, []))
+        verdicts, stats = triage_pairs(question_scope(batch, []),
+                                       escalate=stub_escalate("contradiction"))
         assert [v["verdict"] for v in verdicts] == [NLI_CONTRADICTION]
         assert stats["contradiction"] == 1
 
@@ -640,10 +661,17 @@ class TestNand:
         assert len(nli_ids) == 6, nli_ids
         assert all(i.count(":") >= 3 for i in nli_ids), nli_ids
 
-    def test_the_nli_rung_is_a_three_way_closed_choice(self) -> None:
-        """When the scope test cannot decide, the seam is offered EXACTLY
-        (entailment, contradiction, neutral) — a closed set, so no model can
-        answer a fourth thing."""
+    def test_the_nli_rung_is_a_FOUR_way_closed_choice(self) -> None:
+        """When neither deterministic guard decides, the seam is offered EXACTLY
+        (contradiction, replacement, entailment, neutral) — a closed set, so no model
+        can answer a fourth thing.
+
+        ⛔ ``replacement`` is the label the 2-stage judge was validated on; the seam
+        maps it onto :data:`NLI_SUPERSEDE` (see
+        ``test_14198_hybrid_seam.py::TestTheUnifiedQuestion::
+        test_a_replacement_on_ONE_source_becomes_a_supersession`` — an earlier cut of
+        this citation named a test that does not exist).
+        """
         batch = {
             "entities": [{"name": "launch date", "kind": "core:decision"}],
             "points": [
@@ -661,7 +689,7 @@ class TestNand:
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION
         assert verdicts[0]["rung"] == "jev"
         offered = decider.calls[0][0][2]
-        assert offered == ["entailment", "contradiction", "neutral"]
+        assert offered == ["contradiction", "replacement", "entailment", "neutral"]
 
 
 class TestTheReuseArmIsNotASingleCue:
@@ -1031,7 +1059,8 @@ class TestMitigation:
             assert out["nand"][0]["verdict"] == "held", other
 
     def test_a_nand_row_carries_only_the_mechanism_shape(self) -> None:
-        out = dispatch_connections(MINIMAL_NAND_BATCH)
+        out = dispatch_connections(MINIMAL_NAND_BATCH,
+                                   escalate=stub_escalate("contradiction"))
         nand = next(o for o in out["operators"] if o["op_type"] == "NAND")
         assert set(nand) == {"src", "dst", "op_type"}, nand
         # …and the triage evidence is on the `nand` record, where it is read.

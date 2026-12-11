@@ -254,7 +254,8 @@ def test_volunteer_cli_contract_dict_carries_prior_context(env):
 
 
 def test_install_codex_writes_registration(tmp_path):
-    env = {**os.environ, "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
+    env = {**os.environ, "HOME": str(tmp_path), "CODEX_HOME": str(tmp_path / ".codex"),
+           "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
     r = _run(["install", "codex", "--dir", str(tmp_path)], env)
     assert r.returncode == 0, r.stderr
     cfg = json.loads((tmp_path / ".codex" / "hooks.json").read_text())
@@ -268,7 +269,8 @@ def test_install_codex_writes_registration(tmp_path):
 
 
 def test_install_codex_idempotent_and_uninstall(tmp_path):
-    env = {**os.environ, "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
+    env = {**os.environ, "HOME": str(tmp_path), "CODEX_HOME": str(tmp_path / ".codex"),
+           "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
     _run(["install", "codex", "--dir", str(tmp_path)], env)
     _run(["install", "codex", "--dir", str(tmp_path)], env)
     cfg = json.loads((tmp_path / ".codex" / "hooks.json").read_text())
@@ -335,7 +337,8 @@ def test_install_codex_refuses_non_object_config(tmp_path):
     target = tmp_path / ".codex" / "hooks.json"
     target.parent.mkdir(parents=True)
     target.write_text("[1, 2, 3]")
-    env = {**os.environ, "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
+    env = {**os.environ, "HOME": str(tmp_path), "CODEX_HOME": str(tmp_path / ".codex"),
+           "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
     r = _run(["install", "codex", "--dir", str(tmp_path)], env)
     assert r.returncode == 1
     assert "not a JSON object" in r.stderr
@@ -788,11 +791,12 @@ def test_install_devin_rejects_non_devin_intent(tmp_path):
         f"writes into the operator's real ~/.pi instead (stdout: {r.stdout})"
     )
     # A devin install leaves a codex registration alone.
+    env_codex = {**env, "CODEX_HOME": str(tmp_path / ".codex")}
     assert _run(["install", "codex", "--dir", str(tmp_path)],
-                env).returncode == 0
+                env_codex).returncode == 0
     codex_cfg = (tmp_path / ".codex" / "hooks.json").read_text()
     assert _run(["install", "devin", "--dir", str(tmp_path)],
-                env).returncode == 0
+                env_codex).returncode == 0
     assert (tmp_path / ".codex" / "hooks.json").read_text() == codex_cfg
 
 
@@ -1917,7 +1921,8 @@ def test_install_uninstall_when_absent_is_clean_noop(tmp_path):
     """--uninstall with NO registration must be a clean no-op — it must NOT
     invert into a fresh install (the pre-#2383 bug registered a per-turn
     hook on double-uninstall)."""
-    env = {**os.environ, "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
+    env = {**os.environ, "HOME": str(tmp_path), "CODEX_HOME": str(tmp_path / ".codex"),
+           "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
     for harness, rel in (("codex", ".codex/hooks.json"),
                          ("claude", ".claude/settings.json"),
                          ("cline", ".clinerules/hooks/UserPromptSubmit")):
@@ -1972,7 +1977,8 @@ def test_install_codex_repairs_stale_script_path(tmp_path):
     """A registration pointing at a STALE (moved/dead) volunteer-turn.sh
     path is repaired in place on reinstall — not left as a silent dead hook
     while install reports success."""
-    env = {**os.environ, "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
+    env = {**os.environ, "HOME": str(tmp_path), "CODEX_HOME": str(tmp_path / ".codex"),
+           "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
     stale = "/old/vanished/path/volunteer-turn.sh codex"
     cfg = {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command",
                                                       "command": stale}]}]}}
@@ -2009,7 +2015,8 @@ def test_install_uninstall_dangling_symlink_no_inversion(tmp_path):
     """R2 P1: --uninstall against a DANGLING in-root symlink target must be
     a clean no-op — the R1 guard's is_symlink() carve-out let it fall
     through to the fresh-install write (re-inverting the #2383 bug)."""
-    env = {**os.environ, "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
+    env = {**os.environ, "HOME": str(tmp_path), "CODEX_HOME": str(tmp_path / ".codex"),
+           "TORTOISE_SECRET_PEPPER": "test-static-pepper"}
     for harness, rel in (("codex", ".codex/hooks.json"),
                          ("claude", ".claude/settings.json")):
         target = tmp_path / rel
@@ -2099,7 +2106,7 @@ def test_uninstall_never_deletes_config_the_installer_did_not_write(tmp_path):
     (wrap_dir / ".codex").mkdir(parents=True)
     (wrap_dir / ".codex" / "hooks.json").write_text(json.dumps(wrap_cfg))
     r = _run(["install", "codex", "--dir", str(wrap_dir), "--uninstall"],
-             env)
+             {**env, "HOME": str(wrap_dir), "CODEX_HOME": str(wrap_dir / ".codex")})
     assert "Traceback" not in r.stderr
     assert r.returncode == 1, r.stdout
     assert json.loads((wrap_dir / ".codex" / "hooks.json").read_text()) \
@@ -2116,7 +2123,8 @@ def test_uninstall_never_deletes_config_the_installer_did_not_write(tmp_path):
         {"hooks": [{"type": "command", "command": foreign}]}]}}
     (biz_dir / ".codex").mkdir()
     (biz_dir / ".codex" / "hooks.json").write_text(json.dumps(foreign_cfg))
-    r = _run(["install", "codex", "--dir", str(biz_dir), "--uninstall"], env)
+    r = _run(["install", "codex", "--dir", str(biz_dir), "--uninstall"],
+             {**env, "HOME": str(biz_dir), "CODEX_HOME": str(biz_dir / ".codex")})
     assert "Traceback" not in r.stderr
     assert r.returncode == 1, r.stdout
     assert json.loads((biz_dir / ".codex" / "hooks.json").read_text()) \
@@ -2138,11 +2146,13 @@ def test_uninstall_never_deletes_config_the_installer_did_not_write(tmp_path):
 
     # (d) positive control — OUR OWN registrations are still removed.
     own_dir = tmp_path / "own"
+    own_dir.mkdir(parents=True)
+    own_env = {**env, "HOME": str(own_dir), "CODEX_HOME": str(own_dir / ".codex")}
     for harness in ("codex", "claude"):
         assert _run(["install", harness, "--dir", str(own_dir)],
-                    env).returncode == 0
+                    own_env).returncode == 0
         r = _run(["install", harness, "--dir", str(own_dir), "--uninstall"],
-                 env)
+                 own_env)
         assert r.returncode == 0, (harness, r.stderr)
     own_cfg = json.loads(
         (own_dir / ".codex" / "hooks.json").read_text())
@@ -2222,9 +2232,12 @@ _BOUNDARY_CASES = [
                             b"[" * 100_000 + b"]" * 100_000),
      ["Install failed:", "RecursionError"]),
     # IsADirectoryError — a directory where the registration file belongs.
+    # #15816: Codex routes through capture_install's pre-flight refusal
+    # ("exists but is not a regular file — refusing to touch it"), strictly
+    # earlier than open() raising IsADirectoryError.
     ("directory-where-file-isadirectoryerror", "codex",
      lambda r: (r / ".codex" / "hooks.json").mkdir(parents=True),
-     ["Install failed:", "IsADirectoryError"]),
+     ["Install failed:", "not a regular file"]),
     # `.clinerules/hooks` as a regular FILE — the component the install has to
     # create. The read half refuses UP FRONT (#11588 review cycle 4): letting
     # ``mkdir`` raise meant ``--dry-run`` printed `would write` and exited 0
@@ -2253,7 +2266,8 @@ def test_read_half_boundary_refuses_every_raise_set_member(
     raise-set: raise it deliberately; the boundary must hold — exit 1, a
     populated "Install failed" line, and NO traceback."""
     setup(tmp_path)
-    r = _run(["install", harness, "--dir", str(tmp_path)], _install_env())
+    env = {**_install_env(), "HOME": str(tmp_path), "CODEX_HOME": str(tmp_path / ".codex")}
+    r = _run(["install", harness, "--dir", str(tmp_path)], env)
     assert r.returncode == 1, (case_id, r.stdout, r.stderr)
     assert "Traceback" not in r.stderr, (case_id, r.stderr)
     for token in tokens:

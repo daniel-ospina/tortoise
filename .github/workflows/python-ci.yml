@@ -1022,10 +1022,10 @@ jobs:
       # paragraph has read 52.6, 51.6 and 51.64 for the same sub-total as the map was
       # re-packed, each time a human noticing by hand (#11602 review P2, then #11290).
       # Two numbers, two owners: the emission is `tools/ci_selection.py
-      # --emit-push-matrix`'s, and §2's copy in `docs/ops/ci-wall-clock.md` is held to
-      # it by `tests/test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step`
-      # (parsing §2's `the emitted <N> m per-shard watchdog`) — THIS paragraph is NOT
-      # pin-read. (History: 32 m at `fast_shards: 9`; #11602 → 10 → 28 m; #11576 → 11 → 27 m; the 2026-11-23 sweep re-packed 11 shards back to 28 m; the 2026-11-30 sweep broke 11 at 29 m, so #14899 → 12 → 27 m; the 2026-12-07 sweep re-packed 12 to 32 m, which the pre-phase 10 -> 5 m absorbs — the 50.64 m sub-total is unchanged. ⛔ THAT LINE STAYS ONE LINE ON PURPOSE: a net +1 here moves every `python-ci.yml:<line>` citation in the tree (`_WALL_CLOCK_CITATION_ANCHORS`, `_CACHE_FAMILY_CITATION_RE`), so re-cut this paragraph to the SAME line count.)
+      # --emit-push-matrix`'s, and §2's copy in `docs/ops/ci-wall-clock.md` used to be
+      # held to it by `tests/test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step`
+      # (parsing §2's `the emitted <N> m per-shard watchdog` — an arm `#14948` retired, so §2 marks that figure UNGRADED) — THIS paragraph is NOT
+      # pin-read. (History: 32 m at `fast_shards: 9`; #11602 → 10 → 28 m; #11576 → 11 → 27 m; the 2026-11-23 sweep re-packed 11 shards back to 28 m; the 2026-11-30 sweep broke 11 at 29 m, so #14899 → 12 → 27 m; the 2026-12-07 sweep re-packed 12 to 32 m, which the pre-phase 10 -> 5 m absorbs — the 50.64 m sub-total is unchanged. ⛔ THAT LINE STAYS ONE LINE ON PURPOSE: a net +1 here moves every `python-ci.yml:<line>` citation in the tree (`_WALL_CLOCK_CITATION_ANCHORS` — the cache-family arm that used to ride beside it was retired with `#15745`, so only the anchors pin remains), so re-cut this paragraph to the SAME line count.)
       #
       # WHY SPLIT RATHER THAN JUST BOUND 3.88 GB, at its real size: the degraded
       # uplink this run measured is 0.9 MB/s sustained (3,019,898,880 B in 3,412 s),
@@ -1772,14 +1772,14 @@ jobs:
           TORTOISE_TEST_SWEEP_TEAM_STRAYS: ${{ env.SWEEP_TEAM_STRAYS }}
 
       - name: Save pytest last-failed state (#6142)
-        # Persist the state the pre-phase reads on the NEXT push. `always()`
-        # so a RED run's failures are saved (that is the whole point). A
-        # re-run of the same sha cannot reserve an existing key, so the save is
-        # dropped and the PREVIOUSLY saved state is retained — conservative:
-        # at worst the next push re-runs a test that now passes.
-        # continue-on-error keeps that non-gating.
-        # PR-only: only a PR retry reads this state.
-        if: always() && github.event_name == 'pull_request'
+        # Persist the state the pre-phase reads on the NEXT push. `!cancelled()`
+        # saves a RED run's failures (the whole point) while SKIPPING a cancelled
+        # run — a save started during cancellation teardown is SIGKILLed with its
+        # worker and orphans `save-only/index.js` at PPID=1 (#15856). A re-run of
+        # the same sha cannot reserve an existing key, so the save is dropped and
+        # the PREVIOUSLY saved state is retained — conservative; it stays
+        # non-gating (`continue-on-error`). PR-only: only a PR retry reads it.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -1812,6 +1812,15 @@ jobs:
             ${{ runner.temp }}/step_wall.txt
             ${{ runner.temp }}/canary-producer.json
           if-no-files-found: ignore
+          # #15851: 3 days, not the 90-day repo default. This repo sat at
+          # 350,349 active artifacts (~30 GB @ $0.25/GB-month) because every
+          # shard uploaded logs unconditionally and nothing declared a window.
+          # The ONLY cross-run consumer is `ci-timing.yml`'s weekly sample of
+          # the latest completed push run (hours old) — same-run consumers
+          # (canary-streak, the gate) are unaffected. Do NOT switch this to
+          # `if: failure()`: ci-timing needs GREEN shard logs for per-file
+          # durations (`docs/ops/ci-storage-retention.md`).
+          retention-days: 3
 
       - name: Upload canary-producer artifacts (producer shard only, #6135)
         # The canary-streak job consumes ONE shard's junit + expected-nodeids +
@@ -1832,6 +1841,8 @@ jobs:
             ${{ runner.temp }}/step_wall.txt
             ${{ runner.temp }}/canary-producer.json
           if-no-files-found: ignore
+          # #15851: consumer is `canary-streak` in THIS run. 3 days.
+          retention-days: 3
 
       - name: "Skip-fail guard: live-FalkorDB tests must run, never skip (#1436)"
         # The falkordb services above make the live-required tests RUN in the
@@ -2037,7 +2048,7 @@ jobs:
       # which is the whole defect (#11063/#5219). 1 + 7 = 8 m is what arm 2 has
       # room for (SUM 50.64 -> 58.64, x 1.5 = 87.96 against the 90 m cap; re-derive, #11290). The cache-LOCK wait is bounded to 10 s INLINE (`UV_LOCK_TIMEOUT`), because `uv`'s default is 300 s — longer than this step may live, so the 1 m bound would be inert.
       - name: Prune the uv cache before saving it (#11063)
-        if: always()
+        if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 1
         run: |
@@ -2052,16 +2063,16 @@ jobs:
             echo "uv is not on PATH — skipping the prune; the save's own bound still applies"
           fi
       - name: Save uv dependency cache (#11063, BOUNDED)
-        # `cache-hit` is `'true'` ONLY on an exact primary-key match (on a
-        # `restore-keys` partial match it is `'false'`, and on a full miss it is
-        # unset — `restoreImpl.ts`: "`cache-hit` is intentionally not set to
-        # `false` here"), so `!= 'true'` is the correct "would a save add
-        # anything" gate. `always()` so a RED SUITE still warms the cache — but
-        # NOT a leg whose install step failed, because `~/.cache/uv` is what that
-        # step populates: `actions/cache@v4` itself only ever saved after
-        # success (`post-if: success()`), and a partial archive written into an
-        # immutable key would be hit by every later run until `uv.lock` moves.
-        if: always() && steps.uv-cache.outputs.cache-hit != 'true' && steps.install-extras.outcome == 'success'
+        # `cache-hit` is `'true'` ONLY on an exact primary-key match (`'false'` on a
+        # `restore-keys` match, unset on a full miss — `restoreImpl.ts`), so
+        # `!= 'true'` is the correct "would a save add anything" gate.
+        # `!cancelled()` so a RED SUITE still warms the cache while a CANCELLED
+        # run skips it (#15856 — a doomed `save-only/index.js` is orphaned on
+        # cancellation teardown) — but NOT a leg whose install step failed:
+        # `~/.cache/uv` is what that step populates, and `actions/cache@v4` itself
+        # only ever saved after success (`post-if: success()`), so a partial
+        # archive in an immutable key would be hit until `uv.lock` moves.
+        if: ${{ !cancelled() && steps.uv-cache.outputs.cache-hit != 'true' && steps.install-extras.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 7
         uses: actions/cache/save@v4
@@ -2848,6 +2859,8 @@ jobs:
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/expected-nodeids.txt
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90). See the fast matrix's upload.
+          retention-days: 3
 
       - name: Stop FalkorDB services (#6673)
         if: always()
@@ -3087,6 +3100,8 @@ jobs:
           # than from a job-level `env:` block (see the #6253 note on test-slow).
           path: ${{ runner.temp }}/pytest.log
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90).
+          retention-days: 3
       - name: Validate docker-compose.yml (ports + header edits)
         # T1 Step 6 ships with zero other verification — no workflow validates
         # compose today. ubuntu-latest has docker + the repo checked out.
@@ -3337,6 +3352,8 @@ jobs:
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/expected-nodeids.txt
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90).
+          retention-days: 3
 
       - name: Stop FalkorDB services (#6673)
         if: always()
@@ -3902,6 +3919,8 @@ jobs:
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/expected-nodeids.txt
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90).
+          retention-days: 3
 
   test-d14-hosted-api:
     # #2188: the D14 (embedded_only) keepalive regression guards in
@@ -4086,6 +4105,8 @@ jobs:
             ${{ runner.temp }}/pytest-d14.log
             ${{ runner.temp }}/junit-d14.xml
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90).
+          retention-days: 3
 
   canary-streak:
     # Epic #1647 Task 9 Step 6 (D-3=A): the instrumented canary-drop streak.
@@ -4206,6 +4227,11 @@ jobs:
           name: testdb-canary-streak
           path: config/testdb-canary-streak.json
           if-no-files-found: error
+          # #15851: this is the ONE artifact with a cross-run consumer — the
+          # next post-merge run walks the 5 most recent push runs for it. 7
+          # days is ~5 orders of magnitude more headroom than that walk needs
+          # on an active repo; the 90-day default was billing, not continuity.
+          retention-days: 7
       - name: Post canary-streak summary
         run: |
           {
@@ -5257,6 +5283,8 @@ jobs:
             ${{ runner.temp }}/record-postgres/pytest.log
             ${{ runner.temp }}/record-postgres/junit.xml
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90).
+          retention-days: 3
       # ── #13337: the cache-graph declaration's END-TO-END legs ───────────────
       #
       # ⛔ WHY THEY ARE HERE AND NOT ON A SURFACE LANE (PR #14068 review, finding
@@ -5330,6 +5358,8 @@ jobs:
             ${{ runner.temp }}/record-postgres/pytest-13337.log
             ${{ runner.temp }}/record-postgres/junit-13337.xml
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90).
+          retention-days: 3
       - name: Stop Postgres (#9551)
         if: always()
         uses: ./.github/actions/postgres-teardown

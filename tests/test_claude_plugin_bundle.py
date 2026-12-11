@@ -78,6 +78,7 @@ PLUGIN_HOOKS = {
     "session-start.sh": ("SessionStart", 60),
     "session-end.sh": ("SessionEnd", 60),
     "session-turn.sh": ("UserPromptSubmit", 30),
+    "volunteer-turn.sh": ("UserPromptSubmit", 10),
 }
 
 
@@ -168,7 +169,7 @@ def test_hooks_file_is_the_shape_claude_code_loads():
             assert inner["type"] == "command"
             assert isinstance(inner["timeout"], int) and inner["timeout"] > 0
             match = re.fullmatch(
-                r'"\$\{CLAUDE_PLUGIN_ROOT\}/scripts/([a-z-]+\.sh)"', inner["command"])
+                r'"\$\{CLAUDE_PLUGIN_ROOT\}/scripts/([a-z-]+\.sh)"(?: claude)?', inner["command"])
             assert match, (
                 f"{event}: the command must be the quoted ${{CLAUDE_PLUGIN_ROOT}} "
                 f"path to a bundled script, got {inner['command']!r} — an absolute "
@@ -220,9 +221,27 @@ def test_bundled_hook_scripts_are_byte_identical_to_their_sources():
 #: `docs` check charges a finding at a NEW path as new (the baseline is a ceiling,
 #: not an amnesty). Pinned by hand and compared line-by-line below, so the
 #: divergence can never be anything but these six lines.
+#: Re-measured after #15872's served re-cut (#15852, on top of #15821): the served mirror was
+#: realigned with the live MCP surface and every site below moved, in the served documents AND
+#: in the bundled copies, which #15872 re-cut together. The count is still SIX — the number the
+#: sentence above states.
+#: ⛔ EQUALITY, NOT MEMBERSHIP (#15867). The assertion below used to accept `()` as a
+#: second legal answer for EVERY document ("a re-sync after the tag was fixed upstream
+#: makes the copy byte-identical"). That is only true for a document with nothing to tag:
+#: MEASURED with the bundles finally in sync, dropping `text` from `tortoise-decide`'s ONE
+#: site left `changed == ()` and the test went GREEN — so for a single-site document the
+#: tag was unenforced by this pin. A byte-identical copy is now legal only where this tuple
+#: is ALREADY empty; when the tag is fixed upstream, re-pin it to the REMAINING sites — or
+#: to `()` when it is fixed at EVERY site of that document — in the same commit.
+#: ⚠️ The `docs` check is a real second line behind this one, not a reason to skip it: it
+#: charges a finding at a path carrying no baseline entry, and this file records ZERO
+#: entries under `plugins/`, so a dropped tag WOULD red the required `docs` job
+#: (`config/docs-lint-baseline.json`: 356 MD040 rows, none at a plugin path). The pin is
+#: the FAIL-FAST arm — it names the exact site in a 4-second unit test instead of spending
+#: the docs job's render+lint to rediscover it — and that is the whole claim made here.
 SKILL_FENCE_TAG_SITES = {
-    "how-to-use-tortoise": (127, 156, 211, 545, 551),
-    "tortoise-decide": (149,),
+    "how-to-use-tortoise": (119, 151, 206, 473, 479),
+    "tortoise-decide": (201,),
     "tortoise-file-finding": (),
 }
 
@@ -250,12 +269,15 @@ def test_bundled_skills_match_the_served_set_except_the_six_fence_tags():
                 f"{before!r} -> {after!r}. Any other edit is drift the plugin claims "
                 "it does not have.")
             changed.append(number)
-        assert tuple(changed) in (SKILL_FENCE_TAG_SITES[name], ()), (
-            f"{name}/SKILL.md: the difference from the served document must be "
-            f"either the pinned fence-tag sites or NONE (a re-sync after the tag "
-            f"was fixed upstream makes the copy byte-identical — the only permitted "
-            f"direction of change). Expected {SKILL_FENCE_TAG_SITES[name]} or (), "
-            f"found {tuple(changed)}")
+        assert tuple(changed) == SKILL_FENCE_TAG_SITES[name], (
+            f"{name}/SKILL.md: the difference from the served document must be EXACTLY "
+            f"the pinned fence-tag sites — a longer set is drift, a shorter one is the "
+            f"plugin having DROPPED a tag it needs. The required `docs` check is the "
+            f"second line (no `plugins/` path carries a baseline entry, so the finding "
+            f"would be charged as NEW); this pin is the fast arm that names the site. "
+            f"If the tag was fixed upstream, re-pin to the REMAINING sites — or to () "
+            f"when it is fixed at EVERY site of this document — in the same commit. "
+            f"Expected {SKILL_FENCE_TAG_SITES[name]}, found {tuple(changed)}")
 
 
 # ── 5. the marketplace ────────────────────────────────────────────────────

@@ -333,9 +333,17 @@ class TestClaudeHookTimeouts:
     # shipped 60 s sits above it.
     MIN_TIMEOUT_S: ClassVar[dict[str, float]] = {"SessionStart": 20}
     # surface → {event: number of snippets carrying that event}
+    #
+    # #15816: `harnesses.js`'s LIVE copy (`HARNESS_CAPTURE_INSTALL.claude`)
+    # gained a SECOND `UserPromptSubmit` inner entry — `volunteer-turn.sh claude`
+    # (`"timeout": 10`, inside the 60 s per-hook envelope above) beside the
+    # per-turn capture's `session-turn.sh` (`"timeout": 30`). The count moves
+    # WITH the copy, which is this pin's contract: "a new copy must be added
+    # here, not shipped unprotected". The A0 rollback copy (surface 1) still
+    # carries only `session-turn.sh`, so the total is 1 + 2 = 3.
     SURFACES: ClassVar[dict[str, dict[str, int]]] = {
         "harnesses.js": {"SessionStart": 2, "SessionEnd": 2,
-                         "UserPromptSubmit": 2},
+                         "UserPromptSubmit": 3},
         "session-end.sh": {"SessionEnd": 1},
         "session-start.sh": {"SessionStart": 1},
     }
