@@ -148,6 +148,10 @@ _POINT_FLATTEN_LIST_PROPS: frozenset = entities._POINT_FLATTEN_LIST_PROPS
 # record shape (a list of dicts vs a JSON string would otherwise be a FALSE
 # content divergence on every faithfully replayed claim that made a mention).
 _POINT_JSON_RECORD_PROPS: frozenset = entities._POINT_JSON_RECORD_PROPS
+# #13207: the AUTHOR-SET prior pair, read from the writer's own declaration
+# for the same reason as the three sets above — `_uncarried` must not call a
+# journaled CLEAR a carriage loss (see the `v is None` arm).
+_AUTHOR_BASELINE_PROPS: tuple = entities.AUTHOR_BASELINE_PROPS
 
 
 # ── #5011: the projection's declared content schema ───────────────────────
@@ -826,8 +830,22 @@ def _uncarried(journal_by_id: dict) -> dict[str, dict[str, str]]:
             if k in _POINT_HANDLED or k in _NOT_COMPARED:
                 continue
             if v is None:
-                found[k] = _UNCARRIED_NULL
-            elif k in _POINT_FLATTEN_LIST_PROPS:
+                # #13207: a journaled CLEAR of the prior pair is a STATEMENT
+                # ("this point has no author-set prior any more"), not a
+                # carriage loss. Classifying it as uncarried SKIPPED the pair on
+                # BOTH sides for exactly the points whose last transition was a
+                # clear — and a graph-only value there then read as clean
+                # (measured: an `inherited-from-source` point plus
+                # `SET n.baseline_alpha = 99.0` came back `ok=True`). That is
+                # the false PASS this issue exists to prevent, one shape over
+                # from the one `test_an_out_of_band_author_prior_write_is_
+                # reported` pins. `_canonical_point_fields` drops a `None` on
+                # both sides anyway, so the pair still compares as ABSENT-vs-
+                # PRESENT and the write is reported.
+                if k not in _AUTHOR_BASELINE_PROPS:
+                    found[k] = _UNCARRIED_NULL
+                continue
+            if k in _POINT_FLATTEN_LIST_PROPS:
                 # Carried in canonical form — not uncarried, whatever its
                 # payload type (a list flattens, a str is already canonical).
                 continue
@@ -943,12 +961,12 @@ def _compare_views(journal_by_id: dict, graph_by_id: dict,
         for k in set(jprops) | set(gprops):
             if k in _EXCLUSION_REASONS:
                 excluded_seen.setdefault(k, _EXCLUSION_REASONS[k])
-        skip = set(uncarried.get(pid, {}))
         # #13207: the author-set pair is NOT excluded here — `set_point_baseline`
-        # journals every write that moves it (see the note at the top of
-        # `_EXCLUSION_REASONS`'s neighbourhood), so a graph-only value is a real
-        # divergence and must be reported as one.
-        skip = frozenset(skip)
+        # journals every write that moves it, so a graph-only value is a real
+        # divergence and must be reported as one. The only skip left is
+        # `_uncarried`'s, which no longer covers the pair (see its `v is None`
+        # arm).
+        skip = frozenset(uncarried.get(pid, {}))
         # Both sides are the SAME canonical view now (the #8933 alias is
         # stripped symmetrically — see `_canonical_point_fields`), so neither
         # carries a writer-only derivation the other cannot. `retracted` is the

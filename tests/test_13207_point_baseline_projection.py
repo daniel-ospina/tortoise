@@ -369,6 +369,20 @@ def test_an_inherited_recompute_does_not_red_the_consistency_gate(armed):
     result = check_consistency(str(log.path), sdk._get_proj())
     assert result["ok"], result.get("divergent_points")
 
+    # ⛔ ...and the CLEARED pair is still COMPARED. A journaled `None` is a
+    # statement ("no prior"), not a carriage loss: when `_uncarried` classified
+    # it as one, the pair was skipped on BOTH sides for exactly the points whose
+    # last transition was a clear, and this graph-only write read as clean
+    # (measured in review — a false PASS on the value #13207 protects, one shape
+    # over from the leg below).
+    sdk._get_proj().g._query(
+        "MATCH (n:Point {id:$id}) SET n.baseline_alpha = 99.0",
+        params={"id": point["id"]})
+    result = check_consistency(str(log.path), sdk._get_proj())
+    assert not result["ok"], result
+    named = {d["id"]: d["fields"] for d in result["divergent_points"]}
+    assert "baseline_alpha" in named.get(point["id"], []), result["divergent_points"]
+
 
 def test_an_out_of_band_author_prior_write_is_reported(armed):
     """A graph-only write to the AUTHOR prior IS a divergence (#13207).
@@ -434,6 +448,30 @@ def test_a_post_create_baseline_write_is_journaled_and_reaches_the_record(armed)
     assert any(0.6 in tuple(getattr(st, "params", ()) or ())
                and "set-by-author" in tuple(getattr(st, "params", ()) or ())
                for st in patches), [getattr(st, "params", None) for st in patches]
+
+
+def test_an_explicit_prior_write_clears_the_birth_marker_in_both_views(armed):
+    """The #2199 marker the same statement clears is journaled too (#13207).
+
+    `_set_point_baseline` removes `baseline_system_default` on its two frozen
+    provenance classes, and that marker is COMPARED by `check_consistency`. While
+    the clear had no record, a born-live decide part reddened the gate on
+    `baseline_system_default` the moment a prior was set explicitly — a FAITHFUL
+    graph reported as diverged, with an `action` ("replay the journal") that
+    reproduces the marker the graph had already dropped.
+    """
+    sdk, log = armed
+    point = sdk._create_point("decision", "ship it or not")
+    node = sdk._get_point(point["id"])
+    assert node["baseline_source"] == "system-default"
+    assert node["baseline_system_default"] is True
+
+    sdk._set_point_baseline(point["id"], 0.6, 0.4)
+    node = sdk._get_point(point["id"])
+    assert node["baseline_source"] == "set-by-author"
+    assert node.get("baseline_system_default") is None
+
+    assert check_consistency(str(log.path), sdk._get_proj())["ok"]
 
 
 def test_a_promotion_does_not_launder_a_superseded_prior(armed):

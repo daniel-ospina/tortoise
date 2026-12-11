@@ -10808,6 +10808,13 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 _cred = ev["credibility"]
                 if _cred is None or isinstance(_cred, str):
                     p["credibility"] = _cred
+            # The #2199 birth marker the SAME write clears — compared by
+            # `consistency`, so without this fold the journal kept a marker the
+            # graph had removed and a faithful graph reddened (review P2 on this
+            # PR). Strict-bool gate, `None` = the documented clear.
+            if "baseline_system_default" in ev \
+                    and _belief_bool_value_ok(ev["baseline_system_default"]):
+                p["baseline_system_default"] = ev["baseline_system_default"]
             # #5048: fold a revised mitigation strength — parity with
             # ``_revise_point`` (the graph fold). ``update_point(mid,
             # mitigation_strength=…)`` is the idempotent re-mitigation write;
@@ -24518,6 +24525,13 @@ class FalkorProjection(
                 if _cred is None or isinstance(_cred, str):
                     set_clauses.append("n.credibility = $credibility")
                     params["credibility"] = _cred
+            # ...and the #2199 birth marker the same write clears (`SET n.x =
+            # null` removes it live, so the fold must remove it too).
+            if "baseline_system_default" in ev \
+                    and _belief_bool_value_ok(ev["baseline_system_default"]):
+                set_clauses.append(
+                    "n.baseline_system_default = $baseline_system_default")
+                params["baseline_system_default"] = ev["baseline_system_default"]
 
         # #4042: every clause can now be suppressed at once (a superseded
         # props-only revision carrying no dims). FalkorDB rejects a `SET` with

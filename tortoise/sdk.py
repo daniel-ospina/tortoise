@@ -46232,7 +46232,15 @@ class TortoiseSDK:
                 "baseline_beta": beta if _author_set else None,
             }
             if source != BASELINE_SOURCE_INHERITED:
+                # The two SERVER-OWNED markers this same statement clears. Both
+                # are COMPARED by `consistency`, so leaving either out makes the
+                # journal's last word disagree with the graph it just wrote — a
+                # FAITHFUL graph reddened on `baseline_system_default` the moment
+                # this writer started claiming to journal its own outcome
+                # (measured in review on the born-live decide part). The
+                # `null`s are the documented clear for both folds.
                 _revision["credibility"] = None
+                _revision["baseline_system_default"] = None
             for row in written:
                 self._emit_event(
                     "ConfidenceChanged", id=row[0], confidence=_mirror,
