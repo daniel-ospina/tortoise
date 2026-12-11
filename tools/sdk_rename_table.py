@@ -556,7 +556,7 @@ CITES: dict[str, tuple[str, str]] = {
     "w5_diary_read": (MCP_CANON, "| `diary_read` | dissolves into "
                                  "`list_knowledge(kind=\"diary\")` |"),
     "w6": (BETA, "| `capture_session` / `commit_session` | → row 16 "
-                 "`mine_knowledge_from_session`, one method. The backend is the target "
+                 "`ingest_knowledge`, one method. The backend is the target "
                  "graph's configuration. |"),
     "w8": (BETA, "| `assess_source`, `set_source_tier`, `get_source_reliability` | 3 | "
                  "→ `manage_source_trust` for the setter; reads via `list_sources`. |"),
@@ -690,8 +690,8 @@ GROUP_TARGET: dict[str, tuple[str, str]] = {
     # OVERRIDES: the beta doc's `#4667` post-beta/unlisted reading of the journal —
     # the canonical menu's absorptions govern, so each journal name retires into the
     # replacement that already exists for it.
-    "W6": ("mine_knowledge_from_session", "w6"),
-    "W7": ("mine_knowledge_from_session", "w6"),
+    "W6": ("ingest_knowledge", "w6"),
+    "W7": ("ingest_knowledge", "w6"),
     "W8": ("manage_source_trust", "w8"),
     "W9": ("link_entities", "w9"),
     "W10": ("record_decision", "w10"),
@@ -760,7 +760,7 @@ OVERRIDE: dict[str, tuple[str, str]] = {
     "register_source": (UNCHANGED, "unchanged4"),
     "manage_source_trust": (UNCHANGED, "unchanged4"),
     "index_sources_from_directory": (UNCHANGED, "unchanged4"),
-    "mine_knowledge_from_session": (UNCHANGED, "unchanged4"),
+    "ingest_knowledge": (UNCHANGED, "unchanged4"),
     "mine_knowledge_from_directory": (UNCHANGED, "unchanged4"),
     "check_connection": (UNCHANGED, "unchanged4"),
     # ── #11609 P3 — the eleven approved names that had no `def` ──────────────────

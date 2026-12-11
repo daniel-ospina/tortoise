@@ -6296,6 +6296,8 @@ surfaces:
   # `tests/test_*.py` and redded `manifest-integrity` (a REQUIRED job), because
   # an unclassified file runs in NO leg at all.
   - test_11609_sources_containers.py
+  # #15761 Slice 1: `tortoise_ingest_knowledge` / `sdk.ingest_knowledge` (row 16)
+  - test_15761_ingest_knowledge.py
   # #9206 (§17.1 write-lane DECLARATION, the APPLY-FIRST lane): the SDK doors
   # whose cache write IS the commit point, driven on a REAL ARMED handle, plus
   # the census-driven record-completeness pins. REGISTERED on `core` alone, for
@@ -11353,18 +11355,6 @@ surfaces:
   # re-spelled or reversed (`#14304` measured that shape on `ownedBy`). The embedded
   # engine is `TortoiseSDK(<tmp>/relations15642.db)`: no docker, no network, no model.
   - test_15642_operating_model_relations.py
-  # #15691 (landed on `main` in 74755375e2, PR #15768, registered NOWHERE): the
-  # props door `sdk._update_entity` marks the belief network for recalculation.
-  # ⛔ The omission was not cosmetic — a file in NO surface is in no leg, so every
-  # arm of it ran nowhere while `--integrity` redded `main` (measured at main
-  # `701c209bd7`: `manifest drift: ['test_15691_props_door_marks_dirty.py']`).
-  # Registered here (`core`) because its subject is the write path every engine pin
-  # rides — the `ep_dirty`/`ep_version` mark on a content CORRECTION — beside the
-  # `core` write-door pins with the same failure mode. Folded in by #15007 because
-  # it blocked that PR's REQUIRED `manifest-integrity` check on the merge tree; the
-  # same remedy the `test_10015_organisation_account.py` row records for the
-  # identical shape.
-  - test_15691_props_door_marks_dirty.py
   # #15638: the mitigation becomes a MODULATOR (up or down, neutral exactly 1.0). Lives
   # beside the relation file because both are #14936 ontology changes, but its subject is
   # the weights band, not the vocabulary: the ladder (`MITIGATION_MODULATOR_LADDER`), the

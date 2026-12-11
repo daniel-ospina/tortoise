@@ -338,14 +338,18 @@ family_rank:
 # 5, summing to the 29 live rows this tree derives. Neither side's table alone
 # (`fetch: 5` from main, `fetch: 6 create: 4` from this branch) describes the merged
 # surface.
+# #15761 Option A (2026-12-10): `find` 2 -> 1 and `create` 5 -> 6 (Net 0, total stays 29) —
+# row 16 widened/renamed from `tortoise_mine_knowledge_from_session` (`mine` -> `find`) to
+# `tortoise_ingest_knowledge` (`ingest` -> `create`). Owner-approved in
+# `docs/product/canonical-mcp-tools.md`.
 baseline_counts:
   fetch: 6
-  create: 5
+  create: 6
   list: 1
   check: 4
   operate: 1
   update: 4
-  find: 2
+  find: 1
   delete: 2
   link: 3
   trace: 1
