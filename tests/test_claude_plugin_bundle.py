@@ -221,8 +221,8 @@ def test_bundled_hook_scripts_are_byte_identical_to_their_sources():
 #: not an amnesty). Pinned by hand and compared line-by-line below, so the
 #: divergence can never be anything but these six lines.
 SKILL_FENCE_TAG_SITES = {
-    "how-to-use-tortoise": (127, 156, 211, 545, 551),
-    "tortoise-decide": (149,),
+    "how-to-use-tortoise": (119, 151, 206, 473, 479),
+    "tortoise-decide": (199,),
     "tortoise-file-finding": (),
 }
 

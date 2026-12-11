@@ -1,17 +1,17 @@
 ---
 name: tortoise-decide
-description: Make a decision with the Tortoise graph — the decision is a lifecycle-bearing Event, its options are ordinary entities, criteria and findings attach to the options, and the ranking reads EP confidence. Invoke this skill when the user needs to decide between options and the graph should hold the process.
+description: Make a decision with the Tortoise graph — the decision is a lifecycle-bearing Event, its options are ordinary entities, criteria and findings attach to the options, and the ranking reads read-only EP scenario confidence via tortoise_rank_options. Invoke this skill when the user needs to decide between options and the graph should hold the process.
 domain: capability
 type: Workflow
 status: live
 tags: [tortoise, graph, decision, epistemology, ep-confidence]
-summary: "The decision workflow on the Tortoise graph — decision event, options as entities, criteria/findings as claims wired to the options → EP confidence ranking. Tool-based (MCP) so it runs against hosted tenants; graph-scripts/decide.py is the self-host variant."
+summary: "The decision workflow on the Tortoise graph — decision event, options as entities, criteria/findings as claims wired to the options → read-only EP scenario ranking via tortoise_rank_options. Tool-based (MCP) so it runs against hosted tenants; graph-scripts/decide.py is the self-host variant."
 created: 2026-08-23
-updated: 2026-12-04
+updated: 2026-12-11
 allowed-tools: read write bash grep
 ---
 
-> ⛔ **Read this skill in full before running a decision comparison.** The graph's reasoning (the IMPL/NAND/mitigation structure) is the deliverable — the ranking is the read-out.
+> ⛔ **Read this skill in full before running a decision comparison.** The graph's reasoning (the IMPL/NAND/modulation structure) is the deliverable — the ranking is the read-out.
 
 # tortoise-decide
 
@@ -20,16 +20,17 @@ findings, the reasons (edges), and the resulting confidence ranking all live in
 Tortoise — so the decision is auditable, comparable across time, and re-runnable
 as new evidence lands.
 
-## The model, in one screen (this is what changed)
+## The model, in one screen
 
 A decision is an **Event with a lifecycle** — a process, not the instant of
-choosing. It opens, is worked, and closes with an **outcome**. Its options are
-**ordinary entities**, not a kind. So:
+choosing. It opens, is worked, and closes with a **selection** (`selectedIn`
+edge on the chosen option(s), plus `endedAt` on the decision Event). Its options
+are **ordinary entities**, not a kind. So:
 
 | what | what it is in the graph | ⛔ NOT |
 |---|---|---|
-| the decision | an `Event` with `eventKind: decision` — `startedAt`, and `endedAt` + an **outcome** (the selected option's id, or the literal `none`) when it concludes | a Point |
-| an option | **any entity playing that role** — a candidate that does not exist yet is a `draft` entity; one that already exists is that entity, at whatever lifecycle it already has | a Point of any "option" kind |
+| the decision | an `Event` with `eventKind: decision` — `startedAt`, and `endedAt` + `selectedIn` edge(s) when it concludes | a Point |
+| an option | **any entity playing that role** — a candidate that does not exist yet is a `draft` entity; one that already exists is that entity, at whatever lifecycle it already has — linked to the decision via `consideredIn` | a Point of any "option" kind |
 | a criterion | a **claim** — a `statement` Point — attached to the **options** it judges | a "criterion" kind |
 | a finding | a **claim** — a `statement` Point; the *evidence* is the `:Source` behind it | an "evidence" kind |
 
@@ -44,14 +45,27 @@ a cleanup problem, and it is why ten candidates can sit in one decision and the
 pool filters itself. An option that **already exists** is simply that entity —
 do not mint a second one, and do not deprecate it because a decision rejected it.
 
-⚠️ **A `draft` is inert in the committed ranking.** Committed belief propagation
-skips drafts, so a pool made only of drafts ranks nothing. That is by design (a
-candidate must not move committed belief before it exists) and the read-only
-ranking for drafts is a separate surface that is not built yet (#15147 S8). So:
-if the options are things that **already exist**, use them as they are; if they
-are not yet real, expect no ranking and say so rather than reporting zero.
+**How drafts are ranked (`tortoise_rank_options`).** Committed belief
+propagation (`tortoise_check_confidence(recompute=True)`) intentionally skips
+drafts so an uncommitted candidate never mutates committed graph belief. To rank
+a decision's options — including `draft` candidates — call
+`tortoise_rank_options(decision=<decision_id>)`. It runs a **read-only what-if
+scenario** over the decision's committed neighbourhood plus its own drafts,
+writing no posterior, no edge message, and no dirty flag, and returns
+`{option_id, rank, confidence, role, basis}` per option (`basis` is a DICT, not a string: `{"node": …, "kind": "scenario", "ep_version": …}`.
+`basis["node"]` is the per-node marker — `"scenario-committed"` when NO scenario
+factor reached the option, `"not-computed"` when the scenario could not compute
+it — and `basis["kind"]` says the number came from a scenario read. So
+`basis["node"] == "scenario-committed"` means the number IS this graph's COMMITTED
+belief, not a what-if, and must never be presented to the user as a scenario result).
 
-## The 8-step workflow (authoritative)
+## The 8-step workflow (the ORDER the loop must go in)
+
+⛔ This list is the conceptual order; the **Execution** section below is the
+operational sequence and its numbering does NOT line up with this one (this
+list's step 4 "Connect criteria → options" is Execution step 5, and this list's
+step 8 "Rank and close" is Execution steps 7–9). Cross-refer by NAME, never by
+number.
 
 1. **Refine the decision with the user.** What exactly is being decided? Name it
    — the name is the decision event's identity, so naming it again later reuses
@@ -59,104 +73,137 @@ are not yet real, expect no ranking and say so rather than reporting zero.
    before anything else — the user owns the option set.
 2. **Research options and criteria.** What are the candidate options? What
    criteria will they be judged on? What findings are relevant? (For deep
-   research, pair with the `research` skill — new findings land on the graph and
-   connect to the decision.)
+   research, pair with the `research-domain` skill — new findings land on the
+   graph and connect to the options.)
+
+   ⛔ **Check the graph BEFORE asking the user for context, and do NOT re-run an
+   onboarding interview here.** This skill is invoked repeatedly, and after the
+   first few decisions the user's documents and sessions are already in
+   Tortoise: start from `tortoise_search_knowledge`, not from a questionnaire.
+   The six-category business-context interview belongs to `tortoise-onboarding`
+   (`tortoise/onboarding/SKILL.md` → "First-run context discovery") and is run
+   there, once — never on every decide call.
+
+   **When the user hands you a NEW document or note** (a memo, a README, a
+   strategy doc, a research dump) that is not in the graph yet, ingest it with
+   `tortoise_ingest_knowledge(text=..., title=..., source_url=...,
+   source_kind=...)` instead of transcribing its claims one by one: the server
+   scrubs secrets, registers the `:Source` under a content hash (so a re-ingest
+   converges), and files the Points + IMPL/NAND operators with `extractedFrom`
+   provenance in one call. `text=` caps at 100,000 bytes — split a larger
+   document by section. Then wire what landed to the options (steps 4-5); the
+   extracted Points are ordinary claims and take the same `IMPL`/`NAND` edges as
+   any other finding.
 3. **Check with the user:** list the criteria (for value) + the options (for
    completeness) — confirm before wiring edges.
 4. **Connect criteria → options.** For each criterion that supports or undermines
-   an option, create an operator edge:
+   an option, create an operator edge via `tortoise_link_entities(..., operator=True)`:
    - `crit:1 -[IMPL]-> opt:a` — the criterion argues FOR the option
    - `crit:1 -[NAND]-> opt:b` — the criterion argues AGAINST the option
    ⛔ **Criteria attach to the OPTIONS, never to the decision.** The graph says
    *"this state is based on these reasons"* — never *"this decision was made
    because of these reasons"*. An `IMPL`/`NAND` edge that targets the decision
    event is a modelling error, not a shortcut.
-5. **Research IMPL/NAND MITIGATIONS to the option–criterion connections.**
+5. **Research relevance modulations (mitigations) to the option–criterion connections.**
    Sometimes a finding NANDs an option itself ("out of stock") — but mostly
-   findings **mitigate the operator** (the criterion is TRUE but matters LESS).
-   Express fit on the operator, never NAND the option for a bad fit.
-6. **Optional: sub-mitigations.** A mitigation can itself carry an operator on
-   the edge → mitigations of mitigations (nested relevance).
-7. **Options can also IMPL/NAND among themselves** — two go well together
-   (IMPL), three are mutually exclusive (NAND) with those two.
-8. **Close the decision.** When the user has decided, record the **outcome** on
-   the decision event — the selected option's id, or `none` if the deliberation
-   concluded without choosing — and set `endedAt`. If the decision is instead
-   called off, it ends **without** an outcome; a decision that is still open has
-   neither. Do not invent a third field to tell these apart: the pair
-   `(endedAt, outcome)` is what distinguishes them.
-
-Then run the EP computation and present the **ranked options with their
-confidence** — plus the *why*: the top reasons (edges) that moved each option.
+   findings **modulate the operator** (the criterion is TRUE but bears LESS or
+   MORE on this option). Express fit on the operator via
+   `tortoise_adjust_relationship(id=<op_id>, reason=..., magnitude=..., charge=...)`,
+   never NAND the option for a bad fit.
+6. **Optional: sub-modulations & operator ratings.** A modulation reason can
+   itself carry an operator (nested relevance). When you can grade how sound a
+   connection is, rate the operator with
+   `tortoise_adjust_relationship(id=<op_id>, bias=..., precision=..., consistency=..., directness=...)`.
+7. **Options can also couple among themselves** — mutual support (`IMPL`) or
+   competition/mutual exclusivity (`tortoise_choices` / `NAND`).
+8. **Rank and close the decision.** Call `tortoise_rank_options(decision=<decision_id>)`
+   to present the ranked options with scenario confidence and top reasons. When
+   the user decides, record the selection via
+   `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`
+   and set `endedAt` on the decision Event via `tortoise_update_knowledge`.
+   (Use `tortoise_choices` only to group mutually exclusive option sets, never
+   to record selection.) If the decision concludes without selecting any option
+   or is called off, close it without a `selectedIn` edge.
 
 ## Execution (tool-based — MCP tools)
 
-Use the Tortoise MCP tools (no local FalkorDB needed for hosted tenants; self-hosted users with a local MCP server use the same names — otherwise use the script variant below):
+Use the live advertised Tortoise MCP tools (no local FalkorDB needed for hosted
+tenants; self-hosted users with a local MCP server use the exact same names —
+otherwise use `graph-scripts/decide.py` below):
 
 **One create door, three layers** — `tortoise_create_entity(type=..., ...)`
-creates the `:Event`, the `:Object` and the `:Point` alike. Use it rather than a
-per-layer verb: the layer is the thing you decide, and the door is the same.
+creates the `:Event`, the `:Object` and the `:Point` alike.
 
-1. **Create the decision event** — `tortoise_create_entity(type="event", ...)`
-   with `props={"eventKind": "decision"}` and the decision's name (`startedAt`
-   too if the deliberation began earlier than now). One event per decision: a
-   second call for the same decision files a **second** record, so reuse the one
-   you have.
-2. **Create the options as ENTITIES** — `tortoise_create_entity(type="object",
-   ...)` per option with `props={"objectKind": ..., "status": "draft"}`. A
-   candidate that does not exist yet is created `draft`; anything that already
-   exists is referenced by its id and left alone. Nothing here takes an "option"
-   kind.
-3. **Create the criteria and findings as `statement` Points** —
-   `tortoise_create_entity(type="point", ...)` with
-   `props={"pointKind": "statement", "credibility": "high|medium|low"}`, dedup
-   by content so a re-run converges. ⚠️ **A `statement` gets NO system default —
-   pass the word.** The #2199 birth provision (Beta(3,1), provenance
-   `system-default`) is granted to the decide-part kinds only — and those are
-   exactly the kinds this flow no longer writes. A `statement` is an ordinary
-   evidence claim: a word you pass is ONE weak evidence body on top of the flat
-   Beta(1,1), i.e. Beta(1.1,1.0) recorded `set-by-author`, and **omitting it
-   leaves the claim with no baseline, which EP refuses** — fail-closed, because
-   ranking an uncalibrated evidence claim is worse than not ranking. Attach a
-   `:Source` as well when you have one; that is what raises the claim properly.
-   There is NO promote/calibrate step in this workflow: give the credibility as
-   you write the claim and the flow ranks on the first try.
-4. **Record the menu** — link the decision event to each option it weighed with
-   `tortoise_link_entities(relation="aboutObject", ...)`, one call per option.
-   ⚠️ Wire them one at a time: the event door's `aboutObject` takes the single
-   string form and silently writes nothing for a LIST (a known defect), so a
-   list would leave the menu empty while looking successful.
-5. **Wire the edges** — an operator per criterion→option / finding→option edge,
-   and for a mitigation use strength in `[0.10, 0.50]` (0.50 = strongest
-   dampening — single source: `tortoise/weights.py` module docstring, #2315).
-   `strength` is the graded DAMPENER of the operator's effective EP weight:
-   `w_eff = w * (1 - strength)` — a 0.30 mitigation keeps 70% of the weight,
-   0.50 keeps 50%; dampened, never refuted. It is NOT how true the reason is
-   and is NOT fused into any prior (the mitigation POINT's own belief is
-   calibrated like any decision part). EP reads `mitigation_strength` via
-   `compute_operator_weight`.
-6. **Compute** — `tortoise_compute_confidence` (EP belief propagation on the
-   decision subgraph) → the per-option confidence.
-7. **Sanity** — `tortoise_check_structure` before presenting (the graph must
-   be structurally sound: no orphan operators, edges well-formed).
-8. **Close it** — record the outcome and `endedAt` on the decision event (step 8
-   above). A run that ranks and never closes leaves the decision open, and an
-   open decision reads identically to a concluded one by its lifecycle word
-   alone — only the outcome slot tells them apart.
+1. **Create the decision Event** — `tortoise_create_entity(type="event", name=<decision_name>, props={"eventKind": "decision"})`
+   (`startedAt` too if deliberation began earlier). One event per decision:
+   reuse the one you have rather than filing a duplicate.
+2. **Create or reference the options as ENTITIES** —
+   `tortoise_create_entity(type="object", name=<option_name>, props={"objectKind": ..., "status": "draft"})`
+   for candidates that do not exist yet; reuse existing entity ids as-is.
+   Nothing here takes an `"option"` kind.
+3. **Record the decision menu** — link each candidate option to the decision
+   Event with `tortoise_link_entities(relation="consideredIn", from_id=<option_id>, to_id=<decision_id>)`
+   (or group alternatives with `tortoise_choices`).
+4. **Create criteria and findings as `statement` Points** —
+   `tortoise_create_entity(type="point", name=<claim_text>, props={"pointKind": "statement", "credibility": "high|medium|low"})`,
+   deduped by content so a re-run converges.
+   ⚠️ **A `statement` gets NO system default — pass `credibility`.** Omitting
+   `credibility` leaves an unsourced claim with no baseline, which EP refuses
+   fail-closed. When you have an external or session `:Source`, register it
+   with `tortoise_register_source(url=..., sourceKind=...)` and pass the ref as
+   a props field in the create call above:
+   `props={"pointKind": "statement", "credibility": <tier>, "extractedFrom": <source_url>}`.
+   ⛔ `extractedFrom` is a props field, NOT a link relation —
+   `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED
+   (`Unknown predicate: extractedFrom`), so provenance arrives in the SAME
+   write that creates the Point.
+   ⛔ **One claim at a time is for claims you have already distilled.** When the
+   evidence is a DOCUMENT the user handed you, do not transcribe it into Points
+   by hand — `tortoise_ingest_knowledge(text=..., source_url=...)` files the
+   Points AND their `extractedFrom` provenance in one call (step 2), and the
+   result is ordinary claims this step then wires to the options.
+5. **Wire criteria & findings → options** —
+   `tortoise_link_entities(relation="IMPL"|"NAND", from_id=<claim_id>, target_ids=[<option_id>], operator=True, semantics="supports"|"refutes")`.
+   ⛔ **These are NOT independent choices: the meaning FIXES the mechanism**
+   (`SEMANTICS_MECHANISMS`: `supports`→`IMPL`, `refutes`→`NAND`), and it also fixes
+   the DIRECTION. A cross-pairing such as `relation="NAND", semantics="supports"` is
+   ACCEPTED and stored verbatim — only a `mechanism_mismatch` warning is raised — so
+   the operator then propagates in the supports direction while carrying NAND as its
+   mechanism, and every later reader (ranking, `tortoise_rank_options`, the
+   structure audit) consumes a contradiction. Pass the pair that agrees; better,
+   name only the meaning and let it resolve both.
+6. **Modulate or rate operators** —
+   - **Relevance modulation (#14936):**
+     `tortoise_adjust_relationship(id=<operator_id>, reason=<reason_text>, magnitude="slight"|"moderate"|"strong"|"decisive", charge="decrease"|"increase", credibility="high|medium|low")`.
+     Formula `w_eff = w * m` (neutral `1.0`), attenuated by the reason's own EP
+     confidence:
+     - `charge="decrease"`: `slight` ×0.80 · `moderate` ×0.625 · `strong` ×0.50 · `decisive` ×0.10
+     - `charge="increase"`: `slight` ×1.25 · `moderate` ×1.60 · `strong` ×2.00 (`decisive` is refused on `increase`)
+   - **Operator rating (SUPPORT, #6151):**
+     `tortoise_adjust_relationship(id=<operator_id>, bias=..., precision=..., consistency=..., directness=...)`
+     (all four required; bounded multiplier `0.5`–`2.0`, neutral `1.0`; `bias` is inverted).
+7. **Rank read-only** — `tortoise_rank_options(decision=<decision_id>)` →
+   returns `{decision_id, selected, options, menu, basis, boundary, scope, non_participating, unresolved}`
+   with per-option `{option_id, rank, confidence, role, basis}` including `draft`
+   options without mutating committed beliefs.
+8. **Sanity-check structure** — `tortoise_graph_overview(section="structure_check")`
+   before presenting (confirms no orphan operators and well-formed edges).
+9. **Close the decision** — when the user chooses, link the winner(s) via
+   `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`
+   (never `tortoise_choices`, which records mutually exclusive sets rather than
+   selection) and stamp `endedAt` via
+   `tortoise_update_knowledge(id=<decision_id>, props={"endedAt": <iso_utc>})`.
 
 ### Output contract
 
 ```text
-Decision: <name>
-Options ranked by EP confidence:
-  1. opt:a  — <confidence> — top reasons: <edges>
-  2. opt:b  — <confidence> — top reasons: <edges>
-Mitigations applied: <n> (relevance-adjusted operators)
-Outcome: <selected option | none | not concluded>
+Decision: <name> (<decision_id>)
+Options ranked by EP scenario confidence (read-only):
+  1. <option_name> (<option_id>) — <confidence> (basis: <basis.kind>/<basis.node>) — top reasons: <edges>
+  2. <option_name> (<option_id>) — <confidence> (basis: <basis.kind>/<basis.node>) — top reasons: <edges>
+Relevance modulations applied: <n>
+Selected: <selected option(s) | none | not concluded>
 ```
-
-If the options are all drafts the ranking will be empty — say **that**, naming
-the reason, instead of presenting a zero as a result.
 
 ## Researching the decision (`research-domain`)
 
@@ -168,7 +215,8 @@ evidence set:
 research(broad) → mine → UC2 gaps → research(gaps) → mine → repeat
 ```
 
-The control signal is `tortoise_recall(mode="gaps", query=<decision label>)` —
+The control signal is
+`tortoise_check_confidence(recall=True, mode="gaps", query=<decision label>)` —
 the graph's UC2 query for claims that are **load-bearing but under-supported**
 (`load / (1 + support)`, where load is outgoing IMPL + NAND and support is
 incoming IMPL + `extractedFrom` Source edges). Each cycle sends the next research
@@ -176,10 +224,11 @@ round at exactly the options and criteria the graph cannot yet justify; the loop
 stops on convergence or at the cycle budget (default 3). Two consequences for
 this workflow:
 
-- Run the loop **before** step 5 hardens the mitigations. A criterion that is
-  load-bearing and unsourced is precisely what a mitigation pass otherwise papers
-  over — the criterion stays TRUE and stops mattering, so the missing evidence
-  never gets filed.
+- Run the loop **before** the "Modulate or rate operators" step hardens the
+modulations. A criterion that is
+  load-bearing and unsourced is precisely what a modulation pass otherwise
+  papers over — the criterion stays TRUE and stops mattering, so the missing
+  evidence never gets filed.
 - The open-gaps list is the honest answer to "why is this option ranked where it
   is?". Present it alongside the ranking, so low confidence reads as *unresolved
   evidence* rather than as disagreement.
@@ -196,38 +245,24 @@ and `--decision` carries the outcome. Hosted tenants use the MCP tools above.
 ## Anti-patterns (the corruption classes)
 
 - ⛔ **Never write an `option` / `criterion` / `evidence` kind** into
-  `pointKind`, `objectKind` or anywhere else. They are roles. If you find
-  yourself choosing between them, you have skipped the layer decision — ask
-  *what is this thing* (an entity that exists, or a claim about one), not
-  *what is it to this decision*.
+  `pointKind`, `objectKind` or anywhere else. They are roles. Ask *what is this
+  thing* (an entity that exists, or a claim about one), not *what is it to this
+  decision*.
 - ⛔ **Never attach criteria or findings to the decision event.** They attach to
-  the options. The one thing the decision record holds about its answer is the
-  **outcome**.
+  the options. The decision Event holds the menu (`consideredIn`), the selection
+  (`selectedIn`), and its lifecycle (`startedAt`/`endedAt`).
 - ⛔ **Never infer "selected" from a lifecycle word.** An option being `live`
   does not mean this decision chose it; an option rejected here can be `live`
-  because it serves another purpose. Selection is recorded as the outcome, at
-  close.
+  because it serves another purpose. Selection is recorded via `selectedIn`.
 - ⛔ **Never deprecate an option because the decision rejected it.** Rejection is
   decision-scoped; the same thing can be rejected for one purpose and in use for
   another.
 - ⛔ **Never pass a bare `aboutObject`/`context` as a point prop** — it's a
-  node property, non-canonical + invisible to traversal. Wire edges
-  explicitly (ID-based).
+  node property, non-canonical + invisible to traversal. Wire edges explicitly
+  (ID-based) with `tortoise_link_entities`.
 - ⛔ **Never NAND an option/criterion for bad fit** — express fit on the
-  operator (truth vs relevance).
+  operator with `tortoise_adjust_relationship` (truth vs relevance).
 - ⛔ **Never let operator resolution fall back to stub nodes** — every edge
   source/target must be a real created id.
 - ⛔ **Don't store decisions as first-class Points** — the decision dimension is
   the decision-as-Event timeline.
-
-> ⚠️ **Two known gaps in this skill, stated rather than hidden.** (1) Some tool
-> names above may be retired in favour of a container verb; refreshing them is
-> tracked separately (#8080), so follow the tool list your agent actually has
-> when a name does not resolve. (2) The **participation role** — *which* option
-> this decision weighed, selected or passed over, recorded per decision on the
-> edge between the option and the decision — is declared in the model but not
-> yet writable: the structural-edge lane has no attribute carrier for it
-> (#15147 S4). Until it lands, the menu is recorded by linking the decision event
-> to its options (`aboutObject`) and the outcome records the winner, so *what we
-> weighed* and *what won* are answerable while *which we rejected, and why per
-> decision* is not.
