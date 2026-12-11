@@ -286,10 +286,22 @@ def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
     it as the way to attach provenance hands the agent an unexecutable call.
 
     The negative occurrences are the CORRECT guidance and must stay: three
-    mirrors and this repo's onboarding document the refusal explicitly (⛔ …
-    REFUSED), and deleting those would re-open the defect for the next reader.
+    mirrors and this repo's onboarding document the refusal explicitly (`… is
+    REFUSED`), and deleting those would re-open the defect for the next reader.
     So the rule is per LINE — a line may carry the call only when it also carries
-    a refusal marker on that same line.
+    the word REFUSED on that same line.
+
+    ⛔ `⛔` IS NOT A REFUSAL MARKER, and accepting it here was a false PASS (the
+    `#15852` review's P1): the glyph is this corpus's generic EMPHASIS, used on
+    positive instructions in the very files this test grades (`tortoise-decide`:
+    "⛔ **Read this skill in full before running a decision comparison.**"), so an
+    emphatic line TEACHING the refused relation was exempt — the defect admitted
+    by the one guard written to reject it. Measured: appending
+    "⛔ To attach provenance to a Point, call
+    `tortoise_link_entities(relation=\"extractedFrom\", …)` after the create" to the
+    decide mirror passed this arm and fails it once the marker is the word
+    alone. Every LIVE occurrence of the call already carries REFUSED, so the
+    tightening costs nothing the corpus needs.
     """
     offenders: dict[str, list[str]] = {}
     for name in _served_skill_dirs():
@@ -297,7 +309,7 @@ def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
         for lineno, line in enumerate(_read(path).splitlines(), 1):
             if 'tortoise_link_entities(relation="extractedFrom"' not in line:
                 continue
-            if "REFUSED" in line or "⛔" in line:
+            if "REFUSED" in line:
                 continue
             offenders.setdefault(name, []).append(f"{name}/SKILL.md:{lineno}")
     assert not offenders, (
