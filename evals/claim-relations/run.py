@@ -77,7 +77,7 @@ CASES = json.loads((HERE / "cases.json").read_text())
 #: alone arms on a capture (ON by default since `#15629`), with no decider beside it
 #: because that slot is gated by ``TORTOISE_S3_DISPATCH_JEV``. ⛔ "ONCE" is the triage
 #: call: a proposed `contradiction`/`replacement` then pays ONE MORE call, the reasoned
-#: confirm (`#14198`), which is why the armed row costs ~124 calls for 83 cases. Measuring only the
+#: confirm (`#14198`), which is why the armed row's call count is `117-119` for 83 cases. Measuring only the
 #: first would describe a mechanism nobody can arm.
 MECHANISMS = ("none", "jev", "llm", "llm-escalate", "jev+llm")
 

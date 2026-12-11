@@ -11366,27 +11366,19 @@ surfaces:
   # re-spelled or reversed (`#14304` measured that shape on `ownedBy`). The embedded
   # engine is `TortoiseSDK(<tmp>/relations15642.db)`: no docker, no network, no model.
   - test_15642_operating_model_relations.py
-  # ⛔ NO ROW HERE. Two `main`-side commits registered this file and the SECOND made
-  # `--integrity` red on `main`: `67518b2a4e94f` (`#15817`) added the curated row in the
-  # `#15691` block ABOVE (line ~4190), then `e74c5ffa14be0` (`#15795`, the `#15007`
-  # path-filter) folded a SECOND identical row in at this site — measured on `main` and on
-  # this merge tree as `duplicate entry 'test_15691_props_door_marks_dirty.py' at
-  # .surfaces.core[] (lines 4190, 11377)`, which reds the REQUIRED `manifest-integrity`
-  # aggregate on every PR. The row above is the one kept: it carries the explanation for
-  # the FILE. Peer fix for the same row is `#15840`; whichever lands first, this site stays
+  # ⛔ NO ROW HERE — `test_15691_props_door_marks_dirty.py` is registered ONCE, in the
+  # `#15691` block ABOVE, beside its `#9649` sibling. It took TWO `main`-side commits to
+  # get there and the second made `--integrity` red on `main`: `67518b2a4e94f` (`#15817`)
+  # added the curated row ABOVE, then `e74c5ffa14be0` (`#15795`, the `#15007` path-filter)
+  # folded a SECOND identical row in at this site — measured on `main` as `duplicate
+  # entry 'test_15691_props_door_marks_dirty.py' at .surfaces.core[]`, which reds the
+  # REQUIRED `manifest-integrity` aggregate on every PR. The row ABOVE is the one kept:
+  # it carries the explanation for the FILE, and `#15007` folded the row in at all
+  # because a file in NO surface is in no leg (its arms ran nowhere while `--integrity`
+  # redded `main` at `701c209bd7` with `manifest drift: [...]`) — the same remedy the
+  # `test_10015_organisation_account.py` row records for the identical shape. Peer fix
+  # for the same duplicate row is `#15840`; whichever lands first, this site stays
   # row-free.
-  # #15691 (landed on `main` in 74755375e2, PR #15768, registered NOWHERE): the
-  # props door `sdk._update_entity` marks the belief network for recalculation.
-  # ⛔ The omission was not cosmetic — a file in NO surface is in no leg, so every
-  # arm of it ran nowhere while `--integrity` redded `main` (measured at main
-  # `701c209bd7`: `manifest drift: ['test_15691_props_door_marks_dirty.py']`).
-  # Registered here (`core`) because its subject is the write path every engine pin
-  # rides — the `ep_dirty`/`ep_version` mark on a content CORRECTION — beside the
-  # The row itself lives above, beside its #9649 sibling (the duplicate a
-  # textual auto-merge produced); #15007 folded it in because
-  # it blocked that PR's REQUIRED `manifest-integrity` check on the merge tree; the
-  # same remedy the `test_10015_organisation_account.py` row records for the
-  # identical shape.
   # #15638: the mitigation becomes a MODULATOR (up or down, neutral exactly 1.0). Lives
   # beside the relation file because both are #14936 ontology changes, but its subject is
   # the weights band, not the vocabulary: the ladder (`MITIGATION_MODULATOR_LADDER`), the

@@ -1922,8 +1922,8 @@ def triage_pairs(
     """NLI triage over each question scope's pairs — ``(verdicts, stats)``.
 
     **⛔ NAND is never a cosine threshold.** For each pair of assertions answering
-    the same question, the verdict comes from :func:`_triage_one`'s four guards, in
-    this order:
+    the same question, the verdict comes from :func:`_triage_one`'s five guards, in
+    this order (the numbering is the code's own ``Guard N`` comments):
 
     1. **``identity``** — the two statements are the SAME statement once case,
        whitespace and punctuation are folded, in the same order: an entailment, and
@@ -1931,14 +1931,19 @@ def triage_pairs(
     2. **``constraint``** — the deterministic arithmetic leg, which names the
        declaration that makes both impossible together (:mod:`constraint_incompatibility`,
        ``#14924``).
-    3. **``jev`` / ``escalated``** — the unified four-way seam: ONE question, four
+    3. **``held`` with no model** — nothing answered, because nothing was asked: the
+       pair is reported, never guessed.
+    4. **``jev`` / ``escalated``** — the unified four-way seam: ONE question, four
        labels, whichever rung answers it. ⛔ ``jev`` and ``escalated`` are asked the
-       IDENTICAL question, so a difference between them is the mechanism.
-    4. **``held``** — nothing answered; reported, never guessed. An inconclusive
-       pair is NOT a clean negative and says so (``verdict: "held"``), and with no
-       model supplied EVERY ambiguous pair lands here: a bag of tokens cannot tell
-       *"a different statement"* from *"a competing one"*, and the measured cost of
-       pretending otherwise is recorded on :func:`_triage_one`.
+       IDENTICAL question, so a difference between them is the mechanism. A seam that
+       answers nothing lands back in ``held`` — an inconclusive pair is NOT a clean
+       negative and says so (``verdict: "held"``), and with no model supplied EVERY
+       ambiguous pair lands here: a bag of tokens cannot tell *"a different statement"*
+       from *"a competing one"*, and the measured cost of pretending otherwise is
+       recorded on :func:`_triage_one`.
+    5. **The provenance downgrade** — a ``replacement`` across two different sources
+       comes back as ``contradiction``, enforced here in code whatever the seam said
+       (``provenance_downgraded`` on the verdict records it).
 
     Every verdict carries the **cosine baseline** measured on the same pair
     (``cosine``, ``baseline_would_flag`` at :data:`BASELINE_COSINE_TAU`) so the

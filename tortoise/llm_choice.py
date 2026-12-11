@@ -552,8 +552,17 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
     # the proposed write. The pair is held, which writes nothing — the same fail-closed
     # direction every other unparseable reply in this module takes.
     confirmed = _confirmed_label(confirm, labels)
-    if stats is not None and confirmed is not None and confirmed != answer:
+    if stats is not None and confirmed != answer:
+        # ⛔ A HOLD IS A VETO, and it is the STRONGEST one this arm can issue: `None`
+        # (an unparseable, off-vocabulary or failed confirmation) writes nothing at all.
+        # Counting only the label CHANGES made the receipt report
+        # `confirm_overrides: 0` for a model that never emits the two-line format —
+        # i.e. "the confirm leg vetoed nothing" for exactly the class where it stopped
+        # every write. `confirm_held` is the subset, so a broken format stays
+        # distinguishable from a measured disagreement.
         stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
+        if confirmed is None:
+            stats["confirm_held"] = int(stats.get("confirm_held") or 0) + 1
     return confirmed
 
 

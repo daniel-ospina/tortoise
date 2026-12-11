@@ -383,6 +383,24 @@ class TestTheTwoStageJudge:
              "REASON: both can be true at different times.\nLABEL: neutral"])
         assert answer == NLI_NEUTRAL, "the confirmation did not veto the proposed write"
         assert stats["confirm_overrides"] == 1
+        assert not stats.get("confirm_held"), (
+            "a measured label CHANGE was counted as a hold")
+
+    def test_a_HELD_confirmation_is_counted_as_a_VETO(self) -> None:
+        """⛔ The meter is a product instrument, not a debug counter:
+        `connection_dispatch.stats.escalate` folds this dict into the capture receipt.
+        `confirm_overrides` counted only the label CHANGES, so a model that never emits
+        the two-line format reported `confirm_overrides: 0` — i.e. "Stage 2 vetoed
+        nothing" for exactly the class where it stopped EVERY write. A HOLD is the
+        strongest veto this arm can issue (it writes nothing), so it counts, and
+        `confirm_held` names that subset so a broken format stays distinguishable from
+        a measured disagreement."""
+        for reply in ("", "I think it is a contradiction.",
+                      "REASON: a contradiction.\nLABEL: maybe"):
+            answer, stats, _model = self._ask([NLI_CONTRADICTION, reply])
+            assert answer is None, reply
+            assert stats["confirm_overrides"] == 1, reply
+            assert stats["confirm_held"] == 1, reply
 
     def test_a_label_named_in_the_REASON_is_not_the_answer(self) -> None:
         answer, _stats, _model = self._ask(
