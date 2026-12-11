@@ -135,16 +135,19 @@ def main(argv=None) -> int:
                       "roster change, not an invented kind.)*")
         return _unresolved(how)
 
-    misses = [m for m in data["misses"] if m["gold_kind"]]
+    # The run's OWN miss list is also the SCOPE evidence: its ids are the rows the
+    # oracle scored, so a run/flag mismatch is caught here even when the census below
+    # could be computed over the narrower scope and silently look consistent.
+    stored_misses = [m for m in (data.get("misses") or []) if m.get("gold_kind")]
     # A scope mismatch (an `ALL` oracle read with `--only-doc S1`, or vice versa)
     # used to surface as `KeyError: 47` on a raw id, which names neither the flag
     # nor the file. Refuse with the reason instead.
-    unreadable = [m["id"] for m in misses if m["id"] not in rows]
+    unreadable = [m["id"] for m in stored_misses if m["id"] not in rows]
     if unreadable:
         raise SystemExit(
             f"kind_miss_decisions: the oracle JSON covers rows outside --only-doc "
             f"{args.only_doc!r} (first id {unreadable[0]}; {len(unreadable)} of "
-            f"{len(misses)} misses). Score and read the same scope: re-run the oracle "
+            f"{len(stored_misses)} misses). Score and read the same scope: re-run the oracle "
             f"with --only-doc {args.only_doc!r}, or pass --only-doc ALL if it scored "
             f"every document.")
 
@@ -158,6 +161,20 @@ def main(argv=None) -> int:
     if by_id and all(r["id"] in by_id for r in scoped):
         census = kind_oracle.score_rows(
             scoped, [by_id[r["id"]] for r in scoped], kinds)
+
+    # ⛔ ONE POPULATION: the header's census and the blocks below must be the SAME
+    # rows. `data["misses"]` is the run's scoring against the menu it RECORDED; the
+    # census re-scores those same assignments against the CURRENT vocabulary, so as
+    # soon as the roster moves the two disagree and the header counts rows it never
+    # renders — which is a ruling document that withholds misses it just counted.
+    # MEASURED on the committed baseline re-scored in the current format: the header
+    # read "14 in-vocabulary misses … 11 unrated" over 9 blocks (5 counted, withheld).
+    # Unrated rows are rendered too: they are recall questions the owner rules on, not
+    # exclusions. Ordered by the ladder, so a roster that has not moved renders the
+    # same blocks in the same order as before.
+    misses = ([x for x in census["items"]
+               if x["unrated"] or (x["choosable"] and not x["match"])]
+              if census is not None else stored_misses)
 
     stored = data if "oov_rows" in data and "unrated_rows" in data else None
     counts = census or stored

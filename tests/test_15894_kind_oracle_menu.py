@@ -36,6 +36,7 @@ Hermetic: no database, no network, no provider key, no model call.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -279,6 +280,91 @@ def test_the_decision_list_consumer_reads_every_scope_and_refuses_a_mismatch(
                        "--only-doc", "S1", "--out", str(tmp_path / "x.md")])
     assert "--only-doc" in str(exc.value)
     assert "outside" in str(exc.value)
+
+
+def test_the_ruling_list_counts_the_blocks_it_renders(monkeypatch, tmp_path):
+    """The header's census and the rendered blocks must be ONE population (#15907).
+
+    The header counts a re-score of the run's assignments against the CURRENT
+    vocabulary, while the blocks used to come from the run's own stored `misses`
+    (scored against the menu it recorded). Once the roster moves the two disagree:
+    MISSES ARE COUNTED AND WITHHELD, so the owner rules on a set smaller than the
+    one the header described. MEASURED on the committed baseline in the current
+    format: "14 in-vocabulary misses … 11 unrated" over 9 blocks.
+    """
+    from tools import kind_miss_decisions as consumer
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(SYNTHETIC_LADDER)
+    # a stored run whose OWN miss list is empty — what a narrower menu produces —
+    # over a row the current vocabulary scores as a miss.
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": 48,
+        "misses": [],
+        "items": [{"id": 1, "assigned": "core:other"},
+                  {"id": 2, "assigned": "core:other"}],
+    }))
+
+    out = tmp_path / "misfiles.md"
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "S1", "--out", str(out)])
+    text = out.read_text()
+
+    blocks = text.count("## missed ")
+    unrated_blocks = text.count("- **gold set proposed** — `—`")
+    header = int(re.search(r"(\d+) in-vocabulary miss", text).group(1))
+    assert (blocks, unrated_blocks) == (2, 1), text
+    assert header == blocks - unrated_blocks, (
+        "the header's in-vocabulary count must equal the blocks that document it",
+        text)
+
+
+def test_a_document_kind_is_not_reported_as_out_of_vocabulary(tmp_path):
+    """A declared DOCUMENT kind is not a vocabulary gap (#14936's ruling, #15907).
+
+    `dev:architectureDoc` is declared — it is kept out of the CLAIM menu because it
+    labels a whole `:Source`, which is not the same as being undeclared. Stamping it
+    "no declared kind — out of vocabulary" tells the reader the model invented a kind
+    when it reached for a real one — the Source-vs-claim category error the ruling
+    is about, misreported as a model failure.
+    """
+    from tools import kind_miss_decisions as consumer
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(SYNTHETIC_LADDER)
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": 48,
+        "misses": [],
+        "items": [{"id": 1, "assigned": "architectureDoc"},
+                  {"id": 2, "assigned": "architectureDoc"}],
+    }))
+
+    out = tmp_path / "misfiles.md"
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "S1", "--out", str(out)])
+    text = out.read_text()
+
+    assert "a DOCUMENT kind" in text, text
+    assert "*(no declared kind — out of vocabulary)*" not in text, text
+
+
+def test_the_gated_metric_stays_comparable_with_a_stored_run():
+    """`kind_match_gated` is the HISTORICAL bare comparator, reported beside the
+    resolved reading (#15907).
+
+    Swapping it to the resolved rule makes a new run incomparable with a stored one —
+    the pair printed side by side then comes from two different rules. The divergence
+    is the out-of-vocabulary population this instrument exists to name: a spelling
+    that names TWO declared kinds matches the bare rule and resolves to neither.
+    """
+    menu = {"core:workflow": "a sequence", "product-strategy:workflow": "a sequence"}
+    res = oracle.score_rows(
+        [{"id": 1, "lane": "A", "kind": "`core:workflow`", "text": "x"}],
+        ["workflow"], menu)
+    assert res["kind_match_gated"] == 1
+    assert res["kind_match_gated_choosable"] == 0
 
 
 def test_a_tool_only_diff_selects_its_own_pins():
