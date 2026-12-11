@@ -1089,11 +1089,17 @@ def test_the_kill_switch_restores_the_ledger_meter_and_opens_nothing(monkeypatch
 def test_a_second_pass_declines_on_the_live_lock_and_inside_the_cooldown(wiring):
     """⛔ Precondition D: a write storm must not pay an eviction per request.
 
-    Two rules, both on the write door: a peer pass holding the per-`(org, graph)`
-    lock makes this one DECLINE rather than queue, and a pass that already ran
-    inside `TORTOISE_EVICTION_COOLDOWN_S` does not run again. Nothing asserted
-    either behaviour before (review cycle 4, P3) — a regression is a
-    per-request eviction, i.e. a self-inflicted outage that no test would catch.
+    Two rules, both on the write door: a peer pass holding the lock makes this
+    one DECLINE rather than queue, and a pass that already ran inside
+    `TORTOISE_EVICTION_COOLDOWN_S` does not run again. Nothing asserted either
+    behaviour before (review cycle 4, P3) — a regression is a per-request
+    eviction, i.e. a self-inflicted outage that no test would catch.
+
+    ⛔ The key is the ORG, not `(org, graph)` (review cycle 13, P3): the quantity
+    a pass restores is the org total, so two graphs of one org must not run
+    concurrently and each shed the whole org excess — measured: two 50 MB graphs
+    against cap 60 / stop 90 each target 10 MB, leaving the org 40 MB BELOW its
+    target, deleting record-served nodes and flipping `:Meta` to PARTIAL.
     """
     from types import SimpleNamespace
 
@@ -1102,7 +1108,7 @@ def test_a_second_pass_declines_on_the_live_lock_and_inside_the_cooldown(wiring)
     hook, graph = wiring["hook"], wiring["graph"]
     dimension = SimpleNamespace(dimension="graph_storage")
 
-    lock = _lock_for((ORG, GRAPH))
+    lock = _lock_for((ORG, ""))
     assert lock.acquire(blocking=False), "the fixture cannot take its own lock"
     try:
         before = list(graph.deleted)
@@ -1519,3 +1525,31 @@ def test_the_health_report_survives_an_ABSENT_ledger_row(monkeypatch):
 
     assert report["state"] == "open", report
     assert report.get("dimension_unmeasured") == "graph_storage", report
+
+
+# ── 12. a FAILED live reading is not a zero-megabyte measurement ───────────
+
+
+def test_a_failed_live_reading_is_never_converted_to_a_zero(monkeypatch):
+    """⛔ The conversion seam must refuse a failed reading (review cycle 13, P3).
+
+    `_failed_reading` carries `total_mb=0.0` AND a real instant, so converting it
+    without checking `ok` yields a healthy-looking `used=0.0` that
+    `cached_graph_storage_usable` calls MEASURED — a broken instrument read as
+    zero and ENFORCED (every write served), the cardinal fail-open this module
+    forbids, and it suppresses `dimension_unmeasured` too. Both producers check
+    `ok` first today, so this was latent; the guard belongs on the seam.
+    """
+    from tortoise.allowance_gate import (
+        _live_meter_reading,
+        cached_graph_storage_usable,
+    )
+    from tortoise.graph_storage import _failed_reading
+
+    failed = _failed_reading(
+        GRAPH, 100, 1, _fresh_stamp(), "the engine socket closed")
+
+    assert _live_meter_reading(failed, {GRAPH: 0.0}) is None, (
+        "a FAILED live reading was converted into a measurement — a broken "
+        "instrument then reads as 0 MB and every write is served")
+    assert cached_graph_storage_usable(_live_meter_reading(failed, None)) is False

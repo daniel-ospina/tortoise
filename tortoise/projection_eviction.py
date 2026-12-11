@@ -1456,7 +1456,20 @@ def build_production_make_room(
                 "db — refusing to sweep (a pass that cannot name its graph "
                 "cannot invalidate its meter)", org)
             return False
-        key = (org, graph_name)
+        # ⛔ THE MUTEX AND THE COOLDOWN ARE KEYED TO THE QUANTITY THE PASS
+        # RESTORES, WHICH IS THE ORG TOTAL (review cycle 13, P3). Keying them
+        # per graph let two write doors on two graphs of one org run
+        # concurrently: both measure the SAME pre-eviction org figure (measured
+        # once at the top of the pass, never re-read between passes) and each
+        # sheds the whole org excess from its own graph — measured with
+        # `shed_target_mb`: cap 60 / stop 90 / used 100 makes each of two 50 MB
+        # graphs target 10 MB, leaving the org 40 MB BELOW its target, with the
+        # deletes on record-served nodes and a `:Meta` flip to PARTIAL that
+        # routes every set-read to the record until a rebuild. Sequentially that
+        # cannot happen (the second pass measures under target and returns), so
+        # this is a pure concurrency defect; `graph_name` stays in the LOG LINES,
+        # where it identifies the pass, and leaves the key.
+        key = (org, "")
         lock = _lock_for(key)
         if not lock.acquire(blocking=False):
             _logger.info(

@@ -792,9 +792,11 @@ def _measured_spread(reading: Mapping[str, Any], used: float) -> float | None:
 #: per write over every graph of the org) — ``#15822``'s approved plan supersedes
 #: it FOR THIS FIGURE ONLY, with two bounds that ruling did not have: the reading
 #: is cached process-locally for 60 s (:data:`graph_storage.LIVE_STORAGE_CACHE_TTL_S`),
-#: and the graph LIST is cached under the same TTL, so a write pays the
-#: measurement at most once a minute per org rather than once per write. The
-#: old figure (the metering ledger) cannot move when the live graph is evicted,
+#: and the graph LIST is cached under the same TTL, so a write pays each graph's
+#: measurement at most once a minute — each graph's reading is at most a minute
+#: old, rather than re-measured per write (⚠️ it is NOT one measurement per org:
+#: a cold org pays one round trip per active graph, the cost the next sentence
+#: states). The old figure (the metering ledger) cannot move when the live graph is evicted,
 #: which is the #13989 defect this exists to fix; ``"0"`` restores it.
 #: ⚠️ The cost is real and stated: on an org with many active graphs the first
 #: write in each 60 s window pays one enumeration plus one engine round trip per
@@ -927,8 +929,17 @@ def _live_meter_reading(combined: Any, per_graph: Mapping[str, float] | None,
 
     Shared by the write-door meter and the cache-only notice meter so the two
     cannot disagree about the figure, its note or its provenance (#15822 review
-    cycle 4, P2). ``None`` means the combined reading carried no finite total.
+    cycle 4, P2). ``None`` means the combined reading carried no finite total —
+    ⛔ OR THAT IT FAILED: `_failed_reading` carries `total_mb=0.0` AND a real
+    instant, so converting it without this guard yields a healthy-looking
+    ``used=0.0`` that `cached_graph_storage_usable` then calls MEASURED — a broken
+    instrument read as zero and ENFORCED, the cardinal fail-open this module
+    forbids, and it suppresses ``dimension_unmeasured`` too (review cycle 13,
+    P3). Both current producers check ``ok`` first, which is why this was latent;
+    it is the ONE conversion seam, so the guard belongs here.
     """
+    if combined is None or not getattr(combined, "ok", False):
+        return None
     try:
         used = float(combined.total_mb)
     except (TypeError, ValueError):
