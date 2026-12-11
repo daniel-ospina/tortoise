@@ -208,6 +208,34 @@ _EXCLUSION_REASONS: dict[str, str] = {
     # here because the journal's last word is not their current value either way.
     "ep_dirty": "EP operational flag — rewritten live by ep.py/dream.py, no journal event (#5166)",
     "ep_dirty_at": "EP operational timestamp — rewritten live by ep.py/dream.py (#5166)",
+    # #13207: the AUTHOR-SET prior's pair is journal-carried at CREATION (the
+    # `PointAdded` snapshot holds it, and the replay restores it, so
+    # `live == replay` holds there — `test_7951`'s outbox round-trip measures
+    # it). The TRANSITION away from it is what the journal cannot state: the
+    # producer that moves an author-set point to `inherited-from-source`
+    # (`_apply_source_inheritance` → `_set_point_baseline`) clears the pair LIVE
+    # and journals no event carrying the clear. So after a recompute the
+    # journal's last word IS a superseded prior, exactly the `ep_dirty` class
+    # above — and for the same reason these are excluded from the COMPARISON
+    # rather than deny-listed from the passthrough: denying them restored
+    # nothing on replay (breaking live/replay parity, measured) while this
+    # exclusion is what stops a FAITHFUL graph from reddening the gate on
+    # `fields: ['baseline_alpha', 'baseline_beta']`.
+    # ⛔ The record-sourced rebuild does NOT read these off the journal — it
+    # hydrates from `public.point`'s PRIMARY triple (`projection
+    # ._hydrate_rebuilt_point_baselines`, gated on `baseline_source`), whose own
+    # clear is recorded. Stated residual: a JOURNAL rebuild of a point that has
+    # since inherited restores the pair without `baseline_source` (which stays
+    # deny-listed), so the pair is inert there — the #5166 stale-flag shape,
+    # not a prior anything reads.
+    "baseline_alpha": (
+        "#13207 — journal-carried at create; the inherited-recompute CLEAR has "
+        "no journal event, so the journal's last word can be superseded "
+        "(the `ep_dirty` class, #5166)"),
+    "baseline_beta": (
+        "#13207 — journal-carried at create; the inherited-recompute CLEAR has "
+        "no journal event, so the journal's last word can be superseded "
+        "(the `ep_dirty` class, #5166)"),
     # Compared SEPARATELY, not skipped: `provenance` is translated to the flat
     # `provenanceSource`; `embedding` is compared at the store's float width.
     "provenance": "translated — nested source_id → the graph's flat provenanceSource",

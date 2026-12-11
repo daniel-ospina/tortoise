@@ -9950,7 +9950,17 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # legitimate writers set it AFTER this boundary — `create_point` puts it in
     # its one-write CREATE map, and the internal baseline writer
     # `_stamp_authored_word` writes it directly — so neither re-enters here.
-    if "baseline_system_default" in props:
+    #
+    # ⛔ #13207 review (measured): MATCHED ON `snake(k)`, exactly like the
+    # `baseline_alpha` guard below — the literal spelling let
+    # `baselineSystemDefault` through this door into `public.point.props` while
+    # its snake sibling was refused, so one function carried two guards with two
+    # different answers for one name. The `_baseline_names` set below also
+    # carries the name, so a future reorder of this function cannot reopen the
+    # alias.
+    from tortoise.record_projection import snake as _snake  # local: import weight
+    if any(isinstance(k, str) and _snake(k) == "baseline_system_default"
+           for k in props):
         raise ValueError(
             "'baseline_system_default' is a server-managed baseline-provision "
             "marker and cannot be set via props."
@@ -10123,9 +10133,12 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # (measured: `_create_point(..., baselineAlpha=9.0)` was refused and
     # `baselineAlpha=9.0` was ACCEPTED, and the record then held a forged
     # `set-by-author` prior the rebuild hydrated into `ep_alpha`).
-    from tortoise.record_projection import snake as _snake  # local: import weight
+    # `baseline_system_default` is in the set for the same reason: its own guard
+    # above fires first (with its own message), and this entry is what stops the
+    # two guards in ONE function from drifting apart again.
     _baseline_names = {"ep_alpha", "ep_beta", "baseline_set", "baseline_source",
-                       "baseline_alpha", "baseline_beta"}
+                       "baseline_alpha", "baseline_beta",
+                       "baseline_system_default"}
     _baseline_props = [k for k in props
                        if isinstance(k, str) and _snake(k) in _baseline_names]
     if _baseline_props:
@@ -45695,8 +45708,10 @@ class TortoiseSDK:
 
         The ``credibility`` half is the SAME class as the pre-existing
         ``set_point_baseline`` gap (see its #2884 note: ``ep_alpha`` /
-        ``ep_beta`` / ``baseline_*`` are in ``_POINT_DENY`` and no journaled
-        event carries them). Closing it is NOT a small, safe change: it needs
+        ``ep_beta`` / ``baseline_set`` / ``baseline_source`` are in
+        ``_POINT_DENY`` and no journaled event carries them — while since
+        #13207 ``baseline_alpha``/``baseline_beta`` are journaled at CREATE and
+        only their CLEAR is unjournaled). Closing it is NOT a small, safe change: it needs
         either a second ``PointAdded`` for a point that already exists
         (mis-stating a re-write as a creation, with the pass-1a creation
         boundary reading it as delete→recreate) or an open-set fold in
@@ -46019,6 +46034,21 @@ class TortoiseSDK:
         # pre-existing `baseline_set`, so the correct payload is the
         # statement's OUTCOME, not its input params) and is filed as a
         # residual for the controller.
+        #
+        # ⛔ #13207 UPDATE TO THIS SCOPE NOTE: the AUTHOR-SET pair itself
+        # (`baseline_alpha`/`baseline_beta`) is no longer in `_POINT_DENY`. It
+        # is JOURNALED at CREATE (`_baseline_create_fields`), so the replayed
+        # property map matches the live one — `test_7951_create_point_outbox
+        # .py` measured the deny-list version 2 keys short. What remains
+        # unjournaled is THIS statement's CLEAR, so a point moved to
+        # `inherited-from-source` still has a journal whose last word is the
+        # superseded prior; that half is excluded from the consistency
+        # COMPARISON (`consistency._EXCLUSION_REASONS`) rather than dropped
+        # from the replay. A RECORD-sourced rebuild does not read these off the
+        # journal at all — it hydrates from the record's PRIMARY triple
+        # (`projection._hydrate_rebuilt_point_baselines`). So the "LOST on
+        # rebuild" sentence above now holds only for the post-create explicit
+        # baseline whose clear this note describes.
         #
         # ⛔ #11702: the mirror IS journaled, because this statement now MOVES
         # it (`n.confidence = $c` above). Leaving it out made live and rebuilt

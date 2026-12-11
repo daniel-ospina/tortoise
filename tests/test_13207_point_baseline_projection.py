@@ -39,6 +39,7 @@ from pathlib import Path
 
 import pytest
 
+from tortoise import cache_projection as cp
 from tortoise import record_projection as rp
 from tortoise.api import EventAPI
 from tortoise.consistency import check_consistency
@@ -194,6 +195,63 @@ def test_a_rebuild_re_derives_the_ep_pair_from_the_record(armed):
     assert calibrated(default["id"])
 
 
+def test_a_record_sourced_rebuild_hydrates_through_the_real_entry_point(armed):
+    """THE WIRING, not just the helper: `rebuild_from_record` re-derives.
+
+    The helper's own test above calls `_hydrate_rebuilt_point_baselines`
+    directly, so it proves the two statements and nothing about the path that
+    runs them in production. That leaves the whole wiring unasserted: a rebuild
+    that placed points with no `baseline_source` (arm 1's `WHERE` then matches
+    nothing), or a call moved outside `_replay_write_scope()` / before
+    `project_records`, or a dropped `baselines_hydrated` report key, would pass
+    every other test in this file.
+
+    So this leg drives the PUBLIC entry point end to end — a `RecordView` built
+    from record ROWS (`cache_projection.node_from_row`, the record→cache
+    placement map), `rebuild_from_record`, then the cache — and asserts both the
+    materialised EP pair and the report the operator reads.
+    """
+    sdk, _log = armed
+    proj = sdk._get_proj()
+    view = cp.RecordView(nodes=(
+        # Arm 1: the author's prior, PRIMARY in `public.point`.
+        cp.node_from_row("Point", {
+            "id": "p-author", "content": "an authored claim",
+            "point_kind": "statement", "status": "live",
+            "baseline_source": "set-by-author",
+            "baseline_alpha": 1.4, "baseline_beta": 1.2,
+            "props": {},
+        }),
+        # Arm 2: the recorded #2199 birth fact, with NO storable token (the
+        # record refuses `system-default`) and no source evidence.
+        cp.node_from_row("Point", {
+            "id": "p-default", "content": "a decide part born live",
+            "point_kind": "decision", "status": "live",
+            "props": {"baseline_system_default": True},
+        }),
+    ))
+
+    report = proj.rebuild_from_record(view, confirm_destructive=True)
+
+    rows = proj.g._query(
+        "MATCH (n:Point) RETURN n.id, properties(n)").result_set
+    rebuilt = {row[0]: dict(row[1]) for row in rows}
+    assert set(rebuilt) == {"p-author", "p-default"}, rebuilt
+
+    author = rebuilt["p-author"]
+    assert author["ep_alpha"] == pytest.approx(author["baseline_alpha"])
+    assert author["ep_beta"] == pytest.approx(author["baseline_beta"])
+    assert author["baseline_set"] is True
+
+    default = rebuilt["p-default"]
+    assert default["baseline_source"] == "system-default"
+    assert default["ep_alpha"] is not None and default["ep_beta"] is not None
+    assert default["baseline_set"] is True
+
+    assert report["baselines_hydrated"] == {"author_set": 1,
+                                            "system_default": 1}
+
+
 def test_a_caller_cannot_forge_the_records_baseline_names(armed):
     """The record's own names are producer-owned, closed at EVERY props intake.
 
@@ -271,14 +329,20 @@ def test_an_inherited_recompute_does_not_red_the_consistency_gate(armed):
 
     The producer that moves an author-set point to `inherited-from-source`
     clears the pair LIVE and journals no event carrying the clear, so the
-    checker's `derived == replay(journal)` comparison cannot see it. While
-    `baseline_alpha`/`baseline_beta` were merely DECLARED props, the passthrough
-    restored them from `PointAdded` and left the live `NULL`s beside them: a
-    correct graph reddened `check_consistency` on `fields: ['baseline_alpha',
+    checker's `derived == replay(journal)` comparison cannot see it. While the
+    pair was merely DECLARED and absent from `consistency._EXCLUSION_REASONS`, a
+    FAITHFUL graph reddened `check_consistency` on `fields: ['baseline_alpha',
     'baseline_beta']`, and the repair it prints — "replay the journal" —
     reproduces exactly the superseded pair, so the operator's only offered
-    action reinstates a prior the graph has discarded. Both names are therefore
-    in `_POINT_DENY`, beside `ep_alpha`/`baseline_source`.
+    action reinstated a prior the graph had discarded.
+
+    The names are NOT deny-listed, and `test_7951_create_point_outbox.py` is why:
+    since #13207 the producer JOURNALS the pair, so denying it made the replayed
+    property map diverge from the live one by two keys. The unjournaled CLEAR is
+    therefore answered where the codebase answers `ep_dirty`'s identical shape —
+    excluded from the COMPARISON (`consistency._EXCLUSION_REASONS`), not from
+    the passthrough. This test is the DISCRIMINATING half of that pairing:
+    removing either exclusion entry reddens it.
     """
     sdk, log = armed
     url = "https://doi.org/10.9999/inherit-13207"

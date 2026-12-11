@@ -5201,10 +5201,12 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
     `ep_beta`, `baseline_set` and `baseline_source` are all in `_POINT_DENY`, so
     "NO journaled event carries those four" (`sdk.py`, the `#2884 A4` note) — and
     the `baseline_alpha`/`baseline_beta` CLEAR the same statement performs is
-    equally unjournaled, which is why the pair joined them in that deny set
-    (#13207 review cycle 3). A record that never learned of the transition still
-    holds the author triple, so this arm restores the prior the live graph has
-    since superseded. The
+    equally unjournaled (the PAIR itself IS journaled at create, which is why it
+    is not deny-listed; the CLEAR is the half with no event, and it is excluded
+    from the consistency COMPARISON in
+    `consistency._EXCLUSION_REASONS`). A record that never learned of the
+    transition still holds the author triple, so this arm restores the prior the
+    live graph has since superseded. The
     alternative — leaving the point uncalibrated as pre-#13207 rebuilds did — is
     the louder failure but not a better record: the record's truth IS the
     author triple, and the defect is the unjournaled write, not the hydration.
