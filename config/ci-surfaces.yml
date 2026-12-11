@@ -173,7 +173,7 @@ version: 1
 # BASE IT WAS MEASURED ON was TWO MEMBERS RETIRED and NO added `durations` key, and it is stated
 # ONCE, there. ⛔ THAT BASE NO LONGER HOLDS FOR EITHER SIDE: at THIS head the forward difference
 # returns `[]` AND SO DOES THE REVERSE (measured: `set(fast_pool(head)) - set(fast_pool(main))` ->
-# `[]` and `set(fast_pool(main)) - set(fast_pool(head))` -> `[]`, both pools 1402), because the two
+# `[]` and `set(fast_pool(main)) - set(fast_pool(head))` -> `[]`, both pools 1403), because the two
 # `#14948`/ #15732 retirements reached `main` before this head was cut — so this delta now retires
 # NOTHING and the reverse is empty rather than "the two retired suites".
 # ⛔ THE SAME RULE APPLIES TO THE `durations` MAP: `set(fast_pool(head)) - set(fast_pool(main))` is
@@ -215,15 +215,16 @@ version: 1
 # the 2.0x floor on every one of the twelve shards, so the two agree by construction rather than by
 # a hand re-read. ⛔ THE `32 m` THIS CLAUSE CARRIED WAS TRUE OF THE PRE-`#15805` POOL: `#15805`'s
 # wave-2 deletions took `main` from 32 m back to 31 m, and the fold landed ON `origin/main`'s own
-# 31 m rather than BELOW it — measured: `origin/main` 907.1 s / 31 m, this head 907.1 s / 31 m,
+# 31 m rather than BELOW it — measured: `origin/main` 907.3 s / 31 m, this head 907.3 s / 31 m,
 # delta 0.0 s, because the `#15731` deletions were already in `main` via PR #15745 — so a
 # minute carried beside a re-packed pool is the rot this clause's own rule forbids — re-emitted here
-# on THIS tree rather than re-pointed. (The `907.1 s` pair above is a MEASURED between-tree comparison, not a carried weight, and it
+# on THIS tree rather than re-pointed. (The `907.3 s` pair above is a MEASURED between-tree comparison, not a carried weight, and it
 # is `main`'s OWN move: each side advanced its own pool as `main` landed — `aa31e7de365b0` packed
 # 906.0 s on 1395, `8173eef975ce` 906.1 s on 1396 (the +1 being `tests/test_ci_storage_retention.py`,
 # #15859), `7703849e6ea` 906.3 s on 1397 (`#15838`), `7bb48f0b025` 906.6 s on 1399 (`#15873`'s
 # `tests/test_14718_doc_parser_and_bulk_ingest.py` and `#15885`'s `tests/test_15761_tabular_ingest.py`)
-# and `e9628dce047` 907.1 s on 1402 (`#15847`) — so both sides moved because
+# `e9628dce047` 907.1 s on 1402 (`#15847`) and `898e69bbc2f` 907.3 s on 1403 (`#15808`'s
+# `tests/test_14198_hybrid_seam.py`) — so both sides moved because
 # BOTH are now `main`'s document. ⛔ THESE ARE MEASUREMENTS OF NAMED TREES, never live readings:
 # re-emit with the verb on the tree you care about; do not carry these.) ⛔ NO SHARD WEIGHT IS CARRIED HERE: a weight is a property of the sweep that
 # collected it (the block's rule at the emission clause below), so the figure an earlier cut of

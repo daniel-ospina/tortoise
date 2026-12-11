@@ -256,23 +256,25 @@ plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed s
 90, x 1.5 = 86.5** — **3.5 m** of headroom (the x 1.5 is taken on the 2-dp total, 57.64 m = the 58.64 m this section records less the 1 m the watchdog gave back → 86.46, headroom 90 − 86.46 = 3.54; ⛔ the 1-dp `57.6 × 1.5 = 86.4 / 3.6` overstates the headroom by 0.06 m, the same ROUNDED-SUM path the `59.6` re-cut below forbids), where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
 `test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** at
-this merge head, worst shard **907.1 s** against the 930.0 s boundary. ⛔ **THE MERGE DID NOT MOVE
+this merge head, worst shard **907.3 s** against the 930.0 s boundary. ⛔ **THE MERGE DID NOT MOVE
 THIS TERM: `origin/main` — the fold's main-side parent — already emitted it.** Measured by packing
 each tree's OWN manifest (`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`;
-the control is the same call on this tree, which returns 12 shards / 907.1 s / every row 31 m —
+the control is the same call on this tree, which returns 12 shards / 907.3 s / every row 31 m —
 identical to `--emit-push-matrix`): this head's parsed manifest IS `origin/main`'s document, so the
 delta against it is **0.0 s** — ⛔ and that pair is `main`'s OWN move, not a joint one: packing each
 tree's manifest gives `aa31e7de365b0` **906.0 s on a 1395 pool**, `8173eef975ce` **906.1 s on 1396**
 (the +1 is `tests/test_ci_storage_retention.py`, which `#15859` added), `7703849e6ea` **906.3 s on
 1397** (`#15838`), `7bb48f0b025` **906.6 s on 1399** (`#15873`'s
 `tests/test_14718_doc_parser_and_bulk_ingest.py` and `#15885`'s
-`tests/test_15761_tabular_ingest.py`) and `e9628dce047` **907.1 s on 1402** (`#15847`'s three
-auto-inject suites), so BOTH sides read `907.1 s` here because both are now `main`'s document.
+`tests/test_15761_tabular_ingest.py`), `e9628dce047` **907.1 s on 1402** (`#15847`'s three
+auto-inject suites) and `898e69bbc2f` **907.3 s on 1403** (`#15808`'s
+`tests/test_14198_hybrid_seam.py`), so BOTH sides read `907.3 s` here because both are now `main`'s
+document.
 ⛔ READ THAT CHAIN AS MEASUREMENTS OF NAMED TREES, never as live readings — `main` takes new pool
 members most days, so the figure on any later tree is whatever `--emit-push-matrix` prints THERE, and
-the base this was taken on is `e9628dce047`. ⛔ The pre-rebase figure is scoped the same way: the tip
-replayed here (`2e91281abdb`) packed **906.6 s on a 1399 pool**, and the three members it lacked
-relative to `e9628dce047` are `#15847`'s — so do not read the `906.0 s` an earlier cut carried as a
+the base this was taken on is `898e69bbc2f`. ⛔ The pre-rebase figure is scoped the same way: the tip
+replayed here (`4b8d165d2ef`) packed **907.1 s on a 1402 pool**, and the one member it lacked
+relative to `898e69bbc2f` is `#15808`'s — so do not read the `906.0 s` an earlier cut carried as a
 head-side reading: it was a still older base's. And the `32 m → 31 m` step in the history below is `#15805`'s — the
 commit that landed it, `3a26cbbe140a3` (a durable cite: an ancestor of `main`), packed **922.3 s →
 31 m**, where its parent `3a26cbbe140a3^` packed **941.3 s → 32 m**. The wave-2 deletions took main's
