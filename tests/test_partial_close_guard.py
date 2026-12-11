@@ -186,7 +186,8 @@ def test_the_filing_instance_reopens_and_names_the_five_unmeasured_rows(seam):
 #: #15434's body VERBATIM (131 lines), captured with `gh pr view 15434 --json body` at #15887's
 #: head. Kept whole rather than excerpted: this arm reads the WHOLE body — the closing keyword, then
 #: the affirmative-all scan and the proper-subset clause check over the rest — and the real body
-#: names `V2` four times, which is exactly what a "closing tail" excerpt would have hidden. An
+#: names `V2` on four lines (five occurrences), which is exactly what a "closing tail" excerpt would
+#: have hidden. An
 #: earlier excerpt was reported as a false evidence record for that reason (review P2, #15887).
 #: `.txt`, not `.md`: this is a CAPTURED ARTIFACT, not documentation — and `tools/docs_lint_baseline`
 #: takes its population from `git ls-files '*.md'`, so a `.md` here would enter the `docs` check and
@@ -333,6 +334,24 @@ def test_a_second_close_inside_the_window_is_not_a_re_run(seam):
     assert [c[:2] for c in fake.writes] == [["issue", "comment"]], (
         "a second close is deferred to with a note, and never reopened twice")
     assert f"<!-- {G.MARKER_STANDDOWN} pr=200" in fake.comments[-1][1]
+
+
+def test_an_issue_with_no_linked_pr_is_left_alone_and_names_both_channels(seam, capsys):
+    """The EMPTY-ref arm — the commit-message residual this PR declares — had no witness.
+
+    `prs == []` is the only path that produces "no linked pull request — closed by hand or by a
+    closing keyword in a commit message". GitHub closes on a commit-message keyword WITHOUT linking
+    the PR, so the two channels are indistinguishable from these artifacts; the sentence must name
+    both rather than assert "by hand". `test_a_hand_close_is_left_alone` exercises the OTHER
+    `no-closing-pr` arm (a stale ref with no merge inside the window), so folding the two arms back
+    together would have reddened nothing.
+    """
+    fake = seam(refs=[], prs={})
+    assert _run() == G.RC_NOTHING
+    assert fake.writes == []
+    out = capsys.readouterr().out
+    assert "no linked pull request" in out, out
+    assert "closed by hand" in out and "commit message" in out, out
 
 
 def test_a_complete_claim_is_never_reopened(seam):
@@ -522,7 +541,8 @@ def test_an_unreadable_issue_is_rc2_and_writes_nothing(monkeypatch, capsys):
     assert "UNMEASURED" in err and "rate limited" in err
 
 
-def test_a_failed_comment_after_a_successful_reopen_does_not_claim_nothing_was_written(seam, capsys):
+def test_a_failed_comment_after_a_successful_reopen_does_not_claim_nothing_was_written(
+        seam, capsys, monkeypatch):
     """`act()` reopens BEFORE it comments, so a failed comment is a failure AFTER a mutation.
 
     The rc=2 line used to say "the issue's state was NOT verified and nothing was written" — false on
@@ -537,7 +557,9 @@ def test_a_failed_comment_after_a_successful_reopen_does_not_claim_nothing_was_w
             raise G.lint.Unmeasurable("gh issue comment -> rc=1: 422 Validation Failed")
         return real(args, timeout)
 
-    G.lint._gh = fail_only_the_comment
+    # `monkeypatch`, not a bare assignment: CI runs `--dist loadscope`, so a worker is reused across
+    # modules and a leaked `_gh` would feed canned payloads to an unrelated later module.
+    monkeypatch.setattr(G.lint, "_gh", fail_only_the_comment)
     assert _run() == G.RC_UNMEASURED
     assert [c[:2] for c in fake.writes] == [["issue", "reopen"]], "the reopen DID happen"
     err = capsys.readouterr().err
