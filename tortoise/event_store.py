@@ -1075,10 +1075,33 @@ def _mirror_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
         # would be refused `no_tenant` on the hosted lane — which enters no
         # ambient scope by design — while the read half of the same request
         # answered happily. One resolution for both halves.
-        event_record.mirror_event(
+        outcome = event_record.mirror_event(
             seq, type_, event_id, payload, ts=ts,
             tenant=tenant or event_record.resolve_tenant_for_proj(proj),
             graph=str(getattr(proj, "graph_name", None) or ""))
+        # ⛔ ON A RECORD-READING RUNG A REFUSED COPY IS A LOST EVENT (review P1).
+        # The mirror's own log says "the graph holds it, so nothing is lost yet" —
+        # true of STORAGE, false of DELIVERY once `reads_from_record()` moved the
+        # readers onto `public.graph_event`: `poll_events` would serve a short page
+        # and advance the cursor past the hole, with no 410 and nothing latched.
+        # So the same #9208 latch `_write_record_append` uses fires here whenever
+        # the record is the READ home; on `graph`/`mirror` rungs the graph really
+        # is the authority and the deficit map remains the only signal.
+        if (event_record.reads_from_record()
+                and outcome.status not in (event_record.MIRRORED,
+                                           event_record.DUPLICATE)):
+            detail = (f"{outcome.refusal or outcome.status}: "
+                      f"{outcome.detail or ''}").strip()
+            state = record_degraded(proj, "record-write", type_, event_id,
+                                    RuntimeError(detail))
+            logger.warning(
+                "event_store: the change feed's record MIRROR refused "
+                "event_id %r (%s) while the RECORD is this box's READ home "
+                "(mode=%s) — the feed is DEGRADED (%s lost); the graph holds a "
+                "copy no reader consults, so this event is missing from the "
+                "served stream until it is re-emitted (#13094 / #9208)",
+                event_id, detail, event_record.event_store_mode(),
+                state["lost"])
     except Exception as exc:  # noqa: BLE001, RUF100 - the graph holds the row
         # ⛔ A HANDLER THAT ONLY LOGS IS THE SILENCE THE MODULE DOCSTRING FORBIDS
         # (review round 4, P3-3). This one catches the failures that arrive BEFORE
@@ -1553,7 +1576,18 @@ def _refresh_first_seq(proj) -> None:
                     "WHEN m.last_seq + 1 < 0 THEN $max_int64 "
                     "ELSE m.last_seq + 1 END AS nxt "
                     "WITH m, coalesce($mn, nxt) AS floor "
-                    "SET m.first_seq = CASE WHEN floor < 0 THEN 0 ELSE floor END",
+                    # ⛔ RAISE-ONLY (review P2). The record arm derives from a
+                    # home the GRAPH rung will enforce after a documented
+                    # rollback, and `record_read` keeps purging the graph — so an
+                    # unconditional SET could LOWER the floor to the record's
+                    # minimum while the graph's own surviving rows start higher,
+                    # and `poll_events` would then serve the gap as "nothing
+                    # happened" (#4653/#8447). Nothing on a record rung consults
+                    # this node, so lowering buys nothing; the monotone clause is
+                    # the same one the rebuild path uses.
+                    "SET m.first_seq = CASE WHEN floor < 0 THEN 0 "
+                    "WHEN m.first_seq IS NULL OR floor > m.first_seq THEN floor "
+                    "ELSE m.first_seq END",
                     params={"max_int64": MAX_INT64,
                             "mn": span.get("min_seq")},
                 )

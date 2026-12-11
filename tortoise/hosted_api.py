@@ -5556,7 +5556,17 @@ async def _dream_worker(org_id: str, key: str | None = None) -> None:
         # CUSTOM graph's subscriptions are served from that graph's rows rather
         # than the org default's (the tenant is popped below, after this call).
         await _dispatch_webhooks(
-            org_id, gns, record_tenant=_DREAM_RECORD_TENANTS.get(key))
+            org_id,
+            # ⛔ THE GRAPH THE DRAIN USED, NOT A FRESH RESOLUTION (review P2). The
+            # tenant above was captured at ENQUEUE; passing `gns` alone leaves an
+            # ORG-WIDE key at `None`, so the dispatcher re-resolves the org's
+            # default graph LIVE — and a `promote_default_graph` committing between
+            # enqueue and drain would then read the PROMOTED graph's subscriptions
+            # and the DEMOTED graph's record rows (wrong events, wrong `seq`s on
+            # the promoted graph's cursors). `_DREAM_DRAIN_GRAPHS` carries the
+            # name by value for exactly this, and the drain leg already uses it.
+            gns if gns is not None else _DREAM_DRAIN_GRAPHS.get(key),
+            record_tenant=_DREAM_RECORD_TENANTS.get(key))
     except Exception as exc:
         import logging
         _log = logging.getLogger("tortoise.api")

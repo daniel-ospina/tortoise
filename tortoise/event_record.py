@@ -606,12 +606,28 @@ def _refused(graph: str, stage: str, type_: str, event_id: str,
             "so far, #13094)",
             stage, type_, event_id, detail, state["lost"])
         return MirrorOutcome(REFUSED, refusal=stage, detail=detail)
+    if reads_from_record():
+        # ⛔ THE MIRROR RUNG'S REASSURANCE IS FALSE ONCE READS MOVED (review P1).
+        # `mirror`/`record_read` both WRITE the graph, but on `record_read` every
+        # reader asks the RECORD — so "the graph holds it, nothing is lost" is
+        # true of storage and false of delivery: the event is missing from the
+        # served stream until it is re-emitted. It is still not a `record_only`
+        # refusal (the row exists SOMEWHERE), so it gets its own line rather than
+        # borrowing either neighbour's.
+        logger.error(
+            "event_record: the change feed's record mirror REFUSED one row "
+            "(stage=%s, type=%s, event_id=%r) — %s; this box is on %s, where "
+            "the RECORD is the READ home, so the graph's copy is one no reader "
+            "consults and the event is missing from the served stream until it "
+            "is re-emitted (%s refused in this graph so far, #13094)",
+            stage, type_, event_id, detail, event_store_mode(), state["lost"])
+        return MirrorOutcome(REFUSED, refusal=stage, detail=detail)
     logger.warning(
         "event_record: the change feed's record mirror REFUSED one row "
-        "(stage=%s, type=%s, event_id=%r) — %s; the graph holds it (it is the "
-        "authority), so nothing is lost yet, and the coverage census will report "
-        "this tenant as short until it is backfilled (%s refused in this graph "
-        "so far, #13094)",
+        "(stage=%s, type=%s, event_id=%r) — %s; the graph holds it and the graph "
+        "is also this box's READ home, so nothing is lost yet (the coverage "
+        "census will report this tenant as short until it is backfilled; %s "
+        "refused in this graph so far, #13094)",
         stage, type_, event_id, detail, state["lost"])
     return MirrorOutcome(REFUSED, refusal=stage, detail=detail)
 

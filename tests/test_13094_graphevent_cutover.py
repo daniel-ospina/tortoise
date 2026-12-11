@@ -217,7 +217,9 @@ class _Graph:
                 nxt = self.meta_last_seq + 1
             mn = (params or {}).get("mn")
             floor = nxt if mn is None else int(mn)
-            self.meta_first_seq = 0 if floor < 0 else floor
+            floor = 0 if floor < 0 else floor
+            # RAISE-ONLY, as `_refresh_first_seq`'s record arm writes it.
+            self.meta_first_seq = max(int(self.meta_first_seq or 0), floor)
             return [(None,)]
         if "MERGE (m:GraphEventMeta)" in sql:
             return [(self.meta_last_seq,)]
@@ -428,7 +430,7 @@ def test_the_record_floor_holds_on_the_record_READ_rung_too(store, monkeypatch):
 
 
 # ── 2. the degraded latch vs the clean duplicate ───────────────────────────═
-def test_the_9208_latch_fires_on_a_refused_record_write_only(store):
+def test_the_9208_latch_fires_on_a_refused_record_write_only(store, monkeypatch):
     """`#9208`: when the record is the ONLY home, a refusal is a LOST event.
 
     The distinction this pins is the one the whole route turns on: on the
@@ -447,6 +449,31 @@ def test_the_9208_latch_fires_on_a_refused_record_write_only(store):
     state = event_store.degraded(proj)
     assert state is None, (
         "a DUPLICATE lost nothing and must NOT latch the feed degraded")
+
+    # ⛔ …AND ON `record_read` A REFUSAL *IS* A LOST EVENT (review P1). That rung
+    # writes both homes but reads the RECORD, so a refused mirror leaves the event
+    # in the one home no reader consults: a short page and a cursor past the hole,
+    # with no 410 and nothing latched — the silent subscriber gap #4653/#8447.
+    # On `mirror` the same refusal loses nothing (the graph is also the read home),
+    # which is the distinction this pair pins.
+    from tortoise import event_store as _es
+
+    for mode, latches in ((er.MODE_RECORD_READ, True), (er.MODE_MIRROR, False)):
+        monkeypatch.setenv(er.MODE_ENV, mode)
+        _es.clear_degraded("cutover-graph")
+        fresh = _proj()
+        store.rows.clear()
+        store.fail_insert = RuntimeError("record unavailable")
+        try:
+            _emit(fresh, 1, "PointAdded", {"id": "p-1"}, "ev-1")
+        finally:
+            store.fail_insert = None
+        state = event_store.degraded(fresh)
+        assert (state is not None) is latches, (
+            f"{mode}: a refused record write latched={state is not None}, "
+            f"expected {latches} — the read home decides whether the event was "
+            f"lost, not the write home")
+    monkeypatch.setenv(er.MODE_ENV, er.MODE_RECORD_ONLY)
 
     store.fail_insert = RuntimeError("new row violates row-level security policy")
     assert _emit(proj, 2, "PointAdded", {"id": "p-2"}, "ev-2") is False
