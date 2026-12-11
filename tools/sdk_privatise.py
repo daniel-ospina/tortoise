@@ -108,6 +108,12 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: Non-vacuity of the map: `SWEEP_BASE` holds this many off-surface methods, and a check that
 #: derived a different number is answering about a different tree. A count that silently went to
 #: zero is the vacuous pass again, one level up.
+#:
+#: ⛔ BOTH SIDES OF THE SUBTRACTION COME FROM `SWEEP_BASE` — `public` off `sdk.py` there and
+#: `approved` off `tortoise/__all__.py` there (`approved_methods(rev)`). Reading the approval
+#: list from the working tree instead made this floor red on a legitimate APPROVED RENAME
+#: (#15761/#15842: 67 ≠ 66, surface-guard RED on `main`), which is the class of false red the
+#: floor is not supposed to produce.
 SWEEP_NAMES = 66
 
 #: The residue the sweep REFUSED to guess at, pinned as `(rows, digest)` over the sorted rows so
@@ -2429,15 +2435,54 @@ _SDKISH = re.compile(r"(?i)(?:^|_)sdk\d*(?:_|$)")
 DECLARATION = ROOT / "tortoise" / "__all__.py"
 
 
-def approved_methods() -> set[str]:
-    """The owner-approved set, read from the declaration — never re-typed here."""
-    import importlib.util
+def approved_methods(rev: str | None = None) -> set[str]:
+    """The owner-approved set, read from the declaration — never re-typed here.
 
-    spec = importlib.util.spec_from_file_location("_sweep_approved_declaration", DECLARATION)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return set(module.__all__) - {"Tortoise"}
+    ⛔ `rev` READS THE DECLARATION AT A GIT REVISION, AND `rename_map(rev=…)` MUST PASS IT. The
+    map describes `tortoise/sdk.py` at the pinned `SWEEP_BASE`, so it must read the APPROVAL
+    list there too — one tree on both sides. Read from the working tree instead, an
+    owner-approved RENAME looks like a 67th off-surface name: #15761/#15842 swapped
+    `mine_knowledge_from_session` for `ingest_knowledge` in the declaration, the base revision
+    still holds the old spelling as a PUBLIC method, so `public@base − approved@HEAD` grew to
+    67 and `--check` refused with `VACUOUS CHECK … holds 67 name(s), expected exactly 66` over a
+    tree with nothing wrong — while the only repair that message names (re-pin `SWEEP_NAMES`)
+    is the re-pin treadmill the floor exists to prevent. MEASURED: 66 with both sides at the
+    base, 67 with the approval list at HEAD.
+
+    The working-tree arm stays an EXEC by path (never a dotted import — see `DECLARATION`); the
+    revision arm parses, because the base revision is frozen in git and a data module is all it
+    is. A declaration that stops being a literal `__all__` tuple REFUSES loudly rather than
+    reading an empty set — a verifier whose answer cannot vary is the fail-open this file
+    exists to prevent.
+    """
+    if rev is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("_sweep_approved_declaration", DECLARATION)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return set(module.__all__) - {"Tortoise"}
+    out = subprocess.run(
+        ["git", "show", f"{rev}:tortoise/__all__.py"], cwd=ROOT, capture_output=True, text=True
+    )
+    if out.returncode != 0:
+        raise SystemExit(f"cannot read tortoise/__all__.py at {rev!r}: {out.stderr.strip()}")
+    for node in ast.parse(out.stdout).body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
+        ):
+            if not isinstance(node.value, (ast.Tuple, ast.List)):
+                raise SystemExit(
+                    f"tortoise/__all__.py at {rev!r} no longer declares `__all__` as a literal "
+                    "sequence — the map cannot be derived against this base; re-pin "
+                    "SWEEP_BASE deliberately")
+            return {
+                e.value for e in node.value.elts if isinstance(e, ast.Constant)
+            } - {"Tortoise"}
+    raise SystemExit(
+        f"tortoise/__all__.py at {rev!r} carries no `__all__` assignment — refusing to answer "
+        "from an empty approved set")
 
 
 def _sdk_source(rev: str | None = None) -> str:
@@ -2486,9 +2531,14 @@ def class_bindings(src: str | None = None) -> dict[str, str]:
     return out
 
 
-def off_surface_names(src: str | None = None) -> list[str]:
-    """Public methods on `TortoiseSDK` that are NOT on the approved surface."""
-    approved = approved_methods()
+def off_surface_names(src: str | None = None, rev: str | None = None) -> list[str]:
+    """Public methods on `TortoiseSDK` that are NOT on the approved surface.
+
+    `rev` reads the APPROVAL list at that same revision — see `approved_methods`. A caller that
+    hands `src` from a revision without `rev` is comparing two trees, which is the defect this
+    parameter exists to close.
+    """
+    approved = approved_methods(rev)
     public = {
         n.name
         for n in class_body(src).body
@@ -2518,7 +2568,7 @@ def rename_map(rev: str | None = None) -> list[Entry]:
     src = _sdk_source(rev)
     bindings = class_bindings(src)
     out = []
-    for name in off_surface_names(src):
+    for name in off_surface_names(src, rev=rev):
         plain = "_" + name
         if plain in bindings:
             out.append(Entry(name, plain + COLLISION_SUFFIX, True))
