@@ -139,13 +139,17 @@ else, which is the fail-closed direction the product wants from a box with no cr
 (`llm_choice.is_available()` false). The armed row is the shipped configuration.
 
 Measured on this box with `deepseek-flash` (the provider accepted `deepseek-v4-flash`
-and served `deepseek-flash`), **two consecutive runs of the SHIPPED provenance wording**:
-**16/17 caught, 11/11 replaced, 4-5/55 false alarms, 0 held, 117-119 calls,
-`$0.0084-0.0085` priced, 85-86 s**. ⛔ **EACH CELL IS BOTH RUNS' RANGE, SO A CELL THAT DID
-NOT MOVE IS A POINT** (`16/17` and `11/11` happened to agree in both runs) — an earlier cut
+and served `deepseek-flash`), **runs of the SHIPPED provenance wording**:
+**16/17 caught, 11/11 replaced, 3-5/55 false alarms, 0 held, 117-120 calls,
+`$0.0083-0.0087` priced, 85-116 s**. ⛔ **EACH CELL IS EVERY RUN'S RANGE, SO A CELL THAT DID
+NOT MOVE IS A POINT** (`16/17` and `11/11` have agreed in every run so far) — an earlier cut
 of this paragraph said "four consecutive runs" and quoted an aggregate `74-76/83 = 89-92 %`
 that no single run produced; the row above is the artefact, and it is what a re-run should
-be compared against.
+be compared against. ⛔ **THE FALSE-ALARM AND COST CELLS ARE THE ONES THAT MOVE RUN TO RUN**
+(the authoring lane measured 4-5 and `$0.0084-0.0085`; a later re-run 3, this PR's own run at
+`b0145ec` **5** at `$0.00861` over 120 calls and 115.8 s), so a re-run outside them is
+expected sampling, not a regression — what must NOT move is `caught`/`replaced`, and the case
+to diff is the `false_alarm` list, which names which rows fired.
 
 ⛔ **THE ROW ABOVE REPLACES `13-15/17` AND `4-6/55`, AND THE REASON IS A FIX, NOT A
 RE-CUT.** Those figures were measured with the cross-source provenance hint that ended
@@ -789,18 +793,20 @@ and remains `nothing`. The labels have been left as written rather than quietly
 edited to match the mechanism; changing them is a decision, and it is recorded here.
 
 ⛔ **A guard bug, not a model bug, hid the quantifier case in the OLD harness — and
-⛔ measuring the real path shows the shipped one does NOT close it either.** For
-*"all vendors on the list are cheap"* / *"vendor A is not cheap"* (`conflict-004`) the
-decider answers `act: "denies"` — correctly — and the controller then returned `nothing`
-because a same-topic signal was read as a different-thing signal. A DENIAL is a denial
-whatever the granularity. ⛔ **The production path does not solve this pair, and the run
-is the evidence:** under `--mechanism none` it is `held` (`verdict: "held"`,
-`rung: "held"`) — one of the `none` row's **78 held**, NOT one of its **4 catches** — and under
-`--mechanism llm` the closed-choice slot answers `neutral`, which is also a miss. So the
-granularity bug was real and the shipped band has the same blind spot on this pair,
-which is exactly what measuring the real path was for. An earlier cut of this paragraph
-claimed the band decided it with no model at all; that reading was wrong, and it is
-corrected here rather than deleted because a reader re-deriving this file will assume it.
+⛔ measuring the real path shows the model-only band closes it, while the closed-choice slot
+does not.** For *"all vendors on the list are cheap"* / *"vendor A is not cheap"*
+(`conflict-004`) the decider answers `act: "denies"` — correctly — and the controller then
+returned `nothing` because a same-topic signal was read as a different-thing signal. A DENIAL
+is a denial whatever the granularity. ⛔ **What the shipped path does with it, measured:**
+under `--mechanism none` it is `held` (`verdict: "held"`, `rung: "held"`) — one of the `none`
+row's **78 held**, NOT one of its **4 catches**; under `--mechanism llm` the closed-choice slot
+answers `neutral`, which is also a miss. The ARMED shipped configuration
+(`llm-escalate`) does answer it — `contradiction` on the `escalated` rung, and this pair is
+not among the shipped row's failures in any run recorded above — so the blind spot this
+paragraph used to attribute to "the shipped band" is the CLOSED-CHOICE band's, and the
+escalate rung is what closes it. An earlier cut claimed the band decided it with no model at
+all; that reading was wrong, and it is corrected here rather than deleted because a reader
+re-deriving this file will assume it.
 
 ## `source_of_truth`
 
