@@ -4591,13 +4591,13 @@ def test_partial_close_guard_tool_change_selects_core_not_tier1():
     assert "core" in r["surfaces"], r
     assert "test_partial_close_guard.py" in r["test_files"], r
     assert r["full"] is False, r
-
-    # The MOUNT is the other half: a writer whose workflow is never selected runs no test and
-    # nothing on the tool can see it. A `.github/` change already selects `full: True`, so this
-    # asserts the mechanism rather than a new entry — the step that would go unlooked-at is the one
-    # in that file.
-    w = _sel([".github/workflows/partial-close-guard.yml"])
-    assert w["full"] is True, w
+    # ⛔ NO `.github/` ASSERTION HERE (review P3, #15887). The first cut also asserted
+    # `_sel([".github/workflows/partial-close-guard.yml"])["full"] is True` — and NO mutation of this
+    # diff can redden it, because ANY `.github/` path selects `full: True` by rule, not by anything
+    # this PR adds. A test that cannot vary is dead weight in a row whose other two asserts are
+    # load-bearing; the mount's real pin is the suite that reads the workflow's triggers and grants
+    # (`tests/test_partial_close_guard.py::test_the_guard_is_mounted_on_a_workflow_that_runs_and_grants_the_write`),
+    # and the job's `ensure gh` contract is pinned by `test_runner_tool_contract.py::GH_JOBS`.
 
 
 def test_ci_catch_history_tool_change_selects_core_not_tier1():

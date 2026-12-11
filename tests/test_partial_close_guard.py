@@ -61,6 +61,10 @@ LATER_MERGE = "2026-12-06T21:32:16Z"
 LATER_CLOSE = "2026-12-06T21:32:17Z"
 
 
+#: The login `GH_TOKEN: ${{ github.token }}` resolves to — `MARKER_AUTHORS`' only member.
+MARKER_LOGIN = "github-actions[bot]"
+
+
 class FakeGh:
     """The `gh` seam: serves the artifacts, records every call, writes nothing.
 
@@ -70,11 +74,13 @@ class FakeGh:
 
     def __init__(self, *, state="CLOSED", state_reason="COMPLETED", closed_at=PARTIAL_CLOSE,
                  comments=(), refs=(), issue_body=CAPSTONE_BODY,
-                 prs=None, body_for_issues=None):
+                 prs=None, body_for_issues=None, author=MARKER_LOGIN):
         self.state = state
         self.state_reason = state_reason
         self.closed_at = closed_at
-        self.comments = list(comments)
+        # `comments` are (author, body) pairs, or bare bodies authored by the guard itself — the
+        # author is load-bearing now (`MARKER_AUTHORS`), so the fixture carries it.
+        self.comments = [(c if isinstance(c, tuple) else (author, c)) for c in comments]
         self.refs = list(refs)
         self.issue_body = issue_body if body_for_issues is None else body_for_issues
         # `number -> {"body": …, "mergedAt": …}` — the two fields the guard decides on.
@@ -87,11 +93,10 @@ class FakeGh:
         if args[:2] == ["issue", "view"]:
             fields = args[args.index("--json") + 1]
             if fields == "body,comments":
-                return json.dumps({"body": self.issue_body,
-                                   "comments": [{"body": c} for c in self.comments]})
+                return json.dumps({"body": self.issue_body, "comments": self._comment_dicts()})
             return json.dumps({"state": self.state, "stateReason": self.state_reason,
                                "closedAt": self.closed_at,
-                               "comments": [{"body": c} for c in self.comments],
+                               "comments": self._comment_dicts(),
                                "closedByPullRequestsReferences":
                                    [{"number": n} for n in self.refs],
                                "url": "https://example.invalid/issue"})
@@ -102,9 +107,13 @@ class FakeGh:
             self.state = "OPEN"
             return "{}"
         if args[:2] == ["issue", "comment"]:
-            self.comments.append(args[args.index("--body") + 1])
+            # The account `github.token` resolves to — the only one whose marker counts.
+            self.comments.append((MARKER_LOGIN, args[args.index("--body") + 1]))
             return ""
         raise AssertionError(f"unexpected gh invocation: {args}")
+
+    def _comment_dicts(self) -> list[dict]:
+        return [{"author": {"login": login}, "body": body} for login, body in self.comments]
 
     @property
     def writes(self) -> list[list[str]]:
@@ -142,7 +151,7 @@ def test_the_filing_instance_reopens_and_names_the_five_unmeasured_rows(seam):
 
     assert [c[:3] for c in fake.writes] == [["issue", "reopen", "13036"],
                                             ["issue", "comment", "13036"]], fake.writes
-    posted = fake.comments[-1]
+    posted = fake.comments[-1][1]
     assert "V1, V3, V4, V5, V6" in posted
     assert "Closes #13036" in posted and "Satisfies #13036" in posted
     assert f"<!-- {G.MARKER_REOPEN} pr=13886 claim=V1,V3,V4,V5,V6 -->" in posted
@@ -236,12 +245,50 @@ def test_a_different_partial_claim_after_a_reopen_stands_down_once(seam):
     assert _run() == G.RC_PARTIAL
     assert [c[:2] for c in fake.writes] == [["issue", "comment"]], (
         "standing down must NOT reopen — only the first close is reversed")
-    assert f"<!-- {G.MARKER_STANDDOWN} pr=1300" in fake.comments[-1]
+    assert f"<!-- {G.MARKER_STANDDOWN} pr=1300" in fake.comments[-1][1]
 
     again = seam(refs=[1300], prs={1300: _pr(later_partial, PARTIAL_MERGE)},
                  comments=[marker, fake.comments[-1]], closed_at=PARTIAL_CLOSE)
     assert _run() == G.RC_NOTHING
     assert again.writes == []
+
+
+def test_the_SAME_claim_from_a_DIFFERENT_pr_is_a_second_close_not_a_re_run(seam):
+    """⛔ A DIFFERENT PR LEAVING THE SAME ROWS UNMEASURED IS A SECOND CLOSE (review P2, #15887).
+
+    `already-handled` keyed on the claim alone, so two PRs that both claim only `V2` produced a
+    byte-identical claim key — and the second close was reported as a re-run of the first: rc 0, no
+    comment, nothing said. But a redelivery cannot reach that arm at all (the guard reopens BEFORE
+    it comments, so a genuine re-run sees an OPEN issue and takes the early return), so
+    marker-present ∧ CLOSED always means somebody closed it again. The stand-down note is the whole
+    reason that arm exists, and it was being shadowed.
+    """
+    marker = f"<!-- {G.MARKER_REOPEN} pr=13886 claim=V1,V3,V4,V5,V6 -->"
+    fake = seam(refs=[1399], prs={1399: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)},   # same claim, new PR
+                comments=[marker], closed_at=PARTIAL_CLOSE)
+    assert _run() == G.RC_PARTIAL
+    assert [c[:2] for c in fake.writes] == [["issue", "comment"]], (
+        "a second close is deferred to: noted once, never reopened")
+    assert "standing down" in fake.comments[-1][1]
+
+
+def test_a_quoted_or_bare_marker_does_not_disable_the_guard(seam):
+    """⛔ THE MARKER IS AUTHOR-SCOPED, OR ONE QUOTED LINE TURNS THE GUARD OFF (review P2, #15887).
+
+    The marker string is printed in the module docstring and in the workflow header, so a comment
+    QUOTING the guard is enough to plant a marker — and a bare one inserts itself as an empty claim,
+    which pushed every later close down the stand-down arm (post a note, reopen nothing), permanently
+    for that issue. Two controls: a marker from an account that is not the poster of record is prose,
+    and a marker with no `pr=`/`claim=` is not a decision either. Both must leave the guard working.
+    """
+    bare = f"<!-- {G.MARKER_REOPEN} -->"
+    for comments in ([("someone-else", bare)],
+                     [(MARKER_LOGIN, f"Run `<!-- {G.MARKER_REOPEN} -->` to see it.")],
+                     [(MARKER_LOGIN, f"<!-- {G.MARKER_REOPEN} pr=13886 -->")]):
+        fake = seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)},
+                    comments=comments)
+        assert _run() == G.RC_PARTIAL, comments
+        assert [c[:2] for c in fake.writes] == [["issue", "reopen"], ["issue", "comment"]], comments
 
 
 # --- failure modes ---------------------------------------------------------------------------
@@ -278,6 +325,29 @@ def test_json_reports_the_outcome_and_the_rows(seam, capsys):
     assert payload["flagged_pr"] == 13886
     assert payload["unclaimed"] == ["V1", "V3", "V4", "V5", "V6"]
     assert payload["dry_run"] is True
+
+
+def test_the_actions_notice_never_claims_a_reopen_that_did_not_happen(seam, capsys):
+    """⛔ A RUN LOG MAY NOT ASSERT A MUTATION THE RUN DID NOT MAKE (review P3, #15887).
+
+    The workflow step used to print `— reopened` for every rc 3, and rc 3 covers the stand-down too,
+    which reverses nothing. The outcome-specific line therefore lives in the TOOL (the only surface
+    that knows the outcome) and the step no longer speaks. Asserted as the negative — the stand-down
+    must not carry the reopen claim — because that is the falsehood, not the wording.
+    """
+    marker = f"<!-- {G.MARKER_REOPEN} pr=13886 claim=V1,V3,V4,V5,V6 -->"
+    seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)}, comments=[marker])
+    assert _run(argv=("--annotate",)) == G.RC_NOTHING          # same PR + same claim ⇒ already handled
+    assert "::notice" not in capsys.readouterr().out
+
+    seam(refs=[1399], prs={1399: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)}, comments=[marker])
+    assert _run(argv=("--annotate",)) == G.RC_PARTIAL          # a second close ⇒ stand down
+    out = capsys.readouterr().out
+    assert "STOOD DOWN" in out and "REOPENED" not in out
+
+    seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)})
+    assert _run(argv=("--annotate",)) == G.RC_PARTIAL
+    assert "REOPENED" in capsys.readouterr().out
 
 
 def test_the_reopen_precedes_the_comment(seam):

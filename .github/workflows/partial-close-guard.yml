@@ -111,7 +111,8 @@ jobs:
           # it just reopened) would abort the script before `rc=$?`, and the step would red on the
           # SUCCESS path.
           set +e
-          python3 tools/partial_close_guard.py --issue "$ISSUE" --repo "${{ github.repository }}"
+          python3 tools/partial_close_guard.py --issue "$ISSUE" --repo "${{ github.repository }}" \
+            --annotate
           rc=$?
           set -e
           case "$rc" in
@@ -120,7 +121,9 @@ jobs:
               # already handled. The step's own output names which, with the reader's sentence.
               ;;
             3)
-              echo "::notice title=partial-close-guard::issue #$ISSUE was closed by a merge claiming only some of its rows — reopened, and the unclaimed rows are named in the comment"
+              # ⛔ NO MESSAGE HERE, ON PURPOSE: the `::notice` is emitted by the TOOL, which is the
+              # only surface that knows whether it REOPENED or STOOD DOWN. A step-level line said
+              # "reopened" for both, asserting a mutation the stand-down does not make.
               ;;
             *)
               # ANY code the tool did not define, and its own rc=2, is UNMEASURED: nothing was

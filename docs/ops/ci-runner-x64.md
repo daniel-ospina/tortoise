@@ -1339,8 +1339,14 @@ The other two modes this page records, priced for THIS job: an **`Ensure gh` red
 design (a pool box without `gh` reds the run instead of reporting a clean guard — that is the
 reading that would hide the defect), and a **ZERO-step run** on a runner that claims and drops the
 job loses the same verdict as a WAIT. Neither can block a merge: nothing in `.mergify.yml`, the
-branch protection contexts, or `docs/ci/required-contexts.json` names this job, and a workflow that
-only listens to `issues` cannot put a check on a PR tree.
+branch protection contexts, or the `required_contexts` list in `docs/ci/required-contexts.json` names
+this job, and a workflow that only listens to `issues` cannot put a check on a PR tree.
+⛔ **AND THE SAME FILE'S `emitters` MAP DOES NAME IT — that is not a contradiction, and reading it as
+one would make the re-cut look like a mistake.** That map is the whole entry-gate projection (every
+job of every workflow, by effective check name), and `gate_digest` is a hash over it, so adding ANY
+workflow re-cuts the digest — the shape `91ff165f43` took for its two `prune` jobs. The guard job
+appears in `emitters` and is absent from `required_contexts`; those two facts are the record working
+as designed, which is why the re-cut belongs in the same commit as the pin.
 
 ## A runner can be ONLINE, IDLE and serve NOTHING — the wedged work dir
 

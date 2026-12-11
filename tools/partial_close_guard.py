@@ -92,11 +92,24 @@ reviewable without an issue being touched.
 
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter before the imports below — a module-level 3.11+-only import would
+# fail first (D9 shape). Must be the FIRST statement after the docstring and `__future__`, and
+# `tests/test_entry_point_python_guard.py` derives its corpus from `tools/*.py`, so a new tool
+# without this guard reds a test in `main` the moment it is staged. The workflow invokes this tool as
+# bare `python3` (#13946), which is exactly the case the guard exists for.
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/partial_close_guard.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/partial_close_guard.py`"
+    )
+
 import argparse
 import datetime
 import json
 import re
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -130,13 +143,23 @@ STAND_DOWN = "stood-down"
 CLOSE_WINDOW_SECONDS = 600
 
 #: Markers live in the comment body, so the state the guard keys on is the issue's OWN artifact —
-#: not a label, not a run record, not memory. `pr=` and `claim=` make the payload comparable, which
-#: is what lets an event re-delivery be recognised as the SAME decision instead of a new one.
+#: not a label, not a run record, not memory. `pr=` and `claim=` are BOTH REQUIRED: they are what
+#: make the payload comparable, so a re-delivery is recognised as the SAME decision rather than a new
+#: one, and a markless "<!-- partial-close-guard: reopened -->" is not a decision at all.
 MARKER_REOPEN = "partial-close-guard: reopened"
 MARKER_STANDDOWN = "partial-close-guard: stood-down"
+
+#: ⛔ THE AUTHOR IS PART OF THE MARKER (review P2, #15887). Without it the guard's only effect is one
+#: quoted line away from being disabled: this module's docstring and the workflow header both PRINT
+#: the marker string, so a comment quoting the guard would count as the guard's own prior decision —
+#: and a bare quote inserts itself as an empty claim, which takes every later close down the
+#: stand-down arm. The marker counts only when the account that posts it is the one this tool runs as
+#: in Actions (`github.token` ⇒ `github-actions[bot]`); anything else is prose about the guard.
+MARKER_AUTHORS = frozenset({"github-actions[bot]"})
+
 _MARKER_RE = re.compile(
     r"<!--\s*(?P<kind>partial-close-guard:\s*(?:reopened|stood-down))"
-    r"(?:\s+pr=(?P<pr>\d+))?(?:\s+claim=(?P<claim>[^\s>]*))?\s*-->"
+    r"\s+pr=(?P<pr>\d+)\s+claim=(?P<claim>[^\s>]+)\s*-->"
 )
 
 
@@ -231,19 +254,29 @@ def closers_of(closed_at: datetime.datetime | None,
     return [p for p in prs if p.merged_at is not None and abs(closed_at - p.merged_at) <= window]
 
 
-def read_markers(comment_bodies: list[str]) -> dict[str, tuple[int | None, str]]:
+def read_markers(comments: list[dict]) -> dict[str, tuple[int | None, str]]:
     """The guard's own previous decisions, by kind — the LAST of each kind wins.
 
-    Last-wins, not union: a lane that edits or re-posts has the newest statement of the guard's
-    position, and reading every marker ever written would let an old `reopened` outlive a newer
-    `stood-down`.
+    TWO conditions, and both are load-bearing:
+
+    * **author** — only :data:`MARKER_AUTHORS` counts. The marker is printed in this module's
+      docstring and in the workflow header, so without this arm a comment QUOTING the guard would
+      be read as the guard's own history (review P2, #15887).
+    * **payload** — `pr=` and `claim=` are required by the pattern, so a bare marker is prose, not a
+      decision. Read together with the author arm this is one rule: a marker counts when the account
+      that mints markers minted THIS one, complete.
+
+    Last-wins, not union: a re-posted marker has the newest statement of the guard's position, and
+    reading every marker ever written would let an old `reopened` outlive a newer `stood-down`.
     """
     found: dict[str, tuple[int | None, str]] = {}
-    for body in comment_bodies:
-        for match in _MARKER_RE.finditer(body or ""):
+    for comment in comments:
+        login = ((comment.get("author") or {}).get("login") or "").strip()
+        if login not in MARKER_AUTHORS:
+            continue
+        for match in _MARKER_RE.finditer(comment.get("body") or ""):
             kind = re.sub(r"\s+", " ", match.group("kind")).strip()
-            pr = int(match.group("pr")) if match.group("pr") else None
-            found[kind] = (pr, match.group("claim") or "")
+            found[kind] = (int(match.group("pr")), match.group("claim"))
     return found
 
 
@@ -361,7 +394,9 @@ def evaluate(issue: int, repo: str | None) -> Decision:
         return Decision(issue, NO_CLOSING_PR,
                         detail=f"issue #{issue} has no closing PR reference — closed by hand")
 
-    comments = [(c.get("body") or "") for c in (data.get("comments") or [])]
+    # The comment DICTS (not just their bodies): the marker arm is author-scoped, so the author is
+    # part of the read (`read_markers`).
+    comments = list(data.get("comments") or [])
     decision = Decision(issue, CLEAN, closing_prs=prs, markers=read_markers(comments))
 
     # ⛔ THE REFS ARE NOT THE CLOSER. `closedByPullRequestsReferences` keeps every PR that carried a
@@ -406,21 +441,27 @@ def evaluate(issue: int, repo: str | None) -> Decision:
 
     marker = decision.markers.get(MARKER_REOPEN)
     if marker is not None:
-        same = marker[1] == _claim_key(unclaimed)
+        # ⛔ SAME PR **AND** SAME CLAIM (review P2, #15887). Keying on the claim alone read a SECOND
+        # partial close — a different PR that happens to leave the same rows unclaimed — as a re-run
+        # of the first, returning `already-handled` silently where the module promises a stand-down
+        # note. A redelivery cannot reach this arm at all (the reopen makes the issue OPEN, which
+        # takes the early return), so marker-present ∧ CLOSED always means someone closed it again.
+        same = marker[0] == decision.flagged_pr and marker[1] == _claim_key(unclaimed)
         if same:
             decision.outcome = ALREADY_HANDLED
-            decision.detail = (f"issue #{issue}: this exact claim (PR #{decision.flagged_pr}, "
+            decision.detail = (f"issue #{issue}: this exact close (PR #{decision.flagged_pr}, "
                                f"unclaimed {_claim_key(unclaimed)}) was already raised by this "
-                               f"guard — a re-run of the same close does not reopen twice")
+                               f"guard — the same close does not reopen twice")
             return decision
         decision.outcome = STAND_DOWN
-        decision.detail = (f"issue #{issue}: reopened once before for PR #{marker[0] or '?'} and "
-                           f"closed again — standing down rather than reopening a second time")
+        decision.detail = (f"issue #{issue}: reopened once before (PR #{marker[0]}) and closed "
+                           f"again by PR #{decision.flagged_pr} — standing down rather than "
+                           f"reopening a second time")
         stood = decision.markers.get(MARKER_STANDDOWN)
-        if stood is not None and stood[1] == _claim_key(unclaimed):
+        if stood is not None and stood == (decision.flagged_pr, _claim_key(unclaimed)):
             decision.outcome = ALREADY_HANDLED
-            decision.detail = (f"issue #{issue}: already stood down for this claim — no further "
-                               f"note")
+            decision.detail = (f"issue #{issue}: already stood down for this exact close — no "
+                               f"further note")
             return decision
         decision.comment = compose_standdown_comment(decision)
         return decision
@@ -465,6 +506,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true",
                     help="decide and print, write nothing — the mode to review the wording with")
     ap.add_argument("--json", action="store_true", help="emit one JSON document")
+    ap.add_argument("--annotate", action="store_true",
+                    help="also emit the GitHub Actions notice for a mutation (the workflow step's "
+                         "surface) — the OUTCOME-SPECIFIC line lives here, so the notice cannot "
+                         "describe a reopen on a stand-down")
     args = ap.parse_args(argv)
 
     try:
@@ -493,6 +538,19 @@ def main(argv: list[str] | None = None) -> int:
             print("  --- comment " + ("that WOULD be posted" if args.dry_run else "posted") + " ---")
             for line in decision.comment.splitlines():
                 print(f"  {line}")
+
+    if args.annotate:
+        # ⛔ ONE SOURCE FOR THE OUTCOME WORDING (review P3, #15887). The workflow step used to print
+        # `— reopened` for every rc 3, including a STAND_DOWN, which reverses nothing: a run log
+        # asserting a mutation that did not happen. The tool knows the outcome; the caller does not.
+        if decision.outcome == REOPENED:
+            print(f"::notice title=partial-close-guard::issue #{decision.issue} was closed by a "
+                  f"merge claiming only some of its rows — REOPENED, and the unclaimed rows are "
+                  f"named in the comment")
+        elif decision.outcome == STAND_DOWN:
+            print(f"::notice title=partial-close-guard::issue #{decision.issue} was closed again by "
+                  f"a merge claiming only some of its rows — an earlier reopen already covered a "
+                  f"partial close here, so the guard STOOD DOWN and reversed nothing")
 
     if decision.outcome not in (REOPENED, STAND_DOWN):
         return RC_NOTHING
