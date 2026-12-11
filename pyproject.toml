@@ -119,6 +119,8 @@ dependencies = [
     # silently. The [crypto] extra is required for ES256/RS256 JWKS verify
     # (cryptography is already pinned via joserfc/backups).
     "pyjwt[crypto]>=2.13,<3",
+    # ── spreadsheet ingestion (#15853 / #15761 Slice 3) ──────────────────────
+    "openpyxl>=3.1",
     # ── document parsing (#14718) — the bulk route files PDF/DOCX/HTML, not
     # only UTF-8 text (tortoise/doc_parser.py). Both are PURE PYTHON with a
     # permissive licence, and both choices are licence/architecture decisions
@@ -239,7 +241,7 @@ include = ["tortoise*", "benchmarks*", "battery*"]
 # #1929: `../tests/sample_transcript.txt` lands at the wheel root as
 # `tests/sample_transcript.txt` → `site-packages/tests/sample_transcript.txt`
 # on install — exactly where `tortoise.__main__._cmd_demo` resolves it.
-tortoise = ["config/routing.yaml", "../tests/sample_transcript.txt",
+tortoise = ["config/routing.yaml", "config/inject_settings_vectors.json", "../tests/sample_transcript.txt",
           # #1932: the authoring guide ships in the wheel (E2E-3 artifact-
           # delivery assertion — a wheel install can read it at site-packages/docs/).
           "../docs/EXPANSION_PACKS.md",

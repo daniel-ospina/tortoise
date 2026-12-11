@@ -119,6 +119,9 @@ import {
   BACKUP_LOADING_FLOOR_MS,
   canManageGraphKeys,
   deleteTypedMatches,
+  graphAutoInjectBody,
+  graphAutoInjectLabel,
+  graphAutoInjectState,
   graphBackupCellState,
   graphBackupSummary,
   graphCanDelete,
@@ -131,6 +134,7 @@ import {
   graphsMeter,
   sortedGraphRows,
   sortedTrashRows,
+  teamAutoInjectEnabled,
   teamBackupsEnabled,
   tierCreateLocked,
   TRASH_GRACE_DAYS,
@@ -4908,6 +4912,27 @@ function claimIntentInFlight() {
     }
   }
 
+  async function toggleAutoInject(next) {
+    if (memoryBusy) return
+    const _teamAtCall = currentOrgId
+    setMemoryBusy('auto_inject')
+    setRowError('auto_inject', '')
+    try {
+      // #15816: Organization ceiling for automatic memory injection (default ON).
+      // Owner/admin-gated server-side; Org-OFF overrides per-graph overrides.
+      await api(`/v1/onboarding/state${onboardingTeamQ()}`, { method: 'PATCH', useSession: true,
+        body: JSON.stringify({ auto_inject: next }) })
+      if (orgIdRef.current !== _teamAtCall) return
+      setTeam((t) => (t ? { ...t, auto_inject: next } : t))
+      await refreshOnboarding()
+    } catch (e) {
+      if (orgIdRef.current !== _teamAtCall) return
+      setRowError('auto_inject', (e && e.message) || 'Could not update automatic memory injection — try again.')
+    } finally {
+      setMemoryBusy((b) => (b === 'auto_inject' ? '' : b))
+    }
+  }
+
   // #1924: one PATCH helper for the per-source ENABLE intents — the four call
   // sites (2 sources × on/off) differ only in key, value and error copy. It
   // writes the ENABLE flag only; the GitHub CONNECTION (github_connected) is
@@ -7684,6 +7709,38 @@ function claimIntentInFlight() {
       if (orgIdRef.current !== _teamAtCall) return // stale switch — error belongs to the old team
       setGraphs((gs) => gs.map((x) => x.graph_id === graphId ? { ...x, recording: prev } : x))
       setError((e && e.message) || 'Couldn\'t change recording for this graph — try again.')
+    }
+  }
+
+  // #15816: per-graph automatic memory injection override (Org ceiling).
+  async function setGraphAutoInject(graphId, nextState) {
+    const _teamAtCall = currentOrgId
+    setError('')
+    const cur = graphs.find((g2) => g2.graph_id === graphId)
+    if (!cur) return
+    const next = graphAutoInjectBody(nextState).auto_inject
+    const prevState = graphAutoInjectState(cur)
+    const prev = prevState === 'inherit' ? null : prevState === 'on'
+    if (prev === next) return
+    setGraphs((gs) => gs.map((x) => x.graph_id === graphId ? { ...x, auto_inject: next } : x))
+    try {
+      const q = (sessionTokenRef.current && _teamAtCall) ? `?org_id=${encodeURIComponent(_teamAtCall)}` : ''
+      const updated = await api(`/v1/graphs/${encodeURIComponent(graphId)}${q}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        useSession: true,
+        body: JSON.stringify({ auto_inject: next }),
+      })
+      if (orgIdRef.current !== _teamAtCall) return
+      if (updated && updated.graph_id === graphId && 'auto_inject' in updated) {
+        const echoed = updated.auto_inject === true ? true
+          : updated.auto_inject === false ? false : null
+        setGraphs((gs) => gs.map((x) => x.graph_id === graphId ? { ...x, auto_inject: echoed } : x))
+      }
+    } catch (e) {
+      if (orgIdRef.current !== _teamAtCall) return
+      setGraphs((gs) => gs.map((x) => x.graph_id === graphId ? { ...x, auto_inject: prev } : x))
+      setError((e && e.message) || 'Couldn\'t change memory injection for this graph — try again.')
     }
   }
 
@@ -10571,6 +10628,8 @@ function claimIntentInFlight() {
     onToggleDocs: toggleDocs,
     onToggleSessions: toggleSessionRecording,
     onToggleCaptureExtract: toggleCaptureExtract,
+    onToggleAutoInject: toggleAutoInject,
+    isOwnerAdmin,
     onConnectGithub: wizardConnectGithub,
     onIndexDocs: indexDocs,
     onReindexGithub: reindexGithub,
@@ -13120,12 +13179,12 @@ function claimIntentInFlight() {
             )}
             <div className="graphs-table-wrap">
             <table>
-              <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col">Keys</th><th scope="col">Last backup</th><th scope="col">Recording</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+              <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col">Keys</th><th scope="col">Last backup</th><th scope="col">Recording</th><th scope="col">Memory injection</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {graphsStatus === 'loading' && authMode === 'session' && <tr><td colSpan="7" className="dim">Loading graphs…</td></tr>}
-                {graphsStatus === 'denied' && <tr><td colSpan="7" className="dim">Graph list is only visible to members.</td></tr>}
-                {graphsStatus === 'error' && <tr><td colSpan="7" className="dim">Couldn't load graphs — check your connection and try again.</td></tr>}
-                {graphsStatus === 'ok' && graphs.length === 0 && <tr><td colSpan="7" className="dim">No graphs yet — create your first one above.</td></tr>}
+                {graphsStatus === 'loading' && authMode === 'session' && <tr><td colSpan="8" className="dim">Loading graphs…</td></tr>}
+                {graphsStatus === 'denied' && <tr><td colSpan="8" className="dim">Graph list is only visible to members.</td></tr>}
+                {graphsStatus === 'error' && <tr><td colSpan="8" className="dim">Couldn't load graphs — check your connection and try again.</td></tr>}
+                {graphsStatus === 'ok' && graphs.length === 0 && <tr><td colSpan="8" className="dim">No graphs yet — create your first one above.</td></tr>}
                 {graphsStatus === 'ok' && sortedGraphRows(graphs).map((g) => (
                   <tr key={g.graph_id} className={confirmDeleteId === g.graph_id ? 'graph-delete-arm' : undefined}>
                     <td>
@@ -13218,6 +13277,41 @@ function claimIntentInFlight() {
                           title="Only owners and admins can change per-graph session recording."
                         >
                           {graphRecordingLabel(g)}
+                        </span>
+                      )}
+                    </td>
+                    {/* #15816: per-graph automatic memory injection override.
+                        Subject to the Organization ceiling: when team.auto_inject
+                        is false, the control is disabled with a tooltip naming
+                        the Organization switch while preserving the stored value. */}
+                    <td>
+                      {isOwnerAdmin ? (
+                        <span
+                          title={teamAutoInjectEnabled(team)
+                            ? undefined
+                            : 'Disabled at the Organization level (Settings → Memory sources)'}
+                        >
+                          <select
+                            className="graph-recording-select"
+                            value={graphAutoInjectState(g)}
+                            data-auto-inject-state={graphAutoInjectState(g)}
+                            aria-label={`Memory injection for graph ${g.name || g.graph_id}`}
+                            disabled={!teamAutoInjectEnabled(team)}
+                            onChange={(e) => setGraphAutoInject(g.graph_id, e.target.value)}
+                          >
+                            <option value="inherit">Inherit</option>
+                            <option value="on">On</option>
+                            <option value="off">Off</option>
+                          </select>
+                        </span>
+                      ) : (
+                        <span
+                          className="dim small"
+                          title={teamAutoInjectEnabled(team)
+                            ? 'Only owners and admins can change per-graph memory injection.'
+                            : 'Disabled at the Organization level (Settings → Memory sources)'}
+                        >
+                          {graphAutoInjectLabel(g, teamAutoInjectEnabled(team))}
                         </span>
                       )}
                     </td>
@@ -14179,6 +14273,8 @@ function MemorySources(props) {
     // so the row is NOT rendered where no handler exists — an inert switch
     // that silently does nothing is worse than an absent one.
     onToggleCaptureExtract = null,
+    onToggleAutoInject = null,
+    isOwnerAdmin = false,
     onConnectGithub, onIndexDocs, onReindexGithub,
     onDocsScopeChange, onIssuesScopeChange, onLoadBranches,
     // #3513: the grid's explicit render order (both mounts pass
@@ -14377,6 +14473,7 @@ function MemorySources(props) {
   // #4258: per-org extraction setting — absence reads ON (matches the server's
   // `.get("capture_extract", True)`), so an older stored state is never OFF.
   const extractOn = state.capture_extract !== false
+  const autoInjectOn = state.auto_inject !== false
   const docsIndexed = !!state.github_docs_indexed
   // #1924: the Issues/Docs switches control their OWN source via a persisted
   // ENABLE intent (issues_enabled / docs_enabled) that is INDEPENDENT of the
@@ -14809,6 +14906,40 @@ function MemorySources(props) {
       </div>
       )}
       {/* ── End extraction toggle (#4258) ── */}
+
+      {/* ── Automatic memory injection ceiling (#15816) — Organization default
+          (default ON). Turning this OFF enforces a hard ceiling across EVERY
+          graph in the Organization (Org-OFF overrides Graph-ON). Always visible
+          on Settings → Memory sources and independent of session recording. ── */}
+      {onToggleAutoInject && (
+      <div className="toggle-row integration-panel" id="org-auto-inject-row">
+        <button
+          type="button"
+          className="switch"
+          role="switch"
+          aria-checked={autoInjectOn}
+          data-on={autoInjectOn ? 'true' : 'false'}
+          aria-label="Automatic memory injection"
+          onClick={() => onToggleAutoInject(!autoInjectOn)}
+          disabled={!!memoryBusy || !isOwnerAdmin}
+        />
+        <div className="toggle-body">
+          <h4>Automatic memory injection</h4>
+          <p>
+            When on, connected agents automatically inject relevant Tortoise
+            memories at session start and on matching prompts (configurable per
+            harness locally via <code>tortoise inject</code>, and per graph in
+            the Graphs tab). When off, automatic injection is disabled across
+            every graph in this Organization — manual CLI/API reads and MCP
+            tools stay available.
+          </p>
+          {!isOwnerAdmin && (
+            <p className="dim small">Only owners and admins can change this Organization policy.</p>
+          )}
+          {memoryErrors.auto_inject && <p className="error" role="alert">{memoryErrors.auto_inject}</p>}
+        </div>
+      </div>
+      )}
       </>)}
 
       {/* #3513: the coming-soon dialog SHELL + a11y contract. The modal contract

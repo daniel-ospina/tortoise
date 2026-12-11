@@ -465,8 +465,8 @@ receipts, provenance and REPHRASE dedup in the one existing import pipeline.
   same way. So "loud at run time" is currently true of the shell-hook family
   only — a standing audit gap on the in-process rows, not a property of this
   seam.
-* W4 user-exposure opt-in: per-turn injection ships behind the `install`
-  command — nothing auto-registers.
+* W4 user-exposure opt-in: per-turn injection originally shipped behind a separate opt-in install command.
+  > **OVERRIDES (2026-12-10, #15816):** Owner ruling (`#15816#issuecomment-7600431082`) flips automatic memory injection to **default-ON** across `tortoise install <h>`, `tortoise onboard --harness <h>`, and the Claude Code plugin (`plugins/tortoise/`), governed by the split-plane Org → Graph server ceiling and per-harness local controls (`~/.tortoise/settings.json`, `tortoise inject`, `TORTOISE_INJECT=0`).
 
 ### Correction log — #2120's injection leg, once it was executed (2026-10-13)
 

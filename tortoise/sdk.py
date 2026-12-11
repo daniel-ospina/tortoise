@@ -56062,6 +56062,7 @@ class TortoiseSDK:
                 # inherit org default.
                 "status": props.get("status") or "active",
                 "recording": props.get("recording"),
+                "auto_inject": props.get("auto_inject"),
             })
         return out
 
@@ -56283,6 +56284,38 @@ class TortoiseSDK:
                 "MATCH (g:Graph {id:$gid, org_id:$tid}) SET g.recording = $v",
                 params={"gid": node, "tid": org_id, "v": recording},
             )
+        return True
+
+    def _set_graph_auto_inject(self, org_id: str, graph_id: str,
+                               value: bool | None) -> bool:
+        """Internal registry-mode writer for per-graph ``auto_inject`` (#15816).
+
+        Underscore-prefixed so ``update_memory_graph`` keeps its approved public
+        SDK signature byte-identical (``config/surface-manifest.yml``).
+        """
+        if value is not None and not isinstance(value, bool):
+            raise TypeError(
+                f"_set_graph_auto_inject requires bool or None, got {type(value).__name__}"
+            )
+        reg = self._get_registry()
+        rows = reg.query(
+            "MATCH (g:Graph {org_id:$tid}) RETURN g.id, g.kind, "
+            "coalesce(g.status, 'active')",
+            params={"tid": org_id},
+        ).result_set
+        if graph_id == "default":
+            node = next((r[0] for r in rows
+                         if r[1] == "default" and r[2] != "deleted"), None)
+        elif any(r[0] == graph_id and r[2] != "deleted" for r in rows):
+            node = graph_id
+        else:
+            node = None
+        if node is None:
+            return False
+        reg.query(
+            "MATCH (g:Graph {id:$gid, org_id:$tid}) SET g.auto_inject = $v",
+            params={"gid": node, "tid": org_id, "v": value},
+        )
         return True
 
     def _graph_key_ids(self, org_id: str, graph_id: str) -> list[str]:
@@ -68548,6 +68581,7 @@ class TortoiseSDK:
         source_kind: str = "document",
         date: str | None = None,
         domain: str | None = None,
+        summary: str | None = None,
         point_model: object = None,
         relation_model: object = None,
     ) -> dict:
@@ -68560,6 +68594,11 @@ class TortoiseSDK:
         ``extract_from_document(..., allow_plain_text=True)``. When no LLM
         provider key is configured (#3892), keeps the ``:Source`` registered and
         returns ``status="stored_no_extractor"`` honestly.
+
+        ``summary`` is Layer 1 of the tabular path (#15761 Slice 3): the
+        structural description of a spreadsheet, written through the journaled
+        ``DocumentCreated`` event (``add_document(summary=…)``) so it survives
+        replay and feeds the ``:Source`` FTS text. Text callers omit it.
         """
         from tortoise.api import EventAPI
         from tortoise.extractor import LLMExtractor
@@ -68592,6 +68631,16 @@ class TortoiseSDK:
             raw_title = "Untitled document"
         scrubbed_title, title_redactions = redact_secrets(raw_title)
         redaction_count += sum(title_redactions.values())
+
+        # Layer 1 of the tabular path (#15761 Slice 3). Scrubbed on the same
+        # #4911 seam as the text, because a spreadsheet's schema line quotes
+        # sheet names, headers and the filename — the three places a pasted
+        # credential actually lands in a workbook.
+        raw_summary = (summary or "").strip()
+        scrubbed_summary: str | None = None
+        if raw_summary:
+            scrubbed_summary, summary_redactions = redact_secrets(raw_summary)
+            redaction_count += sum(summary_redactions.values())
 
         doc_hash = content_hash(scrubbed_text)
         raw_url = (source_url or "").strip()
@@ -68677,6 +68726,7 @@ class TortoiseSDK:
             event_id=doc_event_id,
             needs_extraction=True,
             source_url=effective_url,
+            summary=scrubbed_summary,
             suppress_embedding=True,
         )
 
@@ -68728,6 +68778,7 @@ class TortoiseSDK:
                 event_id=doc_event_id,
                 needs_extraction=False,
                 source_url=effective_url,
+                summary=scrubbed_summary,
                 suppress_embedding=True,
             )
             status = "extracted"
@@ -68755,9 +68806,11 @@ class TortoiseSDK:
 
     def ingest_knowledge(self, *,
                          text: str | None = None,
+                         content_base64: str | None = None,
+                         filename: str | None = None,
                          title: str | None = None,
                          source_url: str | None = None,
-                         source_kind: str = "document",
+                         source_kind: str | None = None,
                          date: str | None = None,
                          domain: str | None = None,
                          conversation: list[dict[str, str]] | None = None,
@@ -68767,16 +68820,27 @@ class TortoiseSDK:
                          threshold: float = 0.95,
                          max_turns: int = MAX_SESSION_TURNS,
                          harness: str | None = None) -> dict:
-        """Ingest and extract knowledge from a document, session, or distilled batch (row 16, #15761).
+        """Ingest and extract knowledge from a document, spreadsheet, session, or distilled batch (row 16, #15761).
 
         Widens row 16 (`mine_knowledge_from_session` retired forward) into the
         unified extraction/ingestion door. Dispatch is BY ARGUMENT (mutually
-        exclusive — supply exactly one of `text=`, `conversation=`, or `items=`):
+        exclusive — supply exactly one of `text=`, `content_base64=`,
+        `conversation=`, or `items=`):
 
-          * `text=` — raw plain text or Markdown document (<= 100 KB sync cap in
-            Slice 1). Scrubbed for secrets (#4911), materialized as a `:Source`
-            with `contentHash` idempotency, and extracted into Points + IMPL/NAND
+          * `text=` — raw plain text, Markdown, or an inline CSV/TSV table
+            (<= 100 KB sync cap). With a tabular `filename=` the text is parsed
+            as a table (Slice 3); otherwise it is a document (Slice 1).
+            Scrubbed for secrets (#4911), materialized as a `:Source` with
+            `contentHash` idempotency, and extracted into Points + IMPL/NAND
             operators with `extractedFrom` provenance.
+          * `content_base64=` + `filename=` — a base64-encoded `.csv`/`.tsv`/
+            `.xlsx` payload (Slice 3). Two-layer tabular ingestion: the
+            spreadsheet is registered as a `:Source` carrying its structure
+            (sheets, dimensions, headers, formula count) and only a bounded
+            brief — explicit assumptions, drivers, constraints, labelled total
+            rows and qualitative tables — reaches the extractor, so a 1,000-row
+            model becomes a handful of Points rather than one per row.
+            `filename=` is REQUIRED and decides the parser.
           * `conversation=` — a session transcript. The M2 extractor turns the
             turns into epistemic Points (+ IMPL/NAND operators) and links the
             Session to its subject/project entities. `session_id` is the
@@ -68786,22 +68850,73 @@ class TortoiseSDK:
             Two-tier dedup (content hash + embedding similarity) files the new
             ones (`agent_name`, `threshold`).
         """
+        from tortoise.tabular_ingest import is_tabular_filename  # Slice 3
+
         provided = [
             name for name, val in (
-                ("text", text), ("conversation", conversation), ("items", items)
+                ("text", text), ("content_base64", content_base64),
+                ("conversation", conversation), ("items", items),
             )
             if val is not None
         ]
         if len(provided) > 1:
             raise ValueError(
-                f"ingest_knowledge: pass only ONE of `text=`, `conversation=`, or "
-                f"`items=` (got {', '.join(provided)}) — they are different pipelines"
+                f"ingest_knowledge: pass only ONE of `text=`, `content_base64=`, "
+                f"`conversation=`, or `items=` (got {', '.join(provided)}) — "
+                "they are different pipelines"
+            )
+        if content_base64 is not None:
+            if not filename:
+                raise ValueError(
+                    "ingest_knowledge: `content_base64=` needs `filename=` — the "
+                    "filename is what selects the parser (.csv, .tsv, .xlsx)")
+            return self._ingest_tabular_payload(
+                content_base64, filename=filename, title=title,
+                source_url=source_url, source_kind=source_kind, date=date,
+                domain=domain,
             )
         if text is not None:
+            if is_tabular_filename(filename):
+                # Inline CSV/TSV: the table arrives as text but is ingested as
+                # a TABLE, because the two-layer pipeline is what keeps it from
+                # becoming one Point per row.
+                return self._ingest_tabular_payload(
+                    text, filename=filename, title=title, source_url=source_url,
+                    source_kind=source_kind, date=date, domain=domain,
+                    is_inline_text=True,
+                )
+            if filename:
+                # `filename=` is the PARSER SELECTOR. Accepting a name this door
+                # does not parse and then ingesting the text as a document is the
+                # silent-degradation shape: a caller who sent `report.pdf` would
+                # be told "extracted" while their document was read as plain
+                # text. Name the supported set and where the rest lands instead.
+                from tortoise.tabular_ingest import (
+                    TABULAR_EXTENSIONS,
+                    TabularIngestError,
+                    unsupported_tabular_reason,
+                )
+                reason = unsupported_tabular_reason(filename)
+                raise TabularIngestError(
+                    f"ingest_knowledge: cannot parse {filename!r} — this door "
+                    f"reads {', '.join(TABULAR_EXTENSIONS)}"
+                    + (f" ({reason})" if reason else
+                       " (PDF/DOCX/HTML binary parsing arrives with #14718)")
+                    + ". Pass `text=` WITHOUT `filename=` to ingest it as plain "
+                      "text, or use `title=` to name the document"
+                )
             return self._ingest_document_text(
                 text, title=title, source_url=source_url,
-                source_kind=source_kind, date=date, domain=domain,
+                source_kind=(source_kind or "document"), date=date,
+                domain=domain,
             )
+        if filename is not None:
+            # A `filename=` with nothing for it to name would be accepted and
+            # silently ignored — the dropped-argument shape this door refuses.
+            raise ValueError(
+                "ingest_knowledge: `filename=` needs the payload it describes — "
+                "pass `content_base64=` (binary/base64, .csv/.tsv/.xlsx) or "
+                "`text=` (inline CSV table)")
         if items is not None:
             out = self._checkpoint(items, agent_name=agent_name, threshold=threshold)
             return out if isinstance(out, dict) else {"result": out}
@@ -68811,9 +68926,123 @@ class TortoiseSDK:
             return out if isinstance(out, dict) else {"result": out}
         raise ValueError(
             "ingest_knowledge: nothing to ingest — pass `text=` for a document/"
-            "note, `conversation=` for a session transcript, or `items=` for a "
+            "note, `content_base64=`+`filename=` for a spreadsheet, "
+            "`conversation=` for a session transcript, or `items=` for a "
             "distilled batch"
         )
+
+    def _ingest_tabular_payload(
+        self,
+        payload: str,
+        *,
+        filename: str,
+        title: str | None = None,
+        source_url: str | None = None,
+        source_kind: str = "spreadsheet",
+        date: str | None = None,
+        domain: str | None = None,
+        is_inline_text: bool = False,
+    ) -> dict:
+        """Two-layer tabular ingestion — the SDK half of #15761 Slice 3.
+
+        ``payload`` is base64 (``is_inline_text=False``) or the raw CSV/TSV body
+        (``is_inline_text=True``). Either way:
+
+        1. decode under :data:`tortoise.tabular_ingest.MAX_TABULAR_BYTES`,
+        2. parse into Layer 1 (``schema_summary`` / ``summary_text``) and Layer 2
+           (``brief_markdown``) — see :mod:`tortoise.tabular_ingest`,
+        3. scrub the FILENAME before it becomes a title or a ``urn:`` source url
+           (#4911: a filename is caller-supplied text and lands in the graph),
+        4. hand only the brief to :meth:`_ingest_document_text`, which inherits
+           the redaction, idempotency, no-provider degradation and §17.1 journal
+           durability seams rather than re-implementing them,
+        5. merge the tabular facts into the receipt.
+
+        ``source_kind`` defaults to ``"spreadsheet"`` here (not
+        ``"document"``): the ``:Source`` a workbook materializes is a
+        spreadsheet, and the kind is set-on-create only, so defaulting it wrong
+        would mislabel the node for good.
+        """
+        import base64 as _base64
+        import binascii
+
+        from tortoise.security import redact_secrets
+        from tortoise.tabular_ingest import (
+            MAX_TABULAR_BYTES,
+            TabularIngestError,
+            parse_tabular_payload,
+        )
+
+        if not isinstance(payload, str) or not payload.strip():
+            raise TabularIngestError(
+                "ingest_knowledge: the tabular payload is empty — nothing to parse")
+
+        if is_inline_text:
+            raw = payload.encode("utf-8")
+            if len(raw) > MAX_TABULAR_BYTES:
+                raise TabularIngestError(
+                    f"ingest_knowledge: the inline table is {len(raw):,} bytes, "
+                    f"over the {MAX_TABULAR_BYTES:,}-byte tabular cap; split the "
+                    "table and ingest each part", code="ERR_QUOTA")
+        else:
+            # Bound the ENCODED form first: decoding a 100 MB base64 string to
+            # then reject it spends the memory the cap exists to protect.
+            if len(payload) > MAX_TABULAR_BYTES * 4 // 3 + 16:
+                raise TabularIngestError(
+                    f"ingest_knowledge: the base64 payload is {len(payload):,} "
+                    f"characters, over the "
+                    f"{MAX_TABULAR_BYTES * 4 // 3:,}-character bound implied by "
+                    f"the {MAX_TABULAR_BYTES:,}-byte tabular cap",
+                    code="ERR_QUOTA")
+            try:
+                raw = _base64.b64decode(payload, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise TabularIngestError(
+                    f"ingest_knowledge: `content_base64=` is not valid base64 "
+                    f"({exc})") from exc
+
+        scrubbed_name, name_redactions = redact_secrets(filename)
+        name_redaction_count = sum(name_redactions.values())
+
+        # `TabularIngestError` is a `ValueError`, so a caller that already
+        # catches ValueError from this door keeps working; the MCP boundary
+        # reads `.code` to answer ERR_INVALID / ERR_QUOTA instead of an
+        # uncoded failure.
+        parsed = parse_tabular_payload(raw, scrubbed_name)
+
+        resolved_title = (title or "").strip() or scrubbed_name
+        result = self._ingest_document_text(
+            parsed.brief_markdown,
+            title=resolved_title,
+            source_url=source_url,
+            # `"document"` is `ingest_knowledge`'s historical, TEXT-shaped
+            # default — a caller that reached the tabular arm without naming a
+            # kind did not ask for it, and `sourceKind` is set-on-create only,
+            # so inheriting the text default would mislabel the node for good.
+            source_kind=(
+                "spreadsheet"
+                if source_kind in (None, "", "document")
+                else source_kind
+            ),
+            date=date,
+            domain=domain,
+            summary=parsed.summary_text(),
+        )
+        # The receipt is ECHOED TO THE CALLER, and its Layer 1 block quotes the
+        # exact surfaces a spreadsheet puts a pasted credential into — sheet
+        # names, column headers, cell values, the filename. #4911 covers what is
+        # STORED; scrubbing the echo too is what makes the claim "0 raw secrets
+        # leave this door" checkable on ONE surface instead of two, and the
+        # `capture_redactions` count stays a true record of what was removed.
+        scrubbed_metadata, metadata_redactions = redact_secrets(
+            _json.dumps(parsed.as_metadata(), sort_keys=True))
+        result["tabular_metadata"] = _json.loads(scrubbed_metadata)
+        result["capture_redactions"] = (
+            int(result.get("capture_redactions") or 0)
+            + name_redaction_count
+            + sum(metadata_redactions.values())
+        )
+        return result
 
     def mine_knowledge_from_directory(self, directory: str, *,
                                       extract_entities: bool = True,
