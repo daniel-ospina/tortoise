@@ -34,12 +34,20 @@ on:
     # ⛔ EVERY 30 MINUTES WHILE THE BACKLOG EXISTS — a THROUGHPUT decision, not a habit.
     # The measured population is >=2,500 runs/day for >=90 days (the run listing's
     # `total_count` caps at 2,500 per window, so that is a FLOOR) ⇒ ~225,000 runs older
-    # than 7 days, each carrying its artifacts and logs. A DAILY tick at 900 deletes
-    # would take ~250 days, during which the ~30 GB keeps billing; this cadence converges
-    # in ~5 days (900 x 48 = ~43k/day). The pass is paced at the documented >=1 s between
-    # mutations, so ~15 min — comfortably inside `timeout-minutes: 30` and inside half the
-    # token's shared 5,000 req/hour. Once `total_count` is small a pass is a handful of
-    # calls and finishes in seconds; drop the cadence back to daily then.
+    # than 7 days, each carrying its artifacts and logs.
+    #
+    # ⛔ THE BUDGET IS 1,000 REQUESTS/HOUR PER REPOSITORY, which is `GITHUB_TOKEN`'s
+    # documented limit (5,000/hour is a PAT figure, and this job deliberately uses the repo
+    # token). That is why `--max-deletes` is 400 and not the whole hour: 400 x 2 ticks ≈
+    # 800 requests/hour ≈ 80 % of the bucket, leaving the rest for every other job in the
+    # repo that draws on `github.token`. At ~19k runs/day the backlog drains in ~12 days —
+    # slower than a PAT would, and STATED rather than assumed. A `user`-scoped PAT secret
+    # would raise the budget 5x and cut that to ~2 days; it is an owner decision (the same
+    # credential also unlocks the billing line-item split #15851 still cannot read).
+    #
+    # The pass is paced at the documented >=1 s between mutations, so ~7 min — inside
+    # `timeout-minutes: 30`. Once `total_count` is small a pass is a handful of calls and
+    # finishes in seconds; drop the cadence back to daily then.
     - cron: '23,53 * * * *'
   workflow_dispatch:
     inputs:
@@ -48,9 +56,9 @@ on:
         type: boolean
         default: true
       max_deletes:
-        description: "Per-run cap on run deletions. At the documented >=1 s per-mutation pace this is also the runtime floor (~900 s), and it keeps the pass under half the token's 5,000/hr so lanes are not starved."
+        description: "Per-run cap on run deletions. The repo token allows 1,000 requests/hour per repository; 400 x 2 ticks keeps ~80% utilisation so other jobs on github.token are not starved."
         required: false
-        default: "900"
+        default: "400"
       run_keep_days:
         description: "Keep runs newer than this many days."
         required: false
@@ -87,7 +95,7 @@ jobs:
           # dispatch obeys its own input.
           APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
           KEEP_DAYS: ${{ inputs.run_keep_days || '7' }}
-          MAX_DELETES: ${{ inputs.max_deletes || '900' }}
+          MAX_DELETES: ${{ inputs.max_deletes || '400' }}
         # ⛔ `|| rc=$?` then an explicit branch: a bare `|| true` would make a REFUSED
         # sweep (exit 3 — the API would not let us look) read as a clean one, which is the
         # fail-open this repo keeps rediscovering. Exit 3 is a warning ONLY because the

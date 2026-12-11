@@ -35,13 +35,21 @@ THREE SCOPES, EACH ITS OWN DECISION
 ``runs``      delete COMPLETED workflow runs older than ``--run-keep-days`` (default 7).
               This is the artifact+log drain. A run that is NOT ``completed`` is never
               touched: deleting it would CANCEL live CI, and a cleanup tool that cancels
-              someone's job is a bigger defect than the bill it saves.
+              someone's job is a bigger defect than the bill it saves. For the same reason
+              the head SHAs of every OPEN pull request are exempt: deleting one of their
+              runs takes its CHECK-RUNS with it, i.e. it mutates a live PR's check state
+              (measured 2026-12-11: four open PRs were already past the 7-day cutoff), and
+              a check-run the merge rail cannot resolve is UNKNOWN, which BLOCKS.
 ``caches``    bound the repo's active cache usage under ``--cache-target-bytes``
               (default 9 GiB, i.e. 1 GiB of headroom under the 10 GB free allowance).
-              Deletion order is oldest-``last_accessed_at`` first, so the caches a live
-              job just restored are the last to go; ``--cache-keep-min`` and
-              ``--cache-keep-minutes`` are floors that stop the sweep from evicting a
-              working set to hit a number.
+              STALENESS is the gate (a cache touched inside ``--cache-keep-minutes`` is
+              never a candidate); within the stale set the default order is LARGEST FIRST,
+              not LRU — measured on this repo, an oldest-first sweep freed 8.8 MB across
+              100 deletions against a 1.03 GB overage, because the LRU tail is ~88 KB
+              `pytest-lastfailed-*` churn while the bytes sit in a few large `uv`/`pip`
+              caches. ``--cache-order lru`` is available and is not the default.
+              ``--cache-keep-min`` and ``--cache-keep-minutes`` are floors that stop the
+              sweep from evicting a working set to hit a number.
 ``packages``  prune superseded GHCR container versions, keeping the newest
               ``--package-keep`` per package plus every version carrying a protected tag.
               ⛔ This scope needs a credential with ``read:packages`` (and ``packages:
@@ -105,9 +113,13 @@ DEFAULT_CACHE_TARGET_BYTES = 9 * 1024**3
 #: Runs older than this are drained. 7 days is >1,700x the window the only cross-run
 #: artifact consumer (`ci-timing.yml`'s weekly sample of the LATEST push run) needs.
 DEFAULT_RUN_KEEP_DAYS = 7
-#: A single pass stops here so a first run cannot burn the whole hourly API budget and
-#: starve every other tool on the token. `truncated: true` in the report means re-run.
-DEFAULT_MAX_DELETES = 4000
+#: ⛔ THE BUDGET IS 1,000 REQUESTS/HOUR PER REPOSITORY — that is `GITHUB_TOKEN`'s
+#: documented limit, NOT the 5,000/hour a PAT gets, and this tool is normally run with the
+#: repo token. A pass stops here so it cannot burn the whole bucket and starve every other
+#: job in the repo that draws on `github.token` (`python-ci.yml`'s canary-streak does).
+#: README: two passes an hour at 400 is ~800 requests/hour ≈ 80 % of the bucket.
+#: `truncated: true` in the report means there is more to do — re-run.
+DEFAULT_MAX_DELETES = 400
 #: Never evict below this many caches, nor one touched inside this window: a live job's
 #: restored cache must not be pulled out from under it to hit a byte target.
 DEFAULT_CACHE_KEEP_MIN = 40
@@ -204,6 +216,21 @@ def _request(
                 attempt += 1
                 _SLEEP(min(30.0, 2.0**attempt))
                 continue
+            # ⛔ A RATE LIMIT IS A 403 AS OFTEN AS A 429. GitHub: "If you exceed your
+            # primary rate limit, you will receive a 403 or 429 response… If you exceed a
+            # secondary rate limit, you will receive a 403 or 429 response." Retrying a
+            # CREDENTIAL 403 just spends budget, but bucketing a rate-limit 403 with it
+            # aborts a drain that was working — the BODY is the discriminator, so only a
+            # rate-limit refusal is retried.
+            detail = (raw or "").lower()
+            if (
+                exc.code == 403
+                and ("rate limit" in detail or "abuse" in detail)
+                and attempt < retries
+            ):
+                attempt += 1
+                _SLEEP(min(60.0, 5.0 * attempt))
+                continue
             return exc.code, payload
         except urllib.error.URLError as exc:  # type: ignore[attr-defined]
             if attempt < retries:
@@ -252,6 +279,35 @@ def _iso_days_ago(days: float) -> str:
 # ── scope: workflow runs (the artifact + log drain) ──────────────────────────
 
 
+def _open_pull_request_heads(repo: str, *, token: str) -> set[str]:
+    """The head SHAs of every OPEN pull request (bounded, and a refusal is reported).
+
+    A refused read raises ``Unmeasured`` rather than returning an empty set: an empty set
+    means "no PR is in flight", and a drain that assumed that on a failed read would delete
+    exactly the runs the guard exists to protect — the fail-open shape this tool refuses
+    everywhere else.
+    """
+    heads: set[str] = set()
+    page = 1
+    while page <= 10:
+        status, payload = _request(
+            "GET", f"/repos/{repo}/pulls?state=open&per_page=100&page={page}", token=token
+        )
+        if status != 200 or not isinstance(payload, list):
+            raise Unmeasured(
+                f"open-PR listing refused (HTTP {status}: {_message(payload)}) at page "
+                f"{page} — cannot tell a live PR's runs from history"
+            )
+        for pr in payload:
+            sha = str(((pr or {}).get("head") or {}).get("sha") or "")
+            if sha:
+                heads.add(sha)
+        if len(payload) < 100:
+            break
+        page += 1
+    return heads
+
+
 def prune_runs(
     repo: str,
     *,
@@ -262,9 +318,16 @@ def prune_runs(
 ) -> dict:
     """Delete COMPLETED runs created before the cutoff. Returns a report dict."""
     cutoff = _iso_days_ago(keep_days)
+    # ⛔ AN OPEN PR's RUNS ARE NOT HISTORY YET. Deleting one takes its CHECK-RUNS with it
+    # (the premise this workflow is built on), which mutates a live PR's check state — and
+    # `tools/merge_throughput.py` treats an unresolvable check-run as UNKNOWN, which BLOCKS.
+    # Measured 2026-12-11: four open PRs (#14370, #14707, #15245, #15329) were already past
+    # the 7-day cutoff. One cheap listing makes the sweep safe to run while PRs are in flight.
+    open_pr_heads = _open_pull_request_heads(repo, token=token)
     query = urllib.parse.urlencode({"created": f"<{cutoff}", "per_page": 100})
     deleted = 0
     skipped_incomplete = 0
+    skipped_open_pr = 0
     failures: list[dict] = []
     examined = 0
     page = 1
@@ -275,8 +338,21 @@ def prune_runs(
             "GET", f"/repos/{repo}/actions/runs?{query}&page={page}", token=token
         )
         if status != 200 or not isinstance(payload, dict):
+            # Carry what this pass ALREADY did: a drain that deleted 800 runs and then hit
+            # a rate limit must report those 800, or the summary says nothing happened while
+            # the artifacts are gone.
             raise Unmeasured(
-                f"runs listing refused (HTTP {status}: {_message(payload)}) at page {page}"
+                f"runs listing refused (HTTP {status}: {_message(payload)}) at page {page}",
+                _runs_report(
+                    cutoff,
+                    keep_days,
+                    examined,
+                    deleted,
+                    not apply,
+                    skipped_incomplete,
+                    truncated,
+                    failures,
+                ),
             )
         runs = payload.get("workflow_runs") or []
         if not runs:
@@ -292,10 +368,14 @@ def prune_runs(
             created = str(run.get("created_at") or "")
             if created >= cutoff:  # defensive: the filter already bounds this
                 continue
+            if str(run.get("head_sha") or "") in open_pr_heads:
+                skipped_open_pr += 1
+                continue
             if not apply:
                 deleted += 1
                 page_deletes += 1
             else:
+                _pace()
                 rc, body = _request(
                     "DELETE", f"/repos/{repo}/actions/runs/{run['id']}", token=token
                 )
@@ -327,14 +407,46 @@ def prune_runs(
             truncated = True
             break
 
+    return _runs_report(
+        cutoff,
+        keep_days,
+        examined,
+        deleted,
+        not apply,
+        skipped_incomplete,
+        truncated,
+        failures,
+        skipped_open_pr=skipped_open_pr,
+    )
+
+
+def _runs_report(
+    cutoff: str,
+    keep_days: float,
+    examined: int,
+    deleted: int,
+    dry_run: bool,
+    skipped_incomplete: int,
+    truncated: bool,
+    failures: list,
+    skipped_open_pr: int = 0,
+) -> dict:
+    """ONE report shape, used by the normal return AND the mid-pass refusal.
+
+    ⛔ The refusal path must carry the counters, or a pass that deleted 800 runs and was
+    then rate-limited reports *nothing* while the artifacts are already gone (measured:
+    the report came back with no `runs` key at all, and the workflow's summary printed
+    `deleted=None`).
+    """
     return {
         "scope": "runs",
         "cutoff": cutoff,
         "keep_days": keep_days,
         "examined": examined,
         "deleted": deleted,
-        "dry_run": not apply,
+        "dry_run": dry_run,
         "skipped_incomplete": skipped_incomplete,
+        "skipped_open_pr": skipped_open_pr,
         "truncated": truncated,
         "failures": failures[:10],
         "failure_count": len(failures),
@@ -348,7 +460,14 @@ def _cache_usage(repo: str, *, token: str) -> int:
     status, payload = _request("GET", f"/repos/{repo}/actions/cache/usage", token=token)
     if status != 200 or not isinstance(payload, dict):
         raise Unmeasured(f"cache usage refused (HTTP {status}: {_message(payload)})")
-    return int(payload.get("active_caches_size_in_bytes") or 0)
+    if "active_caches_size_in_bytes" not in payload:
+        # A 200 whose field is MISSING is schema drift, not "zero bytes": folding it to 0
+        # would report `under_target` and exit 0 on an unbounded cache.
+        raise Unmeasured(
+            f"cache usage answered 200 without `active_caches_size_in_bytes` "
+            f"(keys: {sorted(payload)[:6]}) — cannot measure the bound"
+        )
+    return int(payload["active_caches_size_in_bytes"] or 0)
 
 
 def prune_caches(
@@ -407,7 +526,8 @@ def prune_caches(
         )
         if status != 200 or not isinstance(payload, dict):
             raise Unmeasured(
-                f"cache listing refused (HTTP {status}: {_message(payload)}) at page {page}"
+                f"cache listing refused (HTTP {status}: {_message(payload)}) at page {page}",
+                dict(report),
             )
         entries = payload.get("actions_caches") or []
         if not entries:
@@ -468,7 +588,12 @@ def _cache_count(repo: str, *, token: str) -> int:
     status, payload = _request("GET", f"/repos/{repo}/actions/cache/usage", token=token)
     if status != 200 or not isinstance(payload, dict):
         raise Unmeasured(f"cache usage/count refused (HTTP {status}: {_message(payload)})")
-    return int(payload.get("active_caches_count") or 0)
+    if "active_caches_count" not in payload:
+        raise Unmeasured(
+            f"cache usage answered 200 without `active_caches_count` "
+            f"(keys: {sorted(payload)[:6]}) — the eviction floor cannot be applied"
+        )
+    return int(payload["active_caches_count"] or 0)
 
 
 # ── scope: GHCR package versions ─────────────────────────────────────────────
@@ -509,7 +634,8 @@ def prune_packages(
                 f"package {name} versions refused (HTTP {status}: {_message(payload)}) — "
                 "404 here means the credential cannot SEE it as readily as it means it "
                 "does not exist; this scope needs read:packages, which a repo "
-                "GITHUB_TOKEN normally has only for repo-linked packages"
+                "GITHUB_TOKEN normally has only for repo-linked packages",
+                dict(report),
             )
         ordered = sorted(payload, key=lambda v: str(v.get("created_at") or ""), reverse=True)
         entry = {
@@ -535,6 +661,7 @@ def prune_packages(
                 entry["would_delete"].append({"id": vid, "tags": tags[:4]})
                 entry["deleted"] += 1
                 continue
+            _pace()
             rc, body = _request(
                 "DELETE",
                 f"/{namespace}/{owner}/packages/container/{name}/versions/{vid}",
