@@ -380,6 +380,17 @@ class TestRunsDrain:
             "line that must never fire on unfinished work"
         )
 
+    def test_a_200_without_the_runs_key_is_unmeasured_not_converged(self, gateway):
+        """A 200 whose LISTING key is missing is schema drift, not "nothing left to
+        drain". Folded to `[]` it reported `examined=0 / truncated=False` and exited 0,
+        so the workflow's summary printed `storage retention: complete` and went green
+        over a backlog that was never enumerated — the fail-open this tool exists to
+        remove, on its own destructive path. Same refusal `_cache_usage` makes for a
+        missing `active_caches_size_in_bytes`."""
+        gateway({("GET", "/actions/runs"): (200, {"total_count": 2500})})
+        with pytest.raises(P.Unmeasured):
+            P.prune_runs("o/r", token="t", keep_days=7, apply=True)
+
     def test_the_default_is_a_plan(self, gateway):
         gw = gateway(
             {
@@ -626,6 +637,21 @@ class TestCacheBound:
         with pytest.raises(P.Unmeasured):
             P.prune_caches("o/r", token="t", apply=True)
 
+    def test_a_200_without_the_caches_key_is_unmeasured_not_zero(self, gateway):
+        """Folded to `[]`, a 200 without `actions_caches` reports an under-target cache
+        and exits 0 on an unreadable one."""
+        gateway(
+            {
+                ("GET", "/actions/cache/usage"): (
+                    200,
+                    {"active_caches_size_in_bytes": 11 * 1024**3, "active_caches_count": 5},
+                ),
+                ("GET", "/actions/caches"): (200, {"total_count": 5}),
+            }
+        )
+        with pytest.raises(P.Unmeasured):
+            P.prune_caches("o/r", token="t", apply=True)
+
     def test_the_keep_min_floor_caps_the_sweep(self, gateway):
         entries = [_cache(i, f"c{i}", 10**9, OLD) for i in range(1, 6)]
         gateway(self._routes(entries, 11 * 1024**3, 5))
@@ -733,4 +759,27 @@ class TestExitCodes:
         monkeypatch.setenv("GH_TOKEN", "t")
         with pytest.raises(SystemExit) as exc:
             P.main(["--repo", "o/r", "--scope", "packages"])
+        assert exc.value.code == 2
+
+    @pytest.mark.parametrize(
+        "flag,value",
+        [
+            ("--max-deletes", "0"),
+            ("--max-deletes", "-5"),
+            ("--run-keep-days", "0"),
+            ("--run-keep-days", "-1"),
+        ],
+    )
+    def test_a_degenerate_bound_is_a_usage_error_not_a_silent_no_op(self, flag, value, monkeypatch):
+        """Both flags are free-text `workflow_dispatch` inputs, and both failed SILENTLY.
+        `--max-deletes 0` makes `while deleted < max_deletes` false on entry: exit 0,
+        `truncated: False`, and the summary reports `complete` having drained nothing —
+        an operator reading "plan only" as `max_deletes: 0` instead of `apply: false`
+        gets a permanent no-op indistinguishable from convergence. A non-positive
+        `--run-keep-days` puts the cutoff in the FUTURE, so the drain targets same-day
+        completed runs (main's post-merge runs). Exit 2 reds in the shipped workflow, so
+        the typo is loud."""
+        monkeypatch.setenv("GH_TOKEN", "t")
+        with pytest.raises(SystemExit) as exc:
+            P.main(["--repo", "o/r", "--scope", "runs", flag, value])
         assert exc.value.code == 2
