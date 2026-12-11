@@ -1272,7 +1272,7 @@ Tortoise.
    have access to: repo README, docs, roadmaps, open issues, connected tools
    (GitHub, Linear, Notion, Slack), and product/company docs. A document that
    answers a category below belongs in Tortoise, not only in your context
-   window: ingest it with `tortoise_ingest_knowledge(text=...)` (step 5)
+   window: ingest it with `tortoise_ingest_knowledge(text=...)` (step 5).
 3. **Establish minimum viable context for this decision.** Adapt these six
    default categories to the decision (skip what is irrelevant for a purely
    technical build-vs-buy choice):
@@ -1298,7 +1298,7 @@ Tortoise.
    - **An individual verified fact** from the mini-interview:
      `tortoise_create_entity(type="point", name=<claim>, props={"pointKind":
      "statement", "credibility": "high"|"medium"|"low", "extractedFrom":
-     <source_url>})`. `extractedFrom` is a **props field, not a link relation**
+     <source_url>})`. `extractedFrom` is a **props field, not a link relation**:
      it creates the `:Source` and the `extractedFrom` edge in the same write;
      ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED
      (`Unknown predicate: extractedFrom`).

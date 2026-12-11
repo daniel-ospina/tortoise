@@ -564,7 +564,7 @@ They are different pipelines, and passing two is `ERR_INVALID`, not a merge.
 | arm | what it is | transport |
 |---|---|---|
 | `text=` | raw plain text / Markdown document | MCP **and** SDK, hosted HTTP included |
-| `conversation=` (turn list) | an agent session turn list — the capture arm, carrying the session-capture path's own gates and attribution | both |
+| `conversation=` (turn list) | an agent session turn list — the capture arm, carrying the session-capture path's own gates and attribution | **hosted mode only**: it files to Tortoise Cloud's recording plane, so self-hosted returns an honest error over BOTH stdio and HTTP (`session capture requires hosted mode`) — pass `text=` there |
 | `conversation=` (transcript STRING, with `source_id=`) | the raw-transcript arm | ⛔ **stdio/CLI only** — a hosted HTTP client is refused and should pass `text=` or the turn-list arm instead |
 | `items=` | an already-distilled `{wing, room, content}` batch, two-tier dedup | both |
 
