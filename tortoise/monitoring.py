@@ -7341,6 +7341,440 @@ def _reset_loop_blocks() -> None:
         _LOOP_BLOCK_PERSIST_ERROR = None
 
 
+# ── capacity: was this box given the CPU it needed? (#13722) ───────────────
+#
+# WHY THIS EXISTS. #13722 measured `db.latency_ms` going 3 -> 241 -> 319 ms on
+# `api.premiselabs.co`, and its indicator 1 asks which of three candidates it
+# was: connection-pool saturation, instance saturation, or latency the
+# 2026-11-17 migration introduced. It could not be adjudicated from outside
+# because the serving process published NO CPU evidence at all — `db`,
+# `loop_stale_ms`, `record`, `capture` and the rest, and nothing about whether
+# the box itself had the CPU to answer. The re-measurement of 2026-12-04 made
+# that the live question: the inflation was present on a route that touches no
+# store at all (`/health` itself, 1.13 s against a 116-121 ms healthy floor),
+# which is a host/capacity signature the surface could not name. The issue's own
+# objective allows exactly this resolution — "a store round trip is back in
+# single-digit milliseconds **or the reason it cannot be is named and emitted**"
+# — and *named and emitted* is what this block is.
+#
+# WHAT EACH FIELD IS FOR (they measure different mechanisms, so none of them is
+# a substitute for another):
+#
+#   * `throttle.window_share` — the fraction of CFS periods in the sample window
+#     in which this cgroup had exhausted its CPU quota and was FORCED off the
+#     CPU. This is the kernel taking the CPU away, not an inference from
+#     latency.
+#   * `steal.window_pct` — the `steal` jiffies from `/proc/stat`: CPU time the
+#     hypervisor gave to somebody else. Separate from throttling because the
+#     mechanism is separate (quota vs. co-tenant on the host).
+#   * `pressure.cpu_*` — PSI, the kernel's own "% of wall time some/all tasks
+#     were stalled waiting for CPU". The only figure here that measures DEMAND
+#     rather than supply, which is why it moves first when work is queued.
+#   * `load.per_cpu` — 1/5/15-minute load divided by the EFFECTIVE cpus (see
+#     `effective_cpus`, which is quota- and affinity-aware; `os.cpu_count()`
+#     reports the host's CPUs and would read "quiet" on a quota-limited box).
+#   * `reasons` — the named conditions that were TRUE in this sample.
+#
+# ⛔ WINDOWED, not cumulative. Every raw counter here is cumulative since
+# container start, so one throttle twenty minutes ago would otherwise read as
+# "starved now" for the life of the process — the forever-red failure #10185
+# took out of `status` and #12477 answered with a WINDOW. `window_share` /
+# `window_pct` are deltas between two samples; the cumulative totals ride along
+# for context. On the first sample they are `null`, never `0` — "no reading yet"
+# and "measured, and clean" are different facts, which is the same rule
+# `refusals` and `wait_bound_breaches` are pinned by.
+#
+# ⛔ `reasons` IS EVIDENCE NAMING, NEVER A VERDICT. It does not feed `status` (a
+# box under CPU pressure is still up; folding it in would make Fly restart a
+# healthy process forever — the rule `_capture_health` and `record` state), and
+# it does not decide that the store is slow. It names the conditions so an
+# operator correlating `db.latency_ms` with this block can tell a starved box
+# from a slow store, which is indicator 1 and the one thing #13722 could not
+# answer from outside the process.
+
+#: Reporting thresholds for `capacity.reasons`. They are NAMING thresholds —
+#: each names the mechanism it detects — not verdicts, and none of them feeds
+#: `status`. A share is used rather than a raw count so a single throttled
+#: period in a quiet minute cannot name the box starved.
+CAPACITY_THROTTLE_SHARE_MIN = 0.05    # >= 5% of CFS periods quota-exhausted
+CAPACITY_STEAL_PCT_MIN = 5.0          # >= 5% of jiffies given to a co-tenant
+CAPACITY_PRESSURE_SOME_MIN = 20.0     # PSI `some avg10` >= 20% of wall time
+CAPACITY_LOAD_PER_CPU_MIN = 1.0       # runnable+uninterruptible >= cpus
+
+#: The closed set `capacity.reasons` draws from, in the order they are reported.
+CAPACITY_REASONS = ("cgroup-throttled", "cpu-steal", "cpu-pressure",
+                    "load-above-cpus")
+
+_CAPACITY_LOCK = threading.Lock()
+#: The previous sample's RAW counters (the delta baseline), and the published
+#: block with the monotonic stamp it was taken at. Both process-global: the
+#: refresher writes them and `/health` only ever reads, which is #2850's rule
+#: (a liveness surface must answer from memory).
+_CAPACITY_PREV: dict | None = None
+_CAPACITY_BLOCK: dict | None = None
+_CAPACITY_BLOCK_AT: float = 0.0
+
+
+def _capacity_text(path: str) -> str | None:
+    """Read a small in-memory filesystem file; ``None`` when it is not there.
+
+    Deliberately untyped about WHY it failed (absent, permission, a v1 host):
+    every caller's next move is the same — publish ``null`` for that figure
+    rather than a zero that reads as a clean measurement.
+    """
+    try:
+        with open(path, encoding="ascii", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _capacity_self_cgroup(proc_cgroup_text: str) -> str:
+    """The cgroup v2 UNIFIED path of this process, from `/proc/self/cgroup`.
+
+    That file carries one line per hierarchy, ``<id>:<controllers>:<path>``, and
+    only the ``0::`` line is the unified one. Deriving a v1 path from it (or
+    reading the mount root instead) is how a scoped box reads as unlimited —
+    the mechanism `tests/test_ep_local_395.py::_ac5_cgroup_paths` adjudicated
+    for a different requirement.
+    """
+    for line in proc_cgroup_text.splitlines():
+        hierarchy, _, rest = line.partition(":")
+        controllers, _, path = rest.partition(":")
+        if hierarchy.strip() == "0" and not controllers.strip():
+            return path.strip()
+    return ""
+
+
+def _capacity_quota(cgroup_root: str, unified: str) -> tuple[int, int] | None:
+    """The ``(quota, period)`` in force for this cgroup, or ``None``.
+
+    Walks this cgroup and every ancestor: a container's quota is usually set on
+    a slice ABOVE the cgroup the process lands in, so reading only its own
+    directory misses it. cgroup v2 only — ``cpu.max``; a v1 host publishes
+    ``null`` here rather than guessing from a differently-shaped file (the
+    hosted deployment is v2, and the other figures in the block are
+    unaffected).
+
+    ⛔ AN UNLIMITED LEAF IS SKIPPED, NOT A TERMINAL ANSWER (#15886 review, P2). Every
+    NON-ROOT cgroup on the path carries a `cpu.max` — the kernel's
+    `Documentation/admin-guide/cgroup-v2.rst` says *"A read-write two value file which
+    exists on non-root cgroups. The default is `max 100000`"* — so the first iteration
+    (the process's own cgroup) ALWAYS finds a file and reads `max` on any host that
+    declared the quota on an ancestor. Returning `None` there stopped the walk at the
+    leaf and left the ancestor half dead on every systemd host: the shape this
+    function first shipped, and the one `tests/test_ep_local_395.py::_ac5_quota_walk`
+    already `continue`s past.
+
+    When more than one level declares a quota the BINDING one is the SMALLEST — a
+    child can tighten its parent's limit, never exceed it — so the walk keeps the
+    tightest ratio rather than the first or the deepest.
+    """
+    rel = "/".join(p for p in unified.split("/") if p)
+    parts = [p for p in rel.split("/") if p]
+    best: tuple[int, int] | None = None
+    for depth in range(len(parts), -1, -1):
+        base = cgroup_root + ("/" + "/".join(parts[:depth]) if depth else "")
+        text = _capacity_text(base + "/cpu.max")
+        if not text:
+            continue
+        fields = text.split()
+        if len(fields) < 2 or fields[0] == "max":
+            continue
+        try:
+            quota_n, period_n = int(fields[0]), int(fields[1])
+        except ValueError:
+            continue
+        if quota_n <= 0 or period_n <= 0:
+            continue
+        # quota/period, compared by cross-multiplication so no float rounds a tie.
+        if best is None or quota_n * best[1] < best[0] * period_n:
+            best = (quota_n, period_n)
+    return best
+
+
+def _capacity_cpu_stat(text: str | None) -> dict:
+    """``cpu.stat``'s cumulative counters (cgroup v2 names).
+
+    Missing keys are ``None``, never ``0``: a counter this engine does not
+    publish and a counter that has not moved are different readings.
+    """
+    out = {"nr_periods": None, "nr_throttled": None, "throttled_usec": None}
+    for line in (text or "").splitlines():
+        name, _, value = line.partition(" ")
+        if name in out and value.strip():
+            try:
+                out[name] = int(value.strip())
+            except ValueError:
+                continue
+    return out
+
+
+def _capacity_steal(proc_stat_text: str | None) -> tuple[int, int] | None:
+    """``(steal_jiffies, total_jiffies)`` from `/proc/stat`'s ``cpu`` line.
+
+    Fields are ``user nice system idle iowait irq softirq steal guest
+    guest_nice``; ``total`` is the first eight (``guest``/``guest_nice`` are
+    already counted inside ``user``/``nice``, so including them double-counts).
+    """
+    for line in (proc_stat_text or "").splitlines():
+        if not line.startswith("cpu "):
+            continue
+        try:
+            values = [int(v) for v in line.split()[1:]]
+        except ValueError:
+            return None
+        if len(values) < 8:
+            return None
+        return values[7], sum(values[:8])
+    return None
+
+
+def _capacity_psi(text: str | None) -> dict:
+    """PSI ``some``/``full`` averages (%) from a ``*.pressure`` file."""
+    out: dict[str, float | None] = {}
+    for line in (text or "").splitlines():
+        kind, _, rest = line.partition(" ")
+        if kind not in ("some", "full"):
+            continue
+        for field in rest.split():
+            key, _, value = field.partition("=")
+            if key in ("avg10", "avg60"):
+                try:
+                    out[f"{kind}_{key}"] = float(value)
+                except ValueError:
+                    continue
+    return out
+
+
+def _capacity_effective_cpus(cpu_count: int, quota: tuple[int, int] | None) -> int:
+    """CPUs this process may actually use — affinity and quota aware.
+
+    `os.cpu_count()` reports the HOST's CPUs and `getloadavg()` is host-wide, so
+    a load ratio built on it reads "quiet" on a quota-limited box while the
+    process is genuinely starved. Every correction only reduces the count, and
+    a fractional quota is FLOORED (1.5 CPUs -> 1), so the derived ratio
+    overstates contention rather than understating it.
+    """
+    cpus = max(1, cpu_count)
+    with contextlib.suppress(AttributeError, OSError):
+        cpus = max(1, min(cpus, len(os.sched_getaffinity(0))))
+    if quota:
+        quota_n, period_n = quota
+        if quota_n > 0 and period_n > 0:
+            cpus = max(1, min(cpus, quota_n // period_n))
+    return cpus
+
+
+def _capacity_empty_block(error: str | None = None) -> dict:
+    """The block's FULL shape with every reading unknown.
+
+    One constructor for both arms, so the degraded path cannot carry a key the
+    success path lacks — the rule this module's `wait_bound_breaches` arm states
+    (a consumer must not bind to a field that exists only on the bad path).
+    """
+    return {
+        "sampled_age_s": None,
+        "window_s": None,
+        "cpu_count": None,
+        "effective_cpus": None,
+        "quota_cpus": None,
+        "load": {"one": None, "five": None, "fifteen": None,
+                 "per_cpu": None},
+        "throttle": {"periods": None, "throttled_periods": None,
+                     "throttled_usec": None, "window_periods": None,
+                     "window_throttled": None, "window_share": None},
+        "steal": {"cumulative_pct": None, "window_pct": None},
+        "pressure": {"cpu_some_avg10": None, "cpu_some_avg60": None,
+                     "cpu_full_avg10": None, "io_some_avg10": None,
+                     "io_full_avg10": None, "memory_full_avg10": None},
+        "reasons": [],
+        "error": error,
+    }
+
+
+def _capacity_raw(*, proc_cgroup: str, cgroup_root: str, proc_stat: str,
+                  pressure_root: str) -> dict:
+    """One sample's raw counters. Separated so the delta arithmetic is pure."""
+    unified = _capacity_self_cgroup(_capacity_text(proc_cgroup) or "")
+    cg = cgroup_root.rstrip("/") + unified
+    quota = _capacity_quota(cgroup_root.rstrip("/"), unified)
+    stat = _capacity_cpu_stat(_capacity_text(cg + "/cpu.stat"))
+
+    def psi(name: str) -> dict:
+        return _capacity_psi(_capacity_text(f"{cg}/{name}.pressure")
+                             or _capacity_text(f"{pressure_root}/{name}.pressure"))
+
+    cpu_psi = psi("cpu")
+    io_psi = psi("io")
+    memory_psi = psi("memory")
+    steal = _capacity_steal(_capacity_text(proc_stat))
+    try:
+        load = os.getloadavg()
+    except (AttributeError, OSError):
+        load = None
+    cpu_count = os.cpu_count() or 1
+    return {
+        "monotonic": time.monotonic(),
+        "cpu_count": cpu_count,
+        "quota": quota,
+        "effective_cpus": _capacity_effective_cpus(cpu_count, quota),
+        "stat": stat,
+        "steal": steal,
+        "load": load,
+        "psi": {**{f"cpu_{k}": v for k, v in cpu_psi.items()},
+                **{f"io_{k}": v for k, v in io_psi.items()},
+                **{f"memory_{k}": v for k, v in memory_psi.items()}},
+    }
+
+
+def _capacity_block(raw: dict, previous: dict | None) -> dict:
+    """Turn one raw sample (plus the previous one) into the published block."""
+    block = _capacity_empty_block()
+    block["cpu_count"] = raw["cpu_count"]
+    block["effective_cpus"] = raw["effective_cpus"]
+    block["quota_cpus"] = (round(raw["quota"][0] / raw["quota"][1], 3)
+                           if raw["quota"] else None)
+
+    if raw["load"]:
+        one, five, fifteen = raw["load"]
+        block["load"] = {
+            "one": round(one, 3), "five": round(five, 3),
+            "fifteen": round(fifteen, 3),
+            "per_cpu": round(one / raw["effective_cpus"], 3),
+        }
+
+    # ⛔ PER-KEY ASSIGNMENT, not `dict.update(`: `tools/sdk_privatise.py --check` counts
+    # untyped `.update(` receivers as residue and its ratchet reds on any INCREASE, so a
+    # `.update(` on a subscript here is a CI failure, not a style preference.
+    stat = raw["stat"]
+    throttle = block["throttle"]
+    throttle["periods"] = stat["nr_periods"]
+    throttle["throttled_periods"] = stat["nr_throttled"]
+    throttle["throttled_usec"] = stat["throttled_usec"]
+
+    def _cumulative_pct(counts: tuple[int, int] | None) -> float | None:
+        if not counts or counts[1] <= 0:
+            return None
+        return round(100.0 * counts[0] / counts[1], 3)
+
+    block["steal"]["cumulative_pct"] = _cumulative_pct(raw["steal"])
+
+    pressure = block["pressure"]
+    for key in pressure:
+        pressure[key] = raw["psi"].get(key)
+
+    # Windowed readings need TWO samples; the first is `null`, never 0.
+    if previous is not None:
+        elapsed = raw["monotonic"] - previous["monotonic"]
+        if elapsed > 0:
+            block["window_s"] = round(elapsed, 3)
+        cur_periods, prev_periods = stat["nr_periods"], previous["stat"]["nr_periods"]
+        cur_throttled = stat["nr_throttled"]
+        prev_throttled = previous["stat"]["nr_throttled"]
+        if None not in (cur_periods, prev_periods):
+            block["throttle"]["window_periods"] = cur_periods - prev_periods
+        if None not in (cur_throttled, prev_throttled):
+            block["throttle"]["window_throttled"] = cur_throttled - prev_throttled
+        if (block["throttle"]["window_periods"] or 0) > 0 \
+                and block["throttle"]["window_throttled"] is not None:
+            block["throttle"]["window_share"] = round(
+                block["throttle"]["window_throttled"]
+                / block["throttle"]["window_periods"], 4)
+        if raw["steal"] and previous["steal"]:
+            d_steal = raw["steal"][0] - previous["steal"][0]
+            d_total = raw["steal"][1] - previous["steal"][1]
+            if d_total > 0 and d_steal >= 0:
+                block["steal"]["window_pct"] = round(100.0 * d_steal / d_total, 3)
+
+    # ⛔ THE PUBLISHED SET IS BUILT THROUGH `CAPACITY_REASONS` (#15886 review, P3): the tuple
+    # was declared as "the closed set `reasons` draws from, in the order they are reported"
+    # and read by NOTHING, so the declaration and the emission could drift apart with no red.
+    # Now the tuple IS the emission order and the only source of the vocabulary.
+    share = block["throttle"]["window_share"]
+    steal_pct = block["steal"]["window_pct"]
+    some10 = block["pressure"]["cpu_some_avg10"]
+    per_cpu = block["load"]["per_cpu"]
+    true_conditions = {
+        "cgroup-throttled": share is not None and share >= CAPACITY_THROTTLE_SHARE_MIN,
+        "cpu-steal": steal_pct is not None and steal_pct >= CAPACITY_STEAL_PCT_MIN,
+        "cpu-pressure": some10 is not None and some10 >= CAPACITY_PRESSURE_SOME_MIN,
+        "load-above-cpus": per_cpu is not None and per_cpu >= CAPACITY_LOAD_PER_CPU_MIN,
+    }
+    block["reasons"] = [name for name in CAPACITY_REASONS if true_conditions[name]]
+    return block
+
+
+def refresh_capacity(*, proc_cgroup: str = "/proc/self/cgroup",
+                     cgroup_root: str = "/sys/fs/cgroup",
+                     proc_stat: str = "/proc/stat",
+                     pressure_root: str = "/proc/pressure") -> dict:
+    """Sample the host CPU evidence and publish it for `/health`. Never raises.
+
+    Called from the liveness REFRESHER (never from the request path), which is
+    #2850's contract: `/health` reads `capacity_snapshot()` from memory and
+    does no I/O of its own. The paths are injectable so the arithmetic is
+    pinned by a fixture instead of by whatever host the test happens to run on.
+    """
+    global _CAPACITY_PREV, _CAPACITY_BLOCK, _CAPACITY_BLOCK_AT
+    monotonic_now = time.monotonic()
+    try:
+        raw = _capacity_raw(proc_cgroup=proc_cgroup, cgroup_root=cgroup_root,
+                            proc_stat=proc_stat, pressure_root=pressure_root)
+        with _CAPACITY_LOCK:
+            block = _capacity_block(raw, _CAPACITY_PREV)
+            _CAPACITY_PREV = raw
+            _CAPACITY_BLOCK = block
+            _CAPACITY_BLOCK_AT = monotonic_now
+        return capacity_snapshot()
+    except Exception as exc:  # a monitoring read must never 5xx
+        block = _capacity_empty_block(
+            error=f"capacity sample failed: {type(exc).__name__}: {exc}"[:200])
+        with _CAPACITY_LOCK:
+            _CAPACITY_BLOCK = block
+            _CAPACITY_BLOCK_AT = monotonic_now
+        return _capacity_copy(block)
+
+
+def capacity_snapshot() -> dict:
+    """The last `capacity` block, age-stamped. Never raises, never does I/O."""
+    with _CAPACITY_LOCK:
+        block = _CAPACITY_BLOCK
+        at = _CAPACITY_BLOCK_AT
+    if block is None:
+        return _capacity_empty_block(error="not sampled yet")
+    out = _capacity_copy(block)
+    out["sampled_age_s"] = round(max(0.0, time.monotonic() - at), 3)
+    return out
+
+
+def capacity_unavailable(error: str) -> dict:
+    """The same full shape, every reading unknown — for a caller's own except."""
+    return _capacity_empty_block(error=error)
+
+
+def _capacity_copy(block: dict) -> dict:
+    """A one-level copy: the block nests exactly one dict deep.
+
+    The published block is shared module state, so handing a caller the live
+    dict is how a consumer's in-place edit silently rewrites the next reader's
+    reading.
+    """
+    return {key: (dict(value) if isinstance(value, dict)
+                  else list(value) if isinstance(value, list)
+                  else value)
+            for key, value in block.items()}
+
+
+def reset_capacity() -> None:
+    """Test seam: drop the cache AND the delta baseline."""
+    global _CAPACITY_PREV, _CAPACITY_BLOCK, _CAPACITY_BLOCK_AT
+    with _CAPACITY_LOCK:
+        _CAPACITY_PREV = None
+        _CAPACITY_BLOCK = None
+        _CAPACITY_BLOCK_AT = 0.0
+
+
 def start_loop_block_sampler(*, loop_thread_ident: int | None = None,
                              threshold_s: float | None = None,
                              poll_interval: float | None = None,
