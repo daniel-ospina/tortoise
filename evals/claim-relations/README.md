@@ -11,15 +11,23 @@ a contradiction at all.
 
 ## The decision model these labels encode
 
+At this head (`#14198`) exactly four legs decide, in this order, and nothing else:
+
 | leg | decides |
 |---|---|
 | arithmetic over typed quantities + a declared rule | a conflict, alone — 60 % + 70 % of one budget, 20 seats against 25 people |
-| the mechanical band's restatement / localised-refutation test | a stated denial, and (correctly) a restatement as NO relation |
-| a change word ("now", "moved", "no longer", "switched") with one standing source | a **replacement** instead of a contradiction |
-| the closed-choice rung (`decider`, e.g. Jev over the three NLI labels) | everything the band cannot settle |
-| the ATTRIBUTION leg (`#15646`, decided with NO model and BEFORE any rung) | what each claim is ABOUT: a hedge asserts nothing, a report of a source's content cannot be contradicted by the world, two records disagreeing about one slot IS a conflict |
-| the escalation rung (`escalate`, the caller's own chat model) | **two armable shapes**: with the decider armed too (`jev+llm`), only what the closed-choice rung declines; `TORTOISE_S3_DISPATCH_ESCALATE=1` ALONE (`llm-escalate`), every pair the band cannot settle — no decider exists, so nothing is declined first |
+| **exact ordered normalized identity** (`_ordered_identity`) | a restatement: the same statement, in the same order, is an entailment and costs no call |
+| **the unified FOUR-way question** (`contradiction` / `replacement` / `entailment` / `neutral`) — to whichever rung answers (`jev` decider, or `escalate`) | everything the two guards above cannot settle; `replacement` maps back to `NLI_SUPERSEDE` |
+| **the provenance invariant, in code** (not a prompt) | a `replacement` across two DIFFERENT sources is downgraded to `contradiction` (`#14924` owner ruling) |
 | nothing answers | `held` — reported, never guessed, writes nothing |
+
+⛔ **Two legs that used to be rows here are GONE, and reading them as present is how a
+missed contradiction gets "fixed" by re-adding them:** the mechanical band's
+restatement / localised-refutation test, the change-word → `replacement` rule, and the
+`#15646` attribution leg (what each claim is ABOUT, decided with NO model). The `#14911`
+audit measured the attribution leg alone losing **27 of 30 legitimate real-captured
+contradictions**, because it answered before the model was asked. The paragraphs further
+down that describe those legs are HISTORY and are bannered as such.
 
 Hard guards, in code and never in a prompt:
 
@@ -29,10 +37,12 @@ Hard guards, in code and never in a prompt:
   the dates fall and however good the sources are.
 - **A *taste* is not a hedge.** A *taste* is different — see the owner ruling below: an
   opinion of quality is an encoded requirement, so "elegant" and "cluttered" about the
-  same design IS a disagreement the product records. The other half of that guard —
-  **hedges and reports of what a source said → `nothing`** — is now IN the shipped path
-  as the attribution leg (`#15646`); see "The ATTRIBUTION leg" below for what it decides
-  and the two false alarms it leaves.
+  same design IS a disagreement the product records. ⛔ The other half of that guard —
+  **hedges and reports of what a source said → `nothing`** — is the **MODEL's** judgement
+  now, not a rule: the `#15646` attribution leg that used to decide it in code is gone
+  (and it is precisely the leg that swallowed "was believed to be capped"). Rule 3 of
+  the confirm prompt is where the judgement is steered; the eval's `report-0NN` cases are
+  where it is measured.
 
 ## Bands
 
@@ -164,8 +174,9 @@ against the offered set, so the proposal cannot become the answer by default.
 
 ⚠️ **HISTORICAL, kept because they are the record of how this seam got here** — the rows
 below were measured on the RETIRED matcher and are not reproducible from this tree
-(neither its `none` nor its armed behaviour exists any more). The mechanism names `jev`,
-`llm` and `jev+llm` still run, but they now pose the four-way question:
+(neither its `none` nor its armed behaviour exists any more). The mechanism NAMES `jev`,
+`llm` and `jev+llm` still run and now pose the four-way question, but no row below
+measures that: they are the old matcher's output under those three names.
 `jev           16/17     10/10       2/56       7     72          -  unpriced   17-32 s`
 `llm           15-16/17  10/10       2/56       7     72    0.00148    priced   48-53 s`
 `jev+llm       16/17     10/10       2/56       7     72          -  unpriced   18-31 s`
@@ -173,8 +184,11 @@ below were measured on the RETIRED matcher and are not reproducible from this tr
 ⛔ **`llm-escalate` IS THE SHIPPED DEFAULT** (`#15629`, owner decision on
 `#14924` option B), and the paragraph below is the RETIRED matcher's measurement of it —
 read the table above for the current seam: `TORTOISE_S3_DISPATCH_ESCALATE` resolves ON when unset and the
-explicit `=0` is the escape hatch. **That row is the one to quote for a capture**;
-`jev+llm` is what both flags arm, and `llm` is a slot no production flag wires. The
+explicit `=0` is the escape hatch. ⛔ **The row to quote for a capture is the
+`llm-escalate` row in the CURRENT table (`13-15/17`, `11/11`, `5/55`, `124-125` calls,
+`$0.0087`), NOT the 24-call figure in this historical paragraph** — an earlier cut of
+this sentence pointed at the retired row and so understated the shipped default's cost
+~18x. `jev+llm` is what both flags arm, and `llm` is a slot no production flag wires. The
 re-measured row at the head this became the default: **15–16/17 caught, 10/10
 replaced, 2 false alarms (both `subjective-003/004`, the aesthetic pairs the `#14924`
 ruling says ARE correctly recorded), 24 calls, `$0.00049`, ~19 s** — the two catch

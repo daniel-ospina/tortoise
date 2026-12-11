@@ -244,8 +244,8 @@ def batch_for(case: dict) -> dict:
     """ONE case as the capture batch the dispatch reads (two assertions).
 
     ⛔ ``source_ref`` CARRIES THE CASE'S ``author`` FIELD, and without it that
-    dimension is inert: ``_triage_one``'s state leg asks ``_same_source`` whether the
-    two sides have the standing a replacement needs, and an unlabelled pair takes
+    dimension is inert: ``_triage_one``'s provenance guard asks ``_same_source`` whether
+    the two sides have the standing a replacement needs, and an unlabelled pair takes
     that function's BOTH-UNSTATED arm (True — an assumption, in its own words), so
     all six ``author: different`` cases could be replaced as if one source had said
     both. Labelling them is what makes the three replacements demonstrate the
@@ -256,7 +256,9 @@ def batch_for(case: dict) -> dict:
     # ⛔ A CASE THAT MEANS TWO DISTINCT IDENTITIES DECLARES THEM (``values``), and the
     # declaration is carried the way a CAPTURE BATCH carries it — on each point's
     # ``about_entities``, which ``connection_dispatch._assertion_rows`` folds into
-    # ``row["names"]`` and ``_attribution_decides`` reads as the pair's ``known_names``.
+    # ``row["names"]`` for ``constraint_incompatibility.check_pair(subjects=…)`` to read.
+    # ⛔ NOT ``_attribution_decides``: that leg is RETIRED with ``#15646`` — naming it here
+    # would tell a reader the claim-attribution rule still consumes this field.
     # *"the office is in Lisbon"* / *"… in Porto"* is a CONFLICT only with that evidence:
     # capitalisation is not evidence of two distinct identities, which is why an
     # unresolved value abstains (and why *"… in Lisbon"* / *"… in Portugal"* no longer

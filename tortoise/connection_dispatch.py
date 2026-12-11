@@ -250,8 +250,11 @@ ANSWER_FILLER: frozenset[str] = frozenset({
     "since", "that", "which", "caused", "causes", "due",
     # ⛔ ``substance`` is a HEDGE QUALIFIER, not content (#15645 class (ii)): *"unchanged
     # **in substance**"* says HOW unchanged the value is, not what the value is. A hedge
-    # is not part of the answer ANYWHERE, which is what makes it this set's business; the
-    # band's half is pinned by ``test_a_HEDGE_is_not_part_of_the_answer``.
+    # is not part of the answer ANYWHERE, which is what makes it this set's business.
+    # ⛔ The band's half of that used to be pinned by ``test_a_HEDGE_is_not_part_of_the_answer``,
+    # which this change DELETED with the arm it tested: left as a citation it would assert
+    # coverage nothing provides. What still reads this set is ``stated_opposition``'s
+    # localisation (the write door), and the model now owns the hedge judgement.
     "substance",
 })
 

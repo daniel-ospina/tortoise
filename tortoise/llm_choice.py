@@ -282,11 +282,13 @@ def is_nli_choice(offered: Sequence[str]) -> bool:
     label is still this question — measured at review head: without this, a five-label
     offer fell to the generic prompt and a ``contradiction`` came back **unconfirmed**
     (1 call), the same fail-open shape as the spelling axis, one dimension over.
-    ⛔ NO CALLER IN THIS TREE OFFERS THAT SHAPE TODAY: ``_triage_one`` passes the four
+    ⛔ NO **PRODUCTION** CALLER OFFERS THAT SHAPE TODAY: ``_triage_one`` passes the four
     labels, and the candidate-name choices append ``NONE`` to a DIFFERENT question
-    (they are not the four-way one, so they never reach Stage 2). This branch is
-    therefore protection for a future or alternate caller, stated as such rather than
-    as a description of what ``connection_dispatch`` already does.
+    (they are not the four-way one, so they never reach Stage 2). The one offer in the
+    tree is the ``with-escape-label`` row of
+    ``tests/test_14198_hybrid_seam.py::TestTheTwoStageJudge``, which keeps this branch
+    live; beyond that it is protection for a future or alternate caller, stated as such
+    rather than as a description of what ``connection_dispatch`` already does.
 
     A two-label or three-label question — every unit test's stub, ``impl``'s
     ``["supports", none]``, the legacy three-label NLI set — is NOT one, and keeps the
