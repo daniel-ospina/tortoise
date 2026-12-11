@@ -25,7 +25,6 @@ read from the map and from the typing, and the two synthetic modules carry the s
 """
 from __future__ import annotations
 
-import ast
 import importlib.util
 import os
 import re
@@ -102,50 +101,51 @@ def test_the_pinned_base_still_derives_the_whole_batch():
     entries = privatise.rename_map(rev=privatise.SWEEP_BASE)
     assert [e.name for e in entries], "the pinned base derived an EMPTY map — `--check` is vacuous"
     assert len(entries) == privatise.SWEEP_NAMES
-    assert privatise.SWEEP_NAMES == 67, (
-        "SWEEP_NAMES is the non-vacuity floor; changing it is a deliberate re-pin, not drift. "
-        "67 since #15842 renamed `mine_knowledge_from_session` -> `ingest_knowledge` in "
-        "`tortoise/__all__.py`: the map is `public methods @ SWEEP_BASE` minus the CURRENT "
-        "declaration, so a name leaving the approved set JOINS it without any code moving.")
+    assert privatise.SWEEP_NAMES == 66, (
+        "SWEEP_NAMES is the non-vacuity floor; changing it is a deliberate re-pin, not drift")
     assert len({e.private for e in entries}) == len(entries), "two names share a private spelling"
 
 
-def test_every_declared_probe_still_matches_a_typed_reference():
-    """NON-VACUITY of `DELIBERATE_PROBES`: an allowance that outlives its reference is a blanket
-    exemption waiting to happen.
+#: A three-line `TortoiseSDK` for the coupling arm below: valid for `ast`, no imports, no git.
+_COUPLING_SDK_SRC = "class TortoiseSDK:\n    def update(self):\n        pass\n"
 
-    The sweep skips a declared reference, so an entry whose reference was repaired or deleted
-    exempts NOTHING today — and would silently exempt the next identical shape written into the
-    same file, which is exactly the suppression the #14125 gate's `_INTENTIONAL` refuses. So each
-    entry must still match a reference the SAME machinery the sweep uses finds: the file's AST,
-    the rendered expression, and `receiver_is_sdk`. Text-matching would be cheaper and wrong — a
-    docstring that spells the expression is not the reference the allowance was granted for.
 
-    Lives in the suite, not in `--check`, because these arms are what a stubbed `main()` fixture
-    cannot reach: `_stub_walk` points `ROOT` at a tmp tree, on which every declared probe would
-    read as stale. The `tier1`/core selection runs this file on every PR, so an orphaned
-    allowance reds the matrix the same way the sibling arm does.
+def test_the_map_derives_the_approved_set_at_the_SAME_revision_as_the_sdk(monkeypatch):
+    """⛔ THE COUPLING (#15860): a base-derived map must not be half-baseline, half-working-tree.
+
+    `rename_map(SWEEP_BASE)` asks what the sweep was applied WITH. It therefore reads the SDK
+    `TortoiseSDK` source at the pinned base — and it must read the DECLARED approved set there
+    too. Pairing the pinned source with the WORKING TREE's set makes the map's SIZE a function
+    of unrelated merges: `#15842` renamed one approved name
+    (`mine_knowledge_from_session` -> `ingest_knowledge`, row 16), the base's 66 became 67, and
+    `--check` refused `VACUOUS CHECK` (exit 2) on `main` and on every open PR — while
+    `SWEEP_NAMES == 66` was still the right number. A re-pin to 67 would have doubled the
+    re-pin treadmill; the constant was correct and the derivation was not.
+
+    Discrimination: the approved set is stubbed REVISION-SENSITIVELY — `update` is approved at
+    the base and not in the working tree — so the map's CONTENT says which revision it was read
+    at. Before the fix `off_surface_names` asked for the set with NO revision, took the
+    working-tree answer, and reported `update` as off-surface at the base: RED. After it the
+    base-derived map is empty, because the base approved the only public method it has.
+    Hermetic on purpose (stubbed source, stubbed declaration): no git object, no network, no
+    shallow-clone skip. ⛔ Asserts the MAP, never the spy's recorded argument: unapproved names
+    are the output this guards, and a refactor that resolves the set once in `rename_map` and
+    threads it down must not red a behavioural test.
     """
-    seen: set[tuple[str, str]] = set()
-    for rel, expr in privatise.DELIBERATE_PROBES:
-        path = privatise.ROOT / rel
-        if not path.exists():  # pragma: no cover — a deleted file is a stale allowance too
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        typing_ = privatise.sdk_typing(tree)
-        standins = privatise.sdk_standin_classes(tree, {})
-        for node in ast.walk(tree):
-            if (isinstance(node, ast.Attribute)
-                    and f"{ast.unparse(node.value)}.{node.attr}" == expr
-                    and privatise.receiver_is_sdk(
-                        node.value, typing_, standins, False, node.lineno)):
-                seen.add((rel, expr))
-    stale = sorted(key for key in privatise.DELIBERATE_PROBES if key not in seen)
-    assert not stale, (
-        "these `DELIBERATE_PROBES` entries no longer match a typed reference — delete each one "
-        f"in the commit that repaired it (an allowance that outlives its reference lets a "
-        f"future identical shape through unremarked): {stale}"
+    monkeypatch.setattr(privatise, "_sdk_source", lambda rev=None: _COUPLING_SDK_SRC)
+    monkeypatch.setattr(
+        privatise, "approved_methods", lambda rev=None: {"update"} if rev else set()
     )
+    assert privatise.rename_map(rev="deadbeefcafe") == [], (
+        "the base approved `update`, so a base-derived map is EMPTY; a non-empty one read the "
+        "approved set from the working tree — a cross-time difference")
+    assert [e.name for e in privatise.rename_map()] == ["update"], (
+        "the working tree approves nothing here, so `update` IS off-surface and the map must "
+        "report it — otherwise this arm cannot tell the two revisions apart")
+    assert privatise.off_surface_names(rev="deadbeefcafe") == [], (
+        "`rev` ALONE must read both halves there: with `src` omitted the SDK source must come "
+        "from the same revision, not from the working tree — otherwise the half-baseline answer "
+        "this arm exists to forbid is still one argument away")
 
 
 def test_reading_the_approved_set_does_not_shadow_the_package_star_import():
@@ -2703,8 +2703,8 @@ def test_a_tool_only_diff_selects_this_suite(tmp_path):
     scope-local typing arms and the refspec arms — the WHOLE suite is unselected, so the
     list is illustrative rather than exhaustive. ⛔ `--check` covers only PART of the floor:
     it compares the DERIVED map's size against `SWEEP_NAMES` (`VACUOUS CHECK`, exit 2, on every
-    PR), so a re-pin that moved `SWEEP_BASE` and `SWEEP_NAMES` together (67 -> 60) stays green
-    there. The literal `SWEEP_NAMES == 67` assertion, and the map/private-spelling assertions of
+    PR), so a re-pin that moved `SWEEP_BASE` and `SWEEP_NAMES` together (66 -> 60) stays green
+    there. The literal `SWEEP_NAMES == 66` assertion, and the map/private-spelling assertions of
     `test_the_pinned_base_still_derives_the_whole_batch`, are NOT recovered by this row — that
     arm is `_base_is_readable`-gated on `SWEEP_BASE`, so it SKIPS on the `fetch-depth: 1`
     `test` job the row selects, and those assertions run only at depth 0.

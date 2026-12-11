@@ -108,48 +108,7 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: Non-vacuity of the map: `SWEEP_BASE` holds this many off-surface methods, and a check that
 #: derived a different number is answering about a different tree. A count that silently went to
 #: zero is the vacuous pass again, one level up.
-#:
-#: ⛔ THE NUMBER IS `public methods @ SWEEP_BASE` MINUS `tortoise/__all__.py @ HEAD`, so its SOURCE
-#: side is frozen at the pin while its DECLARATION side moves with every owner-approved surface
-#: rename. That is the coupling to know before re-pinning: a name leaving `__all__` does not
-#: privatise anything, it joins the map, and `--check` then reds every live typed reference to it.
-#: 67 since #15842 (2026-12-10) renamed the approved `mine_knowledge_from_session` to
-#: `ingest_knowledge` in `__all__`: the pinned base still holds a public `def
-#: mine_knowledge_from_session`, so that name is no longer approved and enters the map. Five
-#: `docs/evidence/*` runners still CALLED it (they raise `AttributeError` with a migration hint at
-#: runtime — #14125's own gate was telling the same story) and were repaired to the approved
-#: `ingest_knowledge` in the commit that re-pinned this; the sixth reference is the deliberate
-#: probe recorded in `DELIBERATE_PROBES` below.
-SWEEP_NAMES = 67
-
-#: References that are ABOUT a retirement rather than calls through it, keyed by
-#: `(repo-relative path, the expression the sweep renders)` — the same key shape the #14125 gate's
-#: `_INTENTIONAL` uses, and recorded in BOTH maps deliberately: the two gates ask different
-#: questions about the same line ("is this reference still spelled publicly" vs "does this call a
-#: deleted door"), so neither can answer for the other.
-#:
-#: ⛔ NOT A SUPPRESSION LIST. Each entry must STILL MATCH a typed reference in its file, or
-#: `tests/test_sdk_privatise_sweep.py::test_every_declared_probe_still_matches_a_typed_reference`
-#: reds naming it. That arm lives in the SUITE and not in `--check` on purpose: `--check`'s own
-#: fixtures (`_stub_walk`) point `ROOT` at a temporary tree, on which every declared probe would
-#: read as stale, and the suite is selected by the `CORE_ALSO` row for a diff that touches this
-#: file, so it runs on exactly the PRs that could orphan an entry. An allowance that outlives its
-#: reference lets a future identical shape through unremarked, which is how a deliberate exception
-#: rots into a blanket exemption; a NEW entry therefore costs an edit that says why, exactly like
-#: the residue re-pins above.
-DELIBERATE_PROBES: dict[tuple[str, str], str] = {
-    (
-        "tests/test_15761_ingest_knowledge.py",
-        "sdk.mine_knowledge_from_session",
-    ): (
-        "`with pytest.raises(AttributeError, match=\"ingest_knowledge\"): _ = sdk.<retired>` — "
-        "#15761's regression guard that the retired DOOR is gone and names its replacement. The "
-        "retired spelling is the SUBJECT of the assertion, not a call through it; the probe must "
-        "go through an INSTANCE (`sdk.`), because the migration hint is raised by the class's "
-        "`__getattr__` and `type(sdk)` would bypass it and lose the assertion's real content."
-    ),
-}
-
+SWEEP_NAMES = 66
 
 #: The residue the sweep REFUSED to guess at, pinned as `(rows, digest)` over the sorted rows so
 #: that a NEW untyped shape — the ordinary-word receivers (`x.query`, `x.update`, `x.delete`) that
@@ -2470,15 +2429,38 @@ _SDKISH = re.compile(r"(?i)(?:^|_)sdk\d*(?:_|$)")
 DECLARATION = ROOT / "tortoise" / "__all__.py"
 
 
-def approved_methods() -> set[str]:
-    """The owner-approved set, read from the declaration — never re-typed here."""
-    import importlib.util
+def approved_methods(rev: str | None = None) -> set[str]:
+    """The owner-approved set, read from the declaration — never re-typed here.
 
-    spec = importlib.util.spec_from_file_location("_sweep_approved_declaration", DECLARATION)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return set(module.__all__) - {"Tortoise"}
+    `rev` reads the declaration AT THAT REVISION, and anything derived from the pinned
+    `SWEEP_BASE` must pass it (#15860). `rename_map(SWEEP_BASE)` asks what the sweep was
+    applied WITH, so pairing the pinned SDK source with the WORKING TREE's approved set made
+    the map's size a function of unrelated merges: `#15842` renamed one approved name
+    (`mine_knowledge_from_session` -> `ingest_knowledge`, row 16), the base's 66 became 67,
+    and `--check` refused `VACUOUS CHECK` on `main` and on every open PR. `None` keeps the
+    working tree, which is the shape every CURRENT-tree grader (`sdk_standin_classes`) wants.
+    """
+    if rev is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("_sweep_approved_declaration", DECLARATION)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return set(module.__all__) - {"Tortoise"}
+    namespace: dict[str, object] = {}
+    exec(compile(_declaration_source(rev), f"<{DECLARATION.name}@{rev}>", "exec"), namespace)
+    return set(namespace["__all__"]) - {"Tortoise"}
+
+
+def _declaration_source(rev: str) -> str:
+    """`tortoise/__all__.py` at `rev` (a git revision)."""
+    out = subprocess.run(
+        ["git", "show", f"{rev}:tortoise/__all__.py"], cwd=ROOT, capture_output=True, text=True
+    )
+    if out.returncode != 0:
+        raise SystemExit(f"cannot read tortoise/__all__.py at {rev!r}: {out.stderr.strip()}")
+    return out.stdout
 
 
 def _sdk_source(rev: str | None = None) -> str:
@@ -2527,9 +2509,16 @@ def class_bindings(src: str | None = None) -> dict[str, str]:
     return out
 
 
-def off_surface_names(src: str | None = None) -> list[str]:
-    """Public methods on `TortoiseSDK` that are NOT on the approved surface."""
-    approved = approved_methods()
+def off_surface_names(src: str | None = None, rev: str | None = None) -> list[str]:
+    """Public methods on `TortoiseSDK` that are NOT on the approved surface.
+
+    `rev` is the revision BOTH halves are read at. The SDK source is normally passed in as `src`
+    from that same revision; when `src` is omitted it is read AT `rev`, so the two halves can never
+    come from different trees — the cross-time difference #15860 removed.
+    """
+    if src is None and rev is not None:
+        src = _sdk_source(rev)
+    approved = approved_methods(rev)
     public = {
         n.name
         for n in class_body(src).body
@@ -2559,7 +2548,7 @@ def rename_map(rev: str | None = None) -> list[Entry]:
     src = _sdk_source(rev)
     bindings = class_bindings(src)
     out = []
-    for name in off_surface_names(src):
+    for name in off_surface_names(src, rev):
         plain = "_" + name
         if plain in bindings:
             out.append(Entry(name, plain + COLLISION_SUFFIX, True))
@@ -3312,14 +3301,6 @@ def edits_for(path: Path, rmap: dict[str, str], src: str | None = None) -> FileE
     except SyntaxError:
         return FileEdits([], [], [], Counter({"<<syntax-error>>": 1}))
     in_sdk = path.resolve() == SDK_SRC.resolve()
-    # Same identity the allowance map is keyed by — repo-relative, POSIX-spelled, so the key does
-    # not move with the caller's cwd or with the platform's separator. A path OUTSIDE `ROOT` (a
-    # unit fixture passing a tmp file, an in-memory `src` override) has no allowance key: nothing
-    # can be declared against it, so it simply matches none.
-    try:
-        rel = path.relative_to(ROOT).as_posix()
-    except ValueError:
-        rel = path.as_posix()
     standins = sdk_standin_classes(tree, rmap)
     typing = sdk_typing(tree)
     ranges = _class_ranges(tree)
@@ -3338,12 +3319,6 @@ def edits_for(path: Path, rmap: dict[str, str], src: str | None = None) -> FileE
     for node in ast.walk(tree):
         # ── attribute accesses ────────────────────────────────────────────────
         if isinstance(node, ast.Attribute) and node.attr in rmap:
-            if (rel, f"{ast.unparse(node.value)}.{node.attr}") in DELIBERATE_PROBES:
-                # A declared probe OF the retirement, not a call through it (`DELIBERATE_PROBES`).
-                # Checked before the receiver is typed: an untyped spelling of the same probe is
-                # the same deliberate reference, and it would otherwise land in the residue as a
-                # row nobody can act on.
-                continue
             in_class = in_sdk and _in_sdk_class(node.lineno, ranges)
             if not receiver_is_sdk(node.value, typing, standins, in_class, node.lineno):
                 _residue(f"{ast.unparse(node.value)[:40]}.{node.attr}", node.lineno)
