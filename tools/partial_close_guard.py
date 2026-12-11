@@ -77,8 +77,10 @@ Exit codes (the same vocabulary the reader uses)
 ------------------------------------------------
     0  nothing to do — not closed / closed-not-planned / no closing PR / claim complete /
        already handled by a previous run
-    3  a partial close was found — REOPENED (or WOULD_REOPEN under `--dry-run`)
-    2  UNMEASURED — a `gh` read or write failed, so no verdict was reached. NEVER a pass.
+    3  a partial close was found — REOPENED, or STOOD DOWN (a second close, noted and NOT reversed;
+       or, under `--dry-run`, what would have happened)
+    2  UNMEASURED — a `gh` read or write failed, or the closed issue's own rows could not be read,
+       so no verdict was reached. NEVER a pass.
 
 Usage
 -----
@@ -414,10 +416,31 @@ def evaluate(issue: int, repo: str | None) -> Decision:
                                 f"ref(s) are older merges)"))
 
     # One `gh issue view` for the issue's own rows/criteria, via the reader's own composition.
-    scope = lint.read_scope([issue], repo)
+    #
+    # ⛔ A FAILED READ HERE IS UNMEASURED, NOT "NOTHING TO DO" (review P2, #15887). `read_scope`
+    # CATCHES its own `Unmeasurable` and returns `{issue: None}` on purpose (one bad ref must not
+    # abort a whole sweep); `classify_partial_close` then counts `unread` and produces NO finding. So
+    # without this guard a rate-limited second read — the first read succeeded, the rows read did not
+    # — fell into the `not flagged` arm below: rc 0, GREEN in the workflow, and a detail sentence
+    # claiming a comparison against "the issue's own artifacts" that never happened. That is the one
+    # shape this file exists to refuse. The reader already distinguishes `unread` from `abstained`;
+    # this arm is what stops the distinction being discarded.
+    scope_notes: list[str] = []
+    scope = lint.read_scope([issue], repo, scope_notes)
+    if not scope.get(issue):
+        raise lint.Unmeasurable(
+            "the closed issue's own rows/criteria could NOT be read, so the claim cannot be "
+            "compared — " + ("; ".join(scope_notes) or "`read_scope` returned no scope"))
     flagged: list[tuple[int, lint.Finding]] = []
     for pr in closing:
-        found, _stats = lint.classify_partial_close(pr.body, pr.number, scope, repo)
+        found, stats = lint.classify_partial_close(pr.body, pr.number, scope, repo)
+        if stats.get("unread"):
+            # The belt to the braces above: the same condition measured on the classification's own
+            # counters rather than on the scope dict, so a future change to `read_scope`'s return
+            # shape cannot re-open the hole quietly.
+            raise lint.Unmeasurable(
+                f"PR #{pr.number} closed issue #{issue} but the issue could not be read for the "
+                f"row comparison (unread=1) — no verdict was reached")
         flagged.extend((pr.number, f) for f in found)
     if not flagged:
         # `clean`, `abstained` and `ambiguous` all land here ON PURPOSE: an issue that declares no

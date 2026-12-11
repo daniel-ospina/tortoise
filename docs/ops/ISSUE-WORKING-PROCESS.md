@@ -123,7 +123,7 @@ IN FLIGHT: <ids> — branch <b> — box <c> — since <UTC>
 | Does a PR claim an issue that nothing resolves? | `tools/issue_process_lint.py` | **advisory: rc 0 clean / 3 findings / 2 unmeasured** |
 | Does an issue with WIP have a `## Satisfies` checklist? | `tools/issue_process_lint.py` | **advisory: same codes** |
 | Does a `Closes` resolve an issue whose own rows it has not all claimed? | `tools/issue_process_lint.py --arm pr-partial-close` | **advisory: same codes; MOUNTED warn-only on `.github/workflows/closes-coherence.yml`** |
-| Did a merge close a multi-row issue claiming only some of its rows? | `tools/partial_close_guard.py` | **writer (not a check): rc 0 nothing to do / 3 reopened (or would, under `--dry-run`) / 2 unmeasured; MOUNTED on `.github/workflows/partial-close-guard.yml` (`issues: closed`)** |
+| Did a merge close a multi-row issue claiming only some of its rows? | `tools/partial_close_guard.py` | **writer (not a check): rc 0 nothing to do / 3 a partial close found — REOPENED, or STOOD DOWN on a second close (a note; nothing reversed) / 2 unmeasured; MOUNTED on `.github/workflows/partial-close-guard.yml` (`issues: closed`)** |
 | Has the surface actually moved toward its target? | `tools/surface-target-check.py` | refusal-capable (exit 1) |
 
 **“Advisory” is a property of the WIRING, not of the exit code.** The tool exits **3** when it finds
@@ -142,8 +142,9 @@ carry a `## Satisfies` checklist and 1 declares ≥2 row headings, so a green st
 
 ⚠️ **A WARNING ON A MERGED PR IS READ BY NOBODY, so the third arm has a WRITER half** (#13946,
 proposal 3). `tools/partial_close_guard.py` is mounted on its own workflow
-(`.github/workflows/partial-close-guard.yml`, trigger `issues: closed`) and is the only surface in the
-repo with `issues: write`. It:
+(`.github/workflows/partial-close-guard.yml`, trigger `issues: closed`) and is the only workflow that
+reaches a CLOSED issue with `issues: write` — the read-only PR path grants none (`closes-coherence.yml`
+stays `contents/pull-requests/issues: read`), which is the claim its header makes. It:
 
 1. finds the PRs GitHub recorded as closing the issue, and keeps only the one whose **merge time
    coincides with `closedAt`** — the ref list is stale-prone (measured: `#13036` still lists `#13886`,
@@ -155,9 +156,11 @@ repo with `issues: write`. It:
    issue anyway, and what to write instead (`Satisfies #N: <ids>` + `Refs #N` until the last row).
 
 The reopen comment carries a machine-readable marker, so a re-run is idempotent and **a second close
-is deferred to** (one note, then silence). A failed read or write is `rc 2` and the job is RED — the
-issue may still be wrongly closed, and a guard that cannot verify a close must never look like one
-that verified it. ⚠️ Its dominant outcome is `claim-complete-or-unanswerable`, so a green run means
+is deferred to** (one note, then silence). A failed read or write is `rc 2` and the job is RED — **including a failure to read the CLOSED
+ISSUE's own rows**, which the reader reports as `unread` and which this writer refuses to fold into
+"nothing to reopen" — the issue may still be wrongly closed, and a guard that cannot verify a close
+must never look like one that verified it. ⛔ `rc 3` covers BOTH mutations: a reopen, and the
+stand-down note on a second close (which reverses nothing). ⚠️ Its dominant outcome is `claim-complete-or-unanswerable`, so a green run means
 "no partial close could be PROVED here", never "every close was verified".
 
 ```bash

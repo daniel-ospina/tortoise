@@ -209,12 +209,17 @@ def test_an_issue_that_declares_no_rows_is_unanswerable_not_flagged(seam):
     assert fake.writes == []
 
 
-@pytest.mark.parametrize("state,reason", [("OPEN", "REOPENED"), ("CLOSED", "NOT_PLANNED")])
+@pytest.mark.parametrize("state,reason", [("OPEN", None), ("CLOSED", "NOT_PLANNED")])
 def test_a_close_this_guard_cannot_act_on_is_a_no_op(seam, state, reason):
     """A re-run after our own reopen (OPEN), and a deliberate `NOT_PLANNED` close.
 
     The first is the idempotency that makes a redelivered event harmless; the second is the arm that
     keeps the guard off duplicate / won't-fix closures, where reopening is pure friction.
+
+    ⛔ THE `OPEN` CASE CARRIES `state_reason=None` ON PURPOSE (review P3, #15887). With
+    `state_reason="REOPENED"` the row could be satisfied by the `NOT_PLANNED` arm below it — delete
+    the `state != "CLOSED"` early return and the parametrization still passed, so the row named an
+    arm it did not test. `None` reaches the state check with no reason to fall through to.
     """
     fake = seam(state=state, state_reason=reason, refs=[13886],
                 prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)})
@@ -282,9 +287,17 @@ def test_a_quoted_or_bare_marker_does_not_disable_the_guard(seam):
     and a marker with no `pr=`/`claim=` is not a decision either. Both must leave the guard working.
     """
     bare = f"<!-- {G.MARKER_REOPEN} -->"
-    for comments in ([("someone-else", bare)],
-                     [(MARKER_LOGIN, f"Run `<!-- {G.MARKER_REOPEN} -->` to see it.")],
-                     [(MARKER_LOGIN, f"<!-- {G.MARKER_REOPEN} pr=13886 -->")]):
+    complete = f"<!-- {G.MARKER_REOPEN} pr=13886 claim=V1,V3,V4,V5,V6 -->"
+    for comments in (
+            # ⛔ THIS CASE IS THE AUTHOR ARM'S ONLY WITNESS (review P2, #15887). A COMPLETE, WELL-FORMED
+            # marker from an account that is not the poster of record: the payload rule accepts it, so
+            # without `MARKER_AUTHORS` it counts as a decision and the guard stands down. Measured —
+            # delete the author arm and this row is the one that reds; the bare-marker cases below all
+            # pass either way, which is exactly why they cannot be the pin.
+            [("someone-else", complete)],
+            [("someone-else", bare)],
+            [(MARKER_LOGIN, f"Run `<!-- {G.MARKER_REOPEN} -->` to see it.")],
+            [(MARKER_LOGIN, f"<!-- {G.MARKER_REOPEN} pr=13886 -->")]):
         fake = seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)},
                     comments=comments)
         assert _run() == G.RC_PARTIAL, comments
@@ -292,6 +305,31 @@ def test_a_quoted_or_bare_marker_does_not_disable_the_guard(seam):
 
 
 # --- failure modes ---------------------------------------------------------------------------
+def test_a_failed_ROWS_read_is_rc2_and_never_reads_as_clean(monkeypatch, capsys):
+    """⛔ THE ONE HOLE IN AN OTHERWISE FAIL-CLOSED TOOL (review P2, #15887).
+
+    `read_scope` catches its own `Unmeasurable` and returns `{issue: None}` so one bad ref cannot
+    abort a sweep — and `classify_partial_close` then counts `unread` and reports NO finding. The
+    writer discarded both, so a rate-limited SECOND read (the state read succeeded, the rows read did
+    not) fell into the `not flagged` arm: rc 0, GREEN in the workflow, and a detail sentence claiming
+    a comparison against "the issue's own artifacts" that never happened. Two arms now stop it: the
+    scope dict, and the reader's own `unread` counter.
+    """
+    fake = FakeGh(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)})
+    real = fake.__call__
+
+    def fail_only_the_rows_read(args, timeout=60):
+        if list(args)[:2] == ["issue", "view"] and "body,comments" in args:
+            raise G.lint.Unmeasurable("gh issue view -> rc=1: rate limited")
+        return real(args, timeout)
+
+    monkeypatch.setattr(G.lint, "_gh", fail_only_the_rows_read)
+    assert _run() == G.RC_UNMEASURED
+    assert fake.writes == []
+    err = capsys.readouterr().err
+    assert "UNMEASURED" in err
+
+
 def test_an_unreadable_issue_is_rc2_and_writes_nothing(monkeypatch, capsys):
     """A `gh` failure is UNMEASURED, not "nothing to do" — and it must not half-apply a reopen."""
     calls: list[list[str]] = []

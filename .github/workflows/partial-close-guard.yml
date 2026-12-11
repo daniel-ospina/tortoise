@@ -107,9 +107,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ISSUE: ${{ github.event.issue.number || inputs.issue }}
         run: |
-          # `set +e` because GitHub runs `bash -e`: without it the tool's rc=3 (a partial close that
-          # it just reopened) would abort the script before `rc=$?`, and the step would red on the
-          # SUCCESS path.
+          # `set +e` because GitHub runs `bash -e`: without it the tool's rc=3 (a partial close it
+          # handled — a reopen, or a stand-down note on a second close) would abort the script before
+          # `rc=$?`, and the step would red on the SUCCESS path.
           set +e
           python3 tools/partial_close_guard.py --issue "$ISSUE" --repo "${{ github.repository }}" \
             --annotate
