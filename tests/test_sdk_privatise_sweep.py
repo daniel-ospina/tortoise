@@ -229,6 +229,11 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         '__all__ = ["a", "b"]\n_e = exec',
         '__all__ = ["a", "b"]\nfrom builtins import exec as _e',
         '__all__ = ["a", "b"]\nimport builtins\n_f = builtins.exec',
+        # the family reached through a plainly-spelled SUBSCRIPT key — decidable, and it was
+        # measured answering a stale, count-preserving set; only a runtime-COMPUTED key
+        # (`["e" + "xec"]`) is the residual no static reader can close
+        '__all__ = ["a"]\nimport builtins\n_e = builtins.__dict__["exec"]',
+        '__all__ = ["a"]\n_e = __builtins__["exec"]',
         # a chained assignment leaves a SECOND handle on the same list, which this reader
         # cannot follow: `_alias[0] = "z"` gives exec `{"z"}` where the replay answers `{"a"}`
         '__all__ = _alias = ["a"]',
