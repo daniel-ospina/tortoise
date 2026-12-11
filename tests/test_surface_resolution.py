@@ -431,9 +431,9 @@ def test_live_mcp_surface_registers_every_entry():
     (residual 3, #3905 — the public swap was measured and REJECTED): the public
     call applies the instance's transforms, and ``create_http_app()`` attaches
     ``_HTTPToolFilter`` to this shared module-level ``mcp``, so under the test
-    lane ``list_tools()`` returns 24 of 27 — missing exactly the 3
+    lane ``list_tools()`` returns 26 of 29 — missing exactly the 3
     ``http_policy=False`` entries this assertion must see. ``_list_tools()``
-    resolves the components without transforms and returns 27. The private-API
+    resolves the components without transforms and returns 29. The private-API
     coupling is deliberate and pinned by
     ``test_live_surface_dependency_tripwire``.
 
@@ -478,13 +478,13 @@ def test_live_mcp_tools_are_callable():
 # The live-surface assertions resolve the registration surface through
 # fastmcp's PRIVATE ``FastMCP._list_tools()``, because the public
 # ``list_tools()`` applies the ``_HTTPToolFilter`` that ``create_http_app()``
-# attaches to this shared instance (measured: 24 of 27). Three facts about the
+# attaches to this shared instance (measured on 4.2.7: 26 of 29). Three facts about the
 # private method are load-bearing: it stays present, it stays async on a
 # ``FastMCP`` instance, and each returned tool exposes ``.name`` and ``.fn``. A
 # fastmcp upgrade can change any of them, and the breakage would present as a
 # guard that resolves nothing rather than as a dependency error — so the version
 # below is a deliberate TRIPWIRE, not a pin on the dependency.
-_FASTMCP_VERIFIED_VERSION = "4.2.6"
+_FASTMCP_VERIFIED_VERSION = "4.2.7"
 
 
 def test_live_surface_dependency_tripwire():
@@ -494,8 +494,8 @@ def test_live_surface_dependency_tripwire():
     in the comment above are what the live-surface assertions rest on, and a
     silent change to any of them would otherwise turn those assertions into
     no-ops. On a red here, re-verify the facts AND re-measure the public/private
-    split (``list_tools()`` vs ``_list_tools()``, 24 vs 27 expected on this
-    tree), then move ``_FASTMCP_VERIFIED_VERSION`` and this test together.
+    split (``list_tools()`` vs ``_list_tools()``, 26 vs 29 measured on this
+    tree at 4.2.7), then move ``_FASTMCP_VERIFIED_VERSION`` and this test together.
     """
     import fastmcp
 
