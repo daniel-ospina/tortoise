@@ -19786,6 +19786,12 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         ("!success()", False),
         ("always() && !cancelled()", False),   # house rule, safe, one spelling only
         ("!cancelled() || failure()", False),  # house rule: a disjunction cannot be certified
+        # ⛔ THE `||` ARM IS LOAD-BEARING AND ONLY THIS ROW PINS IT (#15865 cycle 12,
+        # P3; measured). The row above does NOT: with the arm neutered that spelling is
+        # still refused, as `not-negated`. `&&` binds tighter than `||`, so
+        # `!cancelled() && x || y` is `(!cancelled() && x) || y` — TRUE on a cancelled run
+        # whenever `y` is — and it certifies the moment the arm is deleted.
+        ("!cancelled() && x || y", False),
         # cycle-10 additions: the redundant-grouping and success-equivalence fail-opens.
         ("!((cancelled()))", True),             # redundant grouping is the SAME term
         ("((!cancelled()))", True),
