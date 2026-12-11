@@ -21,7 +21,7 @@ At this head (`#14198`) exactly four legs decide, in this order, and nothing els
 | **the provenance invariant, in code** (not a prompt) | a `replacement` across two DIFFERENT sources is downgraded to `contradiction` (`#14924` owner ruling) |
 | nothing answers | `held` — reported, never guessed, writes nothing |
 
-⛔ **Two legs that used to be rows here are GONE, and reading them as present is how a
+⛔ **Three legs that used to be rows here are GONE, and reading them as present is how a
 missed contradiction gets "fixed" by re-adding them:** the mechanical band's
 restatement / localised-refutation test, the change-word → `replacement` rule, and the
 `#15646` attribution leg (what each claim is ABOUT, decided with NO model). The `#14911`
@@ -40,9 +40,9 @@ Hard guards, in code and never in a prompt:
   same design IS a disagreement the product records. ⛔ The other half of that guard —
   **hedges and reports of what a source said → `nothing`** — is the **MODEL's** judgement
   now, not a rule: the `#15646` attribution leg that used to decide it in code is gone
-  (and it is precisely the leg that swallowed "was believed to be capped"). Rule 3 of
-  the confirm prompt is where the judgement is steered; the eval's `report-0NN` cases are
-  where it is measured.
+  (and it is precisely the leg that swallowed "was believed to be capped"). Rules 1-2 of
+  the confirm prompt (compatible-both-true; witness versus official record) are where the
+  judgement is steered; the eval's `report-0NN` cases are where it is measured.
 
 ## Bands
 
@@ -125,7 +125,7 @@ printing the no-model baseline under the model's name.
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
 none           4/17      0/11       0/55      78      0          -      free  0.4-4 s
-llm-escalate  13-15/17  11/11       5/55       0   124-125  0.0087    priced   61-66 s
+llm-escalate  13-15/17  11/11      4-6/55      0   124-125  0.0087    priced   61-66 s
 ```
 
 ⛔ **RE-MEASURED AT `#14198`'s HYBRID SEAM, AND THE OLD ROWS ARE SUPERSEDED.** The
@@ -144,21 +144,36 @@ RUN COUNT IS TWO** — an earlier cut of this paragraph said "four consecutive r
 quoted an aggregate `74-76/83 = 89-92 %` that no single run produced; the row above is
 the artefact, and it is what a re-run should be compared against.
 
-The five false alarms, BY CLASS — because naming them "report-vs-world and its neighbours"
-hid the one that matters (measured, ids from the run's own `false_alarm` list):
+The false alarms, BY CLASS — the UNION over the runs on this box, because naming them
+"report-vs-world and its neighbours" hid the one that matters. ⛔ **The SET moves between
+runs as well as the count: 4, 5 and 6 were each observed for the same command on this box**
+(the `false_alarm` list is printed per run, and it is the artifact to diff — not this
+table):
 
 | case | shape | what it is |
 |---|---|---|
 | `subjective-003/004` | *"the service is fast" / "slow"* | aesthetic; the `#14924` ruling says these ARE correctly recorded as disagreements |
 | `report-005` | record vs world | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — a witness contradicting an unattributed world claim |
 | `report-015` | **record vs record** | *"the lease says the landlord pays Alice"* / *"…pays Bob"* — two witnesses, neither privileged |
-| `report-021` | **reversed-order update** | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, but the label is positional ("B updates A"), so a `replacement` here marks the FRESH value superseded |
+| `report-021` *(intermittent)* | **reversed-order update** | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, but the label is positional ("B updates A"), so a `replacement` here marks the FRESH value superseded |
+| `polarity-001` *(intermittent)* | **past-belief cue over a COMPATIBLE pair** | *"the nightly job performs hot-region compaction"* / *"the nightly job was believed to be routine maintenance"* — two DIFFERENT predicates, both true; the confirm prompt's `was believed to be X` keep-rule is meant for a belief the current reality RULES OUT, and here nothing is ruled out |
 
-⛔ `report-021` is the residual to watch, and it is named rather than tidied: the
-mechanism can express direction only as *"B replaces A"*, and nothing downstream can
-see a REVERSED answer (both points share one session window). The eval counts it as a
-false alarm, which is the honest reading; a direction check in the confirm leg is an
-open product question, filed as `#15835`, not something this corpus settles.
+⛔ `report-021` and `polarity-001` are the two residuals to watch, and both are named
+rather than tidied.
+
+* `report-021`: the mechanism can express direction only as *"B replaces A"*, and nothing
+  downstream can see a REVERSED answer (both points share one session window). A direction
+  check in the confirm leg is an open product question, filed as `#15835`.
+* `polarity-001`: the `was believed to be X` cue is a KEEP rule in the confirm prompt
+  (`llm_choice._SYSTEM_NLI_CONFIRM_REASONED` rule 5) written for *"an outdated assumption
+  ruled out by concrete current reality"*. Both sides here are true under different
+  predicates, so nothing is ruled out and the write is a false alarm. It is the same
+  belief-cue surface `#14198` opened up on purpose — the mechanism now SEES reported belief
+  where the retired parser saw `neutral` before asking — so its over-write direction is the
+  cost of the recall this PR bought, measured on the arm that matters.
+
+Neither is settled by this corpus; both are the kind of residual the eval exists to keep
+visible instead of burying.
 
 ⛔ The corpus arithmetic moved with `report-028` (its `want` is now `replace`: one
 source explicitly UPDATING its own claim over time is a supersession, and the old
@@ -219,7 +234,8 @@ current reading of the same corpus.
 ⚠️ **ONE EXCEPTION, and it is marked: a paragraph below that carries a "⛔ AT THIS HEAD"
 sentence is CURRENT there and history elsewhere.** Those sentences repair, in place, the
 claims that would otherwise send a reader to re-add a leg this change deleted (the
-`conflict-003` bullet and the no-model-path bullet are the two). Reading the banner as
+`conflict-003` bullet and the no-model-path bullet are the two CLAIM-AREAS, in three
+paragraphs). Reading the banner as
 covering them whole is how a deleted guard gets re-implemented.
 
 The 83-case row is RE-MEASURED here, and it is the two legs adding, not trading: the

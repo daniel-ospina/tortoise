@@ -1322,7 +1322,7 @@ def _s3_dispatch_escalate_enabled() -> bool:
     rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus at
     ``#14198``'s hybrid seam, **two consecutive runs** of the one command — the row the
     README holds, quoted as it holds it: **13-15/17 disagreements caught, 11/11
-    replacements, 5 false alarms of 55, 0 held, 124-125 calls, $0.0087 priced,
+    replacements, 4-6 false alarms of 55, 0 held, 124-125 calls, $0.0087 priced,
     61-66 s**. ⛔ THOSE NUMBERS ARE PER-RUN RANGES, NOT AN AGGREGATE: an earlier cut of
     this paragraph said "four consecutive runs" and quoted ``74-76/83 = 89-92 %``, which
     is not in the README and which no single run produced. ⛔ THE CALL AND COST FIGURES
@@ -1335,14 +1335,19 @@ def _s3_dispatch_escalate_enabled() -> bool:
     The false alarms, BY CLASS (the README carries the table; ids from the run's own
     ``false_alarm`` list): ``subjective-003/004`` are the aesthetic pairs the ``#14924``
     ruling says ARE correctly recorded as disagreements; ``report-005`` is record-vs-world;
-    ``report-015`` is record-vs-record; and ``report-021`` is a **reversed-order update**
-    ("the lease NOW says 1200" / "the lease says 1000") — the update cue is on A, but the
-    label is positional, so a ``replacement`` there names the FRESH value superseded.
-    ⛔ An earlier cut of this paragraph called all three "report-vs-world pairs", which was
-    wrong on two of them and buried the one that matters. ``report-021`` is a measured
-    residual: nothing downstream can see a reversed answer (both points share one session
-    window), and a direction check in the confirm leg is an open product question
-    filed as ``#15835``.
+    ``report-015`` is record-vs-record; ``report-021`` (INTERMITTENT) is a
+    **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") — the
+    update cue is on A, but the label is positional, so a ``replacement`` there names the
+    FRESH value superseded; and ``polarity-001`` (INTERMITTENT) is a **past-belief cue over
+    a COMPATIBLE pair** ("the nightly job performs hot-region compaction" / "… was believed
+    to be routine maintenance") — this prompt's rule 5 keeps ``was believed to be X`` that
+    current reality RULES OUT, and here nothing is ruled out. ⛔ An earlier cut of this
+    paragraph called the three report-class alarms "report-vs-world pairs", which was wrong
+    on two of them, and a later one pinned the count at 5 when 4 and 6 were also measured —
+    the SET moves between runs, so quote the range and diff the run's own ``false_alarm``
+    list. ``report-021`` is a measured residual: nothing downstream can see a reversed
+    answer (both points share one session window), and a direction check in the confirm leg
+    is an open product question filed as ``#15835``.
 
     The catch figures are runs of one command, not a range invented to cover a miss: the
     slot's TRIAGE asks ONCE per pair, so a non-answer falls closed to ``held``. ⚠️ Earlier
@@ -1350,9 +1355,10 @@ def _s3_dispatch_escalate_enabled() -> bool:
     ("8-9 of 11 caught with 3 false alarms", "29 calls, $0.00060", then "10 of 10
     replacements, 2 false alarms of 56, $0.00049 for 24 calls"); each was correct for its
     own mechanism and none describes this one, so they are replaced here rather than
-    carried. The row is ±1 case between runs because the triage asks ONCE per pair and the
-    provider is not deterministic - a missing answer falls closed to ``held``, so it can
-    never turn into a wrong write.
+    carried. The `caught` column moves ±1-2 cases between runs because the triage asks ONCE
+    per pair and the provider is not deterministic - a missing answer falls closed to
+    ``held``, so it can never turn into a wrong write; the false-alarm column moves too, and
+    that direction is a WRITE, not a hold, so it is the one to watch (``4-6`` measured).
 
     Arming it on a box with no chat-model key fails CLOSED at call time
     (``llm_choice.ask`` returns ``None``) and the pair stays ``held``, which writes
