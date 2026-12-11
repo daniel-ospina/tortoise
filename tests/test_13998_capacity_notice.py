@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import dataclasses
 import functools
 import json
 import logging
@@ -545,7 +544,7 @@ def test_evaluate_reads_the_gate_instruments(monkeypatch):
         calls["limits"] = org_id
         return _limits(102)
 
-    def fake_read(dimension, org_id):
+    def fake_read(dimension, org_id, **_kwargs):
         calls["read"] = (dimension, org_id)
         return _Reading(110.0)
 
@@ -572,7 +571,7 @@ def test_evaluate_sends_nothing_when_the_gauge_cannot_be_read(monkeypatch):
     """
     calls: list[tuple[str, str]] = []
 
-    def unreadable(dimension, org_id):
+    def unreadable(dimension, org_id, **_kwargs):
         calls.append((dimension, org_id))
         return None
 
@@ -682,7 +681,7 @@ def test_a_read_dimension_that_raises_is_named_in_the_closed_list(
     kept the whole file green. Two rows, one class each, for the same reason as
     the sibling above.
     """
-    def raise_on_read(dimension, org_id):
+    def raise_on_read(dimension, org_id, **_kw):
         raise exc
 
     monkeypatch.setattr("tortoise.allowance_gate.read_dimension", raise_on_read)
@@ -702,9 +701,15 @@ def test_a_raising_METER_answers_no_reading_through_the_real_seam(monkeypatch):
     ⛔ THIS PIN NEEDS A POSITIVE CONTROL, and an earlier cut of it lacked one: the
     asserted value is what the NO-RAISE state also produces, so a patch that
     silently stopped applying would leave the row green and vacuous. It therefore
-    records the meter's calls and asserts the patched meter RAN, and it patches
-    the dimension named by `cn.DIMENSION` (not a literal) so a rename there cannot
-    silently revert it to vacuity.
+    records the meter's calls and asserts the patched meter RAN.
+
+    ⛔ RETARGETED BY #15822 (review cycle 4, P2): the notice now asks
+    `read_dimension` for the CACHE-ONLY live meter rather than the declared ledger
+    meter, so the instrument under this pin is that reader's own source
+    (`graph_storage.peek_org_live_storage`). It is still the REAL seam end to end
+    (`read_dimension` → meter → this source), which is what the row exists to
+    prove: a raising instrument is converted to `None` and surfaces as
+    `no-reading`, never as a crash and never as `unreadable-reading`.
     """
     calls = []
 
@@ -712,11 +717,7 @@ def test_a_raising_METER_answers_no_reading_through_the_real_seam(monkeypatch):
         calls.append(org_id)
         raise RuntimeError("the meter read failed: HTTP 503")
 
-    patched = tuple(
-        dataclasses.replace(dim, meter=boom)
-        if dim.dimension == cn.DIMENSION else dim
-        for dim in ag.DIMENSIONS)
-    monkeypatch.setattr(ag, "DIMENSIONS", patched)
+    monkeypatch.setattr("tortoise.graph_storage.peek_org_live_storage", boom)
     assert cn.evaluate(ORG_ID, limits=_limits(102)) == (None, "no-reading")
     assert calls == [ORG_ID], (
         "the patched meter was never consulted — this row would be vacuous"
@@ -756,7 +757,7 @@ def test_one_send_per_threshold_across_repeated_passes():
     from unittest.mock import patch
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: reading["value"]):
+               lambda dimension, org_id, **_kw: reading["value"]):
         assert asyncio.run(run_pass())["sent"] == 1
         assert asyncio.run(run_pass())["sent"] == 0        # mark holds
         assert len(send.calls) == 1
@@ -778,7 +779,7 @@ def test_a_jump_past_100_sends_only_the_100_notice():
     from unittest.mock import patch
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(140.0)):
+               lambda dimension, org_id, **_kw: _Reading(140.0)):
         summary = asyncio.run(cn.sweep_pass(
             cp=cp, send=send,
             enumerate_orgs=lambda limit=None: [_org_row()]))
@@ -795,7 +796,7 @@ def test_an_already_notified_account_is_never_emailed_again():
     from unittest.mock import patch
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(103.0)):
+               lambda dimension, org_id, **_kw: _Reading(103.0)):
         summary = asyncio.run(cn.sweep_pass(
             cp=cp, send=send,
             enumerate_orgs=lambda limit=None: [_org_row(storage_notice_pct=100)]))
@@ -833,7 +834,7 @@ def test_a_finished_80_pass_pays_no_render_and_no_pre_send_reread(monkeypatch):
     from unittest.mock import patch
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(81.6)):
+               lambda dimension, org_id, **_kw: _Reading(81.6)):
         out = _pass(cp=cp, send=send,
                     enumerate_orgs=lambda limit=None: [
                         _org_row(storage_notice_pct=80)])
@@ -854,7 +855,7 @@ def test_a_failed_send_does_not_stamp_and_is_retried():
     from unittest.mock import patch
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(90.0)):
+               lambda dimension, org_id, **_kw: _Reading(90.0)):
         failing = _Sender("failed")
         out = asyncio.run(cn.sweep_pass(
             cp=cp, send=failing,
@@ -878,7 +879,7 @@ def test_a_budget_skipped_send_does_not_stamp():
     from unittest.mock import patch
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(90.0)):
+               lambda dimension, org_id, **_kw: _Reading(90.0)):
         out = asyncio.run(cn.sweep_pass(
             cp=cp, send=_Sender("skipped"),
             enumerate_orgs=lambda limit=None: [_org_row()]))
@@ -892,7 +893,7 @@ def test_an_account_without_an_address_is_not_emailed():
     from unittest.mock import patch
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(90.0)):
+               lambda dimension, org_id, **_kw: _Reading(90.0)):
         out = asyncio.run(cn.sweep_pass(
             cp=cp, send=send,
             enumerate_orgs=lambda limit=None: [_org_row(email=None)]))
@@ -1274,7 +1275,7 @@ class TestDriftAndStaleness:
         send = _Sender()
         with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
              patch("tortoise.allowance_gate.read_dimension",
-                   lambda dimension, org_id: None):
+                   lambda dimension, org_id, **_kw: None):
             out = asyncio.run(cn.sweep_pass(
                 cp=cp, send=send, enumerate_orgs=lambda: [_org_row()]))
         assert out["statuses"].get("no-reading") == 1
@@ -1413,7 +1414,7 @@ class TestSweepPass:
         from unittest.mock import patch
         with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
              patch("tortoise.allowance_gate.read_dimension",
-                   lambda dimension, org_id: _Reading(103.0)):
+                   lambda dimension, org_id, **_kw: _Reading(103.0)):
             summary = asyncio.run(cn.sweep_pass(
                 cp=cp, send=send,
                 enumerate_orgs=lambda: [_org_row(
@@ -1432,7 +1433,7 @@ class TestSweepPass:
         send = _Sender()
         with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
              patch("tortoise.allowance_gate.read_dimension",
-                   lambda dimension, org_id: _Reading(103.0)):
+                   lambda dimension, org_id, **_kw: _Reading(103.0)):
             summary = asyncio.run(cn.sweep_pass(
                 cp=cp, send=send,
                 enumerate_orgs=lambda: [_org_row(
@@ -1463,7 +1464,7 @@ class TestSweepPass:
         with patch("tortoise.quota.resolve_org_limits",
                    lambda org_id: {**_limits(102), "org_id": org_id}), \
              patch("tortoise.allowance_gate.read_dimension",
-                   lambda dimension, org_id: _Reading(103.0)):
+                   lambda dimension, org_id, **_kw: _Reading(103.0)):
             first = asyncio.run(cn.sweep_pass(
                 cp=cp, send=send, max_sends=2,
                 enumerate_orgs=lambda: [dict(r) for r in rows]))
@@ -1510,7 +1511,7 @@ class TestSweepPass:
         with patch("tortoise.quota.resolve_org_limits",
                    lambda org_id: {**_limits(102), "org_id": org_id}), \
              patch("tortoise.allowance_gate.read_dimension",
-                   lambda dimension, org_id: _Reading(103.0)):
+                   lambda dimension, org_id, **_kw: _Reading(103.0)):
             out = asyncio.run(cn.sweep_pass(
                 cp=cp, send=send, max_sends=1,
                 enumerate_orgs=lambda: [dict(r) for r in rows]))
@@ -1533,7 +1534,7 @@ class TestSweepPass:
         from unittest.mock import patch
         with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
              patch("tortoise.allowance_gate.read_dimension",
-                   lambda dimension, org_id: None):
+                   lambda dimension, org_id, **_kw: None):
             summary = asyncio.run(cn.sweep_pass(
                 cp=cp, send=send, enumerate_orgs=lambda: [_org_row()]))
         assert summary["statuses"]["no-reading"] == 1
@@ -1918,7 +1919,7 @@ def _production_send(monkeypatch, *, stale: str | None = None) -> dict:
     cp = _fake_cp(email=address)
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(90.0)):
+               lambda dimension, org_id, **_kw: _Reading(90.0)):
         return _pass(cp=cp, enumerate_orgs=lambda limit=None: [
             _org_row(email=address)])
 
@@ -2002,7 +2003,7 @@ def test_the_decision_runs_off_the_event_loop():
     from unittest.mock import patch
     with patch("tortoise.quota.resolve_org_limits", observed_limits), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(90.0)):
+               lambda dimension, org_id, **_kw: _Reading(90.0)):
         out = asyncio.run(cn.notify_account(ORG_ID, cp=cp, send=_Sender()))
     assert out["status"] == "sent"
     assert instrument_threads, (
@@ -3389,7 +3390,7 @@ def test_a_session_lane_account_without_the_column_address_is_still_notified():
 
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(90.0)), \
+               lambda dimension, org_id, **_kw: _Reading(90.0)), \
          patch("tortoise.email_notify.send_notice_email", _fake_send):
         out = _pass(cp=cp, enumerate_orgs=lambda limit=None: [
             _org_row(email=None, customer_email="billing@acme.example")])
@@ -3415,7 +3416,7 @@ def _send_with_rung1(stale: str):
 
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(90.0)), \
+               lambda dimension, org_id, **_kw: _Reading(90.0)), \
          patch("tortoise.email_notify.send_notice_email", _fake_send):
         out = _pass(cp=cp, enumerate_orgs=lambda limit=None: [
             _org_row(email=stale, customer_email="billing@acme.example")])
@@ -3463,7 +3464,7 @@ def test_a_non_address_on_the_owner_rung_is_no_email_not_a_failed_send(junk):
     send = _Sender()
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(90.0)), \
+               lambda dimension, org_id, **_kw: _Reading(90.0)), \
          patch("tortoise.supabase_control.owner_email", lambda cp, org_id: junk):
         out = _pass(cp=cp, send=send, enumerate_orgs=lambda limit=None: [
             _org_row(email=None, customer_email=None)])
@@ -3477,7 +3478,7 @@ def test_an_account_with_no_address_on_any_rung_is_reported_by_name():
     send = _Sender()
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(90.0)), \
+               lambda dimension, org_id, **_kw: _Reading(90.0)), \
          patch("tortoise.supabase_control.owner_email",
                lambda cp, org_id: None):
         out = _pass(cp=cp, send=send, enumerate_orgs=lambda limit=None: [
@@ -3499,7 +3500,7 @@ def test_the_owner_rung_is_not_consulted_when_the_notice_is_not_due():
     send = _Sender()
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(10.0)), \
+               lambda dimension, org_id, **_kw: _Reading(10.0)), \
          patch("tortoise.supabase_control.owner_email",
                side_effect=AssertionError("owner rung entered for a cheap exit")):
         out = _pass(cp=cp, send=send, enumerate_orgs=lambda limit=None: [
@@ -3519,7 +3520,7 @@ def test_a_schema_without_the_billing_contact_column_still_notifies():
     send = _Sender()
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(90.0)):
+               lambda dimension, org_id, **_kw: _Reading(90.0)):
         out = _pass(cp=cp, send=send, enumerate_orgs=lambda limit=None: [_org_row()])
     assert out["statuses"]["sent"] == 1
     assert any("customer_email" not in select for select in cp.calls), (
@@ -3552,7 +3553,7 @@ def test_the_owner_rung_is_paid_once_per_DUE_account_not_once_per_send():
     cp = FakeControlPlane({"organizations": rows})
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(90.0)), \
+               lambda dimension, org_id, **_kw: _Reading(90.0)), \
          patch("tortoise.supabase_control.owner_email", _owner):
         out = _pass(cp=cp, send=_Sender(), max_sends=1,
                     enumerate_orgs=lambda limit=None: rows)
@@ -3582,7 +3583,7 @@ def test_a_failed_owner_lookup_is_logged_and_not_reported_as_absent(caplog):
     send = _Sender()
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(90.0)), \
+               lambda dimension, org_id, **_kw: _Reading(90.0)), \
          patch("tortoise.supabase_control.owner_email",
                side_effect=RuntimeError("control-plane read escaped")), \
          caplog.at_level(logging.INFO, logger="tortoise.capacity_notice"):
@@ -3621,7 +3622,7 @@ def test_a_SILENTLY_swallowed_owner_lookup_is_reported_as_logged_NOWHERE(caplog)
     send = _Sender()
     with patch("tortoise.quota.resolve_org_limits", lambda org_id: _limits(102)), \
          patch("tortoise.allowance_gate.read_dimension",
-               lambda dimension, org_id: _Reading(90.0)), \
+               lambda dimension, org_id, **_kw: _Reading(90.0)), \
          patch("tortoise.supabase_control.owner_email", return_value=None), \
          caplog.at_level(logging.INFO, logger="tortoise.capacity_notice"):
         out = _pass(cp=cp, send=send, enumerate_orgs=lambda limit=None: [
@@ -3645,3 +3646,85 @@ def test_a_SILENTLY_swallowed_owner_lookup_is_reported_as_logged_NOWHERE(caplog)
         assert cause in line, (
             f"the silent-lookup arm does not name `{cause}`, one of the paths "
             f"`supabase_control.owner_email` swallows with no record. Emitted: {line!r}")
+
+
+# ── #15822: the notice reads the figure the GATE now refuses on ─────────────
+
+
+def _live_reading(total_mb: float, measured_at: str | None = None) -> object:
+    from tortoise.graph_storage import GraphStorageReading
+
+    return GraphStorageReading(
+        graph_name=ORG_ID, total_mb=total_mb, indices_mb=0.0, samples=1,
+        repeats=1, readings_mb=(total_mb,), min_mb=total_mb, max_mb=total_mb,
+        spread_mb=0.0,
+        measured_at=measured_at or datetime.now(UTC).isoformat(), ok=True,
+        error=None)
+
+
+def test_the_notice_reads_the_CACHED_LIVE_figure_the_gate_refuses_on(monkeypatch):
+    """⛔ After #15822 the write gate refuses on the LIVE meter.
+
+    This module's own contract is that the notice reports "the same meter the
+    write gate refuses on, so the email cannot disagree with what happens to the
+    account". Reading the declared ledger meter here would restore exactly that
+    disagreement: a tenant at 796 MB ledger / 102 MB cap would get a 100 % email
+    while every write is admitted (review cycle 4, P2). The ledger is patched to
+    a LOW figure, so a notice firing proves which instrument was consulted.
+    """
+    monkeypatch.setattr("tortoise.quota.resolve_org_limits",
+                        lambda org: _limits(102))
+    monkeypatch.setattr("tortoise.graph_storage.peek_org_live_storage",
+                        lambda org: (_live_reading(110.0), {"g": 110.0}))
+    monkeypatch.setattr("tortoise.allowance_gate._graph_storage_mb",
+                        lambda org: ag.MeterReading(used=10.0))
+
+    notice, reason = cn.evaluate(ORG_ID)
+
+    assert reason is None
+    assert notice.threshold == 100
+    assert notice.used_mb == 110.0, "the ledger figure was reported instead"
+
+
+def test_a_cold_live_cache_is_no_reading_and_never_the_old_ledger(monkeypatch):
+    """A cold cache sends nothing — it must NOT fall back to the ledger.
+
+    The sweep has no tenant handle and must not open a projection, so it can
+    only read the cache the write door populated. An absent entry means "no
+    figure right now"; publishing the durable ledger instead would be a number
+    the gate no longer acts on.
+    """
+    monkeypatch.setattr("tortoise.quota.resolve_org_limits",
+                        lambda org: _limits(102))
+    monkeypatch.setattr("tortoise.graph_storage.peek_org_live_storage",
+                        lambda org: (None, {}))
+    monkeypatch.setattr("tortoise.allowance_gate._graph_storage_mb",
+                        lambda org: ag.MeterReading(used=110.0))
+
+    notice, reason = cn.evaluate(ORG_ID)
+
+    assert (notice, reason) == (None, "no-reading")
+
+
+def test_a_complete_1h_snapshot_notifies_but_a_25h_one_is_stale(monkeypatch):
+    """⛔ The ONLY age bound is the dimension's own `stale_after_seconds` (24 h).
+
+    The notice sweep runs every 6 h while the write cache re-measures every 60 s;
+    an equal-to-the-cache-age bound (60 s) made the notice fire only if the org
+    wrote in the last minute of its slot — never for the tenant that has STOPPED
+    writing, which is the population the email exists for (review cycle 5, P1).
+    A complete snapshot inside 24 h must notify; beyond it, nothing is sent.
+    """
+    monkeypatch.setattr("tortoise.quota.resolve_org_limits",
+                        lambda org: _limits(102))
+    recent = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    monkeypatch.setattr("tortoise.graph_storage.peek_org_live_storage",
+                        lambda org: (_live_reading(110.0, recent), {"g": 110.0}))
+    notice, reason = cn.evaluate(ORG_ID)
+    assert reason is None and notice.threshold == 100
+
+    stale = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
+    monkeypatch.setattr("tortoise.graph_storage.peek_org_live_storage",
+                        lambda org: (_live_reading(110.0, stale), {"g": 110.0}))
+    notice, reason = cn.evaluate(ORG_ID)
+    assert (notice, reason) == (None, "no-reading")
