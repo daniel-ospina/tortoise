@@ -156,6 +156,18 @@ def _fold(text: object) -> str:
     return normalize_entity_name(text)
 
 
+def entity_alias_key(text: object) -> str:
+    """The policy's own comparison key for one alias spelling (public form of
+    :func:`_fold`).
+
+    Exposed because a CALLER sometimes has to ask "is this spelling already in
+    the array?" with the SAME key the dedupe uses — `entity_resolver`'s
+    fold-slot reservation does, and a second `casefold()` there would be a
+    second rule for one question.
+    """
+    return _fold(text)
+
+
 def _has_proper_name_evidence(text: str) -> bool:
     """Does ``text`` carry a token that could designate a particular thing?
 

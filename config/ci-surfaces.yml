@@ -148,8 +148,11 @@ version: 1
 # tree: `test_10893_…` sits in the pool at BOTH revisions, so it is `main`'s and nothing this head
 # can measure attributes it to this change. ⛔ The row `#15135` landed on `main` — the `#13989`
 # arming measurement's pins — is not this lane's either, and it is on both sides of this fold; THIS
-# head ADDS no pool member at all (`test_15429_search_wire_shape.py`, the registration an earlier
-# cut named here, is in BOTH pools now), its delta being the two RETIRED suites,
+# head's delta is ONE ADDED POOL MEMBER (`test_15708_entity_aliases.py`) and NOTHING RETIRED —
+# measured on THIS tree after `main` (`6bff07cc5f`) was folded in: the forward difference
+# `set(fast_pool(head)) - set(fast_pool(main))` is `['test_15708_entity_aliases.py']` and the REVERSE
+# is `[]`, because `main` had already retired the two suites (`#14948`/ #15732) and registered
+# `test_15429_search_wire_shape.py` that an earlier cut of this sentence named. The delta is
 # stated ONCE in the head-delta
 # paragraph below: the two `#15147` rows this sentence once credited here
 # (`test_15147_decision_state_table.py` and `test_15147_event_lifecycle.py`) landed on `main` with
@@ -170,12 +173,15 @@ version: 1
 # row with it), so on THIS tree those are `main`'s. So is every row the `#15125`, `#10893` and
 # `#13989` landings added — all three merged before this head was cut — and the head-delta
 # paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is
-# TWO MEMBERS RETIRED and NO added `durations` key, and it is stated ONCE, there: the forward
-# difference returns `[]` and the reverse returns the two suites `#14948`/ #15732 retires.
+# ONE MEMBER ADDED (`test_15708_entity_aliases.py`) and NO added `durations` key — measured, not
+# inherited: the forward difference returns that one suite and the reverse returns `[]`. (The
+# "TWO MEMBERS RETIRED / the forward difference returns `[]`" an earlier cut stated here was true of
+# `main`, which retired the two `#14948`/ #15732 suites BEFORE this head was cut; both are in
+# NEITHER pool now, which is why no set difference on this tree can name them.)
 # ⛔ THE SAME RULE APPLIES TO THE `durations` MAP: `set(fast_pool(head)) - set(fast_pool(main))` is
-# `[]` here (the reverse is the two retired suites), so this delta ADDS no member and no row — it
-# RETIRES two memberships and the two `durations` rows that went with them, changing no surviving
-# value, which is why no weight of it is quoted here. Every
+# `['test_15708_entity_aliases.py']` here and the reverse is `[]`, with NO `durations` key added or
+# removed either way (measured) — so this delta ADDS one pool member and no row, and that member
+# carries NO measured weight yet, which is why no figure of it is quoted here. Every
 # "this delta's" below is read as the delta of the BASE it was measured on, never as this head's.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
@@ -201,10 +207,12 @@ version: 1
 # at this head it sits in BOTH pools (measured
 # `set(fast_pool(head)) - set(fast_pool(main))` -> `[]`), so the "this delta's own" this
 # sentence used to claim for it was the writing fold's possessive and is re-attributed here.
-# ⛔ THIS HEAD ADDS NO POOL MEMBER AT ALL — `test_15429_search_wire_shape.py`, the ONE added
-# member an earlier cut of this clause named, is in BOTH pools here — its delta is the REVERSE
-# set difference (the two suite files `#14948`/ #15732 retires), stated once in the head-delta
-# clause below and never restated as an addition here — the verb
+# ⛔ THIS HEAD ADDS EXACTLY ONE POOL MEMBER — `test_15708_entity_aliases.py`, registered on the
+# `core` surface by this change (the measured forward difference; the reverse is `[]`). The ONE
+# added member an earlier cut of this clause named, `test_15429_search_wire_shape.py`, is in BOTH
+# pools here and is not this delta's; nor are the two `#14948`/ #15732 suites, which `main` retired
+# and which are in NEITHER. Stated once in the head-delta clause below and never restated as an
+# addition here — the verb
 # packs the pool into twelve shards whose weights sit within a tenth of a second of each other,
 # so `ceil(max_shard_est/60 x 2)` = 32 m governs (a shard's job-level wall clock is the SLOWEST
 # shard's) — and the same emission prints `watchdog_minutes: 32` with a `watchdog_headroom` above
@@ -226,8 +234,9 @@ version: 1
 # polices. ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))` on THIS tree, the forward difference is `[]` and the
-# reverse holds the two suite files this branch retires — NOTHING is added. ⚠️ `test_15147_surface.py`,
+# `set(fast_pool(head)) - set(fast_pool(main))` on THIS tree, the forward difference is
+# `['test_15708_entity_aliases.py']` and the reverse is `[]` — ONE member added, nothing retired.
+# ⚠️ `test_15147_surface.py`,
 # which an earlier cut named here as "this lane's own suite, the ONE member this delta adds", is in
 # BOTH pools and BOTH `durations` maps (measured), so it is `main`'s and no key arrives.
 # `test_15456_structural_prior_leg.py`, which another cut named here, is in BOTH pools too (it
@@ -238,11 +247,11 @@ version: 1
 # ⛔ The emission is re-derived from THIS tree's own pool with `--emit-push-matrix`, never carried
 # from a fold's other side: EVERY prior attribution paragraph this one replaces stated a split for
 # a head that is no longer this one.
-# `set(fast_pool(head)) - set(fast_pool(main))`, THIS head's POOL delta RETIRES and ADDS NONE:
-# the forward difference is `[]`, and the reverse holds the two suite files `#14948`/ #15732 deletes
-# (`test_14691_structure_evidence.py`, `test_7948_about_object_read_sites.py`) plus, against a LIVE
-# `origin/main`, whatever that tree has landed since this branch was cut — which is why the
-# comparison that carries this claim is the base it was cut against. The two `#15147` rows
+# `set(fast_pool(head)) - set(fast_pool(main))`, THIS head's POOL delta ADDS ONE MEMBER AND RETIRES
+# NONE: the forward difference is `['test_15708_entity_aliases.py']`, and the reverse is `[]` (the two
+# suite files `#14948`/ #15732 deletes — `test_14691_structure_evidence.py`,
+# `test_7948_about_object_read_sites.py` — were retired by `main` BEFORE this head was cut, so they
+# are in NEITHER pool and no difference can name them). The two `#15147` rows
 # (`test_15147_decision_state_table.py`,
 # `test_15147_event_lifecycle.py`) arrived with `main`'s `#15179` landing and the `#15170`
 # registration this lane once added is `main`'s now (`#15198`,
@@ -288,8 +297,8 @@ version: 1
 # row", its "the bins differ from `main`'s"); each was true only on the pre-fold head, before
 # `#15125` registered those rows on `main`. The `#10893` row that arrived meanwhile is `#15081`'s
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
-# includes" either. A bin DOES move at this delta: the pool SHRINKS by the two suite files
-# `#14948`/ #15732 retires, which re-packs it from
+# includes" either. A bin DOES move at this delta: the pool GAINS
+# `test_15708_entity_aliases.py` (and retires nothing), which re-packs it from
 # `origin/main`'s own split at THIS head to the split above — re-measured on this tree rather than carried: no `795.x` figure is claimed here,
 # because both parents' figures were read on heads whose weights the 2026-12-07 sweep has since re-cut,
 # while an earlier
@@ -305,8 +314,9 @@ version: 1
 # paragraph above, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
 # landing named is on both sides now, so none of THEM re-packs a bin here — what re-packs it is this
-# delta's own RETIREMENT of the two suite files' pool members together with the two `durations` rows
-# that went with them (the forward set difference is `[]`; this head adds no registration), and
+# delta's own ADDITION of `tests/test_15708_entity_aliases.py` to the pool (the forward set
+# difference is that one suite; nothing is retired here, and it carries no `durations` row yet, so
+# no weight for it is quoted), and
 # `--emit-push-matrix` on both trees is where that is settled — not
 # restated here. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
@@ -353,10 +363,11 @@ version: 1
 #
 # ⛔ THIS HEAD STANDS ON `origin/main`, AND THE PASSAGES ABOVE ARE `main`'S RECORD, NOT THIS
 # LANE'S. Measured on the base this delta was cut against rather than inherited, from the SET
-# DIFFERENCE: measured against the base this delta was cut against, the pool delta is the REVERSE
-# difference the head-delta clause above names (`set(fast_pool(head)) - set(fast_pool(main))`
-# returns `[]`; the reverse returns the two suites this branch retires — a LATER `origin/main`
-# landing adds its own members to that reverse, so re-measure, never carry) — and no second
+# DIFFERENCE: measured against the base this delta was cut against, the pool delta is ONE ADDED
+# MEMBER AND NOTHING RETIRED (`set(fast_pool(head)) - set(fast_pool(main))` returns
+# `['test_15708_entity_aliases.py']`; the reverse returns `[]`, because `main` retired the two
+# `#14948`/ #15732 suites before this head was cut — a LATER `origin/main` landing adds its own
+# members to that reverse, so re-measure, never carry) — and no second
 # statement of it is made here. (`tests/test_15170_record_tenant_count.py`, the `core` registration this
 # lane once carried, is `main`'s now — `#15198`, `ea5ba926f28a`; and
 # `tests/test_15147_ep_scenario.py`, the `ep` row an earlier cut of this sentence named, is `main`'s
@@ -4175,7 +4186,6 @@ surfaces:
   # belt-and-braces for the same reason.
   - test_stdlib_shadow_guard.py
   core:
-  - test_15691_props_door_marks_dirty.py
   # #15691: the PROPS DOOR (`sdk._update_entity`, the write surface behind
   # `update_knowledge`) must mark the belief network for recalculation, and
   # `#15768` added its suite WITHOUT this row — `--integrity` redded on main
@@ -11365,8 +11375,12 @@ surfaces:
   # `core` write-door pins with the same failure mode. Folded in by #15007 because
   # it blocked that PR's REQUIRED `manifest-integrity` check on the merge tree; the
   # same remedy the `test_10015_organisation_account.py` row records for the
-  # identical shape.
-  - test_15691_props_door_marks_dirty.py
+  # identical shape. ⛔ THE ROW ITSELF IS NOT REPEATED HERE: `#15691`'s suite is
+  # registered ONCE, in the `#15691`/`#15768` clause above. A second entry in the
+  # SAME surface is the duplicate `registry_integrity` reds on (`duplicate entry
+  # … at .surfaces.core[]`), which is why the row is dropped here and this
+  # paragraph kept as the provenance record for that ONE registration — the
+  # `--integrity` break the `#15007` fold-in repaired had the same shape.
   # #15638: the mitigation becomes a MODULATOR (up or down, neutral exactly 1.0). Lives
   # beside the relation file because both are #14936 ontology changes, but its subject is
   # the weights band, not the vocabulary: the ladder (`MITIGATION_MODULATOR_LADDER`), the

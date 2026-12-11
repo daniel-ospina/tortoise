@@ -58466,6 +58466,44 @@ class TortoiseSDK:
         # contract.
         with self._record_tenant_scope(), _live_write_scope("create_entity"):
             apply_result = proj.apply(event)
+        # ⛔ #15708: journal the array the WRITER stored, never the caller's.
+        # `Object`/`Subject` are MERGE folds and their alias rule is a UNION in
+        # the writer (`projection.entities._union_entity_aliases`, existing
+        # spellings first). This funnel journals the applied dict, so a
+        # re-mention that carries a PARTIAL array would put only that array in
+        # the record while the node kept the union — and since the record row is
+        # a KEY-LEVEL merge (`props = <table>.props || EXCLUDED.props`,
+        # `record_projection`), `aliases` and its `_aliasText` mirror were
+        # REPLACED: an alias that had already been captured and indexed stopped
+        # being searchable on the leg that answers (`#15597` retired the graph
+        # index on a record-backed store). Measured door: `create_entity(
+        # type='subject')` re-states the key on EVERY call (it is `_create_entity`
+        # unconditionally, unlike the `_obj_created`-gated object arm).
+        #
+        # Read AFTER the apply, so what is journaled is what the graph holds —
+        # the same "state = the values the GRAPH stored" rule `_update_entity`
+        # already applies to its own `EntityMutated`. A single reader, and the
+        # record seam still derives `_aliasText` with `derive_alias_text` (one
+        # derivation, not a second one here). Cost: one query per create that
+        # carries aliases; a create carrying none pays nothing.
+        if label in ("Object", "Subject") and event.get("aliases"):
+            _stored_alias_rows = proj.g.query(
+                f"MATCH (n:{label} {{id: $id}}) RETURN n.aliases",
+                params={"id": id_val}).result_set
+            if _stored_alias_rows:
+                _stored_aliases = _stored_alias_rows[0][0]
+                if isinstance(_stored_aliases, str):
+                    _stored_aliases = [_stored_aliases]
+                _stored_aliases = [a for a in (_stored_aliases or ())
+                                   if isinstance(a, str) and a.strip()]
+                if _stored_aliases:
+                    event["aliases"] = _stored_aliases
+                else:
+                    # The node states no alias (the writer writes the property
+                    # only when the array is non-empty), so the record must not
+                    # either — a stray `aliases: []` here would make the two
+                    # stores disagree about the property's SHAPE.
+                    event.pop("aliases", None)
         if label == "Event":
             # #2061: journal EventRecorded so SDK-created Events survive
             # rebuild_all (fold parity for Event-input operators).

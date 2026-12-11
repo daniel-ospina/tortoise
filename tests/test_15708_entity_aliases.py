@@ -391,6 +391,102 @@ def test_a_demoted_mention_never_becomes_a_durable_alias():
 # ── 2. user-forced ENTITY merge ───────────────────────────────────────────
 
 
+def test_a_re_mention_never_shrinks_the_record_leg(sdk_factory, tmp_path):
+    """The RECORD leg must hold the union the GRAPH leg holds — on the re-mention.
+
+    `#15708` review (P1). The graph fold UNIONS a re-mention's aliases into the
+    stored array (`projection.entities._union_entity_aliases`), but the record
+    row is a KEY-LEVEL merge (`props = <table>.props || EXCLUDED.props`), so a
+    journal carrying the caller's PARTIAL array replaced `aliases` and its
+    `_aliasText` mirror — and since `#15597` retired the graph index on a
+    record-backed store, an alias that had already been captured and indexed
+    stopped being searchable on the leg that answers.
+
+    The reachable door is `create_entity(type='subject')`: it calls
+    `_create_entity` UNCONDITIONALLY, so a re-mention of an existing subject
+    journals a second `SubjectAdded` for that id (the object arm is gated on
+    `_obj_created` and does not). So this asserts the SECOND journal line carries
+    BOTH spellings — which is the discriminator: the caller's array held one.
+    """
+    import json as _json
+
+    from tortoise import record_projection as rp
+
+    sdk = sdk_factory()
+    journal = str(tmp_path / "alias-journal.jsonl")
+    sdk._event_log_path = journal
+    sdk._event_log = None
+
+    first = _node_id(sdk.create_entity("subject", "Acme Corp",
+                                       aliases=["Acme Inc."]))
+    again = _node_id(sdk.create_entity("subject", "Acme Corp",
+                                       aliases=["Acme Holdings"]))
+    assert first == again, (first, again)
+    assert _aliases_of(sdk, first) == ["Acme Inc.", "Acme Holdings"]
+
+    with open(journal) as fh:
+        records = [_json.loads(line) for line in fh]
+    added = [r for r in records if r.get("type") == "SubjectAdded"]
+    assert len(added) == 2, added
+    second = added[-1]
+    # The journal must carry the writer's result, not the caller's array — this
+    # is the assertion that fails on the pre-fix code (it held
+    # `["Acme Holdings"]`, so the record's index lost `Acme Inc.`).
+    assert second["aliases"] == ["Acme Inc.", "Acme Holdings"], second
+
+    # …and the RECORD ROW built from that line carries the mirror over both, so
+    # the `record_lexical.LABEL_SERVED` text expression indexes both spellings.
+    plan = rp.replay_plan([second], org_id="o", graph_id="g")
+    bound: dict = {}
+    for st in getattr(plan, "statements", plan):
+        if "INSERT INTO public.subject" not in (getattr(st, "sql", "") or ""):
+            continue
+        for param in getattr(st, "params", ()):
+            if isinstance(param, str) and param.startswith("{"):
+                try:
+                    decoded = _json.loads(param)
+                except ValueError:
+                    continue
+                if isinstance(decoded, dict) and "aliases" in decoded:
+                    bound = decoded
+    assert bound.get("aliases") == ["Acme Inc.", "Acme Holdings"], bound
+    assert bound.get("_aliasText") == "Acme Inc. Acme Holdings", bound
+
+
+def test_a_merge_at_the_alias_cap_still_lands_the_folded_name(sdk_factory):
+    """At `MAX_ENTITY_ALIASES`, the contract spelling must not fall off the end.
+
+    `#15708` review (P2-D). The union is "existing spellings first" and it is
+    capped, so a survivor already holding 16 aliases gained NEITHER the
+    candidate's aliases NOR the candidate's folded name — and the folded name is
+    the one `apply_entity_merge`'s own docstring promises unconditionally (it is
+    what makes a later write of the variant resolve instead of minting a twin).
+    The fold therefore owns a reserved slot: it outranks a 16th stored variant.
+    """
+    from tortoise.alias_policy import MAX_ENTITY_ALIASES
+
+    sdk = sdk_factory()
+    survivor = _node_id(sdk.create_entity("object", "Acme",
+                                          objectKind="core:project"))
+    seeded = [f"Acme Variant {i:02d}" for i in range(MAX_ENTITY_ALIASES)]
+    sdk.update_knowledge(survivor, aliases=seeded)
+    assert len(_aliases_of(sdk, survivor)) == MAX_ENTITY_ALIASES, \
+        _aliases_of(sdk, survivor)
+
+    candidate = _node_id(sdk.create_entity("object", "Acme Holdings",
+                                           objectKind="core:project"))
+    sdk.approve_merge(candidate, "merge", target_id=survivor)
+
+    after = _aliases_of(sdk, survivor)
+    assert len(after) <= MAX_ENTITY_ALIASES, after
+    assert "acme holdings" in {a.casefold() for a in after}, after
+    # The mirror is derived from the array that actually landed. The fold is a
+    # FOLDED key (`normalize_entity_name`), which is the spelling a later write of
+    # the variant resolves against.
+    assert "acme holdings" in (_alias_text_of(sdk, survivor) or "").casefold(), \
+        after
+
+
 def test_a_forced_entity_merge_keeps_the_merged_away_name(sdk_factory):
     """`approve_merge(target_id=…)` folds a pair the queue never offered.
 

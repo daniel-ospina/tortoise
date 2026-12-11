@@ -5102,7 +5102,8 @@ class _EntityHandlers:
 
     def _union_entity_aliases(self, label: str, node_id: str,
                              ev: dict) -> None:
-        """Union a projection record's ``aliases`` onto its node — NEVER a clobber.
+        """Union a projection record's ``aliases`` onto its node — never a
+        clobber UNDER THE CALLER'S LOCK (see the atomicity note at the end).
 
         ``#15708``: ``Object``/``Subject`` folds used to write caller props through
         the open extra-props lane, which meant a re-upsert carrying an alias list
@@ -5124,6 +5125,22 @@ class _EntityHandlers:
         (dedupe on the fold, cap, generic refusal) is one function shared with the
         live write path, and a Cypher expression would be a second implementation
         of it.
+
+        ⛔ THE READ AND THE WRITE ARE TWO STATEMENTS, and the window between them
+        is REAL — this is "never a clobber" UNDER THE CALLER'S LOCK, not
+        unconditionally. Two folds that read the same array both write their own
+        union and the second one drops the first's alias (a lost update). What
+        bounds it is upstream, and the bound is narrower than "it cannot happen":
+        `create_entity` holds `entity_identity.entity_create_lock(label, name)`
+        around its resolve-and-write, so two writers of the SAME NAME are
+        serialised. Two writers that reach ONE id under DIFFERENT names take
+        different locks and can lose an alias: explicit-id adoption, and
+        `sdk._reuse_entity_aliases` -> `update_knowledge`, whose write goes
+        through the open-props lane rather than here. Closing it needs a
+        single-statement union (a second implementation of the policy, and of an
+        ordering that IS `_aliasText`'s value) or a compare-and-retry on the read
+        value; neither is worth a fork of the rule, so the residual is stated
+        instead of implied.
         """
         from tortoise.alias_policy import derive_alias_text, union_entity_aliases
 

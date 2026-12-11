@@ -1070,8 +1070,23 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # leaves the survivor's own fold in `aliases[]`, and `#12296` pins that as a
     # REVIEWER'S RECORD the readers narrow (`mention_is_own_name`), never a value
     # the writer drops. So the canonical-name exclusion applies to the CALLER's
-    # aliases only, and the fold is added after it — bounded by the same cap.
+    # aliases only, and the fold is added after it — under the same cap, but with
+    # a slot RESERVED for it (see the block below: it is the contract spelling).
     if folded:
+        # ⛔ THE FOLD OWNS A SLOT AT THE CAP (#15708 review P2-D). `alias_list` is
+        # already capped at `MAX_ENTITY_ALIASES` by every union above, and its
+        # rule is "existing spellings first" — so on a survivor already holding
+        # 16 aliases the fold landed at position 17 and was cut, and the survivor
+        # gained NEITHER the candidate's aliases NOR its folded name. The fold is
+        # the `#12296` CONTRACT spelling (it is what makes a later write of the
+        # variant resolve instead of minting a twin), so it outranks a 16th stored
+        # variant: reserve one slot for it, exactly when it is not already there.
+        from .alias_policy import MAX_ENTITY_ALIASES, entity_alias_key
+
+        if (len(alias_list) >= MAX_ENTITY_ALIASES
+                and entity_alias_key(folded)
+                not in {entity_alias_key(a) for a in alias_list}):
+            alias_list = alias_list[:MAX_ENTITY_ALIASES - 1]
         alias_list = union_entity_aliases(
             alias_list, [folded], filter_generic=False)
     # The survivor's folded key is only FILLED, never rewritten: a caller may
