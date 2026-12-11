@@ -2117,36 +2117,33 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         sdk_method="index_sources_from_directory",
     ),
     ToolDefinition(
-        name="tortoise_mine_knowledge_from_session",
-        id="surface.mine_knowledge_from_session",
-        description="Mine ONE session (#4282 row 16). Dispatch is BY ARGUMENT: "
-                    "`conversation=` files an agent session (turns become episodic "
-                    "Points, LLM extraction produces epistemic Points; the backend is "
-                    "the target graph's configuration) — same door and gates as the "
-                    "retired session-capture shim, whose `machine_id=`/`model=` "
-                    "attribution claims are forwarded too; `conversation=` as a raw "
-                    "transcript STRING (with `source_id=`, stdio/CLI only) mines one "
-                    "transcript through the retired conversations-mining door's "
-                    "single-transcript arm; "
-                    "`items=` files an already-distilled batch "
-                    "({wing, room, content}) with two-tier dedup. Passing two arms is "
-                    "refused. Absorbs both retired capture doors — the session arm "
-                    "AND the checkpoint batch arm — plus that single-transcript arm. "
-                    "CONSENT (#3662, Option 1): this tool runs server-side and cannot "
-                    "read the caller's TORTOISE_CAPTURE, so calling it with "
-                    "`conversation=` IS the agreement to record the session — tell the "
-                    "user you are filing it BEFORE you call, so they can decline. "
-                    "session_id is the idempotency key; a team that disabled capture "
-                    "gets 409, so do not retry.",
+        name="tortoise_ingest_knowledge",
+        id="surface.ingest_knowledge",
+        description="Ingest & extract knowledge (#15761, row 16). Pass ONE of: "
+                    "`text=` (raw text/markdown, <=100KB), `conversation=` "
+                    "(session turns), or `items=` (distilled batch). CONSENT "
+                    "(#3662): calling with `conversation=` is the agreement to "
+                    "record — tell the user before you call.",
         risk="destructive",
         http_policy=True,
-        sdk_method="mine_knowledge_from_session",
+        sdk_method="ingest_knowledge",
+    ),
+    ToolDefinition(
+        name="tortoise_mine_knowledge_from_session",
+        id="surface.mine_knowledge_from_session",
+        description="Retired forward into tortoise_ingest_knowledge (#15761, row 16). "
+                    "Pass `conversation=` (session turns; CONSENT #3662: calling "
+                    "with `conversation=` is the agreement to record — tell the "
+                    "user before you call) or `items=` (distilled batch).",
+        risk="destructive",
+        http_policy=True,
+        sdk_method="ingest_knowledge",
     ),
     ToolDefinition(
         name="tortoise_mine_knowledge_from_directory",
         id="surface.mine_knowledge_from_directory",
         description="Mine a FOLDER of files, each by its own content type (#4282 row "
-                    "17) — the batch form of tortoise_mine_knowledge_from_session, not a "
+                    "17) — the batch form of tortoise_ingest_knowledge, not a "
                     "kind of indexing: this call EXTRACTS, "
                     "tortoise_index_sources_from_directory does not. It absorbs the "
                     "retired conversations-mining door. EXCLUDED from tenant HTTP — walks the "
@@ -2863,6 +2860,7 @@ GROUP_BY_NAME: dict[str, str] = {
     "tortoise_register_source": "sources",
     "tortoise_manage_source_trust": "sources",
     "tortoise_index_sources_from_directory": "sources",
+    "tortoise_ingest_knowledge": "sessions",
     "tortoise_mine_knowledge_from_session": "sessions",
     "tortoise_mine_knowledge_from_directory": "mining",
     "tortoise_check_connection": "onboarding",
@@ -3139,7 +3137,7 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     # `items`/`agent_name`/`threshold` are the batch arm's own knobs: a caller
     # that drops `threshold` gets the 0.95 near-identical bar instead of its own.
     "tortoise_checkpoint":
-        'tortoise_mine_knowledge_from_session(items=..., agent_name=..., '
+        'tortoise_ingest_knowledge(items=..., agent_name=..., '
         'threshold=...)',
     # The session arm keeps the server's own gates (429 capacity, 409 duplicate /
     # recording-off, 400 turn cap, 422 empty transcript, 402 quota) — which is
@@ -3149,13 +3147,17 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     # that drops them loses attribution with no error — `machine_id` at least has
     # a derive fallback, `model` has none.
     "tortoise_session_capture":
-        'tortoise_mine_knowledge_from_session(conversation=..., '
+        'tortoise_ingest_knowledge(conversation=..., '
         'harness=..., session_id=..., machine_id=..., model=...)',
     "tortoise_mine_conversations":
         "tortoise_mine_knowledge_from_directory(directory=..., "
         "extract_entities=...) for a corpus — the single-transcript arm is "
-        "tortoise_mine_knowledge_from_session(conversation=<transcript>, "
+        "tortoise_ingest_knowledge(conversation=<transcript>, "
         "source_id=...)",
+    # #15761 (Option A — Net 0 tools): row 16 widened to accept raw text/markdown
+    # documents alongside sessions and distilled batches.
+    "tortoise_mine_knowledge_from_session":
+        'tortoise_ingest_knowledge(text=..., conversation=..., items=...)',
 
     # ── #4282 Phase 2 WRITE/MUTATE containers (#11609 lane B) ────────────────
     # ONE hop to a LIVE name in every pointer below (GitHub's own
