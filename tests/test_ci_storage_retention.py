@@ -144,6 +144,15 @@ class TestTheDrainIsScheduledAndCannotMintWhatItDeletes:
         perms = self._doc()["permissions"]
         assert perms.get("actions") == "write", "DELETE /actions/runs needs actions: write"
         assert perms.get("contents") == "read", "a storage sweep has no business writing contents"
+        # ⛔ Not "only the two keys present are right" — `_open_pull_request_heads` makes
+        # `GET /repos/{repo}/pulls` the drain's FIRST call, and an explicit `permissions:`
+        # key sets every unlisted scope to `none`. Absent that grant the read is refused,
+        # which skips the whole run drain while the cache half keeps working: the primary
+        # lever becomes a no-op behind one ::warning::, and no assertion here noticed.
+        assert perms.get("pull-requests") == "read", (
+            "GET /pulls builds the open-PR protection set before any delete — without "
+            "`pull-requests: read` the entire run drain is skipped on every tick"
+        )
 
     def test_it_never_uploads_an_artifact_of_its_own(self):
         """A retention sweep that mints a 90-day artifact per run is the defect it exists
