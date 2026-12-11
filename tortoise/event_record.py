@@ -1295,12 +1295,15 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
       complete": an APPEND-ONLY walk of an ordered keyset proves nothing about a
       row INSERTED BELOW the cursor mid-walk (an arbitrary historical `seq` is a
       measured shape in this store — `event_store.assert_integral_seq` exists for
-      it), so the honest reading is "a walk may not have seen a row the count saw",
-      which is the fail-closed direction, rather than "a larger walk is the whole
-      feed". The direction that matters is the MISSING one: a walk that saw fewer
-      rows than the count may have been stranded (a `seq` stored as a string, a
-      duplicated `(seq, event_id)` pair past a page boundary, a truncated result)
-      and still fails closed.
+      it). ⛔ THAT BACK-DATED INSERT IS THE ONE SHAPE THIS CHECK CANNOT SEE, and it
+      is NOT the fail-closed direction: the row is invisible to BOTH the pre-count
+      and the walk, so `len(rows)` equals `total` and the census answers over a
+      population it never looked at — bounded by the verdict window, not by this
+      comparison (#15857 review, note). What the comparison DOES prove is the
+      direction that matters here — a walk that saw FEWER rows than the count may
+      have been stranded (a `seq` stored as a string, a duplicated
+      `(seq, event_id)` pair past a page boundary, a truncated result) and still
+      fails closed.
     * ``short`` — the two populations DISAGREE: a smaller record count, a missing
       type, an `event_id` the graph holds and the record does not, an `event_id`
       the RECORD holds and the graph does not, or an `event_id` that sits at a
@@ -1707,6 +1710,11 @@ class CoverageVerdict:
     missing_event_ids: int = 0
     extra_event_ids: int = 0
     reordered_event_ids: int = 0
+    #: Rows present at the same `seq` in both populations under DIFFERENT `type`s.
+    #: Carried here because the remedy branch is chosen from it: a type swap is a
+    #: RECONCILIATION, not a missing row, so `backfill` cannot clear it and must not
+    #: be named as the remedy (`#15857` review, P2).
+    type_mismatched: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -1735,9 +1743,18 @@ _COVERAGE_GENERATION = 0
 #: WALK, not by the process's life.
 #: ⛔ THE ENTRY IS TIME-BOUNDED ON PURPOSE. A walk that returns, raises, or is killed
 #: must not be able to pin a verdict forever — an entry older than
-#: :data:`COVERAGE_VERIFIED_TTL_SECONDS` is treated as dead, so the worst case is
-#: one window plus one walk, never the unbounded staleness this file exists to close.
+#: :data:`COVERAGE_CENSUS_LEASE_SECONDS` is treated as dead, so a killed walk costs
+#: at most one lease, never the unbounded staleness this file exists to close.
 _COVERAGE_INFLIGHT: dict[tuple[str, str, str, str, str], float] = {}
+
+#: How long an in-flight census CLAIM stays live (seconds).
+#: ⛔ IT BOUNDS A LEASE, NOT A VERDICT (`#15857` review, P2/P1). A walk that returns,
+#: raises or is KILLED must not be able to wedge a tenant, so a claim older than this
+#: is reclaimable. Two orders matter and they are opposite: too short and a slow
+#: walk admits a second walker (bounded at two, never N); too long and a killed walk
+#: refuses every poll for that long. Deliberately longer than a typical walk and much
+#: shorter than :data:`COVERAGE_VERIFIED_TTL_SECONDS`.
+COVERAGE_CENSUS_LEASE_SECONDS = 120.0
 
 #: Verdicts that may NOT be cached stickily even though they are ``verified``.
 #: ⛔ ``graph_empty`` IS ONE, AND THAT IS NOT A DETAIL (`#15857` review, P1):
@@ -1816,7 +1833,7 @@ def _claim_census(key: tuple[str, str, str, str, str] | None) -> bool:
     now = time.monotonic()
     with _COVERAGE_LOCK:
         claimed_at = _COVERAGE_INFLIGHT.get(key)
-        if claimed_at is not None and now - claimed_at <= COVERAGE_VERIFIED_TTL_SECONDS:
+        if claimed_at is not None and now - claimed_at <= COVERAGE_CENSUS_LEASE_SECONDS:
             return False
         _COVERAGE_INFLIGHT[key] = now
         return True
@@ -1839,9 +1856,10 @@ def _cached_coverage(key: tuple[str, str, str, str, str]) -> CoverageVerdict | N
     checked_at, verdict = entry
     age = now - checked_at
     #: A peer is re-measuring this key right now: the last verdict is worth more
-    #: than a second whole-feed walk, and its staleness ends when that walk does.
+    #: than a second whole-feed walk, and its staleness ends when that walk does
+    #: (or when its lease lapses, which is what keeps a dead walk from pinning it).
     measuring = (claimed_at is not None
-                 and now - claimed_at <= COVERAGE_VERIFIED_TTL_SECONDS)
+                 and now - claimed_at <= COVERAGE_CENSUS_LEASE_SECONDS)
     if not verdict.verified or verdict.verdict in _COVERAGE_EXPIRING:
         # an unverified verdict is a refusal; the expiring kind is cheap to re-take
         return verdict if measuring or age <= COVERAGE_TTL_SECONDS else None
@@ -1935,6 +1953,15 @@ def _deficit_present(graph_name: str) -> bool:
     populations — is the authority. This is the one place a process-local fact is
     load-bearing, and it is load-bearing in the FAIL-CLOSED direction only: it can
     add a refusal, never remove one.
+
+    ⚠️ AND IT IS NAME-SCOPED **ACROSS STORES** (`#15857` review, note) — the one
+    place this file drops the store identity that `_coverage_key` and
+    `event_store.coverage_store_key` carry, because a deficit row is keyed by the
+    graph NAME alone. So a refused mirror write for `tortoise` on store A makes the
+    `graph_empty` arm refuse a healthy, empty `tortoise` on store B, for the life of
+    the process (only `clear_deficits()` removes it). The direction is fail-closed,
+    so it is a disclosed limitation rather than a defect: it can cause a refusal it
+    did not need to make, never a pass it should not have given.
     """
     with _DEFICIT_LOCK:
         return any(key[0] == graph_name for key in _DEFICITS)
@@ -2056,6 +2083,23 @@ def verify_record_coverage(proj: Any = None, *,
     # claim. `force` also measures when a peer owns the claim — the caller asked for
     # a fresh measurement, and it does not disturb the owner's slot.
     claimed = _claim_census(key) if key is not None else False
+    if key is not None and not claimed and not force:
+        # ⛔ A LIVE CLAIM AND NOTHING SERVABLE: a peer is already walking this tenant
+        # and there is no verdict to hand out — the entry was just INVALIDATED (a
+        # refused mirror write) or this is a cold start. Measuring anyway is exactly
+        # the stampede the claim exists to prevent: N whole-feed two-store censuses
+        # in one worker, each holding O(graph) at the store's cap. ⛔ THE CACHE CHECK
+        # ABOVE IS NOT THE SERIALISER — it only serialises the case where an entry
+        # still exists (measured: with the entry cleared, every caller walked). So
+        # fail CLOSED and BOUNDED here: the refusal ends when the owner's walk does
+        # (or when the lease lapses, for a walk that died).
+        return CoverageVerdict(
+            verified=False, verdict=NO_VERDICT,
+            reason=("a coverage census for this tenant is ALREADY RUNNING in this "
+                    "process and no verdict is available to reuse yet, so this "
+                    "caller refused instead of starting a second whole-feed walk "
+                    "(see `COVERAGE_CENSUS_LEASE_SECONDS`). Retry once it "
+                    "completes"))
 
     #: Captured BEFORE the first read, so a verdict measured across an invalidation
     #: is never written back (`_remember_coverage` drops it).
@@ -2140,6 +2184,7 @@ def verify_record_coverage(proj: Any = None, *,
             missing_event_ids=int(census.get("missing_event_ids") or 0),
             extra_event_ids=int(census.get("extra_event_ids") or 0),
             reordered_event_ids=int(census.get("reordered_event_ids") or 0),
+            type_mismatched=int(census.get("type_mismatched") or 0),
         )
         # ⛔ COMPUTED BEFORE THE `covered` ARM, NOT AFTER IT (#15857 review, P1).
         # `compare()` checks that the graph's TYPES are each PRESENT in the record and
@@ -2227,6 +2272,40 @@ def require_record_coverage(proj: Any = None, *,
         return answer
     reason = answer.reason
     _note_coverage_refusal(answer.verdict)
+    # ⛔ THE REMEDY IS BRANCHED BY VERDICT (`#15857` review, P2). `backfill` repairs
+    # exactly one shape — a graph row whose `event_id` the record does not hold. A
+    # REORDERED id, a same-`seq` TYPE swap and an unorderable coordinate are all
+    # rows the record DOES hold, so `backfill` writes ZERO rows, the post-census
+    # returns the same refusal, and the 503 would name a remedy that can never clear
+    # it while promising it self-clears in 30s. Those three need reconciliation by
+    # an operator, and saying so is the whole job of this message.
+    unreconcilable = bool(answer.reordered_event_ids or answer.type_mismatched)
+    if answer.verdict == NO_VERDICT:
+        # ⛔ A NO_VERDICT IS NOT A SHORTFALL, so a backfill is not its remedy: the
+        # census either could not read a population, or the coordinates disagree
+        # (an unorderable `seq`), or the record is EMPTY beside a non-empty graph —
+        # the last being an org/graph-id or arming question. Naming a backfill here
+        # sent an operator to write rows for a problem the writes cannot fix.
+        remedy = (
+            "Remedy: NONE of these is a backfill — no verdict was produced, and "
+            "the reason above names what could not be measured (an unreadable "
+            "store, an unorderable `seq`, or a record that is EMPTY beside a "
+            "non-empty graph, which is an org/graph-id or arming question rather "
+            "than a shortfall). Verify the tenant and connectivity first "
+            "(`python -m tools.graphevent_cutover verify`) (#15857)")
+    elif unreconcilable:
+        remedy = (
+            "Remedy: this is NOT a backfill shape — the record holds every "
+            "`event_id` the graph does, and the populations disagree about a "
+            "coordinate or a `type` (a restored/replayed record, or hand-written "
+            "rows). Reconcile the rows named above by hand; `backfill` writes "
+            "nothing for them, so it will not clear this (#15857)")
+    else:
+        remedy = (
+            "Remedy: backfill with `python -m tools.graphevent_cutover backfill` "
+            "(preview by default), then `verify`; this refusal self-clears within "
+            f"{COVERAGE_TTL_SECONDS:.0f}s of the record catching up, with no "
+            "restart (#15857)")
     raise RecordCoverageRefused(
         "the change feed's RECORD does not provably cover this graph, so no page "
         f"can be served from it (mode {event_store_mode()!r}; census verdict "
@@ -2236,8 +2315,4 @@ def require_record_coverage(proj: Any = None, *,
         f"record holds are absent from the graph, {answer.reordered_event_ids} "
         "sit at a different `seq`. Serving through this would advance every "
         "subscriber's cursor past events the new home never received — the silent "
-        "subscriber gap #4653/#8447 refuse. Remedy: backfill with "
-        "`python -m tools.graphevent_cutover backfill` (preview by default), then "
-        "`verify`; this refusal self-clears within "
-        f"{COVERAGE_TTL_SECONDS:.0f}s of the record catching up, with no restart "
-        "(#15857)")
+        f"subscriber gap #4653/#8447 refuse. {remedy}")

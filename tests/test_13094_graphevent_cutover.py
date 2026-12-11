@@ -1842,3 +1842,113 @@ def test_backfill_writes_to_the_record_dsn_it_was_given_not_the_ambient_one(
     assert not ambient.rows, "the rows landed in the AMBIENT record, not the named one"
     assert seen and all(dsn == named_dsn for dsn in seen), (
         f"the write opened {seen} — it must open the DSN this run named")
+
+
+def test_a_live_census_with_nothing_servable_refuses_instead_of_walking_again(
+        store):
+    """The claim is the serialiser, not the cache check (`#15857` review, P2).
+
+    Measured before the fix: with NO cached entry — a cold start, or the instant
+    after a refused mirror write invalidated it, which is exactly when traffic is
+    still arriving — every concurrent caller fell through the (empty) cache and ran
+    its own whole-graph walk plus full record stream. At the store's cap that is
+    N x O(graph) on the serving path, the OOM the worker was meant to avoid.
+    """
+    import time
+
+    graph = _Graph()
+    proj = _proj(graph)
+    _seed(store, graph, [_payload_triple(1)], [_payload_triple(1)])
+    assert er.require_record_coverage(proj).verified
+    key = next(iter(er._COVERAGE))
+
+    # an invalidation clears BOTH maps, then a peer claims the census
+    er.reset_coverage_cache()
+    assert not er._COVERAGE
+    er._COVERAGE_INFLIGHT[key] = time.monotonic()
+    try:
+        graph.queries.clear()
+        with pytest.raises(event_store.RecordCoverageRefused):
+            er.require_record_coverage(proj)
+        assert not [q for q in graph.queries if "RETURN count(e)" in q], (
+            "the follower ran its own whole-feed census instead of refusing")
+    finally:
+        del er._COVERAGE_INFLIGHT[key]
+
+    # the lease is what makes the refusal BOUNDED: a claim that never released
+    # (a killed walk) must not wedge the tenant beyond it
+    er._COVERAGE_INFLIGHT[key] = time.monotonic() - (
+        er.COVERAGE_CENSUS_LEASE_SECONDS + 1.0)
+    try:
+        assert er.require_record_coverage(proj).verified, (
+            "a lapsed lease must be reclaimable — otherwise one dead walk would "
+            "refuse the tenant for the life of the process")
+    finally:
+        er._COVERAGE_INFLIGHT.pop(key, None)
+
+
+def test_backfill_copies_an_absent_payload_as_absent_never_as_an_empty_dict(
+        store, monkeypatch):
+    """`raw is None` is a VALUE, not a hole to fill (`#15857` review, P2).
+
+    The graph reader serves an absent `payload` as `None` (`_feed_payload` passes a
+    non-string through), so writing `{}` would put a DIFFERENT value in the record
+    under the same argument that makes an unparseable payload a refusal — and
+    `compare()` never compares payloads, so the strip would then delete the graph's
+    only copy of the real value.
+    """
+    graph = _Graph(meta_last_seq=1, meta_first_seq=1)
+    graph.events = [{"seq": 1, "event_id": "ev-1", "type": "PointAdded",
+                     "ts": TS, "payload": None}]
+    _seed(store, graph, [], [])
+    graph.events = [{"seq": 1, "event_id": "ev-1", "type": "PointAdded",
+                     "ts": TS, "payload": None}]
+    er.reset_coverage_cache()
+    cutover = _cutover_module(monkeypatch, store, graph)
+    assert cutover.main(["backfill", "--execute",
+                         "--graph-uri", "redis://127.0.0.1:6379",
+                         "--graph", "cutover-graph",
+                         "--record-dsn", "postgresql://u:p@127.0.0.1:5432/record",
+                         "--org-id", ORG, "--graph-id", GRAPH_ID]) == 0
+    written = store.rows[(ORG, GRAPH_ID)]
+    assert [r["event_id"] for r in written] == ["ev-1"]
+    assert written[0]["payload"] is None, (
+        f"an absent payload must be copied as absent, got {written[0]['payload']!r}")
+
+
+def test_the_503_names_a_remedy_that_can_actually_clear_the_verdict(store):
+    """Operator guidance is branch-selected by verdict (`#15857` review, P2).
+
+    `backfill` repairs exactly ONE shape: a graph row whose `event_id` the record
+    does not hold. A reordered id or a same-`seq` type swap is a row the record DOES
+    hold, so `backfill` writes nothing, the census returns the same verdict, and a
+    503 naming it would send an operator to run a command that cannot help — after
+    promising the refusal self-clears in 30 s.
+    """
+    graph = _Graph()
+    proj = _proj(graph)
+    command = "graphevent_cutover backfill"
+
+    # (a) a genuine missing id — the backfill IS the remedy
+    _seed(store, graph, [_payload_triple(1), _payload_triple(2)],
+          [_payload_triple(1)])
+    with pytest.raises(event_store.RecordCoverageRefused) as gap:
+        er.require_record_coverage(proj)
+    assert command in str(gap.value)
+
+    # (b) same ids, different `seq`s — reordering, which a backfill never touches
+    _seed(store, graph, [_payload_triple(1), _payload_triple(2)],
+          [(2, "ev-1", "PointAdded"), (1, "ev-2", "PointAdded")])
+    with pytest.raises(event_store.RecordCoverageRefused) as reordered:
+        er.require_record_coverage(proj)
+    assert command not in str(reordered.value), (
+        "a reordered tenant cannot be repaired by backfilling any row")
+
+    # (c) same ids at the same `seq`s, SWAPPED types — `compare()` says covered, the
+    #     gate refuses, and again no row is missing to write
+    _seed(store, graph, [(1, "ev-1", "PointAdded")],
+          [(1, "ev-1", "ConfidenceChanged")])
+    with pytest.raises(event_store.RecordCoverageRefused) as swapped:
+        er.require_record_coverage(proj)
+    assert command not in str(swapped.value), (
+        "a type swap is a reconciliation, not a missing row")

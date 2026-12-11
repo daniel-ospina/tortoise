@@ -53,7 +53,9 @@ EXIT CODES (the repo's convention — a read that could not run is NOT a verdict
         nothing to cover)
     1   `verify` / `backfill`: the record does NOT cover the graph (a produced
         verdict) — `verify`'s census, or `backfill`'s census taken AFTER its
-        writes landed
+        writes landed. ⛔ A `backfill` PREVIEW is exit 0 even when that census is
+        short: it wrote nothing, and its output IS the plan (`#15857` review, note),
+        so a `verify || backfill` wire is not told the backfill failed
     2   REFUSED / no verdict: a store could not be read, a precondition failed,
         the plan was stale or edited, or the target is not `record_only`.
 
@@ -306,6 +308,13 @@ def _payload_of(row: dict[str, Any]) -> Any:
     unchanged (`event_record._feed_payload`), so `{}` is also a shape no reader ever
     produces. `_refuse_unparseable_payloads` runs before the first write; this is the
     same refusal at the point of use, so no future caller can launder one.
+
+    ⛔ AN ABSENT PAYLOAD IS COPIED AS ABSENT, NEVER INVENTED AS `{}` (`#15857`
+    review, P2). `raw is None` means the node carries no `payload` property, which
+    the reader serves as `None` (`event_record._feed_payload` passes a non-string
+    through) — so `{}` would be a DIFFERENT value under the same argument that makes
+    an unparseable one a refusal. jsonb stores it as JSON `null` and the feed reads
+    back `None`, i.e. the same wire value the graph served.
     """
     raw = row.get("payload")
     if isinstance(raw, str):
@@ -316,7 +325,7 @@ def _payload_of(row: dict[str, Any]) -> Any:
                 f"event_id={row.get('event_id')!r} carries a `payload` that is not "
                 "JSON text, so it cannot be copied into the record without "
                 "inventing a different row") from exc
-    return raw if raw is not None else {}
+    return raw
 
 
 def _refuse_unparseable_payloads(missing: list[dict[str, Any]]) -> None:
@@ -387,6 +396,10 @@ def backfill(args) -> int:
         print(f"  … and {len(missing) - 20} more")
     if not args.execute:
         print("\nPREVIEW — nothing was written. Pass --execute to write these rows.")
+        # ⛔ 0 IS THE PREVIEW'S ANSWER, NOT THE CENSUS'S: the exit table ties `1` to
+        # the census taken AFTER the writes landed, and a preview has no such
+        # census. It printed the verdict above; a caller wiring `verify || backfill`
+        # must not read this as "the backfill failed" (#15857 review, note).
         return 0
 
     # ⛔ EVERY PRECONDITION RUNS BEFORE THE FIRST WRITE (#15857 review, F5).
